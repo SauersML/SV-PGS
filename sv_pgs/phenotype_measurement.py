@@ -36,9 +36,9 @@ Inference is exact in T_i, which is one-dimensional: EM over the complete data
   readings, whose integrand spikes, need no separate treatment: their modulus bound is large, so their step
   is small. The sums over the lattice's components depend on one residual only, so they are tabulated
   (``_NoiseTables``) and a person costs their nodes times their occasions, however fine the lattice.
-- M-steps (ECME, Liu and Rubin 1994): gamma and tau^2 by PX-EM (the levels' prior mean expanded and absorbed
-  into the intercept, Liu, Rubin and Wu 1998), then the density's coefficients by Newton on the exact penalized
-  marginal likelihood, whose curvature is the observed information by Louis' identity. Where there is no Laplace
+- M-steps (ECME, Liu and Rubin 1994): gamma by PX-EM (the levels' prior mean expanded and absorbed
+  into the intercept, Liu, Rubin and Wu 1998), then tau^2 and the density's coefficients together by Newton on the exact
+  penalized marginal likelihood, whose curvature is the observed information by Louis' identity. Where there is no Laplace
   evidence (far from the maximum, or where components' masses vanish) EM's own
   updates are accelerated by SQUAREM (Varadhan and Roland 2008). Speculative points whose E-step does not exist
   are rejected, never approximated.
@@ -542,8 +542,8 @@ def _person_posterior(own, person, level_variance, tolerance, node_limit, search
 
 @numba.njit(cache=True, error_model="numpy")
 def _louis_sums(weights, node_sums, first_level, step, occasion_count, level_variance, scatter, split):
-    """Adds a person's part of Louis' identity: Var_T(sum_j D rho_j(T)), and the information for (log tau^2, a), a
-    scaling every noise variance by e^a.
+    """Adds a person's part of Louis' identity: Var_T(sum_j D rho_j(T)), the information for (log tau^2, a), a
+    scaling every noise variance by e^a, and the covariance of log tau^2's score with sum_j D rho_j(T).
 
     The complete-data scores of the two are t = T^2 / (2 tau^2) - 1/2 and sum_j (e_j^2 / (2 s) - 1/2), and minus their
     derivatives t + 1/2 and the sum without its halves. Given T each occasion's component is independent, so the noise
@@ -554,17 +554,19 @@ def _louis_sums(weights, node_sums, first_level, step, occasion_count, level_var
     level_mean = noise_mean = level_square = noise_square = cross = 0.0
     for node in range(weights.shape[0]):
         weight, sums = weights[node], node_sums[node]
+        level_score, noise_score = 0.5 * (first_level + node * step) ** 2 / level_variance - 0.5, sums[size]
         for row in range(size):
             means[row] += weight * sums[row]
+            split[3 + row] += weight * level_score * sums[row]
             for column in range(size):
                 scatter[row, column] += weight * sums[row] * sums[column]
-        level_score, noise_score = 0.5 * (first_level + node * step) ** 2 / level_variance - 0.5, sums[size]
         level_mean += weight * level_score
         noise_mean += weight * noise_score
         level_square += weight * level_score * level_score
         noise_square += weight * (sums[size + 1] + noise_score * noise_score)
         cross += weight * level_score * noise_score
     for row in range(size):
+        split[3 + row] -= level_mean * means[row]
         for column in range(size):
             scatter[row, column] -= means[row] * means[column]
     split[0] += level_mean + 0.5 - level_square + level_mean * level_mean
@@ -610,6 +612,7 @@ class LevelPosterior:
     occasion_shift: F64Array
     missing_information: F64Array
     split_information: F64Array
+    level_covariance: F64Array  # of log tau^2's score with the counts: their derivative in log tau^2
     admissible_step: F64Array
     grid: LevelGrid
 
@@ -659,7 +662,7 @@ def level_posterior(
         directions = tables.directions
         grid, summary, occasion_sums, outcome = begun.copy(), np.empty((4, persons)), np.zeros((2, residuals.shape[0])), np.empty(persons, dtype=np.int64)
         mass = np.zeros((chunks.shape[0] - 1, *tables.log_density.shape))
-        scatter, split = np.zeros((chunks.shape[0] - 1, directions.shape[0], directions.shape[0])), np.zeros((chunks.shape[0] - 1, 3))
+        scatter, split = np.zeros((chunks.shape[0] - 1, directions.shape[0], directions.shape[0])), np.zeros((chunks.shape[0] - 1, 3 + directions.shape[0]))
         launch(
             _posterior_kernel, residuals, first, chunks, float(level_variance), relative_tolerance, node_limit, start is None, tables, grid, summary,
             occasion_sums, outcome, mass, scatter, split,
@@ -680,9 +683,11 @@ def level_posterior(
         value, slope, bend = probabilities[:, 0], probabilities[:, 1], probabilities[:, 2]
         crossed = value.T @ (0.5 * mass[:, :1] * value + mass[:, 1:2] * slope + mass[:, 2:] * bend) + slope.T @ (mass[:, 2:] * slope)
         missing = np.diag(counts) - crossed - crossed.T + directions.T @ scatter.sum(axis=0) @ directions
+    split = split.sum(axis=0)
     return LevelPosterior(
         log_likelihood=summary[0], level_mean=summary[1], level_second_moment=summary[2], counts=counts, occasion_precision=occasion_sums[0],
-        occasion_shift=occasion_sums[1], missing_information=missing, split_information=split.sum(axis=0)[np.array([[0, 2], [2, 1]])],
+        occasion_shift=occasion_sums[1], missing_information=missing, split_information=split[np.array([[0, 2], [2, 1]])],
+        level_covariance=directions.T @ split[3:],
         admissible_step=summary[3], grid=LevelGrid(*grid),
     )
 
@@ -935,30 +940,39 @@ class _Model:
         level_variance = float(np.mean(expectation.level_second_moment)) - offset * offset
         return _State(fixed_effects, level_variance, state.prior, state.hyperparameters)
 
-    def newton_direction(self, state: _State, expectation: LevelPosterior, log_smoothing: F64Array) -> tuple[F64Array, float]:
-        """The Newton direction of the density's coefficients on the exact penalized marginal log-likelihood and
-        its decrement (the quadratic model's gain, g' d / 2).
+    def newton_step(self, state: _State, expectation: LevelPosterior, log_smoothing: F64Array) -> tuple[_State, float]:
+        """gamma by its EM step (``level_step``), and log tau^2 with the density's coefficients by Newton on the exact
+        penalized marginal log-likelihood; and that step's decrement (the quadratic model's gain, g' d / 2).
 
-        Its gradient is M'(C - N pi) - S x (Fisher's identity, C the expected counts) and its negative curvature
-        M' I M + S, with I Louis' observed information (``expectation`` carries both). Both are taken in units of the
-        complete data's curvature. A direction in which the likelihood is convex is climbed by its curvature's size, and
-        one whose curvature is rounding is left alone.
+        The gradient is sum_i (E[T_i^2] / tau^2 - 1) / 2 in log tau^2 and M'(C - N pi) - S x in x (Fisher's identity, C the
+        expected counts), and the negative curvature is Louis' observed information, plus S in x. Both are taken in units
+        of the complete data's curvature. A direction in which the likelihood is convex is climbed by its curvature's size,
+        and one whose curvature is rounding is left alone.
+
+        tau^2 cannot be left to EM: near 0 it shrinks slowly, and the density meanwhile runs onto a single node of the
+        lattice, where its neighbours' masses and gradients vanish, though they are needed again as tau^2 falls.
         """
         prior = state.prior
         allowed = _allowed(prior, log_smoothing)
         mapping = prior.coefficient_map[: prior.grid_size] @ allowed
         penalty = allowed.T @ _penalty_matrix(prior, log_smoothing) @ allowed
-        reduced = allowed.T @ state.hyperparameters.coefficients
         masses = np.exp(class_log_density(prior, state.hyperparameters.coefficients)[0])
-        total = float(expectation.counts.sum())
-        gradient = mapping.T @ (expectation.counts - total * masses) - penalty @ reduced
-        curvature = mapping.T @ self.observed_information(state, expectation) @ mapping + penalty
-        complete = np.diag(curvature + mapping.T @ expectation.missing_information @ mapping)
+        density_gradient = mapping.T @ (expectation.counts - float(expectation.counts.sum()) * masses) - penalty @ allowed.T @ state.hyperparameters.coefficients
+        levels = 0.5 * float(np.sum(expectation.level_second_moment)) / state.level_variance
+        gradient = np.append(levels - 0.5 * self.occasions.person_count, density_gradient)
+        curvature = np.zeros((gradient.size, gradient.size))
+        curvature[0, 0] = expectation.split_information[0, 0]
+        curvature[1:, 0] = curvature[0, 1:] = -mapping.T @ expectation.level_covariance
+        curvature[1:, 1:] = mapping.T @ self.observed_information(state, expectation) @ mapping + penalty
+        complete = np.append(levels, np.diag(curvature)[1:] + np.diag(mapping.T @ expectation.missing_information @ mapping))
         scale = 1.0 / np.sqrt(np.maximum(complete, np.finfo(np.float64).tiny))
         values, vectors = np.linalg.eigh(scale[:, None] * curvature * scale)
         sizes = np.where(np.abs(values) > values.size * _EPSILON, np.abs(values), np.inf)
         direction = scale * (vectors @ (vectors.T @ (scale * gradient) / sizes))
-        return allowed @ direction, 0.5 * float(gradient @ direction)
+        with np.errstate(over="ignore"):  # an infinite level variance is refused (``trial``)
+            level_variance = float(state.level_variance * np.exp(direction[0]))
+        moved = _State(self.level_step(state, expectation).fixed_effects, level_variance, prior, state.hyperparameters)
+        return self._with_density(moved, state.hyperparameters.coefficients + allowed @ direction[1:], log_smoothing), 0.5 * float(gradient @ direction)
 
     def em_map(self, state: _State, expectation: LevelPosterior, log_smoothing: F64Array) -> _State:
         """EM's own update from one E-step: gamma and tau^2 (``level_step``) and the density maximizing the expected
@@ -1014,13 +1028,12 @@ class _Model:
         """ECME (Liu and Rubin 1994) to the penalized maximum at one penalty weight; returns the state and its
         E-step with Louis' information.
 
-        Each iteration takes gamma and tau^2 by their EM step (``level_step``) together with the density's Newton
-        step on the exact marginal likelihood (``newton_direction``), from one E-step. Where the point has no evidence
+        Each iteration is one ``newton_step`` from one E-step. Where the point has no evidence
         (``laplace_evidence``), or that step does not rise, it takes SQUAREM-accelerated EM updates instead
         (``squarem_step``), which rise. Near
         the maximum the ascent is linear at a rate r, so after an increment d the remaining gain is
         d r / (1 - r). It stops when that bound, with r the ratio of the last two increments, the increment itself
-        and (where there is one) the density's Newton decrement are below FIT_TOLERANCE, or when an increment is not
+        and (where there is one) the Newton decrement are below FIT_TOLERANCE, or when an increment is not
         positive. Only there is the lattice refined (``_refined``), and the ascent goes on where it was too coarse: on the
         way, a density that has not reached the readings asks for a far finer one. It also says whether the end is certified:
         at a finite weight only a Newton decrement below FIT_TOLERANCE certifies it; at the infinite one, where the evidence
@@ -1034,8 +1047,7 @@ class _Model:
             base = self.penalized(state, expectation)
             candidate_expectation, decrement = None, np.inf
             if evaluable := self.evidence(state, expectation) > -np.inf:
-                direction, decrement = self.newton_direction(state, expectation, log_smoothing)
-                candidate = self._with_density(self.level_step(state, expectation), state.hyperparameters.coefficients + direction, log_smoothing)
+                candidate, decrement = self.newton_step(state, expectation, log_smoothing)
                 candidate_expectation = self.trial(candidate, expectation.grid)
             if candidate_expectation is None or self.penalized(candidate, candidate_expectation) <= base:
                 candidate, candidate_expectation = self.squarem_step(state, expectation, log_smoothing)
@@ -1046,7 +1058,7 @@ class _Model:
             remaining = increment * rate / (1.0 - rate) if previous < np.inf and 0.0 <= rate < 1.0 else np.inf
             previous = increment
             # Every step rises in exact arithmetic, so at an increment of 0 or less the quadrature no longer resolves the
-            # gain. Else the density's own remaining gain is its Newton decrement, where there is an evidence to certify.
+            # gain. Else the Newton decrement bounds what is left, where there is an evidence to certify.
             if increment <= 0.0 or (max(increment, remaining) < FIT_TOLERANCE and (decrement < FIT_TOLERANCE or not evaluable)):
                 refined = self._refined(state, expectation)
                 if refined.prior.grid_size == state.prior.grid_size:

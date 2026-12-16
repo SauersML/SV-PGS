@@ -233,7 +233,7 @@ def test_the_sufficient_statistics_match_a_dense_grid_on_any_number_of_workers()
         alone = level_posterior(*arguments)
     finally:
         numba.set_num_threads(workers)
-    for name in ("log_likelihood", "level_mean", "counts", "occasion_precision", "missing_information", "split_information"):
+    for name in ("log_likelihood", "level_mean", "counts", "occasion_precision", "missing_information", "split_information", "level_covariance"):
         np.testing.assert_array_equal(getattr(alone, name), getattr(posterior, name))
 
 
@@ -357,6 +357,10 @@ def test_louis_information_is_the_curvature_of_the_exact_log_likelihood():
     rounding = rounding_gamma(4 * (prior.grid_size + residuals.shape[1])) * float(np.abs(posterior.log_likelihood).sum())
     estimate = 4.0 / 3.0 * np.abs(coarse - fine) + 4.0 * rounding / (4.0 * (0.5 * step) ** 2)
     np.testing.assert_array_less(np.abs(-louis - fine), estimate + 2.0 * rounding_gamma(16) * np.abs(louis))
+
+    # Fisher's identity: the counts' derivative in log tau^2 is their covariance with its score.
+    above, below = (_posterior(residuals, 4.0 * np.exp(move), log_masses, variances, tolerance, fixed, False).counts for move in (step, -step))
+    np.testing.assert_allclose(posterior.level_covariance, (above - below) / (2.0 * step), rtol=0.0, atol=1e-6)
 
 
 def test_the_split_information_is_the_curvature_of_the_exact_log_likelihood():
