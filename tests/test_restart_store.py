@@ -313,7 +313,8 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     store.close()
 
 
-def test_a_damaged_part_is_run_again_and_kept_anew(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("damaged", ["an array", "a flag of the archive's directory", "a name in the archive's directory"])
+def test_a_damaged_part_is_run_again_and_kept_anew(tmp_path: Path, capsys: pytest.CaptureFixture[str], damaged: str) -> None:
     keep, value, ran = restart_store.Kept(RestartStore(tmp_path), "group", "fit"), np.arange(4.0), []
 
     def part() -> np.ndarray:
@@ -324,7 +325,9 @@ def test_a_damaged_part_is_run_again_and_kept_anew(tmp_path: Path, capsys: pytes
     assert ran == ["run"]
     (path,) = tmp_path.glob("eb/*/part.npz")
     content = bytearray(path.read_bytes())
-    content[content.index(value.tobytes())] ^= 1  # the size, and with it the manifest, still agrees
+    entry = content.index(b"PK\x01\x02")  # the directory's first entry: its flags are at byte 8, its name at byte 46
+    place = {"an array": content.index(value.tobytes()), "a flag of the archive's directory": entry + 8, "a name in the archive's directory": entry + 46}
+    content[place[damaged]] ^= 1  # the size, and with it the manifest, still agrees
     path.write_bytes(content)
     np.testing.assert_array_equal(part(), value)
     assert ran == ["run", "run"] and "is damaged" in capsys.readouterr().err

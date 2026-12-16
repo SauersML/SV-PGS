@@ -246,8 +246,9 @@ class Kept:
                 value = load_checkpoint(found[0] / "part.npz", key)
                 log(f"restart store: {part} of {self.group} was finished before the stop: read, not run again")
                 return value
-            except (zipfile.BadZipFile, ValueError) as error:
-                # Left in place it would end every later attempt the same way.
+            except (OSError, EOFError, KeyError, RuntimeError, ValueError, zipfile.BadZipFile) as error:
+                # What a damaged archive raises, by where the damage is. Left in place it would end every later attempt
+                # the same way.
                 log(f"restart store: {part} of {self.group} was finished before the stop but is damaged ({error}): run again")
                 discard(found[0])
         value = run()
