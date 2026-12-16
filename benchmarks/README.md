@@ -33,6 +33,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | How much can structural variants add at most, and how close does the fit come? | Not known yet. | [`ceilings`](results/ceilings) |
 | Where is SV-PGS more accurate than other polygenic score methods, and where less? | SV-PGS loses to ridge regression where every variant has a small effect (.020 in r2, 95% interval .005 to .035), and on yes/no traits LDpred2 and MegaPRS have the higher means, within the error. Over all ten scenarios together it is ahead of every method that ran properly, by .031 (.020 to .042) for the closest, LDAK's elastic net. This is no evidence of a win: its prior was developed on these same traits, and in eight of the ten scenarios five traits are too few to tell it from the best other method. | [`contest`](results/contest) |
 | What do structural variants add for other methods when every variant of the region is there? | Not known yet. | [`contest_all_records`](results/contest_all_records) |
+| With few cases or weak power, is SV-PGS as accurate as the best other method? | Not known yet. | [`contest_few_cases`](results/contest_few_cases) |
 | On 24 fresh traits per scenario, where is SV-PGS more accurate than other methods, and where less? | Not known yet. | [`contest_fresh`](results/contest_fresh) |
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
 | Why does the fit lose structural variants of medium strength? | Not known yet. | [`medium_svs`](results/medium_svs) |
