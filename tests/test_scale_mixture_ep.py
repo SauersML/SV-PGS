@@ -943,7 +943,7 @@ def test_a_line_integral_whose_settled_errors_outgrow_a_falling_total_raises_the
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: log_integrand(step) for column, step in steps.items()})
     with pytest.raises(FloatingPointError, match="settled against an earlier total"):
-        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
+        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3, np.array([np.inf]))
 
 
 def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_once(monkeypatch):
@@ -959,8 +959,49 @@ def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
     with pytest.raises(FloatingPointError, match="rises past its value at x"):
-        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
+        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3, np.array([np.inf]))
     assert rounds == [1]
+
+
+@pytest.mark.parametrize("gain", [0.0, 2.0])
+def test_a_line_that_climbs_a_second_hill_has_no_value(monkeypatch, gain):
+    # A hill of unit curvature whose top lies ``gain`` above x, and a far higher one that x's basin does not hold: the
+    # integral over both was the second hill's, a promise of hundreds of nats that no move of x could keep.
+    from types import SimpleNamespace
+
+    def integral(second: float) -> float:
+        def line(steps: np.ndarray) -> np.ndarray:
+            own = gain - 0.5 * np.square(steps - np.sqrt(2.0 * gain))
+            return np.logaddexp(own, second - 0.5 * np.square(steps - 40.0))
+
+        monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: line(step) for column, step in steps.items()})
+        limits = np.array([gain + _EVIDENCE_TOLERANCE])
+        return float(engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3, limits)[0])
+
+    assert abs(integral(-np.inf) - gain) <= 1e-3
+    with pytest.raises(FloatingPointError, match="left to gain"):
+        integral(276.0)
+
+
+@pytest.mark.parametrize("start", [-0.7, 0.7, -1.0])
+def test_a_skewed_hill_keeps_its_value_away_from_its_top(monkeypatch, start):
+    # One log-concave hill, -(exp(-u) + u - 1), read at u = ``start``: its top lies further up than a parabola of the same
+    # slope and curvature says, and further than the expansion at that parabola's top.
+    from types import SimpleNamespace
+
+    def hill(points: np.ndarray) -> np.ndarray:
+        with np.errstate(over="ignore"):
+            return -(np.exp(-points) + points - 1.0)
+
+    scale = np.exp(0.5 * start)
+    third, fourth = np.array([scale**3 * np.exp(-start)]), np.array([-(scale**4) * np.exp(-start)])
+    limits = engine._remaining_gains(np.array([scale * (np.exp(-start) - 1.0)]), third, fourth) + _EVIDENCE_TOLERANCE
+    monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: hill(start + scale * step) for column, step in steps.items()})
+    found = engine._line_log_integrals(
+        SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), float(hill(np.array(start))), None, _WORKING_BYTES, 1e-3, limits,
+    )
+    # The hill's integral over u is e.
+    assert abs(float(found[0]) - (1.0 - np.log(scale) - float(hill(np.array(start))) - 0.5 * np.log(2.0 * np.pi))) <= 1e-3
 
 
 def test_a_non_finite_curvature_is_not_resolvably_positive_definite():
