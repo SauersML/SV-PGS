@@ -2,7 +2,7 @@
 
 For each scenario the test samples' labels (the dev truth's ``phenotype``) against each method's ``probability`` (and
 AUC also on its ``linear`` predictor): AUC, log loss, Brier score, the logistic recalibration's slope and intercept and
-calibration in the large, each with a 95% percentile bootstrap interval over test
+calibration in the large (``sv_pgs.binary_likelihood``), each with a 95% percentile bootstrap interval over test
 samples, and the paired differences (first method minus second) by the same resamples.
 
 usage: python -m benchmarks.bench_sim.binary_compare <cohort> <dev dir> <results A> <results B> <scenario>...
@@ -17,10 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from scipy.special import logit
-
-from sv_pgs.held_out_comparison import auc_components, logistic_recalibration_coefficients
-from sv_pgs.probability_calibration import proper_scores
+from sv_pgs.binary_likelihood import auc, brier_score, calibration, log_loss
 
 RESAMPLES = 2000
 """Bootstrap resamples per interval: the percentile interval's Monte Carlo error is small against its width at 2000."""
@@ -28,13 +25,10 @@ LEVEL = 0.95
 
 
 def metrics(labels: np.ndarray, probability: np.ndarray) -> dict[str, float]:
-    logits = logit(probability)
-    intercept, slope = logistic_recalibration_coefficients(logits, labels)
+    fitted = calibration(labels, probability)
     return {
-        "auc": auc_components(labels, probability).auc,
-        **{name: float(np.mean(scores)) for name, scores in proper_scores(labels, logits).items()},
-        "calibration_slope": float(slope), "calibration_intercept": float(intercept),
-        "calibration_in_the_large": float(np.mean(labels) - np.mean(probability)),
+        "auc": auc(labels, probability), "log_loss": log_loss(labels, probability), "brier": brier_score(labels, probability),
+        "calibration_slope": fitted.slope, "calibration_intercept": fitted.intercept, "calibration_in_the_large": fitted.in_the_large,
     }
 
 
@@ -75,7 +69,7 @@ def main() -> None:
         second = np.load(second_root / scenario / "prediction.npz")
         record = {"scenario": scenario, "test_samples": int(labels.shape[0]), "test_prevalence": float(labels.mean())}
         record["probability"] = compare(labels, first["probability"], second["probability"], seed=int(scenario.split("_")[-1]))
-        record["auc_linear"] = {"first": auc_components(labels, first["linear"]).auc, "second": auc_components(labels, second["linear"]).auc}
+        record["auc_linear"] = {"first": auc(labels, first["linear"]), "second": auc(labels, second["linear"])}
         print(json.dumps(record), flush=True)
 
 

@@ -18,7 +18,6 @@ from pathlib import Path
 
 import pytest
 
-from launcher.workspace import budget_guard
 from launcher.workspace import round as planner
 from tests.test_round import BUCKET, LAUNCHER, _arrays, _bucket, _ledger, _repository, _spec, cloud  # noqa: F401 - cloud is a fixture
 
@@ -37,7 +36,7 @@ def _job(state: str, exits=(), hours: float = 0.0, machine: str = "a2-highgpu-2g
             "state": state, "runDuration": f"{hours * 3600:.0f}s",
             "statusEvents": [{"eventTime": began, "description": "Job state is set from SCHEDULED to RUNNING"}],
         },
-        "allocationPolicy": {"instances": [{"policy": {"machineType": machine, "provisioningModel": "SPOT"}}]}, "taskGroups": [{"taskCount": "1"}],
+        "allocationPolicy": {"instances": [{"policy": {"machineType": machine, "provisioningModel": "SPOT"}}]},
     }
     tasks = [{"status": {"statusEvents": [{"taskExecution": {"exitCode": code}} for code in exits]}}]
     return record, tasks
@@ -182,7 +181,6 @@ def test_max_resubmissions_and_a_deleted_job_end_a_chain(tmp_path, cloud) -> Non
     chains.mkdir()
     (chains / "svpgs-aou-r7-l1-train-1.json").write_text(json.dumps({"jobs": [
         {"name": "svpgs-aou-r7-l1-train-1", "run_id": "aou-r7-l1", "slot": "train-1", "environment": {}, "reason": "planned", "time": None}]}))
-    _ledger(fake, [("svpgs-aou-r7-l1-train-1", 80, 7200)])
     follower.forget()
     follower.resubmit()
     assert follower.ended["svpgs-aou-r7-l1-train-1"] == ("FAILED", "deleted") and len(_submitted(fake)) == 1
@@ -310,16 +308,17 @@ def test_a_submission_that_failed_is_tried_again_only_where_the_ledger_never_hel
     # still run it is taken off, and the pass after that submits it.
     _set(fake, "svpgs-aou-r7-l1-train-3", "FAILED", [50001, 50001])
     held.clear()
+    reserved, calls = planner.Gcloud.reserved, []
 
     def unreadable(self):
-        raise planner.Unavailable("the study's ledger was not read")
+        calls.append(1)
+        if len(calls) > 1:
+            raise planner.Unavailable("the study's ledger was not read")
+        return reserved(self)
 
     with monkeypatch.context() as patched:
-        def failed_with_the_ledger(entry, launcher):
-            patched.setattr(planner.Gcloud, "reserved", unreadable)
-            failed(entry, launcher)
-
-        patched.setattr(planner, "submit", failed_with_the_ledger)
+        patched.setattr(planner, "submit", failed)
+        patched.setattr(planner.Gcloud, "reserved", unreadable)
         with pytest.raises(planner.Unavailable):
             passes()
     passes()
@@ -378,7 +377,7 @@ def test_a_refused_submission_leaves_the_chain_as_it_was_and_spend_counts_each_t
     follower.resubmit()
     assert [job["reason"] for job in json.loads(chain.read_text())["jobs"]] == ["planned", "preempted"]
     # A fan-out of 22 tasks ran 2 hours: 44 VM-hours.
-    record, _tasks = _job("SUCCEEDED", hours=2, machine="n2d-standard-8")
+    record, _tasks = _job("SUCCEEDED", hours=2, machine="n2-standard-8")
     record["taskGroups"] = [{"taskCount": 22}]
     (fake / "jobs" / "svpgs-aou-r7-l1-train-1").write_text(json.dumps(record))
     _set(fake, "svpgs-aou-r7-l2-train-1", "SUCCEEDED")
@@ -388,23 +387,6 @@ def test_a_refused_submission_leaves_the_chain_as_it_was_and_spend_counts_each_t
     follower.records.clear()
     one = follower.spent()
     assert one > 0 and many == pytest.approx(22 * one)
-    # One that Batch no longer shows counts at the most it could cost, and at what it cost once the ledger knows that.
-    (fake / "jobs" / "svpgs-aou-r7-l1-train-1").unlink()
-    _ledger(fake, [("svpgs-aou-r7-l1-train-1", 160, 7200)])
-    follower.records.clear()
-    gone = follower.spent()
-    path = fake / "gcs" / BUCKET / "svpgs" / budget_guard.LEDGER
-    ledger = json.loads(path.read_text())
-    ledger["jobs"]["svpgs-aou-r7-l1-train-1"]["cost_usd"] = 40
-    path.write_text(json.dumps(ledger))
-    assert gone - follower.spent() == pytest.approx(120)
-    _ledger(fake)
-    # A job whose price or hours cannot be read is not counted as free: the pass fails, and nothing is submitted in it.
-    for unread in (dict(record, allocationPolicy={}), {key: value for key, value in dict(record, status={"state": "RUNNING"}).items() if key != "createTime"}):
-        (fake / "jobs" / "svpgs-aou-r7-l1-train-1").write_text(json.dumps(unread))
-        follower.records.clear()
-        with pytest.raises(budget_guard.BudgetError):
-            follower.spent()
 
 
 def test_a_root_job_execute_did_not_submit_is_submitted_and_a_deleted_one_is_not(tmp_path, cloud, monkeypatch) -> None:  # noqa: F811

@@ -27,7 +27,6 @@ from typing import Any, Iterator, Mapping, Sequence
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, NDArray
-from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import tree_digest
 from sv_pgs.config import TraitType
@@ -40,6 +39,7 @@ from sv_pgs.fast_scoring import (
     GeneticScores,
     ScoringModel,
     ScoringPlan,
+    posterior_predictive_probability,
     score_genetic,
     score_linear_predictor,
 )

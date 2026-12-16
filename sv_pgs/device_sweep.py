@@ -400,7 +400,7 @@ def sweep_piece(
     ``residual`` r (n), which lies in the projected space, so Xp_P' r = X_P' M r (M r = r for a 0/1 mask);
     the per-member arrays are the piece's own slices, and ``pieces`` (width x 3) receives each member's KL term,
     ||x_j||^2 v_j and the terms' sizes. ``model``, ``metric`` (the weights' key: a binary model's Grams belong to one
-    set of site weights) and ``members`` (the piece's member indices, host, in sweep order) name each panel for
+    set of Polya-Gamma weights) and ``members`` (the piece's member indices, host, in sweep order) name each panel for
     the Gram cache. With ``panels`` (``CodePanels``) the panel products read the codes and ``decode`` runs only to
     build a Gram the cache does not hold."""
     kernel = _kernel(cupy)
