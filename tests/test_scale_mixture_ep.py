@@ -1510,6 +1510,34 @@ def test_a_joint_step_halved_with_no_certified_value_at_rho_hat_moves_its_weight
     assert any(" (x and weights) " in line and line.endswith((": accepted", ": refused")) for line in trials), "\n".join(trials)
 
 
+def test_the_density_sums_to_one_however_large_its_coefficients():
+    # Two neighbouring nodes share the mass and every other lies 2e6 or more below them, so the log weights and their log
+    # sum are of the size of 1e7. Rounded at that size, the density summed to one only to 1e-10.
+    prior, cavity = _problem(variant_count=40, seed=48, node_count=10)
+    bowl = -1e6 * np.square(np.arange(10) - 4.5)
+    log_weights = np.concatenate([np.tile(bowl - bowl.mean(), prior.class_count), np.zeros(prior.scale_size)])
+    coefficients = np.linalg.lstsq(prior.coefficient_map, log_weights, rcond=None)[0]
+    density = np.exp(class_log_density(prior, coefficients))
+    np.testing.assert_allclose(density[:, 4:6], 0.5, rtol=1e-6)
+    np.testing.assert_allclose(density.sum(axis=1), 1.0, rtol=0.0, atol=10 * engine._EPSILON)
+    # Every other weight is 0 in double precision, so the curvature along a direction d of the log weights is exactly
+    # (d_4 - d_5)^2 (sum_j r_j (1 - r_j) - p / 4), r_j the share of node 4 in variant j's likelihood: none along a constant
+    # or along the bowl itself, where the lost digits showed curvature of either sign.
+    hessian = _data_objective(prior, coefficients, cavity, _WORKING_BYTES).hessian
+    variance = np.exp(prior.log_variance_offset[:, None] + prior.log_variance_grid[None, 4:6])
+    ratio = 1.0 + variance * cavity.precision[:, None]
+    log_likelihood = 0.5 * np.square(cavity.shift)[:, None] * variance / ratio - 0.5 * np.log(ratio)
+    share = 1.0 / (1.0 + np.exp(log_likelihood[:, 1] - log_likelihood[:, 0]))
+    for position, rows in enumerate(prior.class_rows):
+        block = hessian[10 * position : 10 * (position + 1), 10 * position : 10 * (position + 1)]
+        between = np.sum(share[rows] * (1.0 - share[rows])) - 0.25 * rows.shape[0]
+        rounding = 100 * rows.shape[0] * engine._EPSILON
+        for direction in (np.ones(10), bowl / np.max(np.abs(bowl)), np.arange(10) / 9.0):
+            exact = (direction[4] - direction[5]) ** 2 * between
+            assert abs(direction @ block @ direction - exact) <= rounding + 1e-6 * abs(exact)
+        assert between < -1e-3
+
+
 def test_total_curvature_is_the_fixed_cavity_curvature_for_independent_effects():
     prior, cavity = _problem(variant_count=40, seed=48, node_count=10)
     coefficients = _hyperparameters(prior, 49).coefficients
@@ -1975,7 +2003,7 @@ def test_the_moving_rows_kernel_is_the_log_sum_exp_of_the_kernel_terms():
     steps = np.array([-40.0, -2.0, -0.3, 0.0, 0.7, 3.0, 40.0])
     log_density = generator.normal(size=(steps.shape[0], grid.shape[0]))
     log_density[:, :3] = -np.inf
-    log_density -= engine._log_sum_exp(log_density, axis=1, keepdims=True)
+    log_density = engine._log_normalized(log_density, axis=1)
     rows = 40
     log_scales = generator.normal(scale=2.0, size=rows)
     slopes = generator.normal(scale=3.0, size=rows)
@@ -2039,7 +2067,7 @@ def test_the_objective_rows_linear_sum_is_the_log_form():
     grid = np.linspace(-9.0, 4.0, 23)
     log_density = generator.normal(size=grid.shape[0])
     log_density[:3] = -np.inf
-    log_density -= float(engine._log_sum_exp(log_density, axis=0))
+    log_density = engine._log_normalized(log_density, axis=0)
     density = np.exp(log_density)
     rows = 40
     log_scales = generator.normal(scale=2.0, size=rows)
@@ -2667,25 +2695,29 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
     np.testing.assert_array_equal(solved[-1], start.coefficients)
 
 
-def test_a_refused_release_is_on_the_fit_s_record(monkeypatch):
-    """The plan frees one penalty weight, and the move has no fixed point: the fit ends where it stood, and its course says
-    which weights were tried and which release was taken back."""
+@pytest.mark.parametrize("edge", [False, True], ids=["release", "edge"])
+@pytest.mark.parametrize("promised, left", [(3.0, 3.0), (-0.9, 0.0)], ids=["gain", "loss"])
+def test_a_refused_move_of_a_weight_that_nothing_judged_leaves_its_promise_open(monkeypatch, edge, promised, left):
+    """The plan frees one penalty weight, or moves it to its edge, and nothing else has a gain. The move has no fixed
+    point, so its promised gain was never measured: the fit ends where it stood, but uncertified, with that gain left. A
+    promised loss takes nothing off."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
-    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
+    first = 0.0 if edge else np.inf
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), first))
     size, moved = start.coefficients.size, []
 
     def fixed_points(hyperparameters):
-        moved.append(np.isfinite(hyperparameters[0].log_smoothing[0]))
+        moved.append(hyperparameters[0].log_smoothing[0] != first)
         return [None if moved[-1] else FixedPoint(
             cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
             precision_norm=lambda direction: 0.0, effective_effects=0.0,
         )]
 
-    def step(_prior, hyperparameters, *arguments, held_edges, **keywords):
-        moves = 0 not in held_edges
-        weights = np.where((np.arange(start.log_smoothing.size) == 0) & moves, 0.0, np.inf)
+    def step(_prior, hyperparameters, *arguments, held_edges, held_finite, **keywords):
+        moves = 0 not in (held_finite if edge else held_edges)
+        weights = np.where((np.arange(start.log_smoothing.size) == 0) & moves, np.inf if edge else 0.0, first)
         return engine.HyperStep(
-            hyperparameters=replace(hyperparameters, log_smoothing=weights), evidence=3.0 if moves else 0.0, evidence_error=0.0,
+            hyperparameters=replace(hyperparameters, log_smoothing=weights), evidence=promised if moves else 0.0, evidence_error=0.0,
             smoothing_gradient=0.0, stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
         )
 
@@ -2700,9 +2732,10 @@ def test_a_refused_release_is_on_the_fit_s_record(monkeypatch):
     ))
     course = engine.Course()
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course])
-    assert course.tried == {block.name for block in prior.smoothing_blocks} and course.refused == {prior.smoothing_blocks[0].name}
-    assert sum(moved) == 1 and np.isposinf(fit.hyperparameters.log_smoothing[0])
+    assert course.tried == {block.name for block in prior.smoothing_blocks} and course.refused == (set() if edge else {prior.smoothing_blocks[0].name})
+    assert sum(moved) == 1 and fit.hyperparameters.log_smoothing[0] == first
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
+    assert fit.remaining_gain == left and fit.certified == (left == 0.0)
 
 
 def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):

@@ -598,7 +598,7 @@ def initial_hyperparameters(prior: ScaleMixturePrior, mean_variance: float | Non
     return MixtureHyperparameters(coefficients=coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
 
 
-def _log_sum_exp(values: F64Array, axis: int, keepdims: bool = False) -> F64Array:
+def _log_sum_exp(values: F64Array, axis: int) -> F64Array:
     """log sum exp over ``axis``, shifted by the largest term (-inf where every term is -inf). scipy's logsumexp
     computes the same, but its array-API dispatch costs ~0.2 ms a call, which the line integrals' ~10^5 evaluations
     of the data value per hyper step turned into most of its time [sim-only: 131 of 192 s]."""
@@ -607,8 +607,15 @@ def _log_sum_exp(values: F64Array, axis: int, keepdims: bool = False) -> F64Arra
     shifted = values - shift
     np.exp(shifted, out=shifted)
     with np.errstate(divide="ignore"):
-        total = np.log(np.sum(shifted, axis=axis, keepdims=True)) + shift
-    return total if keepdims else np.squeeze(total, axis=axis)
+        return np.squeeze(np.log(np.sum(shifted, axis=axis, keepdims=True)) + shift, axis=axis)
+
+
+def _log_normalized(log_weights: F64Array, axis: int) -> F64Array:
+    """``log_weights`` less their log sum over ``axis``. The largest is taken out first: a log sum as large as
+    the weights is rounded at that size, the density then misses one by as much, and the Hessian's diag(pi) - pi pi'
+    reads that as curvature of either sign."""
+    log_weights = log_weights - np.max(log_weights, axis=axis, keepdims=True)
+    return log_weights - np.log(np.sum(np.exp(log_weights), axis=axis, keepdims=True))
 
 
 @dataclass(frozen=True)
@@ -669,8 +676,7 @@ def _density_and_scale(prior: ScaleMixturePrior, coefficients: F64Array) -> tupl
 
 def class_log_density(prior: ScaleMixturePrior, coefficients: F64Array) -> F64Array:
     """log pi_ck = eta_ck - log sum_m e^eta_cm: the lattice mass of node k (C x K); the uniform weight h cancels."""
-    log_weights, _scale = _density_and_scale(prior, coefficients)
-    return log_weights - _log_sum_exp(log_weights, axis=1, keepdims=True)
+    return _log_normalized(_density_and_scale(prior, coefficients)[0], axis=1)
 
 
 def without_annotations(prior: ScaleMixturePrior) -> ScaleMixturePrior:
@@ -3210,8 +3216,7 @@ def _lines(
         log_density_of = {}
         totals = {}
         for column, steps in steps_of.items():
-            log_weights = density[None] + steps[:, None, None] * density_steps[column][None]
-            log_density_of[column] = log_weights - _log_sum_exp(log_weights, axis=2, keepdims=True)
+            log_density_of[column] = _log_normalized(density[None] + steps[:, None, None] * density_steps[column][None], axis=2)
             totals[column] = -(penalty + steps * penalty_slopes[column] + 0.5 * np.square(steps) * penalty_curvatures[column])
         xp = _DEVICE.get()
 
@@ -3810,7 +3815,10 @@ def _evidence_once(
     complement = _null_complement(null_basis)
     # F - P is at most the data objective's ceiling (Z_j <= sup l_j for every prior), so an objective above it owes the
     # rest to the anchor's quadratic alone. Where S + C is indefinite the quadratic has no upper bound, and the ascent
-    # from such a point runs outwards without end: it is left there.
+    # from such a point runs outwards without end: it is left there. The point is refused below either way, so this only
+    # saves steps: 25 fits of 300 people and 200 or 400 variants [sim-only] gave the same results bit for bit without
+    # it, but their ascents took 160,425 steps instead of 49,567. The counts hold for one processor: on another, the
+    # rounding of a long ascent differs, and one of these fits took 9,346 steps instead of 7,686.
     refused = np.inf if prior.anchor is None else _data_ceiling(cavity) + tolerance
     # V's determinant terms move with x at first order: an inexact x-hat with decrement d moves V by up to
     # sqrt(c'(-H)^-1 c) sqrt(2 d) / 2, c their x-gradient. The inner tolerance tightens until that is below ``tolerance``.
@@ -5212,6 +5220,11 @@ def fit_hyperparameters(
     # The blocks a model's hyper step moved to their edge and the joint trial refused at its own fixed point: its
     # next hyper steps keep them finite (``hyper_step``'s ``held_finite``).
     refused_edges: list[set[int]] = [set() for _model in range(count)]
+    # The gain promised by refused moves of a weight from or to its edge that had no certified value to judge them by.
+    # Later plans hold those blocks, so their gain no longer contains it, and nothing has shown that it is not there.
+    # A promise is for all its step moved, and a later plan may still gain a part of it elsewhere: the sum can then count
+    # that part twice, which can only refuse a certificate.
+    unjudged = [0.0] * count
     # Each model's last evaluated hyper step: the certificate an uncertified return at the family's boundary reports.
     last_steps: list[HyperStep | None] = [None] * count
     # The realized gains of each model's consecutive accepted inner steps at its current weights (``_State.tail``).
@@ -5297,6 +5310,19 @@ def fit_hyperparameters(
         newton = _newton_b(prior, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
         return _halved_reach(float(newton.gradient @ (newton.allowed.T @ segment)), predicted, fraction)
 
+    def refuse_release(model: int, freed: MixtureHyperparameters, promised: float) -> None:
+        """The model returns to the state its release left, and these blocks are not freed again; ``promised`` is the
+        gain that nothing judged (``unjudged``)."""
+        anchor = anchors[model]
+        assert anchor is not None
+        blocks = frozenset(int(position) for position in np.flatnonzero(np.isfinite(freed.log_smoothing) & ~np.isfinite(anchor[0].log_smoothing)))
+        refused_releases[model].add(blocks)
+        courses[model].refused.update(names[position] for position in blocks)
+        unjudged[model] += max(promised, 0.0)
+        hyperparameters[model], points[model], corrections[model], states[model] = anchor[:4]
+        anchors[model], radii[model], displaced[model] = None, None, True
+        inner_gains[model] = anchor_gains[model]
+
     def settle_release(model: int) -> None:
         """x polished at the freed weights: the release stands where its certified V is above the state's it left by
         more than the tolerance and both errors (``_rises``; its realized gain measured against the step's prediction);
@@ -5304,7 +5330,7 @@ def fit_hyperparameters(
         anchor = anchors[model]
         assert anchor is not None
         departures[model] = None
-        anchor_hyperparameters, anchor_point, anchor_correction, anchor_state, predicted = anchor
+        anchor_state, predicted = anchor[3:]
         polished_state = states[model]
         if polished_state is None:
             realized, resolution = -np.inf, np.inf
@@ -5316,17 +5342,11 @@ def fit_hyperparameters(
             realized = polished_state.value - anchor_state.value
             resolution = polished_state.error + anchor_state.error
         remainders[model] = abs(realized - predicted) if np.isfinite(realized) else np.inf
-        anchors[model] = None
         if polished_state is not None and _rises(realized, resolution, polished_state, tolerance):
-            states[model] = replace(polished_state, polished=True)
+            anchors[model], states[model] = None, replace(polished_state, polished=True)
             progressed(model)
             return
-        blocks = frozenset(int(position) for position in np.flatnonzero(np.isfinite(hyperparameters[model].log_smoothing) & ~np.isfinite(anchor_hyperparameters.log_smoothing)))
-        refused_releases[model].add(blocks)
-        courses[model].refused.update(names[position] for position in blocks)
-        hyperparameters[model], points[model], corrections[model], states[model] = anchor_hyperparameters, anchor_point, anchor_correction, anchor_state
-        displaced[model], radii[model] = True, None
-        inner_gains[model] = anchor_gains[model]
+        refuse_release(model, hyperparameters[model], predicted if polished_state is None else 0.0)
 
     def end_walk(model: int, step: HyperStep | None, newton_decrement: float, reason: str) -> None:
         """The model ends uncertified with its refusal, at the state a provisional walk left where it has one.
@@ -5389,14 +5409,14 @@ def fit_hyperparameters(
         tightened where they, not the decision's fixed part, stop it.
 
         remaining = predicted + fixed + S, with fixed the model's measured remainder at its last whole joint trial
-        and S the resolvable pieces: the polish's remaining tail, the state's certified V error, the step's, and the
-        weights' remaining gain. The tail can fall through more inner steps, so it is never treated as fixed. Where
+        and the gain nothing judged (``unjudged``), and S the resolvable pieces: the polish's remaining tail, the state's
+        certified V error, the step's, and the weights' remaining gain. The tail can fall through more inner steps, so it is never treated as fixed. Where
         predicted + fixed < tolerance < remaining, every piece is scaled by theta = M / S, M = tolerance - predicted -
         fixed (no fixed shares): each V is re-certified to theta times its
         error (``_outer_state`` and ``HyperStep.resolve``: more directions integrated exactly) and the weights' bound
         is tightened to theta times their gain (``HyperStep.tighten``), and the certificate is read again. A piece
         that cannot reach its share stays as measured, so a decision fails only on what no resolution removes."""
-        fixed = remainders[model]
+        fixed = remainders[model] + unjudged[model]
         predicted = step.evidence - state.value
         pieces = (state.tail, state.error, step.evidence_error, step.stationarity_gain)
         resolvable = float(sum(pieces))
@@ -5687,13 +5707,8 @@ def fit_hyperparameters(
                 assert entry.step is not None
                 trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
                 if trial_point is None:
-                    anchor_hyperparameters, anchor_point, anchor_correction, anchor_state, _predicted = anchors[model]
-                    blocks = frozenset(int(position) for position in np.flatnonzero(np.isfinite(trial.log_smoothing) & ~np.isfinite(anchor_hyperparameters.log_smoothing)))
-                    refused_releases[model].add(blocks)
-                    courses[model].refused.update(names[position] for position in blocks)
-                    hyperparameters[model], points[model], corrections[model], states[model] = anchor_hyperparameters, anchor_point, anchor_correction, anchor_state
-                    anchors[model], radii[model], pending[model] = None, None, None
-                    inner_gains[model] = anchor_gains[model]
+                    refuse_release(model, trial, entry.predicted)
+                    pending[model] = None
                     continue
                 hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
                 displaced[model], radii[model] = False, None
@@ -5763,7 +5778,7 @@ def fit_hyperparameters(
                             iterations[model] += 1
                             progressed(model)
                             continue
-                        measured = entry.predicted + remainders[model] + state.tail + state.error + entry.step.evidence_error + entry.step.stationarity_gain
+                        measured = entry.predicted + remainders[model] + unjudged[model] + state.tail + state.error + entry.step.evidence_error + entry.step.stationarity_gain
                         if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance:
                             # The plan could not certify only because the model's remainder was unmeasured, and this whole
                             # trial measured it: with it the certificate holds at the state (the predicted gain, the
@@ -5793,7 +5808,7 @@ def fit_hyperparameters(
                         # whole-trial certificate's terms).
                         fraction_remaining = (
                             max(segment_reach(model, entry.step.hyperparameters.coefficients - hyperparameters[model].coefficients, entry.fraction, gain), 0.0)
-                            + resolution + state.tail + entry.step.evidence_error + entry.step.stationarity_gain
+                            + unjudged[model] + resolution + state.tail + entry.step.evidence_error + entry.step.stationarity_gain
                         )
                         # (Not from a blended halving: its trial is off the segment at rho-hat that this bound reads.)
                         if state.polished and whole_uncertifiable[model] and not entry.blended and fraction_remaining <= tolerance:
@@ -5828,6 +5843,8 @@ def fit_hyperparameters(
                 }
                 newly_refused_edge = bool(edged - refused_edges[model])
                 refused_edges[model] |= edged
+                if newly_refused_edge and np.isneginf(gain):
+                    unjudged[model] += max(entry.predicted, 0.0)
                 longer = fraction * float(np.linalg.norm(segment)) > _HALF_PRECISION * (1.0 + float(np.max(np.abs(hyperparameters[model].coefficients))))
                 # A halving at rho-hat tends to (x_k, rho-hat) as the fraction falls, not to the certified state, so where
                 # one has no certified value no shorter one need have any: on the whole-genome fits [real, aou-ws6

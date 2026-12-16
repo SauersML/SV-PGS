@@ -3397,9 +3397,12 @@ def _searched_fit(
     component_count = np.ones(model_count, dtype=np.int64)
     components: tuple[tuple[F64Array, F64Array], ...] = ()
     member_mean = component_weights = None
+    noise = np.asarray(fixed_points.noise, dtype=np.float64)
     binary_parts: tuple = ()
     if mixture is not None:
         member_mean, components, component_weights, binary_parts = mixture.mean, mixture.components, mixture.weights, mixture.binaries
+        # The residual variance of the mixture: each component's own at its weight, as its mean and draws are.
+        noise = np.sum(mixture.weights * np.array(mixture.component_noises), axis=0)
         mean_move, noise_gains = mixture.mean_move, mixture.noise_gain
         component_count = mixture.counts
         unresolved = unresolved + mixture.unresolved
@@ -3419,7 +3422,7 @@ def _searched_fit(
     digests = np.stack([
         state_digest(
             [returned_mean[:, model], hyperparameters[model].coefficients, np.atleast_1d(hyperparameters[model].log_smoothing),
-             np.array([float(fixed_points.noise[model])])]
+             np.array([float(noise[model])])]
             + [part[:, model] for shift, omega in components for part in (shift, omega)]
             + ([] if component_weights is None else [component_weights[:, model]])
             + ([] if covariate_coefficients is None else [covariate_coefficients[:, model]])
@@ -3443,7 +3446,7 @@ def _searched_fit(
         covariate_coefficients=covariate_coefficients,
         working_bytes=int(working_bytes),
         hyperparameters=hyperparameters,
-        noise_variance=fixed_points.noise,
+        noise_variance=noise,
         certificate=FitCertificate(
             remaining_gain=np.array([fit.remaining_gain for fit in fits]) * withheld,
             newton_decrement=np.array([fit.newton_decrement for fit in fits]) * withheld,
