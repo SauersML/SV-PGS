@@ -2107,11 +2107,6 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
     check_exportable(compared)
 
 
-def _single_model_batches(model_bytes, host_bytes):
-    """Give the dry run several production-shaped score batches without reducing the scorer's working memory."""
-    return [range(position, position + 1) for position in range(len(model_bytes))]
-
-
 def _postfit_outputs(directory: Path) -> dict[str, bytes | dict[str, np.ndarray]]:
     """The step's public outputs, comparing gzip's table bytes, not its wall-clock header, and NPZ's arrays."""
     outputs = {}
