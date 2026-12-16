@@ -26,12 +26,13 @@ import pytest
 
 from sv_pgs import workspace_pipeline
 from sv_pgs.run_mirror import push, restore
+from sv_pgs.units import RECORD
 from sv_pgs.workspace_pipeline import COMPLETE_FILE, KEY_FILE, STEP_NAMES, WorkspaceConfig, run_pipeline
 from tests.directory_remote import DirectoryRemote
 from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, _single_model_batches, make_workspace
 
 BOOKKEEPING = ("batches",)
-"""The score and effects steps' committed batches (``postfit_checkpoint``): restart state whose records carry a fresh
+"""The score and effects steps' batches (``sv_pgs.units``): restart state whose records carry a fresh
 generation each time they are written, not an output; the step's outputs are assembled from them and compared."""
 HANDOFF = ("fit_key", "model_files")
 """What the mirror adds to a fit step's model record as it pushes it (``run_mirror._push_partial``): the key the model
@@ -186,8 +187,8 @@ def test_a_step_stopped_part_way_and_started_again_makes_an_uninterrupted_run_s_
 
 @pytest.mark.parametrize("step,where,payload", [("score", "bindings.predict", "predictions.npz"), ("effects", "variant_effects", "*.tsv.gz")])
 def test_an_interrupted_assembly_opens_no_model_and_a_damaged_batch_alone_is_made_again(whole, step, where, payload) -> None:
-    """The step stopped after its last batch, its own tables half written; then the same with one batch's file damaged at
-    its size, under its completion record."""
+    """The step stopped after its last batch, its own tables half written; then the same with one batch's file cut
+    short, under its record."""
     partial = whole.run / f"{step}.partial"
     expected = {name: value for name, value in whole.outputs.items() if name.split("/")[0] == step}
     for damaged in (False, True):
@@ -198,8 +199,8 @@ def test_an_interrupted_assembly_opens_no_model_and_a_damaged_batch_alone_is_mad
             if path.is_file() and path.name != KEY_FILE:
                 path.write_bytes(b"interrupted assembly")
         if damaged:
-            batch = next(path for record in sorted(partial.glob("batches/*/complete.json")) for path in sorted(record.parent.glob(payload)))
-            batch.write_bytes(bytes([batch.read_bytes()[0] ^ 1]) + batch.read_bytes()[1:])
+            batch = next(path for record in sorted(partial.glob(f"batches/*/{RECORD}")) for path in sorted(record.parent.glob(payload)))
+            batch.write_bytes(batch.read_bytes()[:-1])
         whole.through(step)
         assert whole.calls.made[where] == damaged and bool(whole.calls.made["bindings.load_model"]) == damaged
         _assert_same(_outputs(whole.run, (step,)), expected)

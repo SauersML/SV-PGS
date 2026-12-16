@@ -1,6 +1,6 @@
 """What each workspace step and each restart unit holds on synthetic inputs, against what its version held when recorded.
 
-A key holds a version and no source (``workspace_pipeline.STEP_VERSIONS``, ``restart_store.UNIT_VERSIONS``), so a step or
+A key holds a version and no source (``workspace_pipeline.STEP_VERSIONS``, ``units.UNIT_VERSIONS``), so a step or
 unit that came out otherwise under the same version would have an earlier run's read as its own. ``python -m
 tests.test_step_outputs`` records them again; its difference then shows which arrays the raised versions changed. The
 measurement model is the real one; the fit step's is the tests' stand-in, whose models the later steps read. The run is of
@@ -26,7 +26,7 @@ from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import CodeArray, open_column
 from sv_pgs.fit_model import FitRequest, fit
-from sv_pgs.restart_store import MANIFEST, UNIT_VERSIONS, RestartStore
+from sv_pgs.units import RECORD, UNIT_VERSIONS
 from sv_pgs.workspace_pipeline import COMPLETE_FILE, KEY_FILE, STEP_NAMES, STEP_VERSIONS, WorkspaceConfig, run_pipeline, workspace_bindings
 from tests.test_full_data_fit import _store
 from tests.test_genotype_statistics import _cpu_budget
@@ -42,7 +42,7 @@ MEASUREMENT = (
 def _arrays(directory: Path, of_the_run: Sequence[str]) -> Iterator[tuple[str, np.ndarray]]:
     """Every array under a step's output, a text file as its words without those ``of_the_run`` (its directory, its keys, and
     the digests of its floats, which another processor rounds otherwise);
-    not the stand-in's models (``model.pickle``), nor the checkpoints (``batches``) the step's own files are made from."""
+    not the stand-in's models (``model.pickle``), nor the ``batches`` the step's own files are made from."""
     for path in sorted(path for path in directory.rglob("*") if path.is_file()):
         name = path.relative_to(directory).as_posix()
         if name.startswith("batches/"):
@@ -116,8 +116,10 @@ def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
         patch.setattr(stage2_wiring, "fit_full_data", lambda *arguments, **options: (_ for _ in ()).throw(InterruptedError))
         with pytest.raises(InterruptedError):
             fit(request)
-    restart = RestartStore(directory / "restart")
-    return {kind: {name: _described(array) for path, _record in restart.units(kind) for name, array in _arrays(path, ()) if name != MANIFEST} for kind in ("stage0", "farfield", "band")}
+    return {
+        kind: {name: _described(array) for name, array in _arrays(directory / "restart" / "model0" / kind, ()) if name != RECORD}
+        for kind in ("stage0", "farfield", "band")
+    }
 
 
 def _check(recorded: dict[str, Any], found: dict[str, dict[str, list[Any]]], versions: dict[str, int]) -> None:

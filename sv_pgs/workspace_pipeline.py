@@ -131,7 +131,6 @@ from sv_pgs.output_tables import (
     write_tables,
 )
 from sv_pgs.phase_timer import GB, timing
-from sv_pgs.postfit_checkpoint import BatchCheckpoint
 from sv_pgs.probability_calibration import FrozenCalibration
 from sv_pgs.sample_crosswalk import ABSENT_COLUMN, SampleCrosswalk, source_columns_for_store_samples, store_research_ids
 from sv_pgs.sample_ids import ResearchId
@@ -160,8 +159,7 @@ from sv_pgs.store_converter import (
 from sv_pgs.store_rows import StoreRowReader
 from sv_pgs.sv_fusion import MINIMUM_PAIRING_Z, MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, is_sequence_allele, variant_class_and_length
-from sv_pgs.fit_checkpoint import checkpoint_timings
-from sv_pgs.restart_store import RestartStore
+from sv_pgs.units import Unit, empty, facts
 from sv_pgs.warm_seeds import Seed, read_seeds
 
 LOGGER = logging.getLogger(__name__)
@@ -169,7 +167,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 1, "store": 2, "store of truth_calls": 2, "phenotypes of diseases": 1, "phenotypes of traits": 1, "cohort": 1,
-    "measurement": 2, "direct_sv": 3, "fit": 12, "score": 2, "report": 4, "effects": 4, "export": 2,
+    "measurement": 2, "direct_sv": 3, "fit": 13, "score": 2, "report": 4, "effects": 4, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
@@ -187,8 +185,10 @@ STRUCTURAL_PART = "structural"
 genetic score the score step writes beside the model's own for the effects step's variance decomposition."""
 COMPLETE_FILE = "_COMPLETE.json"
 RESTART_DIRECTORY = "restart"
-"""The run's restart units, restart/<arm>/ (``restart_store``), beside its steps and in none of them: a fit step
-set aside keeps its Stage 0, band, codes and completed models (``_fit_step``)."""
+"""What a stopped fit goes on from, restart/<arm>/ (``units``), beside the run's steps and in none of them: a fit step
+set aside keeps its Stage 0, band, codes and finished models (``_fit_step``)."""
+BATCHES = "batches"
+"""The folder of a score or effects step's units (``_batch``)."""
 KEY_FILE = "_KEY"
 REGIONS_DIRECTORY = "regions"
 """The run directory's directory of its regions' runs (``WorkspaceConfig.fit_regions``), one directory each by name."""
@@ -3294,7 +3294,7 @@ def _fit_models(
 ) -> None:
     """Fit what ``records`` lacks of each of ``arms``, and add it there. An arm is one request, so that models with the same
     training rows and covariates share their store passes; each trait's models are then saved in a directory of their own. A
-    stopped fit goes on from the arm's restart store, outside this step's directory; work/<arm> is only its scratch."""
+    stopped fit goes on from restart/<arm>, outside this step's directory; work/<arm> is only its scratch."""
     names, opened = cohort.trait_names, time.perf_counter()
     with DosageStore.open(_final_store(run)) as store:
         reliability = _fitted_reliability(run, store)
@@ -3303,7 +3303,7 @@ def _fit_models(
             raise ValueError("the saved models were fitted on another store or with other filters than this run's.")
         timing("fit_open", time.perf_counter() - opened)
         for arm in arms:
-            root, work, restart = directory / "models" / arm, directory / "work" / arm, run.config.run_directory / RESTART_DIRECTORY / arm
+            root, work = directory / "models" / arm, directory / "work" / arm
             work.mkdir(parents=True, exist_ok=True)
             unrecorded = [trait for trait, name in enumerate(names) if name not in records[arm]]
             unsaved = [trait for trait in unrecorded if not (root / names[trait]).is_dir()]
@@ -3321,13 +3321,9 @@ def _fit_models(
                     run.bindings.save_model(root / names[trait], model_subset(fitted, own))
                 del fitted  # the whole arm's models, which the next arm's fit needs the memory of
                 LOGGER.info("workspace pipeline: the %s fit took %.2f h in this run", arm, (time.perf_counter() - started) / 3600.0)
-            timings = checkpoint_timings(restart)
             for trait in unrecorded:
-                models = cohort.trait_models(trait).tolist()
-                record = {"fit_key": key, "completed_fold_timings": [entry for entry in timings if entry["model_index"] in models]}
-                records[arm][names[trait]] = _recorded_model(run, cohort, arm, trait, root / names[trait], record, problem, offsets)
+                records[arm][names[trait]] = _recorded_model(run, cohort, arm, trait, root / names[trait], {"fit_key": key}, problem, offsets)
             _remove_own(work, directory)
-            RestartStore(restart).release()
 
 
 def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
@@ -3342,6 +3338,9 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
     own = [arm for arm in missing if run.fit_arms is None or arm in run.fit_arms]
     if own:
         _fit_models(run, directory, cohort, key, problem, records, own)
+    for arm in ARMS:
+        if len(records[arm]) == len(cohort.trait_names):
+            empty(run.config.run_directory / RESTART_DIRECTORY / arm)
     if own != missing:
         raise StepPart(f"the fit holds its arms but {[arm for arm in missing if arm not in own]}, which are another run's.")
     _remove_own(directory / "work", directory)
@@ -3457,12 +3456,18 @@ ARM_SCORES = "arm.json"
 """An arm's record in the score step's partial (``arm_scores``)."""
 
 
-def arm_scores(directory: Path, step_key: str, arm: str, traits: Sequence[str], shape: Sequence[int]) -> BatchCheckpoint:
+def _batch(directory: Path, step_key: str, **named: Any) -> Unit:
+    """The unit of what ``named`` tells in the score or effects step's ``directory``, whose key is ``step_key``. It holds individual
+    scores or per-record effects, under the same access rules as the step's own files."""
+    return Unit.named(directory / BATCHES, facts({"step": step_key, **named}))
+
+
+def arm_scores(directory: Path, step_key: str, arm: str, traits: Sequence[str], shape: Sequence[int]) -> Unit:
     """The record of one arm's scores in the score step's ``directory``, keyed by the step, the arm, its scored ``traits`` and
     the [cohort rows, models] ``shape``: the arm's batches in the order they were made, each by its traits, its traits whose
     predictions were not finite, and how many batches were tried. Written once every batch of the arm is, it is the arm's
     part of the step (ARM_PARTS): a run holding the other arm joins them from the batches it lists, with no store."""
-    return BatchCheckpoint(directory, step_key, {"arm": arm, "traits": list(traits), "shape": list(shape)}, (ARM_SCORES,))
+    return _batch(directory, step_key, arm=arm, traits=list(traits), shape=list(shape))
 
 
 def _scored_traits(run: _Run, cohort: _Cohort, arm: str) -> list[int]:
@@ -3477,13 +3482,13 @@ def _models_of(cohort: _Cohort, traits: Sequence[int]) -> list[int]:
     return [int(model) for trait in traits for model in cohort.trait_models(trait)]
 
 
-def _score_batch(directory: Path, step_key: str, cohort: _Cohort, arm: str, traits: Sequence[int]) -> BatchCheckpoint:
-    """The checkpoint in the score step's ``directory`` of one batch of ``arm``'s models, those of ``traits``: their
+def _score_batch(directory: Path, step_key: str, cohort: _Cohort, arm: str, traits: Sequence[int]) -> Unit:
+    """The unit in the score step's ``directory`` of one batch of ``arm``'s models, those of ``traits``: their
     SCORE_COLUMNS [cohort rows, models]."""
-    return BatchCheckpoint(directory, step_key, {
-        "arm": arm, "traits": [cohort.trait_names[trait] for trait in traits], "models": _models_of(cohort, traits),
-        "columns": list(SCORE_COLUMNS), "shape": [cohort.store_columns.size, len(cohort.model_names)],
-    }, ("predictions.npz",))
+    return _batch(
+        directory, step_key, arm=arm, traits=[cohort.trait_names[trait] for trait in traits], models=_models_of(cohort, traits),
+        columns=list(SCORE_COLUMNS), shape=[cohort.store_columns.size, len(cohort.model_names)],
+    )
 
 
 def _opened_store(run: _Run, needed: str) -> DosageStore:
@@ -3500,9 +3505,9 @@ def _opened_store(run: _Run, needed: str) -> DosageStore:
     return run.store
 
 
-def _score_models(run: _Run, cohort: _Cohort, arm: str, traits: Sequence[int], held: Any, checkpoint: BatchCheckpoint) -> None:
+def _score_models(run: _Run, cohort: _Cohort, arm: str, traits: Sequence[int], held: Any, unit: Unit) -> None:
     """Score ``arm``'s models of ``traits``, and the structural part of each ``with_sv`` one, from one read of the store beside
-    the arrays already ``held``, and commit them to ``checkpoint``. A score that is not finite raises NonFinitePredictions."""
+    the arrays already ``held``, and keep them as ``unit``. A score that is not finite raises NonFinitePredictions."""
     names = [cohort.trait_names[trait] for trait in traits]
     store = _opened_store(run, f"the {arm} scores of {names}")
     started = time.perf_counter()
@@ -3524,8 +3529,8 @@ def _score_models(run: _Run, cohort: _Cohort, arm: str, traits: Sequence[int], h
         raise NonFinitePredictions("the predictions are not finite.")
     predicted = time.perf_counter()
     parts = genetic[:, count:] if arm == "with_sv" else np.full((genetic.shape[0], count), np.nan)
-    with checkpoint.write() as temporary:
-        np.savez(temporary / "predictions.npz", **dict(zip(SCORE_COLUMNS, (linear[:, :count], genetic[:, :count], parts))))
+    with unit.make() as folder:
+        np.savez(folder / "predictions.npz", **dict(zip(SCORE_COLUMNS, (linear[:, :count], genetic[:, :count], parts))))
     timing("score_batch", time.perf_counter() - started, models=len(traits), load=loaded - started, predict=predicted - loaded)
 
 
@@ -3541,9 +3546,8 @@ def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm:
     joins them without the store. Each arm is batched alone, so two runs of one arm each give the same values as one of both."""
     begun = time.perf_counter()
     traits = _scored_traits(run, cohort, arm)
-    record = arm_scores(directory, step_key, arm, [cohort.trait_names[trait] for trait in traits], (cohort.store_columns.size, len(cohort.model_names)))
-    recorded = record.read()
-    plan = None if recorded is None else json.loads((recorded / ARM_SCORES).read_text(encoding="utf-8"))
+    scored = arm_scores(directory, step_key, arm, [cohort.trait_names[trait] for trait in traits], (cohort.store_columns.size, len(cohort.model_names)))
+    plan = None if scored.record() is None else json.loads((scored.place / ARM_SCORES).read_text(encoding="utf-8"))
     if plan is None:
         folders = [_fitted_model_directory(run, arm, cohort.trait_names[trait]) for trait in traits]
         sizes = [sum(path.stat().st_size for path in folder.iterdir()) for folder in folders]
@@ -3555,12 +3559,12 @@ def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm:
     reused = 0
     for batch in batches:
         names = [cohort.trait_names[trait] for trait in batch]
-        checkpoint = _score_batch(directory, step_key, cohort, arm, batch)
-        if checkpoint.read() is not None:
+        unit = _score_batch(directory, step_key, cohort, arm, batch)
+        if unit.record() is not None:
             reused += 1
         else:
             try:
-                _score_models(run, cohort, arm, batch, columns, checkpoint)
+                _score_models(run, cohort, arm, batch, columns, unit)
             except (MemoryError, NonFinitePredictions) as error:
                 if len(batch) > 1:
                     batches.extend([trait] for trait in batch)
@@ -3569,14 +3573,14 @@ def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm:
                 else:
                     invalid += names
                 continue
-        with np.load(checkpoint.path / "predictions.npz", allow_pickle=False) as arrays:
+        with np.load(unit.place / "predictions.npz", allow_pickle=False) as arrays:
             for name, values in columns.items():
                 values[:, _models_of(cohort, batch)] = arrays[name]
         made.append(names)
     outcome = {"batches": made, "invalid_predictions": invalid, "prediction_batches": len(batches) if plan is None else plan["prediction_batches"]}
     if outcome != plan:
-        with record.write() as temporary:
-            _write_json(temporary / ARM_SCORES, outcome)
+        with scored.make() as folder:
+            _write_json(folder / ARM_SCORES, outcome)
     # A run that joins arms scored in their own runs has only these lines in its score step.
     timing("score_arm", time.perf_counter() - begun, arm=arm, models=len(_models_of(cohort, traits)), batches=len(batches), reused=reused)
     return outcome
@@ -4149,12 +4153,12 @@ HANDOFF = "handoff.json"
 """An arm's handoff in the effects step's partial (``arm_handoff``)."""
 
 
-def arm_handoff(directory: Path, step_key: str, arm: str) -> BatchCheckpoint:
+def arm_handoff(directory: Path, step_key: str, arm: str) -> Unit:
     """The handoff of one arm's parts (ARM_PARTS) in the effects step's ``directory``, keyed by the
     step and the arm. The arm's run writes it last, once the arm's models, scores and effects are all in their partials, and it
     names them for a run holding the other arm to adopt (``run_mirror.adopt``): the traits whose models and records are the
     arm's in the fit's partial, and the arm's batch directories in the score step's partial and in this step's."""
-    return BatchCheckpoint(directory, step_key, {"handoff": arm}, (HANDOFF,))
+    return _batch(directory, step_key, handoff=arm)
 
 
 def _record_effects(records: _StoreRecords, scoring: Any, effects: VariantEffects, binary: bool) -> pd.DataFrame:
@@ -4192,20 +4196,19 @@ def _effects_batch(
     per-record table and its already formatted summary rows, committed together."""
     trait_name = cohort.trait_names[trait]
     table_name = f"{trait_name}.{arm}.tsv.gz"
-    checkpoint = BatchCheckpoint(directory, step_key, {"arm": arm, "trait": trait_name}, (table_name, "summary.json"))
-    saved = checkpoint.read()
-    if saved is not None:
-        return saved
+    unit = _batch(directory, step_key, arm=arm, trait=trait_name)
+    if unit.record() is not None:
+        return unit.place
     records = read_records(f"the {arm} effects of {trait_name}")
     table = records.table
-    with checkpoint.write() as temporary:
+    with unit.make() as folder:
         fitted = _checked_trait_model(run, cohort, arm, trait, _fitted_model_directory(run, arm, trait_name))
         require_scorable(fitted)
         scoring = fitted.scoring[list(fitted.model_names).index(cohort.model_names[cohort.all_rows_model(trait)])]
         effects = variant_effects(scoring, records.codes_per_unit, run.budget.host_bytes // 2)
         rows = effects.store_rows
         _record_effects(records, scoring, effects, cohort.trait_types[trait] == TraitType.BINARY).to_csv(
-            temporary / table_name, sep="\t", index=False, float_format="%.6g",
+            folder / table_name, sep="\t", index=False, float_format="%.6g",
             # gzip's fastest level: a genome's records are tens of millions of rows per table.
             compression={"method": "gzip", "compresslevel": 1},
         )
@@ -4219,27 +4222,27 @@ def _effects_batch(
                 trait_name, arm, loci, np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
                 locus_classes(classes, bins), effects.standardized_second_moment, trained * fewest_carriers(table, rows, records.sample_count),
             )
-        _write_json(temporary / "summary.json", {"tables": tables, "prior": prior is not None})
-    return checkpoint.path
+        _write_json(folder / "summary.json", {"tables": tables, "prior": prior is not None})
+    return unit.place
 
 
 def _hand_off_effects(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm: str, batch: Callable[[str, int], Path]) -> None:
     """Make ``arm``'s effects (``batch``) for the traits its scores hold, and write its handoff (``arm_handoff``)."""
     handoff = arm_handoff(directory, step_key, arm)
-    if handoff.read() is not None:
+    if handoff.record() is not None:
         return
     score_directory, score_key = run.output("score.partial"), run.keys["score"]
     traits = _scored_traits(run, cohort, arm)
     shape = (cohort.store_columns.shape[0], len(cohort.model_names))
-    recorded = arm_scores(score_directory, score_key, arm, [cohort.trait_names[trait] for trait in traits], shape).read()
-    if recorded is None:
+    recorded = arm_scores(score_directory, score_key, arm, [cohort.trait_names[trait] for trait in traits], shape)
+    if recorded.record() is None:
         raise ValueError(f"the score step's partial holds no record of the {arm} scores.")
-    plan = json.loads((recorded / ARM_SCORES).read_text(encoding="utf-8"))
+    plan = json.loads((recorded.place / ARM_SCORES).read_text(encoding="utf-8"))
     made = [batch(arm, trait) for trait in traits if cohort.trait_names[trait] not in plan["invalid_predictions"]]
-    scored = [_score_batch(score_directory, score_key, cohort, arm, [cohort.trait_names.index(name) for name in names]).path for names in plan["batches"]]
-    with handoff.write() as temporary:
-        _write_json(temporary / HANDOFF, {
-            "arm": arm, "models": list(cohort.trait_names), "score": [recorded.name, *(path.name for path in scored)],
+    scored = [_score_batch(score_directory, score_key, cohort, arm, [cohort.trait_names.index(name) for name in names]).place for names in plan["batches"]]
+    with handoff.make() as folder:
+        _write_json(folder / HANDOFF, {
+            "arm": arm, "models": list(cohort.trait_names), "score": [recorded.place.name, *(path.name for path in scored)],
             "effects": [path.name for path in made],
         })
 

@@ -46,6 +46,7 @@ from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
 from sv_pgs.output_tables import check_exportable
 from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
 from sv_pgs import workspace_pipeline
+from sv_pgs.units import RECORD
 from sv_pgs.workspace_pipeline import (
     ARMS,
     COMPLETE_FILE,
@@ -2372,10 +2373,8 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
     assert sorted(listed["models"]) == sorted(path.stem for path in (second.run_directory / "fit.partial" / "models" / ARMS[1]).glob("*.json"))
     assert adopt(unfinished.run_directory, mirror_b) is True
     batch = unfinished.run_directory / "score.partial" / "batches" / listed["score"][-1]
-    payload = next(path for path in batch.iterdir() if path.name != "complete.json")
-    damaged = bytearray(payload.read_bytes())
-    damaged[0] ^= 1
-    payload.write_bytes(damaged)
+    payload = next(path for path in batch.iterdir() if path.name != RECORD)
+    payload.write_bytes(payload.read_bytes()[1:])
     shutil.rmtree(unfinished.run_directory / "effects.partial" / "batches" / handoff.parent.name)
     assert adopt(unfinished.run_directory, mirror_b) is True
     assert payload.read_bytes() == (root / "mirror-b" / "score.partial" / "batches" / listed["score"][-1] / payload.name).read_bytes()

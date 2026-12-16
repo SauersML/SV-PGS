@@ -3,10 +3,13 @@ a new disk (https://docs.cloud.google.com/batch/docs/create-run-job-storage): ``
 ``push`` copies the run's durable state back while the driver runs and once more after it.
 
 That state is made of units, each a set of files and the record that marks them whole: a completed step's directory, what a
-partial step has finished (``_units``), the fit's restart units (``restart_store``), and the same of each region's run. A record
+partial step has finished (``_units``), what a stopped fit goes on from (``units``), and the same of each region's run. A record
 is sent after its files and removed before one of them is replaced, so a unit without a record is never restored; everything else
-is made again. A restart unit the fit released is removed from the mirror only by a disk that held that build of it (RECEIPT), so
-no job removes another's.
+is made again.
+
+An arm's restart folder is one with its copy: a restore puts it in place only when all of it is here, and a push removes from
+the copy what the folder no longer holds. A disk without the folder, new or after a restore that was cut off, removes nothing,
+and a job pushes only the folders of the arms it fits.
 
 Of a step's store that a later completed step's replaces, a restore makes only a link, where the bucket is mounted. Base mirrors
 (``Base``) of other runs, only ever read, may carry a run's steps before the fit. ``adopt`` brings in the parts of the run that
@@ -32,18 +35,14 @@ from typing import Protocol
 import google_crc32c
 
 from sv_pgs.content_identity import record_restored
-from sv_pgs.postfit_checkpoint import BATCHES, RECORD, intact
-from sv_pgs.restart_store import FORMAT, KINDS, MANIFEST, RestartStore
+from sv_pgs.units import RECORD, read_record, write_record
 from sv_pgs.workspace_pipeline import (
-    ARM_PARTS, ARMS, COMPLETE_FILE, FINISH_INPUTS, HANDOFF, KEY_FILE, REGIONS_DIRECTORY, RESTART_DIRECTORY, STEP_NAMES, arm_handoff,
+    ARM_PARTS, ARMS, BATCHES, COMPLETE_FILE, FINISH_INPUTS, HANDOFF, KEY_FILE, REGIONS_DIRECTORY, RESTART_DIRECTORY, STEP_NAMES, arm_handoff,
 )
 
 LOGGER = logging.getLogger(__name__)
 PARTIAL = ".partial"
 RESTORING = ".restoring"
-RECEIPT = ".pushed.json"
-"""In the run's restart directory: each mutable unit file's size and modification time when it was last sent or restored, and the
-build id of each mirrored unit this disk holds, which a push removes once the fit has released the unit here."""
 COMPOSE_SOURCES = 32
 """Cloud Storage's compose: at most 32 source objects into one (cloud.google.com/storage/docs/composite-objects)."""
 COMPOSING = ".composing"
@@ -487,7 +486,7 @@ def _of_chromosome(name: str, chromosome: str) -> bool:
 
 def _units(step: str, names: Iterable[str]) -> dict[str, list[str]]:
     """The units a partial ``step`` has finished among its files ``names``, as each one's files by its record: a model's by
-    models/<arm>/<trait>.json, a chromosome's by chromosomes/<chromosome>.json, and a batch's by batches/<batch>/complete.json,
+    models/<arm>/<trait>.json, a chromosome's by chromosomes/<chromosome>.json, and a batch's by batches/<batch>/_COMPLETE.json,
     unless it is hidden (still being written)."""
     names = sorted(names)
     units = {}
@@ -591,21 +590,35 @@ class PushIncomplete(RuntimeError):
 
 
 def push(run_directory: Path, remote: Remote, bases: Sequence[Base] = (), arms: Sequence[str] | None = None) -> None:
-    """Send the run's durable state that the mirror lacks: the restart units first (a completed model is the newest
+    """Send the run's durable state that the mirror lacks: the restart units first (a finished model is the newest
     progress), of ``arms`` only where given (a job that fits those arms), then the steps, but those a base carries. A
     file the driver moves away during the push (a partial renamed to its step, a step set aside, a released unit) ends
     that directory's push for this time. A unit or step whose push fails does not stop the others': the push sends the
-    rest and then raises ``PushIncomplete``."""
+    rest and then raises ``PushIncomplete``. Only a push that sent everything removes what the restart folders no longer
+    hold (``_left``), found before anything is sent: what took its place is then on the mirror."""
     failed: list[tuple[str, BaseException]] = []
+    moved: list[str] = []
 
     def failing(name: str, error: Exception) -> None:
         LOGGER.warning("run mirror: %s was not pushed (%s: %s); the push goes on", name, type(error).__name__, error)
         failed.append((name, error))
 
-    try:
-        failed.extend(_push_restart(run_directory, remote, arms))
-    except Exception as error:  # noqa: BLE001 - the restart units unlisted or their receipt unwritten: the steps go on
-        failing(RESTART_DIRECTORY, error)
+    folders = [folder for arm in arms or ARMS if (folder := run_directory / RESTART_DIRECTORY / arm).is_dir()]
+    names = {folder: remote.sizes(f"{RESTART_DIRECTORY}/{folder.name}/") for folder in folders}
+    left = _left(run_directory, [name for held in names.values() for name in held])
+    for folder in folders:
+        prefix = f"{RESTART_DIRECTORY}/{folder.name}/"
+        mirrored = _records(remote, prefix, names[folder])
+        # A finished model first: it is the fit's newest state, and Stage 0's LD store takes minutes to send.
+        for place in sorted(_places(folder), key=lambda place: (place.parent.name != "models", place)):
+            name = prefix + place.relative_to(folder).as_posix()
+            try:
+                _push_unit(remote, place, name, names[folder], mirrored.get(name))
+            except FileNotFoundError as error:
+                LOGGER.info("run mirror: %s moved during the push (%s); what took its place is pushed next time", name, error)
+                moved.append(name)
+            except Exception as error:  # noqa: BLE001 - one unit's refused or broken upload must not stop the others'
+                failing(name, error)
     references: set[str] = set()
     for step in STEP_NAMES:
         final, partial = run_directory / step, run_directory / f"{step}{PARTIAL}"
@@ -619,8 +632,9 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Base] = (), arms: 
                     references.add(carrier.reference)
             elif (partial / KEY_FILE).is_file():
                 _push_partial(remote, partial, step)
-        except FileNotFoundError as moved:
-            LOGGER.info("run mirror: %s moved during the push (%s); it is pushed next time", step, moved)
+        except FileNotFoundError as error:
+            LOGGER.info("run mirror: %s moved during the push (%s); it is pushed next time", step, error)
+            moved.append(step)
         except Exception as error:  # noqa: BLE001 - one step's failed upload must not stop the others'
             failing(step, error)
     try:
@@ -628,6 +642,9 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Base] = (), arms: 
             remote.write(reference, b"")
     except Exception as error:  # noqa: BLE001 - the regions' pushes go on
         failing(BASES, error)
+    if left and not failed and not moved:
+        remote.delete(_left(run_directory, left))
+        LOGGER.info("run mirror: removed %d restart files the fit released", len(left))
     regions = run_directory / REGIONS_DIRECTORY
     for region in sorted(regions.iterdir()) if regions.is_dir() else ():
         inside = f"{REGIONS_DIRECTORY}/{region.name}/"
@@ -717,174 +734,78 @@ def restore(
 
 
 # ---------------------------------------------------------------------------
-# The restart store
+# What a stopped fit goes on from
 # ---------------------------------------------------------------------------
 
 
-def _remote_units(names: Mapping[str, int]) -> dict[str, dict[str, int]]:
-    """The mirror's restart objects by unit, restart/<arm>/<kind>/<key>/: each unit's object names (relative to it)
-    and sizes, interrupted uploads included."""
-    units: dict[str, dict[str, int]] = {}
-    for name, size in names.items():
-        match name.split("/"):
-            case [root, arm, kind, key, *inner] if root == RESTART_DIRECTORY and kind in KINDS and key and inner:
-                units.setdefault(f"{root}/{arm}/{kind}/{key}/", {})["/".join(inner)] = size
-    return units
+def _places(folder: Path) -> list[Path]:
+    """The places of the units (``units``) in ``folder``, but not those under way or being removed."""
+    places = []
+    for place, folders, files in os.walk(folder):
+        folders[:] = [name for name in folders if not name.startswith(".")]
+        if RECORD in files:
+            places.append(Path(place))
+    return places
 
 
-def _remote_record(remote: Remote, prefix: str, held: Mapping[str, int]) -> tuple[dict, bytes] | None:
-    """The mirrored unit at ``prefix``'s manifest, parsed and as read, where the unit is whole (a sealed unit's every
-    file at its recorded size; a mutable unit's files check themselves), else None."""
-    if MANIFEST not in held:
-        return None
-    try:
-        content = remote.read(prefix + MANIFEST) or b""
-        record = json.loads(content)
-        _, _arm, kind, key = prefix.rstrip("/").split("/")
-        if record["format"] != FORMAT or record["kind"] != kind or record["key"] != key:
-            return None
-        if record["files"] is not None and any(
-            held.get(name) != size or Path(name).is_absolute() or ".." in Path(name).parts for name, size in record["files"].items()
-        ):
-            return None
-        return record, content
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return None
+def _records(remote: Remote, prefix: str, held: Mapping[str, int]) -> dict[str, bytes]:
+    """The record of each unit under ``prefix`` that is whole on the mirror, which lists ``held``, by the unit's name."""
+    named = [name.removesuffix(f"/{RECORD}") for name in held if name.startswith(prefix) and name.endswith(f"/{RECORD}")]
+    with ThreadPoolExecutor(max_workers=_cpus()) as pool:
+        found = zip(named, pool.map(lambda name: remote.read(f"{name}/{RECORD}"), named))
+        return {
+            name: raw for name, raw in found
+            if raw is not None and all(held.get(f"{name}/{file}") == size for file, size in json.loads(raw)["files"].items())
+        }
 
 
-def _read_receipt(root: Path) -> dict:
-    try:
-        return json.loads((root / RECEIPT).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+def _left(run_directory: Path, names: Iterable[str]) -> list[str]:
+    """Those of the mirror's ``names`` whose folder is not on this disk, each unit's record before its files."""
+    return sorted((name for name in names if not (run_directory / name).parent.is_dir()), key=lambda name: not name.endswith(f"/{RECORD}"))
 
 
-def _write_receipt(root: Path, receipt: dict) -> None:
-    temporary = root / f"{RECEIPT}.tmp"
-    temporary.write_text(json.dumps(receipt), encoding="utf-8")
-    os.replace(temporary, root / RECEIPT)
-
-
-def _stamp(file: Path) -> list[int]:
-    return [file.stat().st_size, file.stat().st_mtime_ns]
-
-
-def _push_restart(run_directory: Path, remote: Remote, arms: Sequence[str] | None) -> list[tuple[str, BaseException]]:
-    """Send the restart units of ``arms`` (every arm's where None) that the mirror lacks, a sealed one whole and a
-    mutable one's changed files, its manifest last; then remove each mirrored unit this disk restored or saw whole there
-    but no longer holds, where the mirror's copy is still that build (RECEIPT). Return the units whose push failed, each
-    with its error."""
-    root = run_directory / RESTART_DIRECTORY
-    if not root.is_dir():
-        return []
-    names = remote.sizes(f"{RESTART_DIRECTORY}/")
-    held, receipt = _remote_units(names), _read_receipt(root)
-    pushed = 0
-    failed: list[tuple[str, BaseException]] = []
-    units = [
-        (f"{RESTART_DIRECTORY}/{directory.name}/{kind}/{path.name}/", path, record)
-        for directory in sorted(path for path in root.iterdir() if path.is_dir() and not path.name.startswith("."))
-        if arms is None or directory.name in arms
-        for kind in KINDS for path, record in RestartStore(directory).units(kind)
-    ]
-    local = {prefix for prefix, _path, _record in units}
-    # The mutable units first: a completed model's checkpoint is the fit's newest state, and a sealed unit's push (Stage
-    # 0's LD store, minutes) must not hold it back.
-    for prefix, path, record in sorted(units, key=lambda unit: unit[2]["files"] is not None):
-        try:
-            if record["files"] is not None:
-                found = _remote_record(remote, prefix, held.get(prefix, {}))
-                if found is None:
-                    pushed += _send(remote, names, prefix.rstrip("/"), path, record["files"], MANIFEST, (path / MANIFEST).read_bytes(), parts=True)
-                receipt[prefix] = record["id"] if found is None else found[0]["id"]
-                continue
-            files = [file for file in path.iterdir() if file.is_file() and not file.name.startswith(".")]
-            for file in sorted(files, key=lambda file: file.name == MANIFEST):
-                stamp = _stamp(file)
-                if names.get(prefix + file.name) != stamp[0] or receipt.get(prefix + file.name) != stamp:
-                    remote.upload(file, prefix + file.name)
-                    receipt[prefix + file.name] = stamp
-                    pushed += 1
-            receipt[prefix] = record["id"]
-        except FileNotFoundError:
-            # Released while it was sent: its removal follows below or at the next push.
-            local.discard(prefix)
-        except Exception as error:  # noqa: BLE001 - one unit's refused or broken upload must not stop the others'
-            # The unit stays this disk's (in ``local``), so nothing of it is removed, and the next push sends it again.
-            LOGGER.warning("run mirror: restart unit %s was not pushed (%s: %s); the push goes on", prefix, type(error).__name__, error)
-            failed.append((prefix, error))
-    for prefix, objects in held.items():
-        if prefix in local or prefix not in receipt or (arms is not None and prefix.split("/")[1] not in arms):
-            continue
-        # A unit is released once what replaces it is saved (a completed model's checkpoint for its group's Stage 0), so
-        # while a unit of this push was not sent, the released ones stay on the mirror. And one that is on this disk but
-        # not whole there (``RestartStore.units`` lists whole units only) is not released.
-        if failed or (run_directory / prefix).exists():
-            local.add(prefix)
-            continue
-        try:
-            build = json.loads(remote.read(prefix + MANIFEST) or b"{}").get("id") if MANIFEST in objects else None
-            if build != receipt[prefix]:
-                LOGGER.info("run mirror: restart unit %s on the mirror is not the build this disk held; it is kept", prefix)
-                continue
-            remote.delete([prefix + MANIFEST, *(prefix + name for name in objects if name != MANIFEST)])
-            LOGGER.info("run mirror: removed restart unit %s, which the fit released", prefix)
-        except Exception as error:  # noqa: BLE001 - tried again at the next push; the rest go on
-            LOGGER.warning("run mirror: released restart unit %s was not removed (%s: %s)", prefix, type(error).__name__, error)
-            local.add(prefix)
-    # A unit the disk no longer holds is done with here, its mirrored copy removed above or not this disk's to remove.
-    for name in list(receipt):
-        unit = "/".join(name.split("/")[:4]) + "/"
-        if unit not in local and (arms is None or unit.split("/")[1] in arms):
-            del receipt[name]
-    _write_receipt(root, receipt)
-    if pushed:
-        LOGGER.info("run mirror: pushed %d restart files", pushed)
-    return failed
+def _push_unit(remote: Remote, place: Path, name: str, held: Mapping[str, int], mirrored: bytes | None) -> None:
+    """Send the unit at ``place`` to ``name`` on the mirror, whose whole unit there has the record ``mirrored``, unless it is the same."""
+    raw = (place / RECORD).read_bytes()
+    record = read_record(place)
+    if raw == mirrored or record is None:
+        return
+    # Another making of the unit: its record goes first, then the files this one does not have.
+    others = {other for other in held if other.startswith(f"{name}/") and other.removeprefix(f"{name}/") not in record["files"]}
+    remote.delete(sorted(others, key=lambda other: other != f"{name}/{RECORD}"))
+    sent = _send(remote, {other: size for other, size in held.items() if other not in others}, name, place, record["files"], RECORD, raw, parts=True)
+    LOGGER.info("run mirror: pushed %s, %d files of %s", name, sent, _gigabytes(record["files"].values()))
 
 
 def _restore_restart(run_directory: Path, remote: Remote, names: Mapping[str, int], arms: Sequence[str] | None) -> None:
-    """Every whole mirrored restart unit of ``arms`` (every arm's where None) the disk does not hold, downloaded aside, renamed
-    into place and entered in RECEIPT. One that is not whole, or changed while it was downloaded, is left behind and made again."""
-    root = run_directory / RESTART_DIRECTORY
-    receipt = _read_receipt(root)
-    pending: list[tuple[Path, Path, dict, bytes, str]] = []
-    objects: list[tuple[Remote, str, Path, int]] = []
-    for prefix, held in sorted(_remote_units(names).items()):
-        _, arm, kind, key = prefix.rstrip("/").split("/")
-        if arms is not None and arm not in arms or RestartStore(root / arm).unit(kind, key) is not None:
+    """The restart folder of each of ``arms`` (every arm's where None) that this disk does not have, with the mirror's whole
+    units. It is downloaded aside and renamed into place at the end, so the folder is here only when all of it is. A
+    unit that changed while it was downloaded is made again."""
+    for arm in arms or ARMS:
+        prefix, folder = f"{RESTART_DIRECTORY}/{arm}/", run_directory / RESTART_DIRECTORY / arm
+        held = {name: size for name, size in names.items() if name.startswith(prefix)}
+        if folder.exists() or not held:
             continue
-        found = _remote_record(remote, prefix, held)
-        if found is None:
-            LOGGER.info("run mirror: restart unit %s is not whole on the mirror; it is made again", prefix)
-            continue
-        record, content = found
-        files = record["files"] if record["files"] is not None else [
-            name for name in held if name != MANIFEST and "/" not in name and not name.startswith(".")
-        ]
-        aside = root / arm / kind / f".restoring.{key}"
+        aside = folder.with_name(f".{arm}{RESTORING}")
         if aside.exists():
             shutil.rmtree(aside)
         aside.mkdir(parents=True)
-        pending.append((aside, root / arm / kind / key, record, content, prefix))
-        objects.extend((remote, prefix + name, aside / name, held[name]) for name in files)
-    if not pending:
-        return
-    _download(objects, hashed=False)
-    for aside, target, record, content, prefix in pending:
-        if record["files"] is not None and any((aside / name).stat().st_size != size for name, size in record["files"].items()):
-            LOGGER.info("run mirror: restart unit %s changed on the mirror while it was restored; it is made again", prefix)
-            shutil.rmtree(aside)
-            continue
-        (aside / MANIFEST).write_bytes(content)
-        if target.exists():
-            # A unit the disk holds but not whole (``RestartStore.unit``): the mirror's whole one takes its place.
-            shutil.rmtree(target)
-        os.rename(aside, target)
-        receipt.update({prefix + file.name: _stamp(file) for file in target.iterdir()} if record["files"] is None else {})
-        receipt[prefix] = record["id"]
-    _write_receipt(root, receipt)
-    LOGGER.info("run mirror: restored %d restart units of %s", len(pending), _gigabytes(size for *_object, size in objects))
+        before = _records(remote, prefix, held)
+        objects = [
+            (remote, f"{name}/{file}", aside / name.removeprefix(prefix) / file, size)
+            for name, raw in before.items() for file, size in json.loads(raw)["files"].items()
+        ]
+        _download(objects, hashed=False)
+        after = _records(remote, prefix, held)
+        for name, raw in before.items():
+            place = aside / name.removeprefix(prefix)
+            if after.get(name) == raw:
+                write_record(place, raw)
+            else:
+                LOGGER.info("run mirror: %s changed on the mirror while it was restored; it is made again", name)
+                shutil.rmtree(place)
+        os.rename(aside, folder)
+        LOGGER.info("run mirror: restored %s, %d units of %s", prefix, len(before), _gigabytes(size for *_object, size in objects))
 
 
 # ---------------------------------------------------------------------------
@@ -901,19 +822,11 @@ def _step_key(run_directory: Path, step: str) -> str | None:
     return key.read_text(encoding="utf-8") if key.is_file() else None
 
 
-def _whole_batch(directory: Path) -> bool:
-    """Whether a batch directory (``postfit_checkpoint``) holds every file its record lists, at its size and digest."""
-    try:
-        return intact(directory, json.loads((directory / RECORD).read_text(encoding="utf-8"))["files"])
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return False
-
-
 def _adopt_unit(partner: Remote, held: Mapping[str, int], prefix: str, target: Path) -> bool:
     """Download the partner's objects under ``prefix`` (a directory, '/'-ended) aside, then rename them into ``target``;
-    False where the partner lists none. A ``target`` here already is left as it is, unless it is a batch its record does
-    not certify (``_whole_batch``), which is replaced."""
-    if target.exists() and not ((target / RECORD).exists() and not _whole_batch(target)):
+    False where the partner lists none. A ``target`` here already is left as it is, unless it is a batch that is not whole
+    (``read_record``), which is replaced."""
+    if target.exists() and not ((target / RECORD).exists() and read_record(target) is None):
         return True
     entries = sorted(name for name in held if name.startswith(prefix))
     if not entries:
@@ -983,27 +896,26 @@ def adopt(run_directory: Path, partner: Remote) -> bool:
     effects = run_directory / f"effects{PARTIAL}"
     for arm in ARMS:
         handoff = arm_handoff(effects, str(keys["effects"]), arm)
-        if handoff.read() is not None:
+        if handoff.record() is not None:
             continue
-        unit = handoff.path.relative_to(run_directory).as_posix()
+        unit = handoff.place.relative_to(run_directory).as_posix()
         record, content = partner.read(f"{unit}/{RECORD}"), partner.read(f"{unit}/{HANDOFF}")
         if record is None or content is None:
             LOGGER.info("run mirror: the partner's mirror holds no %s handoff yet", arm)
             return False
-        written = json.loads(record)
-        if written.get("identity") != handoff.identity or written.get("files", {}).get(HANDOFF) != {"bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()}:
-            raise ValueError(f"the partner's {arm} handoff does not match its record or this run's effects key.")
+        if json.loads(record)["facts"] != handoff.facts:
+            raise ValueError(f"the partner's {arm} handoff is of another effects key than this run's.")
         listed = json.loads(content)
         if listed.get("arm") != arm:
             raise ValueError(f"the partner's {arm} handoff names the arm {listed.get('arm')!r}.")
         try:
-            whole = _adopt_arm(run_directory, partner, arm, listed, unit, handoff.path)
+            whole = _adopt_arm(run_directory, partner, arm, listed, unit, handoff.place)
         except Exception:
             # Objects that vanish with the handoff were the partner's parts of a run it has since finished.
             if partner.read(f"{unit}/{RECORD}") is not None:
                 raise
             whole = False
-        if not whole or handoff.read() is None:
+        if not whole or handoff.record() is None:
             LOGGER.info("run mirror: the partner's %s parts are not all mirrored; nothing is finished from them yet", arm)
             return False
         LOGGER.info("run mirror: adopted the %s parts: %d models, %d score and %d effects batches", arm, len(listed["models"]), len(listed["score"]), len(listed["effects"]))

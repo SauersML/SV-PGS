@@ -30,7 +30,6 @@ from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, device_pool, meter_device
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
-from sv_pgs.restart_store import CodeCache, facts, unit_key, unit_version
 from sv_pgs.store_rows import StoreRowReader, finish
 
 
@@ -146,7 +145,7 @@ class StoreGenotypeBlockSource:
         self._broker = None
         # Each block's signed codes as a restart unit (``_iter_prepared``), on a device only.
         self._code_cache = code_cache if self._cupy is not None else None
-        self._code_keys: list[tuple[str, dict[str, str]]] | None = None
+        self._code_names: list[dict[str, str]] | None = None
         if self._cupy is not None:
             device_id = int(self._cupy.cuda.runtime.getDevice())
             self._pool = device_pool(device_id)
@@ -398,44 +397,36 @@ class StoreGenotypeBlockSource:
                 lease.release()
 
     def _iter_prepared(self, first_block: int) -> Iterator[tuple[int, CodeBlockTile]]:
-        """The blocks from ``first_block`` on from their prepared codes where every one of them is a whole restart unit
-        (``restart_store``: ``codes``, one per block, keyed by the store, the block's rows, the samples and the version of
-        the codes this class prepares), else as ``_iter_read`` reads them (Stage 0's
-        kept codes, else the store), each block missing its unit then saved as one. A restarted fit's resident set then
-        fills from the compact signed codes (``resident_codes_bytes``, 8-15 GB a device on All of Us whole-genome arms)
-        on the local disk, not from a read of the whole store (547 GB, about 20 minutes). A unit holds no device
-        placement, means or scales, so it serves either device and every tile takes its standardization from this fit's
-        Stage 0. A block's host copy lives for that block alone, charged to the ledger."""
+        """The blocks from ``first_block`` on from their prepared codes, where ``code_cache`` (``units.CodeCache``)
+        has a file for every one of them, else as ``_iter_read`` reads them, each block that misses its file then saved.
+        A restarted fit so fills its resident set from the compact codes on the local disk, not from a read of the whole
+        store. A file holds no device placement, means or scales, so it serves either device and every tile takes its
+        standardization from this fit's Stage 0. A block's host copy lives for that block alone, charged to the ledger."""
         cache = self._code_cache
-        if self._code_keys is None:
+        if self._code_names is None:
             samples = self._sample_indices if self._sample_indices is not None else np.arange(self._samples, dtype=np.int64)
-            self._code_keys = []
-            for rows in self._block_rows:
-                named = facts({"store": cache.store_key, "rows": rows, "samples": samples, "padded_samples": self._padded_samples, "source": unit_version("codes")})
-                self._code_keys.append((unit_key(named), named))
-        units = [cache.store.unit("codes", key) for key, _named in self._code_keys[first_block:]]
-        if all(unit is not None for unit in units):
+            self._code_names = cache.names(self._block_rows, samples, self._padded_samples)
+        files = [cache.file(named) for named in self._code_names[first_block:]]
+        if all(file is not None for file in files):
             self._origin = "units"
             log(f"resident genotype codes: blocks {first_block} to {len(self._block_rows) - 1} read from their prepared codes on {self._pool}")
-            for block_index, (path, _record) in zip(range(first_block, len(self._block_rows)), units):
+            for block_index, path in zip(range(first_block, len(self._block_rows)), files):
                 slot = block_index % 2
                 shape = (_aligned(int(self._block_rows[block_index].shape[0])), self._padded_samples)
-                values = np.load(path / "codes.npy", mmap_mode="r", allow_pickle=False)
+                values = np.load(path, mmap_mode="r", allow_pickle=False)
                 if values.shape != shape or values.dtype != np.dtype(np.int8):
-                    raise ValueError(f"{path}'s prepared codes are {values.shape} {values.dtype}, not {shape} int8")
+                    raise ValueError(f"{path} holds {values.shape} {values.dtype} prepared codes, not {shape} int8")
                 with self._broker.reserve(HOST, values.nbytes, "a prepared genotype-code block"):
                     self._signed[slot][:shape[0]].set(values)
                     self._cupy.cuda.get_current_stream().synchronize()
                 del values
                 yield block_index, self._uploaded(block_index, slot)
             return
-        for (block_index, tile), unit in zip(self._iter_read(first_block), units):
-            if unit is None:
-                key, named = self._code_keys[block_index]
+        for (block_index, tile), file in zip(self._iter_read(first_block), files):
+            if file is None:
                 rows = _aligned(int(self._block_rows[block_index].shape[0]))
                 with self._broker.reserve(HOST, rows * self._padded_samples, "a prepared genotype-code block"):
                     values = self._signed[block_index % 2][:rows].get()
-                    with cache.store.build("codes", key, group=cache.group, named=named, supersede=False) as directory:
-                        np.save(directory / "codes.npy", values, allow_pickle=False)
+                    cache.save(self._code_names[block_index], values)
                     del values
             yield block_index, tile

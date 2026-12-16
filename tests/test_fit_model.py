@@ -25,6 +25,7 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, OuterFit
+from sv_pgs.units import Unit
 from tests.test_dosage_store import _write_store
 
 _SAMPLES = 60
@@ -406,11 +407,12 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     completed = _StubDriver.__call__
 
     def stopped(self: _StubDriver, **arguments: Any) -> _StubFit:
-        arguments["restart"].mutable("checkpoints", arguments["checkpoint_key"], group="request", named={})
+        with Unit(arguments["work_dir"] / "restart" / "models" / "0", arguments["identity"]).make():
+            pass
         raise RuntimeError("stopped")
 
     def resumed(self: _StubDriver, **arguments: Any) -> _StubFit:
-        assert arguments["restart"].unit("checkpoints", arguments["checkpoint_key"]) is not None
+        assert arguments["restart"] is None and Unit(arguments["work_dir"] / "restart" / "models" / "0", arguments["identity"]).record() is not None
         return completed(self, **arguments)
 
     monkeypatch.setattr(_StubDriver, "__call__", stopped)
@@ -453,8 +455,8 @@ def test_the_fit_command_refuses_a_cohort_file_it_would_misread(
     assert driver.calls == [] and sorted(path.name for path in tmp_path.iterdir()) == ["changed.npz", "cohort.npz", "store"]
 
 
-def test_the_prior_form_reaches_the_driver_and_its_checkpoints(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
-    # The 2 x 2 comparison's simpler prior (annotated_prior False) is passed through to the fit, and its checkpoints
+def test_the_prior_form_reaches_the_driver_and_names_the_fit(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
+    # The 2 x 2 comparison's simpler prior (annotated_prior False) is passed through to the fit, and its models
     # never stand in for the annotation-aware prior's.
     cohort = _cohort(np.random.default_rng(1))
     fit_model.fit(_request(store_root, cohort.arguments(), tmp_path / "annotated", 11))
@@ -462,6 +464,6 @@ def test_the_prior_form_reaches_the_driver_and_its_checkpoints(tmp_path: Path, s
     fit_model.fit(request)
     annotated, simpler = driver.calls
     assert annotated["annotated_prior"] is True and simpler["annotated_prior"] is False
-    assert annotated["checkpoint_key"] != simpler["checkpoint_key"]
+    assert annotated["identity"] != simpler["identity"]
     with pytest.raises(ValueError, match="annotated_prior"):
         dataclasses.replace(request, annotated_prior=1)

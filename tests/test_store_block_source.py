@@ -57,7 +57,7 @@ def _bits(array) -> np.ndarray:
 
 
 def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A job's device arrays do not survive a preemption; the gathered codes do, as restart units (``restart_store``). A
+    """A job's device arrays do not survive a preemption; the gathered codes do, as units (``sv_pgs.units``). A
     fresh source over a store whose every block has its unit reads them, with its own means and scales, and gives
     exactly the products of the source that read the store; one block without its unit sends the whole read back to
     the store, which completes the set."""
@@ -65,16 +65,16 @@ def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_p
         pytest.skip("needs a CUDA device")
     import shutil
 
-    from sv_pgs.restart_store import CodeCache, RestartStore
+    from sv_pgs.units import CodeCache
 
     _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     selected = np.arange(_signed_store_codes(_two_half_dosage()).shape[1], dtype=np.int64)[::2]
-    cache = CodeCache(RestartStore(tmp_path / "restart"), "model0", "store contents")
+    cache = CodeCache(tmp_path / "codes", "store contents")
     first, _, _, _ = _source(tmp_path / "store", "cuda", selected)
     first._code_cache = cache
     left = cupy.asarray(np.random.default_rng(56).normal(size=(selected.size, 3)))
     expected = [cupy.asnumpy(tile.rmatmat(left)) for _, tile in first._iter_streamed(0)]
-    assert len(cache.store.units("codes")) == len(BLOCK_ROWS)
+    assert len(list(cache.folder.iterdir())) == len(BLOCK_ROWS)
     second, _, _, _ = _source(tmp_path / "store", "cuda", selected)
     second._code_cache = cache
 
@@ -86,11 +86,11 @@ def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_p
     assert len(found) == len(expected)
     for actual, reference in zip(found, expected):
         np.testing.assert_array_equal(actual, reference)
-    shutil.rmtree(cache.store.units("codes")[0][0])
+    shutil.rmtree(next(cache.folder.iterdir()))
     third, _, _, _ = _source(tmp_path / "store", "cuda", selected)
     third._code_cache = cache
     assert [cupy.asnumpy(tile.rmatmat(left)).tobytes() for _, tile in third._iter_streamed(0)] == [values.tobytes() for values in expected]
-    assert len(cache.store.units("codes")) == len(BLOCK_ROWS)
+    assert len(list(cache.folder.iterdir())) == len(BLOCK_ROWS)
 
 
 @pytest.mark.parametrize("codec", ["raw", "zstd"])

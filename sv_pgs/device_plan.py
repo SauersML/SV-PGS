@@ -240,7 +240,7 @@ class ShardedDualSource:
         samples; ``store_block_source.StoreGenotypeBlockSource``'s), or from ``codes``, the training codes
         Stage 0's pass kept (``training_codes.TrainingCodes``), which every shard reads its own rows of.
         The devices read at once, so each shard's read-ahead plans against an equal share of the host
-        memory. ``code_cache`` (``restart_store.CodeCache``) keeps each block's codes as its own unit,
+        memory. ``code_cache`` (``units.CodeCache``) keeps each block's codes as its own unit,
         whichever device reads it."""
         from sv_pgs.compute_budget import _try_import_cupy
         from sv_pgs.store_block_source import StoreGenotypeBlockSource, reduced_block_layout

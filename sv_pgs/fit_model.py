@@ -42,8 +42,8 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.progress import log
-from sv_pgs.restart_store import RestartStore, remove_tree, unit_key
 from sv_pgs.stage2_wiring import fit_models
+from sv_pgs.units import remove_tree
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
@@ -102,9 +102,8 @@ class FitRequest:
     ``training`` are [n, models], and a model's non-training targets are never read by the fit. ``log_variance_offset``
     [store records] is each record's log measurement reliability, log r^2 <= 0, the prior's variance offset (-inf: the
     record carries no signal); None takes r^2 from the store's ``quality`` column. The fit's scratch is ``work_dir``;
-    its restart units (``restart_store``: Stage 0
-    and its LD store, the band, the codes and the completed models' checkpoints) are kept in
-    ``restart_dir``, by default ``work_dir`` itself, which a caller places outside any directory an edit can set aside
+    what a restart goes on from (``units``: Stage 0 and its LD store, the band, the codes and the finished models) is kept in
+    ``restart_dir``, by default ``work_dir``/restart, which a caller places outside any directory an edit can set aside
     (``workspace_pipeline``'s fit step: the run's restart/<arm>). ``seeds`` (one per model, None for a model without one;
     ``warm_seeds``) are earlier fits whose state a model's empirical Bayes starts from, and each seeded model's
     certificate notes its seed; they move only where it starts, so the problem's digest leaves them out, while the fit's
@@ -269,15 +268,14 @@ def request_problem(request: FitRequest) -> str:
 
 
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
-    """What a completed model's checkpoint is the fit of, as named digests (``restart_store``'s facts): the
-    package's source (a checkpoint lives from a stopped fit to the next try: after an update the model is fitted again,
+    """What a finished model's unit is the fit of (``units``' facts): the
+    package's source (the unit lives from a stopped fit to the next try: after an update the model is fitted again,
     never taken from the older engine), the store's content (``store_key``), the records' offsets, the
     problem (the cohort's binding to the store, the models, likelihoods, covariates, targets and training rows, the
     draws and the seed: the whole request, since its groups and their seeds depend on its other models) and the prior's
     form, and, where any model has a seed, each seed's saved model, or its content where it was read from memory
-    (``warm_seeds.content_digest``: a checkpoint holds the fit from its start; a fit without seeds keeps the identity
-    it had). The deployment prevalences are applied to the returned models after the checkpoints and are not part of
-    it."""
+    (``warm_seeds.content_digest``: a unit holds the fit from its start). The deployment prevalences are applied to the
+    returned models later and are not part of it."""
     identity = {
         "source": code_digest(),
         "store": store_key,
@@ -299,7 +297,6 @@ def fit(request: FitRequest) -> FittedModel:
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key = store_digest(request.store.root)
     identity = fit_identity(request, store_key)
-    checkpoint_key = unit_key(identity)
     seeds = request.seeds
     if seeds is not None and any(seed is not None for seed in seeds):
         # A seed's settled mode search stands only for its own problem (``warm_seeds.for_problem``).
@@ -318,11 +315,9 @@ def fit(request: FitRequest) -> FittedModel:
         work_dir=request.work_dir,
         seed=request.seed,
         draw_count=DRAW_COUNT,
-        checkpoint_key=checkpoint_key,
         annotated_prior=request.annotated_prior,
-        restart=RestartStore(request.restart_dir if request.restart_dir is not None else request.work_dir),
+        restart=request.restart_dir,
         identity=identity,
-        store_key=store_key,
         seeds=seeds,
         mode_seeds=request.mode_seeds,
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),
@@ -376,7 +371,7 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     trait_types [m]; nothing else. Each record's reliability is the store's ``quality`` column.
 
     The fit works in ``.<model name>.work`` beside the model, removed once the model is saved. A fit that stopped before
-    that leaves it, and the same command goes on from its restart units (``restart_store``: each is keyed by its inputs,
+    that leaves it, and the same command goes on from its units (``units``: each names its inputs,
     so none made from other ones is read): finished models are kept, the others start again. One command at a time fits
     a model path.
     """
