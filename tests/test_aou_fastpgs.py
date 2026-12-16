@@ -8,7 +8,7 @@ import pytest
 from all_of_us.held_out import partial_r2
 from benchmarks.bench_real import aou_fastpgs
 from benchmarks.bench_sim.submissions import ldpred2_auto_allvar
-from tests.test_full_data_fit import _SAMPLES, _store
+from tests.stores import SAMPLES, trait_store
 
 
 def _view(generator: np.random.Generator, records: int, people: int) -> aou_fastpgs.MemoryView:
@@ -120,11 +120,11 @@ def test_the_tuning_slice_takes_whole_families_and_is_fixed_by_its_seed() -> Non
 
 
 def test_the_codes_are_the_store_rows_in_the_order_asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _store(tmp_path / "store", 3)[0]
+    store = trait_store(tmp_path / "store", 3)[0]
     dense = store.read_codes(0, store.n_variants)
     generator = np.random.default_rng(5)
     records = generator.permutation(np.r_[np.arange(3, 40), np.arange(41, 120, 7), np.arange(150, 300, 2)])
-    columns = np.sort(generator.choice(_SAMPLES, 90, replace=False))
+    columns = np.sort(generator.choice(SAMPLES, 90, replace=False))
     for gap, span in ((1, 4096), (64, 4096), (64, 5)):
         monkeypatch.setattr(aou_fastpgs, "MERGE_GAP", gap)
         monkeypatch.setattr(aou_fastpgs, "MAX_SPAN", span)

@@ -22,9 +22,9 @@ def test_stage0_is_found_by_its_inputs_and_serves_wherever_its_block_cap_fits(tm
     """The block cap is a resource choice: a unit cut at a cap this machine's memory holds serves whatever the disk
     would choose now (a restored unit fills the disk the cap was read from), and a unit cut at a larger cap is made
     again at this machine's."""
-    from tests.test_full_data_fit import _store
+    from tests.stores import trait_store
 
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     rows = np.arange(400)
     covariates = np.column_stack([np.ones(rows.shape[0]), covariate[rows]])
     limits = {"memory": 2 * _BLOCK_CAP, "disk": 2 * _BLOCK_CAP}
@@ -94,9 +94,9 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     The request goes through ``fit_model.fit``, so whatever a fit keeps between runs is in play here."""
     from all_of_us.mirror import push, restore
     from tests.directory_remote import DirectoryRemote
-    from tests.test_full_data_fit import _store
+    from tests.stores import trait_store
 
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 8)
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 8)
     samples = store.n_samples
     training = (np.arange(samples) < samples * 4 // 5)[:, None]
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0))
@@ -151,7 +151,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     again = fit(tmp_path / "second", "third-work")
     np.testing.assert_array_equal(again.scoring[0].coefficients, resumed.scoring[0].coefficients)
 
-    def covariates_alone(_store, _columns, covariates, model_targets, _measurement, _budget, _work_dir, _seed, draw_count, models, *_rest):
+    def covariates_alone(trait_store, _columns, covariates, model_targets, _measurement, _budget, _work_dir, _seed, draw_count, models, *_rest):
         return [
             stage2_wiring._null_genetic_model(stage2_wiring._covariate_least_squares(covariates, model_targets[:, model]), draw_count, "stand-in")
             for model in range(model_targets.shape[1])

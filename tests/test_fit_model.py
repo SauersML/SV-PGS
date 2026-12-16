@@ -27,7 +27,7 @@ from sv_pgs.scale_mixture_ep import MixtureHyperparameters, OuterFit
 from sv_pgs.units import Unit
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
-from tests.test_dosage_store import _write_store
+from tests.stores import write_store
 
 _SAMPLES = 60
 _VARIANTS = 25
@@ -169,7 +169,7 @@ def _cohort(generator: np.random.Generator) -> _Cohort:
 @pytest.fixture
 def store_root(tmp_path: Path) -> Path:
     root = tmp_path / "store"
-    _write_store(root, [{"chr22": np.random.default_rng(3).integers(0, 2001, size=(_VARIANTS, _SAMPLES))}])
+    write_store(root, [{"chr22": np.random.default_rng(3).integers(0, 2001, size=(_VARIANTS, _SAMPLES))}])
     return root
 
 

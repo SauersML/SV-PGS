@@ -9,7 +9,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.feature_identity import IDENTITY_FILE, chromosome_identity
 from tests.budgets import cpu_budget
 from tests.test_artifact import _model
-from tests.test_dosage_store import _write_store
+from tests.stores import write_store
 
 
 def test_exact_feature_identity_disambiguates_equal_length_and_symbolic_alleles():
@@ -27,7 +27,7 @@ def test_portable_layout_accepts_new_people_but_refuses_wrong_equal_length_allel
     first, second = tmp_path / 'train', tmp_path / 'new_people'
     rng = np.random.default_rng(44)
     for root in (first, second):
-        _write_store(root, [{'chr22': rng.integers(0, 2001, size=(30, 40))}])
+        write_store(root, [{'chr22': rng.integers(0, 2001, size=(30, 40))}])
     with DosageStore.open(first) as store:
         positions = store.variant_table.position.tolist()
     args = dict(genome_build='GRCh38', chromosome='chr22', positions=positions, refs=['A'] * 30,

@@ -17,7 +17,7 @@ from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, 
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
 from tests.test_binary_likelihood import _dense_step
-from tests.test_dosage_store import _write_store
+from tests.stores import write_store
 
 _NODES = np.linspace(np.log(1e-5), np.log(0.2), 9)
 _DRAWS = 100_000  # the fixed points stop within 1 / (2 K) nats
@@ -67,7 +67,7 @@ def _problem(root, linked: bool):
     if linked:
         dosage = 2 * np.where(rng.random((320, 4)) < 0.1, 1 - signs[:, :1], signs[:, :1])
     phenotype = 0.15 * dosage[:, 1] + 0.5 * covariates[:, 1] + rng.standard_normal(320)
-    _write_store(root / "store", [{"chr22": 1000 * dosage.T}])
+    write_store(root / "store", [{"chr22": 1000 * dosage.T}])
     store = DosageStore.open(root / "store")
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(4)), np.arange(320), covariates, phenotype[:, None], cpu_budget(), 64, root / "ld",

@@ -14,7 +14,7 @@ from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_rows import StoreRowReader, finish, row_chunks
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
-from tests.test_dosage_store import _write_store
+from tests.stores import write_store
 
 _COUNTS = {"chr21": 1500, "chr22": 900}
 _SAMPLES = 70
@@ -25,7 +25,7 @@ def store_and_codes(tmp_path: Path):
     generator = np.random.default_rng(29)
     codes = {name: generator.integers(0, 255, size=(count, _SAMPLES), dtype=np.uint8) for name, count in _COUNTS.items()}
     milli = {name: np.rint(values / 127.0 * 1000.0).astype(np.int64) for name, values in codes.items()}
-    _write_store(tmp_path / "store", [{name: values[:, half] for name, values in milli.items()} for half in (slice(35), slice(35, _SAMPLES))], "zstd")
+    write_store(tmp_path / "store", [{name: values[:, half] for name, values in milli.items()} for half in (slice(35), slice(35, _SAMPLES))], "zstd")
     with DosageStore.open(tmp_path / "store") as store:
         yield store, np.concatenate(list(codes.values()))
 

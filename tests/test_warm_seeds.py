@@ -35,7 +35,7 @@ from sv_pgs.scale_mixture_ep import (
 )
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem, read_seeds, seed_lattice, start_components, warm_start
 from tests.budgets import cpu_budget
-from tests.test_full_data_fit import _store
+from tests.stores import trait_store
 
 _TOLERANCE = 0.5 / fit_model.DRAW_COUNT
 _hook = pytest.mark.skipif(
@@ -373,7 +373,7 @@ def arms(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     """The synthetic store with every eighth record a deletion (its structural records), and each arm's cold fit of one
     trait, saved: snv_indel leaves the deletions out (log reliability -inf), with_sv fits every record."""
     root = tmp_path_factory.mktemp("arms")
-    _unused, covariate, targets, genetic = _store(root / "store", 7)
+    _unused, covariate, targets, genetic = trait_store(root / "store", 7)
     structural = np.arange(sum(count for _name, count in _CHROMOSOMES)) % 8 == 3
     start = 0
     for chromosome, count in _CHROMOSOMES:

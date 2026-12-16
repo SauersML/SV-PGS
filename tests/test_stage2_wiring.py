@@ -23,7 +23,7 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from tests.budgets import cpu_budget
-from tests.test_full_data_fit import _store
+from tests.stores import trait_store, write_store
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
     from sv_pgs import stage2_wiring
 
     monkeypatch.setattr(stage2_wiring, "pass_costs", (lambda band, source, xp: (0.0, np.inf)) if route == "samples" else (lambda band, source, xp: (np.inf, 0.0)))
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     samples = store.n_samples
     training = np.arange(samples) < samples * 4 // 5
     original_gaussian = stage2_wiring.DualGaussian
@@ -118,7 +118,7 @@ def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: py
     # here the store's one class, its records given lengths over five decades.
     from sv_pgs import stage2_wiring
 
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     store.variant_table.annotations["sv_length"] = np.exp(np.random.default_rng(9).uniform(0.0, np.log(1e5), store.n_variants))
     stage2_wiring.fit_models(
         store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
@@ -149,7 +149,7 @@ def test_a_fit_gives_blas_one_thread_and_the_caller_s_setting_back(tmp_path: Pat
         return design(*arguments, **keywords)
 
     monkeypatch.setattr(stage2_wiring, "annotation_design", watched)
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     with threadpool_limits(3, user_api="blas"):
         assert set(blas_threads()) == {3}
         with contextlib.nullcontext() if ends == "fitted" else pytest.raises(_Stopped):
@@ -166,7 +166,7 @@ def test_a_fit_gives_blas_one_thread_and_the_caller_s_setting_back(tmp_path: Pat
 def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
     from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, VARIANT_CLASSES, DosageStore, variant_column_directory, write_column
     from sv_pgs.stage2_wiring import fit_models
-    from tests.test_dosage_store import _write_store
+    from tests.stores import write_store
 
     generator = np.random.default_rng(9)
     dosage = generator.binomial(2, generator.uniform(0.05, 0.5, 50), size=(160, 50))
@@ -174,7 +174,7 @@ def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
     covariate = generator.standard_normal(160)
     standardized = (dosage - dosage.mean(axis=0)) / dosage.std(axis=0)
     target = standardized[:, causal] @ [0.9, -0.7, 0.6] + 0.4 * covariate + generator.standard_normal(160)
-    _write_store(tmp_path / "store", [{"chr22": 1000 * dosage.T}])
+    write_store(tmp_path / "store", [{"chr22": 1000 * dosage.T}])
     classes = np.zeros(50, dtype=np.uint8)
     classes[causal[1:]] = VARIANT_CLASSES.index(VariantClass.DELETION)
     write_column(variant_column_directory(tmp_path / "store", "chr22", "variant_class"), classes, {"legend": VARIANT_CLASS_LEGEND})
@@ -192,12 +192,12 @@ def test_both_reliability_sources_meet_one_contract(tmp_path: Path, capsys: pyte
     """A store's quality column and a caller's offsets are validated by the same function."""
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.stage2_wiring import fit_models, store_log_reliability
-    from tests.test_dosage_store import _write_store
+    from tests.stores import write_store
 
     generator = np.random.default_rng(6)
     samples, records = 12, 5
     milli = (generator.binomial(2, 0.3, size=(records, samples)) * 1000).astype(np.int64)
-    _write_store(tmp_path / "store", [{"chr22": milli}])
+    write_store(tmp_path / "store", [{"chr22": milli}])
     store = DosageStore.open(tmp_path / "store")
 
     # No quality column: perfect measurement, said out loud rather than assumed in silence.
@@ -239,9 +239,9 @@ def _made(path: Path) -> Path:
 def _fit_one_model(root: Path, milli: np.ndarray, training: np.ndarray, targets: np.ndarray, work_dir: Path):
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.stage2_wiring import fit_models
-    from tests.test_dosage_store import _write_store
+    from tests.stores import write_store
 
-    _write_store(root, [{"chr22": milli}])
+    write_store(root, [{"chr22": milli}])
     store = DosageStore.open(root)
     work_dir.mkdir(parents=True)
     return store, fit_models(
@@ -324,13 +324,13 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
     from sv_pgs.stage2_wiring import stage0_candidates
-    from tests.test_dosage_store import _write_store
+    from tests.stores import write_store
 
     generator = np.random.default_rng(4)
     samples, records = 90, 200
     frequency = np.concatenate([np.zeros(10), generator.uniform(0.0, 0.03, size=100), generator.uniform(0.03, 0.5, size=90)])
     milli = (generator.binomial(2, frequency[:, None], size=(records, samples)) * 1000).astype(np.int64)
-    _write_store(tmp_path / "store", [{"chr22": milli}])
+    write_store(tmp_path / "store", [{"chr22": milli}])
     store = DosageStore.open(tmp_path / "store")
     columns = np.arange(samples, dtype=np.int64)
     everything = np.arange(records, dtype=np.int64)
@@ -380,7 +380,7 @@ def _three_traits(root: Path):
     """The synthetic store (``test_full_data_fit._store``), its covariate, and three traits on its genetic value each on
     two training sets (all samples but the last fifth, all but the first): (store, covariate, model targets [n, 6],
     training [n, 6], the two held-out masks), the models in trait-major order: (trait 0, rows 0), (trait 0, rows 1), ..."""
-    store, covariate, targets, genetic = _store(root, 7)
+    store, covariate, targets, genetic = trait_store(root, 7)
     samples = store.n_samples
     generator = np.random.default_rng(12)
     traits = np.column_stack([
@@ -663,16 +663,16 @@ def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(
     other fold trained on, have other genotypes, outcomes and covariates."""
     from sv_pgs import stage2_wiring
     from sv_pgs.dosage_store import DosageStore
-    from tests.test_dosage_store import _write_store
+    from tests.stores import write_store
 
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf) if route == "samples" else (np.inf, 0.0))
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     held_out = np.arange(store.n_samples) >= store.n_samples * 4 // 5
     training = np.column_stack([np.roll(~held_out, store.n_samples // 5), ~held_out])
     codes = store.read_codes(0, store.n_variants).copy()
     codes[:, held_out] = codes[::-1, held_out]
     milli = np.rint(codes / 127.0 * 1000.0).astype(np.int64)
-    _write_store(tmp_path / "changed", [{"chr21": milli[:180], "chr22": milli[180:]}])
+    write_store(tmp_path / "changed", [{"chr21": milli[:180], "chr22": milli[180:]}])
     changed = DosageStore.open(tmp_path / "changed")
     np.testing.assert_array_equal(changed.read_codes(0, store.n_variants), codes)
     if trait_type is TraitType.BINARY:
@@ -701,15 +701,15 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
     samples, records = 40, 12
     milli = (generator.binomial(2, 0.3, size=(records, samples)) * 1000).astype(np.int64)
     from sv_pgs.dosage_store import DosageStore
-    from tests.test_dosage_store import _write_store
+    from tests.stores import write_store
 
-    _write_store(tmp_path / "store", [{"chr22": milli}])
+    write_store(tmp_path / "store", [{"chr22": milli}])
     store = DosageStore.open(tmp_path / "store")
     from sv_pgs.units import discard
 
     fitted_groups: list[list[int]] = []
 
-    def covariates_alone(_store, _columns, covariates, targets, _measurement, _budget, work_dir, _seed, draw_count, models, *_rest):
+    def covariates_alone(trait_store, _columns, covariates, targets, _measurement, _budget, work_dir, _seed, draw_count, models, *_rest):
         # A stand-in for the engine: each model's covariates-only fit, kept like any other.
         assert work_dir.is_dir()
         fitted_groups.append(models.tolist())
@@ -751,7 +751,7 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     searched once, at the fit that is kept."""
     from sv_pgs import scale_mixture_ep, stage2_wiring
 
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     training = (np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None]
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
 
@@ -810,7 +810,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
     ones certify, none is run again and the model is converged; its certificate counts the stage and its reasons name it."""
     from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
 
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     training = (np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None]
     stages: list[tuple[bool, int]] = []
     tried: list[int] = []
@@ -850,7 +850,7 @@ def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypa
     """A seeded fit whose quadratic fails keeps the seed's reason and fits from the prior on the same lattice."""
     from sv_pgs import scale_mixture_ep, stage2_wiring
 
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     training = (np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None]
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
     monkeypatch.setattr(stage2_wiring.warm_seeds, "seed_lattice", lambda seeds, nodes: nodes)

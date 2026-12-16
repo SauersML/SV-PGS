@@ -32,7 +32,7 @@ from sv_pgs.fit_model import FitRequest, fit
 from sv_pgs.stage2_wiring import UNIT_VERSIONS
 from sv_pgs.units import RECORD
 from tests.budgets import cpu_budget
-from tests.test_full_data_fit import _store
+from tests.stores import trait_store
 from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, make_workspace
 from tests.test_workspace_plain_vcf import split_glimpse2
 
@@ -105,7 +105,7 @@ def _outputs(directory: Path) -> dict[str, dict[str, list[Any]]]:
 
 
 def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
-    store, covariate, targets, _genetic = _store(directory / "store", 7)
+    store, covariate, targets, _genetic = trait_store(directory / "store", 7)
     training = np.arange(targets.shape[0]) < targets.shape[0] * 4 // 5
     request = FitRequest(
         store=store, store_columns=np.arange(targets.shape[0]), covariates=covariate[:, None], covariate_names=("covariate",), covariate_columns=np.ones((1, 1), dtype=bool),

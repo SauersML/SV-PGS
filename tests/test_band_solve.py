@@ -13,8 +13,9 @@ from sv_pgs.band_solve import BandFactor, inverse_form
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.gram_space import GramBand
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, _data_objective, curvature_correction, initial_hyperparameters
+from tests.stores import DRAWS, trait_problem
 from tests.test_binary_streamed import _problem
-from tests.test_full_data_fit import _DRAWS, _mean_field_fit, _two_trait_oracle
+from tests.test_full_data_fit import _two_trait_oracle
 
 
 @pytest.mark.parametrize("wider", [0, 6], ids=["definite", "indefinite"])
@@ -184,7 +185,7 @@ def test_the_factor_s_memory_is_free_when_the_modes_are_searched(tmp_path: Path,
     events, search = [], full_data_fit._mode_mixture
     monkeypatch.setattr(_FullDataMeanField, "factor_band", lambda self, band: SimpleNamespace(release=lambda: events.append("released")))
     monkeypatch.setattr(full_data_fit, "_mode_mixture", lambda *arguments, **options: events.append("search") or search(*arguments, **options))
-    _mean_field_fit(tmp_path)(solver_band=object(), mode_orders=1)
+    trait_problem(tmp_path, 7).fit(solver_band=object(), mode_orders=1)
     assert events == ["released", "search"]
 
 
@@ -193,7 +194,7 @@ def test_a_binary_model_s_curvature_is_the_dual_route_s(tmp_path: Path) -> None:
     for name in ("dual", "banded"):
         (tmp_path / name).mkdir()
         _store, _covariate, _labels, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path / name, 5)
-        oracle = _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
         if name == "banded":
             oracle.solver_band = GramBand(statistics, 1 << 22)
         curvatures.append(_curvature(oracle, initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance), prior))

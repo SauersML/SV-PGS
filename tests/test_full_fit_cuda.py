@@ -12,7 +12,7 @@ from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from tests.budgets import cpu_budget
-from tests.test_full_data_fit import _SAMPLES, _TRAINING, _store
+from tests.stores import SAMPLES, TRAINING, trait_store
 from tests.test_sweep_models_cuda import DEVICE_COUNT, _cuda_budget
 
 PASS_COSTS = {"samples": (0.0, np.inf), "band": (np.inf, 0.0)}
@@ -20,10 +20,10 @@ pytestmark = pytest.mark.skipif(DEVICE_COUNT == 0, reason="needs a CUDA device")
 
 
 def _scores(store, covariates, targets, budget, work_dir: Path):
-    training = np.zeros((_SAMPLES, 2), dtype=bool)
-    training[:_TRAINING] = True
+    training = np.zeros((SAMPLES, 2), dtype=bool)
+    training[:TRAINING] = True
     fitted = stage2_wiring.fit_models(
-        store=store, store_columns=np.arange(_SAMPLES), covariates=covariates, covariate_columns=np.ones((2, 2), dtype=bool), targets=targets,
+        store=store, store_columns=np.arange(SAMPLES), covariates=covariates, covariate_columns=np.ones((2, 2), dtype=bool), targets=targets,
         training=training, trait_types=(TraitType.QUANTITATIVE, TraitType.BINARY), log_variance_offset=None, budget=budget, work_dir=work_dir,
         seed=1, draw_count=16,
     )
@@ -38,9 +38,9 @@ def test_a_fit_on_cuda_devices_gives_the_host_s_scores(
     if DEVICE_COUNT < devices:
         pytest.skip("needs two CUDA devices")
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: PASS_COSTS[route])
-    store, covariate, quantitative, genetic = _store(tmp_path / "store", 7)
-    binary = np.random.default_rng(8).random(_SAMPLES) < expit(0.3 * covariate + 2.0 * genetic)
-    problem = store, np.column_stack([np.ones(_SAMPLES), covariate]), np.column_stack([quantitative, binary])
+    store, covariate, quantitative, genetic = trait_store(tmp_path / "store", 7)
+    binary = np.random.default_rng(8).random(SAMPLES) < expit(0.3 * covariate + 2.0 * genetic)
+    problem = store, np.column_stack([np.ones(SAMPLES), covariate]), np.column_stack([quantitative, binary])
     host = _scores(*problem, cpu_budget(), tmp_path / "host")
     capsys.readouterr()
     device = _scores(*problem, _cuda_budget(devices), tmp_path / "device")

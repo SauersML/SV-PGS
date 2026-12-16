@@ -268,9 +268,10 @@ def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
     from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic
     from sv_pgs.config import TraitType
     from tests.oracles import normal_law
-    from tests.test_dosage_store import _two_half_dosage, _write_store
+    from tests.test_dosage_store import _two_half_dosage
+    from tests.stores import write_store
 
-    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
+    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     with DosageStore.open(tmp_path / "store") as store:
         rows = np.arange(0, store.n_variants, 3, dtype=np.int64)
         model = ScoringModel(
@@ -298,10 +299,10 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.stage2_wiring import fit_models
-from tests.test_full_data_fit import _SAMPLES, _store
+from tests.stores import SAMPLES, trait_store, write_store
 
 root, budget_bytes = Path(sys.argv[1]), int(sys.argv[2])
-store, covariate, targets, _genetic = _store(root / "store", 7)
+store, covariate, targets, _genetic = trait_store(root / "store", 7)
 budget = ComputeBudget("cpu", (), (), (), (), budget_bytes, 1)
 warm = ComputeBudget("cpu", (), (), (), (), 1 << 30, 1)
 
@@ -309,8 +310,8 @@ warm = ComputeBudget("cpu", (), (), (), (), 1 << 30, 1)
 def run(work, budget):
     work.mkdir()
     fitted = fit_models(
-        store=store, store_columns=np.arange(_SAMPLES), covariates=np.column_stack([np.ones(_SAMPLES), covariate]),
-        covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((_SAMPLES, 1), dtype=bool),
+        store=store, store_columns=np.arange(SAMPLES), covariates=np.column_stack([np.ones(SAMPLES), covariate]),
+        covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((SAMPLES, 1), dtype=bool),
         trait_types=[TraitType.QUANTITATIVE], log_variance_offset=None, budget=budget, work_dir=work, seed=3, draw_count=8,
     )
     return score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget)

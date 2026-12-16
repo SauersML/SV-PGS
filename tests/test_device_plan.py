@@ -238,19 +238,12 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     streamed source's to its tolerance."""
     from sv_pgs import compute_budget, dual_solve, stage2_wiring, store_block_source
     from sv_pgs.device_plan import ShardedDualSource
-    from sv_pgs.full_data_fit import block_grams, covariate_residual_variance, fit_full_data, stage0_lattice
-    from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-    from sv_pgs.scale_mixture_ep import scale_mixture_prior
-    from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _store
+    from sv_pgs.full_data_fit import block_grams, fit_full_data
+    from tests.stores import DRAWS, TRAINING, WORKSPACE_BYTES, trait_problem
 
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
-    training = np.arange(_TRAINING, dtype=np.int64)
-    covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
+    problem = trait_problem(tmp_path, 7, classes=lambda count: np.zeros(count, dtype=np.int64))
+    store, statistics, training = problem.store, problem.statistics, np.arange(TRAINING, dtype=np.int64)
     host = _budget(())
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, covariates, targets[training, None], host,
-        _BLOCK_CAP, tmp_path / "ld",
-    )
     host_source = store_block_source.StoreGenotypeBlockSource
 
     def host_shard(store, block_rows, block_indices, means, scales, _device_budget, workspace_bytes, sample_indices=None, code_cache=None, codes=None):
@@ -258,15 +251,15 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
 
     monkeypatch.setattr(compute_budget, "_try_import_cupy", lambda: np)
     monkeypatch.setattr(store_block_source, "StoreGenotypeBlockSource", host_shard)
-    streamed = stage2_wiring.stage2_source(store, statistics, host, _WORKSPACE_BYTES, training)
-    sharded = stage2_wiring.stage2_source(store, statistics, _budget((0, 1)), _WORKSPACE_BYTES, training)
+    streamed = stage2_wiring.stage2_source(store, statistics, host, WORKSPACE_BYTES, training)
+    sharded = stage2_wiring.stage2_source(store, statistics, _budget((0, 1)), WORKSPACE_BYTES, training)
     assert isinstance(sharded, ShardedDualSource) and isinstance(streamed, dual_solve.StreamedDualSource)
-    assert sharded.sample_count == streamed.sample_count == _TRAINING and sharded.variant_count == streamed.variant_count
+    assert sharded.sample_count == streamed.sample_count == TRAINING and sharded.variant_count == streamed.variant_count
     assert len(set(sharded.plan.block_devices.tolist())) == 2 and sharded.block_bounds == streamed.block_bounds
 
     generator = np.random.default_rng(5)
     right = generator.standard_normal((sharded.variant_count, 2))
-    left = generator.standard_normal((_TRAINING, 2))
+    left = generator.standard_normal((TRAINING, 2))
     images = []
     for (start, stop, single), (sharded_start, sharded_stop, peer) in zip(streamed.blocks(), sharded.blocks(), strict=True):
         assert (start, stop) == (sharded_start, sharded_stop)
@@ -284,22 +277,12 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
 
     # A mean-field fit on each source: the sharded one's reads differ from the streamed one's only by the order a read's
     # devices are summed in.
-    mask = np.zeros((_SAMPLES, 1))
-    mask[training, 0] = 1.0
-    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
-    members = statistics.active_rows.shape[0]
-    noise = float(covariate_residual_variance(targets[:, None], mask, store_covariates)[0])
-    nodes, floor, top = stage0_lattice(statistics, 0, noise, np.zeros(members), 0.5 / _DRAWS)
-    prior = scale_mixture_prior(
-        class_index=np.zeros(members, dtype=np.int64), log_variance_offset=np.zeros(members), annotation_design=np.zeros((members, 0)),
-        annotation_groups=(), nodes=nodes, floor=floor, top=top,
-    )
     means = []
     for source in (streamed, sharded):
         gaussian = dual_solve.DualGaussian(
-            source=source, training=np.ones((_TRAINING, 1)), targets=targets[training, None], offsets=np.zeros((_TRAINING, 1)),
-            covariates=covariates, grams=block_grams(statistics), probe_count=_DRAWS, seed=11, probe_sample_indices=training,
+            source=source, training=np.ones((TRAINING, 1)), targets=problem.targets[training, None], offsets=np.zeros((TRAINING, 1)),
+            covariates=problem.covariates[training], grams=block_grams(statistics), probe_count=DRAWS, seed=11, probe_sample_indices=training,
         )
-        fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
+        fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=problem.prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13)
         means.append(fit.member_mean[:, 0])
     assert np.corrcoef(*means)[0, 1] > 0.999

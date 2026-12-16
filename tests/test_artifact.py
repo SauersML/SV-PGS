@@ -40,7 +40,7 @@ from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
-from tests.test_dosage_store import _write_store
+from tests.stores import write_store
 from tests.test_fit_model import _certificate
 
 _SAMPLES = 40
@@ -108,7 +108,7 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
 def store_root(tmp_path: Path) -> Path:
     generator = np.random.default_rng(5)
     root = tmp_path / "store"
-    _write_store(root, [{"chr22": generator.integers(0, 2001, size=(_VARIANTS, _SAMPLES))}])
+    write_store(root, [{"chr22": generator.integers(0, 2001, size=(_VARIANTS, _SAMPLES))}])
     return root
 
 
@@ -384,7 +384,7 @@ def test_prediction_refuses_a_store_whose_records_are_not_the_model_s(tmp_path: 
     _rewrite(store_root, **trained)
     model = _model(np.random.default_rng(7), store_root)
     records = _VARIANTS - 1 if scored is None else _VARIANTS
-    _write_store(tmp_path / "other", [{"chr22": np.random.default_rng(8).integers(0, 2001, size=(records, _SAMPLES))}])
+    write_store(tmp_path / "other", [{"chr22": np.random.default_rng(8).integers(0, 2001, size=(records, _SAMPLES))}])
     _rewrite(tmp_path / "other", **(scored or {}))
     # The same records in another store, which names no alleles: whether they are swapped cannot be known.
     message = "does not record its alleles" if scored == {} else "variant layout"

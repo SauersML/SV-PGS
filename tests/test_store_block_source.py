@@ -13,7 +13,8 @@ from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget, cuda_budget
-from tests.test_dosage_store import _two_half_dosage, _write_store
+from tests.test_dosage_store import _two_half_dosage
+from tests.stores import write_store
 
 cupy = _try_import_cupy()
 FLOAT64_ROUNDING = float(np.finfo(np.float64).eps) / 2
@@ -72,7 +73,7 @@ def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_p
         pytest.skip("needs a CUDA device")
     import shutil
 
-    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
+    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     selected = np.arange(_signed_store_codes(_two_half_dosage()).shape[1], dtype=np.int64)[::2]
     cache = CodeCache(tmp_path / "codes", "store contents")
     first, _, _, _ = _source(tmp_path / "store", "cuda", selected)
@@ -105,7 +106,7 @@ def test_streamed_tiles_have_the_codes_and_products_of_the_gathered_ones(tmp_pat
     """For the whole store (no selection) and for every second sample."""
     if device == "cuda" and cupy is None:
         pytest.skip("needs a CUDA device")
-    _write_store(tmp_path / "store", _two_half_dosage(), codec)
+    write_store(tmp_path / "store", _two_half_dosage(), codec)
     all_signed = _signed_store_codes(_two_half_dosage())
     selected = np.arange(all_signed.shape[1], dtype=np.int64)[::every]
     source, signed, means, scales = _source(tmp_path / "store", device, None if every == 1 else selected)
@@ -132,7 +133,7 @@ def test_streamed_tiles_have_the_codes_and_products_of_the_gathered_ones(tmp_pat
 
 @pytest.mark.parametrize("indices", [[], [1, 1], [2, 0], [-1], [0.5], [10**6]])
 def test_sample_selection_rejects_ambiguous_or_invalid_columns(tmp_path, indices):
-    _write_store(tmp_path / "store", _two_half_dosage(), "raw")
+    write_store(tmp_path / "store", _two_half_dosage(), "raw")
     with DosageStore.open(tmp_path / "store") as store, pytest.raises(ValueError, match="sample_indices"):
         StoreGenotypeBlockSource(store, BLOCK_ROWS, [np.arange(len(rows)) for rows in BLOCK_ROWS],
                                  np.zeros(sum(map(len, BLOCK_ROWS))), np.ones(sum(map(len, BLOCK_ROWS))),
@@ -140,7 +141,7 @@ def test_sample_selection_rejects_ambiguous_or_invalid_columns(tmp_path, indices
 
 
 def test_blocks_must_hold_ascending_distinct_rows(tmp_path: Path) -> None:
-    _write_store(tmp_path / "store", _two_half_dosage(), "raw")
+    write_store(tmp_path / "store", _two_half_dosage(), "raw")
     store = DosageStore.open(tmp_path / "store")
     with pytest.raises(ValueError, match="ascending"):
         StoreGenotypeBlockSource(store, [np.array([4, 4])], [np.arange(2)], np.zeros(2), np.ones(2), _budget("cpu"), WORKSPACE_BYTES)
@@ -149,7 +150,7 @@ def test_blocks_must_hold_ascending_distinct_rows(tmp_path: Path) -> None:
 @pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
 def test_cuda_streamed_tiles_equal_tiles_of_the_gathered_codes(tmp_path: Path, codec: str) -> None:
-    _write_store(tmp_path / "store", _two_half_dosage(), codec)
+    write_store(tmp_path / "store", _two_half_dosage(), codec)
     source, signed, means, scales = _source(tmp_path / "store", "cuda")
     rng = np.random.default_rng(2)
     left = cupy.asarray(rng.standard_normal((source.sample_count, 3)))
@@ -185,7 +186,7 @@ def test_cuda_streamed_tiles_equal_tiles_of_the_gathered_codes(tmp_path: Path, c
 def test_cuda_codes_that_arrive_wrong_end_the_read_that_brings_them(tmp_path: Path, monkeypatch, fault: str) -> None:
     """Not the first read only: here the ledger refuses the resident set at first and the codes stream, healthy, before
     a wrong copy fills the set that every later read would take."""
-    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
+    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     source, signed, _means, _scales = _source(tmp_path / "store", "cuda")
     tile_of, row = source._tile, 1 if fault == "one code off by one" else 0
 
@@ -212,7 +213,7 @@ def test_cuda_reads_come_from_the_resident_codes_until_they_are_evicted(tmp_path
     # The first read keeps every block's signed codes on the device, and the next one doesn't touch the store. The
     # codes are a cache of the shared ledger: evicted during a read, the blocks not yet reached are read from the
     # store, the image is the same, and the next read admits the set again.
-    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
+    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     source, _signed, _means, _scales = _source(tmp_path / "store", "cuda")
     rng = np.random.default_rng(5)
     rights = [cupy.asarray(rng.standard_normal((block.shape[0], 2))) for block in BLOCK_ROWS]

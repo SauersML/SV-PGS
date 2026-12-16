@@ -283,7 +283,7 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
     sweep to lower the ELBO: the fit raises at that solve's end, no refused trial, and so does one model's solve. Without
     a fault the same fit ends."""
     from sv_pgs.full_data_fit import _FullDataMeanField, fit_full_data
-    from tests.test_full_data_fit import _DRAWS
+    from tests.stores import DRAWS
 
     def outcome():
         return contextlib.nullcontext() if fault == "none" else pytest.raises(RuntimeError, match="model 0: the device sweeps' residual is not that of their means")
@@ -294,7 +294,7 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
     oracle_of, starts, statistics, prior = _oracle(tmp_path)
     with outcome():
         fit_full_data(
-            gaussian=oracle_of([0, 1]).gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
+            gaussian=oracle_of([0, 1]).gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13,
         )
     # Every panel's products are checked once in the fit, its other solves' and orders' in each block's first panel only.
     members = [block.shape[0] for block in oracle_of([0]).member_blocks]

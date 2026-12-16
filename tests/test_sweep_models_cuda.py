@@ -95,37 +95,37 @@ def _store_oracles(tmp_path: Path, budget):
     from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
     from sv_pgs.stage2_wiring import stage2_source
     from sv_pgs.store_block_source import StoreGenotypeBlockSource
-    from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _store
+    from tests.stores import BLOCK_CAP, DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, trait_store
 
-    store, covariate, targets, genetic = _store(tmp_path / "store", 7)
+    store, covariate, targets, genetic = trait_store(tmp_path / "store", 7)
     generator = np.random.default_rng(3)
-    training = np.arange(_TRAINING)
-    traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(_SAMPLES)])[training]
-    covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
+    training = np.arange(TRAINING)
+    traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(SAMPLES)])[training]
+    covariates = np.column_stack([np.ones(TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, covariates, traits, cpu_budget(), _BLOCK_CAP,
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, covariates, traits, cpu_budget(), BLOCK_CAP,
         tmp_path / "ld",
     )
     members = statistics.active_rows.shape[0]
-    mask = np.ones((_TRAINING, 2))
+    mask = np.ones((TRAINING, 2))
     noise = covariate_residual_variance(traits, mask, covariates)
-    nodes, floor, top = stage0_lattice(statistics, 0, float(noise[0]), np.zeros(members), 0.5 / _DRAWS)
+    nodes, floor, top = stage0_lattice(statistics, 0, float(noise[0]), np.zeros(members), 0.5 / DRAWS)
     prior = scale_mixture_prior(
         class_index=np.zeros(members, dtype=np.int64), log_variance_offset=np.zeros(members), annotation_design=np.zeros((members, 0)),
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
     sources = {
-        "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), _WORKSPACE_BYTES, training)),
-        "cuda": stage2_source(store, statistics, budget, _WORKSPACE_BYTES, training),
+        "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES, training)),
+        "cuda": stage2_source(store, statistics, budget, WORKSPACE_BYTES, training),
     }
 
     def oracle(kind: str) -> _FullDataMeanField:
         gaussian = DualGaussian(
-            source=sources[kind], training=mask, targets=traits, offsets=np.zeros((_TRAINING, 2)), covariates=covariates,
-            grams=block_grams(statistics), probe_count=_DRAWS, seed=11,
+            source=sources[kind], training=mask, targets=traits, offsets=np.zeros((TRAINING, 2)), covariates=covariates,
+            grams=block_grams(statistics), probe_count=DRAWS, seed=11,
         )
-        return _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, noise)
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise)
 
     return oracle, starts
 

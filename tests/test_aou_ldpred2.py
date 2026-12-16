@@ -9,26 +9,26 @@ from all_of_us.held_out import partial_r2
 from benchmarks.bench_real import aou_compare, aou_ldpred2
 from sv_pgs.config import TraitType
 from sv_pgs.held_out_comparison import auc_components, paired_delta_auc, paired_delta_r2
-from tests.test_full_data_fit import _SAMPLES, _store
+from tests.stores import SAMPLES, trait_store
 
 
 def _cohort(generator: np.random.Generator, held_out_count: int) -> SimpleNamespace:
     """A one-trait cohort over every store column in shuffled order, two structure covariates and one of the trait's own
     beside another trait's, and one model whose last ``held_out_count`` rows are held out."""
-    columns = generator.permutation(_SAMPLES)
-    held_out = np.zeros((_SAMPLES, 1), dtype=bool)
+    columns = generator.permutation(SAMPLES)
+    held_out = np.zeros((SAMPLES, 1), dtype=bool)
     held_out[-held_out_count:] = True
     return SimpleNamespace(
-        store_columns=columns, covariates=generator.normal(size=(_SAMPLES, 4)), covariate_columns=np.array([[True, True, True, False]]),
-        targets=generator.normal(size=(_SAMPLES, 1)), training=~held_out, held_out=held_out, trait_names=("trait",),
+        store_columns=columns, covariates=generator.normal(size=(SAMPLES, 4)), covariate_columns=np.array([[True, True, True, False]]),
+        targets=generator.normal(size=(SAMPLES, 1)), training=~held_out, held_out=held_out, trait_names=("trait",),
         all_rows_model=lambda trait: 0,
     )
 
 
 def test_the_view_reads_its_records_over_its_columns_and_offsets_each_chromosome(tmp_path: Path) -> None:
-    store = _store(tmp_path / "store", 3)[0]
+    store = trait_store(tmp_path / "store", 3)[0]
     records = np.r_[np.arange(5, 40), np.arange(41, 60, 3), np.arange(175, 200)]
-    columns = np.sort(np.random.default_rng(1).choice(_SAMPLES, size=120, replace=False))
+    columns = np.sort(np.random.default_rng(1).choice(SAMPLES, size=120, replace=False))
     view = aou_ldpred2.StoreView(store, records, columns, np.zeros((120, 1)), np.zeros(120))
     rows = np.r_[np.arange(30, 50), 2, 3]
     np.testing.assert_array_equal(view.codes(rows), store.read_codes(0, store.n_variants)[records[rows]][:, columns])
@@ -40,7 +40,7 @@ def test_the_view_reads_its_records_over_its_columns_and_offsets_each_chromosome
 
 
 def test_a_trait_view_pairs_each_store_column_with_its_row(tmp_path: Path) -> None:
-    store = _store(tmp_path / "store", 3)[0]
+    store = trait_store(tmp_path / "store", 3)[0]
     cohort = _cohort(np.random.default_rng(2), 60)
     view = aou_ldpred2.cohort_view(store, np.arange(10), cohort, cohort.held_out[:, 0], 0)
     assert np.all(np.diff(view.columns) > 0)
@@ -52,7 +52,7 @@ def test_a_trait_view_pairs_each_store_column_with_its_row(tmp_path: Path) -> No
 
 
 def test_the_held_out_score_and_its_partial_r2_are_the_dense_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _store(tmp_path / "store", 3)[0]
+    store = trait_store(tmp_path / "store", 3)[0]
     generator = np.random.default_rng(4)
     cohort = _cohort(generator, 100)
     records = np.r_[np.arange(0, 50), np.arange(150, 260)]
@@ -75,7 +75,7 @@ def test_the_held_out_score_and_its_partial_r2_are_the_dense_ones(tmp_path: Path
 
 
 def test_a_held_out_count_under_the_workspace_threshold_is_not_shown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _store(tmp_path / "store", 3)[0]
+    store = trait_store(tmp_path / "store", 3)[0]
     cohort = _cohort(np.random.default_rng(5), aou_ldpred2.SMALLEST_SHOWN_COUNT - 1)
     monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", lambda train, rows: (np.zeros(rows.shape[0]), np.ones(rows.shape[0])))
     result, rows, _scores = aou_ldpred2.ldpred2_trait(store, np.arange(30), cohort, 0)
@@ -84,7 +84,7 @@ def test_a_held_out_count_under_the_workspace_threshold_is_not_shown(tmp_path: P
 
 @pytest.mark.parametrize("count", [0, 20])
 def test_empty_or_suppressed_evaluation_does_not_fit_ldpred2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int) -> None:
-    store = _store(tmp_path / "store", 3)[0]
+    store = trait_store(tmp_path / "store", 3)[0]
     cohort = _cohort(np.random.default_rng(5), max(count, 1))
     if count == 0:
         cohort.held_out[:] = False
@@ -102,7 +102,7 @@ def test_empty_or_suppressed_evaluation_does_not_fit_ldpred2(tmp_path: Path, mon
 def test_the_binary_ldpred2_row_uses_the_workspace_case_suppression(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from sv_pgs.config import TraitType
 
-    store = _store(tmp_path / "store", 3)[0]
+    store = trait_store(tmp_path / "store", 3)[0]
     cohort = _cohort(np.random.default_rng(5), 100)
     cohort.trait_types = (TraitType.BINARY,)
     cohort.targets[:] = 0.0
@@ -118,11 +118,11 @@ def test_the_binary_ldpred2_row_uses_the_workspace_case_suppression(tmp_path: Pa
 
 
 def test_cross_fit_baseline_uses_each_held_out_models_training_rows_and_fold_weights(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _store(tmp_path / "store", 3)[0]
+    store = trait_store(tmp_path / "store", 3)[0]
     cohort = _cohort(np.random.default_rng(6), 100)
-    cohort.held_out = np.zeros((_SAMPLES, 3), dtype=bool)
-    cohort.held_out[:_SAMPLES // 2, 0] = True
-    cohort.held_out[_SAMPLES // 2:, 1] = True
+    cohort.held_out = np.zeros((SAMPLES, 3), dtype=bool)
+    cohort.held_out[:SAMPLES // 2, 0] = True
+    cohort.held_out[SAMPLES // 2:, 1] = True
     cohort.training = ~cohort.held_out
     cohort.trait_models = lambda trait: np.arange(3)
     cohort.all_rows_model = lambda trait: 2
@@ -148,7 +148,7 @@ def test_cross_fit_baseline_uses_each_held_out_models_training_rows_and_fold_wei
         # Each held-out person's score is the one of the model that left them out.
         np.testing.assert_allclose([by_row[row] for row in aou_ldpred2.cohort_rows(cohort, cohort.held_out[:, model]).tolist()], score, rtol=1e-9)
     expected = sum(count * value for count, value in values) / sum(count for count, _ in values)
-    assert len(trained) == 2 and result["held_out_rows"] == _SAMPLES and sorted(by_row) == list(range(_SAMPLES))
+    assert len(trained) == 2 and result["held_out_rows"] == SAMPLES and sorted(by_row) == list(range(SAMPLES))
     assert result["pgs_partial_r2"] == pytest.approx(expected, rel=1e-9)
 
 
@@ -156,11 +156,11 @@ def test_a_fold_fit_kept_as_it_ends_is_not_fitted_again_after_a_restart(tmp_path
     """A task stopped after one fold's fit, started again, fits only the other fold and writes the line and held-out
     scores an uninterrupted pass writes; a kept fold of other code or steps, or one damaged on the disk, is fitted
     again."""
-    store = _store(tmp_path / "store", 3)[0]
+    store = trait_store(tmp_path / "store", 3)[0]
     cohort = _cohort(np.random.default_rng(7), 100)
-    cohort.held_out = np.zeros((_SAMPLES, 3), dtype=bool)
-    cohort.held_out[:_SAMPLES // 2, 0] = True
-    cohort.held_out[_SAMPLES // 2:, 1] = True
+    cohort.held_out = np.zeros((SAMPLES, 3), dtype=bool)
+    cohort.held_out[:SAMPLES // 2, 0] = True
+    cohort.held_out[SAMPLES // 2:, 1] = True
     cohort.training = ~cohort.held_out
     cohort.trait_models = lambda trait: np.arange(3)
     cohort.all_rows_model = lambda trait: 2
