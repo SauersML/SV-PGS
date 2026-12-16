@@ -48,21 +48,15 @@ from sv_pgs.marginal_variances import BlockGrams, BulkSolve, WindowCross
 from sv_pgs.memory_broker import HOST, current_broker, device_pool
 from sv_pgs.progress import log
 
-_DUAL_LIVE_COLUMN_ARRAYS = (
-    "resolved designs", "right-hand sides", "start", "previous duals", "solution", "residual", "direction blocks", "stacked directions", "image",
-    "candidate", "next directions",
-)
-"""The n x columns arrays ``DualGaussian.iterate`` holds at once: the resolved designs and the stacked right-hand sides, the start, the duals kept
-from the last call, and ``certified_block_cg``'s solution, residual, per-model direction blocks, their concatenation, the
-operator's image, the conjugation candidate and the next orthonormal directions."""
+_DUAL_FACTOR_ARRAYS = ("right-hand sides", "solution", "residual")
+"""The n x columns arrays a factor keeps, the resolved designs being columns of the right-hand sides."""
+_DUAL_LIVE_COLUMN_ARRAYS = (*_DUAL_FACTOR_ARRAYS, "last round's residual", "directions", "image", "complement", "correction")
+"""The n x columns arrays that forming a factor holds at once. While a read runs, the operand and the image take the last
+three's place; while the directions advance, the image and the update's two products."""
 _DUAL_SAMPLE_ARRAYS = ("training", "targets", "offsets", "sample weights", "genetic image")
 """``DualGaussian``'s samples x models arrays for its lifetime."""
 _DUAL_MEMBER_ARRAYS = ("mean", "unit squares")
 """``DualGaussian``'s variants x models arrays for its lifetime."""
-
-_COMPLEMENT_ARRAYS = ("root weights", "weighted values", "weighted root", "covariate image", "weighted covariate image", "projection", "weighted projection")
-"""The samples x columns temporaries ``DualModels._complement_block`` may hold at once: the gathered root weights, the
-weighted values, root times them for C'W v, the covariates' image, its weighting, the projection and its weighting."""
 
 
 class DualTile(Protocol):
@@ -218,73 +212,41 @@ class DualModels:
         whitened = self.array_module.einsum("cab,ac->cb", factor, right)
         return self.array_module.einsum("cab,cb->ac", factor, whitened)
 
-    def _complement_block(self, values: Any, column_models: Any, before: bool, after: bool) -> Any:
-        """[W^1/2] (I - H) [W^1/2] v for one block of columns, each factor where asked.
+    def _complement(self, values: Any, column_models: Any, before: bool, after: bool) -> Any:
+        """[W^1/2] (I - H) [W^1/2] v for every column, each factor where asked, in one new array.
 
-        Where every column is one model's (a tile's projection, a model's residual), with A = W^1/2 C that model's
-        weighted covariates: (I - H) w = w - A F F' A' w, two thin products and one pass over the block, in place of the
-        per-column gathers of the weights and the factors (a sample-route fit spent 41% of its time here [own-sim])."""
+        Neighbouring columns of one model go together: with A = W^1/2 C its weighted covariates, (I - H) w = w - A F F' A' w is
+        two thin products and one pass over the columns, formed in place, so beside the result only the correction is held."""
+        xp = self.array_module
         models = np.asarray(_host(column_models))
-        if models.size and bool(np.all(models == models[0])):
-            model = int(models[0])
-            root = self.root_weights[:, model : model + 1]
-            weighted = root * values if before else values
+        result = xp.empty_like(values, dtype=xp.float64)
+        firsts = np.flatnonzero(np.diff(models, prepend=-1))
+        for first, last in zip(firsts, np.append(firsts[1:], models.size)):
+            model = int(models[first])
+            root, factor = self.root_weights[:, model : model + 1], self.covariate_factor[model]
             covariates = root * self.covariates
-            factor = self.covariate_factor[model]
+            block = result[:, first:last]
+            weighted = xp.multiply(root, values[:, first:last], out=block) if before else values[:, first:last]
             thin = factor @ (factor.T @ (covariates.T @ weighted))
             # The correction in the block's own layout, so the difference is one contiguous pass: a tile's columns are
             # F-ordered, and a C-ordered correction made their projection 2 to 3 times slower and then a copy.
             correction = (thin.T @ covariates.T).T if weighted.flags.f_contiguous and not weighted.flags.c_contiguous else covariates @ thin
-            projected = weighted - correction
-            return root * projected if after else projected
-        root = self.root_weights[:, column_models]
-        weighted = root * values if before else values
-        projected = weighted - root * (self.covariates @ self.covariate_solve(self.covariates.T @ (root * weighted), column_models))
-        return root * projected if after else projected
-
-    def column_block(self, rows: int, columns: int) -> int:
-        """Columns of a samples x columns operand the complement forms at once: all of them on the host, and on a device
-        as many as leave its temporaries (``_COMPLEMENT_ARRAYS``, rows x block float64 each) within what the shared ledger
-        can grant there (``memory_broker``: the remainder with every idle cache counted, since the allocator evicts them
-        first), at least one. The whole operand was formed at once before: seven samples x columns temporaries of the
-        dual solver's block CG on a genome fit asked 1.87 GB of an A100-40GB with 40.26 GB already held (bench-sim chr22
-        s005 [sim])."""
-        xp = self.array_module
-        if xp is np or columns == 0:
-            return max(columns, 1)
-        broker = current_broker()
-        if broker is None:
-            return columns
-        pool = device_pool(int(xp.cuda.runtime.getDevice()))
-        if pool not in broker.capacities:
-            return columns
-        per_column = len(_COMPLEMENT_ARRAYS) * int(rows) * np.dtype(np.float64).itemsize
-        return max(1, min(columns, broker.reclaimable(pool) // max(per_column, 1)))
-
-    def _blocked(self, values: Any, column_models: Any, before: bool, after: bool) -> Any:
-        """``_complement_block`` over blocks of ``column_block`` columns, into one output."""
-        xp = self.array_module
-        rows, columns = int(values.shape[0]), int(values.shape[1])
-        width = self.column_block(rows, columns)
-        if width >= columns:
-            return self._complement_block(values, column_models, before, after)
-        out = xp.empty((rows, columns), dtype=xp.float64)
-        for first in range(0, columns, width):
-            last = min(first + width, columns)
-            out[:, first:last] = self._complement_block(values[:, first:last], column_models[first:last], before, after)
-        return out
+            xp.subtract(weighted, correction, out=block)
+            if after:
+                block *= root
+        return result
 
     def complement(self, values: Any, column_models: Any) -> Any:
         """(I - H_m) v per column, with H_m the weighted covariate projector of the column's model."""
-        return self._blocked(values, column_models, False, False)
+        return self._complement(values, column_models, False, False)
 
     def sample_to_design(self, values: Any, column_models: Any) -> Any:
         """The sample-side operand of X_b': Xt'v = X' [W^1/2 (I - H) v]."""
-        return self._blocked(values, column_models, False, True)
+        return self._complement(values, column_models, False, True)
 
     def design_to_sample(self, image: Any, column_models: Any) -> Any:
         """Xt u = (I - H) W^1/2 [X u]."""
-        return self._blocked(image, column_models, True, False)
+        return self._complement(image, column_models, True, False)
 
 
 @dataclass
@@ -331,7 +293,30 @@ def apply_operator(source: DualTileSource, models: DualModels, values: Any, colu
         _operator_block(relative_error), {"left": left, "column_models": column_models}, {"variances": models.variances}, tuple(values.shape)
     )
     count.note(int(values.shape[1]), relative_error, label)
-    return values + models.design_to_sample(image, column_models)
+    del left
+    image = models.design_to_sample(image, column_models)
+    image += values
+    return image
+
+
+def _solve_columns(source: DualTileSource, columns: int, charged: int) -> tuple[Any, Any]:
+    """The array of a solve's ``columns`` right-hand sides, not set, and the lease of what the solve takes beside its factor, to be
+    released with it. On the host, ``charged`` columns' bytes are taken from the shared ledger first: the factor's
+    (``_DUAL_FACTOR_ARRAYS``) for as long as the array lives, the others (``solve_bytes``) by the lease. A device's allocator
+    meters its arrays itself."""
+    broker, shape = current_broker(), (source.sample_count, columns)
+    if broker is None or source.array_module is not np:
+        return source.array_module.empty(shape), None
+    kept = np.dtype(np.float64).itemsize * source.sample_count * len(_DUAL_FACTOR_ARRAYS)
+    lease = broker.reserve(HOST, (solve_bytes(source)[1] - kept) * charged, "the dual solve's columns")
+    try:
+        factor = broker.reserve(HOST, kept * charged, "the dual solve's factor")
+    except BaseException:
+        lease.release()
+        raise
+    stacked = np.empty(shape)
+    weakref.finalize(stacked, factor.release)
+    return stacked, lease
 
 
 def mean_right_hand_side(models: DualModels, working_response: Any, prior_image: Any) -> Any:
@@ -370,11 +355,10 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount)
 
 def solve_bytes(source: DualTileSource) -> tuple[int, int]:
     """What a block CG solve takes beside what its source holds: a pass's bytes whatever its width (two blocks of codes, one read
-    while the other computes, and one column's ``_COMPLEMENT_ARRAYS``), and each column's (``_DUAL_LIVE_COLUMN_ARRAYS``, and
-    X_b'V and D_b X_b'V of the widest block)."""
+    while the other computes), and each column's (``_DUAL_LIVE_COLUMN_ARRAYS``, and X_b'V and D_b X_b'V of the widest block)."""
     number, widest = np.dtype(np.float64).itemsize, max(stop - start for start, stop in source.block_bounds)
     return (
-        source.sample_count * (2 * widest + number * len(_COMPLEMENT_ARRAYS)),
+        source.sample_count * 2 * widest,
         number * (source.sample_count * len(_DUAL_LIVE_COLUMN_ARRAYS) + 2 * widest),
     )
 
@@ -464,8 +448,8 @@ def certified_block_cg(
 ) -> SolveResult:
     """Solve S_m z = b for every column; each model's columns share one block Krylov space.
 
-    ``exact_residual(z)``, where given, forms b - S z in place of a read of its own. The last z it is given is the solution
-    returned, except where a zero start meets its bound with no read.
+    ``start`` is overwritten: it becomes the solution. ``exact_residual(z)``, where given, forms b - S z in place of a read of
+    its own. The last z it is given is the solution returned, except where a zero start meets its bound with no read.
 
     A column is done when its exact residual meets ||b - S z|| <= residual_bound; ``SolveResult.residual_bound`` says which
     bound it met. float64 cannot resolve a residual below the rounding of forming it, eps (||b|| + (n + p) lambda ||z||) with
@@ -489,7 +473,7 @@ def certified_block_cg(
     """
     array_module = source.array_module
     host_models = _host(column_models)
-    solution = start.copy()
+    solution = start
     requested = array_module.array(residual_bound, dtype=array_module.float64)
     bound = requested
     right_norms = array_module.linalg.norm(right_hand_side, axis=0)
@@ -510,7 +494,8 @@ def certified_block_cg(
         elif exact_residual is not None:
             residual = exact_residual(solution)
         else:
-            residual = right_hand_side - apply_operator(source, models, solution, column_models, 0.0, count, f"{label}:exact")
+            residual = apply_operator(source, models, solution, column_models, 0.0, count, f"{label}:exact")
+            array_module.subtract(right_hand_side, residual, out=residual)
         norms = array_module.linalg.norm(residual, axis=0)
         if not bool(array_module.all(array_module.isfinite(norms))):
             raise FloatingPointError("an exact residual is not finite: the right-hand side or the operator holds NaN or inf.")
@@ -550,13 +535,13 @@ def certified_block_cg(
         gathered = bound.copy()
         while directions:
             order = sorted(directions)
-            block_models = array_module.asarray(np.concatenate([np.full(directions[model][1].shape[1], model) for model in order]))
-            stacked = array_module.concatenate([directions[model][1] for model in order], axis=1)
+            columns_of, widths = [directions[model][0] for model in order], [int(directions[model][1].shape[1]) for model in order]
+            block_models = array_module.asarray(np.repeat(order, widths))
+            stacked = array_module.concatenate([directions.pop(model)[1] for model in order], axis=1)
             residual_norms = array_module.linalg.norm(residual, axis=0)
             relative_error = 0.0
             if relaxed and scale_known:
-                live_columns = np.concatenate([directions[model][0] for model in order])
-                live = array_module.asarray(live_columns)
+                live = array_module.asarray(np.concatenate(columns_of))
                 recursive_target = bound[live] - drift_budget[live]
                 left = array_module.maximum(array_module.log(residual_norms[live] / recursive_target) / rate, 1.0)
                 budget_left = array_module.maximum(drift_budget[live] - spent[live], 0.0)
@@ -568,10 +553,8 @@ def certified_block_cg(
             relative_errors.append(relative_error)
             next_directions: dict[int, tuple[np.ndarray, Any]] = {}
             offset = 0
-            for model in order:
-                columns, block = directions[model]
-                width = int(block.shape[1])
-                applied = image[:, offset : offset + width]
+            for model, columns, width in zip(order, columns_of, widths):
+                block, applied = stacked[:, offset : offset + width], image[:, offset : offset + width]
                 offset += width
                 curvature = 0.5 * (block.T @ applied + applied.T @ block)
                 ritz = float(array_module.linalg.eigvalsh(curvature)[-1])
@@ -590,15 +573,18 @@ def certified_block_cg(
                     continue
                 candidate = residual[:, still]
                 conjugation = -array_module.linalg.solve(curvature, applied.T @ candidate)
-                orthonormal = _orthonormal_block(array_module, candidate + block @ conjugation)
+                candidate += block @ conjugation
+                orthonormal = _orthonormal_block(array_module, candidate)
                 if orthonormal.shape[1]:
                     next_directions[model] = (still, orthonormal)
+                del candidate, orthonormal
             if not scale_known:
                 scale_known = True
                 rate = _conjugate_gradient_rate(operator_scale)
                 if relaxed:
                     share = recursive_share(float(np.log(cycle_start_worst)), rate, operator_scale, source.sample_count)
                     drift_budget = (1.0 - share) * bound
+            del stacked, block, image, applied  # the next read needs their memory
             left_norms = array_module.linalg.norm(residual[:, open_columns], axis=0)
             worst = float(array_module.max(left_norms / bound[open_columns]))
             if worst < lowest:
@@ -1093,6 +1079,8 @@ class DualGaussian:
         self.indefinite_core = bool(indefinite_core)
         array_module = self.array_module
         source = self.source
+        # The last factor goes before this one is formed, and is gone where this one is refused; its duals may start the solve.
+        duals, self._duals, self._state = self._duals, None, {}
         precision = array_module.asarray(site_precision, dtype=array_module.float64)
         solved_columns = 0 if site_shift is None else self.model_count + int(self.probes.shape[1])
         self.noise_variance = np.asarray(noise_variance, dtype=np.float64).copy()
@@ -1125,7 +1113,7 @@ class DualGaussian:
         if site_shift is None:
             self._resolved = resolved
             self._state = {"blocks": {}, "models": models, "bulk_variances": bulk_variances, "precision": precision}
-            self._duals = self.mean = self.genetic_image = self.alpha = self.linear_predictor = None
+            self.mean = self.genetic_image = self.alpha = self.linear_predictor = None
             self.bulk_solves = []
             return DualCertificate(np.zeros(0), np.zeros(0), 0, 0)
         shift = array_module.asarray(site_shift, dtype=array_module.float64)
@@ -1135,20 +1123,18 @@ class DualGaussian:
             {model: precision[array_module.asarray(indices), model] for model, indices in resolved.items() if indices.size},
             {model: shift[array_module.asarray(indices), model] for model, indices in resolved.items() if indices.size},
         )
-        designs, prior_image = resolved_design(source, models, resolved_sites, bulk_mean, self.count)
-        right = mean_right_hand_side(models, self.targets - self.offsets, prior_image)
-        order = sorted(designs)
-        blocks = [right] + [designs[model] for model in order] + [self.probes]
-        column_models = np.concatenate(
-            [np.arange(self.model_count)] + [np.full(int(designs[model].shape[1]), model) for model in order] + [self.probe_models]
-        )
-        if broker is not None and array_module is np:
-            # The solve's columns on the host (``solve_bytes``), charged to the shared ledger before they are formed and
-            # released when ``iterate`` returns (on a device the ledger's allocator meters them).
-            self._iterate_lease = broker.reserve(HOST, column_bytes * int(column_models.shape[0]), "the dual solve's columns")
-        stacked = array_module.concatenate(blocks, axis=1)
-        widths = [self.model_count] + [int(designs[model].shape[1]) for model in order] + [int(self.probes.shape[1])]
+        order = sorted(resolved_sites.indices)
+        widths = [self.model_count] + [int(resolved[model].size) for model in order] + [int(self.probes.shape[1])]
         offsets = np.concatenate([[0], np.cumsum(widths)])
+        column_models = np.concatenate([np.arange(self.model_count)] + [np.full(int(resolved[model].size), model) for model in order] + [self.probe_models])
+        stacked, self._iterate_lease = _solve_columns(source, int(offsets[-1]), int(offsets[-1]))
+        designs, prior_image = resolved_design(source, models, resolved_sites, bulk_mean, self.count)
+        for position, model in enumerate(order):
+            columns = stacked[:, offsets[position + 1] : offsets[position + 2]]
+            columns[:], designs[model] = designs[model], columns
+        right = stacked[:, : self.model_count]
+        right[:] = mean_right_hand_side(models, self.targets - self.offsets, prior_image)
+        stacked[:, offsets[-2] :] = self.probes
         target = array_module.asarray(error_bound, dtype=array_module.float64)
         column_norms = array_module.linalg.norm(stacked, axis=0)
         bound = probe_residual_ratio * column_norms
@@ -1156,10 +1142,9 @@ class DualGaussian:
         for position, model in enumerate(order):
             relative = min(probe_residual_ratio, float(target[model]) / max(float(column_norms[model]), np.finfo(np.float64).tiny))
             bound[offsets[position + 1] : offsets[position + 2]] = relative * column_norms[offsets[position + 1] : offsets[position + 2]]
-        start = array_module.zeros_like(stacked)
         same_resolved = self._resolved.keys() == resolved.keys() and all(np.array_equal(self._resolved[model], resolved[model]) for model in resolved)
-        if self._duals is not None and self._duals.shape == stacked.shape and same_resolved:
-            start = self._duals
+        start = duals if duals is not None and duals.shape == stacked.shape and same_resolved else array_module.zeros_like(stacked)
+        del duals
         result = certified_block_cg(source, models, stacked, start, array_module.asarray(column_models), bound, self.count, relaxed=True, label="gaussian")
         self._duals = result.solution
         self._resolved = resolved
@@ -1247,7 +1232,7 @@ class DualGaussian:
                     columns = array_module.asarray(np.flatnonzero(mine))
                     tightening = float(array_module.min(target[columns] / array_module.maximum(array_module.linalg.norm(right[:, columns], axis=0), np.finfo(np.float64).tiny)))
                 refined = certified_block_cg(
-                    self.source, models, block.design, block.duals, array_module.full(int(block.design.shape[1]), int(model)),
+                    self.source, models, block.design, block.duals.copy(), array_module.full(int(block.design.shape[1]), int(model)),
                     tightening * array_module.linalg.norm(block.residual, axis=0), self.count, relaxed=True, label=f"{label}-resolved",
                 )
                 iterations, restarts = iterations + refined.iterations, restarts + refined.restarts
@@ -1414,12 +1399,12 @@ class DualGaussian:
         def exact_residual(duals: Any) -> Any:
             nonlocal solution, formed
             width = int(duals.shape[1]) - columns  # Z_L's columns, first, where this solve has them
-            duals = duals.copy()
             if width:
                 state["blocks"][model] = resolved_block(
-                    array_module, design, state["precision"][resolved, model], duals[:, :width], array_module.zeros_like(design), self.indefinite_core
+                    array_module, design, state["precision"][resolved, model], duals[:, :width], None, self.indefinite_core
                 )
             formed = block = state["blocks"].get(model)
+            duals = duals.copy()
             if block is not None:
                 resolved_values = _core_solve(array_module, block, values[resolved] + block.design.T @ duals[:, width:])
                 duals[:, width:] -= block.duals @ resolved_values
@@ -1435,10 +1420,14 @@ class DualGaussian:
                 solution[first:last] = effects[:, width:]
                 fitted += tile.matmat(effects)
             self.count.note(width + columns, 0.0, "posterior:exact")
-            residual = -duals - models.design_to_sample(fitted, duals_models)
+            del left, operand
+            residual = models.design_to_sample(fitted, duals_models)
+            del fitted
+            residual += duals
+            array_module.negative(residual, out=residual)
             if width:
                 residual[:, :width] += design
-                block.residual = residual[:, :width].copy()
+                block.residual = residual[:, :width]
             if block is not None:
                 solution[resolved] = resolved_values
                 residual[:, width:] -= (block.design - block.residual) @ resolved_values
@@ -1455,13 +1444,15 @@ class DualGaussian:
 
         first = None
         if design is not None:
-            width, norms, broker = int(design.shape[1]), array_module.linalg.norm(rhs, axis=0), current_broker()
+            width, norms = int(design.shape[1]), array_module.linalg.norm(rhs, axis=0)
             # A column with no bulk image is Z_L's alone, and names no residual: half of float64's digits.
             asked = array_module.where(norms > 0.0, target / array_module.where(norms > 0.0, norms, 1.0), np.finfo(np.float64).eps ** 0.5)
             relative = float(array_module.min(asked)) / width**0.5
-            stacked = array_module.concatenate([design, rhs], axis=1)
+            stacked, lease = _solve_columns(source, width + columns, width)
+            stacked[:, :width], stacked[:, width:] = design, rhs
+            design, rhs = stacked[:, :width], stacked[:, width:]
             bound = array_module.concatenate([relative * array_module.linalg.norm(design, axis=0), target])
-            with contextlib.nullcontext() if broker is None or array_module is not np else broker.reserve(HOST, width * solve_bytes(source)[1], "the resolved sites' columns"):
+            with contextlib.nullcontext() if lease is None else lease:
                 first = certified_block_cg(
                     source, models, stacked, array_module.zeros_like(stacked), array_module.full(width + columns, model), bound, self.count, relaxed=True,
                     label="posterior", exact_residual=exact_residual,
@@ -1470,6 +1461,7 @@ class DualGaussian:
             if solution is None:
                 exact_residual(first.solution)
             first = replace(first, **{name: getattr(first, name)[..., width:] for name in ("solution", "residual", "residual_norm", "residual_bound")})
+            first.solution = first.solution.copy()  # which outlives the factor, whose own arrays hold Z_L
         result, certificate, answer = self._certified(rhs, start, column_models, target, certify, "posterior", first, exact_residual)
         self.last_posterior_duals = result.solution
         return answer, certificate

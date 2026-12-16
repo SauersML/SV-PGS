@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -996,6 +997,45 @@ def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
     error = solution - np.linalg.solve(posterior_precision, right)
     rounding = variant_count * np.linalg.cond(posterior_precision) * EPS
     assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= certificate + rounding)
+
+
+@pytest.mark.parametrize("model_count", [1, 2])
+@pytest.mark.parametrize("with_mean", [True, False])
+def test_a_factor_holds_no_more_than_it_charges(monkeypatch, with_mean, model_count) -> None:
+    """Two factors in a row, the second after a move of the sites, each formed with a mean or by the first response that reads it:
+    their peak, and what stays, as tracemalloc counts them (every NumPy allocation), against the shared ledger's. A pass's
+    bytes, and those of a response's own column, are the caller's to charge."""
+    rng = np.random.default_rng(71)
+    sample_count, variant_count, block = 6000, 48, 24
+    raw = rng.standard_normal((sample_count, variant_count))
+    genotypes = (raw - raw.mean(0)) / raw.std(0)
+    bounds = [(start, start + block) for start in range(0, variant_count, block)]
+    precision = np.full((variant_count, model_count), float(sample_count))
+    precision[:30] /= np.geomspace(1e7, 1e8, 30)[:, None]
+    broker = MemoryBroker({HOST: 1 << 40})
+    monkeypatch.setattr(dual_solve, "current_broker", lambda: broker)
+    shape = (sample_count, model_count)
+    gaussian = dual_solve.DualGaussian(
+        source=DenseDualSource(genotypes, bounds), training=np.ones(shape), targets=rng.standard_normal(shape), offsets=np.zeros(shape),
+        covariates=np.ones((sample_count, 1)), grams=_grams(bounds, True), probe_count=0, seed=1,
+    )
+    own, uncharged = broker.held(HOST), sum(dual_solve.solve_bytes(gaussian.source))
+    tracemalloc.start()
+    try:
+        for strength in (1.0, 3.0):
+            tracemalloc.reset_peak()
+            mean = {"site_shift": np.zeros((variant_count, model_count)), "error_bound": np.full(model_count, 1e-6)} if with_mean else {}
+            gaussian.iterate(site_precision=precision / strength, noise_variance=np.ones(model_count), probe_residual_ratio=np.sqrt(EPS), **mean)
+            for model in range(model_count):
+                gaussian.posterior_solve(np.ones((variant_count, 1)), model, 1e-6)
+            kept, peak = tracemalloc.get_traced_memory()
+            assert gaussian.resolved_count == 30 * model_count
+            assert peak <= broker.peak(HOST) - own + uncharged
+            assert kept <= broker.held(HOST) - own + uncharged
+    finally:
+        tracemalloc.stop()
+    del gaussian
+    assert broker.held(HOST) == 0
 
 
 def _all_resolved_problem(seed: int):
