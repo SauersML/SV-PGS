@@ -211,6 +211,8 @@ def test_aou_result_states_the_common_change_over_its_traits(monkeypatch, tmp_pa
 def test_references_sit_beside_the_qr_code_and_fill_the_discussions_height(monkeypatch, tmp_path):
     pytest.importorskip("PIL")  # references() measures its type with PIL's ImageFont
     poster = poster_module(monkeypatch, tmp_path)
+    if not poster.LIBERATION.is_dir():
+        pytest.skip(f"references() measures its type with LibreOffice's Liberation Sans; there is no {poster.LIBERATION}")
     height = 7.0
     heading, band = poster.references(height)
     assert (heading.kind, heading.content) == ("bar", (96, "References"))

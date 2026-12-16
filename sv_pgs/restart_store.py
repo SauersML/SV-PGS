@@ -3,10 +3,9 @@
 A whole-genome fit spends its first hours on products it can make again exactly: Stage 0's statistics and LD store
 (43-50 minutes and 150-169 GB on All of Us whole-genome arms [real]), the far-field scale, the summary band (9-14
 minutes, 82-98 GB [real]) and the training samples' signed genotype codes the devices hold (a 20-minute read of the
-547 GB store [real]). Then empirical Bayes runs for hours. A Spot preemption took all of it, and a step key changed by
-any edit (the fit step is keyed by its code) took the completed models too. This store keeps each of these products and
-each completed model as a unit keyed by exactly what determines it, so a restarted fit makes only what it lacks. A model
-stopped before it was complete starts again from its group's products:
+547 GB store [real]). Then empirical Bayes runs for hours. This store keeps each of these products and each completed
+model as a unit keyed by exactly what determines it, so a fit restarted after a Spot preemption makes only what it lacks. A
+model stopped before it was complete starts again from its group's products:
 
 - **sealed units** (``build``): ``<kind>/<key>/`` with every file closed before ``MANIFEST`` is written and the
   directory renamed into place, the manifest naming each file's size. Stage 0 (``stage0``: its arrays,
@@ -16,9 +15,8 @@ stopped before it was complete starts again from its group's products:
   each completed model's engine checkpoint (``checkpoints``: ``fit_checkpoint``).
 
 A key is the digest of named parts (``facts``), each part's own digest recorded in the manifest, so a unit made again
-says which part changed (``explain``). The parts are the inputs and the source of the code that produces the bytes,
-never more (``step_code.UNIT_ROOTS``: what its producers reach), so an engine edit keeps Stage 0 and an
-edit to Stage 0 never reuses a stale one. Each unit belongs to a group (the
+says which part changed (``explain``). The parts are the inputs and the version of what the producer makes of them
+(``UNIT_VERSIONS``). Each unit belongs to a group (the
 LD-sharing group of models it serves, or ``REQUEST`` for the request's completed models): a group's units are
 released (``release``) once its models are checkpointed, and a newer unit of a kind supersedes the group's older ones.
 
@@ -54,6 +52,20 @@ REQUEST = "request"
 """The group of the request's completed models, which no group's release removes."""
 KINDS = ("stage0", "farfield", "band", "codes", "checkpoints")
 """The units' kinds, each a directory of the store (the module docstring); nothing else in it is the store's."""
+UNIT_VERSIONS = {"stage0": 1, "statistics": 1, "farfield": 1, "band": 1, "codes": 1}
+"""The version of what each producer makes: Stage 0's arrays and LD files, the form its arrays are saved in, the
+far-field scale, the band and a block's codes; a completed model's names the package's source (``fit_model.fit_identity``). Raise one in the commit that makes its producer give
+something else for the same inputs, and in no other: a key holds no source code, so a restarted fit would otherwise go on
+from what the old code made."""
+FIRST_VERSIONS = {
+    "stage0": "ab92caa8afdc381a4f50d706428a14ca300a217c1cf46da77d07c8ed12423cb9",
+    "statistics": "8d1d779c2dedb8e774de3c17bd03739cd77cce5758ad043b09e747e5552947fc",
+    "farfield": "087a518fcf0d266d504987cc6983bd5c723dc036afac8d4befda81b9d332f8bb",
+    "band": "a1667833d525d5d21e2157d1ce7ddfdc869321fd2dcb20c79dac83cfb95b8dfe",
+    "codes": "538a75ba0a178d88a7ea7faa8cf6ec3dc405d1006036f75f39c970f885f42c23",
+}
+"""What stands for version 1 in a key: the digest of the producer's source that keyed the units made before they had
+versions, which keep their keys. A producer's line goes when its version is raised."""
 STATISTICS = "statistics.npz"
 
 
@@ -79,6 +91,11 @@ def facts(parts: Mapping[str, Any]) -> dict[str, str]:
 def unit_key(named: Mapping[str, str]) -> str:
     """The unit's key: the digest of its facts, names and values separated so neither can run into the next."""
     return hashlib.sha256(json.dumps(dict(named), sort_keys=True).encode()).hexdigest()
+
+
+def unit_version(name: str) -> str:
+    """What stands for the code that makes ``name`` (UNIT_VERSIONS) in a unit's key."""
+    return f"version {UNIT_VERSIONS[name]}" if UNIT_VERSIONS[name] > 1 else FIRST_VERSIONS[name]
 
 
 # ---------------------------------------------------------------------------
@@ -281,7 +298,8 @@ def save_statistics(directory: Path, statistics: Any) -> None:
 
 
 def load_statistics(directory: Path) -> Any:
-    """The statistics ``save_statistics`` wrote in ``directory``, its LD store opened from ``directory``/ld."""
+    """The statistics ``save_statistics`` wrote in ``directory``, its LD store opened from ``directory``/ld. An array that is
+    no field of theirs is left unread: a unit of the same version may hold one more."""
     from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore
     from sv_pgs.ld_partition import LdBlockBoundaries
     from sv_pgs.data import TieMap
@@ -299,4 +317,5 @@ def load_statistics(directory: Path) -> Any:
             boundary[field.name] = arrays.pop(f"boundary_{field.name}")
     boundary["block_cap"], boundary["forced_cuts"] = int(boundary["block_cap"]), int(boundary["forced_cuts"])
     arrays["sample_count"], arrays["covariate_rank"] = int(arrays["sample_count"]), int(arrays["covariate_rank"])
-    return GenotypeSufficientStatistics(**arrays, tie_map=ties, boundaries=LdBlockBoundaries(**boundary), ld=LdGramStore(directory / "ld"))
+    fields = {field.name: arrays[field.name] for field in dataclasses.fields(GenotypeSufficientStatistics) if field.name in arrays}
+    return GenotypeSufficientStatistics(**fields, tie_map=ties, boundaries=LdBlockBoundaries(**boundary), ld=LdGramStore(directory / "ld"))

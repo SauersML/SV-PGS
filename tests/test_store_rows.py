@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import gc
 import threading
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -99,3 +100,26 @@ def test_a_reader_s_buffers_are_charged_while_it_lives(store_and_codes) -> None:
         del reader
         gc.collect()
         assert broker.held(HOST) == before
+
+
+def test_a_reader_s_charge_does_not_keep_the_cache_of_its_holder(store_and_codes) -> None:
+    """The ledger holds a cache by its holder's eviction method, as it does a block source's codes on a device, and the holder has a reader. When
+    the ledger goes, so do both."""
+    store, _codes = store_and_codes
+
+    class Holder:
+        def __init__(self) -> None:
+            self.reader = StoreRowReader(store)
+            assert broker.admit(HOST, 1, "a cache", self.drop) is not None
+
+        def drop(self) -> None:
+            pass
+
+    budget = ComputeBudget(
+        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 30, cpu_threads=2,
+    )
+    with memory_scope(budget) as broker:
+        holder = weakref.ref(Holder())
+    del broker
+    gc.collect()
+    assert holder() is None
