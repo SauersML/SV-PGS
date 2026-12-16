@@ -195,14 +195,17 @@ def _gather_calibration(tasks: Sequence[_DecodeTask], samples: Samples, director
     dosage = np.empty((record_count, len(samples.pairs)), dtype=np.uint8)
     truth = np.empty((record_count, len(samples.pairs)), dtype=np.uint8)
     truth_codes = np.load(by_half[len(samples.halves) - 1][0].codes_path, mmap_mode="r")
-    truth[:] = truth_codes[:, [pair[3] for pair in samples.pairs]]
+    truth[:] = truth_codes[:, [pair.truth_column for pair in samples.pairs]]
     for half_index, half_tasks in by_half.items():
         if half_index == len(samples.halves) - 1:
             continue
         start = 0
         for task in half_tasks:
             codes = np.load(task.codes_path, mmap_mode="r")
-            wanted = [(position, pair[2] - start) for position, pair in enumerate(samples.pairs) if pair[1] == half_index and start <= pair[2] < start + codes.shape[1]]
+            wanted = [
+                (position, pair.column - start) for position, pair in enumerate(samples.pairs)
+                if pair.half == half_index and start <= pair.column < start + codes.shape[1]
+            ]
             if wanted:
                 dosage[:, [position for position, _column in wanted]] = codes[:, [column for _position, column in wanted]]
             start += codes.shape[1]

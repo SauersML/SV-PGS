@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import json
 import logging
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, NamedTuple, Sequence
 
 from cyvcf2 import VCF
 import numpy as np
@@ -61,9 +61,17 @@ def _half_research_ids(half: HalfSamples, crosswalk: SampleCrosswalk) -> tuple[s
     return tuple(research_id.value for research_id in store_research_ids(half, crosswalk))
 
 
-def _calibration_pairs(halves: Sequence[HalfSamples], crosswalk: SampleCrosswalk) -> list[tuple[str, int, int, int]]:
-    """(research ID, imputed half, its column there, its long-read column) for every long-read person with an imputed row:
-    the pairs whose codes the store gathers, of which ``calibrating_pairs`` picks those the measurement model is fitted on."""
+class CalibrationPair(NamedTuple):
+    """A long-read person with an imputed row: its imputed half and column there, and its column of the long-read half."""
+
+    research_id: str
+    half: int
+    column: int
+    truth_column: int
+
+
+def _calibration_pairs(halves: Sequence[HalfSamples], crosswalk: SampleCrosswalk) -> list[CalibrationPair]:
+    """Every pair of the store, whose codes it gathers; ``calibrating_pairs`` picks those the measurement model is fitted on."""
     if not halves or halves[-1].namespace != "research_id":
         return []
     sequencing_of = dict(zip(crosswalk.research_ids, crosswalk.sequencing_ids))
@@ -77,7 +85,7 @@ def _calibration_pairs(halves: Sequence[HalfSamples], crosswalk: SampleCrosswalk
         sequencing_id = sequencing_of.get(research_id)
         if sequencing_id is not None and sequencing_id in imputed_column:
             half_index, column = imputed_column[sequencing_id]
-            pairs.append((research_id, half_index, column, truth_column))
+            pairs.append(CalibrationPair(research_id, half_index, column, truth_column))
     return pairs
 
 
@@ -94,7 +102,7 @@ def read_imputation_reference_ids(path: Path) -> frozenset[ResearchId]:
 
 
 def calibrating_pairs(
-    config: WorkspaceConfig, pairs: Sequence[tuple[str, int, int, int]], kinship_pairs: Sequence[tuple[ResearchId, ResearchId, float]]
+    config: WorkspaceConfig, pairs: Sequence[CalibrationPair], kinship_pairs: Sequence[tuple[ResearchId, ResearchId, float]]
 ) -> tuple[list[int], dict[str, str]]:
     """The positions of ``pairs`` the measurement model is fitted on, and the account of the others. A person whose genome was in
     the imputation's reference panel is left out, and so is a close relative (KING above SECOND_DEGREE_KINSHIP): the panel holds
@@ -119,7 +127,7 @@ def calibrating_pairs(
         for member, candidate in ((first, second), (second, first))
         if member in reference
     } - reference
-    research_ids = [ResearchId(pair[0]) for pair in pairs]
+    research_ids = [ResearchId(pair.research_id) for pair in pairs]
     left_out = reference | relatives
     return [position for position, research_id in enumerate(research_ids) if research_id not in left_out], {
         "reference_overlap": (
@@ -219,7 +227,7 @@ class Samples:
     labels: tuple[str, ...]
     groups: tuple[I64Array, ...]
     legend: tuple[str, ...]
-    pairs: tuple[tuple[str, int, int, int], ...]
+    pairs: tuple[CalibrationPair, ...]
     calibrating: tuple[int, ...]
     calibration: dict[str, str]
 
@@ -233,7 +241,7 @@ def read_samples(run: Run) -> Samples:
         labels=tuple(half["label"] for half in record["halves"]),
         groups=tuple(np.load(directory / f"groups_half{index}.npy") for index in range(len(halves))),
         legend=tuple(record["groups"]),
-        pairs=tuple((str(pair[0]), int(pair[1]), int(pair[2]), int(pair[3])) for pair in record["calibration_pairs"]),
+        pairs=tuple(CalibrationPair(*pair) for pair in record["calibration_pairs"]),
         calibrating=tuple(int(position) for position in record["calibrating"]),
         calibration=dict(record["calibration"]),
     )

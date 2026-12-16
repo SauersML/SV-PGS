@@ -153,7 +153,7 @@ def measurement_step(run: Run, directory: Path) -> dict[str, Any]:
         chromosomes = store.chromosomes
     group_means, group_variances = group_moments(counts, sums, squares, CODES_PER_DOSAGE)
     reported = np.concatenate([np.load(store_directory / "reported" / f"{chromosome}.npy") for chromosome in chromosomes])
-    pair_groups = [int(samples.groups[pair[1]][pair[2]]) for pair in samples.pairs]
+    pair_groups = [int(samples.groups[pair.half][pair.column]) for pair in samples.pairs]
     results = []
     certificates = {}
     calibrated = []
@@ -163,7 +163,7 @@ def measurement_step(run: Run, directory: Path) -> dict[str, Any]:
         if members:
             calibrated.append(label)
             calibration = run.bindings.calibration_pairs(
-                sample_ids=tuple(ResearchId(samples.pairs[position][0]) for position in members),
+                sample_ids=tuple(ResearchId(samples.pairs[position].research_id) for position in members),
                 moments=_group_calibration(run, store_directory, chromosomes, members),
             )
         result = run.bindings.fit_measurement_model(calibration, group_means[group], group_variances[group], strata, reported_reliability=reported)
