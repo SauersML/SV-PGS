@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 
 from sv_pgs.genotype_buffers import SampleLayout
 from sv_pgs.gram_space import _BAND_FILES, _BAND_INDEX, BandStore, read_block
+from sv_pgs.lag_profiles import LAG_PROFILE_ROWS, extent_from_profile, lag_excess_rows, lag_pairs, lag_profile
 from sv_pgs.ld_partition import fixed_point_pair_weights
 
 
@@ -126,14 +127,19 @@ def reference_cuts(costs: NDArray[np.int64], allowed: NDArray[np.bool_], block_c
     return [0] + cuts[::-1]
 
 
-def copied_band_store(
-    ld: Any, sample_count: int, directory: Path, working_bytes: int, level: float, array_module: Any = np, null_scale: float = 1.0,
-) -> BandStore:
-    """The summary band as the package built it before Stage 0 kept its lag profiles: each Stage 0 block's Gram read,
-    its LD extent measured on it (``marginal_variances.ld_extent``) and every part copied out of it at once. Written
-    whole, ``gram_space.summary_band`` writes the same files, byte for byte."""
-    from sv_pgs.marginal_variances import BlockGrams, ld_extent
+def stored_lag_profile(gram: np.ndarray, sample_count: int) -> tuple[np.ndarray, np.ndarray]:
+    """One block's lag profile and pairs from its Gram as stored, in the row chunks Stage 0 sums it in."""
+    stored = np.asarray(gram, dtype=np.float32)
+    width, diagonal = stored.shape[0], np.diagonal(stored).astype(np.float64)
+    parts = (lag_excess_rows(stored, diagonal, first, min(first + LAG_PROFILE_ROWS, width), sample_count) for first in range(0, width, LAG_PROFILE_ROWS))
+    return lag_profile(parts, width), lag_pairs(width, width)
 
+
+def copied_band_store(
+    ld: Any, sample_count: int, directory: Path, level: float, null_scale: float,
+) -> BandStore:
+    """The summary band by the direct route: each Stage 0 block's Gram read, its LD extent measured on it and every part
+    copied out of it at once. Written whole, ``gram_space.summary_band`` writes the same files, byte for byte."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     widths: list[int] = []
@@ -157,8 +163,7 @@ def copied_band_store(
                 previous = None
                 continue
             within = read_block(ld, "within", block)
-            single = BlockGrams(blocks=(np.arange(width, dtype=np.int64),), within=(within,), next_cross=())
-            extent = int(ld_extent(single, int(sample_count), int(working_bytes), level, array_module, null_scale)) if width > 1 else 1
+            extent = int(extent_from_profile(*stored_lag_profile(within, sample_count), int(sample_count), width, level, null_scale)) if width > 1 else 1
             parts = max(1, -(-width // extent))
             cuts = np.linspace(0, width, parts + 1).round().astype(np.int64)
             spans = [slice(int(cuts[part]), int(cuts[part + 1])) for part in range(parts)]

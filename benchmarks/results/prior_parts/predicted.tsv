@@ -1,0 +1,7 @@
+quantity	expected	low	high
+gain in r2 from the true scales alone, mean, 20% cases		0.03	
+gain in r2 from the right overall level alone, mean, 20% cases	0.01		
+gain in r2 from the true shape alone, mean, 20% cases			0.01
+summed posterior squared effects, learned prior over true prior, 20% cases, seed 3		1	3
+V from beside the true prior less V from its own start, 20% cases, seed 3		0.5	
+V from the best other start less V from its own start, 5% cases, seed 2			0

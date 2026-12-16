@@ -11,35 +11,23 @@ import subprocess
 import sys
 
 import numpy as np
-import pytest
 from scipy.stats import norm
 
-from benchmarks.bench_sim import cohort, harness, measurement, measurement_beagle, records, truth
-from benchmarks.bench_sim.annotations import merged_intervals, overlaps
-from sv_pgs.dosage_store import encode_dosage_milli
+from benchmarks.bench_sim import annotations, harness, measurement, records, truth
+from benchmarks.prior_study import cohort
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 FALSE_FAILURE_PROBABILITY = 1e-9
 Z_BOUND = float(norm.isf(FALSE_FAILURE_PROBABILITY / 2))
 EPSILON = float(np.finfo(np.float64).eps)
 
 
-def test_dosage_codes_match_the_store_encoder() -> None:
-    milli = np.arange(2001)
-    assert np.array_equal(measurement.encode_milli(milli), encode_dosage_milli(milli))
-
-
-def test_group_weights_are_the_founder_composition() -> None:
-    founders = [(f"s{index}", superpop) for index, superpop in enumerate(["AFR"] * 7 + ["AMR"] * 3 + ["EAS"] * 5 + ["EUR"] * 4 + ["SAS"] * 1)]
-    weights = cohort.group_weights(founders)
-    expected = {"EUR": 4, "AFR_admixed": 7, "AMR_admixed": 3, "EAS": 5, "SAS": 1}
-    assert np.allclose(weights, [expected[name] / 20 for name in cohort.GROUPS], rtol=0, atol=len(cohort.GROUPS) * EPSILON)
-
-
 def test_cohort_proportions_average_to_the_group_means() -> None:
     rng = np.random.default_rng(1)
     size = 200_000
     weights = np.full(len(cohort.GROUPS), 1.0 / len(cohort.GROUPS))
-    group, proportions, generations = cohort.draw_cohort(size, rng, weights)
+    people, proportions, generations = cohort.draw_people(size, weights, 0.2, rng)
+    group = people["group"]
     for index, (name, (_, mean, admixture)) in enumerate(cohort.GROUPS.items()):
         members = proportions[group == index]
         assert np.allclose(members.sum(axis=1), 1.0, atol=len(cohort.SUPERPOPS) * EPSILON)
@@ -51,7 +39,7 @@ def test_cohort_proportions_average_to_the_group_means() -> None:
 def test_haplotype_paths_copy_only_from_the_tract_ancestry() -> None:
     rng = np.random.default_rng(2)
     cm = np.linspace(0.0, 70.0, 20_000)
-    donor_columns = {index: np.arange(100 * index, 100 * index + 100) for index in range(len(cohort.SUPERPOPS))}
+    donor_columns = [np.arange(100 * index, 100 * index + 100) for index in range(len(cohort.SUPERPOPS))]
     for proportions, generations in (((1.0, 0, 0, 0, 0), 0.0), ((0.5, 0, 0, 0.5, 0), 7.0)):
         starts, donors, ancestries = cohort.haplotype_path(cm, np.asarray(proportions), generations, donor_columns, rng)
         assert starts[0] == 0 and np.all(np.diff(starts) >= 0)
@@ -66,8 +54,7 @@ def test_interval_overlap_handles_nested_intervals() -> None:
     query_start = np.array([0, 15, 29, 30, 45, 55])
     query_end = np.array([10, 16, 31, 40, 46, 60])
     expected = np.array([False, True, True, False, True, False])
-    assert np.array_equal(cohort.overlaps_interval(starts, ends, query_start, query_end), expected)
-    assert np.array_equal(overlaps(starts, ends, query_start, query_end), expected)
+    assert np.array_equal(cohort.overlaps(starts, ends, query_start, query_end), expected)
 
 
 def test_repeat_intervals_merge_overlaps(tmp_path) -> None:
@@ -76,39 +63,30 @@ def test_repeat_intervals_merge_overlaps(tmp_path) -> None:
         for start, end in ((100, 200), (150, 250), (300, 310), (10, 20)):
             handle.write(f"0\tchr22\t{start}\t{end}\tx\n")
         handle.write("0\tchr21\t5\t9\tx\n")
-    merged_start, merged_end = merged_intervals(path, "chr22")
+    merged_start, merged_end = annotations.merged_intervals(path, "chr22")
     assert merged_start.tolist() == [10, 100, 300]
     assert merged_end.tolist() == [20, 250, 310]
 
 
-def test_hom_ref_calls_follow_the_gvcf_block_rule() -> None:
+def test_ld_scores_match_direct_computation() -> None:
     rng = np.random.default_rng(3)
-    genotype = np.zeros(200_000, dtype=np.intp)
-    pl = measurement.simulated_pl(genotype, measurement.BASE_ERROR[0], rng)
-    called_hom_ref = pl[:, 0] == 0
-    assert called_hom_ref.any()
-    block = pl[called_hom_ref]
-    assert block[:, 1].max() <= measurement.GQ_CAP // 5
-    assert block[:, 2].max() <= measurement.HOMREF_HOM_ALT_CAP
-    assert np.array_equal(block[:, 2], np.minimum(2 * block[:, 1], measurement.HOMREF_HOM_ALT_CAP))
-    assert np.all(pl.min(axis=1) == 0)
+    genotypes = rng.binomial(2, rng.permutation(np.geomspace(0.002, 0.5, 60))[:, None], size=(60, 500)).astype(np.uint8)
+    cm = np.sort(rng.uniform(0.0, 4.0, size=60))
+    frequency = genotypes.mean(axis=1) / 2.0
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r2 = np.nan_to_num(np.corrcoef(genotypes)) ** 2
+    assert (frequency < annotations.LD_MINIMUM_FREQUENCY).any()
+    counted = (np.abs(cm[:, None] - cm) <= annotations.LD_WINDOW_CM) & (np.minimum(frequency, 1.0 - frequency) >= annotations.LD_MINIMUM_FREQUENCY)
+    np.fill_diagonal(counted, False)
+    np.testing.assert_allclose(annotations.ld_scores(genotypes, cm), 1.0 + (r2 * counted).sum(axis=1), rtol=1e-5)
 
 
-def test_variant_calls_keep_their_likelihoods() -> None:
+def test_genotypes_called_from_thirty_reads_are_nearly_always_right() -> None:
     rng = np.random.default_rng(4)
-    genotype = np.ones(50_000, dtype=np.intp)
-    pl = measurement.simulated_pl(genotype, measurement.BASE_ERROR[0], rng)
-    assert (pl[:, 1] == 0).any()
-    assert np.all(pl <= measurement.PL_CAP)
-
-
-def test_pl_text_round_trips() -> None:
-    rng = np.random.default_rng(5)
-    pl = rng.integers(0, measurement.PL_CAP + 1, size=(1_000, 3))
-    text = measurement.pl_text(pl).tobytes().decode()
-    fields = text.rstrip("\t").split("\t")
-    parsed = np.array([[int(value) for value in field.split(",")] for field in fields])
-    assert np.array_equal(parsed, pl)
+    genotype = np.repeat(np.arange(3), 50_000).reshape(3, -1)
+    for error in measurement.READ_ERROR:
+        right = (measurement.called_genotypes(genotype, np.array(error), rng) == genotype).mean(axis=1)
+        assert np.all(right > 0.98) and right[1] < 1.0
 
 
 def test_shape_families_have_unit_variance() -> None:
@@ -175,22 +153,16 @@ def test_incremental_r2_of_an_exact_prediction() -> None:
     assert abs(slope - 1.0) <= tolerance
 
 
-def test_auc_matches_pairwise_counting() -> None:
+def test_a_constant_prediction_adds_nothing() -> None:
     rng = np.random.default_rng(9)
-    outcome = (rng.random(400) < 0.3).astype(float)
-    score = np.round(rng.standard_normal(400) + outcome, 1)
-    positives, negatives = score[outcome > 0.5], score[outcome < 0.5]
-    # A tied pair counts one half.
-    expected = float(((positives[:, None] > negatives) + 0.5 * (positives[:, None] == negatives)).mean())
-    assert abs(harness.auc(outcome, score) - expected) <= positives.size * negatives.size * EPSILON
-    with pytest.raises(ValueError, match="both"):
-        harness.auc(np.ones(4), np.arange(4))
+    outcome, covariates, constant = rng.standard_normal(5_000), rng.standard_normal((5_000, 3)), np.full(5_000, 0.3)
+    assert harness.incremental_r2(outcome, constant, covariates) == (0.0, 0.0)
+    assert harness.genetic_accuracy(outcome, constant, covariates)[0] == 0.0
 
 
 def test_beagle_alleles_are_unique_per_record() -> None:
-    assert measurement_beagle.beagle_allele("<INS>", 7) == "<INS:v7>"
-    assert measurement_beagle.beagle_allele("<INS>", 7) != measurement_beagle.beagle_allele("<INS>", 8)
-    assert measurement_beagle.beagle_allele("ACGT", 7) == "ACGT"
+    assert measurement.beagle_allele("<INS>", 7) == "<INS:v7>"
+    assert measurement.beagle_allele("ACGT", 7) == "ACGT"
 
 
 def test_phased_calls_keep_true_phase_when_the_call_is_right() -> None:
@@ -198,20 +170,20 @@ def test_phased_calls_keep_true_phase_when_the_call_is_right() -> None:
     first = rng.integers(0, 2, size=10_000)
     second = rng.integers(0, 2, size=10_000)
     genotype = first + second
-    index = measurement_beagle.phased_call_index(genotype.astype(np.uint8), genotype, first, rng)
+    index = measurement.phased_call(genotype.astype(np.uint8), genotype, first, rng)
     assert np.array_equal(index // 2, first) and np.array_equal(index % 2, second)
     miscalled = np.where(genotype == 1, 2, 1).astype(np.uint8)
-    index = measurement_beagle.phased_call_index(miscalled, genotype, first, rng)
+    index = measurement.phased_call(miscalled, genotype, first, rng)
     assert np.array_equal(index // 2 + index % 2, miscalled)
 
 
-def test_batch_block_and_realized_r2_match_direct_computation() -> None:
+def test_people_block_and_realized_r2_match_direct_computation() -> None:
     rng = np.random.default_rng(11)
     truth = rng.integers(0, 3, size=(50_000, 40)).astype(np.uint8)
     rows = np.sort(rng.choice(truth.shape[0], size=700, replace=False))
-    assert np.array_equal(measurement.batch_block(truth, rows, 5, 30), truth[rows, 5:30])
+    assert np.array_equal(measurement.people_block(truth, rows, 5, 30), truth[rows, 5:30])
     noise = rng.integers(0, 40, size=truth.shape)
-    observed = np.clip(truth.astype(np.int64) * measurement.CODES_PER_DOSAGE + noise, 0, 254).astype(np.uint8)
+    observed = np.clip(truth.astype(np.int64) * CODES_PER_DOSAGE + noise, 0, 254).astype(np.uint8)
     r2 = measurement.realized_r2(truth, observed)
     for row in rows[:20]:
         if truth[row].std() > 0:
@@ -234,7 +206,7 @@ def test_measured_records_follow_the_panel_allele_count_rule(tmp_path) -> None:
 
 
 def test_harness_imports_without_cyvcf2() -> None:
-    """A submission's environment needs only numpy and scipy: the harness must not pull in the measurement arms."""
+    """A method runs without the packages that only the measurement arms need."""
     script = ("import sys, builtins; real = builtins.__import__\n"
               "def guard(name, *args, **kwargs):\n"
               "    if name.split('.')[0] == 'cyvcf2': raise ImportError('cyvcf2 blocked')\n"

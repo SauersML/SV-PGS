@@ -320,7 +320,7 @@ class _Faulty(_Checked):
             residuals[0, np.flatnonzero(state.masks[0])[0]] += self.size * np.max(np.abs(residuals[0]))
         if faulty and self.fault == "gram":  # what one member's step takes from another's product
             grams = grams.copy()
-            grams[panel_first // PANEL, 0, 1, 0] *= 1.0 + self.size
+            grams[panel_first // PANEL, 0, [0, 1], [1, 0]] *= 1.0 + self.size  # a Gram is symmetric, and a kernel reads one half
         if faulty and self.fault == "product":  # one member's product, not its move
             super().panel_step(device, state, codes, residuals, applied, (0, 0), panel_first, grams, couplings)
             applied, codes = (0, 0), copy.copy(codes)
@@ -450,7 +450,7 @@ def test_kernels_wrong_for_one_model_alone_end_a_later_solve(tmp_path: Path) -> 
         def panel_step(self, device, state, codes, residuals, applied, projected, panel_first, grams, couplings) -> None:
             if residuals.shape[0] == 1 and projected[1] > 2:
                 grams = grams.copy()
-                grams[panel_first // PANEL, 0, 1, 0] *= 1.01
+                grams[panel_first // PANEL, 0, [0, 1], [1, 0]] *= 1.01
             super().panel_step(device, state, codes, residuals, applied, projected, panel_first, grams, couplings)
 
     oracle_of, starts, _statistics, _prior = _oracle(tmp_path)

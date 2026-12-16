@@ -3,6 +3,7 @@
     python -m benchmarks.contest prepare --source <prior_study cohort/chr22> --training 10000 --out COHORT
     python -m benchmarks.contest fit --cohort COHORT --out RESULTS --methods gmrm megaprs --traits 'sparse_h0.05_s*' --workers 8
     python -m benchmarks.contest table --cohort COHORT --out RESULTS --traits '*_s[0-4]'
+    python -m benchmarks.contest rows --cohort COHORT COHORT.no_svs --out RESULTS --traits '*_s[0-4]' > fits.tsv
 
 ``prepare`` gives the simulated people, records and traits the form every method of ``benchmarks/methods.py`` reads, and
 ``COHORT.small`` the same without structural variants and repeats, ``COHORT.no_svs`` without the structural variants only. ``benchmarks/expression.py`` does this with measured
@@ -17,8 +18,10 @@ effects would explain. ``CONTEST.md`` holds the rest of the plan.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -38,6 +41,12 @@ from benchmarks.prior_study.traits import CONTEST, OPEN_SEEDS
 SV_NAMES = {"deletion": "sv_deletion", "duplication": "sv_duplication", "inversion": "sv_inversion", "insertion_mei": "sv_insertion", "insertion": "sv_other_insertion"}
 ANNOTATIONS = ("in_exon", "in_gene", "log_tss_distance", "noise_smooth", "noise_normal", "noise_common", "noise_rare")
 NOTHING_TO_FIND = "null_"  # the study's traits without a genetic value, on which accuracy has no meaning
+TOOLS = {"svpgs": "SV-PGS", "ridge": "this repository", "gblup": "this repository", "ldpred2": "bigsnpr 1.12.21", "lasso": "bigstatsr 1.6.2", "sbayesrc": "SBayesRC 0.2.6", "sbayesrc_plain": "SBayesRC 0.2.6",
+         "gmrm": "GMRM f561d2c4", "bayesr": "GMRM f561d2c4", "gvamp": "gVAMP 44117e98", "prscs": "PRS-CS fbc9ec01", "elastic": "LDAK 7.01", "megaprs": "LDAK 7.01", "megaprs_annotated": "LDAK 7.01"}
+"""The program behind each method, at the version that ``r_environment.sh`` or ``rivals_environment.sh`` installs."""
+COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
+           "processor", "note", "tested", "trait_r2", "auc")
+"""Of a file with one row for each fit. ``r2`` is that of the true genetic value, ``trait_r2`` that of the outcome."""
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
 RECORDS = {"": ("all", 4), ".small": ("without SVs and repeats", 2), ".no_svs": ("without SVs", 3)}
 """The cohorts of the same people: what their folder's name ends in, what the table calls them, and the study's first class that they lack."""
@@ -95,6 +104,12 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
     return found
 
 
+def processor() -> str:
+    cpuinfo = Path("/proc/cpuinfo")
+    lines = cpuinfo.read_text().splitlines() if cpuinfo.exists() else []
+    return next((line.partition(":")[2].strip() for line in lines if line.startswith("model name")), platform.processor())
+
+
 def put(path: Path, write: Callable[[Path], object]) -> None:
     """The file appears whole or not at all, also when two jobs fit the same trait at once."""
     with tempfile.TemporaryDirectory(prefix="partial.", dir=path.parent) as own:
@@ -107,7 +122,8 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
     if target.exists():
         return
     target.parent.mkdir(parents=True, exist_ok=True)
-    result, found = {"commit": commit.sha if commit else compare_commits.git("rev-parse", "HEAD"), "cores": cores, "limit": limit}, {}
+    result, found = {"commit": commit.sha if commit else compare_commits.git("rev-parse", "HEAD"), "cores": cores, "limit": limit,
+                     "python": commit.python_version if commit else platform.python_version(), "processor": processor()}, {}
     with tempfile.TemporaryDirectory(prefix="contest.", ignore_cleanup_errors=True) as scratch:
         try:
             measured, scores = methods.svpgs(commit, trait, cohort, Path(scratch), limit) if commit else methods.run_method(name, trait, cohort, Path(scratch), cores, limit)
@@ -151,16 +167,21 @@ def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int
             list(pool.map(lambda task: fit_one(task[0][0], task[1], task[0][1], limit, ours if task[1] == "svpgs" else None, out), product(chosen, names)))
 
 
-def interval(differences: list[np.ndarray]) -> str:
-    """The mean over scenarios of the mean over seeds, with its 95% interval (Welch and Satterthwaite's degrees of freedom)."""
-    if not differences:
-        return "-"
+def pooled(differences: list[np.ndarray]) -> tuple[float, float]:
+    """The mean over scenarios of the mean over seeds, and half its 95% interval (Welch and Satterthwaite's degrees of
+    freedom), which is not a number where a scenario has one seed."""
     means, sizes = np.array([values.mean() for values in differences]), np.array([values.size for values in differences])
     if sizes.min() < 2:
-        return f"{means.mean():+.4f} (too few seeds)"
+        return means.mean(), np.nan
     errors = np.array([values.var(ddof=1) for values in differences]) / sizes
-    half = student.ppf(0.975, errors.sum() ** 2 / np.sum(errors**2 / (sizes - 1))) * np.sqrt(errors.sum()) / means.size if errors.any() else 0.0
-    return f"{means.mean():+.4f} ({means.mean() - half:+.4f} to {means.mean() + half:+.4f})"
+    return means.mean(), student.ppf(0.975, errors.sum() ** 2 / np.sum(errors**2 / (sizes - 1))) * np.sqrt(errors.sum()) / means.size if errors.any() else 0.0
+
+
+def interval(differences: list[np.ndarray]) -> str:
+    if not differences:
+        return "-"
+    mean, half = pooled(differences)
+    return f"{mean:+.4f} " + ("(too few seeds)" if np.isnan(half) else f"({mean - half:+.4f} to {mean + half:+.4f})")
 
 
 def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) -> str:
@@ -245,6 +266,51 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
     return "\n".join(lines)
 
 
+def rows(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) -> str:
+    """One row for each fit and nothing averaged, as in ``results/contest/fits.tsv``. What is not known is empty."""
+    def cell(value: object) -> str:
+        if value is None:
+            return ""
+        return ("no", "yes")[value] if isinstance(value, bool) else f"{value:.6g}" if isinstance(value, float) else str(value)
+
+    lines = ["\t".join(COLUMNS)]
+    for cohort in cohorts:
+        variants = next((words for ending, (words, _) in RECORDS.items() if ending and cohort.name.endswith(ending)), RECORDS[""][0])
+        training, records = np.load(cohort / "people.npz")["training"], np.load(cohort / "codes.npy", mmap_mode="r").shape[0]
+        for path in sorted((out / cohort.name).glob("*/*.json")):
+            if path.stem not in names or not any(fnmatch(path.parent.name, pattern) for pattern in patterns):
+                continue
+            run = json.loads(path.read_text())
+            reason = run.get("failed", "").strip()
+            run |= {} if reason else measures(cohort, path)
+            (scenario, _, heritability), seed = path.parent.name.rpartition("_s")[0].rpartition("_h"), path.parent.name.rpartition("_s")[2]
+            row = run | {"scenario": scenario, "heritability": heritability, "seed": seed, "trained": "all", "people": int(training.sum()), "records": records, "variants": variants,
+                         "method": path.stem, "scored": "all", "r2": run.get("genetic_r2"), "slope": run.get("calibration_slope"), "tested": int((~training).sum()), "trait_r2": run.get("r2"),
+                         "tool": TOOLS[path.stem], "note": None if not reason else "stopped at the time limit" if "did not finish in" in reason else f"failed: {reason.splitlines()[-1]}"}
+            lines.append("\t".join(cell(row.get(column)) for column in COLUMNS))
+    return "\n".join(lines)
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """From the folder's ``fits.tsv``: each method's ``r2`` less SV-PGS's over the ten scenarios together, seeds 0 to 4."""
+    with (folder / "fits.tsv").open(newline="") as handle:
+        fits = [row for row in csv.DictReader(handle, delimiter="\t") if row["scenario"] in CONTEST and row["variants"] == RECORDS[""][0] and int(row["seed"]) < 5]
+    found = {(row["method"], row["scenario"], row["seed"]): float(row["r2"]) for row in fits if row["r2"]}
+    tried = sorted({(row["scenario"], row["seed"]) for row in fits})
+    lost = [" ".join(place) for place in tried if ("svpgs", *place) not in found]
+    lines = ["method\tless\tmeasure\tscenarios\tpairs\tof\tdifference\tlow\thigh\tnote"]
+    for name in sorted({row["method"] for row in fits} - {"svpgs"}):
+        by_scenario: dict[str, list[float]] = {}
+        for place in tried:
+            if (name, *place) in found and ("svpgs", *place) in found:
+                by_scenario.setdefault(place[0], []).append(found[name, *place] - found["svpgs", *place])
+        mean, half = pooled([np.array(values) for values in by_scenario.values()])
+        without = sum((name, *place) not in found for place in tried)
+        note = "; ".join([*([f"svpgs has no score for {', '.join(lost)}"] if lost else []), *([f"{name} has no score in {without} fits"] if without else [])])
+        lines.append(f"{name}\tsvpgs\tr2\t{len(by_scenario)}\t{sum(map(len, by_scenario.values()))}\t{len(tried)}\t{mean:+.4f}\t{mean - half:+.4f}\t{mean + half:+.4f}\t{note}")
+    return {"pooled.tsv": "\n".join(lines) + "\n"}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     steps = parser.add_subparsers(dest="step", required=True)
@@ -254,7 +320,7 @@ def main() -> None:
     step.add_argument("--training", type=int, required=True)
     step.add_argument("--seed", type=int, default=0)
     step.add_argument("--out", type=Path, required=True)
-    for name in ("fit", "table"):
+    for name in ("fit", "table", "rows"):
         step = steps.add_parser(name)
         step.add_argument("--cohort", type=Path, nargs="+", required=True)
         step.add_argument("--out", type=Path, required=True)
@@ -271,7 +337,7 @@ def main() -> None:
     elif arguments.step == "fit":
         fit(arguments.cohort, arguments.methods, arguments.traits, arguments.workers, arguments.limit, arguments.commit, arguments.out, arguments.final)
     else:
-        print(table(arguments.cohort, arguments.out, arguments.methods, arguments.traits))
+        print({"table": table, "rows": rows}[arguments.step](arguments.cohort, arguments.out, arguments.methods, arguments.traits))
 
 
 if __name__ == "__main__":

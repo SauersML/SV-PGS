@@ -14,13 +14,12 @@ import numpy as np
 import pytest
 
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.full_data_fit import block_grams, moment_starts
+from sv_pgs.full_data_fit import moment_starts
 from sv_pgs.genotype_statistics import compute_genotype_statistics
 from sv_pgs.gram_space import _BAND_FILES, _BAND_INDEX, BandStore, summary_band
 from sv_pgs.lag_profiles import LAG_PROFILE_ROWS
-from sv_pgs.marginal_variances import ld_lag_profiles
 from sv_pgs.scale_mixture_ep import device_scope
-from tests.stage0_support import InMemoryTileSource, copied_band_store, moment_starts_read_all, mosaic_codes
+from tests.stage0_support import InMemoryTileSource, copied_band_store, moment_starts_read_all, mosaic_codes, stored_lag_profile
 
 _SAMPLES = 160
 _BLOCK_CAP = 1024
@@ -49,10 +48,11 @@ def test_stage0_keeps_the_sums_its_readers_take_from_the_stored_grams(tmp_path: 
     widths = np.diff(ld.block_boundaries)
     assert widths.max() > LAG_PROFILE_ROWS and ld.block_count >= 3
     assert len(statistics.tie_map.kept_indices) < len(statistics.active_rows)
-    # The lag profiles, as the windows' extent sums them from the stored Grams.
-    excess, pairs = ld_lag_profiles(block_grams(statistics), statistics.sample_count, 1 << 30)
-    stored_excess, stored_pairs = ld.lag_profiles()
-    assert np.array_equal(stored_excess, excess) and np.array_equal(stored_pairs, pairs)
+    # The lag profiles, as the stored Grams give them.
+    excess, pairs = ld.lag_profiles()
+    for block, width in enumerate(widths):
+        for kept, expected in zip((excess, pairs), stored_lag_profile(ld.read_gram(block), statistics.sample_count)):
+            assert np.array_equal(kept[block, :width], expected) and not kept[block, width:].any()
     # The squared Grams' sums, as the EB start squares them.
     for block in range(ld.block_count):
         square = ld.read_gram(block).astype(np.float64)
@@ -81,7 +81,7 @@ def test_the_summary_band_is_written_when_needed_and_whole_is_the_copied_band(tm
     statistics, _rng = _statistics(tmp_path / "ld")
     ld = statistics.ld
     band = summary_band(ld, statistics.sample_count, tmp_path / "band", _LEVEL, null_scale)
-    copied = copied_band_store(ld, statistics.sample_count, tmp_path / "copied", 1 << 30, _LEVEL, np, null_scale)
+    copied = copied_band_store(ld, statistics.sample_count, tmp_path / "copied", _LEVEL, null_scale)
     assert band.extents == copied.extents and np.array_equal(band.widths, copied.widths)
     assert any(entry["parts"] > 1 for entry in band.extents) and band.block_count > 2
     # Only what pass_costs reads is written: part 0's Gram and part 1's Gram with it.

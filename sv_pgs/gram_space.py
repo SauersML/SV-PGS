@@ -21,7 +21,7 @@ reads the band once, never the n samples:
 
 The far field. Whatever LD lies beyond the band (G - G_band: blocks two apart, and other chromosomes) is left out of
 the band. True LD between blocks two apart is what Stage 0's partition cuts at the LD's minimum, and its reach is the
-data's (``marginal_variances.ld_extent``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
+data's (``lag_profiles.extent_from_profile``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
 field adds to each field c_j a term sum_{k beyond j's band} G_jk E beta_k, of variance G_jj (1/n) sum_k G_kk E beta_k^2
 (``far_field_ratio``): relative to the noise's own G_jj sigma^2 that is the far variants' share of the genetic variance
 over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField`` with the dual solver):
@@ -730,8 +730,8 @@ def _write_index(directory: Path, index: dict) -> None:
 
 def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null_scale: float = 1.0) -> BandStore:
     """Stage 0's Grams (``ld``, an ``LdGramStore``) as the summary band: each Stage 0 block's LD extent read from its
-    own lag profile (``LdGramStore.lag_excess``, summed by Stage 0 from the block's Gram as
-    ``marginal_variances.ld_extent`` sums it: the whole tail's test within the block, the lag beyond which its pairs'
+    own lag profile (``LdGramStore.lag_excess``, summed by Stage 0 from the block's
+    Gram; ``extent_from_profile``: the whole tail's test within the block, the lag beyond which its pairs'
     excess r^2 is within its null resolution), the block cut into near-equal consecutive parts no wider than it, and
     each part's Gram with itself and with the next part (across a block's end from Stage 0's adjacent Gram; none
     across a chromosome's end). Every pair closer than its block's extent is then within one part or two neighbouring
@@ -744,8 +744,7 @@ def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null
     The parts are laid out here, every one's place in its file, and only the Stage 0 blocks that hold the first two
     parts are written, which ``pass_costs`` reads to price a pass over the band; ``BandStore.complete`` writes the
     rest once the band route is chosen, so a fit that takes the sample route never copies the band."""
-    from sv_pgs.lag_profiles import lag_pairs
-    from sv_pgs.marginal_variances import extent_from_profile
+    from sv_pgs.lag_profiles import extent_from_profile, lag_pairs
 
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)

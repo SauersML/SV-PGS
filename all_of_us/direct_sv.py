@@ -52,7 +52,7 @@ from sv_pgs.gatksv_store_rows import ImputedSvRecords, PairEvidence, RELIABILITY
 from sv_pgs.sample_crosswalk import ABSENT_COLUMN, SampleCrosswalk, source_columns_for_store_samples
 from sv_pgs.store_converter import NO_LOCUS, gene_overlap, unbreakable_group_first
 from sv_pgs.store_rows import StoreRowReader
-from sv_pgs.sv_fusion import MINIMUM_PAIRING_Z, MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
+from sv_pgs.sv_pairs import MINIMUM_PAIRING_Z, MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
 from sv_pgs.variant_typing import is_sequence_allele
 
 ROW_SOURCE = "row_source"
@@ -109,7 +109,7 @@ def _imputed_site_list(config: WorkspaceConfig, chromosome: str, complexity_lege
 
 
 def imputed_sv_sites(chromosome: str, positions: NDArray, records: RecordSites, classes: NDArray) -> tuple[I64Array, SvSites]:
-    """The imputed records a direct row may pair with, as rows of the chromosome and ``sv_fusion`` sites: every record
+    """The imputed records a direct row may pair with, as rows of the chromosome and ``sv_pairs`` sites: every record
     that is not an SNV and whose REF and ALT are both sequence (``sequence_resolved_sites``). A symbolic imputed record
     carries no changed sequence to place on those coordinates, so it pairs with no direct row."""
     snv = VARIANT_CLASSES.index(VariantClass.SNV)

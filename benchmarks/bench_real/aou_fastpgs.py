@@ -34,10 +34,9 @@ from all_of_us.fit import arm_log_reliability, fit_filtered
 from all_of_us.held_out import partial_r2 as _partial_r2
 from all_of_us.people import read_cohort as _cohort_of
 from all_of_us.run import Run as _Run
-from benchmarks.bench_sim.submissions import ldpred2_auto, ldpred2_auto_allvar, sbayesrc
+from benchmarks.bench_sim.submissions import ldpred2_auto, ldpred2_auto_allvar
 from benchmarks.bench_sim.submissions.ldpred2_auto import WINDOW_CM
-from benchmarks.bench_sim.submissions.ldpred2_auto_allvar import Adjuster
-from benchmarks.bench_sim.submissions.sbayesrc import gemm_nt
+from benchmarks.bench_sim.submissions.ldpred2_auto_allvar import Adjuster, gemm_nt
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
@@ -276,7 +275,7 @@ def step_keys(run: _Run) -> dict[str, str]:
 
 def code_digest() -> str:
     code = hashlib.sha256()
-    for source in (pathlib.Path(__file__), _SCRIPT, *(pathlib.Path(module.__file__) for module in (ldpred2_auto_allvar, ldpred2_auto, sbayesrc))):
+    for source in (pathlib.Path(__file__), _SCRIPT, *(pathlib.Path(module.__file__) for module in (ldpred2_auto_allvar, ldpred2_auto))):
         code.update(source.read_bytes())
     return code.hexdigest()
 

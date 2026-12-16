@@ -61,6 +61,19 @@ def fifths(family: np.ndarray, superpopulation: np.ndarray) -> np.ndarray:
     return held_out
 
 
+def measured_people(mage: Path, ped: Path, samples: list[str]) -> pd.DataFrame:
+    """The pedigree of the panel's people whose expression was measured, in the panel's order, and the fifth each is ``held_out`` in."""
+    libraries = pd.read_csv(mage / "sample_library_info/sample.metadata.MAGE.v1.0.txt", sep="\t").set_index("SRA_accession")["sample_kgpID"]
+    if any(libraries.get(library) != person for library, person in MISLABELLED.items()):
+        raise SystemExit("the mislabelled library is no longer in MAGE's set as it was")
+    measured = set(libraries) - set(MISLABELLED.values())
+    people = [sample for sample in samples if sample in measured]
+    if len(people) < len(measured):
+        raise SystemExit(f"{len(measured) - len(people)} people with expression are not in the panel")
+    pedigree = pd.read_csv(ped, sep=" ").set_index("SampleID").loc[people]
+    return pedigree.assign(held_out=fifths(pedigree["FamilyID"].to_numpy(str), pedigree["Superpopulation"].to_numpy(str)))
+
+
 def main() -> None:
     from cyvcf2 import VCF
 
@@ -75,16 +88,9 @@ def main() -> None:
     expression = pd.read_csv(quantities / "inverse_normal_TMM.filtered.TSS.MAGE.v1.0.bed.gz", sep="\t")
     expression = expression.rename(columns=dict(zip(expression.columns[:4], ("chrom", "start", "end", "gene_id"))))
     covariates = pd.read_csv(quantities / "eQTL_covariates.tab.gz", sep="\t", index_col=0)
-    libraries = pd.read_csv(args.mage / "sample_library_info/sample.metadata.MAGE.v1.0.txt", sep="\t").set_index("SRA_accession")["sample_kgpID"]
-    if any(libraries.get(library) != person for library, person in MISLABELLED.items()):
-        raise SystemExit("the mislabelled library is no longer in MAGE's set as it was")
     panel = VCF(args.vcf)
-    measured = set(libraries) - set(MISLABELLED.values())
-    people = [sample for sample in panel.samples if sample in measured]
-    if len(people) < len(measured):
-        raise SystemExit(f"{len(measured) - len(people)} people with expression are not in the panel")
-    pedigree = pd.read_csv(args.ped, sep=" ").set_index("SampleID").loc[people]
-    fold_of = fifths(pedigree["FamilyID"].to_numpy(str), pedigree["Superpopulation"].to_numpy(str))
+    pedigree = measured_people(args.mage, args.ped, panel.samples)
+    people, fold_of = list(pedigree.index), pedigree["held_out"].to_numpy()
     design = np.vstack([covariates.loc["sex", people] == "XY", covariates.drop(index="sex")[people]]).T.astype(np.float64)
     names = ["sex", *covariates.index.drop("sex")]
 

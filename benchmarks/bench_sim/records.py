@@ -1,8 +1,4 @@
-"""The measured record set and the streaming row block, with no dependency beyond numpy.
-
-The harness and the submission-facing modules import from here, so a submission's environment needs only
-numpy and scipy (the measurement arms themselves also need cyvcf2).
-"""
+"""Which records an imputed callset would hold; apart from the measurement arms, which need cyvcf2."""
 
 from __future__ import annotations
 
@@ -11,9 +7,8 @@ from pathlib import Path
 import numpy as np
 
 STREAM_ROWS = 20_000
-# The reference panel keeps records with allele count >= 2, so only those exist in the imputed callset. Rarer ones stay
-# in the truth (they can be causal) but are unmeasured.
 PANEL_MINIMUM_ALLELE_COUNT = 2
+"""A rarer record stays in the truth, where it can be causal, but is not measured."""
 
 
 def measured_records(root: Path) -> np.ndarray:
