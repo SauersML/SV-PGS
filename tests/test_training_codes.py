@@ -18,8 +18,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.memory_broker import HOST, memory_scope
-from sv_pgs.restart_store import CodeCache, RestartStore
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
 from tests.test_dosage_store import _two_half_dosage, _write_store
 from tests.test_full_data_fit import _BLOCK_CAP, _TRAINING, _store
@@ -43,15 +42,12 @@ def _saved(path: Path) -> tuple[dict, dict[str, np.ndarray]]:
         return metadata, {name: archive[name] for name in archive.files}
 
 
-def _checkpoints(work_dir: Path) -> dict[str, tuple[dict, dict[str, np.ndarray]]]:
-    """Each checkpoint under ``work_dir`` by its path there (its key's directory and model), with its metadata (less
-    the fit's elapsed seconds) and arrays."""
+def _models(work_dir: Path) -> dict[str, tuple[dict, dict[str, np.ndarray]]]:
+    """Each finished model kept under ``work_dir`` by its folder's name, with its values and arrays."""
     found = {}
-    for path in sorted((work_dir / "checkpoints").rglob("*.npz")):
+    for path in sorted((work_dir / "restart" / "models").glob("*/model.npz")):
         with np.load(path) as archive:
-            metadata = json.loads(str(archive["metadata"]))
-            metadata.pop("elapsed_seconds")
-            found[path.relative_to(work_dir).as_posix()] = (metadata, {name: archive[name] for name in archive.files if name != "metadata"})
+            found[path.parent.name] = (json.loads(str(archive["fit"])), {name: archive[name] for name in archive.files if name != "fit"})
     return found
 
 
@@ -253,7 +249,7 @@ def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path:
 @pytest.mark.parametrize("route", ["samples", "gram"])
 def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
     """A fit with the codes kept is bit for bit the fit on a machine without room for them: every oracle
-    call's ELBO, noise and hyperparameters, its checkpoint (key, path and content) and its saved model. And with them
+    call's ELBO, noise and hyperparameters, the finished model it keeps and its saved model. And with them
     kept, nothing after Stage 0 reads the store in the group's fit (the block source's reads, the far field's columns),
     where without them both read it."""
     from sv_pgs import dosage_store, fit_model, full_data_fit, stage2_wiring
@@ -319,7 +315,7 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
             log_variance_offset=None, budget=_wiring_budget(), work_dir=work_dir, seed=5,
         ))
         save_model(tmp_path / f"{name}_model", model)
-        return list(trajectory), _checkpoints(work_dir), _saved(tmp_path / f"{name}_model"), "stage2" in reads
+        return list(trajectory), _models(work_dir), _saved(tmp_path / f"{name}_model"), "stage2" in reads
 
     plain = fitted("plain", no_room)
     assert plain[3]
@@ -471,13 +467,13 @@ def test_cuda_a_fresh_fill_keeps_its_restart_units_from_the_kept_codes_and_a_res
     store = DosageStore.open(tmp_path / "store")
     from_store = _source(store, "cuda", None, None)
     assert from_store.fill()
-    cache = CodeCache(RestartStore(tmp_path / "restart"), "model0", "store-digest")
+    cache = CodeCache(tmp_path / "codes", "store-digest")
     codes = _kept(store, np.arange(store.n_samples, dtype=np.int64))
     # ``_source`` reads the store itself, for the means: both sources are made before no read is allowed.
     fresh, restarted = _source(store, "cuda", None, codes, cache), _source(store, "cuda", None, None, cache)
     monkeypatch.setattr(store, "read_codes", _no_read)
     assert fresh.fill() and fresh._origin == "stage0"
-    assert len(cache.store.units("codes")) == len(BLOCK_ROWS)
+    assert len(list(cache.folder.iterdir())) == len(BLOCK_ROWS)
     assert restarted.fill() and restarted._origin == "units"
     for source in (fresh, restarted):
         for held, read in zip(source._resident, from_store._resident, strict=True):
