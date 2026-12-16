@@ -1176,13 +1176,13 @@ class _FullDataMeanField:
         """(the projector, the root weights (n, M)): the current metric's, or a fixed point's own held one."""
         return (self.models, self.root) if metric is None else metric
 
-    def _projected(self, tile, local: I64Array, model: int, metric: tuple | None = None) -> F64Array:
-        """Xt_b = (I - H) W^1/2 X_b on the tile's ``local`` columns (n x |local|, F-ordered)."""
-        models, root = self._metric(metric)
+    def _projected(self, tile, local: I64Array, model: int) -> F64Array:
+        """Xt_b = (I - H) W^1/2 X_b on the tile's ``local`` columns (n x |local|, F-ordered). The columns are weighted where they
+        lie, so beside the projection no other array of its size is held (``_pieces``)."""
         xp = self.gaussian.array_module
-        dense = xp.asarray(tile.columns(xp.asarray(local)), dtype=xp.float64)
-        masked = dense * xp.asarray(root[:, model])[:, None]
-        projected = models.complement(masked, xp.full(local.shape[0], model, dtype=xp.int64))
+        columns = xp.asarray(tile.columns(xp.asarray(local)), dtype=xp.float64)
+        columns *= xp.asarray(self.root[:, model])[:, None]
+        projected = self.models.complement(columns, xp.full(local.shape[0], model, dtype=xp.int64))
         return np.asfortranarray(np.asarray(_host(projected), dtype=np.float64))
 
     def _image(self, coefficients: F64Array, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
@@ -1293,7 +1293,8 @@ class _FullDataMeanField:
         residual = self.residual[model]
         noise = float(self.noise[model])
         for tile, rows, local in self._member_pieces():
-                projected = np.asfortranarray(self._projected(tile, local, model) * self.sign[rows][None, :])
+                projected = self._projected(tile, local, model)
+                projected *= self.sign[rows]
                 log_node_variance = scales[rows][:, None] + prior.log_variance_grid[None, :]
                 with np.errstate(over="ignore"):
                     node_variance = np.exp(log_node_variance)
