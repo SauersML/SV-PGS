@@ -927,8 +927,8 @@ def _loop_point(
     design: _Design, noise: float, data_score: F64Array, site_precision: F64Array, site_shift: F64Array,
     marginal_precision: F64Array, marginal_shift: F64Array, tilted: Tilted, largest_variance: F64Array,
 ) -> _LoopPoint | None:
-    """The double loop's inner objective at these sites (``tests/ep_eb_reference._double_loop_objective``), or None
-    outside EP's domain: A' not positive definite, or a cavity whose tilted law is improper (1 + v_max P <= 0).
+    """The double loop's inner objective at these sites, or None outside EP's domain: A' not positive definite, or a
+    cavity whose tilted law is improper (1 + v_max P <= 0).
 
     Phi = 1/2 s' mu - 1/2 log |Lambda + diag tau| + sum_j log Z_j(P_s - tau, h_s - nu) with s = l + nu, Lambda + diag
     tau = A' / sigma^2 and mu = A'^-1 (Xp'y + sigma^2 nu), up to a constant in the sites."""
@@ -1097,7 +1097,7 @@ def double_loop_sites(
     largest_variance: F64Array, draw_count: int, jvp_bytes: int, profile: dict, trace: list | None = None,
 ) -> tuple[F64Array, F64Array]:
     """EP's sites at fixed hyperparameters and noise by the Opper-Winther double loop, which provably reaches a
-    stationary point of the EP free energy (the fallback; ``tests/ep_eb_reference.double_loop_sites``).
+    stationary point of the EP free energy (the fallback).
 
     The outer loop fixes (P_s, h_s) at q's marginals, which bounds the free energy's concave part linearly; the inner
     problem, the minimum of the convex Phi over the sites, is solved by Newton with sufficient-decrease halving until no
@@ -1232,8 +1232,8 @@ def double_loop_sites(
 
 def _log_evidence(design: _Design, noise: float, data_score: F64Array, site_precision: F64Array, site_shift: F64Array, tilted: Tilted) -> float:
     """log Z_EP at these sites, up to terms shared by every candidate at the same hyperparameters and noise (the
-    fixed-point selection's criterion, ``tests/ep_eb_reference.site_state``'s log_evidence in small_n's
-    units): 1/2 r' A'^-1 r / sigma^2 - 1/2 log |A'| + p/2 log sigma^2 + sum_j log Z~_j - sum_j (m_j^2 / (2 v_j) + log(v_j) / 2),
+    fixed-point selection's criterion):
+    1/2 r' A'^-1 r / sigma^2 - 1/2 log |A'| + p/2 log sigma^2 + sum_j log Z~_j - sum_j (m_j^2 / (2 v_j) + log(v_j) / 2),
     r = Xp'y + sigma^2 nu, with every cavity from the kernel without cancellation."""
     kernel = _Kernel(design, noise * site_precision)
     right = data_score + noise * site_shift
