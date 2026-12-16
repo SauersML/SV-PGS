@@ -6,9 +6,8 @@ import pytest
 
 from sv_pgs import dual_solve
 from sv_pgs.compute_budget import _try_import_cupy
-from tests.budgets import cuda_budget
-from tests.oracles import DenseDualSource, exact_marginals, kernel_factor
-from tests.test_dual_solve import EPS, MODEL_COUNT, _CodeTileSource, _coded_problem, _grams, _problem, _solve_bound
+from tests.oracles import DenseDualSource
+from tests.test_dual_solve import EPS, MODEL_COUNT, _CodeTileSource, _coded_problem, _problem, _solve_bound
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
@@ -54,73 +53,20 @@ def _dense_operator(genotypes, covariates, weights, variances, model):
     return _dense(genotypes, covariates, weights, variances, model)[3]
 
 
-def test_cuda_exact_marginals_match_the_host() -> None:
-    from tests.test_dual_solve import _gaussian_problem
+def test_cuda_posterior_solves_are_the_dense_ones() -> None:
+    from tests.test_dual_solve import _check_solve, _dense_precision, _gaussian_problem
 
-    genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, _negative = _gaussian_problem(82)
-    outputs = []
-    for array_module in (np, cupy):
-        source = DenseDualSource(array_module.asarray(genotypes), bounds, array_module)
-        gaussian = dual_solve.DualGaussian(
-            source=source, training=array_module.asarray(training), targets=array_module.asarray(response), offsets=array_module.asarray(offsets),
-            covariates=array_module.asarray(covariates), grams=_grams(bounds, True), probe_count=2, seed=14,
-        )
-        gaussian.iterate(site_precision=array_module.asarray(precision), site_shift=array_module.asarray(shift), noise_variance=noise,
-                         error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)), probe_residual_ratio=np.sqrt(EPS))
-        outputs.append(exact_marginals(gaussian, 0, kernel_factor(gaussian, 0)))
-    np.testing.assert_allclose(outputs[1], outputs[0], rtol=genotypes.shape[0] * np.sqrt(EPS), atol=0.0)
-
-
-def test_cuda_dual_gaussian_matches_the_host() -> None:
-    from tests.test_dual_solve import _gaussian_problem
-
-    genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, _negative = _gaussian_problem(55)
-    means = []
-    for array_module in (np, cupy):
-        source = DenseDualSource(array_module.asarray(genotypes), bounds, array_module)
-        gaussian = dual_solve.DualGaussian(
-            source=source, training=array_module.asarray(training), targets=array_module.asarray(response), offsets=array_module.asarray(offsets),
-            covariates=array_module.asarray(covariates), grams=_grams(bounds, True), probe_count=2, seed=6,
-        )
-        certificate = gaussian.iterate(
-            site_precision=array_module.asarray(precision), site_shift=array_module.asarray(shift), noise_variance=noise,
-            error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)), probe_residual_ratio=np.sqrt(EPS),
-        )
-        assert bool(np.all(np.asarray(certificate.error_bound.get() if hasattr(certificate.error_bound, "get") else certificate.error_bound) <= np.sqrt(EPS)))
-        means.append(np.asarray(gaussian.mean.get() if hasattr(gaussian.mean, "get") else gaussian.mean))
-    from tests.test_dual_solve import _dense_gaussian
-
+    genotypes, bounds, covariates, training, noise, precision, _negative = _gaussian_problem(61)
+    right = np.random.default_rng(62).standard_normal((genotypes.shape[1], 3))
+    gaussian = dual_solve.DualGaussian(
+        source=DenseDualSource(cupy.asarray(genotypes), bounds, cupy), training=cupy.asarray(training), targets=cupy.zeros(training.shape), covariates=cupy.asarray(covariates),
+    )
+    gaussian.set_sites(site_precision=cupy.asarray(precision), noise_variance=noise)
+    assert gaussian._resolved[0].size > 0
     for model in range(MODEL_COUNT):
-        posterior_precision = _dense_gaussian(genotypes, covariates, training, noise, precision, shift, response, offsets, model)[0]
-        difference = means[0][:, model] - means[1][:, model]
-        # Both are within sqrt(eps) of the exact mean in the A-norm.
-        assert np.sqrt(float(difference @ posterior_precision @ difference)) <= 2.0 * np.sqrt(EPS) * (1.0 + np.linalg.cond(posterior_precision) * genotypes.shape[1] * EPS)
-
-
-def test_cuda_posterior_solves_match_the_host() -> None:
-    from tests.test_dual_solve import _gaussian_problem
-
-    genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, _negative = _gaussian_problem(61)
-    rng = np.random.default_rng(62)
-    right = rng.standard_normal((genotypes.shape[1], 3))
-    outputs = []
-    for array_module in (np, cupy):
-        source = DenseDualSource(array_module.asarray(genotypes), bounds, array_module)
-        gaussian = dual_solve.DualGaussian(
-            source=source, training=array_module.asarray(training), targets=array_module.asarray(response), offsets=array_module.asarray(offsets),
-            covariates=array_module.asarray(covariates), grams=_grams(bounds, True), probe_count=2, seed=9,
-        )
-        gaussian.iterate(site_precision=array_module.asarray(precision), site_shift=array_module.asarray(shift), noise_variance=noise,
-                         error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)), probe_residual_ratio=np.sqrt(EPS))
-        solved, _certificate = gaussian.posterior_solve(array_module.asarray(right), 0, np.sqrt(EPS))
-        # With no mean, the first solve at the sites solves the resolved columns with its own.
-        gaussian.iterate(site_precision=array_module.asarray(precision), noise_variance=noise, probe_residual_ratio=np.sqrt(EPS))
-        assert gaussian._resolved[0].size > 0
-        joint, _certificate = gaussian.posterior_solve(array_module.asarray(right), 0, np.sqrt(EPS))
-        outputs.append([np.asarray(item.get() if hasattr(item, "get") else item) for item in (solved, joint)])
-    for host, device in zip(*outputs):
-        # Both runs are certified to sqrt(eps); their difference is at most twice that, times the conditioning seen.
-        assert float(np.abs(host - device).max()) <= np.sqrt(EPS) * float(np.abs(host).max()) * genotypes.shape[0]
+        solved, certificate, _duals = gaussian.posterior_solve(cupy.asarray(right), model, np.sqrt(EPS))
+        assert float(certificate.max()) <= np.sqrt(EPS)
+        _check_solve(_dense_precision(genotypes, covariates, training, noise, precision, model), right, cupy.asnumpy(solved), cupy.asnumpy(certificate))
 
 
 def test_cuda_rank_losing_covariates_match_the_host() -> None:
@@ -148,6 +94,7 @@ def test_the_operator_runs_inside_a_tight_device_ledger() -> None:
     """``apply_operator`` on a device whose ledger leaves six samples x columns arrays beside the columns it is given: no allocation is
     refused, and S V is the host's (a genome fit's block CG asked 1.87 GB of an A100-40GB with 40.26 GB held, when the
     complement alone formed seven)."""
+    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import memory_scope
 
     genotypes, bounds, covariates, weights, variances, _prior_mean, _response = _problem(47)
@@ -167,7 +114,10 @@ def test_the_operator_runs_inside_a_tight_device_ledger() -> None:
     held = int(pool.total_bytes())
     column_bytes = samples * np.dtype(np.float64).itemsize
     capacity = held + 6 * columns * column_bytes
-    budget = cuda_budget(capacity)
+    budget = ComputeBudget(
+        device_kind="cuda", device_ids=(0,), device_names=("ledger test",), device_bytes=(capacity,),
+        device_compute_capabilities=((0, 0),), host_bytes=1 << 34, cpu_threads=1,
+    )
     # Every device allocation inside the scope is admitted by the ledger's allocator, which refuses any that would take
     # the device's held bytes past the capacity: the operator completing is the bound holding.
     with memory_scope(budget):

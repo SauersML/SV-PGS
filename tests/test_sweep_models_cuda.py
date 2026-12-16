@@ -90,7 +90,7 @@ def _store_oracles(tmp_path: Path, budget):
     """test_full_data_fit's two-trait oracle over one store and Stage 0, built on the host and on ``budget``'s CUDA
     devices (``stage2_wiring.stage2_source``: streamed on one, sharded over two), all on Stage 0's people, as in a fit."""
     from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-    from sv_pgs.full_data_fit import _FullDataMeanField, block_grams, covariate_residual_variance, moment_starts, stage0_lattice
+    from sv_pgs.full_data_fit import _FullDataMeanField, covariate_residual_variance, moment_starts, stage0_lattice
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
     from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
     from sv_pgs.stage2_wiring import stage2_source
@@ -122,8 +122,7 @@ def _store_oracles(tmp_path: Path, budget):
 
     def oracle(kind: str) -> _FullDataMeanField:
         gaussian = DualGaussian(
-            source=sources[kind], training=mask, targets=traits, offsets=np.zeros((TRAINING, 2)), covariates=covariates,
-            grams=block_grams(statistics), probe_count=DRAWS, seed=11,
+            source=sources[kind], training=mask, targets=traits, covariates=covariates,
         )
         return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise)
 

@@ -133,11 +133,12 @@ class Commit:
         self.runner.parent.mkdir()
         self.runner.write_text(git("show", f"{self.sha}:{RUNNER}") if own else (REPOSITORY / RUNNER).read_text())
         # Not this process's own Python: ``uv run --with`` gives it a newer NumPy than the lock file names.
-        self.python = subprocess.run(["uv", "run", "-q", "--no-sync", "--project", str(REPOSITORY), "python", "-c", "import sys; print(sys.executable)"],
-                                     check=True, capture_output=True, text=True).stdout.strip()
+        self.python, self.python_version = subprocess.run(["uv", "run", "-q", "--no-sync", "--project", str(REPOSITORY), "python", "-c", "import platform, sys; print(sys.executable); print(platform.python_version())"],
+                                                          check=True, capture_output=True, text=True).stdout.splitlines()
         if (self.tree / "uv.lock").read_bytes() != (REPOSITORY / "uv.lock").read_bytes():
             environment = self.tree / "environment"
-            subprocess.run(["uv", "sync", "-q", "--frozen", "--no-install-project", "--project", str(self.tree)], check=True,
+            # The same Python: on another one the locked NumPy may have no wheel, and one built here multiplies many times slower.
+            subprocess.run(["uv", "sync", "-q", "--frozen", "--no-install-project", "--python", self.python_version, "--project", str(self.tree)], check=True,
                            env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(environment)})
             self.python = str(environment / "bin" / "python")
         self.environment = {**os.environ, "PYTHONPATH": str(self.tree), "NUMBA_CACHE_DIR": str(self.tree / "numba")}
@@ -171,8 +172,8 @@ def score_beyond(covariates: np.ndarray, score: np.ndarray) -> np.ndarray:
 
 
 def recalibration(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, float]:
-    """The logistic intercept and slope of a binary outcome on ``predictor``; nan where there are none, as for a predictor
-    that separates the outcomes, so that one such fit does not end the comparison."""
+    """The logistic intercept and slope of a binary outcome on ``predictor``, whose slope is 0 where it is constant. Both
+    are nan where there are none, as when it separates the outcomes, so that one such fit does not end the comparison."""
     try:
         intercept, slope = logistic_recalibration_coefficients(predictor, outcome)
     except ValueError:

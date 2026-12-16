@@ -216,7 +216,8 @@ def test_a_group_fit_records_each_point_on_its_own_and_leaves_out_completed_arms
     done = grid._task(tmp_path, "null", 5000, 0) / "snv_indel"
     done.mkdir(parents=True)
     (done / "attempt.json").write_text(json.dumps(dict(status="completed")))
-    grid.run_group(tmp_path / "method.py", tmp_path / "cohort", tmp_path, ["null", "sv_5pct", "sv_20pct"], 5000, 0, "snv_indel", 1)
+    with pytest.raises(ExceptionGroup):
+        grid.run(tmp_path / "cohort", tmp_path, ["null", "sv_5pct", "sv_20pct"], 5000, 0, "snv_indel", 1)
     assert fitted_columns == [2]
     accepted, quarantined = (json.loads((grid._task(tmp_path, point, 5000, 0) / "snv_indel" / "attempt.json").read_text()) for point in ("sv_5pct", "sv_20pct"))
     assert accepted["status"] == "completed" and accepted["fitted_with"] == ["sv_5pct", "sv_20pct"]
@@ -224,8 +225,33 @@ def test_a_group_fit_records_each_point_on_its_own_and_leaves_out_completed_arms
     meta = json.loads((grid._task(tmp_path, "sv_5pct", 5000, 0) / "snv_indel" / "meta.json").read_text())
     assert meta["models_fitted_together"] == 2 and meta["train_count"] == 4
     assert json.loads((done / "attempt.json").read_text()) == dict(status="completed")
-    with pytest.raises(ValueError, match="submitted method"):
-        grid.run_group(tmp_path / "method.py", tmp_path / "cohort", tmp_path, ["null"], 5000, 0, "ldpred2_auto", 1)
+
+
+def test_a_method_that_fits_one_phenotype_gets_the_points_one_at_a_time_past_a_failure(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    fitted = []
+
+    def fit(train):
+        fitted.append(train.phenotype[0])
+        if train.phenotype[0] == len("sparse_sv"):
+            raise ValueError("no chain passed")
+        return SimpleNamespace(score=lambda test: {"total": np.zeros(3)})
+
+    monkeypatch.setattr(grid, "_scenario", lambda cohort, out, point, replicate: tmp_path / "scenarios" / point)
+    monkeypatch.setattr(grid.harness, "views", lambda cohort, scenario, *rest: (
+        SimpleNamespace(phenotype=np.full(4, len(scenario.name)), n_samples=4), SimpleNamespace(n_samples=3)))
+    monkeypatch.setattr(grid.harness, "load_method", lambda method: SimpleNamespace(fit=fit))
+    monkeypatch.setattr(grid, "compare", lambda *args: None)
+    points = {"null": "completed", "sparse_sv": "failed", "sv_20pct": "completed"}
+    with pytest.raises(ExceptionGroup):
+        grid.run(tmp_path / "cohort", tmp_path, list(points), 5000, 0, "ldpred2_auto", 1)
+    assert fitted == list(map(len, points))
+    for point, status in points.items():
+        folder = grid._task(tmp_path, point, 5000, 0) / "ldpred2_auto"
+        attempt = json.loads((folder / "attempt.json").read_text())
+        assert attempt["status"] == status and attempt["fitted_with"] == [point] and attempt["method"].endswith("ldpred2_auto.py")
+        assert (folder / "prediction.npz").exists() == (status == "completed")
 
 
 @pytest.mark.parametrize("failure", ["views", "missing_outcome", "extra_outcome", "score", "readout"])
@@ -261,7 +287,7 @@ def test_group_failures_are_recorded_without_discarding_other_models(tmp_path, m
     compared = []
     monkeypatch.setattr(grid, "compare", lambda cohort, out, point, *args: compared.append(point))
     with pytest.raises((ValueError, RuntimeError, ExceptionGroup)):
-        grid.run_group(tmp_path / "method.py", tmp_path / "cohort", tmp_path, ["null", "sv_20pct"], 5000, 0, "with_sv", 1)
+        grid.run(tmp_path / "cohort", tmp_path, ["null", "sv_20pct"], 5000, 0, "with_sv", 1)
     attempts = [json.loads((grid._task(tmp_path, point, 5000, 0) / "with_sv" / "attempt.json").read_text())
                 for point in ("null", "sv_20pct")]
     assert attempts[0]["status"] == "failed"
@@ -286,9 +312,9 @@ def test_failed_tasks_are_counted_even_if_no_fit_completes(tmp_path, monkeypatch
     def failed(*args, **kwargs):
         raise ValueError('synthetic rejected fit')
     monkeypatch.setattr(grid, '_scenario', lambda *args: tmp_path / 'scenario')
-    monkeypatch.setattr(grid.harness, 'run', failed)
+    monkeypatch.setattr(grid.harness, 'views', failed)
     with pytest.raises(ValueError, match='rejected fit'):
-        grid.run(tmp_path / 'method.py', tmp_path / 'cohort', tmp_path, 'null', 5000, 0, 'with_sv', 1)
+        grid.run(tmp_path / 'cohort', tmp_path, ['null'], 5000, 0, 'with_sv', 1)
     (row,) = read_table(grid.summarize(tmp_path, tmp_path / 'cohort'))
     assert row['failed_tasks'] == '1' and row['replicates'] == '0'
     assert row['valid_comparisons'] == '0' and row['share_favouring_sv'] == 'nan'
@@ -322,13 +348,13 @@ def test_grid_varies_polygenicity_and_includes_joint_and_off_distribution_contro
 def test_a_task_observes_its_records_through_the_chosen_measurement_arm(tmp_path, monkeypatch):
     seen = []
 
-    def stopped(method, cohort, scenario, folder, cores, measurement, *rest, **kwargs):
+    def stopped(cohort, scenario, cores, measurement, *rest):
         seen.append(measurement)
         raise ValueError('synthetic stop')
     monkeypatch.setattr(grid, '_scenario', lambda *args: tmp_path / 'scenario')
-    monkeypatch.setattr(grid.harness, 'run', stopped)
+    monkeypatch.setattr(grid.harness, 'views', stopped)
     with pytest.raises(ValueError, match='synthetic stop'):
-        grid.run(tmp_path / 'method.py', tmp_path / 'cohort', tmp_path, 'null', 5000, 0, 'with_sv', 1, measurement='truth')
+        grid.run(tmp_path / 'cohort', tmp_path, ['null'], 5000, 0, 'with_sv', 1, 'truth')
     attempt = json.loads((tmp_path / 'tasks' / 'null' / 'n5000' / 'replicate0' / 'with_sv' / 'attempt.json').read_text())
     assert seen == ['truth'] and attempt['measurement'] == 'truth' and attempt['status'] == 'failed'
 
@@ -338,6 +364,6 @@ def test_a_fit_s_certification_reaches_its_meta_and_a_method_without_one_records
     from benchmarks.bench_sim import harness
     verdict = {"accepted": False, "issues": [{"code": "outer_criterion_met", "severity": "fatal"},
                                              {"code": "fit_note", "severity": "info"}]}
-    assert harness.certification(SimpleNamespace(profile={"acceptance": verdict})) == {
+    assert harness.certification(SimpleNamespace(acceptance=verdict)) == {
         "certified": False, "certification_issues": ["outer_criterion_met"]}
     assert harness.certification(SimpleNamespace()) == {}

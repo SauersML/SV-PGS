@@ -29,7 +29,7 @@ CHUNK = 4096
 _SCRIPT = pathlib.Path(__file__).with_name("ldpred2_auto.R")
 
 
-def _dosages(source, rows: np.ndarray) -> np.ndarray:
+def read_dosages(source, rows: np.ndarray) -> np.ndarray:
     return np.asarray(source.codes(rows), dtype=np.float32) / np.float32(127.0)
 
 
@@ -38,13 +38,14 @@ class Model:
         self.rows, self.means, self.beta, self.structural = rows, means, beta, structural
 
     def score(self, test):
-        total = np.zeros(test.covariates.shape[0])
+        """The whole score, and the part of it that the TR and SV records carry."""
+        total, structural = np.zeros((2, test.covariates.shape[0]))
         for start in range(0, self.rows.shape[0], CHUNK):
             block = slice(start, start + CHUNK)
-            dosages = _dosages(test, self.rows[block]).astype(np.float64)
-            total += (dosages - self.means[block][:, None]).T @ self.beta[block]
-        # LDpred2 here holds SNVs only: no part of its prediction is carried by TR or SV records
-        return {"total": total, "structural": np.zeros_like(total)}
+            dosages = read_dosages(test, self.rows[block]).astype(np.float64) - self.means[block][:, None]
+            total += dosages.T @ self.beta[block]
+            structural += dosages.T @ (self.beta[block] * self.structural[block])
+        return {"total": total, "structural": structural}
 
 
 def hapmap3_density_rows(train) -> np.ndarray:
@@ -53,7 +54,7 @@ def hapmap3_density_rows(train) -> np.ndarray:
     snv = np.flatnonzero(np.asarray(variants["cls"]) == 0)
     frequency = np.empty(snv.shape[0])
     for start in range(0, snv.shape[0], CHUNK):
-        frequency[start : start + CHUNK] = _dosages(train, snv[start : start + CHUNK]).mean(axis=1) / 2.0
+        frequency[start : start + CHUNK] = read_dosages(train, snv[start : start + CHUNK]).mean(axis=1) / 2.0
     common = snv[np.minimum(frequency, 1.0 - frequency) >= MINOR_ALLELE_FLOOR]
     if not common.size:
         raise ValueError("LDpred2 needs at least one SNV with training minor allele frequency >= 1%")
@@ -87,7 +88,7 @@ def covariate_adjusted(train, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray,
     means = np.empty(rows.shape[0])
     basis32 = basis.astype(np.float32)
     for start in range(0, rows.shape[0], CHUNK):
-        block = _dosages(train, rows[start : start + CHUNK])
+        block = read_dosages(train, rows[start : start + CHUNK])
         means[start : start + block.shape[0]] = block.mean(axis=1, dtype=np.float64)
         projected[start : start + block.shape[0]] = block - (block @ basis32) @ basis32.T
     return projected, residual, means, basis.shape[1]
@@ -138,4 +139,4 @@ def fit(train) -> Model:
         effects = np.fromfile(folder / "beta.bin", dtype="<f8")
     # b is per unit of the covariate-adjusted dosage, which differs from the raw dosage by a function of the
     # covariates only: the score applies it to the centred raw test dosages (the harness adjusts for covariates)
-    return Model(rows, means, effects, np.zeros(0))
+    return Model(rows, means, effects, np.zeros(rows.shape[0]))

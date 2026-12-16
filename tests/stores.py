@@ -25,7 +25,7 @@ from sv_pgs.dosage_store import (
 )
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fit_model import FitRequest
-from sv_pgs.full_data_fit import block_grams, covariate_residual_variance, fit_full_data, stage0_lattice
+from sv_pgs.full_data_fit import covariate_residual_variance, fit_full_data, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, GenotypeSufficientStatistics, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import ScaleMixturePrior, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -154,15 +154,11 @@ class TraitProblem:
     covariates: np.ndarray
     training: np.ndarray
     statistics: GenotypeSufficientStatistics
-    start_noise: float
     prior: ScaleMixturePrior
     source: StreamedDualSource
 
     def gaussian(self) -> DualGaussian:
-        return DualGaussian(
-            source=self.source, training=self.training, targets=self.targets[:, None], offsets=np.zeros((SAMPLES, 1)), covariates=self.covariates,
-            grams=block_grams(self.statistics, self.start_noise), probe_count=DRAWS, seed=11,
-        )
+        return DualGaussian(source=self.source, training=self.training, targets=self.targets[:, None], covariates=self.covariates)
 
     def fit(self, gaussian: DualGaussian | None = None, **continuation):
         """The mean-field fit, on ``gaussian`` or on a dual solver of its own."""
@@ -201,4 +197,4 @@ def trait_problem(
         nodes=nodes, floor=floor, top=top,
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES))
-    return TraitProblem(store, targets, genetic, covariates, training, statistics, start_noise, prior, source)
+    return TraitProblem(store, targets, genetic, covariates, training, statistics, prior, source)

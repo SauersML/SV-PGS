@@ -238,7 +238,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     streamed source's to its tolerance."""
     from sv_pgs import compute_budget, dual_solve, stage2_wiring, store_block_source
     from sv_pgs.device_plan import ShardedDualSource
-    from sv_pgs.full_data_fit import block_grams, fit_full_data
+    from sv_pgs.full_data_fit import fit_full_data
     from tests.stores import DRAWS, TRAINING, WORKSPACE_BYTES, trait_problem
 
     problem = trait_problem(tmp_path, 7, classes=lambda count: np.zeros(count, dtype=np.int64))
@@ -280,8 +280,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     means = []
     for source in (streamed, sharded):
         gaussian = dual_solve.DualGaussian(
-            source=source, training=np.ones((TRAINING, 1)), targets=problem.targets[training, None], offsets=np.zeros((TRAINING, 1)),
-            covariates=problem.covariates[training], grams=block_grams(statistics), probe_count=DRAWS, seed=11, probe_sample_indices=training,
+            source=source, training=np.ones((TRAINING, 1)), targets=problem.targets[training, None], covariates=problem.covariates[training],
         )
         fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=problem.prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13)
         means.append(fit.member_mean[:, 0])
