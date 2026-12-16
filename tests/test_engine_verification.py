@@ -4,7 +4,7 @@ Every reference here avoids the engine's own formulas: direct quadrature of the 
 differences of values (never of the engine's derivatives), the evidence bound itself with its fixed point re-solved
 at every point, and exact integrals of the evidence's integrand. Each certificate the engine returns (the
 kernel floor, the lattice spacing, the Tierney-Kadane-corrected V) is checked against the true error it claims
-to bound. Every number here is a math check [sim-only].
+to bound. Every number here is a math check.
 """
 from __future__ import annotations
 
@@ -280,7 +280,7 @@ def test_the_derived_spacing_certifies_the_trapezoid_error_for_a_smooth_density(
 @pytest.mark.xfail(strict=True, reason=(
     "quadrature_majorant_ratio weighs |L_j(t + i pi/2)| by the real-axis density pi_k, so "
     "M_j omits the density's own growth |g(t + i pi/2)| / g(t) (exp(pi^2 / (8 sigma^2)) for a log-normal bump of "
-    "width sigma); for bumps narrower than the strip the certified spacing errs by 4 to 660 times its tolerance [sim-only]"
+    "width sigma); for bumps narrower than the strip the certified spacing errs by 4 to 660 times its tolerance"
 ))
 def test_the_derived_spacing_certifies_the_trapezoid_error_for_a_sharp_density():
     """A density sharper than the strip (bumps 0.3 wide in t), in every regime: the majorant must account for the
@@ -542,7 +542,7 @@ def _profile(prior, log_smoothing, cavity, point, null_basis):
 @pytest.mark.xfail(strict=True, reason=(
     "_laplace_corrections integrates straight lines along the first-order moved directions "
     "(below the profile path) and per direction (no cross terms); the corrected V falls 0.72 to 2.60 nats below a lower "
-    "bound on the exact profiled V, beyond its certified 1/128, and further than the plain Laplace V [sim-only]"
+    "bound on the exact profiled V, beyond its certified 1/128, and further than the plain Laplace V"
 ))
 @pytest.mark.parametrize("seed", _SEEDS)
 @pytest.mark.parametrize("kind", ("normal_means",))
@@ -550,7 +550,7 @@ def test_the_corrected_evidence_matches_the_exact_integral_over_the_penalized_di
     """Two penalized directions (one class, five nodes: third-order roughness leaves a two-dimensional null space
     that is profiled), so the exact integral of exp(profiled objective) over them is a 2-D quadrature. The reference
     is a lower bound on it, so this checks the certificate's lower side: V corrected to the tolerance may not fall
-    below the exact V by more than the tolerance [sim-only]."""
+    below the exact V by more than the tolerance."""
     generator = np.random.default_rng(seed)
     variant_count = 40
     nodes = np.linspace(np.log(1e-4), np.log(1.0), 5)
@@ -707,7 +707,7 @@ def test_every_interior_evidence_is_below_the_zero_edge(seed):
     and every proper-prior V(rho) is at most it. For the Laplace forms: V(rho) - V_0 = [max of the penalized
     objective - max of the unpenalized] + 1/2 log|lambda S (B~ + lambda S)^-1| over the block's directions, both
     terms <= 0 (B~ the profiled data curvature there). So V falls without bound toward rho = -infinity (slope
-    r_i / 2) while V_0 stays above every interior value [sim-only]."""
+    r_i / 2) while V_0 stays above every interior value."""
     prior, cavity = annotated_problem(seed, effect=0.0)
     posterior = INDEPENDENT_EFFECTS
     base = _evidence(prior, np.zeros(2), initial_hyperparameters(prior).coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
@@ -724,7 +724,7 @@ def test_every_interior_evidence_is_below_the_zero_edge(seed):
 @pytest.mark.parametrize("seed", (101, 202, pytest.param(303, marks=pytest.mark.xfail(strict=False, reason=(
     "in the earlier check s = (edf + penalty size) / 2 bounded |V''| from above, so "
     "1/2 (|c| + E)^2 / s bounded the Newton gain from below; there V rose 0.0645 nats within one unit of rho against "
-    "a claimed 0.0245 [sim-only]. The redesigned check (``_stationarity``: V's analytic gradient, forward-difference "
+    "a claimed 0.0245. The redesigned check (``_stationarity``: V's analytic gradient, forward-difference "
     "curvature, the gain over the gradient's error box) is measured here on the same seed; not strict until it is."
 )))))
 def test_the_stationarity_certificate_bounds_the_gain_of_nearby_weights(seed):
@@ -897,7 +897,7 @@ def test_the_fit_does_not_depend_on_the_variant_order(seed):
 @pytest.mark.slow
 @pytest.mark.parametrize("seed", _SEEDS)
 def test_a_class_of_null_columns_reaches_the_other_classes_only_through_the_learned_prior(seed):
-    """bench-real's SNV refit term, at the variant side [sim-only]: fit two classes, then the same variants plus a
+    """bench-real's SNV refit term, at the variant side: fit two classes, then the same variants plus a
     third class of columns with no effect (SVs that take no weight). For independent effects a variant's posterior is
     its own cavity's tilted law, so at the two-class fit's hyperparameters (the new class's deviation zero, every other
     coordinate kept) the first two classes' posteriors are the two-class fit's exactly: asserted to the tilted moments'

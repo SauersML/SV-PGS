@@ -201,7 +201,7 @@ def test_band_fit_on_many_blocks_predicts_as_the_sample_fit(tmp_path: Path) -> N
 def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # One chromosome in one Stage 0 block: the band route re-cuts it by its measured LD extent and sweeps the band, its
     # far field corrected from the samples, and the sample route sweeps the samples; both are the one full-data
-    # likelihood (timing picks the route; ``stage2_wiring``), so the two fits predict alike [own-sim]. On this store a
+    # likelihood (timing picks the route; ``stage2_wiring``), so the two fits predict alike. On this store a
     # far-field refinement round lowers the exact ELBO (by 0.00536 nats at the start's third round), which once left
     # the band route's start with no fixed point and its model to the sample route's refit; the round is now redone
     # under its proximal minorizer (``full_data_fit._GramMeanField._solve_model``), and the band route's own fit stands.

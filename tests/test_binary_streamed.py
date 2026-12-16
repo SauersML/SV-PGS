@@ -1,6 +1,6 @@
 """The streamed full-data route's binary trait (``full_data_fit`` with ``binary_likelihood``'s sites): the
 weighted dual solve against dense algebra, the streamed fixed point's predictor moments and joint fixed point, and the public fit end to end (calibrated probabilities, the deployment prevalence's offset, held-out ranking).
-Synthetic data only [own-sim]: machinery checks, never accuracy."""
+Synthetic data only: machinery checks, never accuracy."""
 
 from __future__ import annotations
 

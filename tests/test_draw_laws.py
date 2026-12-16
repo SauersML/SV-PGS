@@ -76,7 +76,7 @@ def test_a_tile_draws_the_same_numbers_however_the_rows_are_split_and_a_subset_d
 
 def test_the_mixture_draws_have_each_components_moments_and_components_follow_the_weights():
     """Each draw is a mixture sample: its component ~ Categorical(w), then every member from that component's q_cj. Per
-    component, each member's draws have q_cj's mean and variance within Monte Carlo error [own-sim]."""
+    component, each member's draws have q_cj's mean and variance within Monte Carlo error."""
     law = _law(np.random.default_rng(2))
     draws = law.tile(0, law.shape[0])
     components = law.components_of_draws()
