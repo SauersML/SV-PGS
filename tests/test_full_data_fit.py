@@ -314,7 +314,7 @@ def test_a_stage_on_a_dual_solver_that_served_another_is_the_stage_on_a_fresh_on
     }
     fresh = fit(**start)
     solver = first.gaussian
-    assert any(values.size for values in solver._resolved.values()), "no resolved site: the solver keeps no solution a later solve could start from"
+    assert solver._duals is not None, "the solver keeps no solution a later solve could start from"
     monkeypatch.setitem(globals(), "DualGaussian", lambda **arguments: solver)
     served = fit(**start)
     assert served.gaussian is solver and fresh.gaussian is not solver
