@@ -604,7 +604,7 @@ def initial_hyperparameters(prior: ScaleMixturePrior, mean_variance: float | Non
     return MixtureHyperparameters(coefficients=coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
 
 
-def _log_sum_exp(values: F64Array, axis: int, keepdims: bool = False) -> F64Array:
+def _log_sum_exp(values: F64Array, axis: int) -> F64Array:
     """log sum exp over ``axis``, shifted by the largest term (-inf where every term is -inf). scipy's logsumexp
     computes the same, but its array-API dispatch costs ~0.2 ms a call, which the line integrals' ~10^5 evaluations
     of the data value per hyper step turned into most of its time [sim-only: 131 of 192 s]."""
@@ -613,15 +613,13 @@ def _log_sum_exp(values: F64Array, axis: int, keepdims: bool = False) -> F64Arra
     shifted = values - shift
     np.exp(shifted, out=shifted)
     with np.errstate(divide="ignore"):
-        total = np.log(np.sum(shifted, axis=axis, keepdims=True)) + shift
-    return total if keepdims else np.squeeze(total, axis=axis)
+        return np.squeeze(np.log(np.sum(shifted, axis=axis, keepdims=True)) + shift, axis=axis)
 
 
 def _log_normalized(log_weights: F64Array, axis: int) -> F64Array:
-    """``log_weights`` less their log sum over ``axis``. The largest is taken out first: the log sum is as large as the
-    weights, and rounded at that size it leaves a density that sums to one only to eps times it. The Hessian's
-    diag(pi) - pi pi' reads the difference as curvature: at coefficients near 1e7 it was 1e-11 of either sign where the
-    exact curvature is below 1e-15, and the trust region followed it in short steps, more than 20,000 in one climb."""
+    """``log_weights`` less their log sum over ``axis``. The largest is taken out first: a log sum as large as
+    the weights is rounded at that size, the density then misses one by as much, and the Hessian's diag(pi) - pi pi'
+    reads that as curvature of either sign."""
     log_weights = log_weights - np.max(log_weights, axis=axis, keepdims=True)
     return log_weights - np.log(np.sum(np.exp(log_weights), axis=axis, keepdims=True))
 
@@ -3455,7 +3453,10 @@ def _evidence_once(
     complement = _null_complement(null_basis)
     # F - P is at most the data objective's ceiling (Z_j <= sup l_j for every prior), so an objective above it owes the
     # rest to the anchor's quadratic alone. Where S + C is indefinite the quadratic has no upper bound, and the ascent
-    # from such a point runs outwards without end: it is left there.
+    # from such a point runs outwards without end: it is left there. The point is refused below either way, so this only
+    # saves steps: 25 fits of 300 people and 200 or 400 variants [sim-only] gave the same results bit for bit without
+    # it, but their ascents took 160,425 steps instead of 49,567. The counts hold for one processor: on another, the
+    # rounding of a long ascent differs, and one of these fits took 9,346 steps instead of 7,686.
     refused = np.inf if prior.anchor is None else _data_ceiling(cavity) + tolerance
     # V's determinant terms move with x at first order: an inexact x-hat with decrement d moves V by up to
     # sqrt(c'(-H)^-1 c) sqrt(2 d) / 2, c their x-gradient. The inner tolerance tightens until that is below ``tolerance``.

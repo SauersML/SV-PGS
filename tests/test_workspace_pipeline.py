@@ -85,11 +85,11 @@ from sv_pgs.gatksv_store_rows import gatksv_block_rows
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
 from tests.oracles import fit_at_exponent, normal_law
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
-from sv_pgs.model_acceptance import ENDING_TERMS
+from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
 from sv_pgs.output_tables import check_exportable
 from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
 from sv_pgs.units import RECORD
-from tests.oracles import fit_at_exponent, recalibrated_codes
+from tests.oracles import fit_at_exponent, normal_law, recalibrated_codes
 
 CHROMOSOMES = ("chr21", "chr22")
 # (POS, REF, ALT, n_paths, n_paths_total, SVLEN) per popped record, the same layout on each chromosome.
@@ -2109,11 +2109,6 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
         rows = list(csv.DictReader(handle, delimiter="\t"))
     assert list(dict.fromkeys(row["region"] for row in rows)) == list(windows)
     check_exportable(compared)
-
-
-def _single_model_batches(model_bytes, host_bytes):
-    """Give the dry run several production-shaped score batches without reducing the scorer's working memory."""
-    return [range(position, position + 1) for position in range(len(model_bytes))]
 
 
 def _postfit_outputs(directory: Path) -> dict[str, bytes | dict[str, np.ndarray]]:

@@ -6,7 +6,7 @@ import sys
 import numpy as np
 import pytest
 
-from benchmarks.prior_study import arms, traits
+from benchmarks.prior_study import arms, sv_gain, traits
 
 
 def _table(count: int, rng: np.random.Generator) -> dict:
@@ -187,6 +187,46 @@ def small_cohort(tmp_path_factory):
         patch.setattr(sys, "argv", ["traits", "--cohort", str(root), "--seeds", "1", "--scenarios", "infinitesimal", "sv_30", "--heritabilities", "0.5"])
         traits.main()
     return root
+
+
+def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
+    # One causal record stands for the SV. A score with everything but what only that record carries recovers 0 of it, one
+    # with half of it a half, the true genetic value all.
+    cohort = arms.Cohort.open(small_cohort, "truth", 600)
+    row = np.array([np.load(small_cohort / "study" / "infinitesimal_h0.5_s0" / "truth.npz")["causal"][3]])
+    others = np.setdiff1d(np.arange(200), row)
+    known, seen = (np.column_stack([np.ones(people.size), cohort.dosages(others, people).T]) for people in (cohort.training, cohort.test))
+    predicted = seen @ np.linalg.lstsq(known, cohort.dosages(row, cohort.training)[0], rcond=None)[0]
+    trait = sv_gain.Trait(cohort, row, predicted[None], np.zeros((1, cohort.test.size)), "infinitesimal_h0.5", 0)
+    for share in (0.0, 0.5, 1.0):
+        np.save(tmp_path / "scores.npy", trait.genetic_value - (1.0 - share) * trait.unseen[:, 0])
+        svs = trait.scored("C", tmp_path)
+        assert sv_gain.pooled_ratio(svs["variance"] - svs["covariance"], svs["variance"], svs["seed"])[0] == pytest.approx(share, abs=1e-5)
+    assert 0.0 < svs["r2_from_snps"][0] < 1.0
+    assert list(trait.sizes) == [scored for _scenario, _seed, scored, *_rest in trait.in_groups] == ["all", "first", "second"]
+    for _scenario, _seed, scored, record, _kind, _frequency, share, r2_trained, r2_all in trait.in_groups:
+        assert record == row[0] and share == pytest.approx(trait.sizes[scored][0]) and r2_trained < 1.0 and r2_all == pytest.approx(0.0)
+    whole, beyond, strength = trait.sizes["all"]
+    assert 0.0 < beyond < whole < 1.0 and strength == pytest.approx(600 * 0.5 / 200, rel=0.5)
+
+
+def test_the_gain_from_svs_is_paired_by_seed_and_names_what_is_missing(tmp_path):
+    r2 = {"full_without_svs": (0.10, 0.30, 0.90), "one_density_truth": (0.10, 0.30), "full_truth": (0.15, 0.37)}
+    for prefix, values in r2.items():
+        for seed, value in enumerate(values):
+            folder = tmp_path / f"{prefix}_all_n100" / f"sv_10_h0.05_s{seed}"
+            folder.mkdir(parents=True)
+            (folder / "result.json").write_text(json.dumps({"r2": value, "converged": prefix != "full_truth" or seed == 0, "ancestry": {"EUR": {"r2": 2.0 * value}}}))
+    ((key, fits),) = sv_gain.read_fits(tmp_path).items()
+    assert key == ("all", 100)
+    sizes = {("sv_10_h0.05", seed): (0.2, 0.1, 5.0) for seed in range(3)}
+    ((_scenario, scored, _seeds, r2, *_rest),) = sv_gain.gain_rows(fits, sizes, "EUR")
+    assert scored == "EUR" and r2 == pytest.approx(0.4)
+    (row,) = sv_gain.gain_rows(fits, sizes)
+    scenario, _scored, seeds, _a, _b, _c, gain, gain_error, _prior, _prior_error, whole, beyond, strength, per_share, per_share_error, missing, failed, unconverged = row
+    assert (scenario, seeds, missing, failed, unconverged) == ("sv_10_h0.05", 2, 1, 0, 1)
+    assert gain == pytest.approx(0.06) and gain_error == pytest.approx(0.01)
+    assert (whole, beyond, strength, per_share, per_share_error) == pytest.approx((0.2, 0.1, 5.0, 0.3, 0.05))
 
 
 @pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])

@@ -2207,7 +2207,7 @@ def test_the_moving_rows_kernel_is_the_log_sum_exp_of_the_kernel_terms():
     steps = np.array([-40.0, -2.0, -0.3, 0.0, 0.7, 3.0, 40.0])
     log_density = generator.normal(size=(steps.shape[0], grid.shape[0]))
     log_density[:, :3] = -np.inf
-    log_density -= engine._log_sum_exp(log_density, axis=1, keepdims=True)
+    log_density = engine._log_normalized(log_density, axis=1)
     rows = 40
     log_scales = generator.normal(scale=2.0, size=rows)
     slopes = generator.normal(scale=3.0, size=rows)
@@ -2292,7 +2292,7 @@ def test_the_objective_rows_linear_sum_is_the_log_form():
     grid = np.linspace(-9.0, 4.0, 23)
     log_density = generator.normal(size=grid.shape[0])
     log_density[:3] = -np.inf
-    log_density -= float(engine._log_sum_exp(log_density, axis=0))
+    log_density = engine._log_normalized(log_density, axis=0)
     density = np.exp(log_density)
     rows = 40
     log_scales = generator.normal(scale=2.0, size=rows)

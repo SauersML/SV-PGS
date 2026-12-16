@@ -225,6 +225,10 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
         notes = f" ({len(found) - len(good)} failed)" if len(good) < len(found) else ""
         if constant := sum(run[measure] == 0 for run in good if measure in run):
             notes += f" ({constant} without a score)"
+        if name == "svpgs":
+            for answer, words in ((False, "did not converge"), (None, "without a record of convergence")):
+                if number := sum(run.get("converged") is answer for run in good):
+                    notes += f" ({number} {words})"
         pairs = differences(scenario, (kind, name), (kind, reference)) if name != reference else {}
         known = [run[measure] for run in good if measure in run]
         cells.append(f"{np.median(known):.4f}" if known else "-")
