@@ -293,7 +293,7 @@ class FitCertificate:
     # caller must then treat the result as uncertified. The name says what the outer loop did establish, so no reader
     # has to know that rule to avoid overclaiming. None where a route does not record it.
     outer_criterion_met: BoolArray | None = None
-    # The certificate's binding to the state the fit returns (``fit_full_data``). ``restored_best``: the model's
+    # The certificate's binding to the state the fit returns (``fit_empirical_bayes``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
     # decrement and prediction move are withheld (NaN) and its criterion is unmet; ``budget_unresolved``: the mode
     # search's solves that ended unresolved, one where it tried all its orders without settling, and one where the
@@ -338,7 +338,7 @@ class FullDataFit:
     member_omega: F64Array | None = None
     covariate_coefficients: F64Array | None = None
     working_bytes: int = 0
-    # The mean-field mixture's components (``fit_full_data``): each fixed point's (shift, omega), members x models, omega
+    # The mean-field mixture's components (``_mode_mixture``): each fixed point's (shift, omega), members x models, omega
     # in the component's own metric; each scorer's draw picks a component from the weights
     # (``draw_laws.ProductMixtureDraws``), and ``member_mean`` is their weighted average.
     member_components: tuple[tuple[F64Array, F64Array], ...] = ()
@@ -717,7 +717,7 @@ class _FullDataFixedPoints:
         self.site_precision = np.column_stack([precision for precision, _shift in sites])
         self.site_shift = np.column_stack([shift for _precision, shift in sites])
         if start_sites is not None:
-            # A warm start (``fit_full_data``): the mean-field fixed point's sites, whose Gaussian has q's means and
+            # A warm start (``fit_empirical_bayes``): the mean-field fixed point's sites, whose Gaussian has q's means and
             # precision; a member with no mean-field variance keeps the prior's moment-matched site.
             precision, shift = warm_start_sites(*start_sites, self.ties)
             usable = np.isfinite(precision) & np.isfinite(shift)
@@ -1466,8 +1466,8 @@ class _FullDataMeanField:
     # The keyword arguments a sibling oracle (the mode mixture's components, ``_mode_mixture``) is built with beside the
     # common ones: a subclass's own (``_GramMeanField``'s band).
     _siblings: dict = {}
-    # Per model, the passes this oracle's empirical Bayes may spend (``fit_full_data``: what is left of ``EB_PASSES``
-    # after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
+    # Per model, the passes this oracle's empirical Bayes may spend (``fit_empirical_bayes``: what is left of
+    # ``EB_PASSES`` after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
 
     """``scale_mixture_ep.FixedPoints`` on the full data by the mean-field route: each model's product
@@ -1519,7 +1519,7 @@ class _FullDataMeanField:
         self.grams = block_grams(statistics)
         self.member_blocks = _members_by_block(self.ties, self._sweep_blocks())
         if order_seed is not None:
-            # A mixture component's sweep order (``fit_full_data``): each block's members in a random order, so coordinate
+            # A mixture component's sweep order (``_mode_mixture``): each block's members in a random order, so coordinate
             # ascent can end in another mode between near-duplicate columns.
             order = np.random.default_rng([seed, order_seed])
             self.member_blocks = tuple(order.permutation(members) for members in self.member_blocks)
@@ -1616,14 +1616,11 @@ class _FullDataMeanField:
         # was abandoned); and the calls at which its budgeted cold solve was due, run or not.
         self._cold_need = np.zeros(model_count, dtype=np.int64)
         self._cold_calls = np.zeros(model_count, dtype=np.int64)
-        # Each model's highest-ELBO refreshed state and its hyperparameters:
-        # the outer loop's objective is not the ELBO and can end below a state it visited.
-        self.best_elbo = np.full(model_count, -np.inf)
-        self.best_state: list[_ModelState | None] = [None] * model_count
-        self.best_hyperparameters: list[MixtureHyperparameters | None] = [None] * model_count
-        # The last of each model's best states the dual solver had a factor for, which stands again where a later one has
-        # none (``_ensure``).
-        self._best_factored: list[tuple[float, _ModelState | None, MixtureHyperparameters | None]] = [(-np.inf, None, None)] * model_count
+        # Each model's highest-ELBO refreshed state with its hyperparameters: the outer loop's objective is not the ELBO and
+        # can end below a state it visited. ``_best_factored`` is the last of them that the dual solver had a factor for: it
+        # is the best again where a later one turns out to have none (``_ensure``).
+        self.best: list[tuple[_ModelState, MixtureHyperparameters] | None] = [None] * model_count
+        self._best_factored = list(self.best)
         # Each model's held fixed point (``_fixed_point``: its hyperparameters, its state and the point), and the held
         # state the model is at now (a fixed point's, or one ``_restore_state`` put back; None once a solve moves it):
         # where the two are one at the same hyperparameters, a call keeps the point (``__call__``). A fixed point's
@@ -1890,9 +1887,10 @@ class _FullDataMeanField:
                 log(f"mean-field oracle: the trial's dual solve does not fit ({str(error).split(' | ')[0]}); the trial is refused")
             # What the solver holds now is no state's factor.
             self._solver_version[:] = -1
-            if self.best_state[model] is state:
+            best = self.best[model]
+            if best is not None and best[0] is state:
                 # Nobody can judge it, so it isn't the best state.
-                self.best_elbo[model], self.best_state[model], self.best_hyperparameters[model] = self._best_factored[model]
+                self.best[model] = self._best_factored[model]
             self.refusals.append(f"the dual solver has no {'room' if isinstance(error, MemoryError) else 'factor'} at q's sites: {error}")
             raise NoResponse(self.refusals[-1]) from error
         finally:
@@ -1901,9 +1899,9 @@ class _FullDataMeanField:
                 self._install_metric()
         self._solver_version[:] = [-1 if at is None else at.version for at in beside]
         self._solver_version[model] = state.version
-        for other, best in enumerate(self.best_state):
-            if best is not None and best.version == self._solver_version[other]:
-                self._best_factored[other] = self.best_elbo[other], best, self.best_hyperparameters[other]
+        for other, best in enumerate(self.best):
+            if best is not None and best[0].version == self._solver_version[other]:
+                self._best_factored[other] = best
 
     # the design, streamed
 
@@ -2428,8 +2426,9 @@ class _FullDataMeanField:
         self.refreshes += bool(solved)
         for model in solved:
             self._fixed_point(model, hyperparameters[model])
-            if self.elbo[model] > self.best_elbo[model]:
-                self.best_elbo[model], self.best_state[model], self.best_hyperparameters[model] = self.elbo[model], self._at[model], hyperparameters[model]
+            state, best = self._at[model], self.best[model]
+            if state.elbo > (-np.inf if best is None else best[0].elbo):
+                self.best[model] = state, hyperparameters[model]
         return [self._held[model][2] if model in held or model in solved else None for model in range(self.model_count)]
 
     def _solved(self, hyperparameters: Sequence[MixtureHyperparameters], solving: Sequence[int]) -> list[int]:
@@ -2499,19 +2498,14 @@ class _FullDataMeanField:
     def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
         """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
         ``tolerance``; returns each model's hyperparameters and which models were restored (their outer-loop diagnostics
-        describe another state: ``fit_full_data``)."""
-        chosen = list(hyperparameters)
-        restored = np.array([
-            self.best_state[model] is not None and self.best_elbo[model] > self.elbo[model] + tolerance for model in range(self.model_count)
-        ], dtype=bool)
-        for model in np.flatnonzero(restored):
-            self._restore_state(self.best_state[model], int(model))  # type: ignore[arg-type]
-            chosen[model] = self.best_hyperparameters[model]  # type: ignore[assignment]
+        describe another state: ``fit_empirical_bayes``)."""
+        chosen, restored = list(hyperparameters), np.zeros(self.model_count, dtype=bool)
+        for model, best in enumerate(self.best):
+            if best is not None and best[0].elbo > self.elbo[model] + tolerance:
+                self._restore_state(best[0], model)
+                chosen[model], restored[model] = best[1], True
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
-        self.best_state = [None] * self.model_count
-        self._held = [None] * self.model_count
-        self._at = [None] * self.model_count
-        self._best_factored = [(-np.inf, None, None)] * self.model_count
+        self.best, self._best_factored, self._held, self._at = ([None] * self.model_count for _record in range(4))
         return tuple(chosen), restored
 
     def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
@@ -2907,7 +2901,7 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
     (infinite) and its step's stationarity unchecked; the loop's counts of steps and halvings went with it (zero here),
     its unresolved trials are the oracle's, and ``reason`` is why. The caller has put the oracle back at those states."""
     fits: list[OuterFit] = []
-    for model, hyperparameters in enumerate(oracle.best_hyperparameters):
+    for model, (_state, hyperparameters) in enumerate(oracle.best):
         step = HyperStep(
             hyperparameters=hyperparameters, evidence=np.nan, smoothing_gradient=np.inf, stationarity_steps=np.zeros(0),
             stationarity_errors=np.zeros(0), stationarity_gain=np.inf,
@@ -3003,7 +2997,7 @@ def fit_empirical_bayes(
         except (FloatingPointError, np.linalg.LinAlgError) as error:
             spent = bool(oracle.allowance_spent.any())
             stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError)) and not continued
-            if (spent or stuck) and all(state is not None for state in oracle.best_state):
+            if (spent or stuck) and all(best is not None for best in oracle.best):
                 # Ended by its allowance where the loop then had no certified step, or a fit from the prior with no
                 # certified progress or a failed quadratic (a continuation's caller has the prior's fit to fall
                 # back on): the best-ELBO states, uncertified.
@@ -3016,7 +3010,7 @@ def fit_empirical_bayes(
                     else f"the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified: {error}"
                 )
                 # Put back here, not by ``restore_best``, which compares ELBOs and the state the loop left can have none.
-                for model, state in enumerate(oracle.best_state):
+                for model, (state, _hyperparameters) in enumerate(oracle.best):
                     oracle._restore_state(state, model)
                 return oracle, ended(model_prior, _ended_fits(oracle, 0.5 / draw_count, reason))
             # The oracle's refusals say why it had no fixed point; they belong with the failure.
