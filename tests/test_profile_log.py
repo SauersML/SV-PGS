@@ -60,7 +60,7 @@ def _whole_genome_run() -> list[str]:
         _line(7365, "timing: mean_field_solve 100.0 s model=2 outcome=converged sweeps=2 per_sweep=50"),
         _line(7400, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; derivatives 2.0 s, response 18.0 s"),
         _line(7500, "timing: eb_iteration 955.0 s round=1 solve=820 other=135"),
-        _line(7600, "eb outer: model 0 joint trial at fraction 0.5 of a step predicted 1: realized 0.9 (resolution 0.01), trial state error 0.001, decrement 0.1: accepted"),
+        _line(7600, "eb outer: model 0 trial at 0.5 of the step accepted: realized 0.9 of 1"),
         _line(7700, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; derivatives 3.0 s, response 17.0 s"),
         _line(8000, "timing: eb_iteration 500.0 s round=2 solve=400 other=100"),
         _line(8000, "timing: eb 1455.0 s rounds=2 solve=1220"),

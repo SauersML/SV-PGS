@@ -175,9 +175,9 @@ def test_a_model_needs_a_well_formed_certificate_with_its_fit_status(tmp_path: P
     with pytest.raises(ValueError, match="numeric or boolean"):
         replace(model, certificate=model.certificate | {"remaining_gain": np.array(["a", "b"])})
     # A padded per-model term keeps its NaN pads: only the kind is checked.
-    padded = replace(model, certificate=model.certificate | {"stationarity_steps": np.array([[0.5, np.nan], [0.25, 0.125]])})
+    padded = replace(model, certificate=model.certificate | {"outer_history": np.array([[0.5, np.nan], [0.25, 0.125]])})
     save_model(tmp_path / "model", padded)
-    assert np.isnan(load_model(tmp_path / "model").certificate["stationarity_steps"][0, 1])
+    assert np.isnan(load_model(tmp_path / "model").certificate["outer_history"][0, 1])
 
 
 def test_an_artifact_is_never_written_from_a_certificate_term_the_fit_did_not_record() -> None:
@@ -294,9 +294,9 @@ def test_a_model_subset_is_laid_out_as_a_fit_of_those_models_alone(store_root: P
     assert subset.refusals == ("model 1: a", "model 0: b", "model 0: d")
     assert subset.fit_counts == model.fit_counts and subset.provenance == model.provenance
     # A padded sequence is cut to the subset's longest, as a fit of these models alone pads it (model k's has k + 1 entries).
-    assert model.certificate["stationarity_steps"].shape == (3, 3) and subset.certificate["stationarity_steps"].shape == (2, 3)
+    assert model.certificate["outer_history"].shape == (3, 3) and subset.certificate["outer_history"].shape == (2, 3)
     alone = model_subset(model, ["a/fold0"])
-    assert alone.certificate["stationarity_steps"].shape == (1, 1) and alone.certificate["stationarity_steps_count"].tolist() == [1]
+    assert alone.certificate["outer_history"].shape == (1, 1) and alone.certificate["outer_history_count"].tolist() == [1]
     np.testing.assert_array_equal(alone.certificate["remaining_gain"], model.certificate["remaining_gain"][[0]])
     save_model(store_root.parent / "subset", subset)
     assert load_model(store_root.parent / "subset").model_names == subset.model_names

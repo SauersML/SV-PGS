@@ -241,7 +241,7 @@ def _worker(arguments) -> dict:
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.eb_monitor import partial_r2
     from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-    from sv_pgs.scale_mixture_ep import device_scope
+    from sv_pgs.tilted_moments import device_scope
 
     root = Path(arguments.root)
     started = time.perf_counter()

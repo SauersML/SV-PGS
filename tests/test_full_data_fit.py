@@ -350,14 +350,11 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
 
 
 def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_the_outer_loop_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refused trials can leave the outer loop no certified step, and it raises (``scale_mixture_ep.NoCertifiedProgress``:
-    B + S indefinite at a state outside every basin, as on ``test_stage2_wiring``'s band-route fixture after 3,524
-    sweeps): the fit still returns, at the model's best-ELBO state, uncertified, with the allowance and the loop's error
+    """Where the outer loop's algebra fails once the allowance has ended its solves, the fit still returns, at the model's best-ELBO state, uncertified, with the allowance and the loop's error
     among its refusals, where without the allowance the error would have cost the fit."""
     import dataclasses
 
     from sv_pgs import full_data_fit
-    from sv_pgs.scale_mixture_ep import NoCertifiedProgress
 
     fit = _mean_field_fit(tmp_path)
     monkeypatch.setattr(full_data_fit, "EB_PASSES", 1)
@@ -367,7 +364,7 @@ def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_
         # The start's solve, one trial further (refused: the allowance is spent), then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
         refused.append(list(oracle([dataclasses.replace(start, coefficients=np.asarray(start.coefficients) + 0.1) for start in starts])))
-        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the EP fixed point (the test's)")
+        raise np.linalg.LinAlgError("no factorization (the test's)")
 
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", walking)
     ended = fit()
@@ -376,34 +373,30 @@ def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_
     assert not certificate.outer_criterion_met[0] and certificate.budget_unresolved[0] >= 1
     assert any("spent its allowance of 1 sweeps" in refusal for refusal in certificate.refusals)
     assert any(
-        "the outer loop raised after an empirical Bayes allowance ended it: the Newton-B step makes no certified progress at the EP fixed point "
-        "(the test's)" in refusal for refusal in certificate.refusals
+        "the outer loop raised after an empirical Bayes allowance ended it: no factorization (the test's)" in refusal for refusal in certificate.refusals
     )
     assert np.all(np.isfinite(ended.member_mean)) and np.isfinite(ended.noise_variance[0])
 
 
-def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_returns_its_best_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """With its allowance unspent, an outer loop can still end with no certified step (``NoCertifiedProgress``: B + S
-    indefinite after a walk outside every basin). A fit from the prior then returns its best-ELBO state, uncertified,
+def test_a_fit_from_the_prior_whose_outer_loops_algebra_fails_returns_its_best_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With its allowance unspent, an outer loop's algebra can still fail. A fit from the prior then returns its best-ELBO state, uncertified,
     with the loop's error among its refusals, so the arm is scored and flagged; a continuation raises, for its caller
     to fit from the prior or keep the fit it continued (``stage2_wiring``)."""
     from sv_pgs import full_data_fit
-    from sv_pgs.scale_mixture_ep import NoCertifiedProgress
 
     fit = _mean_field_fit(tmp_path)
 
     def walking(prior, starts, oracle, working_bytes, tolerance):
         # The start's solve, then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
-        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the EP fixed point (the test's)")
+        raise np.linalg.LinAlgError("no factorization (the test's)")
 
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", walking)
     ended = fit()
     certificate = ended.certificate
     assert not certificate.outer_criterion_met[0]
     assert any(
-        "the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified: the Newton-B step makes no "
-        "certified progress at the EP fixed point (the test's)" in refusal for refusal in certificate.refusals
+        "the outer loop's algebra failed, and every model returns its best-ELBO state, uncertified: no factorization (the test's)" in refusal for refusal in certificate.refusals
     )
     assert not any("allowance" in refusal for refusal in certificate.refusals)
     assert np.all(np.isfinite(ended.member_mean)) and np.isfinite(ended.noise_variance[0]) and np.any(ended.member_mean[:, 0] != 0.0)
@@ -526,11 +519,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     expected = standardized.T[training] @ fit.member_mean[:, 0]
     np.testing.assert_allclose(scores.means[training, 0], expected, rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
-    if not certificate.remaining_gain[0] <= 0.5 / _DRAWS:
-        pytest.xfail(
-            "the outer loop stalls uncertified on the tied store (remaining 0.11 against 0.031): its second joint trial's "
-            "certified gain, 0.060 with resolution 0.054, is refused and the next plan is the same state's"
-        )
+    assert certificate.remaining_gain[0] <= 0.5 / _DRAWS
 
 
 def _two_trait_oracle(tmp_path: Path):
@@ -1036,7 +1025,7 @@ def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns
     cross-fixed-point cache may be absent or contain a stale answer; neither changes the retry's start."""
     from types import SimpleNamespace
     from sv_pgs.full_data_fit import _relative_solve
-    from sv_pgs.scale_mixture_ep import solve_key
+    from sv_pgs.prior_curvature import solve_key
 
     right = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
     starts = {(0, b"directions", 3): (np.array([[3.0, 4.0, 5.0]]), None)} if cached else None
@@ -1070,11 +1059,9 @@ def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns
 
 def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
     """A posterior-solve column whose certificate stopped above its request (float64's floor, ``posterior_solve``) is
-    accepted, and the posterior reports the relative error it reached; B's response is charged that, not the request,
-    which reported the solve as 50 times more accurate than it was (Codex EB review 4)."""
+    accepted, and the posterior reports the relative error it reached, not the request."""
     from types import SimpleNamespace
     from sv_pgs.full_data_fit import _norm_bounds, _relative_solve
-    from sv_pgs.scale_mixture_ep import _EPSILON, GaussianPosterior, _charged_resolution
 
     right = np.eye(2)
     gaussian = SimpleNamespace(array_module=np, last_posterior_duals=np.zeros((1, 2)))
@@ -1092,12 +1079,7 @@ def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
     assert len(calls) == 1 and len(reached) == 1
     lower, _upper = _norm_bounds(np.ones(2), np.array([0.5e-4, 50e-4]))
     assert reached[0] == pytest.approx(50e-4 / lower[1], rel=1e-12) and reached[0] > 1e-4
-    response = lambda mean_by_z, variance_by_z, tolerance: (mean_by_z, variance_by_z)
-    charged = GaussianPosterior(cavity_response=response, reached=lambda: max(reached))
-    assert _charged_resolution(charged, 1e-4) == reached[0]
-    assert _charged_resolution(GaussianPosterior(cavity_response=response), 1e-4) == 1e-4
-    assert _charged_resolution(GaussianPosterior(cavity_response=response, reached=lambda: 1e-6), 1e-4) == 1e-4
-    assert _charged_resolution(GaussianPosterior(cavity_response=response, exact=True, reached=lambda: 1.0), 1e-4) == _EPSILON
+
 
 
 def test_warm_starts_no_later_solve_asks_for_are_released_after_two_oracle_calls(monkeypatch):

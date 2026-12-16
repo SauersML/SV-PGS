@@ -69,7 +69,7 @@ from unittest.mock import patch
 import numpy as np
 
 from benchmarks import profile_log, round_timeline
-from sv_pgs import phase_timer, scale_mixture_ep
+from sv_pgs import empirical_bayes, phase_timer
 from sv_pgs import workspace_pipeline as pipeline
 from sv_pgs.compute_budget import ComputeBudget, detect_compute_budget
 from sv_pgs.model_acceptance import acceptance
@@ -256,34 +256,16 @@ class CanaryFailure(RuntimeError):
     """An instrumentation failure is not a numerical refusal the fitter may catch and turn into a null model."""
 
 
-ACCEPTED_STEP = re.compile(
-    r"inner step accepted: length (\S+) \(radius (\S+)\), decrement (\S+) (definite|indefinite), gain (\S+), "
-    r"state error (\S+) \(decrement (\S+)\)"
-)
-"""scale_mixture_ep.fit_hyperparameters' line for an accepted inner step of EB."""
+ACCEPTED_STEP = re.compile(r"of the step accepted: realized (\S+) of (\S+)")
+"""``empirical_bayes``' line for an accepted trial of EB."""
 
 
 def accepted_step_problem(message: str):
-    """What is wrong with an accepted EB step's line, or None. Some nonfinite values are EB's own design, not a fault:
-    a step accepted outside every basin (no certified state at the trial) prints state error inf (decrement inf) and
-    gain nan, and an indefinite Newton model prints decrement inf; the first canary run on the CPU met exactly that line
-    and passed it afterwards. A nonfinite step length or radius, a definite model's nonfinite decrement, a nan state
-    error, an infinite gain, or a line no longer of this form is a failure."""
+    """What is wrong with an accepted EB trial's line, or None: a nonfinite gain, or a line no longer of this form."""
     matched = ACCEPTED_STEP.search(message)
     if matched is None:
         return "a line whose form the canary no longer reads (update ACCEPTED_STEP)"
-    length, radius, decrement, kind, gain, error, error_decrement = (
-        value if index == 3 else float(value) for index, value in enumerate(matched.groups())
-    )
-    if not (math.isfinite(length) and math.isfinite(radius)):
-        return "a nonfinite length or radius"
-    if kind == "definite" and not math.isfinite(decrement):
-        return "a nonfinite decrement of a definite model"
-    if math.isnan(error) or math.isnan(error_decrement) or math.isinf(error) != math.isinf(error_decrement):
-        return "a nonfinite state error of a certified state"
-    if math.isinf(gain):
-        return "a nonfinite gain"
-    return None
+    return None if all(math.isfinite(float(value)) for value in matched.groups()) else "a nonfinite gain"
 
 
 class GrowthGuard:
@@ -370,7 +352,7 @@ def instrumentation(scenario: Scenario, counters: dict, growth_mib: float = 32, 
     original_call = phase_timer.TimedOracle.__call__
     original_mixture = full_data_fit._mode_mixture
     original_fit = full_data_fit.fit_full_data
-    original_eb_log = scale_mixture_ep.log
+    original_eb_log = empirical_bayes.log
     original_loop = full_data_fit._timed_hyperparameters
 
     def loop(*args, **kwargs):
@@ -385,7 +367,7 @@ def instrumentation(scenario: Scenario, counters: dict, growth_mib: float = 32, 
 
     def eb_log(message):
         original_eb_log(message)
-        problem = accepted_step_problem(message) if "inner step accepted" in message else None
+        problem = accepted_step_problem(message) if "of the step accepted" in message else None
         if problem is not None:
             raise CanaryFailure(f"EB accepted a step with {problem}")
 
@@ -457,7 +439,7 @@ def instrumentation(scenario: Scenario, counters: dict, growth_mib: float = 32, 
             (pipeline, "_STEPS", steps), (pipeline, "_plain_chromosome_sites", sites),
             (pipeline, "_utc", lambda: time.strftime("%Y%m%dT%H%M%S%z")),
             (phase_timer.TimedOracle, "__call__", call), (full_data_fit, "_mode_mixture", mixture), (full_data_fit, "_timed_hyperparameters", loop),
-            (scale_mixture_ep, "log", eb_log),
+            (empirical_bayes, "log", eb_log),
             (stage2_wiring, "fit_full_data", fit),
             (full_data_fit, "moment_starts", timed_function(full_data_fit.moment_starts, "moment_starts")),
             (stage2_wiring, "annotation_design", timed_function(stage2_wiring.annotation_design, "annotation_design")),

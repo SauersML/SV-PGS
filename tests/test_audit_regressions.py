@@ -1,13 +1,11 @@
 """Small numerical counterexamples from the September 2026 accuracy audit."""
 from types import SimpleNamespace
-import weakref
 
 import numpy as np
 import pytest
 
 from benchmarks.bench_sim.harness import auc
 from benchmarks import svpgs_method
-from sv_pgs import scale_mixture_ep as mixture
 from sv_pgs.full_data_fit import covariate_residual_variance, moment_starts
 from sv_pgs.small_n import dense_statistics, small_n_prior, small_n_start, _DenseFixedPoints
 
@@ -47,29 +45,6 @@ def test_dense_rank_and_zero_reliability_preserve_model():
     solver = _DenseFixedPoints(redundant, prior, start, noise, 64, 1 << 20)
     solver._refresh(start)
     assert np.all(np.isfinite(solver.mean))
-
-
-def test_kernel_classes_are_streamed_before_allocating_over_budget(monkeypatch):
-    classes = tuple(np.arange(group * 100, (group + 1) * 100) for group in range(10))
-    prior = SimpleNamespace(class_rows=classes, grid_size=4, log_variance_grid=np.linspace(-2, 2, 4))
-    original = mixture._KernelRows
-    references = []
-    def tracked(*args):
-        value = original(*args)
-        references.append(weakref.ref(value))
-        return value
-    monkeypatch.setattr(mixture, "_KernelRows", tracked)
-    token = mixture._STEP_CACHE.set({})
-    try:
-        iterator = mixture._kernel_chunks(prior, np.zeros(1000), mixture.Cavity(np.ones(1000), np.ones(1000)), 64000)
-        for _ in range(10):
-            item = next(iterator)
-            assert sum(reference() is not None for reference in references) <= 1
-            del item
-        assert "rows" not in mixture._STEP_CACHE.get()
-        iterator.close()
-    finally:
-        mixture._STEP_CACHE.reset(token)
 
 
 def test_benchmark_preserves_dosage_cn_and_reliability():

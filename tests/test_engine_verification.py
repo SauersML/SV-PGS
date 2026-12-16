@@ -3,50 +3,42 @@
 Every reference here avoids the engine's own formulas: direct quadrature of the tilted integrals, finite
 differences of values (never of the engine's derivatives), the EP evidence log Z_EP itself with EP re-solved
 at every point, and exact integrals of the evidence's integrand. Each certificate the engine returns (the
-kernel floor, the lattice spacing, the Tierney-Kadane-corrected V) is checked against the true error it claims
+kernel floor, the lattice spacing) is checked against the true error it claims
 to bound. Every number here is a math check [sim-only].
 """
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 
 import numpy as np
 import pytest
 from scipy.integrate import quad
 from scipy.special import logsumexp
 
+from sv_pgs.empirical_bayes import _state, _WorkingModel
+from sv_pgs.prior_curvature import GaussianPosterior
 from sv_pgs.scale_mixture_ep import (
     _HALF_PRECISION,
     AnnotationGroup,
     Cavity,
-    GaussianPosterior,
     MixtureHyperparameters,
-    TiltedMoments,
-    _ascend_evidence,
-    _corrected,
-    _data_objective,
-    _data_value,
-    _evidence,
-    _kernel_terms,
-    _laplace_corrections,
-    _penalty_matrix,
-    _penalty_value,
-    _restricted_prior,
-    _smoothing_bounds,
-    _stationarity,
     class_log_density,
-    hyper_step,
     initial_hyperparameters,
     kernel_floor,
     kernel_top,
     log_scale,
     scale_mixture_prior,
-    site_targets,
     spacing_bound,
+)
+from sv_pgs.tilted_moments import (
+    TiltedMoments,
+    _data_objective,
+    _data_value,
+    _kernel_terms,
+    site_targets,
     tilted_moments,
 )
-from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, cavities, quadrature_majorant_ratio
+from tests.oracles import _total_curvature, cavities, laplace_evidence, normal_means, normal_means_fit, quadrature_majorant_ratio
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _WORKING_BYTES = 1 << 22
@@ -155,7 +147,6 @@ def _dense_posterior(covariance: np.ndarray, exact_response: bool) -> GaussianPo
         solve=lambda right, _relative_tolerance: covariance @ right,
         variance_jvp=lambda weights: -squared @ weights,
         linear_response=linear_response if exact_response else None,
-        exact=exact_response,
     )
 
 
@@ -537,238 +528,6 @@ def test_the_ep_evidence_derivatives_on_public_1kgp_windows():
 # ---------------------------------------------------------------- 5. V's formula, recomputed independently
 
 
-def _log_pseudo_determinant(matrix: np.ndarray) -> tuple[float, np.ndarray]:
-    eigenvalues, eigenvectors = np.linalg.eigh(0.5 * (matrix + matrix.T))
-    kept = eigenvalues > _EPSILON * matrix.shape[0] * max(float(eigenvalues[-1]), 1.0)
-    return float(np.sum(np.log(eigenvalues[kept]))), eigenvectors[:, ~kept]
-
-
-@pytest.mark.parametrize("seed", _SEEDS)
-@pytest.mark.parametrize("kind", ("normal_means", "strong", "mixed"))
-def test_the_evidence_is_the_profiled_laplace_value_at_a_stationary_point(seed, kind):
-    generator = np.random.default_rng(seed)
-    variant_count = 60
-    nodes = np.linspace(np.log(1e-5), np.log(1.0), 10)
-    prior = _prior(generator, variant_count, nodes, nodes[0] - 1.0, nodes[-1], class_count=1 + seed % 2, annotated=True)
-    cavity = _cavity(generator, kind, variant_count)
-    log_smoothing = generator.uniform(-1.0, 2.0, len(prior.smoothing_blocks))
-    posterior = INDEPENDENT_EFFECTS
-    evidence = _evidence(prior, log_smoothing, initial_hyperparameters(prior).coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
-    if evidence is None:
-        pytest.skip("no certified maximum at these weights: the engine refuses V there, which is its contract")
-    point = evidence.coefficients
-    mapping = prior.coefficient_map
-    objective = _data_objective(prior, point, cavity, _WORKING_BYTES)
-    penalty = _penalty_matrix(prior, log_smoothing)
-    penalty_value, penalty_gradient = _penalty_value(prior, log_smoothing, point)
-    gradient = mapping.T @ objective.gradient - penalty_gradient
-    negative = -(mapping.T @ objective.hessian @ mapping) + penalty
-    # Stationary: the penalized gradient is at the maximizer's certified resolution (its Newton decrement at the
-    # objective's rounding).
-    rounding = _EPSILON * (objective.magnitude + abs(objective.value - penalty_value))
-    assert 0.5 * float(gradient @ np.linalg.solve(negative, gradient)) <= 64.0 * rounding
-    # V recomputed from its definition, independently of the engine's profiled factor: for independent effects B is
-    # the fixed-cavity curvature, and the null space N is the penalty's.
-    log_penalty, null_basis = _log_pseudo_determinant(penalty)
-    sign, log_total = np.linalg.slogdet(negative)
-    assert sign > 0.0
-    log_null = np.linalg.slogdet(null_basis.T @ negative @ null_basis)[1] if null_basis.shape[1] else 0.0
-    reference = objective.value - penalty_value + 0.5 * log_penalty - 0.5 * log_total + 0.5 * log_null
-    condition = float(np.linalg.cond(negative))
-    assert abs(evidence.laplace_value - reference) <= 16.0 * negative.shape[0] * _EPSILON * condition * (1.0 + abs(reference))
-    # The certificate: V at the evidence tolerance (an inexact inner maximum) is V at the stationary point to it.
-    certified = _evidence(prior, log_smoothing, initial_hyperparameters(prior).coefficients, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    if certified is not None:
-        assert abs(certified.laplace_value - reference) <= _EVIDENCE_TOLERANCE
-
-
-@pytest.mark.parametrize("seed", _SEEDS)
-@pytest.mark.parametrize("kind", ("normal_means", "weak", "mixed"))
-def test_the_evidence_gradient_in_the_weights_matches_differences_of_v(seed, kind):
-    """dV/drho (exact for independent effects, where B is the fixed-cavity curvature) against central differences
-    of the Laplace V, each side re-maximized to its stationary point."""
-    generator = np.random.default_rng(seed)
-    variant_count = 60
-    nodes = np.linspace(np.log(1e-5), np.log(1.0), 10)
-    prior = _prior(generator, variant_count, nodes, nodes[0] - 1.0, nodes[-1], class_count=1 + seed % 2, annotated=True)
-    cavity = _cavity(generator, kind, variant_count)
-    log_smoothing = generator.uniform(-1.0, 2.0, len(prior.smoothing_blocks))
-    posterior = INDEPENDENT_EFFECTS
-    evidence = _evidence(prior, log_smoothing, initial_hyperparameters(prior).coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
-    if evidence is None:
-        pytest.skip("no certified maximum at these weights: the engine refuses V there, which is its contract")
-    objective = _data_objective(prior, evidence.coefficients, cavity, _WORKING_BYTES)
-    negative = -(prior.coefficient_map.T @ objective.hessian @ prior.coefficient_map) + _penalty_matrix(prior, log_smoothing)
-    # V's rounding: the objective's, and the log-determinants' (D eps cond(B + S), backward-stable factorizations);
-    # each side's maximizer stops within the objective's rounding of its maximum.
-    rounding = 2.0 * _objective_rounding(prior, evidence.coefficients, cavity) + negative.shape[0] * _EPSILON * float(np.linalg.cond(negative)) * (
-        1.0 + abs(evidence.laplace_value)
-    )
-
-    def value(weights):
-        moved = _evidence(prior, weights, evidence.coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
-        assert moved is not None
-        return moved.laplace_value
-
-    for position in range(log_smoothing.shape[0]):
-        unit = np.zeros(log_smoothing.shape[0])
-        unit[position] = 1.0
-        # 64 times the balance of truncation and rounding (the third derivative in rho is of the order of the
-        # effective degrees plus the penalty's size, the logistic bound of ``_stationarity_check``).
-        curvature_scale = max(float(evidence.effective_degrees[position] + evidence.penalty_sizes[position]), 1.0)
-        step = (3.0 * rounding / curvature_scale) ** (1.0 / 3.0) * 64.0
-        coarse = _central_difference(value, log_smoothing, unit, step)
-        fine = _central_difference(value, log_smoothing, unit, 0.5 * step)
-        assert abs(float(evidence.gradient[position]) - fine) <= abs(coarse - fine) + 3.0 * rounding / step, (position, evidence.gradient, fine)
-
-
-# ---------------------------------------------------------------- 6. the corrected V against the exact integral
-
-
-def _profile(prior, log_smoothing, cavity, point, null_basis):
-    """Maximize the penalized objective over the null directions from ``point``: Newton on the null block with
-    backtracking (a step is kept only when it raises the objective), until the Newton step's predicted gain is
-    within the objective's rounding."""
-    mapping = prior.coefficient_map
-    penalty = _penalty_matrix(prior, log_smoothing)
-
-    def penalized(coefficients):
-        return _data_value(prior, coefficients, cavity, _WORKING_BYTES) - _penalty_value(prior, log_smoothing, coefficients)[0]
-
-    current = np.array(point, copy=True)
-    value = penalized(current)
-    if not np.isfinite(value):
-        # Far in a tail the objective under- or overflows: the integrand there is zero to double precision.
-        return current, -np.inf
-    for _iteration in range(400):
-        objective = _data_objective(prior, current, cavity, _WORKING_BYTES)
-        gradient = mapping.T @ objective.gradient - penalty @ current
-        hessian = mapping.T @ objective.hessian @ mapping - penalty
-        null_gradient = null_basis.T @ gradient
-        null_hessian = null_basis.T @ hessian @ null_basis
-        eigenvalues, eigenvectors = np.linalg.eigh(0.5 * (null_hessian + null_hessian.T))
-        # Newton on the magnitudes of the curvature: an ascent direction wherever the block is not concave.
-        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-            step = eigenvectors @ ((eigenvectors.T @ null_gradient) / np.maximum(np.abs(eigenvalues), _EPSILON * float(np.max(np.abs(eigenvalues)))))
-        if not np.all(np.isfinite(step)) or 0.5 * float(null_gradient @ step) <= _objective_rounding(prior, current, cavity):
-            return current, value
-        length = 1.0
-        while length * float(np.max(np.abs(step))) > _EPSILON * (1.0 + float(np.max(np.abs(current)))):
-            trial = current + length * (null_basis @ step)
-            trial_value = penalized(trial)
-            if np.isfinite(trial_value) and trial_value > value:
-                current, value = trial, trial_value
-                break
-            length *= 0.5
-        else:
-            return current, value
-    return current, value
-
-
-@pytest.mark.slow
-@pytest.mark.xfail(strict=True, reason=(
-    "finding reported to e2e: _laplace_corrections integrates straight lines along the first-order moved directions "
-    "(below the profile path) and per direction (no cross terms); the corrected V falls 0.72 to 2.60 nats below a lower "
-    "bound on the exact profiled V, beyond its certified 1/128, and further than the plain Laplace V [sim-only]"
-))
-@pytest.mark.parametrize("seed", _SEEDS)
-@pytest.mark.parametrize("kind", ("normal_means",))
-def test_the_corrected_evidence_matches_the_exact_integral_over_the_penalized_directions(seed, kind):
-    """Two penalized directions (one class, five nodes: third-order roughness leaves a two-dimensional null space
-    that is profiled), so the exact integral of exp(profiled objective) over them is a 2-D quadrature. The reference
-    is a lower bound on it, so this checks the certificate's lower side: V corrected to the tolerance may not fall
-    below the exact V by more than the tolerance [sim-only]."""
-    generator = np.random.default_rng(seed)
-    variant_count = 40
-    nodes = np.linspace(np.log(1e-4), np.log(1.0), 5)
-    prior = _prior(generator, variant_count, nodes, nodes[0] - 1.0, nodes[-1], class_count=1, annotated=False)
-    cavity = _cavity(generator, kind, variant_count)
-    # Weights from near-singular B + S (small lambda over weak data) to a stiff penalty.
-    log_smoothing = np.array([generator.uniform(-4.0, 2.0)])
-    posterior = INDEPENDENT_EFFECTS
-    laplace = _evidence(prior, log_smoothing, initial_hyperparameters(prior).coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
-    if laplace is None:
-        pytest.skip("no certified maximum at this weight")
-    corrected = _corrected(prior, log_smoothing, laplace, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    penalty = _penalty_matrix(prior, log_smoothing)
-    log_penalty, null_basis = _log_pseudo_determinant(penalty)
-    range_basis = np.linalg.svd(np.eye(penalty.shape[0]) - null_basis @ null_basis.T)[0][:, : penalty.shape[0] - null_basis.shape[1]]
-    centre, peak = _profile(prior, log_smoothing, cavity, laplace.coefficients, null_basis)
-    # Standardize the range coordinates by the profiled curvature at the maximum.
-    mapping = prior.coefficient_map
-    objective = _data_objective(prior, centre, cavity, _WORKING_BYTES)
-    negative = -(mapping.T @ objective.hessian @ mapping) + penalty
-    response = np.eye(negative.shape[0]) - null_basis @ np.linalg.solve(null_basis.T @ negative @ null_basis, null_basis.T @ negative)
-    moved = response @ range_basis
-    schur = moved.T @ negative @ moved
-    eigenvalues, eigenvectors = np.linalg.eigh(0.5 * (schur + schur.T))
-    directions = range_basis @ eigenvectors / np.sqrt(eigenvalues)[None, :]
-    # The exact 2-D integral of exp(profile - peak) in the standardized coordinates: the trapezoid rule on a
-    # rectangular grid (geometrically convergent for a smooth decaying integrand), each point's null coordinates
-    # re-profiled from its neighbour's and from the first-order null response (the engine's own line), keeping the
-    # higher: the objective need not be concave in the null coordinates, and the profile is their maximum, at least
-    # the engine's line at every point. Each side starts sqrt(2 ln(1/eps)) standard units out, where a Gaussian
-    # integrand is at eps of its peak, and doubles while the integrand on it is not (the non-Gaussian tails the
-    # corrections are for), up to the harness's time budget of four times its starting area. Every shortfall of this
-    # reference (a local maximum in the null coordinates, a truncated tail) only lowers it, so it is a lower bound on
-    # the exact integral once the trapezoid's own error (estimated by spacings 1/2 and 1) is taken off.
-    null_centre = null_basis.T @ centre
-    predicted = moved @ eigenvectors / np.sqrt(eigenvalues)[None, :]
-    spacing = 0.5
-    start_reach = int(np.ceil(np.sqrt(2.0 * np.log(1.0 / _EPSILON)) / spacing))
-    extent = np.full((2, 2), start_reach)  # grid indices reached on (axis, side): side 0 negative, side 1 positive
-    values: dict[tuple[int, int], float] = {}
-    null_part = null_centre
-    while True:
-        firsts = range(-int(extent[0, 0]), int(extent[0, 1]) + 1)
-        seconds = list(range(-int(extent[1, 0]), int(extent[1, 1]) + 1))
-        for row, first in enumerate(firsts):
-            for second in (seconds if row % 2 == 0 else seconds[::-1]):
-                if (first, second) in values:
-                    continue
-                warm = centre + spacing * (first * directions[:, 0] + second * directions[:, 1]) + null_basis @ (null_part - null_centre)
-                point, value = _profile(prior, log_smoothing, cavity, warm, null_basis)
-                line_point, line_value = _profile(prior, log_smoothing, cavity, centre + spacing * (first * predicted[:, 0] + second * predicted[:, 1]), null_basis)
-                if line_value > value:
-                    point, value = line_point, line_value
-                if np.isfinite(value):
-                    null_part = null_basis.T @ point
-                values[(first, second)] = value - peak
-        grown = extent.copy()
-        for axis in range(2):
-            for side, edge in ((0, -int(extent[axis, 0])), (1, int(extent[axis, 1]))):
-                on_edge = [value for key, value in values.items() if key[axis] == edge]
-                if max(on_edge) > np.log(_EPSILON):
-                    grown[axis, side] *= 2
-        if np.array_equal(grown, extent) or (grown[0].sum() + 1) * (grown[1].sum() + 1) > 4 * (2 * start_reach + 1) ** 2:
-            break
-        extent = grown
-    firsts = np.arange(-int(extent[0, 0]), int(extent[0, 1]) + 1)
-    seconds = np.arange(-int(extent[1, 0]), int(extent[1, 1]) + 1)
-    grid = np.array([[values[(int(first), int(second))] for second in seconds] for first in firsts])
-    fine = float(logsumexp(grid)) + 2.0 * np.log(spacing)
-    coarse = float(logsumexp(grid[(firsts % 2) == 0][:, (seconds % 2) == 0])) + 2.0 * np.log(2.0 * spacing)
-    log_integral = fine - abs(fine - coarse)
-    # The exact profiled evidence: F + 1/2 log|S|_+ + log of the integral over the range - (r/2) log(2 pi), where the
-    # standardized coordinates carry the Schur determinant; here its lower bound.
-    exact = peak + 0.5 * log_penalty + log_integral - 0.5 * float(np.sum(np.log(eigenvalues))) - 0.5 * eigenvalues.shape[0] * np.log(2.0 * np.pi)
-    assert corrected is not None
-    # For the failure message: the engine's per-direction corrections (straight lines along the first-order moved
-    # directions) and the profiled one-dimensional corrections along the same standardized axes, from the grid.
-    engine_corrections, terms, _directions = _laplace_corrections(prior, log_smoothing, laplace, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    profiled_lines = [
-        float(logsumexp([values[(index, 0) if axis == 0 else (0, index)] for index in range(-int(extent[axis, 0]), int(extent[axis, 1]) + 1)]))
-        + np.log(spacing) - 0.5 * np.log(2.0 * np.pi)
-        for axis in range(2)
-    ]
-    # Certified to the tolerance, the corrected V may not fall below a lower bound on the exact one by more than it.
-    assert corrected.value >= exact - _EVIDENCE_TOLERANCE, (
-        f"corrected V {corrected.value:.6f} vs exact >= {exact:.6f} (Laplace {laplace.laplace_value:.6f}); engine corrections "
-        f"{engine_corrections} (TK terms {terms}); profiled line corrections {profiled_lines}; 2-D correction "
-        f"{log_integral - np.log(2.0 * np.pi):.6f}"
-    )
-
-
 # ---------------------------------------------------------------- 7. the penalty weights' edges
 
 
@@ -789,141 +548,67 @@ def _edge_problem(seed: int, *, annotation_effect: float = 0.0):
     return prior, Cavity(precision=precision, shift=shift)
 
 
-def _laplace_path(prior, cavity, block: int, rhos: np.ndarray, start: np.ndarray):
-    """The Laplace V (tolerance 0: at the stationary point) along rho_block, the other weight at 0, each fit warm
-    started from the previous one; with each value's rounding bound (dimension times eps times the condition number
-    of B + S, relative)."""
-    posterior = INDEPENDENT_EFFECTS
-    values, roundings, point = [], [], start
-    for rho in rhos:
-        weights = np.zeros(len(prior.smoothing_blocks))
-        weights[block] = rho
-        evidence = _evidence(prior, weights, point, cavity, posterior, _WORKING_BYTES, 0.0)
-        assert evidence is not None
-        objective = _data_objective(prior, evidence.coefficients, cavity, _WORKING_BYTES)
-        negative = -(prior.coefficient_map.T @ objective.hessian @ prior.coefficient_map) + _penalty_matrix(prior, weights)
-        values.append(evidence.laplace_value)
-        roundings.append(16.0 * negative.shape[0] * _EPSILON * float(np.linalg.cond(negative)) * (1.0 + abs(evidence.laplace_value)))
-        point = evidence.coefficients
-    return np.array(values), np.array(roundings), point
+def _state_model(prior, cavity, coefficients, log_smoothing):
+    at = MixtureHyperparameters(coefficients, log_smoothing)
+    state = _state(prior, at, normal_means(prior, cavity, _WORKING_BYTES)([at])[0], _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    return state, _WorkingModel(prior, state, np.eye(prior.coefficient_size), _WORKING_BYTES)
+
+
+@pytest.mark.parametrize("seed", _SEEDS)
+@pytest.mark.parametrize("kind", _KINDS)
+def test_the_working_model_is_the_dense_evidence_and_its_gradient_at_a_stationary_point(seed, kind):
+    """V and dV/drho of the working model at x's maximum against V's definition with every matrix dense
+    (``laplace_evidence``) and its central differences, x re-maximized on each side, in every regime (the weak and mixed
+    ones leave negative curvature along some directions there)."""
+    generator = np.random.default_rng(seed)
+    variant_count = 60
+    nodes = np.linspace(np.log(1e-5), np.log(1.0), 10)
+    prior = _prior(generator, variant_count, nodes, nodes[0] - 1.0, nodes[-1], class_count=1 + seed % 2, annotated=True)
+    cavity = _cavity(generator, kind, variant_count)
+    log_smoothing = generator.uniform(-1.0, 2.0, len(prior.smoothing_blocks))
+    value, coefficients = laplace_evidence(prior, log_smoothing, cavity, _WORKING_BYTES, initial_hyperparameters(prior).coefficients)
+    state, model = _state_model(prior, cavity, coefficients, log_smoothing)
+    fit = model.fit(log_smoothing)
+    assert abs(state.evidence + fit.value - value) <= 1e-6 * (1.0 + abs(value))
+
+    def dense(weights):
+        return laplace_evidence(prior, weights, cavity, _WORKING_BYTES, coefficients)[0]
+
+    for position, unit in enumerate(np.eye(log_smoothing.shape[0])):
+        coarse, fine = (_central_difference(dense, log_smoothing, unit, step) for step in (4e-3, 2e-3))
+        assert abs(float(fit.gradient[position]) - fine) <= abs(coarse - fine) + 1e-5 * (1.0 + abs(fine)), (position, fit.gradient, fine)
 
 
 @pytest.mark.parametrize("seed", _SEEDS)
 @pytest.mark.parametrize("block", (0, 1))
 def test_the_infinity_edge_is_the_limit_of_the_evidence(seed, block):
-    """V(rho) -> V(lambda = infinity) as rho -> infinity, with V - V_inf = a e^-rho + O(e^-2rho) (V is smooth in
-    1/lambda there): Richardson's extrapolation from rho and rho + 2 lands on the edge's V to within its difference
-    from the extrapolation one step earlier (whose remainder is e^4 times larger)."""
+    """V(rho) -> V(lambda = infinity) with V - V_inf = a e^-rho + O(e^-2rho): each two units past the weight where the
+    penalty dominates the data shrink the distance by e^2."""
     prior, cavity = _edge_problem(seed)
-    posterior = INDEPENDENT_EFFECTS
-    base = _evidence(prior, np.zeros(2), initial_hyperparameters(prior).coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
-    assert base is not None
-    upper = _smoothing_bounds(prior, _data_objective(prior, base.coefficients, cavity, _WORKING_BYTES))[block][1]
-    # Where the penalty's largest eigenvalue meets the data's curvature (half of double precision below the upper bound),
-    # then two, four and six units stiffer.
-    balance = upper + np.log(_HALF_PRECISION)
-    step = 2.0
-    rhos = balance + step * np.arange(1.0, 4.0)
-    values, roundings, point = _laplace_path(prior, cavity, block, rhos, base.coefficients)
-    view, allowed = _restricted_prior(prior, frozenset({block}))
-    edge = _evidence(view, np.zeros(1), allowed.T @ point, cavity, posterior, _WORKING_BYTES, 0.0)
-    assert edge is not None
-    near = values[2] + (values[2] - values[1]) / np.expm1(step)
-    far = values[1] + (values[1] - values[0]) / np.expm1(step)
-    rounding = float(np.sum(roundings)) * (1.0 + 2.0 / np.expm1(step))
-    assert abs(near - edge.laplace_value) <= abs(near - far) + rounding, (values, edge.laplace_value)
+    _value, coefficients = laplace_evidence(prior, np.zeros(2), cavity, _WORKING_BYTES, initial_hyperparameters(prior).coefficients)
+    _here, model = _state_model(prior, cavity, coefficients, np.zeros(2))
+    edge = np.zeros(2)
+    edge[block] = np.inf
+    distances = []
+    # The upper end of the range is a factor sqrt(eps) past the balance of the two.
+    for units in (4.0, 6.0, 8.0):
+        weights = np.zeros(2)
+        weights[block] = model.upper[block] + np.log(_HALF_PRECISION) + units
+        distances.append(model.fit(weights).value - model.fit(edge).value)
+    np.testing.assert_allclose(np.array(distances[1:]) / np.array(distances[:-1]), np.exp(-2.0), rtol=0.1)
 
 
-def _dropped_block_view(prior, block: int):
-    """The model with block ``block`` absent and its directions profiled: what a lambda = 0 edge evaluates."""
-    blocks = tuple(smoothing for position, smoothing in enumerate(prior.smoothing_blocks) if position != block)
-    total = np.zeros((prior.coefficient_size, prior.coefficient_size))
-    for smoothing in blocks:
-        total[np.ix_(smoothing.coordinates, smoothing.coordinates)] += smoothing.matrix
-    eigenvalues, eigenvectors = np.linalg.eigh(total)
-    null_basis = eigenvectors[:, eigenvalues <= _EPSILON * prior.coefficient_size * float(eigenvalues[-1])]
-    return replace(prior, smoothing_blocks=blocks, null_basis=null_basis)
-
-
-@pytest.mark.parametrize("seed", _SEEDS)
-def test_every_interior_evidence_is_below_the_zero_edge(seed):
-    """At lambda_i = 0 block i is dropped and its directions profiled (``_dropped_block_view``): V_0 is the profile,
-    and every proper-prior V(rho) is at most it. For the Laplace forms: V(rho) - V_0 = [max of the penalized
-    objective - max of the unpenalized] + 1/2 log|lambda S (B~ + lambda S)^-1| over the block's directions, both
-    terms <= 0 (B~ the profiled data curvature there). So V falls without bound toward rho = -infinity (slope
-    r_i / 2) while V_0 stays above every interior value [sim-only]."""
-    prior, cavity = _edge_problem(seed)
-    posterior = INDEPENDENT_EFFECTS
-    base = _evidence(prior, np.zeros(2), initial_hyperparameters(prior).coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
-    assert base is not None
-    lower, upper = _smoothing_bounds(prior, _data_objective(prior, base.coefficients, cavity, _WORKING_BYTES))[1]
-    rhos = np.linspace(lower, upper, 9)
-    values, roundings, _point = _laplace_path(prior, cavity, 1, rhos, base.coefficients)
-    zero_edge = _evidence(_dropped_block_view(prior, 1), np.zeros(1), base.coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
-    assert zero_edge is not None
-    assert np.all(values <= zero_edge.laplace_value + roundings), (values, zero_edge.laplace_value)
-
-
-@pytest.mark.slow
 @pytest.mark.parametrize("seed", _SEEDS)
 def test_a_null_annotation_is_not_left_unpenalized(seed):
-    """An annotation with no effect on the variances: its fitted weight must not sit at the lower end of its
-    resolvable range, where the penalty no longer sees the data (the edge the lambda = 0 limit fell to while it was
-    evaluated as the unpenalized profile, which bounds every proper-prior V) [sim-only]."""
+    """An annotation with no effect on the variances is held at infinity, or where a weaker penalty lowers V: never at the
+    unpenalized profile, whose value bounds every proper prior's V."""
     prior, cavity = _edge_problem(seed, annotation_effect=0.0)
-    start = initial_hyperparameters(prior)
-    lowest = _smoothing_bounds(prior, _data_objective(prior, start.coefficients, cavity, _WORKING_BYTES))[1][0]
-    step = hyper_step(prior, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert step.hyperparameters.log_smoothing[1] > lowest, (step.hyperparameters.log_smoothing, lowest)
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("seed", (101, 202, pytest.param(303, marks=pytest.mark.xfail(strict=False, reason=(
-    "finding reported to e2e against the earlier check: s = (edf + penalty size) / 2 bounded |V''| from above, so "
-    "1/2 (|c| + E)^2 / s bounded the Newton gain from below; there V rose 0.0645 nats within one unit of rho against "
-    "a claimed 0.0245 [sim-only]. The redesigned check (``_stationarity``: V's analytic gradient, forward-difference "
-    "curvature, the gain over the gradient's error box) is measured here on the same seed; not strict until it is."
-)))))
-def test_the_stationarity_certificate_bounds_the_gain_of_nearby_weights(seed):
-    """The stationarity check's remaining gain (``_Stationarity.gain``) is claimed to bound the gain a Newton step on
-    the weights could still find (``HyperStep.stationarity_gain``). At the interior ascent's stop (both weights finite:
-    the edges are not what is tested here), scan each weight over a neighbourhood in rho (0.1, 0.3 and 1 either side:
-    a Newton step's reach where V is flat in rho) and compare the best certified V with V there. Each V is certified to
-    the tolerance, so the gain may exceed the claimed bound by at most two tolerances. The check's curvature is a
-    forward difference of the Laplace gradient, not an upper bound on |V''|: the scan measures what the claim misses."""
-    prior, cavity = _edge_problem(seed, annotation_effect=1.0)
-    posterior = INDEPENDENT_EFFECTS
-    flat = initial_hyperparameters(prior).coefficients
-    start = _corrected(prior, np.zeros(2), _evidence(prior, np.zeros(2), flat, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE),
-                       cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert start is not None
-    bounds = _smoothing_bounds(prior, _data_objective(prior, start.coefficients, cavity, _WORKING_BYTES))
-    lower, upper = np.array([bound[0] for bound in bounds]), np.array([bound[1] for bound in bounds])
-    weights, evidence = _ascend_evidence(prior, np.zeros(2), start, cavity, posterior, _WORKING_BYTES, lower, upper, _EVIDENCE_TOLERANCE, flat)
-    interior = (weights > lower) & (weights < upper)
-    if not np.any(interior):
-        pytest.skip("the ascent stopped at the resolvable range's bounds: no interior weight to check")
-    stationarity = _stationarity(prior, weights, evidence, interior, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    if stationarity.better is not None:
-        pytest.skip("the check found a certifiably better side: the engine claims no stationarity here, so there is no claimed bound to cover")
-    check, curvature, errors = stationarity.gradient, stationarity.curvature, stationarity.error
-    claimed = float(stationarity.gain)
-    gains = {}
-    for position in np.flatnonzero(interior):
-        for distance in (-1.0, -0.3, -0.1, 0.1, 0.3, 1.0):
-            moved_weights = weights.copy()
-            moved_weights[position] += distance
-            moved = _corrected(
-                prior, moved_weights, _evidence(prior, moved_weights, evidence.coefficients, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE),
-                cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE,
-            )
-            if moved is not None:
-                gains[(int(position), distance)] = moved.value - evidence.value
-    best_move = max(gains, key=gains.get)
-    assert gains[best_move] <= claimed + 2.0 * _EVIDENCE_TOLERANCE, (
-        f"a move {best_move} (weight, distance in rho) gains {gains[best_move]:.4g} nats; claimed {claimed:.4g}; "
-        f"c {check}, s {curvature}, E {errors}"
-    )
+    fit = normal_means_fit(prior, initial_hyperparameters(prior), cavity, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.certified, fit.refusal
+    weights = fit.hyperparameters.log_smoothing
+    if np.isfinite(weights[1]):
+        weaker = laplace_evidence(prior, weights - np.array([0.0, 3.0]), cavity, _WORKING_BYTES, fit.hyperparameters.coefficients)[0]
+        assert weaker < fit.evidence, weights
 
 
 # ---------------------------------------------------------------- 8. invariances of the fit (review-ideas item 6)
@@ -988,8 +673,7 @@ def _restricted_moments(moments: TiltedMoments, rows: np.ndarray) -> TiltedMomen
 
 @pytest.mark.parametrize("seed", _SEEDS)
 def test_the_engines_functions_do_not_depend_on_the_variant_order(seed):
-    """At fixed hyperparameters, the tilted moments (permuted) and sum_j log Z_j; and the Laplace V at its stationary
-    point from the same start, with its fitted posteriors."""
+    """At fixed hyperparameters, the tilted moments (permuted) and sum_j log Z_j."""
     inputs = _invariance_inputs(seed, (30, 20, 10))
     order = np.random.default_rng(seed + 1).permutation(inputs[0].shape[0])
     nodes = np.linspace(np.log(1e-5), np.log(1.0), 10)
@@ -1012,35 +696,19 @@ def test_the_engines_functions_do_not_depend_on_the_variant_order(seed):
     # way, on top of each term's own rounding.
     rounding = 2.0 * (_objective_rounding(prior, point, cavity) + prior.variant_count * _EPSILON * objective.magnitude)
     assert abs(moved_value - objective.value) <= rounding
-    mapping = prior.coefficient_map
-    log_smoothing = np.zeros(len(prior.smoothing_blocks))
-    posterior = INDEPENDENT_EFFECTS
-    start = initial_hyperparameters(prior).coefficients
-    evidence = _evidence(prior, log_smoothing, start, cavity, posterior, _WORKING_BYTES, 0.0)
-    moved_evidence = _evidence(moved_prior, log_smoothing, start, moved_cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
-    if evidence is None or moved_evidence is None:
-        assert evidence is None and moved_evidence is None, "V certified in one order and refused in the other"
-        pytest.skip("no certified maximum at these weights in either order: the engine refuses V there")
-    negative = -(mapping.T @ _data_objective(prior, evidence.coefficients, cavity, _WORKING_BYTES).hessian @ mapping) + _penalty_matrix(prior, log_smoothing)
-    # As in the V-formula test: both are the Laplace value at a stationary point, each to D eps cond(B + S).
-    bound = 2.0 * 16.0 * negative.shape[0] * _EPSILON * float(np.linalg.cond(negative)) * (1.0 + abs(evidence.laplace_value))
-    assert abs(moved_evidence.laplace_value - evidence.laplace_value) <= bound
-    fitted = tilted_moments(prior, _hyperparameters(prior, evidence.coefficients), cavity, _WORKING_BYTES)
-    moved_fitted = tilted_moments(moved_prior, _hyperparameters(moved_prior, moved_evidence.coefficients), moved_cavity, _WORKING_BYTES)
-    assert _posterior_divergence(_restricted_moments(fitted, order), moved_fitted) <= _EVIDENCE_TOLERANCE
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("seed", _SEEDS)
 def test_the_fit_does_not_depend_on_the_variant_order(seed):
-    """hyper_step on the same variants in two orders: V within two tolerances, and the fitted posteriors within one."""
+    """The fit of the same variants in two orders: V within two tolerances, and the fitted posteriors within one."""
     inputs = _invariance_inputs(seed, (50, 30))
     order = np.random.default_rng(seed + 1).permutation(inputs[0].shape[0])
     nodes = np.linspace(np.log(1e-5), np.log(1.0), 10)
     fits = []
     for variant_inputs in (inputs, _permuted(inputs, order)):
         prior, cavity = _invariance_prior(*variant_inputs[:3], nodes), variant_inputs[3]
-        step = hyper_step(prior, initial_hyperparameters(prior), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+        step = normal_means_fit(prior, initial_hyperparameters(prior), cavity, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
         fits.append((step, tilted_moments(prior, step.hyperparameters, cavity, _WORKING_BYTES)))
     (first, first_moments), (second, second_moments) = fits
     divergence = _posterior_divergence(_restricted_moments(first_moments, order), second_moments)
@@ -1074,7 +742,7 @@ def test_a_class_of_null_columns_reaches_the_other_classes_only_through_the_lear
     priors, cavities_, steps = [], [], []
     for variant_inputs in (base, extended):
         prior, cavity = _invariance_prior(*variant_inputs[:3], nodes), variant_inputs[3]
-        steps.append(hyper_step(prior, initial_hyperparameters(prior), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE))
+        steps.append(normal_means_fit(prior, initial_hyperparameters(prior), cavity, _WORKING_BYTES, _EVIDENCE_TOLERANCE))
         priors.append(prior)
         cavities_.append(cavity)
     (base_prior, extended_prior), (base_step, extended_step) = priors, steps

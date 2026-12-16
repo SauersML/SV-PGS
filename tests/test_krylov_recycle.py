@@ -13,9 +13,11 @@ import pytest
 from scipy.sparse.linalg import LinearOperator, gmres
 
 import sv_pgs.krylov_recycle as krylov
-import sv_pgs.scale_mixture_ep as engine
+import sv_pgs.prior_curvature as engine
 from sv_pgs.krylov_recycle import RecycledSpace, block_gcro_dr
-from sv_pgs.scale_mixture_ep import GaussianPosterior, MixtureHyperparameters, initial_hyperparameters, moment_matched_prior_sites, scale_mixture_prior
+from sv_pgs.prior_curvature import GaussianPosterior
+from sv_pgs.scale_mixture_ep import MixtureHyperparameters, initial_hyperparameters, scale_mixture_prior
+from sv_pgs.tilted_moments import moment_matched_prior_sites
 from tests.test_scale_mixture_ep import _WORKING_BYTES, _data, _dense_ep, _hyperparameters
 
 EPS = np.finfo(np.float64).eps

@@ -61,31 +61,32 @@ from sv_pgs.genotype_statistics import _covariate_gram_pseudo_inverse
 from sv_pgs.annotation_design import annotation_design, frequency_annotation
 from sv_pgs.imputation_reliability import ColumnMeasurement
 from sv_pgs.lasso_path import cross_validated_lasso
+from sv_pgs.empirical_bayes import FixedPoint, fit_hyperparameters
+from sv_pgs.prior_curvature import GaussianPosterior
 from sv_pgs.scale_mixture_ep import (
-    _DEVICE,
-    _host,
-    device_scope,
     Cavity,
-    FixedPoint,
-    GaussianPosterior,
     MixtureHyperparameters,
     ScaleMixturePrior,
     derived_lattice,
     embed_hyperparameters,
     extended_lattice,
-    fit_hyperparameters,
     halved_lattice,
-    lattice_check,
-    _components,
     class_log_density,
     initial_hyperparameters,
     log_scale,
-    moment_matched_prior_sites,
     moment_start,
-    noise_gain,
-    noise_variance,
     prior_second_moment,
     scale_mixture_prior,
+)
+from sv_pgs.tilted_moments import (
+    _DEVICE,
+    _host,
+    device_scope,
+    lattice_check,
+    _components,
+    moment_matched_prior_sites,
+    noise_gain,
+    noise_variance,
     site_targets,
     tilted_cumulants,
     tilted_moments,
@@ -2106,9 +2107,6 @@ def fit_small_n(
     certificate = FitCertificate(
         remaining_gain=np.array([max(outer.remaining_gain for outer in outers)]) * withheld,
         newton_decrement=np.array([max(outer.newton_decrement for outer in outers)]) * withheld,
-        smoothing_gradient=np.array([outers[0].step.smoothing_gradient]),
-        stationarity_steps=(outers[0].step.stationarity_steps,),
-        stationarity_errors=(outers[0].step.stationarity_errors,),
         mean_move=np.array([max(float(getattr(oracle, "mean_move", 0.0)) for oracle in component_oracles)]),
         # The move's tolerance: 1/2 r' Sigma r <= 1/(2K) nats.
         draw_tolerance=np.array([1.0 / draw_count]),

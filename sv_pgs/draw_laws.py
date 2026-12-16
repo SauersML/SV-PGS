@@ -17,7 +17,7 @@ Sampling law of ``ProductMixtureDraws``. Draw k is one sample of the mixture: it
 honest draw from the weights; the draws' components are independent, so the share of draws from component c is
 Binomial(K, w_c), unbiased for w_c at every K), then every member independently from q_(c_k) j: its lattice node from
 the node responsibilities at (omega, h) by inverse CDF, then N(h c_node, c_node) with c_node the node's conditional
-variance (``scale_mixture_ep._components``; the law of ``mean_field.product_law``). This replaces the largest-remainder
+variance (``tilted_moments._components``; the law of ``mean_field.product_law``). This replaces the largest-remainder
 quotas the draws were allotted by before (deterministic counts round(w_c K), which give a component of weight below
 1 / (2K) no draw at all and one of weight 1 - 1/(3K) all of them, so the draws' mixture was not q's).
 
@@ -250,9 +250,9 @@ class ProductMixtureDraws:
         return np.minimum(np.searchsorted(cumulative, uniform, side="right"), cumulative.shape[0] - 1).astype(np.int64)
 
     def tile_row_bytes(self) -> int:
-        """A tile row's working bytes: the kernel rows' node-wide intermediates (``scale_mixture_ep._ROW_INTERMEDIATES``
+        """A tile row's working bytes: the kernel rows' node-wide intermediates (``tilted_moments._ROW_INTERMEDIATES``
         over the lattice) and the draw-wide ones (``_DRAW_INTERMEDIATES`` over K)."""
-        from sv_pgs.scale_mixture_ep import _ROW_INTERMEDIATES
+        from sv_pgs.tilted_moments import _ROW_INTERMEDIATES
 
         grid = int(np.shape(self.log_variance_grid)[0])
         return _FLOAT64_BYTES * (_ROW_INTERMEDIATES * grid + len(_DRAW_INTERMEDIATES) * int(self.draw_count))
@@ -265,7 +265,7 @@ class ProductMixtureDraws:
         not a claim that the law is the true joint posterior.
         """
         from scipy.special import ndtr
-        from sv_pgs.scale_mixture_ep import _components
+        from sv_pgs.tilted_moments import _components
 
         rows = np.arange(start, stop, dtype=np.int64)
         center = np.asarray(center, dtype=np.float64)
@@ -296,7 +296,7 @@ class ProductMixtureDraws:
         the kernel rows' responsibilities and conditional variances, then each (row, draw)'s node and normal from its
         own counter."""
         from sv_pgs.mean_field import _sample_nodes
-        from sv_pgs.scale_mixture_ep import _components
+        from sv_pgs.tilted_moments import _components
 
         rows = np.arange(int(start), int(stop), dtype=np.int64)
         count = int(self.draw_count)

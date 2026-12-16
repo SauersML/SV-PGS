@@ -19,11 +19,10 @@ from sv_pgs.scale_mixture_ep import (
     Cavity,
     class_log_density,
     derived_lattice,
-    hyper_step,
     initial_hyperparameters,
     scale_mixture_prior,
 )
-from tests.oracles import INDEPENDENT_EFFECTS
+from tests.oracles import normal_means_fit
 
 _WORKING_BYTES = 1 << 24
 # The resolution production fits to (K = 64 posterior draws, 1/(2K) nats), for the lattice (Stage 0) and
@@ -89,7 +88,7 @@ def _learned(estimate):
         floor=floor,
         top=top,
     )
-    step = hyper_step(prior, initial_hyperparameters(prior), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _RESOLUTION)
+    step = normal_means_fit(prior, initial_hyperparameters(prior), cavity, _WORKING_BYTES, _RESOLUTION)
     variances = np.where(nodes >= floor, np.exp(nodes), 0.0)
     return variances, class_log_density(prior, step.hyperparameters.coefficients)[0], nodes.shape[0]
 

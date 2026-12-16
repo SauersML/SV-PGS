@@ -103,31 +103,28 @@ from sv_pgs.marginal_variances import (
     window_width,
     window_working_bytes,
 )
+from sv_pgs.empirical_bayes import FixedPoint, OuterFit, fit_hyperparameters
+from sv_pgs.prior_curvature import solve_key, GaussianPosterior
 from sv_pgs.scale_mixture_ep import (
-    solve_key,
     Cavity,
-    _data_value,
     class_log_density,
-    device_scope,
-    FixedPoint,
-    GaussianPosterior,
-    HyperStep,
     MixtureHyperparameters,
     MomentStart,
-    NoCertifiedProgress,
-    OuterFit,
     ScaleMixturePrior,
     derived_lattice,
-    fit_hyperparameters,
     embed_hyperparameters,
     initial_hyperparameters,
     without_annotations,
     log_scale,
-    moment_matched_prior_sites,
     moment_start,
+    prior_second_moment,
+)
+from sv_pgs.tilted_moments import (
+    _data_value,
+    device_scope,
+    moment_matched_prior_sites,
     noise_gain,
     noise_variance,
-    prior_second_moment,
     site_targets,
     tilted_cumulants,
     tilted_moments,
@@ -269,11 +266,8 @@ def covariate_residual_variance(targets: F64Array, training: F64Array, covariate
 class FitCertificate:
     """Why a fit is accepted, per model; recorded in the artifact.
 
-    - ``remaining_gain``: the last outer check's Newton-B decrement plus its weights' B-evidence gain and remaining
-      gain, in nats (at most 1/(2K)); ``newton_decrement`` is its first part, 1/2 g'|B + S|^-1 g;
-    - ``smoothing_gradient``: the B-evidence's largest |dV/drho| over interior weights, from its analytic gradient,
-      with the curvature's difference steps in ``stationarity_steps`` and the gradient's error bounds in
-      ``stationarity_errors``;
+    - ``remaining_gain``: what the outer loop's last step leaves to gain in x and in the penalty weights, in nats (at
+      most 1/(2K)); ``newton_decrement`` is x's part (``empirical_bayes.HyperStep``);
     - ``mean_move``: an upper bound on twice the KL(q || q') still to go to the EP fixed point at the final refresh,
       KL_k / (1 - rho)^2 with KL_k the undamped update's (the mean's move in the posterior metric plus half the
       variances' move, dtau'(Sigma o Sigma) dtau, halved) and rho = sqrt(KL_k / KL_(k-1)) the refreshes' measured
@@ -295,9 +289,6 @@ class FitCertificate:
 
     remaining_gain: F64Array
     newton_decrement: F64Array
-    smoothing_gradient: F64Array
-    stationarity_steps: tuple[F64Array, ...]
-    stationarity_errors: tuple[F64Array, ...]
     mean_move: F64Array
     draw_tolerance: F64Array
     noise_gain: F64Array
@@ -2795,7 +2786,7 @@ class _FullDataMeanField:
                 return np.inf
             return float(np.sum(np.square(values[live]) / variance[live]))
 
-        posterior = GaussianPosterior(cavity_response=cavity_response, exact=False, reached=dual.reached)
+        posterior = GaussianPosterior(cavity_response=cavity_response, reached=dual.reached)
         cavity = Cavity(precision=omega, shift=shift)
         offset = float(self.elbo[model]) - _data_value(self.prior, hyperparameters.coefficients, cavity, self.working_bytes)
 
@@ -3118,22 +3109,17 @@ def _timed_hyperparameters(
 
 def _ended_fits(oracle: "_FullDataMeanField", tolerance: float) -> list[OuterFit]:
     """Each model's empirical Bayes where the outer loop raised after an allowance ended it (``EB_PASSES``), or raised
-    ``NoCertifiedProgress`` in a fit from the prior: a model can be left at a state where the loop has no certified
-    step and raises (``scale_mixture_ep.NoCertifiedProgress``: B + S indefinite after a walk outside every basin), which
-    would lose the fit. Instead every model returns uncertified at its highest-ELBO refreshed state's hyperparameters
+    ``LinAlgError`` in a fit from the prior: every model uncertified at its highest-ELBO refreshed state's hyperparameters
     (the fit then restores that state, ``restore_best``), its remaining gain, decrement and prediction move unmeasured
-    (infinite) and its step's stationarity unchecked; the loop's counts of steps and halvings went with it (zero here),
-    its unresolved trials are the oracle's. The caller has put the oracle back at those states."""
-    fits: list[OuterFit] = []
-    for model, hyperparameters in enumerate(oracle.best_hyperparameters):
-        step = HyperStep(
-            hyperparameters=hyperparameters, evidence=np.nan, smoothing_gradient=np.inf, stationarity_steps=np.zeros(0),
-            stationarity_errors=np.zeros(0), stationarity_gain=np.inf,
+    (infinite); the loop's counts of steps and halvings went with it (zero here), its unresolved trials are the
+    oracle's. The caller has put the oracle back at those states."""
+    fits = [
+        OuterFit(
+            hyperparameters=hyperparameters, evidence=np.nan, newton_decrement=np.inf, remaining_gain=np.inf, prediction_move=np.inf, prediction_tolerance=2.0 * tolerance,
+            iterations=0, halvings=0, unresolved=int(oracle.unresolved[model]), history=(), certified=False,
         )
-        fits.append(OuterFit(
-            hyperparameters=hyperparameters, step=step, newton_decrement=np.inf, remaining_gain=np.inf, prediction_move=np.inf,
-            prediction_tolerance=2.0 * tolerance, iterations=0, halvings=0, unresolved=int(oracle.unresolved[model]), history=(), certified=False,
-        ))
+        for model, hyperparameters in enumerate(oracle.best_hyperparameters)
+    ]
     return fits
 
 
@@ -3193,12 +3179,12 @@ def fit_full_data(
     route of quantitative models; it is ignored elsewhere. ``mode_orders`` (None: the whole-budget search of K orders) makes the search a seeded
     one: every start component solved, then the ridge start and ``mode_orders`` random orders (``_mode_mixture``).
 
-    A fit from the prior on the mean-field route whose outer loop raises ``NoCertifiedProgress`` returns every model's
-    best-ELBO state, uncertified, with the loop's error among its refusals (``_ended_fits``), so the arm is scored and
+    A fit from the prior on the mean-field route whose outer loop raises ``LinAlgError`` returns every model's best-ELBO
+    state, uncertified, with the loop's error among its refusals (``_ended_fits``), so the arm is scored and
     flagged rather than lost; a continuation (``starts``: a seed's start, or a lattice check's refit) raises instead,
     for its caller to fit from the prior or keep the fit it continued (``stage2_wiring``)."""
     continued = starts is not None
-    # The empirical Bayes' per-variant passes (the data objective, its derivatives and line integrals, the tilted
+    # The empirical Bayes' per-variant passes (the data objective, its derivatives, the tilted
     # moments) run on the Gaussian's device (``scale_mixture_ep.device_scope``), as the small-n
     # route's do: on the host each was a numba pass over every variant on the VM's cores while its GPUs waited, the
     # fit's silent bulk (AoU chr22 disease fits: twenty-minute stretches inside hyper_step's evidence maximizations).
@@ -3286,18 +3272,17 @@ def fit_full_data(
                 return oracle, _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count)
         except (FloatingPointError, np.linalg.LinAlgError) as error:
             spent = bool(oracle.allowance_spent.any())
-            stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError)) and not continued
+            stuck = isinstance(error, np.linalg.LinAlgError) and not continued
             if (spent or stuck) and all(state is not None for state in oracle.best_state):
-                # Ended by its allowance where the loop then had no certified step, or a fit from the prior with no
-                # certified progress or a failed quadratic (a continuation's caller has the prior's fit to fall
-                # back on): the best-ELBO states, uncertified.
+                # Ended by its allowance, or a fit from the prior whose loop's algebra failed (a continuation's caller has
+                # the prior's fit to fall back on): the best-ELBO states, uncertified.
                 log(
                     f"mean-field oracle: the outer loop raised{' after an allowance ended it' if spent else ''} ({error}): every model returns its "
                     "best-ELBO state, uncertified"
                 )
                 oracle.refusals.append(
                     f"the outer loop raised after an empirical Bayes allowance ended it: {error}" if spent
-                    else f"the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified: {error}"
+                    else f"the outer loop's algebra failed, and every model returns its best-ELBO state, uncertified: {error}"
                 )
                 # Put back here, not by ``restore_best``, which compares ELBOs and the state the loop left can have none.
                 for model, state in enumerate(oracle.best_state):
@@ -3451,9 +3436,6 @@ def fit_full_data(
         certificate=FitCertificate(
             remaining_gain=np.array([fit.remaining_gain for fit in fits]) * withheld,
             newton_decrement=np.array([fit.newton_decrement for fit in fits]) * withheld,
-            smoothing_gradient=np.array([fit.step.smoothing_gradient for fit in fits]),
-            stationarity_steps=tuple(fit.step.stationarity_steps for fit in fits),
-            stationarity_errors=tuple(fit.step.stationarity_errors for fit in fits),
             mean_move=mean_move,
             draw_tolerance=np.full(gaussian.model_count, 1.0 / draw_count),
             noise_gain=noise_gains,

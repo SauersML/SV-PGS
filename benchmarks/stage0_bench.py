@@ -238,9 +238,10 @@ def copied_band_store(
 
 def moment_starts_read_all(statistics: Any, prior: Any) -> list:
     """``full_data_fit.moment_starts`` as the package ran it before Stage 0 kept its Grams' sums: every within-block
-    and adjacent Gram read again and squared on the fit's device (``scale_mixture_ep.device_scope``)."""
+    and adjacent Gram read again and squared on the fit's device (``tilted_moments.device_scope``)."""
     from sv_pgs.dual_solve import _host
-    from sv_pgs.scale_mixture_ep import _DEVICE, moment_start
+    from sv_pgs.scale_mixture_ep import moment_start
+    from sv_pgs.tilted_moments import _DEVICE
     from sv_pgs.tie_members import TieGroups
 
     xp = _DEVICE.get()
@@ -355,7 +356,7 @@ def run(options: argparse.Namespace, root: Path) -> dict:
     from sv_pgs.genotype_statistics import _LD_ARRAYS, _LD_INDEX, compute_genotype_statistics, plan_genotype_pass
     from sv_pgs.marginal_variances import certificate_level
     from sv_pgs.memory_broker import memory_scope
-    from sv_pgs.scale_mixture_ep import device_scope
+    from sv_pgs.tilted_moments import device_scope
     from sv_pgs.store_block_source import StoreGenotypeBlockSource
 
     if options.device == "cuda":

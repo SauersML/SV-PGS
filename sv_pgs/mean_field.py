@@ -1,5 +1,5 @@
 """The small-n route's mean-field inference: q(beta) = prod_j q_j, each q_j the prior's mixture tilted by its
-pseudo-likelihood, by coordinate ascent on the evidence lower bound (ELBO), as ``scale_mixture_ep.FixedPoints``.
+pseudo-likelihood, by coordinate ascent on the evidence lower bound (ELBO), as ``empirical_bayes.FixedPoints``.
 
 The definition of done (TEAM_RULES) chooses the small-n inference by measurement: whichever of {mr.ash's coordinate
 VB, EP} predicts better under the same prior on bench-real. On gene 1 [real] they tied under mr.ash's prior once
@@ -19,15 +19,15 @@ beta_j ~ sum_k pi_{c(j) k} N(0, u_j e^{t_k}) (``ScaleMixturePrior``). For a prod
 with r = y_P - Xp E_q beta (E||y_P - Xp beta||^2 splits so under independence). The ELBO's maximizer over one q_j
 with the rest held is the prior tilted by the pseudo-likelihood l_j(beta) = exp(h_j beta - omega_j beta^2 / 2),
 omega_j = ||x_j||^2 / sigma^2 and h_j = x_j'(r + x_j m_j) / sigma^2 (the residual without j's own term): a mixture
-over the nodes with responsibilities and moments given by ``scale_mixture_ep._components`` at the cavity
+over the nodes with responsibilities and moments given by ``tilted_moments._components`` at the cavity
 (omega_j, h_j), and KL(q_j || p_j) = h_j m_j - omega_j (m_j^2 + v_j) / 2 - log Z_j(omega_j, h_j) with (m_j, v_j)
 q_j's mean and variance and log Z_j the tilted normalizer. So a sweep is coordinate ascent (monotone in the ELBO)
 and its accumulated terms give the ELBO exactly at the sweep's end, each q_j against the pseudo-likelihood it was
 built from.
 
 **Noise.** At fixed q the ELBO's maximizer is sigma^2 = (||r||^2 + sum_j ||x_j||^2 v_j) / (n - k)
-(``scale_mixture_ep.noise_variance``'s form with the mean-field variances), and its gain is
-``scale_mixture_ep.noise_gain``.
+(``tilted_moments.noise_variance``'s form with the mean-field variances), and its gain is
+``tilted_moments.noise_gain``.
 
 **A binary trait** (``sites``: its Polya-Gamma factors, ``binary_likelihood``). At fixed sites the Bernoulli bound L
 is this ELBO on the whitened problem (y~ = W^1/2 z, Xp = (I - H_W) W^1/2 X, ``small_n.weighted_statistics``) at unit
@@ -92,19 +92,16 @@ from scipy import linalg
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs import engine_kernels
 from sv_pgs.draw_laws import ProductMixtureDraws, tile_rows
+from sv_pgs.empirical_bayes import FixedPoint
+from sv_pgs.prior_curvature import GaussianPosterior
 from sv_pgs.scale_mixture_ep import (
-    _DEVICE,
     Cavity,
-    FixedPoint,
-    GaussianPosterior,
     MixtureHyperparameters,
     ScaleMixturePrior,
-    _data_value,
     class_log_density,
     log_scale,
-    noise_gain,
-    tilted_cumulants,
 )
+from sv_pgs.tilted_moments import _DEVICE, _data_value, noise_gain, tilted_cumulants
 from sv_pgs.binary_likelihood import BernoulliSites, covariate_evidence
 from sv_pgs.small_n import DenseStatistics, _Design, _new_profile, weighted_statistics
 from sv_pgs.full_data_fit import SweepBudget, elbo_ceiling, noise_floor
@@ -123,7 +120,7 @@ def _sweep(design, squares, members, class_index, log_density, node_variance, lo
     j's group; ``log_density`` is (classes x nodes), ``node_variance`` (members x nodes) each member's variance at
     each node, u_j e^{t_k}, and ``log_node_variance`` its log (read only where the variance overflowed), formed once per hyperparameters (``MeanFieldFixedPoints._node_variance``: the sweep's
     exponentials are its cost, and this one does not move between sweeps). The node terms are
-    ``scale_mixture_ep._kernel_terms``' own, with the same overflow limits: a node whose variance overflows
+    ``tilted_moments._kernel_terms``' own, with the same overflow limits: a node whose variance overflows
     contributes conditional variance 1 / omega and weight 0. ``third`` and ``fourth`` receive each q_j's third and
     fourth central moments (the noise's response, ``MeanFieldFixedPoints._fixed_point``): with d_k = h c_k - m,
     mu_3 = sum_k w_k (d_k^3 + 3 c_k d_k) and mu_4 = sum_k w_k (d_k^4 + 6 c_k d_k^2 + 3 c_k^2).
@@ -157,7 +154,7 @@ def _sweep(design, squares, members, class_index, log_density, node_variance, lo
             variance_node = node_variance[member, node]
             ratio = variance_node * omega
             if ratio == np.inf:
-                # The kernel's own limit (``scale_mixture_ep._kernel_terms``): log(1 + v omega) = log v + log omega
+                # The kernel's own limit (``tilted_moments._kernel_terms``): log(1 + v omega) = log v + log omega
                 # to rounding, so the weight is small and finite, never -inf.
                 conditional[node] = 1.0 / omega
                 log_weights[node] = log_density[row, node] - 0.5 * (log_node_variance[member, node] + np.log(omega)) + 0.5 * h * h * conditional[node]
@@ -302,7 +299,7 @@ class _Response:
 
 
 class MeanFieldFixedPoints:
-    """``scale_mixture_ep.FixedPoints`` for one model on a dense training matrix by mean-field coordinate ascent
+    """``empirical_bayes.FixedPoints`` for one model on a dense training matrix by mean-field coordinate ascent
     (module docstring). The state (q's moments, the residual, the noise) is warm across calls; a call that ends
     without a certified fixed point restores it and records the refusal."""
 
@@ -479,7 +476,7 @@ class MeanFieldFixedPoints:
         return values
 
     def _device(self) -> dict | None:
-        """The pass's member-side arrays on the fit's device (``scale_mixture_ep.device_scope``), held; None on the host."""
+        """The pass's member-side arrays on the fit's device (``tilted_moments.device_scope``), held; None on the host."""
         xp = _DEVICE.get()
         if xp is np:
             return None
@@ -990,7 +987,7 @@ class MeanFieldFixedPoints:
                 return np.inf
             return float(np.sum(np.square(values[live]) / variance[live]))
 
-        posterior = GaussianPosterior(cavity_response=cavity_response, exact=True)
+        posterior = GaussianPosterior(cavity_response=cavity_response)
         # The solver's state at this point, so the outer loop can put it back before a trial (``FixedPoint.restore``).
         snapshot = self._snapshot()
         cavity = Cavity(precision=omega, shift=self.shift.copy())
@@ -1003,7 +1000,7 @@ class MeanFieldFixedPoints:
 
     def draws(self, hyperparameters: MixtureHyperparameters, generator: np.random.Generator, draw_count: int) -> F64Array:
         """(p x K) draws from q itself, member by member: each member's node from its responsibilities at its
-        pseudo-likelihood, then its conditional normal N(h c_k, c_k) (``scale_mixture_ep._components``).
+        pseudo-likelihood, then its conditional normal N(h c_k, c_k) (``tilted_moments._components``).
 
         These are conditional variational draws of the product approximation q = prod_j q_j at the fitted
         hyperparameters, not draws of the posterior q approximates. A direction that mixes members in LD has a

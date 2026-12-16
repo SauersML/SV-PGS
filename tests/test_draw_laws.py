@@ -9,7 +9,7 @@ import numpy as np
 from scipy import stats
 
 from sv_pgs.draw_laws import COMPONENT_STREAM, DenseDraws, ProductMixtureDraws, philox4x32, tile_rows
-from sv_pgs.scale_mixture_ep import _components
+from sv_pgs.tilted_moments import _components
 
 
 def test_philox_matches_the_random123_known_answers():

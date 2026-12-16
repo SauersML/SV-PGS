@@ -71,15 +71,14 @@ from sv_pgs.config import TraitType
 from sv_pgs.draw_laws import _FLOAT64_BYTES, ProductMixtureDraws, tile_rows
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import (
-    _ROW_INTERMEDIATES,
     MixtureHyperparameters,
     ScaleMixturePrior,
-    _components,
     class_log_density,
     log_scale,
     scale_mixture_prior,
     transfer_hyperparameters,
 )
+from sv_pgs.tilted_moments import _ROW_INTERMEDIATES, _components
 
 _ROUNDING = float(np.sqrt(np.finfo(np.float64).eps))
 """The agreement of two evaluations of one prior's densities and scales from the same coefficients, written and read

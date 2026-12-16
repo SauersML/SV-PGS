@@ -13,26 +13,23 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.linalg import solve_triangular
+from scipy.linalg import null_space, solve_triangular
 
 from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.dual_solve import DualGaussian, DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, _host, sequential_map_reduce
+from sv_pgs.empirical_bayes import FixedPoint, FixedPoints, OuterFit, fit_hyperparameters
 from sv_pgs.marginal_variances import BlockCertificate, BulkSolve, _certificate
 from sv_pgs.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
+from sv_pgs.prior_curvature import GaussianPosterior, _total_curvature_columns
 from sv_pgs.scale_mixture_ep import (
     Cavity,
-    CurvatureCorrection,
-    GaussianPosterior,
     MixtureHyperparameters,
     ScaleMixturePrior,
-    _line_log_integrals,
-    _lines,
     _log_sum_exp,
-    _row_chunks,
-    _total_curvature_columns,
     class_log_density,
     log_scale,
 )
+from sv_pgs.tilted_moments import _data_objective, _row_chunks, tilted_moments
 
 
 def far_field_trace(bulk_trace: float, bulk_square_trace: float, sample_count: int, eigenvalues: NDArray[np.float64]) -> float:
@@ -220,10 +217,6 @@ def level_posterior_at(
     return _result(model, state, expectation, expectation.log_likelihood)
 
 
-INDEPENDENT_EFFECTS = CurvatureCorrection()
-"""No EP correction: independent effects (normal means), whose cavities do not move with the prior, so C = 0."""
-
-
 def quadrature_majorant_ratio(
     prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, working_bytes: int
 ) -> float:
@@ -251,7 +244,87 @@ def diagonal_posterior(variance: NDArray[np.float64]) -> GaussianPosterior:
     """The posterior of independent effects (orthogonal design, normal means): Sigma = diag(variance). There the
     cavities do not move with the prior, so B equals the fixed-cavity curvature."""
     column = np.asarray(variance, dtype=np.float64)[:, None]
-    return GaussianPosterior(solve=lambda right, _relative_tolerance: column * right, variance_jvp=lambda weights: -np.square(column) * weights, exact=True)
+    return GaussianPosterior(solve=lambda right, _relative_tolerance: column * right, variance_jvp=lambda weights: -np.square(column) * weights)
+
+
+def normal_means(prior: ScaleMixturePrior, cavity: Cavity, working_bytes: int) -> FixedPoints:
+    """The exact fixed points of independent effects: each cavity is the effect's own likelihood whatever the prior, q
+    its tilted law, and the evidence sum_j log Z_j itself."""
+    def solve(hyperparameters: Sequence[MixtureHyperparameters]) -> list[FixedPoint | None]:
+        points: list[FixedPoint | None] = []
+        for model in hyperparameters:
+            moments = tilted_moments(prior, model, cavity, working_bytes)
+            points.append(FixedPoint(
+                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+                precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
+                effective_effects=float(np.sum(cavity.precision * moments.variance)), evidence_offset=0.0,
+            ))
+        return points
+
+    return solve
+
+
+def normal_means_fit(prior: ScaleMixturePrior, start: MixtureHyperparameters, cavity: Cavity, working_bytes: int, tolerance: float) -> OuterFit:
+    """The empirical Bayes of independent effects."""
+    (fit,) = fit_hyperparameters(prior, [start], normal_means(prior, cavity, working_bytes), working_bytes, tolerance)
+    return fit
+
+
+def penalty_matrix(prior: ScaleMixturePrior, log_smoothing: NDArray[np.float64]) -> NDArray[np.float64]:
+    """S = sum_i e^rho_i R_i'R_i over the finite weights, dense in x."""
+    penalty = np.zeros((prior.coefficient_size, prior.coefficient_size))
+    for block, weight in zip(prior.smoothing_blocks, log_smoothing):
+        if np.isfinite(weight):
+            penalty[np.ix_(block.coordinates, block.coordinates)] += np.exp(weight) * block.factor.T @ block.factor
+    return penalty
+
+
+def laplace_evidence(
+    prior: ScaleMixturePrior, log_smoothing: NDArray[np.float64], cavity: Cavity, working_bytes: int, start: NDArray[np.float64],
+) -> tuple[float, NDArray[np.float64]]:
+    """(V, x) of independent effects from V's definition (``empirical_bayes``), every matrix dense and x re-maximized by
+    Newton to the objective's rounding from ``start``. The data's curvature is -H with its negative eigenvalues zero."""
+    def embedded(finite: bool) -> NDArray[np.float64]:
+        rows = [np.zeros((0, prior.coefficient_size))]
+        for block, weight in zip(prior.smoothing_blocks, log_smoothing):
+            if np.isfinite(weight) == finite:
+                rows.append(np.zeros((block.factor.shape[0], prior.coefficient_size)))
+                rows[-1][:, block.coordinates] = block.factor / np.linalg.norm(block.factor)
+        return np.vstack(rows)
+
+    edges = embedded(finite=False)
+    free = null_space(edges) if edges.shape[0] else np.eye(prior.coefficient_size)
+    mapping, penalty = prior.coefficient_map @ free, free.T @ penalty_matrix(prior, log_smoothing) @ free
+    point = free.T @ start
+
+    def evaluate(values: NDArray[np.float64]) -> tuple[float, Any]:
+        objective = _data_objective(prior, free @ values, cavity, working_bytes)
+        return objective.value - 0.5 * float(values @ penalty @ values), objective
+
+    value, objective = evaluate(point)
+    while True:
+        gradient = mapping.T @ objective.gradient - penalty @ point
+        values, vectors = np.linalg.eigh(penalty - mapping.T @ objective.hessian @ mapping)
+        step = vectors @ ((vectors.T @ gradient) / np.maximum(np.abs(values), np.finfo(np.float64).eps * np.max(np.abs(values))))
+        moved, length = None, 1.0
+        while moved is None and length > np.finfo(np.float64).eps:
+            trial = evaluate(point + length * step)
+            if trial[0] > value:
+                moved = trial
+            else:
+                length *= 0.5
+        if moved is None:
+            break
+        gained, point, (value, objective) = moved[0] - value, point + length * step, moved
+        if gained <= np.finfo(np.float64).eps * objective.magnitude:
+            break
+    values, vectors = np.linalg.eigh(-mapping.T @ objective.hessian @ mapping)
+    total = (vectors * np.maximum(values, 0.0)) @ vectors.T + penalty
+    finite = embedded(finite=True) @ free
+    null = null_space(finite) if finite.shape[0] else np.eye(point.shape[0])
+    penalized = null_space(null.T)
+    log_determinants = np.linalg.slogdet(penalized.T @ penalty @ penalized)[1] - np.linalg.slogdet(total)[1] + np.linalg.slogdet(null.T @ total @ null)[1]
+    return value + 0.5 * float(log_determinants), free @ point
 
 
 def _total_curvature(
@@ -261,21 +334,6 @@ def _total_curvature(
     directions = prior.coefficient_map
     total = directions.T @ _total_curvature_columns(prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions)
     return 0.5 * (total + total.T)
-
-
-def _line(
-    prior: ScaleMixturePrior, log_smoothing: NDArray[np.float64], origin: NDArray[np.float64], direction: NDArray[np.float64], cavity: Cavity, working_bytes: int,
-) -> Callable[[NDArray[np.float64]], NDArray[np.float64]]:
-    """``_lines`` for one direction: the penalized objective F(x + t b) - P(x + t b) as a function of the steps t."""
-    evaluate = _lines(prior, log_smoothing, origin, direction[:, None], cavity, working_bytes)
-    return lambda steps: evaluate({0: np.asarray(steps, dtype=np.float64)})[0]
-
-
-def _line_log_integral(
-    prior: ScaleMixturePrior, log_smoothing: NDArray[np.float64], origin: NDArray[np.float64], direction: NDArray[np.float64], value: float, cavity: Cavity, working_bytes: int, share: float
-) -> float:
-    """``_line_log_integrals`` for one direction."""
-    return float(_line_log_integrals(prior, log_smoothing, origin, direction[:, None], value, cavity, working_bytes, share)[0])
 
 
 def rounded_operand(values: Any, relative_error: float, array_module: Any) -> Any:

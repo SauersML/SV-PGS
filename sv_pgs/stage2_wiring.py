@@ -66,7 +66,16 @@ from sv_pgs.progress import log
 from sv_pgs.restart_store import (
     REQUEST, CodeCache, RestartStore, WarmStart, definition_sources, facts, load_statistics, module_sources, save_statistics, unit_key,
 )
-from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
+from sv_pgs.scale_mixture_ep import (
+    Cavity,
+    MixtureHyperparameters,
+    ScaleMixturePrior,
+    extended_lattice,
+    halved_lattice,
+    scale_mixture_prior,
+    transfer_hyperparameters,
+)
+from sv_pgs.tilted_moments import lattice_check
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes, code_cache_on
 from sv_pgs import warm_seeds
@@ -334,9 +343,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
     certificate = FitCertificate(
         remaining_gain=np.zeros(1),
         newton_decrement=np.zeros(1),
-        smoothing_gradient=np.zeros(1),
-        stationarity_steps=(np.zeros(0),),
-        stationarity_errors=(np.zeros(0),),
         mean_move=np.zeros(1),
         draw_tolerance=np.full(1, 1.0 / draw_count),
         noise_gain=np.zeros(1),
