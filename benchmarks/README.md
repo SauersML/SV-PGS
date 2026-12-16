@@ -4,18 +4,20 @@ Nothing here is needed to use the package. Run a benchmark from a checkout, as `
 docstring says what it measures, which arguments it takes and which packages it needs beyond the locked ones, such as
 `uv run --with msprime` for the simulated cohorts.
 
-`python -m benchmarks.fetch FOLDER` fetches the public files that the cohorts are made from and checks each against the one our
-results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does the same for the gene expression.
+`python -m benchmarks.fetch FOLDER` fetches the public files that the cohorts are made from, and Beagle with its genetic map, and
+checks each against the one our results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does the same for the gene expression.
 
 | Question | Where | Data |
 |---|---|---|
 | Is one commit faster, smaller in memory or more accurate than another? | `compare_commits.py` | simulated (`simulate.py`) |
+| How long does a whole fit of 100,000 people take, and where does the time go? | `speed.py`; the fits are in `results/speed_100k/` | simulated (`simulate.py`) |
 | Where is SV-PGS more accurate than the best other methods, and where less? | `contest.py`; the plan is `CONTEST.md` | public 1000 Genomes haplotypes, and gene expression |
 | How well do the other records around a gene predict its structural variants? | `expression_tagging.py` | public 1000 Genomes genotypes |
 | How accurate is SV-PGS beside LDpred2-auto where the truth is known? | `bench_sim/` | public 1000 Genomes haplotypes |
 | Is the learned prior better than simpler ones, and how far is it from the true one? | `prior_study/` | public 1000 Genomes haplotypes |
 | How much can structural variants add, and what can the study detect? | `power/` | a calculation, and the cohort of `bench_sim/` |
 | Do structural variants raise accuracy in All of Us? | `bench_real/` | a finished run of the biobank pipeline, inside the workspace |
+| How much genetic variance does the fit of a yes/no trait learn? | `polygenic_binary.py` | simulated |
 | Is the fit close to the exact posterior? | `gibbs.py`, which `tests/test_exact_posterior.py` runs | simulated |
 | Where did a run spend its time? | `profile_log.py`, `round_timeline.py` | the run's progress log |
 
@@ -27,14 +29,23 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 <!-- results -->
 | Question | Answer | Folder |
 |---|---|---|
+| Does the fit of a yes/no trait learn how much genetic variance there is, and how good are its risks? | It learns too little: 0.3 to 0.8 where about 1 is true. Its score explains 0.020 ± 0.002 less of the genetic value than ridge regression that is told the true variance when half the people are cases, and 0.012 ± 0.001 less when a tenth are. With the evidence correction, which isn't in main, it learns 0.5 to 1.5 and gains 0.007 ± 0.004 and 0.0005 ± 0.0002, which still leaves it 0.013 ± 0.004 and 0.011 ± 0.001 below ridge. | [`binary`](results/binary) |
+| How good is SV-PGS for yes/no traits with 50, 10 and 2% cases, beside the best other methods? | Not known yet. | [`binary_contest`](results/binary_contest) |
 | How much can structural variants add at most, and how close does the fit come? | Not known yet. | [`ceilings`](results/ceilings) |
+| Where is SV-PGS more accurate than other polygenic score methods, and where less? | SV-PGS loses to ridge regression where every variant has a small effect (.020 in r2, 95% interval .005 to .035), and on yes/no traits LDpred2 and MegaPRS have the higher means, within the error. Over all ten scenarios together it is ahead of every method that ran properly, by .031 (.020 to .042) for the closest, LDAK's elastic net. This is no evidence of a win: its prior was developed on these same traits, and in eight of the ten scenarios five traits are too few to tell it from the best other method. | [`contest`](results/contest) |
+| What do structural variants add for other methods when every variant of the region is there? | Not known yet. | [`contest_all_records`](results/contest_all_records) |
+| On 24 fresh traits per scenario, where is SV-PGS more accurate than other methods, and where less? | Not known yet. | [`contest_fresh`](results/contest_fresh) |
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
 | Why does the fit lose structural variants of medium strength? | Not known yet. | [`medium_svs`](results/medium_svs) |
+| How long does a fit have to search for other solutions? | Not known yet. | [`mode_search`](results/mode_search) |
 | Is the rewritten search of the prior better than the one in main? | Not known yet. | [`prior_loops`](results/prior_loops) |
 | Which part of the learned prior costs accuracy on yes/no traits? | Not known yet. | [`prior_parts`](results/prior_parts) |
 | Does the fit miss a better prior because of where its search starts? | Not known yet. | [`prior_starts`](results/prior_starts) |
+| Does a fit need a class of its own for structural variants? | Not known yet. | [`prior_sv_class`](results/prior_sv_class) |
 | Does the score get better when Gibbs sweeps follow the fit? | Not everywhere, so they stay out. With 100 sweeps, r2 falls by .009 (standard error .006) on traits with few large effects, and the rule allowed .002. It rises by .022 (.004) in strong LD with many causal variants and by .014 (.006) on traits with 20% cases. | [`prior_sweeps`](results/prior_sweeps) |
 | Does a fit miss parts of its prior because it never tries them? | Not known yet. | [`prior_untried`](results/prior_untried) |
+| How long does a whole fit of 100,000 people take, and where does the time go? | Not there yet: no fit at 100,000 people and 100,000 records has converged, and the longest on 16 cores were stopped after 79 to 102 minutes of rounds, still in the first of three searches. With 30,000 people one fit had all three converge after 35 minutes of rounds, but its limit ended it more than an hour later in the search for other modes that follows. In the two newest fits at 100,000 people 65% of the rounds' time goes to the curvature of the evidence. | [`speed_100k`](results/speed_100k) |
+| What do structural variants add to a score? | Yes, once a single SV is strong enough to be found: with 10,000 people and 10% of the SVs causal, which puts 57% of the genetic variance into SVs, r2 with the true genetic value rises from 0.43 to 0.60, by 0.177 (standard error 0.021, 17 traits). Of what only an SV carries the score recovers nearly all from 30 people x explained variance on, but 0.55 (0.09) from 10 to 30 and 0.20 (0.05) from 3 to 10, where the best possible score gets 0.75 and 0.54 on the eight traits for which it is known. Trained on Europeans, the gain per share of the genetic variance in SVs is smaller in admixed Africans than in Europeans, 0.18 against 0.32 (difference 0.14, standard error 0.06, 14 traits). | [`sv_gain`](results/sv_gain) |
 | What do structural variants add when every variant is there and the signal is as weak as in a real trait? | Not known yet. | [`sv_gain_all_records`](results/sv_gain_all_records) |
 | How well do nearby SNPs and short indels predict each structural variant, over the whole genome? | Not known yet. | [`sv_tagging`](results/sv_tagging) |
 <!-- /results -->

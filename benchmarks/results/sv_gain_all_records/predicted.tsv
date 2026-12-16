@@ -1,9 +1,45 @@
 scenario	heritability	trained	people	scored	measure	what	predicted	low	high	commit
-sv_10_often	0.05	all	10000	all	r2	one_density, without SVs	0.35	0.25	0.45
-sv_10_often	0.008	all	10000	all	r2	one_density, without SVs	0.10	0.04	0.15
-sv_10_often	0.05	all	10000	all	r2	one_density - one_density, without SVs	0.015	0.005	0.035
-sv_10_often	0.008	all	10000	all	r2	one_density - one_density, without SVs	0.001	-0.002	0.005
-sv_10_often	0.05	all	10000	all	r2	oracle - oracle, without SVs	0.035	0.015	0.06
-sv_10_often	0.008	all	10000	all	r2	oracle - oracle, without SVs	0.004	0	0.01
-sv_10_often	0.05	all	10000	all	r2	full - one_density	0	-0.003	0.005
-sv_10_often	0.05	all	10000	all	r2 per sv_share	one_density - one_density, without SVs	0.11	0.05	0.22
+sv_10_often	0.05	all	10000	all	r2	one_density, without SVs	0.35	0.25	0.45	7d82a104
+sv_10_often	0.008	all	10000	all	r2	one_density, without SVs	0.10	0.04	0.15	7d82a104
+sv_10_often	0.05	all	10000	all	r2	one_density - one_density, without SVs	0.015	0.005	0.035	7d82a104
+sv_10_often	0.008	all	10000	all	r2	one_density - one_density, without SVs	0.001	-0.002	0.005	7d82a104
+sv_10_often	0.05	all	10000	all	r2	oracle - oracle, without SVs	0.035	0.015	0.06	7d82a104
+sv_10_often	0.008	all	10000	all	r2	oracle - oracle, without SVs	0.004	0	0.01	7d82a104
+sv_10_often	0.05	all	10000	all	r2	full - one_density	0	-0.003	0.005	7d82a104
+sv_10_often	0.05	all	10000	all	r2 per sv_share	one_density - one_density, without SVs	0.11	0.05	0.22	7d82a104
+sv_10_often	0.05	EUR	10000	all	r2	oracle, without SVs	0.282			
+sv_10_often	0.05	EUR	10000	all	r2	oracle - oracle, without SVs	0.0148	0.0028	0.0268	
+sv_10_often	0.05	EUR	10000	all	r2 per sv_share	oracle - oracle, without SVs	0.109	0.031	0.187	
+sv_10_often	0.05	EUR	10000	EUR	r2	oracle, without SVs	0.438			
+sv_10_often	0.05	EUR	10000	EUR	r2	oracle - oracle, without SVs	0.0197	0.0109	0.0285	
+sv_10_often	0.05	EUR	10000	EUR	r2 per sv_share	oracle - oracle, without SVs	0.168	0.096	0.240	
+sv_10_often	0.05	EUR	10000	AFR_admixed	r2	oracle, without SVs	0.167			
+sv_10_often	0.05	EUR	10000	AFR_admixed	r2	oracle - oracle, without SVs	0.0169	0.0023	0.0315	
+sv_10_often	0.05	EUR	10000	AFR_admixed	r2 per sv_share	oracle - oracle, without SVs	0.107	0.023	0.191	
+sv_10_often	0.05	EUR	10000	AMR_admixed	r2	oracle, without SVs	0.339			
+sv_10_often	0.05	EUR	10000	AMR_admixed	r2	oracle - oracle, without SVs	0.0183	0.0061	0.0305	
+sv_10_often	0.05	EUR	10000	AMR_admixed	r2 per sv_share	oracle - oracle, without SVs	0.146	0.056	0.236	
+sv_10_often	0.05	EUR	10000	EAS	r2	oracle, without SVs	0.295			
+sv_10_often	0.05	EUR	10000	EAS	r2	oracle - oracle, without SVs	0.0053	-0.0103	0.0209	
+sv_10_often	0.05	EUR	10000	EAS	r2 per sv_share	oracle - oracle, without SVs	0.042	-0.070	0.154	
+sv_10_often	0.05	EUR	10000	SAS	r2	oracle, without SVs	0.325			
+sv_10_often	0.05	EUR	10000	SAS	r2	oracle - oracle, without SVs	0.0152	0.0010	0.0294	
+sv_10_often	0.05	EUR	10000	SAS	r2 per sv_share	oracle - oracle, without SVs	0.127	0.021	0.233	
+sv_10_often	0.008	EUR	10000	all	r2	oracle, without SVs	0.079			
+sv_10_often	0.008	EUR	10000	all	r2	oracle - oracle, without SVs	0.0162	-0.0032	0.0356	
+sv_10_often	0.008	EUR	10000	all	r2 per sv_share	oracle - oracle, without SVs	0.119	-0.005	0.243	
+sv_10_often	0.008	EUR	10000	EUR	r2	oracle, without SVs	0.136			
+sv_10_often	0.008	EUR	10000	EUR	r2	oracle - oracle, without SVs	0.0200	-0.0046	0.0446	
+sv_10_often	0.008	EUR	10000	EUR	r2 per sv_share	oracle - oracle, without SVs	0.171	-0.001	0.343	
+sv_10_often	0.008	EUR	10000	AFR_admixed	r2	oracle, without SVs	0.046			
+sv_10_often	0.008	EUR	10000	AFR_admixed	r2	oracle - oracle, without SVs	0.0143	0.0009	0.0277	
+sv_10_often	0.008	EUR	10000	AFR_admixed	r2 per sv_share	oracle - oracle, without SVs	0.091	0.019	0.163	
+sv_10_often	0.008	EUR	10000	AMR_admixed	r2	oracle, without SVs	0.098			
+sv_10_often	0.008	EUR	10000	AMR_admixed	r2	oracle - oracle, without SVs	0.0136	-0.0046	0.0318	
+sv_10_often	0.008	EUR	10000	AMR_admixed	r2 per sv_share	oracle - oracle, without SVs	0.108	-0.018	0.234	
+sv_10_often	0.008	EUR	10000	EAS	r2	oracle, without SVs	0.076			
+sv_10_often	0.008	EUR	10000	EAS	r2	oracle - oracle, without SVs	0.0179	-0.0097	0.0455	
+sv_10_often	0.008	EUR	10000	EAS	r2 per sv_share	oracle - oracle, without SVs	0.141	-0.065	0.347	
+sv_10_often	0.008	EUR	10000	SAS	r2	oracle, without SVs	0.087			
+sv_10_often	0.008	EUR	10000	SAS	r2	oracle - oracle, without SVs	0.0203	-0.0015	0.0421	
+sv_10_often	0.008	EUR	10000	SAS	r2 per sv_share	oracle - oracle, without SVs	0.169	0.005	0.333	

@@ -1,4 +1,4 @@
-"""Makes every ``summary.tsv`` in ``benchmarks/results``, the overview in ``benchmarks/README.md`` and the table in
+"""Makes every ``summary.tsv`` in ``benchmarks/results``, the overview in ``benchmarks/README.md`` and the tables in
 ``docs/when_svs_help.md`` from the fits' rows.
 
     python -m benchmarks.summarize
@@ -26,7 +26,7 @@ COMPARE = ("first", "second", "measure", "per")
 PREDICTED = (*CELL, "measure", "what", "predicted", "commit")
 SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted", "left_out", "why", "commits")
 REPEATED = ", repeated"
-OWN_TABLES: dict[str, str] = {}
+OWN_TABLES = {"expression": "benchmarks.expression_gain", "contest": "benchmarks.contest", "sv_gain": "benchmarks.prior_study.sv_gain", "speed_100k": "benchmarks.speed"}
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
 EUROPEANS = "Trained on Europeans, 10% of the SVs causal, scored in "
@@ -41,7 +41,7 @@ GAIN_CASES = {
     f"{EUROPEANS}admixed Americans": ("sv_10_often", "0.05", "EUR", "10000", "AMR_admixed"),
     f"{EUROPEANS}admixed Africans": ("sv_10_often", "0.05", "EUR", "10000", "AFR_admixed"),
 }
-"""The rows of the table in ``docs/when_svs_help.md``: the ``CELL`` of each case."""
+"""The rows of the first table in ``docs/when_svs_help.md``: the ``CELL`` of each case."""
 GENOME = 10_000 / 0.5
 """People x variance per causal record, times this: the people a study of the whole genome needs to know as much about each
 causal variant, of a trait with 10,000 of them and heritability 0.5."""
@@ -154,7 +154,7 @@ def summary_rows(folder: Path) -> Iterator[dict[str, object]]:
 def gain_table(folder: Path) -> str:
     """What SVs add in each of ``GAIN_CASES`` that has fits, on the traits that a method was fitted to with and without them."""
     fits = read_fits(folder, ("sv_share", "strength_per_causal"))
-    lines = ["| Case | Like a genome with | Traits | Share of the genetic variance in SVs | $r^2$ without SVs | Gain (standard error) | Gain per share (standard error) | Gain with one density per class |",
+    lines = ["| Case | Like a genome with | Traits | Share of the genetic variance in SVs | $r^2$ without SVs | Gain (standard error) | Gain per share (standard error) | Gain with the package's default prior |",
              "|---|---|---|---|---|---|---|---|"]
     for case, cell in GAIN_CASES.items():
         gains = {}
@@ -186,9 +186,9 @@ def overview(folders: Sequence[Path]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def filled(page: Path, mark: str, table: str) -> str:
+def filled(page: str, mark: str, table: str) -> str:
     """The page's text with ``table`` between ``<!-- mark -->`` and ``<!-- /mark -->``."""
-    before, rest = page.read_text(encoding="utf-8").split(f"<!-- {mark} -->\n")
+    before, rest = page.split(f"<!-- {mark} -->\n")
     return f"{before}<!-- {mark} -->\n{table}<!-- /{mark} -->\n" + rest.split(f"<!-- /{mark} -->\n")[1]
 
 
@@ -202,9 +202,11 @@ def made_files(repository: Path) -> dict[Path, str]:
             own["summary.tsv"] = table_text(SUMMARY, summary_rows(folder))
         made |= {folder / name: text for name, text in own.items()}
     page, gain = repository / "benchmarks" / "README.md", repository / "docs" / "when_svs_help.md"
-    if any((folder / "fits.tsv").exists() for folder in folders if folder.name == "sv_gain"):
-        made[gain] = filled(gain, "sv_gain", gain_table(repository / "benchmarks" / "results" / "sv_gain"))
-    return made | {page: filled(page, "results", overview(folders))}
+    for folder in folders:
+        if folder.name == "sv_gain" and (folder / "fits.tsv").exists():
+            text = filled(gain.read_text(encoding="utf-8"), "sv_gain", gain_table(folder))
+            made[gain] = filled(text, "sv_gain strength", import_module(OWN_TABLES["sv_gain"]).strength_table(folder))
+    return made | {page: filled(page.read_text(encoding="utf-8"), "results", overview(folders))}
 
 
 def main() -> None:

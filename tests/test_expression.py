@@ -19,9 +19,9 @@ def test_the_fifths_keep_families_together_and_balance_the_superpopulations():
 def test_an_sv_is_predicted_as_far_as_the_other_records_carry_it():
     """A copy of a record is predicted fully, one with 40% noise by 60%, and one without a partner not at all, in people it wasn't learned from."""
     rng = np.random.default_rng(1)
-    tags = expression_tagging.beyond(rng.standard_normal((400, 600)), np.zeros((600, 0)))
+    tags = expression_tagging.to_unit_length(rng.standard_normal((400, 600)))
     copy, noise = tags[rng.integers(0, 400, 300)] * np.sqrt(600), rng.standard_normal((600, 600))
-    targets = expression_tagging.beyond(np.concatenate([copy, np.sqrt(0.6) * copy + np.sqrt(0.4) * noise[:300], noise[300:]]), np.zeros((600, 0)))
+    targets = expression_tagging.to_unit_length(np.concatenate([copy, np.sqrt(0.6) * copy + np.sqrt(0.4) * noise[:300], noise[300:]]))
     family = np.repeat(np.arange(300), 2)
     fold = expression_tagging.whole_family_folds(family)
     assert np.array_equal(fold[::2], fold[1::2]) and np.ptp(np.bincount(fold)) <= 2
@@ -32,7 +32,7 @@ def test_an_sv_is_predicted_as_far_as_the_other_records_carry_it():
 def test_covariates_are_taken_out_of_a_record():
     rng = np.random.default_rng(2)
     design = rng.standard_normal((50, 3))
-    left = expression_tagging.beyond(np.stack([design @ [1.0, 2.0, 3.0] + 4.0, rng.standard_normal(50)]), design)
+    left = expression_tagging.to_unit_length(expression_tagging.beyond_covariates(np.stack([design @ [1.0, 2.0, 3.0] + 4.0, rng.standard_normal(50)]), design))
     assert not left[0].any() and np.isclose(np.linalg.norm(left[1]), 1.0)
     np.testing.assert_allclose(left[1] @ np.column_stack([np.ones(50), design]), 0.0, atol=1e-12)
 
