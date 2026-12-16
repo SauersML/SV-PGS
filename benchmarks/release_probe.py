@@ -40,7 +40,7 @@ from sv_pgs import scale_mixture_ep as ep
 
 
 def say(kind: str, **values) -> None:
-    print("PROBE", kind, json.dumps({name: float(value) if np.ndim(value) == 0 and not isinstance(value, (str, int)) else value for name, value in values.items()}), flush=True)
+    print("PROBE", kind, json.dumps({name: float(value) if np.ndim(value) == 0 and not isinstance(value, (str, int, dict)) else value for name, value in values.items()}), flush=True)
 
 
 def examine(oracle, call, start, band) -> None:
