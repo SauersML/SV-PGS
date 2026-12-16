@@ -218,7 +218,7 @@ def arm_prior(arm: str, truth: dict | None, table: dict, quality: np.ndarray, mo
             start = density_hyperparameters(prior, members["weights"])
         else:
             start = MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
-        return production_fit(**{"starts": [start] * models, **arguments, "warm_start": None})
+        return production_fit(**{"starts": [start] * models, **arguments})
 
     unmoved = SimpleNamespace(refine=False, extend=False, record=lambda: "the prior is given")
     with (
@@ -324,7 +324,8 @@ def learning_watched() -> Iterator[list[Stage]]:
     learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_full_data
 
     def searched(prior, *arguments, held_edges=frozenset(), **options) -> HyperStep:
-        model = sys._getframe(2).f_locals["model"]  # the outer loop's ``plan(model)``, past the wrapper of ``replaced``
+        caller = sys._getframe(2).f_locals  # the outer loop's ``plan(model)`` or its search of one model, past the wrapper of ``replaced``
+        model = caller["model"] if "model" in caller else caller["self"].model
         step = search(prior, *arguments, held_edges=held_edges, **options)
         tried.setdefault(model, set()).update(block.name for position, block in enumerate(prior.smoothing_blocks) if position not in held_edges)
         return step
