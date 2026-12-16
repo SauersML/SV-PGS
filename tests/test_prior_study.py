@@ -226,16 +226,17 @@ def test_the_gain_from_svs_is_paired_by_seed_and_names_what_is_missing(tmp_path)
     ((key, fits),) = sv_gain.read_fits(tmp_path).items()
     assert key == ("all", 100)
     sizes = {("sv_10_h0.05", seed): (0.2, 0.1, 5.0) for seed in range(3)}
-    ((_scenario, scored, _seeds, r2, *_rest),) = sv_gain.gain_rows(fits, sizes, "EUR")
-    assert scored == "EUR" and r2 == pytest.approx(0.4)
-    (row,) = sv_gain.gain_rows(fits, sizes)
-    scenario, _scored, seeds, _a, _b, _c, gain, gain_error, _prior, _prior_error, whole, beyond, strength, per_share, per_share_error, missing, failed, unconverged = row
+    (_scenario, scored, _arms, _seeds, _with, without, *_rest), _prior = sv_gain.gain_rows(fits, sizes, "EUR")
+    assert scored == "EUR" and without == pytest.approx(0.4)
+    row, prior = sv_gain.gain_rows(fits, sizes)
+    assert row[2] == "C-A" and prior[2] == "C-B"  # the pairs that need the arm without a fit have no row
+    scenario, _scored, _arms, seeds, _with, _without, gain, gain_error, whole, beyond, strength, per_share, per_share_error, missing, failed, unconverged = row
     assert (scenario, seeds, missing, failed, unconverged) == ("sv_10_h0.05", 2, 1, 0, 1)
     assert gain == pytest.approx(0.06) and gain_error == pytest.approx(0.01)
     assert (whole, beyond, strength, per_share, per_share_error) == pytest.approx((0.2, 0.1, 5.0, 0.3, 0.05))
-    first, _second, third = sv_gain.seed_rows(fits, {("sv_10_h0.05", seed): (seed, 0.2) for seed in range(3)})
-    assert first[:4] == ["sv_10_h0.05", 0, 0, 0.2] and first[7] == pytest.approx(0.05) and first[8:] == ["converged"] * 3
-    assert np.isnan(third[7]) and third[8:] == ["converged", "missing", "missing"]
+    first, _second, third = sv_gain.seed_rows(fits, {("sv_10_h0.05", seed): (seed, 0.2) for seed in range(3)}, "EUR")
+    assert first[:5] == ["sv_10_h0.05", 0, "EUR", 0, 0.2] and first[9] == pytest.approx(0.1) and first[11:] == ["converged"] * 3 + ["missing"]
+    assert np.isnan(third[9]) and third[11:] == ["converged", "missing", "missing", "missing"]
 
 
 @pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])

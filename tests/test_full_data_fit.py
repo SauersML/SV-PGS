@@ -660,6 +660,35 @@ def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkey
         fitted(1)
 
 
+def test_a_sweep_s_columns_are_projected_in_the_two_arrays_its_pieces_count(tmp_path: Path) -> None:
+    """A piece of a host sweep is as wide as two dense (n x width) arrays allow (``_pieces``): the decoded columns and their
+    projection, which is the dense one. A third array of that size beside them is memory nobody counted. The projection's own
+    cache-sized block, whatever the people, is large beside this test's few: it is measured by itself."""
+    import tracemalloc
+
+    oracle_of, *_rest = _two_trait_oracle(tmp_path)
+    oracle = oracle_of([0])
+    pieces = oracle._member_pieces()
+    tile, _members, local = next(pieces)
+    root = oracle.root[:, :1]
+    columns = np.asfortranarray(root * tile.columns(local))
+
+    def peak(work) -> int:
+        work()  # loads the kernels
+        tracemalloc.start()
+        try:
+            work()
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    projected = oracle._projected(tile, local, 0)
+    block = peak(lambda: oracle.models.complement(columns, np.zeros(local.shape[0], dtype=np.int64))) - projected.nbytes
+    assert 2.0 * projected.nbytes <= peak(lambda: oracle._projected(tile, local, 0)) < 2.5 * projected.nbytes + block
+    basis = np.linalg.qr(root * oracle.gaussian.covariates)[0]
+    np.testing.assert_allclose(projected, columns - basis @ (basis.T @ columns), rtol=0.0, atol=1e-12 * np.max(np.abs(columns)))
+
+
 @pytest.mark.parametrize("route", ["samples", "band"])
 def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
     """A trial of a higher ELBO is the best state only while its response can be solved: where the dual solver has no
@@ -681,7 +710,7 @@ def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatc
     (point,) = oracle([MixtureHyperparameters(coefficients=starts[0].coefficients * 0.9, log_smoothing=starts[0].log_smoothing.copy())])
     assert oracle.best_state[0] is oracle._at[0] is not first
 
-    def singular(*_arguments, **_options):
+    def singular(*_arguments, **_named):
         raise np.linalg.LinAlgError("singular (the test's)")
 
     monkeypatch.setattr(oracle, solver, singular)
