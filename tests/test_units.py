@@ -74,6 +74,28 @@ def test_a_stop_between_any_two_writes_leaves_the_old_unit_the_new_one_or_none(t
     assert left[0] == ["old"] and left[-1] == ["new"] and left.count([]) == 1 and left == sorted(left, key=[["old"], [], ["new"]].index)
 
 
+def test_a_unit_gets_its_record_once_its_files_are_on_the_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file written through a memory map has its full size from the start, so the sizes in the record cannot tell that a power cut
+    took its bytes."""
+    order, sync, replace = [], os.fsync, os.replace
+    names: dict[int, str] = {}
+
+    def synced(descriptor: int) -> None:
+        sync(descriptor)
+        order.append(names.get(os.fstat(descriptor).st_ino, "other"))
+
+    def renamed(source: Path, target: Path) -> None:
+        order.append(f"record {Path(target).name}")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "fsync", synced)
+    monkeypatch.setattr(os, "replace", renamed)
+    with Unit(tmp_path / "band", facts({"inputs": "one"})).make() as folder:
+        np.lib.format.open_memmap(folder / "band.npy", mode="w+", dtype=np.float32, shape=(1000,))[:] = 1.0
+        names[(folder / "band.npy").stat().st_ino] = "band.npy"
+    assert order.count(f"record {RECORD}") == 1 and "band.npy" in order[:order.index(f"record {RECORD}")]
+
+
 def test_a_failure_while_a_unit_is_made_leaves_its_place_as_it_was(tmp_path: Path) -> None:
     old, new = Unit(tmp_path / "band", facts({"inputs": "old"})), Unit(tmp_path / "band", facts({"inputs": "new"}))
     for before in ([], ["band"]):

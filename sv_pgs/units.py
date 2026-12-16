@@ -1,7 +1,6 @@
 """Finished work that a stopped run goes on from. A unit is a folder that holds its files and one record, RECORD, written last: with
 the record it is whole, without it it is not there. The record names each fact the unit was made from by its digest, so a
-unit of other facts is never read as the one asked for, and each file's size, which a file that never reached the disk does
-not have. A name that starts with "." is work under way or being removed: no reader and no mirror (``run_mirror``) sees it.
+unit of other facts is never read as the one asked for, and each file's size. A name that starts with "." is work under way or being removed: no reader and no mirror (``run_mirror``) sees it.
 
 The fit keeps its units outside the fit step, a folder an arm: models/<model>/, each finished model, and for the group of models being
 fitted <group>/stage0/, farfield/, band/ and codes/, the products it can make again exactly but only in hours."""
@@ -52,13 +51,23 @@ def read_record(place: Path) -> dict[str, Any] | None:
         return None
 
 
+def sync(*paths: Path) -> None:
+    """Bring each file, or each folder with all it holds, to the disk: a record written after it names nothing that a power cut takes."""
+    for path in paths:
+        for held in (path, *path.rglob("*")):
+            descriptor = os.open(held, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+
+
 def write_record(place: Path, content: bytes) -> None:
-    """Make the files in ``place`` a unit."""
+    """Make the files in ``place`` a unit, once they are on the disk: one written through a memory map has its size before its bytes."""
+    sync(place)
     aside = place / f".{RECORD}"
-    with aside.open("wb") as handle:
-        handle.write(content)
-        handle.flush()
-        os.fsync(handle.fileno())
+    aside.write_bytes(content)
+    sync(aside)
     os.replace(aside, place / RECORD)
 
 

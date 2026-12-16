@@ -159,7 +159,7 @@ from sv_pgs.store_converter import (
 from sv_pgs.store_rows import StoreRowReader
 from sv_pgs.sv_fusion import MINIMUM_PAIRING_Z, MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, is_sequence_allele, variant_class_and_length
-from sv_pgs.units import Unit, empty, facts
+from sv_pgs.units import Unit, empty, facts, sync
 from sv_pgs.warm_seeds import Seed, read_seeds
 
 LOGGER = logging.getLogger(__name__)
@@ -653,22 +653,11 @@ def _utc() -> str:
     return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
 
-def _sync(*paths: Path) -> None:
-    """Bring each file, or each folder with all it holds, to the disk: a record written after it names nothing that a power cut takes."""
-    for path in paths:
-        for held in (path, *path.rglob("*")):
-            descriptor = os.open(held, os.O_RDONLY)
-            try:
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
-
-
 def _write_json(path: Path, value: Any) -> None:
     """Write JSON atomically: a reader sees the old file or the whole new one, also after a power cut."""
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(value, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
-    _sync(temporary)
+    sync(temporary)
     os.replace(temporary, path)
 
 
@@ -885,7 +874,7 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
         _mark(run.config, step.name, f"failed-{type(error).__name__}")
         timing(f"step_{step.name}", time.perf_counter() - started, state="failed")
         raise
-    _sync(partial)
+    sync(partial)
     _write_json(partial / COMPLETE_FILE, {"key": key, "versions": step_versions(step, run.config), "summary": summary, "finished": _utc()})
     os.rename(partial, final)
     run.keys[step.name] = key
@@ -1881,7 +1870,7 @@ def _decode(task: _DecodeTask) -> None:
         dosage_range=decoded.dosage_range,
         code_range=decoded.code_range,
     )
-    _sync(task.codes_path, temporary)
+    sync(task.codes_path, temporary)
     os.replace(temporary, task.statistics_path)
 
 
@@ -1951,7 +1940,7 @@ def _clear_chromosome(root: Path, chromosome: str, half_count: int, owner: Path)
 def _record_chromosome(directory: Path, chromosome: str, half_count: int, fact: Mapping[str, Any]) -> None:
     """Write the fact file that marks a chromosome of the step in ``directory`` done, after its arrays and its files beside the store."""
     beside = [directory / kind / f"{chromosome}{suffix}" for kind, suffix in (("fill", ".npy"), ("reported", ".npy"), ("calibration", ".npz"), ("rows", ".npz"))]
-    _sync(*(path for path in (*_chromosome_arrays(directory / "store", chromosome, half_count), *beside) if path.exists()))
+    sync(*(path for path in (*_chromosome_arrays(directory / "store", chromosome, half_count), *beside) if path.exists()))
     _write_json(directory / "chromosomes" / f"{chromosome}.json", fact)
 
 
