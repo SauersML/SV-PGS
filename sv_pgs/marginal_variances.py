@@ -51,6 +51,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+import weakref
 
 import numpy as np
 from numpy.typing import NDArray
@@ -644,10 +645,11 @@ class _WindowTermsCache:
     not fit, or were dropped, is recomputed. Outside every ledger scope (a caller with no budget) every block is kept.
     A new solve or new Grams (a new refresh, another model) clears the cache: the Grams by every part a window reads,
     the blocks, the within-block and cross Grams (``_window``) and the scale, since a ``dataclasses.replace`` can keep
-    one part while giving another."""
+    one part while giving another. The cache outlives every fit, so it holds its solve weakly and is cleared when that
+    goes: else the last refresh's terms would stay in memory no ledger counts, and the stored Grams' files mapped."""
 
     def __init__(self) -> None:
-        self._solve: BulkSolve | None = None
+        self._solve: weakref.ref[BulkSolve] | None = None
         self._within: tuple | None = None
         self._blocks: tuple | None = None
         self._next_cross: tuple | None = None
@@ -671,11 +673,12 @@ class _WindowTermsCache:
         array_module: Any,
     ) -> _BlockTerms:
         if (
-            self._solve is not solve or self._within is not grams.within or self._blocks is not grams.blocks
+            self._solve is None or self._solve() is not solve or self._within is not grams.within or self._blocks is not grams.blocks
             or self._next_cross is not grams.next_cross or self._scale != grams.scale
         ):
             self.clear()
-            self._solve, self._within, self._blocks, self._next_cross, self._scale = solve, grams.within, grams.blocks, grams.next_cross, grams.scale
+            self._solve = weakref.ref(solve, lambda _gone: self.clear())
+            self._within, self._blocks, self._next_cross, self._scale = grams.within, grams.blocks, grams.next_cross, grams.scale
         held = self._terms.get(block)
         if held is not None:
             return held
