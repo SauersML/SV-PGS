@@ -292,7 +292,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     assert resumed.certificate.refusals == reference.certificate.refusals
     # The group is checkpointed: its Stage 0, far field and band are released, its checkpoint kept.
     second = RestartStore(tmp_path / "second" / "restart" / "snv")
-    assert [len(second.units(kind)) for kind in restart_store.KINDS] == [0, 0, 0, 0, 1]
+    assert [len(second.units(kind)) for kind in restart_store.KINDS] == [0, 0, 0, 0, 0, 1]
 
     monkeypatch.setattr(stage2_wiring, "_fit_group", lambda *args: pytest.fail("fitted a checkpointed group again"))
     again = fit(tmp_path / "second", "third-work")
@@ -311,3 +311,52 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     assert "restart store: checkpoints of request made again: source changed since unit" in capsys.readouterr().err
     assert [path.name for path, _record in second.units("checkpoints")] == [unit_key(edited)]
     store.close()
+
+
+def test_a_fit_stopped_after_any_finished_part_goes_on_to_the_same_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One request stopped as soon as its first stage is sealed, then its second, then the ridge start, then the second
+    order of its mode search, and run again each time. Every finished part is read: over all the runs together each part
+    is run once, in the undisturbed fit's order. The fit is the undisturbed one to the last bit, its draws and its
+    certificate included."""
+    from sv_pgs import stage2_wiring
+    from sv_pgs.fit_checkpoint import value_digest
+    from tests.test_full_data_fit import _store
+
+    store, covariate, targets, _genetic = _store(tmp_path / "store", 8)
+    samples = store.n_samples
+    training = (np.arange(samples) < samples * 4 // 5)[:, None]
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    kept, ran, stops = restart_store.Kept.__call__, [], []
+
+    def recorded(self, part, start, run):
+        value = kept(self, part, start, lambda: (ran.append(part), run())[1])
+        if stops and part == stops[0]:
+            raise KeyboardInterrupt(part)
+        return value
+
+    monkeypatch.setattr(restart_store.Kept, "__call__", recorded)
+
+    def fit(run: Path, work: str):
+        (run / work).mkdir(parents=True)
+        return stage2_wiring.fit_models(
+            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=np.column_stack([np.ones(samples), covariate]),
+            covariate_columns=np.ones((1, 2), dtype=bool), targets=np.where(training, targets[:, None], 0.0), training=training,
+            trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=run / work, seed=5, draw_count=16,
+            restart=RestartStore(run / "restart"), store_key="store",
+        )
+
+    reference = fit(tmp_path / "reference", "work")
+    undisturbed, parts = list(ran), ["stage base", "stage annotated", "mode search ridge start", "mode search order 2"]
+    assert undisturbed[:2] == parts[:2] and set(parts) <= set(undisturbed)
+    ran.clear()
+    for part in parts:
+        stops[:] = [part]
+        with pytest.raises(KeyboardInterrupt, match=part):
+            fit(tmp_path / "stopped", part.replace(" ", "-"))
+    stops.clear()
+    resumed = fit(tmp_path / "stopped", "last")
+    assert ran == undisturbed
+    assert value_digest(resumed.scoring[0]) == value_digest(reference.scoring[0])
+    assert value_digest(resumed.certificate) == value_digest(reference.certificate)
+    assert value_digest((resumed.noise_variance, resumed.hyperparameters)) == value_digest((reference.noise_variance, reference.hyperparameters))
+    assert RestartStore(tmp_path / "stopped" / "restart").units("eb") == []

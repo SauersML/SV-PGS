@@ -27,7 +27,7 @@ import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.artifact import named_digest
-from sv_pgs.fit_checkpoint import load_checkpoint, save_checkpoint
+from sv_pgs.fit_checkpoint import load_checkpoint, save_checkpoint, value_digest
 from sv_pgs.binary_likelihood import POLYA_GAMMA_MEAN_AT_ZERO, BernoulliSites, calibrated_shift, fit_binary_covariates
 from sv_pgs.logistic_ep import assert_no_separation
 from sv_pgs.compute_budget import ComputeBudget
@@ -54,7 +54,7 @@ from sv_pgs.annotation_design import (
 )
 from sv_pgs.progress import log
 from sv_pgs.restart_store import (
-    REQUEST, CodeCache, RestartStore, facts, load_statistics, save_statistics, unit_key,
+    REQUEST, CodeCache, Kept, RestartStore, facts, load_statistics, save_statistics, unit_key,
 )
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.step_code import unit_digests
@@ -606,7 +606,7 @@ def _fit_group(
       model's own seed's, the ridge start and that many orders (``full_data_fit._mode_mixture``).
     - ``evaluation``: the rows the EB monitor scores (``eb_monitor``). Nothing of the fit reads them, and a Stage 0 reused
       from its restart unit leaves them unscored.
-    - ``restart``: Stage 0, the far-field scale, the band and the codes are units of ``group``
+    - ``restart``: Stage 0, the far-field scale, the band, the codes and each finished stage and order are units of ``group``
       there, each reused where its key matches (``restart_store``). A ``store_key`` of None keys them to this call alone."""
     restart = restart if restart is not None else RestartStore(work_dir / "restart")
     store_key = store_key if store_key is not None else uuid.uuid4().hex
@@ -895,16 +895,22 @@ def _fit_group(
         # The EB monitor's view of these models (their positions in the group).
         watched = None if monitor is None else monitor.view([genetic[column] for column in columns])
 
+        # What the stages of these models' fit share, beside each one's own start. Stage 0's unit names the store, the rows,
+        # the covariates and the targets.
+        keep = None if inference != "mean_field" else Kept(restart, group, value_digest((
+            stage0_unit[1]["id"], tuple(int(genetic[column]) for column in columns), trait_type, draw_count, str(seed), repr(float(kappa)),
+        )))
+
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
             problem = dict(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                inference=inference, sites=fit_sites, band=None, null_scale=kappa, monitor=watched, mode_orders=mode_orders,
+                inference=inference, sites=fit_sites, band=None, null_scale=kappa, monitor=watched, mode_orders=mode_orders, keep=keep,
             )
             if on_band:
                 # The band's far-field stopping estimate can miss a slowly converging direction (a grouped fixture's band
                 # fit reported convergence with held-out scores that correlated 0.951 with the sample route's), so its fit
                 # is only where the sample route's starts.
-                start = start | fit_empirical_bayes(**(problem | {"band": fit_band} | start)).continuation()
+                start = start | fit_empirical_bayes(**(problem | {"band": fit_band, "keep": None} | start)).continuation()
                 fit_band.release()
             return fit_empirical_bayes(**(problem | start))
 
