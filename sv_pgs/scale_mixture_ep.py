@@ -5099,20 +5099,13 @@ class _Search:
             raise self._ends(plan.remaining, state.decrement, "planned twice from one state")
         released = _freed(plan.step.hyperparameters.log_smoothing, self.place.hyperparameters.log_smoothing)
         self._log_plan(plan, state, released)
-        # A joint trial has to realize more than the place's own error (``_rises``). Where the prediction, with the model's
-        # measured error if there is one, is within it, x is polished first, which lowers that error.
-        bounded = np.isfinite(self.remainder) and plan.predicted + self.remainder <= state.error + self.tolerance
-        if uncertain and not state.polished and (bounded or (plan.predicted <= state.error and not state.at_resolution)):
-            log(
-                f"eb outer: model {self.model} polishes before its trial: predicted {plan.predicted:.4g} + remainder {self.remainder:.3g} "
-                f"within the state's error {state.error:.3g}"
-            )
-        elif not uncertain or not released:
-            yield from self._joint(plan)
-            return
-        elif state.polished:
-            yield from self._release(plan)
-            return
+        if not self._polishes_first(plan):
+            if not uncertain or not released:
+                yield from self._joint(plan)
+                return
+            if state.polished:
+                yield from self._release(plan)
+                return
         if not (yield from self._polish(plan.remaining)):
             yield from self._stay()
 
@@ -5184,6 +5177,28 @@ class _Search:
                 self.weight_tolerance = min(self.weight_tolerance, share)
         predicted = step.evidence - state.value
         return _Plan(step, predicted, self._remaining(step, predicted), weight_tolerance)
+
+    def _unsearched(self) -> bool:
+        """Whether no plan from the place could free some infinite weight that was never tried. A certificate there would
+        cover the finite weights only: a fit with annotations starts at the maximum without them, every annotation at an
+        infinite weight, and has nothing left to gain in the others."""
+        return bool(self._held() - frozenset().union(*self.refused_releases))
+
+    def _polishes_first(self, plan: _Plan) -> bool:
+        """Whether x goes to its maximum before ``plan`` is tried: a plan that may certify, where it could not free every
+        infinite weight, and any other whose prediction, with the model's measured error if there is one, is within the
+        place's own error, which its trial would have to exceed (``_rises``) and a polish lowers."""
+        state = self._state()
+        if plan.remaining <= self.tolerance:
+            return self._unsearched()
+        bounded = np.isfinite(self.remainder) and plan.predicted + self.remainder <= state.error + self.tolerance
+        if state.polished or not (bounded or (plan.predicted <= state.error and not state.at_resolution)):
+            return False
+        log(
+            f"eb outer: model {self.model} polishes before its trial: predicted {plan.predicted:.4g} + remainder {self.remainder:.3g} "
+            f"within the state's error {state.error:.3g}"
+        )
+        return True
 
     def _polishes_further(self) -> bool:
         """Whether a polished place's x is still further from its maximum than the certificate has come to need."""
@@ -5304,7 +5319,7 @@ class _Search:
             return None
         if end is not None and point is not None:
             measured = self._remaining(plan.step, plan.predicted)
-            if whole and not certifying and measured <= self.tolerance:
+            if whole and not certifying and measured <= self.tolerance and not self._unsearched():
                 # Only the model's unmeasured error kept the plan from certifying, and this trial has measured it.
                 self._certify(measured, point, trial)
             if state.polished and self.whole_uncertifiable and not blended:
