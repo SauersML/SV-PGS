@@ -280,21 +280,49 @@ def test_the_learned_share_doesnt_depend_on_the_weights_of_the_other_records():
 @pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])
 def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
-    # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights.
+    # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights. The line integrals
+    # that ``svs_given`` replaces are taken only where the Laplace form fails, which this small problem may not need: the next test.
     replaced, names = arms.replaced, []
 
     def required(module, required=True, **values):
         names.extend(values)
-        return replaced(module, required="hyper_step" not in values or arm not in ("one_gaussian", "oracle"), **values)
+        needed = "_lines" not in values and ("hyper_step" not in values or arm not in ("one_gaussian", "oracle"))
+        return replaced(module, required=needed, **values)
 
     monkeypatch.setattr(arms, "replaced", required)
-    options = ["--train", "600", "--scenarios", "infinitesimal", "--heritabilities", "0.5", "--seeds", "0", *(["--band"] if arm == "full" else [])]
+    scenario = "sv_30" if arm == "svs_given" else "infinitesimal"
+    options = ["--train", "600", "--scenarios", scenario, "--heritabilities", "0.5", "--seeds", "0", *(["--band"] if arm == "full" else [])]
     monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
     arms.main()
-    record = json.loads((tmp_path / f"{arm}_truth_all_n600" / "infinitesimal_h0.5_s0" / "result.json").read_text())
+    record = json.loads((tmp_path / f"{arm}_truth_all_n600" / f"{scenario}_h0.5_s0" / "result.json").read_text())
     assert not record.get("failed") and record["r2"] > 0.3
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
     assert arm == "exact_gaussian" or (names and record["stages"])
+
+
+def test_a_line_past_a_held_density_is_the_objective_itself():
+    # ``svs_given`` holds the SVs' density at the line's origin and lets no direction move it. The engine's lines must then be what
+    # each record's own log normalizer and the penalty add up to at every step, as they are without a held density.
+    engine, rng = arms.scale_mixture_ep, np.random.default_rng(3)
+    classes = np.repeat([0, 1], [40, 10])
+    effect = rng.normal(-1.0, 0.3, 50)
+    cavity = engine.Cavity(precision=rng.uniform(5.0, 50.0, 50), shift=rng.normal(0.0, 10.0, 50))
+    with arms.svs_given(lambda: effect, 0.1):
+        prior = arms.stage2_wiring.scale_mixture_prior(
+            class_index=classes, log_variance_offset=np.zeros(50), annotation_design=np.zeros((50, 0)), annotation_groups=[], nodes=np.linspace(-12.0, 2.0, 29), floor=-8.0, top=2.0,
+        )
+        origin, direction = rng.normal(0.0, 0.3, (2, prior.coefficient_size))
+        weights, steps = np.zeros(len(prior.smoothing_blocks)), np.array([0.0, -1.0, 0.5, 2.0])
+        line = engine._lines(prior, weights, origin, direction[:, None], cavity, 1 << 24)({0: steps})[0]
+        direct = []
+        for step in steps:
+            point = origin + step * direction
+            moments = engine.tilted_moments(prior, engine.MixtureHyperparameters(coefficients=point, log_smoothing=weights), cavity, 1 << 24)
+            direct.append(moments.log_normalizer.sum() - engine._penalty_value(prior, weights, point)[0])
+        held = np.exp(engine.class_log_density(prior, origin + direction)[1])
+    np.testing.assert_allclose(line - line[0], np.array(direct) - direct[0], rtol=1e-8, atol=1e-8)
+    assert np.abs(np.diff(line)).min() > 0.01
+    np.testing.assert_allclose(np.sort(held)[-2:], [0.1, 0.9])
 
 
 @pytest.mark.parametrize("arm", ["one_gaussian", "oracle"])
@@ -310,6 +338,75 @@ def test_a_fit_without_the_svs_sees_none_of_them_and_is_judged_on_all(arm, small
     assert seen["truth"] - seen["without_svs"] == svs > 0
     assert not any(record.get("failed") for record in records.values())
     assert (small_cohort / "observed_truth.npy").read_bytes() == before
+
+
+def test_the_svs_keep_the_prior_they_are_given_and_the_others_learn_theirs(small_cohort, tmp_path, monkeypatch):
+    options = ["--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0"]
+    priors = {}
+    for arm in ("svs_given", "one_density"):
+        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
+        arms.main()
+        priors[arm] = dict(np.load(tmp_path / f"{arm}_truth_all_n600" / "sv_30_h0.5_s0" / "prior.npz"))
+    truth, given = np.load(small_cohort / "study" / "sv_30_h0.5_s0" / "truth.npz"), priors["svs_given"]
+    svs, held = given["class_index"] == 1, np.exp(given["log_density"][1])
+    np.testing.assert_array_equal(svs, truth["class_index"][given["rows"]] == 1)
+    seen = np.flatnonzero(held > 1e-100)
+    np.testing.assert_allclose(held[seen], [1.0 - truth["weights"][1, -1], truth["weights"][1, -1]])
+    assert seen[0] == 0
+    variance = np.exp(given["log_scale"][svs] + given["nodes"][seen[1]]) / given["deviation"][svs] ** 2
+    np.testing.assert_allclose(variance, np.exp(truth["nodes"][-1] + truth["log_scale"][given["rows"][svs]]))
+    # The other records' density is a learned one: it moved from the start and has no part of the SVs'.
+    others = np.exp(given["log_density"][0])
+    assert others.sum() == pytest.approx(1.0) and np.abs(np.interp(priors["one_density"]["nodes"], given["nodes"], others) - np.exp(priors["one_density"]["log_density"][0])).max() > 1e-4
+
+
+def test_the_exact_scores_under_each_prior_and_what_each_part_closes_of_the_gap(small_cohort, tmp_path, monkeypatch):
+    from benchmarks.prior_study import medium_svs
+
+    fits, out, name = tmp_path / "fits", tmp_path / "table", "sv_30_h0.5_s0"
+    for arm in ("one_density", "oracle"):
+        options = ["--arm", arm, "--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0", "--out", str(fits)]
+        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), *options])
+        arms.main()
+    methods = ["exact", "exact_under_oracle", "exact_under_one_density", "exact_under_svs_given", *medium_svs.LEARNING]
+    options = ["--people", "600", "--traits", "sv_30_h0.5", "--seeds", "0", "--methods", *methods, "--sweeps", "4000", "--workers", "2"]
+    monkeypatch.setattr(sys, "argv", ["medium_svs", "exact", "--cohort", str(small_cohort), "--fits", str(fits), *options])
+    medium_svs.main()
+    scores = {folder.parent.name.removesuffix("_truth_all_n600"): np.load(folder / "scores.npy") for folder in fits.glob(f"*/{name}")}
+    assert set(scores) == {*methods, "one_density", "oracle"} - {"exact_under_svs_given"}  # that fit wasn't made
+    # Two samplers, one prior: one keeps exact zeros and knows the noise, the other has the engine's lattice and its noise.
+    assert np.std(scores["exact"] - scores["exact_under_oracle"]) < 0.05 * np.std(scores["exact"])
+    learned = json.loads((fits / "exact_by_class_truth_all_n600" / name / "result.json").read_text())["learned"]
+    assert np.shape(learned) == (2, 2) and all(0.0 < share < 0.2 for share, _size in learned)
+    cohort, svs = arms.Cohort.open(small_cohort, "truth", 600), np.flatnonzero(np.load(small_cohort / "variants.npz")["cls"] == 3)
+    others = np.setdiff1d(np.arange(200), svs)
+    known, seen = (np.column_stack([np.ones(people.size), cohort.dosages(others, people).T]) for people in (cohort.training, cohort.test))
+    np.savez(tmp_path / "tagging.npz", row=svs, predicted=(seen @ np.linalg.lstsq(known, cohort.dosages(svs, cohort.training).T, rcond=None)[0]).T)
+    monkeypatch.setattr(sys, "argv", ["medium_svs", "table", "--cohort", str(small_cohort), "--fits", str(fits), "--people", "600", "--tagging", str(tmp_path / "tagging.npz"), "--commit", "none", "--out", str(out),
+                                      "--beside", "again", str(fits / "oracle_truth_all_n600"), "other"])
+    medium_svs.main()
+    rows = [dict(zip(medium_svs.FITS, line.split("\t"))) for line in (out / "fits.tsv").read_text().splitlines()[1:]]
+    assert {(row["method"], row["scored"]) for row in rows} == {(method, scored) for method in (*scores, "again") for scored in ("all", "first", "second")}
+    assert {(row["method"], row["commit"]) for row in rows} == {("again", "other"), *((method, "none") for method in scores)}
+    assert medium_svs.tables(out)["shares.tsv"] == (out / "shares.tsv").read_text()
+
+
+def test_the_shares_of_the_gap_are_those_of_the_same_traits_and_svs():
+    from benchmarks.prior_study.medium_svs import shares
+
+    same = {"scenario": "sv_10", "heritability": "0.05", "people": "10000"}
+    values = {"exact": (0.7, 0.6), "one_density": (0.5, 0.5), "oracle": (0.65, 0.55), "svs_given": (0.6, "")}
+    fits = [{**same, "seed": str(seed), "method": method, "scored": "all", "r2": str(r2[seed])} for method, r2 in values.items() for seed in (0, 1)]
+    svs = [{**same, "trained": "all", "seed": str(seed), "record": "7", "people_x_h2": "5", "weight": weight, "exact": "0.8", "one_density": "0.2", "oracle": held, "svs_given": ""}
+           for seed, weight, held in ((0, "3", "0.8"), (1, "1", "0.2"))]
+    found = {(row["measure"], row["people_x_h2"], row["made_right"]): row for row in shares(fits, svs)}
+    prior = found["r2", "", "the true prior instead of the learned one"]
+    assert (prior["seeds"], prior["gap"], prior["closed"], prior["share"]) == (2, pytest.approx(0.15), pytest.approx(0.1), pytest.approx(2 / 3))
+    given = found["r2", "", "the SVs' own prior given, the rest learned"]
+    assert (given["seeds"], given["gap"], given["share"]) == (1, pytest.approx(0.2), pytest.approx(0.5))  # only the trait that has it
+    held = found["held of an SV", "3 to 10", "the true prior instead of the learned one"]
+    assert held["svs"] == 2 and held["share"] == pytest.approx(3 * 0.6 / (4 * 0.6))
+    assert ("held of an SV", "10 to 30", "the true prior instead of the learned one") not in found
 
 
 def test_the_one_gaussian_arm_keeps_a_start_that_is_a_density_already():
