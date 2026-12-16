@@ -195,16 +195,13 @@ def _logistic_terms(eta: F64Array) -> F64Array:
 
 
 def covariate_evidence(weights: F64Array, covariates: F64Array) -> float:
-    """k/2 log(2 pi) - 1/2 log pdet(C'WC) on the rows with weight, over the numerical column space of W^1/2 C (the rank
-    rule of ``dual_solve.covariate_whitener``), from the R factor of W^1/2 C, whose condition number is not squared."""
+    """k/2 log(2 pi) - 1/2 log pdet(C'WC) on the rows with weight, over the numerical column space of W^1/2 C
+    (``column_space``), from its R factor, whose condition number is not squared."""
     weight = np.asarray(weights, dtype=np.float64)
     rows = weight > 0.0
     design = np.sqrt(weight[rows])[:, None] * np.asarray(covariates, dtype=np.float64)[rows]
-    if design.shape[1] == 0:
-        return 0.0
-    singular = np.linalg.svd(np.linalg.qr(design, mode="r"), compute_uv=False)
-    kept = singular > max(design.shape) * _EPSILON * singular[0]
-    return 0.5 * int(np.count_nonzero(kept)) * float(np.log(2.0 * np.pi)) - float(np.sum(np.log(singular[kept])))
+    singular = column_space(np.linalg.qr(design, mode="r"), design.shape[0])[1]
+    return 0.5 * singular.size * float(np.log(2.0 * np.pi)) - float(np.sum(np.log(singular)))
 
 
 @dataclass(frozen=True)
