@@ -64,9 +64,9 @@ def keep_rounds(folder: Path) -> None:
 
     def read(prior, hyperparameters, point, *given):
         state = state_of(prior, hyperparameters, point, *given)
-        value = np.nan if state is None else state.value + state.offset
-        if "oracle" not in current or not np.isfinite(value - state.error):
+        if state is None or "oracle" not in current or not np.isfinite(state.value + state.offset - state.error):
             return state
+        value = state.value + state.offset
         current["last"] = {"V": value, "error": state.error, "decrement": state.decrement, "log_smoothing": np.round(hyperparameters.log_smoothing, 3).tolist()}
         if value - state.error > current["height"]:
             current["height"] = value - state.error
