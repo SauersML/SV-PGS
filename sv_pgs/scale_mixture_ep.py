@@ -5046,6 +5046,9 @@ class _Search:
         # Blocks whose move away from, or to, an infinite weight was refused: later plans hold them where they are.
         self.refused_releases: set[frozenset[int]] = set()
         self.refused_edges: set[int] = set()
+        # The gain promised by such moves that had no certified value to judge them by. They are not planned again, but
+        # nothing has shown that the gain is not there, so it counts as left.
+        self.unjudged = 0.0
 
     def run(self) -> _Trials[None]:
         """The whole search; once ``fit`` is there it only keeps its place."""
@@ -5208,7 +5211,7 @@ class _Search:
         left, gains = self.place, self.gains
         point = yield from self._solve(plan.step.hyperparameters)
         if point is None:
-            self._refuse_release(plan.step.hyperparameters, left, gains)
+            self._refuse_release(plan.step.hyperparameters, left, gains, unjudged=plan.predicted)
             return
         self.anchor = left, gains, plan.predicted
         self._arrive(self._placed(plan.step.hyperparameters, point))
@@ -5233,6 +5236,8 @@ class _Search:
             gain, valueless = refused
             edged = _freed(start.log_smoothing, target.log_smoothing)
             newly_refused, self.refused_edges = not edged <= self.refused_edges, self.refused_edges | edged
+            if newly_refused and not np.isfinite(gain):
+                self._leave_open(edged, plan.predicted)
             if state.polished and self.remainder < remainder:
                 # The whole trial measured a smaller error of the model than the certificate was read with.
                 return
@@ -5437,11 +5442,21 @@ class _Search:
             self.place = replace(self.place, state=replace(end, polished=True))
             self._progressed()
         else:
-            self._refuse_release(self.place.hyperparameters, left, gains)
+            self._refuse_release(self.place.hyperparameters, left, gains, unjudged=0.0 if np.isfinite(realized) else predicted)
 
-    def _refuse_release(self, freed: MixtureHyperparameters, left: _Place, gains: list[float]) -> None:
-        self.refused_releases.add(_freed(freed.log_smoothing, left.hyperparameters.log_smoothing))
+    def _refuse_release(self, freed: MixtureHyperparameters, left: _Place, gains: list[float], unjudged: float) -> None:
+        blocks = _freed(freed.log_smoothing, left.hyperparameters.log_smoothing)
+        self.refused_releases.add(blocks)
+        self._leave_open(blocks, unjudged)
         self.place, self.gains, self.radius, self.displaced = left, gains, None, True
+
+    def _leave_open(self, blocks: frozenset[int], predicted: float) -> None:
+        if predicted > 0.0:
+            self.unjudged += predicted
+            log(
+                f"eb outer: model {self.model} the move of blocks {sorted(blocks)} to or from their edge has no certified value: "
+                f"its promised gain {predicted:.4g} stays open"
+            )
 
     # The place, and the endings.
 
@@ -5494,7 +5509,7 @@ class _Search:
     def _certify(self, remaining: float, point: FixedPoint, trial: MixtureHyperparameters | None = None) -> None:
         """Ends the search with ``remaining`` of V's gain left, at ``trial`` or else at the place, if ``point`` moves q's mean
         by at most 1 / K = 2 tolerance in q's metric, i.e. KL(q || q') <= 1 / (2 K) nats: the scorer's own resolution
-        with K posterior draws."""
+        with K posterior draws. With an ``unjudged`` gain left the fit ends there too, but uncertified."""
         move = self._mean_move(point)
         if not move <= 2.0 * self.tolerance:
             return
@@ -5503,7 +5518,12 @@ class _Search:
             self.history.append(float(remaining))
         if trial is not None:
             self.place, self.displaced = replace(self.place, hyperparameters=trial, point=point), False
-        raise _Finished(self._outer_fit(remaining, decrement, move, ""))
+        remaining += self.unjudged
+        refusal = "" if remaining <= self.tolerance else (
+            f"model {self.model}: a penalty weight's move to or from its edge promised a gain and had no certified value to judge it by; "
+            "the fit returns the best state it could judge, uncertified"
+        )
+        raise _Finished(self._outer_fit(remaining, decrement, move, refusal))
 
     def _out_of_sight(self, newton: _NewtonB, trial: MixtureHyperparameters, point: FixedPoint, reason: str) -> str:
         """The data no longer see x move. A release's polish is settled there; any other walk ends, at the certified place it
@@ -5534,6 +5554,7 @@ class _Search:
             )
         if decrement is None:
             decrement = np.inf if self.place.state is None else self.place.state.decrement
+        remaining += self.unjudged
         log(
             f"eb outer: model {self.model} returns uncertified ({reason}) after {self.accepted} accepted steps, {self.halvings} halvings, "
             f"{self.unresolved} unresolved; remaining gain {remaining:.4g}, decrement {decrement:.4g}; plans' remaining gains "
