@@ -2492,6 +2492,49 @@ def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later):
     np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
 
 
+@pytest.mark.parametrize(("fall", "certifies"), [(0.5, False), (0.5 * _EVIDENCE_TOLERANCE, True)])
+def test_a_plan_that_ends_below_its_own_place_certifies_nothing(monkeypatch, fall, certifies):
+    """The weights' search starts at the place and ends ``fall`` below it, and V falls as far on the way. A certain fall shows
+    that the search missed the maximum of V's model, not that nothing is left to gain; added to the certificate as a
+    prediction, it made up for any error and the lower end was returned as certified."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.zeros(len(prior.smoothing_blocks)))
+    end = replace(start, coefficients=start.coefficients - 1.0)
+    size = start.coefficients.size
+
+    def fixed_points(hyperparameters):
+        return [FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=0.0,
+        )]
+
+    def outer_state(_prior, hyperparameters, *arguments):
+        return engine._State(
+            value=0.0 if np.array_equal(hyperparameters.coefficients, start.coefficients) else -fall, rest=0.0, gradient=np.zeros(size),
+            fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=1e-4, decrement=0.0, offset=0.0,
+        )
+
+    def newton(view, weights, coefficients, *arguments):
+        return engine._NewtonB(
+            view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size),
+            total=np.eye(size), eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
+        )
+
+    step = engine.HyperStep(
+        hyperparameters=end, evidence=-fall, smoothing_gradient=0.0, stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
+    )
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", outer_state)
+    monkeypatch.setattr(engine, "hyper_step", lambda *arguments, **options: step)
+    monkeypatch.setattr(engine, "_newton_b", newton)
+    monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: np.full(size, 1e-6))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.certified == certifies
+    if not certifies:
+        assert fit.remaining_gain == np.inf
+        np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
+
+
 @pytest.mark.parametrize("step", [np.nan, np.inf])
 def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integrals(monkeypatch, step):
     from types import SimpleNamespace

@@ -5014,6 +5014,15 @@ def _path_gain(prior: ScaleMixturePrior, start: _State, end: _State, move: F64Ar
     return gain, abs(end_correction) + start.error + end.error
 
 
+def _remaining_gain(predicted: float, model_error: float, state: _State, step: HyperStep, tolerance: float) -> float:
+    """The gain that may be left at ``state``: ``predicted``, from V there to the end of the weights' search, the model's
+    measured error on such a prediction, and what more work can lower. Infinite where that end lies below the state for
+    certain: the search began at the state, so it did not end at the maximum of V's model, and a fall bounds no gain."""
+    if predicted + state.error + step.evidence_error < -tolerance:
+        return np.inf
+    return predicted + model_error + state.tail + state.error + step.evidence_error + step.stationarity_gain
+
+
 def _rises(gain: float, resolution: float, end: _State, tolerance: float) -> bool:
     """Whether a move whose realized gain is ``gain`` with ``resolution`` (``_path_gain``: both states' errors) raises
     V(rho) by more than ``tolerance`` at its lower bound.
@@ -5359,8 +5368,8 @@ def fit_hyperparameters(
         predicted = step.evidence - state.value
         pieces = (state.tail, state.error, step.evidence_error, step.stationarity_gain)
         resolvable = float(sum(pieces))
-        remaining = predicted + fixed + resolvable
-        if not (predicted + fixed < tolerance < remaining) or not 0.0 < resolvable < np.inf:
+        remaining = _remaining_gain(predicted, fixed, state, step, tolerance)
+        if not (predicted + fixed < tolerance < remaining < np.inf) or not 0.0 < resolvable < np.inf:
             return state, step, predicted, remaining
         theta = (tolerance - predicted - fixed) / resolvable
         if state.tail > 0.0:
@@ -5394,7 +5403,7 @@ def fit_hyperparameters(
                 # further, to the resolution their share asks (a continued search, warm from these weights).
                 weight_tolerances[model] = min(weight_tolerances[model], share)
         predicted = step.evidence - state.value
-        return state, step, predicted, predicted + fixed + state.tail + state.error + step.evidence_error + step.stationarity_gain
+        return state, step, predicted, _remaining_gain(predicted, fixed, state, step, tolerance)
 
     def plan(model: int) -> _OuterTrial | None:
         state = states[model]
@@ -5716,7 +5725,7 @@ def fit_hyperparameters(
                             iterations[model] += 1
                             progressed(model)
                             continue
-                        measured = entry.predicted + remainders[model] + state.tail + state.error + entry.step.evidence_error + entry.step.stationarity_gain
+                        measured = _remaining_gain(entry.predicted, remainders[model], state, entry.step, tolerance)
                         if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance:
                             # The plan could not certify only because the model's remainder was unmeasured, and this whole
                             # trial measured it: with it the certificate holds at the state (the predicted gain, the
