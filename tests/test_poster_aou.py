@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from benchmarks.bench_real.aou_compare import COLUMNS as COMPARE_COLUMNS
-from docs.poster.ashg2026 import aou_results, svpgs_vs_ldpred2_app
+from docs.poster.ashg2026 import ancestry_app, aou_results, svpgs_vs_ldpred2_app
 from sv_pgs import workspace_pipeline
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.held_out_comparison import meta_analysis
@@ -337,10 +337,11 @@ def read_run(name):
     with np.load(f"{{OPS}}/{{name}}/run.npz") as arrays:
         return {{"name": name, "binary": False, **{{key: arrays[key] for key in PER_PERSON}}}}
 """
-"""sv_gain_meta as svpgs_vs_ldpred2_app.py loads it, but for its runs, which the workspace alone has."""
+"""sv_gain_meta as the workspace's scripts load it, but for its runs, which the workspace alone has."""
 
 
-def test_the_comparison_with_ldpred2_prints_its_counts_of_people_rounded(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+def _made_up_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copy: str = "") -> None:
+    """Two traits' runs and the arguments that name them; ``copy`` is what this copy of sv_gain_meta does otherwise."""
     generator = np.random.default_rng(11)
     for name, people in (("ldl", 600), ("hdl", 460)):
         genetic, ids = generator.normal(size=people), np.array([f"p{index}" for index in range(people)])
@@ -356,15 +357,31 @@ def test_the_comparison_with_ldpred2_prints_its_counts_of_people_rounded(tmp_pat
             tmp_path / name / "fastpgs" / f"{name}.npz", methods=["ldpred2_auto"], arms=["snv_indel"], scores=ldpred2[None, None, :-9], target=target[:-9],
             research_ids=ids[:-9],
         )
-    (tmp_path / "meta.py").write_text(_MADE_UP_RUNS.format(root=str(tmp_path)))
+    (tmp_path / "meta.py").write_text(_MADE_UP_RUNS.format(root=str(tmp_path)) + copy)
     (tmp_path / "longread.tsv").write_text("research_id\n" + "".join(f"p{index}\n" for index in range(7)))
     entries = [{"label": name.upper(), "runs": [name], "fastpgs": name, "arms": ["with_sv", "snv_indel"]} for name in ("ldl", "hdl")]
     (tmp_path / "spec.json").write_text(json.dumps(entries))
     monkeypatch.setattr(sys, "argv", ["app", *(str(tmp_path / name) for name in ("meta.py", "longread.tsv", "spec.json"))])
     monkeypatch.setitem(sys.modules, "sv_gain_meta", None)
+
+
+def test_the_workspace_scripts_print_their_counts_of_people_rounded(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    _made_up_workspace(tmp_path, monkeypatch)
     svpgs_vs_ldpred2_app.main()
     result = json.loads(capsys.readouterr().out.removeprefix("RESULT "))
     # 584 and 444 people are left. Beside a run's own 600 and 460 these would give back the 7 dropped and the 9 without a score.
     assert result["held_out"] == ["~600", "~450"]
     assert result["notes"] == [f"{name}: <40 of SV-PGS's held-out people not scored by LDpred2-auto, outcomes agree True" for name in ("LDL", "HDL")]
     assert all(set(result["r2"][name]) == {"ldpred2_auto", "snv_indel", "with_sv"} for name in ("LDL", "HDL"))
+    ancestry_app.main()
+    groups = json.loads(capsys.readouterr().out.split("RESULT ")[1])["groups"]
+    assert [cell["people"] for cell in groups["eur"]["cells"]] == ["~600", "~450"]
+
+
+@pytest.mark.parametrize("script", [ancestry_app, svpgs_vs_ldpred2_app])
+def test_a_copy_of_sv_gain_meta_that_prints_exact_counts_is_refused(script, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    # The function as it was before counts were rounded.
+    _made_up_workspace(tmp_path, monkeypatch, '\n\ndef shown(count):\n    return "<40" if 1 <= count < 40 else str(count)\n')
+    with pytest.raises(SystemExit, match="use the current sv_gain_meta.py from the repo"):
+        script.main()
+    assert capsys.readouterr().out == ""

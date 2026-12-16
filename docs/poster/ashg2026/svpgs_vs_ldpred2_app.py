@@ -29,6 +29,8 @@ def main() -> None:
     meta = importlib.util.module_from_spec(spec)
     sys.modules["sv_gain_meta"] = meta
     spec.loader.exec_module(meta)
+    if [meta.shown(count) for count in (5, 123)] != ["<40", "~100"]:
+        sys.exit(f"{sys.argv[1]} prints counts of people that are too exact: use the current sv_gain_meta.py from the repo")
     with open(sys.argv[2], encoding="utf-8") as handle:
         rows = [line.rstrip("\n").split("\t") for line in handle if line.strip()]
     column = rows[0].index("research_id") if "research_id" in rows[0] else None
