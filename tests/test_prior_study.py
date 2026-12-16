@@ -136,7 +136,7 @@ def test_the_highest_bound_is_that_of_the_best_factorized_posterior():
     assert np.isclose(np.log(found.variance), highest.x[0], atol=0.03)  # the grid's step
 
 
-def test_a_fit_ran_away_only_if_it_learned_too_much_and_predicts_nothing():
+def test_a_fit_found_nothing_if_its_score_is_far_too_small_whatever_its_prior_says():
     from benchmarks.prior_study import convergence
 
     def row(learned: float, slope: float | None, stages: list[str]) -> dict:
@@ -148,8 +148,9 @@ def test_a_fit_ran_away_only_if_it_learned_too_much_and_predicts_nothing():
         assert set(found) <= set(convergence.FIELDS)
         return found
 
-    assert row(1e6, 40.0, ["certified"])["ran_away"] == row(1e6, None, ["certified"])["ran_away"] == "yes"
-    assert row(20.0, 1.1, ["certified"])["ran_away"] == row(1e-12, 1e9, ["certified"])["ran_away"] == "no"  # a heavy tail, and nothing learned
+    for learned, slope in ((1e6, 40.0), (1e-12, -1e9), (0.0, None), (0.0, float("nan"))):
+        assert row(learned, slope, ["certified"])["found_nothing"] == "yes"
+    assert row(20.0, 1.1, ["certified"])["found_nothing"] == "no"  # a heavy tail beside a good prediction
     gave_up = row(1e6, 40.0, ["model 0: its empirical Bayes made no certified rise of V in 8 trials, its no-progress budget; uncertified", "certified"])
     assert (gave_up["scenario"], gave_up["heritability"], gave_up["seed"], gave_up["converged"]) == ("sv_per_base", "0.05", "1", "yes")
     assert gave_up["note"] == "its empirical Bayes made no certified rise of V in 8 trials; certified" and gave_up["last_stage_certified"] == "yes"

@@ -1,4 +1,4 @@
-"""Does the search of the learned prior settle? On ten traits where it ran away, and on fresh ones.
+"""Does the search of the learned prior settle, and on something? On ten traits where it didn't, and on fresh ones.
 
     uv run python -m benchmarks.prior_study.convergence FOLDER
     uv run python -m benchmarks.prior_study.convergence FOLDER --people 10000 --hours 1
@@ -6,11 +6,11 @@
 **The ten.** Fetches the public files, builds the cohort ``small`` (10,000 records), draws the traits, and fits the ten cases with 5,000
 people. Beside them stand, for the same traits, the exact posterior under one Gaussian (``exact_gaussian``) and the variance
 where one Gaussian's evidence bound is highest (``highest_bound``, no fit). Writes FOLDER/fits.tsv in the form of
-benchmarks/results/convergence/fits.tsv, prints a line per case, and ends with status 1 unless all ten converge in place.
+benchmarks/results/convergence/fits.tsv, prints a line per case, and ends with status 1 unless all ten converge and find something.
 
 **Fresh traits** (``--people``). FRESH in the cohort ``wide``: the same traits at every number of people, none of them looked
-at before. They say how often a fit converges, runs away, or is cut off after ``--hours``. ``--seeds`` splits them over
-several runs; a run over all of them collects the results that are there.
+at before, with the exact posterior beside each. They say how often a fit converges, finds nothing, or is cut off after
+``--hours``. ``--seeds`` splits them over several runs; a run over all of them collects the results that are there.
 Results are kept by commit, and only those of an engine without uncommitted changes are used again.
 """
 
@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import math
 import os
 import platform
 import re
@@ -43,17 +42,18 @@ CASES = (
     ("full", "sv_per_base", 0.007, 1), ("full", "annotated", 0.007, 4), ("one_density", "annotated", 0.007, 4), ("full", "structured", 0.007, 0),
     ("full", "wrong", 0.007, 3), ("full", "wrong", 0.05, 1),
 )
-"""Arm, scenario, heritability and seed. Chosen because they ran away at an older commit although the exact fit finds a
+"""Arm, scenario, heritability and seed. Chosen because they found nothing at an older commit although the exact fit finds a
 signal in the same data: they say whether it still happens, not how often."""
 FRESH_SEEDS = (5, 6, 7)
 FRESH = (*((scenario, heritability) for scenario in ("infinitesimal", "sparse", "annotated", "wrong") for heritability in (0.007, 0.05)), ("null", 0.007))
 """With each of FRESH_SEEDS 24 traits with a signal and 3 without."""
 FIELDS = (
     "scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores",
-    "commit", "tool", "python", "processor", "note", "true_variance", "learned_variance", "coverage", "last_stage_certified", "ran_away", "bound_rise",
+    "commit", "tool", "python", "processor", "note", "true_variance", "learned_variance", "coverage", "last_stage_certified", "found_nothing", "bound_rise",
 )
-"""``variance``: of the genetic values, summed over the records. ``bound_rise``: of ``highest_bound``, over no effects, in nats."""
-COUNTS = ("fits", "converged", "ran_away", "ran_away_with_the_last_stage_certified", "cut_off", "without_a_result")
+"""``learned_variance``: the learned prior's, summed over the records. A tail of the density too thin to matter to the fit can
+carry nearly all of it, so it doesn't say what the fit found. ``bound_rise``: of ``highest_bound``, over no effects, in nats."""
+COUNTS = ("fits", "converged", "found_nothing", "found_nothing_but_exact_did", "found_nothing_but_last_stage_certified", "cut_off", "without_a_result")
 SUMMARY = ("commit", "people", "records", "traits", "method", *COUNTS)
 
 
@@ -65,18 +65,11 @@ def processor_name() -> str:
     return next((line.split(":", 1)[1].strip() for line in lines if line.startswith("model name")), platform.machine())
 
 
-def times_true(record: dict) -> float:
-    """The learned variance over the true one; NaN where the fit gave none."""
-    variance = record.get("variance")
-    return variance["learned"] / variance["true"] if variance and variance["true"] else math.nan
-
-
-def ran_away(record: dict) -> bool:
-    """The learned genetic variance is above 1, the trait's whole variance, and the prediction is of no use: the true value's
-    slope on it is beyond 10 either way, or there is none. A heavy tail alone can give a large variance beside a good
-    prediction."""
-    slope, variance = record.get("slope"), record.get("variance")
-    return variance is not None and variance["learned"] > 1.0 and not (slope is not None and abs(slope) <= 10.0)
+def found_nothing(record: dict) -> bool:
+    """The prediction is at least ten times too small, or the same for everybody: the true value's slope on it is beyond 10
+    either way, or there is none."""
+    slope = record.get("slope")
+    return slope is None or not abs(slope) <= 10.0
 
 
 def ending(stages: list[str]) -> str:
@@ -85,7 +78,7 @@ def ending(stages: list[str]) -> str:
 
 
 def number(value: float | None) -> str:
-    return "" if value is None else f"{value:.6g}"
+    return "" if value is None or np.isnan(value) else f"{value:.6g}"
 
 
 def fit_row(record: dict, commit: str, python: str, processor: str) -> dict:
@@ -100,21 +93,25 @@ def fit_row(record: dict, commit: str, python: str, processor: str) -> dict:
         "seconds": f"{record['fit_seconds']:.0f}", "peak_gb": number(record.get("peak_rss_gb")), "cores": record.get("cores", ""), "commit": commit, "tool": "exact_reml.py" if record["arm"] == "exact_gaussian" else "SV-PGS",
         "python": python, "processor": processor, "note": "; ".join(notes),
         "true_variance": number(variance.get("true")), "learned_variance": number(variance.get("learned")), "coverage": number(record.get("coverage")),
-        "last_stage_certified": ("yes" if stages[-1] == "certified" else "no") if stages else "", "ran_away": "" if not variance else "yes" if ran_away(record) else "no",
+        "last_stage_certified": ("yes" if stages[-1] == "certified" else "no") if stages else "", "found_nothing": "" if not variance else "yes" if found_nothing(record) else "no",
     }
 
 
 def tables(folder: Path) -> dict[str, str]:
-    """``summary.tsv``: how the fits of each method ended, by commit, number of people and kind of trait."""
+    """``summary.tsv``: how the fits of each method ended, by commit, number of people and kind of trait. The exact posterior under
+    one Gaussian says whether there was something to find."""
     kinds: dict[tuple[str, ...], Counter] = {}
-    for row in summarize.read_table(folder / "fits.tsv", FIELDS):
+    rows = summarize.read_table(folder / "fits.tsv", FIELDS)
+    trait = ("scenario", "heritability", "seed", "people", "records")
+    exact = {tuple(row[name] for name in trait) for row in rows if row["method"] == "exact_gaussian" and row["found_nothing"] == "no"}
+    for row in rows:
         if row["method"] == "highest_bound":
             continue
         traits = "yes/no" if row["scenario"].startswith("binary") else "without a signal" if row["scenario"] == "null" else "with a signal"
-        ran = row["ran_away"] == "yes"
+        nothing = row["found_nothing"] == "yes"
         kinds.setdefault((row["commit"][:8], row["people"], row["records"], traits, row["method"]), Counter()).update({
-            "fits": 1, "converged": row["converged"] == "yes", "ran_away": ran, "ran_away_with_the_last_stage_certified": ran and row["last_stage_certified"] == "yes",
-            "cut_off": "cut off" in row["note"], "without_a_result": not row["learned_variance"],
+            "fits": 1, "converged": row["converged"] == "yes", "found_nothing": nothing, "found_nothing_but_exact_did": nothing and tuple(row[name] for name in trait) in exact,
+            "found_nothing_but_last_stage_certified": nothing and row["last_stage_certified"] == "yes", "cut_off": "cut off" in row["note"], "without_a_result": not row["learned_variance"],
         })
     return {"summary.tsv": summarize.table_text(SUMMARY, [dict(zip(SUMMARY, kind)) | {name: count[name] for name in COUNTS} for kind, count in kinds.items()])}
 
@@ -185,10 +182,10 @@ def main() -> None:
     commit, changed = engine_commit()
     if args.people is None:
         cases, name, people, draw = list(CASES), "small", TRAIN, []
-        cases += [("exact_gaussian", *trait) for trait in sorted({case[1:] for case in CASES})]
     else:
         cases, name, people = [("full", *trait, seed) for seed in args.seeds for trait in FRESH], "wide", args.people
         draw = ["--first", str(min(FRESH_SEEDS)), "--seeds", str(len(FRESH_SEEDS))]
+    cases += [("exact_gaussian", *trait) for trait in sorted({case[1:] for case in cases})]
     cohort, out = cohorts.build(name, args.folder), args.folder / "results" / (commit[:8] + "-changed" * changed)
     out.mkdir(parents=True, exist_ok=True)
     if not all((cohort / "study" / f"{scenario}_h{heritability}_s{seed}" / "truth.npz").exists() for _arm, scenario, heritability, seed in cases):
@@ -198,19 +195,18 @@ def main() -> None:
     ran = {"commit": commit + "-changed" * changed, "python": platform.python_version(), "processor": processor_name()}
     rows, learned = [fit_row(record, **ran) for record in records], [record for record in records if record["arm"] != "exact_gaussian"]
     exact = {record["scenario"]: record for record in records if record["arm"] == "exact_gaussian"}
-    if exact:
+    if args.people is None:
         rows += [row | ran | {"true_variance": number(exact[trait]["variance"]["true"])} for trait, row in zip(exact, bound_rows(cohort, list(exact)))]
     write_rows(args.folder / ("fits.tsv" if args.people is None else f"fits-{people}-{'-'.join(map(str, args.seeds))}.tsv"), rows)
     for record in learned:
-        beside = exact.get(record["scenario"])
+        beside = exact[record["scenario"]]
         print(
-            f"{record['arm']:12} {record['scenario']:24} {'ran away' if ran_away(record) else 'stayed'}, {'converged' if record['converged'] else 'did not converge'}: "
-            f"r2 {record['r2']:.4f}, learned {times_true(record):.3g} times the true variance"
-            + (f"; exact fit: r2 {beside['r2']:.4f}, {times_true(beside):.3g} times" if beside else "")
+            f"{record['arm']:12} {record['scenario']:24} {'found nothing' if found_nothing(record) else 'found something'}, {'converged' if record['converged'] else 'did not converge'}: "
+            f"r2 {record['r2']:.4f}; exact fit: r2 {beside['r2']:.4f}, {'nothing' if found_nothing(beside) else 'something'}"
         )
-    away, unfinished = sum(map(ran_away, learned)), sum(not record["converged"] for record in learned)
-    print(f"{people} people, {len(learned)} fits: {away} ran away, {unfinished} did not converge")
-    sys.exit(int(away + unfinished > 0))
+    lost, unfinished = sum(found_nothing(record) and not found_nothing(exact[record["scenario"]]) for record in learned), sum(not record["converged"] for record in learned)
+    print(f"{people} people, {len(learned)} fits: {lost} found nothing where the exact fit did, {unfinished} did not converge")
+    sys.exit(int(lost + unfinished > 0))
 
 
 if __name__ == "__main__":
