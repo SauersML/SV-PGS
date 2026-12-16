@@ -295,7 +295,6 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
     with outcome():
         fit_full_data(
             gaussian=oracle_of([0, 1]).gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
-            inference="mean_field",
         )
     # Every panel's products are checked once in the fit, its other solves' and orders' in each block's first panel only.
     members = [block.shape[0] for block in oracle_of([0]).member_blocks]

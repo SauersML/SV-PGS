@@ -75,6 +75,8 @@ def test_a_constant_score_explains_nothing_and_one_that_points_the_wrong_way_is_
 def test_scores_that_miss_a_person_are_refused(tmp_path, values):
     np.savez(tmp_path / "good.npz", genetic_mean=np.arange(4.0)[:, None], names=np.array(["trait"]))
     np.testing.assert_array_equal(compare_commits.read_scores(tmp_path / "good.npz", 4)["genetic_mean"], np.arange(4.0))
+    np.savez(tmp_path / "unconverged.npz", genetic_mean=np.arange(4.0)[:, None], genetic_variance=np.full((4, 1), np.nan))
+    assert list(compare_commits.read_scores(tmp_path / "unconverged.npz", 4)) == ["genetic_mean"]
     np.savez(tmp_path / "bad.npz", genetic_mean=np.arange(4.0)[:, None], genetic_variance=values)
     with pytest.raises(ValueError, match="genetic_variance has shape"):
         compare_commits.read_scores(tmp_path / "bad.npz", 4)
