@@ -29,6 +29,7 @@ dependencies = [
     # CPU inference kernels; required even without the GPU extra.
     "numba>=0.60",
     # The prior's annotation smooths: B-spline bases and their exact derivative roughness penalties (gamfit.basis).
+    # No gamfit model is fitted or predicted from, so its spatial smooths and their fixes do not reach this package.
     "gamfit==0.1.272",
     # Persist runs across Batch jobs through the workspace bucket.
     "google-cloud-storage>=2.18",
