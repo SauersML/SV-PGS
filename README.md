@@ -63,13 +63,13 @@ so a rerun resumes where the last one stopped.
 | [`docs/formats.md`](docs/formats.md) | input and output files |
 | `docs/poster/` | the ASHG 2026 poster: its scripts and figures |
 | `examples/` | the simulated data above |
-| `sv_pgs/` | the package: the store, the fit, the model and its scores |
-| `all_of_us/` | the biobank pipeline, one module for each step |
-| [`launcher/workspace/`](launcher/workspace/README.md) | the biobank pipeline as Google Batch jobs, under one cost limit |
+| `sv_pgs/` | the library: the store, the fit, the model and its scores |
+| `all_of_us/` | the biobank pipeline, one module per step; the library imports nothing of it |
+| [`launcher/workspace/`](launcher/workspace/README.md) | that pipeline as Google Batch jobs, under one cost limit |
 | [`benchmarks/`](benchmarks/README.md) | comparisons with other methods on simulated and real data, timings, and the pre-registered analysis plans |
 | `tests/` | |
 
-In `sv_pgs`, a fit goes through these modules in this order:
+In the library, a fit goes through these modules in this order:
 
 1. `fit_model` checks the request and opens the genotypes (`dosage_store`).
 2. `genotype_statistics` passes once over the store and divides it into LD blocks (`ld_partition`).
