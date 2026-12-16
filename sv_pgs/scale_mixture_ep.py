@@ -4727,7 +4727,7 @@ class _Peak:
 
 
 class _Lost(Exception):
-    """The walk on the far side of a release, or on another hill, cannot go on and has not reached a place to judge it at."""
+    """x's walk at the far end of a move (``_Search._visit``) cannot go on, and has not reached its maximum there."""
 
 
 class _Finished(Exception):
@@ -4761,7 +4761,7 @@ class _Search:
         self.last_step: HyperStep | None = None
         self.history: list[float] = []
         self.accepted = self.halvings = self.unresolved = 0
-        # The trials since V's last certified rise, or that of E - P on a release's way (``EB_STALL_TRIALS``).
+        # The trials since V's last certified rise, or that of E - P at the far end of a move (``EB_STALL_TRIALS``).
         self.stalled = 0
         # |realized - predicted| of the last whole joint trial, the model's measured error, and whether that trial had no
         # certified value.
@@ -4773,9 +4773,8 @@ class _Search:
         self.gains: list[float] = []
         # How far the last second solve of a place moved q's mean, infinite where there was none since V rose.
         self.moved = np.inf
-        # The certified place a release or a step to another hill left, with its gains and the gain the step predicted, until it is
-        # judged.
-        self.anchor: tuple[_Place, list[float], float] | None = None
+        # x is at the far end of a move that V has not judged yet (``_visit``).
+        self.visiting = False
         # The certified place an inner step left for one without a certified value.
         self.departure: _Place | None = None
         # The polished place with the highest V so far. A polish raises x's objective, not V, so V can fall again on the way to
@@ -4856,11 +4855,11 @@ class _Search:
         released = _freed(plan.step.hyperparameters.log_smoothing, self.place.hyperparameters.log_smoothing)
         self._log_plan(plan, state, released)
         if not self._polishes_first(plan):
-            if not uncertain or not released:
+            if not uncertain or not (released or plan.step.jumps()):
                 yield from self._joint(plan)
                 return
-            if state.polished:
-                yield from self._release(plan)
+            if state.polished or not released:
+                yield from self._leap(plan, released)
                 return
         yield from self._polish(plan.remaining)
 
@@ -4916,16 +4915,37 @@ class _Search:
             return np.inf
         return predicted + self.remainder + self._resolvable(step)
 
+    def _reread(self, place: _Place, accuracy: float) -> _Place:
+        """``place`` with V read once more, its integrals to ``accuracy``, where that has a value: x and its polish stand."""
+        state = place.state
+        resolved = _outer_state(self.prior, place.hyperparameters, place.point, place.correction, self.working_bytes, accuracy)
+        if state is None or resolved is None:
+            return place
+        return replace(place, state=replace(resolved, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution))
+
     def _read_again(self, accuracy: float) -> _State:
-        """V at the place once more, its integrals to ``accuracy``: x and its polish stand."""
-        state = self._state()
-        resolved = _outer_state(self.prior, self.place.hyperparameters, self.place.point, self.place.correction, self.working_bytes, accuracy)
-        if resolved is not None:
-            state = replace(resolved, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
-            self.place = replace(self.place, state=state)
-            # Two readings of one V are no fall of it, and no rise.
-            self._remember(self._peak())
-        return state
+        self.place = self._reread(self.place, accuracy)
+        # Two readings of one V are no fall of it, and no rise.
+        self._remember(self._peak())
+        return self._state()
+
+    def _compared(self, reached: _Place) -> tuple[_Place, float, float]:
+        """``reached``, what V gains there over the search's place, and that gain's resolution. Where only the two values' errors
+        hide a gain past the tolerance over a polished place, both are read again to half of what it clears that by, as in
+        ``_certificate``: the place's own may be the larger."""
+        state, end = self._state(), reached.state
+        assert end is not None
+        gain, resolution = _gain(state, end)
+        margin = gain + end.decrement - self.tolerance
+        if state.polished and 0.0 < margin <= resolution:
+            if state.error > 0.5 * margin:
+                state = self._read_again(0.5 * margin)
+                margin = _gain(state, end)[0] + end.decrement - self.tolerance
+            if margin > 0.0:
+                reached = self._reread(reached, 0.5 * margin)
+            assert reached.state is not None
+            gain, resolution = _gain(state, reached.state)
+        return reached, gain, resolution
 
     def _certificate(self, step: HyperStep, weight_tolerance: float) -> _Plan:
         """The plan for ``step``. Where only the pieces that more work can lower keep the remaining gain above the
@@ -5044,37 +5064,70 @@ class _Search:
 
         return penalized(trial.coefficients, point) - penalized(self.place.hyperparameters.coefficients, self.place.point)
 
-    def _release(self, plan: _Plan) -> _Trials[None]:
-        """A step that frees infinite weights. Its x-part is the whole way from one density to another, with
-        nothing to halve toward, so it is taken without a test."""
-        point = yield from self._solve(plan.step.hyperparameters)
-        reached = None if point is None else self._placed(plan.step.hyperparameters, point)
-        if reached is None:
-            self._refuse_release(plan.step.hyperparameters, self.place, self.gains, unjudged=plan.predicted)
+    def _leap(self, plan: _Plan, released: frozenset[int]) -> _Trials[None]:
+        """A step that frees infinite weights (``released``), or one to another hill of V's model. V falls between its two ends,
+        so there is nothing to halve toward: it is taken without a test, and judged where x is polished. A refused one is left
+        out of the plans that follow."""
+        target = plan.step.hyperparameters
+        point = yield from self._solve(target)
+        reached = None if point is None else self._placed(target, point)
+        gain = -np.inf if reached is None else (yield from self._visit(plan, reached))
+        if gain is None:
+            return
+        # How far the model erred there is no error of the next plan's.
+        self.remainder = np.inf
+        if released:
+            self.rounds = self.rounds if released in self.refused_releases else 0
+            self.refused_releases.add(released)
+            self.course.refused.update(self.names[block] for block in released)
         else:
-            yield from self._visit(plan, reached)
+            self.own_hill = True
+        if not np.isfinite(gain):
+            self._leave_open(released, plan.predicted)
 
-    def _visit(self, plan: _Plan, reached: _Place) -> _Trials[None]:
-        """x is polished at ``reached``, the far end of the plan's step, and ``_settle_release`` judges the two polished places.
-        A walk that finds none there is taken back too: its promise stays open, and the search goes on from where it was, with
-        its budget of trials."""
-        left, gains = self.place, self.gains
-        released = _freed(reached.hyperparameters.log_smoothing, left.hyperparameters.log_smoothing)
-        self.anchor = left, gains, plan.predicted
+    def _visit(self, plan: _Plan, reached: _Place) -> _Trials[float | None]:
+        """x is polished at ``reached``, the far end of the plan's step, and V at the two places decides. None where the search
+        stays there. Otherwise it is back where it was, with V's gain at the far end: -inf where x's walk was lost before its
+        maximum, which has cost the search nothing of its budget."""
+        left, gains, lost = self.place, self.gains, False
         self._arrive(reached)
+        self.visiting = True
         try:
             yield from self._polish(plan.remaining)
-        except (_Lost, NoResponse) as lost:
-            log(f"eb outer: model {self.model} takes back {'a release' if released else 'the step to another hill'}: {lost}")
-            self.anchor = None
-            self._refuse_release(reached.hyperparameters, left, gains, unjudged=plan.predicted)
-            self.stalled = 0
+        except (_Lost, NoResponse) as error:
+            log(f"eb outer: model {self.model} is lost at the far end of a step: {error}")
+            self.stalled, lost = 0, True
+        self.visiting = False
+        end, displaced = self.place, self.displaced
+        self._stand_at(left, displaced=True, gains=gains)
+        gain, resolution = -np.inf, np.nan
+        if end.state is not None:
+            end, gain, resolution = self._compared(end)
+        rises = end.state is not None and (gain - resolution > self.tolerance if lost else _rises(gain, resolution, end.state, self.tolerance))
+        log(
+            f"eb outer: model {self.model} step predicted {plan.predicted:.4g}: realized {gain:.4g} (resolution {resolution:.3g}) "
+            f"{'where x was lost' if lost else 'where x is polished'}: {'accepted' if rises else 'taken back'}"
+        )
+        if rises or not lost:
+            self.remainder = abs(gain - plan.predicted)
+        if not rises:
+            return -np.inf if lost else gain
+        self._stand_at(end, displaced)
+        if not lost:
+            self._polished(self._state())
+        self._rose()
+        return None
+
+    def _may_rise(self, reached: _Place | None, gain: float) -> bool:
+        """Whether a trial refused for its realized ``gain`` could still show a rise once x is polished there: on that way V moves
+        by up to ``_State.distance``."""
+        state, end = self._state(), None if reached is None else reached.state
+        return state.polished and end is not None and end.distance > self.polish_tolerance and gain + end.distance - state.error > self.tolerance
 
     def _joint(self, plan: _Plan) -> _Trials[None]:
-        """The joint step to the weights' maximum and x's there. A refused one is halved while a shorter one can still
-        realize enough; then x is polished, or the place is planned again if the trial taught something. A step to another
-        hill of V's model is tried once, and the next plans leave it out. Where x is no maximum of the evidence at the trial, the
-        hill's top may lie anywhere above it: the hill is judged once x is polished there."""
+        """The joint step to the weights' maximum and x's there. A refused one is tried again where x is polished, if that can
+        still show a rise, and then halved while a shorter one can realize enough. After that x is polished, or the place is
+        planned again if the trial taught something."""
         start, target, state = self.place.hyperparameters, plan.step.hyperparameters, self._state()
         segment = target.coefficients - start.coefficients
         slope = functools.cache(lambda: self._slope(segment))
@@ -5089,15 +5142,11 @@ class _Search:
             if refused is None:
                 return
             gain, reached = refused
-            if plan.step.jumps():
-                # V falls between two hills, so no shorter step is worth its trial. How far the model erred there is no error
-                # of the next plan's.
-                self.own_hill, self.remainder = True, np.inf
-                if reached is None:
-                    self._leave_open(frozenset(), plan.predicted)
-                elif reached.state is None or reached.state.distance > self.tolerance:
-                    yield from self._visit(plan, reached)
-                return
+            if fraction == 1.0 and reached is not None and self._may_rise(reached, gain):
+                polished = yield from self._visit(plan, reached)
+                if polished is None:
+                    return
+                gain = polished if np.isfinite(polished) else gain
             edged = _freed(start.log_smoothing, target.log_smoothing)
             newly_refused, self.refused_edges = not edged <= self.refused_edges, self.refused_edges | edged
             self.rounds = 0 if newly_refused else self.rounds
@@ -5154,18 +5203,10 @@ class _Search:
             self.whole_uncertifiable = end is None
         gain, resolution, accepted = -np.inf, np.nan, False
         if end is not None:
-            gain, resolution = _gain(state, end)
-            margin = gain + end.decrement - self.tolerance
-            if state.polished and 0.0 < margin <= resolution:
-                # As in ``_certificate``: only the values' errors hide a gain past the tolerance. The place's own may be the larger.
-                assert reached is not None and point is not None
-                if state.error > 0.5 * margin:
-                    state = self._read_again(0.5 * margin)
-                    margin = _gain(state, end)[0] + end.decrement - self.tolerance
-                finer = _outer_state(self.prior, trial, point, reached.correction, self.working_bytes, 0.5 * margin) if margin > 0.0 else None
-                if finer is not None:
-                    reached, end = replace(reached, state=finer), finer
-                gain, resolution = _gain(state, end)
+            assert reached is not None
+            reached, gain, resolution = self._compared(reached)
+            state, end = self._state(), reached.state
+            assert end is not None
             if whole:
                 self.remainder = abs(gain - plan.predicted)
             accepted = _rises(gain, resolution, end, self.tolerance)
@@ -5248,8 +5289,8 @@ class _Search:
             growing = self.radius > radius
 
     def _inner_step(self, newton: _NewtonB, remaining: float, to_maximum: bool) -> _Trials[bool]:
-        """One accepted step of x inside the trust radius, which halves at every refusal. False where the walk ended first:
-        a release was settled, or the step fell below x's resolution, where no gain can be told from rounding."""
+        """One accepted step of x inside the trust radius, which halves at every refusal. False where the walk ended first: the
+        step fell below x's resolution, where no gain can be told from rounding."""
         resolution = _HALF_PRECISION * (1.0 + float(np.max(np.abs(newton.origin))))
         while True:
             assert self.radius is not None
@@ -5261,8 +5302,6 @@ class _Search:
             outcome = self._judge_inner(newton, proposal, length > resolution, trial, (yield from self._solve(trial)))
             if outcome == "accepted":
                 return True
-            if outcome == "settled":
-                return False
             self.halvings += 1
             self.gains = []
             log(
@@ -5275,9 +5314,7 @@ class _Search:
         state = self.place.state
         if self.departure is not None:
             raise self._ends(np.inf, newton.decrement, "the inner step is below resolution outside every basin")
-        if to_maximum and self.anchor is not None:
-            self._settle_release()
-        elif to_maximum and state is not None:
+        if to_maximum and state is not None:
             self._at_maximum(replace(state, at_resolution=True))
         elif newton.definite and self.last_step is not None:
             raise self._ends(remaining, newton.decrement, "x at its maximum to double precision")
@@ -5287,7 +5324,7 @@ class _Search:
         return False
 
     def _judge_inner(self, newton: _NewtonB, proposal: F64Array, resolved: bool, trial: MixtureHyperparameters, point: FixedPoint | None) -> str:
-        """"accepted", "settled" where a release was judged instead, or why the inner step is refused. It ascends E - P, not V,
+        """"accepted", or why the inner step is refused. It ascends E - P, not V,
         which only has to have a value: a rise of E - P above the tolerance is an ascent, a fall as far below the walk's
         highest is none, and between them the two ends' gradients decide. Past a maximum those can call a fall an ascent, and
         a walk that trusts them goes round."""
@@ -5305,7 +5342,7 @@ class _Search:
             return f"the evidence falls by {-change:.3g}"
         if not np.any(gradient):
             # The density has collapsed onto a lattice node, V's supremum at its family's boundary, where V has no value.
-            return self._out_of_sight(newton, trial, point, "density collapsed to the family's boundary")
+            raise self._out_of_sight(newton, trial, point, "density collapsed to the family's boundary")
         gain, rounding = _inner_step_agreement(newton.gradient, gradient, proposal)
         if not (change > self.tolerance or _ratio_defined(gain, _predicted_gain(newton, proposal))):
             return "no ascent"
@@ -5316,20 +5353,20 @@ class _Search:
         if start is not None and end is not None:
             rise = end.level - start.level
         # A certified place is left for one without a value only where its error is mostly not x's decrement: no step of x
-        # then changes the certificate, and shorter ones would only halve. On a release's way V is not asked for: it is compared
-        # once, at the polished ends, and ``anchor`` is the way back. E - P has a value at every place, and is bounded at fixed
-        # weights, so steps that raise it above the highest it had on this walk come to an end.
-        climbs = self.anchor is not None and change > below + self.tolerance
-        departs = self.anchor is None and start is not None and end is None and np.isfinite(newton.decrement) and start.decrement <= 0.5 * start.error
+        # then changes the certificate, and shorter ones would only halve. At the far end of a move V is not asked for on the way:
+        # it is compared once, where x is polished, and the search can go back. E - P has a value at every place, and is bounded
+        # at fixed weights, so steps that raise it above the highest it had on this walk come to an end.
+        climbs = self.visiting and change > below + self.tolerance
+        departs = not self.visiting and start is not None and end is None and np.isfinite(newton.decrement) and start.decrement <= 0.5 * start.error
         if start is not None and not np.isfinite(rise) and not (departs or climbs):
             return "no certified value"
         if start is None and end is None:
             if self.last_step is not None and self._mean_move(point) <= 2.0 * self.tolerance:
-                return self._out_of_sight(newton, trial, point, "fixed point unmoved outside every basin")
-            if self.anchor is not None and not climbs:
+                raise self._out_of_sight(newton, trial, point, "fixed point unmoved outside every basin")
+            if self.visiting and not climbs:
                 return "no certified value"
         # The radius grows on a gain that is measured, or while no certified place was ever held and there is none to measure.
-        grows = np.isfinite(rise) or climbs or (start is None and self.anchor is None and self.departure is None)
+        grows = np.isfinite(rise) or climbs or (start is None and not self.visiting and self.departure is None)
         if departs:
             self.departure = self.place
         assert self.radius is not None
@@ -5350,11 +5387,9 @@ class _Search:
         return "accepted"
 
     def _at_maximum(self, state: _State) -> None:
-        """x is at its maximum at the place's weights: the place counts as polished, or its release is judged."""
+        """x is at its maximum at the place's weights: the place counts as polished, once a move that led there is judged."""
         self.place = replace(self.place, state=state)
-        if self.anchor is not None:
-            self._settle_release()
-        else:
+        if not self.visiting:
             self._polished(state)
 
     def _polished(self, state: _State) -> None:
@@ -5393,35 +5428,6 @@ class _Search:
             return self.best is not None
         here = self._peak()
         return self.best.value - here.value > self.best.error + here.error
-
-    def _settle_release(self) -> None:
-        """A release, or a step to another hill, stands where V at its polished end is certainly above V where it left
-        (``_rises``); otherwise the search goes back there and plans no such step again."""
-        assert self.anchor is not None
-        left, gains, predicted = self.anchor
-        self.anchor = None
-        start, end = left.state, self.place.state
-        assert start is not None
-        realized = resolution = np.nan
-        if end is not None:
-            realized, resolution = _gain(start, end)
-        # How far the model erred on a refused release is no error of the next plan's, which holds those blocks.
-        self.remainder = np.inf
-        if end is not None and _rises(realized, resolution, end, self.tolerance):
-            self.remainder = abs(realized - predicted)
-            self._polished(end)
-            self._rose()
-        else:
-            self._refuse_release(self.place.hyperparameters, left, gains, unjudged=0.0 if np.isfinite(realized) else predicted)
-
-    def _refuse_release(self, freed: MixtureHyperparameters, left: _Place, gains: list[float], unjudged: float) -> None:
-        blocks = _freed(freed.log_smoothing, left.hyperparameters.log_smoothing)
-        if blocks:  # none for another hill, which ``own_hill`` leaves out
-            self.rounds = self.rounds if blocks in self.refused_releases else 0
-            self.refused_releases.add(blocks)
-            self.course.refused.update(self.names[block] for block in blocks)
-        self._leave_open(blocks, unjudged)
-        self._stand_at(left, displaced=True, gains=gains)
 
     def _leave_open(self, blocks: frozenset[int], predicted: float) -> None:
         if predicted > 0.0:
@@ -5524,16 +5530,12 @@ class _Search:
         )
         raise _Finished(self._outer_fit(remaining, decrement, move, refusal))
 
-    def _out_of_sight(self, newton: _NewtonB, trial: MixtureHyperparameters, point: FixedPoint, reason: str) -> str:
-        """The data no longer see x move. A release's polish is settled there; any other walk ends, at the certified place it
-        left or, without one, at the trial."""
-        if self.anchor is not None:
-            self._settle_release()
-            return "settled"
-        if self.departure is None:
+    def _out_of_sight(self, newton: _NewtonB, trial: MixtureHyperparameters, point: FixedPoint, reason: str) -> _Finished | _Lost:
+        """The data no longer see x move: its walk ends, at the certified place it left or, without one, at the trial."""
+        if self.departure is None and not self.visiting:
             self.place, self.displaced = replace(self.place, hyperparameters=trial, point=point), False
             self.accepted += 1
-        raise self._ends(np.inf, newton.decrement, reason)
+        return self._ends(np.inf, newton.decrement, reason)
 
     def _check_budget(self) -> None:
         if self.stalled >= EB_STALL_TRIALS:
@@ -5542,9 +5544,9 @@ class _Search:
 
     def _ends(self, remaining: float, decrement: float | None, reason: str) -> _Finished | _Lost:
         """The uncertified answer: where the search stands, or the certified place that an inner step left, or the best polished
-        place where that is higher for certain. ``decrement`` None means that place's own. On the far side of a release only
-        that walk ends (``_visit``)."""
-        if self.anchor is not None:
+        place where that is higher for certain. ``decrement`` None means that place's own. At the far end of a move only x's
+        walk there ends (``_visit``)."""
+        if self.visiting:
             return _Lost(reason)
         if self.departure is not None:
             self._stand_at(self.departure, displaced=True)
@@ -5607,8 +5609,7 @@ def fit_hyperparameters(
 
     - the joint step to (rho-hat, x-hat), accepted where V's realized gain there exceeds the tolerance for certain, so
       that there are at most (V* - V(rho_0)) / tolerance of them, and halved otherwise;
-    - a release, a joint step that frees an infinite weight, judged once x is polished on its far side, as a step to another
-      hill of V's model is;
+    - a step that frees an infinite weight, or one to another hill of V's model, judged once x is polished at its far end;
     - inner steps of x at fixed rho, a trust-region ascent of the penalized objective, where the joint step is refused
       or could not be told from the place's own error, or where the model has no maximum (a saddle);
     - from a place where V has no certified value, the joint step to one that has.

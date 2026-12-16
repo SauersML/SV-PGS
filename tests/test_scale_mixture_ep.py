@@ -1603,7 +1603,8 @@ def test_a_release_that_finds_no_value_is_taken_back_and_the_search_goes_on(monk
 
 
 @pytest.mark.parametrize(
-    "there, top, left", [(np.nan, 3.0, 0.0), (-5.0, 3.0, 0.0), (np.nan, -1.0, 0.0), (np.nan, np.nan, 3.0)], ids=["higher", "higher, with V", "lower", "no value"],
+    "there, top, left", [(np.nan, 3.0, 0.0), (-5.0, 3.0, 0.0), (np.nan, -1.0, 0.0), (2.0, -1.0, 0.0), (np.nan, np.nan, 3.0)],
+    ids=["higher", "higher, with V", "lower", "lower than where it landed", "no value"],
 )
 def test_a_step_to_another_hill_is_judged_at_its_top(monkeypatch, there, top, left):
     """The step promises 3 nats and lands two steps of x below the hill's top, where V has no value, or a low one. V at the top
@@ -1628,6 +1629,30 @@ def test_a_step_to_another_hill_is_judged_at_its_top(monkeypatch, there, top, le
     assert value(fit.hyperparameters) == (top if top > 0.0 else 0.0)
     assert fit.remaining_gain == left and fit.certified == (left == 0.0), fit.refusal
     assert len(solved) == 5
+
+
+@pytest.mark.parametrize("polished", [0.05, -0.02], ids=["rises", "falls"])
+def test_a_joint_trial_that_x_could_still_lift_is_judged_where_x_is_polished(monkeypatch, polished):
+    """The joint step promises .0576 and realizes -.008, but V can still move by .05 on x's way to its maximum there. Once x is
+    there, V is .05 higher than at the start, and the fit certifies there; or it is .02 lower, and the fit ends at the start."""
+    places = []
+
+    def value(hyperparameters):
+        places[:] = places or [hyperparameters.coefficients, hyperparameters.coefficients + 10.0]
+        known = [level for place, level in zip(places, (0.0, -0.008)) if np.array_equal(hyperparameters.coefficients, place)]
+        return known[0] if known else polished
+
+    def propose(place, *held):
+        started = np.array_equal(place.coefficients, places[0])
+        return (replace(place, coefficients=places[1]), 0.0576) if started else (place, 0.0)
+
+    # Solved in turn: the start, the joint target, the polish from it.
+    climb = lambda solves: (0.01, 1.0, 0.05) if solves == 2 else (0.0, 1.0)
+    start, fit, solved = _scripted_fit(monkeypatch, 0.0, value, propose, climb=climb)
+    np.testing.assert_array_equal(solved[1].coefficients, places[1])
+    end = solved[2] if polished > 0.0 else start
+    np.testing.assert_array_equal(fit.hyperparameters.coefficients, end.coefficients)
+    assert fit.certified == (polished > 0.0), fit.refusal
 
 
 def test_a_step_of_one_release_frees_one_block():
