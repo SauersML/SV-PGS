@@ -115,7 +115,7 @@ def test_a_seeded_fit_whose_fit_from_the_prior_makes_no_certified_progress_is_sc
         continued.append("starts" in keywords)
         return fit_empirical_bayes(**keywords)
 
-    def walking(prior, starts, oracle, working_bytes, tolerance):
+    def walking(prior, starts, oracle, working_bytes, tolerance, courses):
         # The start's solve, then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
         raise NoCertifiedProgress("the Newton-B step makes no certified progress at the EP fixed point (the test's)")

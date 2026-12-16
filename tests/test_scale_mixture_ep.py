@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pathlib
 import weakref
+from functools import partial
 from dataclasses import replace
 
 import numpy as np
@@ -2665,3 +2666,112 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
     np.testing.assert_array_equal(solved[-1], start.coefficients)
+
+
+def test_a_refused_release_is_on_the_fit_s_record(monkeypatch):
+    """The plan frees one penalty weight, and the move has no fixed point: the fit ends where it stood, and its course says
+    which weights were tried and which release was taken back."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
+    size, moved = start.coefficients.size, []
+
+    def fixed_points(hyperparameters):
+        moved.append(np.isfinite(hyperparameters[0].log_smoothing[0]))
+        return [None if moved[-1] else FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0,
+        )]
+
+    def step(_prior, hyperparameters, *arguments, held_edges, **keywords):
+        moves = 0 not in held_edges
+        weights = np.where((np.arange(start.log_smoothing.size) == 0) & moves, 0.0, np.inf)
+        return engine.HyperStep(
+            hyperparameters=replace(hyperparameters, log_smoothing=weights), evidence=3.0 if moves else 0.0, evidence_error=0.0,
+            smoothing_gradient=0.0, stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
+        )
+
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda *arguments: engine._State(
+        value=0.0, rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=0.0, decrement=0.0, polished=True,
+    ))
+    monkeypatch.setattr(engine, "hyper_step", step)
+    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
+        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size), total=np.eye(size),
+        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
+    ))
+    course = engine.Course()
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course])
+    assert course.tried == {block.name for block in prior.smoothing_blocks} and course.refused == {prior.smoothing_blocks[0].name}
+    assert sum(moved) == 1 and np.isposinf(fit.hyperparameters.log_smoothing[0])
+    np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
+
+
+def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
+    """An inner step is judged on the gradient along it, so the evidence can stand lower after it: here 3 nats lower, each
+    value certified to 0.001. The fit certifies there, and says that it ended 2.998 below a place it had."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    size, values = start.coefficients.size, {True: 5.0, False: 2.0}
+
+    def value(hyperparameters):
+        return values[np.array_equal(hyperparameters.coefficients, start.coefficients)]
+
+    def fixed_points(hyperparameters):
+        return [FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=0.0,
+        )]
+
+    def step(_prior, hyperparameters, *arguments, **keywords):
+        if value(hyperparameters) == values[True]:
+            raise FloatingPointError("no maximum here: x takes an inner step first")
+        return engine.HyperStep(
+            hyperparameters=hyperparameters, evidence=values[False], evidence_error=0.0, smoothing_gradient=0.0, stationarity_steps=np.zeros(0),
+            stationarity_errors=np.zeros(0), stationarity_gain=0.0,
+        )
+
+    slope = np.full(size, 0.1)
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda _prior, hyperparameters, *arguments: engine._State(
+        value=value(hyperparameters), rest=0.0, gradient=slope, fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=0.001, decrement=0.0, offset=0.0,
+    ))
+    monkeypatch.setattr(engine, "hyper_step", step)
+    monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: 0.5 * slope)
+    monkeypatch.setattr(engine, "_path_gain", lambda *arguments: (0.1, 0.0))
+    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
+        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=slope, total=np.eye(size),
+        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.5 * float(slope @ slope),
+    ))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.certified and fit.iterations == 1 and fit.fell == pytest.approx(2.998, abs=1e-12)
+
+
+def test_a_fit_can_certify_with_every_annotation_never_tried():
+    """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its
+    maximum, and here the fit certifies before that: its certificate is right about the place it reached and says nothing
+    about the annotations, which ``Course.tried`` tells apart from annotations that were tried and stayed out.
+    Rounding decides which of these eight problems end so, so one is enough."""
+
+    def fixed_points(prior, cavity, hyperparameters):
+        points = []
+        for model in hyperparameters:
+            moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
+            points.append(FixedPoint(
+                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+                precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
+                effective_effects=float(np.sum(cavity.precision * moments.variance)),
+            ))
+        return points
+
+    ended_so = []
+    for seed in range(19, 27):
+        prior, cavity = _problem(variant_count=150, seed=seed)
+        course = engine.Course()
+        (fit,) = fit_hyperparameters(
+            prior, [initial_hyperparameters(prior)], partial(fixed_points, prior, cavity), _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course],
+        )
+        infinite = {block.name for block, weight in zip(prior.smoothing_blocks, fit.hyperparameters.log_smoothing) if weight == np.inf}
+        annotations = {block.name for block in prior.smoothing_blocks if block.name.startswith("annotation")}
+        print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
+        ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
+    assert any(ended_so)
