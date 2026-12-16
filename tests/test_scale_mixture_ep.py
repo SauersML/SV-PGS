@@ -1393,43 +1393,87 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
     assert fit.prediction_move <= fit.prediction_tolerance
 
 
-@pytest.mark.parametrize("start_weights", [np.inf, 0.0], ids=["release", "edge"])
-def test_a_weights_move_that_no_fixed_point_judged_is_not_certified_away(start_weights):
-    """Normal means. The free fit moves a penalty weight away from its edge (from an edge start) or to it (from a finite
-    one). Where the oracle has no fixed point after such a move, its promised gain was never measured: the fit may end
-    where it stood, but not certified, and it says why."""
-    generator = np.random.default_rng(17)
-    count, nodes = 60, np.linspace(np.log(1e-5), 0.0, 12)
-    prior = scale_mixture_prior(
-        class_index=np.zeros(count, np.int64), log_variance_offset=np.log(generator.uniform(0.2, 1.0, count)),
-        annotation_design=np.zeros((count, 0)), annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
-    )
-    precision = generator.uniform(100.0, 900.0, count)
-    effect = np.where(generator.random(count) < 0.2, generator.normal(0.0, 0.5, count), 0.0)
-    cavity = Cavity(precision=precision, shift=precision * (effect + generator.standard_normal(count) / np.sqrt(precision)))
-    weights = np.full(len(prior.smoothing_blocks), start_weights)
-    edges = frozenset(int(block) for block in np.flatnonzero(np.isinf(weights)))
-    allowed = _restricted_prior(prior, edges)[1]
-    start = MixtureHyperparameters(coefficients=allowed @ (allowed.T @ initial_hyperparameters(prior).coefficients), log_smoothing=weights)
+def _scripted_fit(monkeypatch, weight, value, propose):
+    """A fit from one place, every penalty weight at ``weight``, whose hyper steps are ``propose``'s: given the place and the
+    blocks it may not free and may not move to their edge, the hyperparameters it moves to and the gain it promises. V is
+    ``value`` of the hyperparameters, None where they have no fixed point, known without error, and x is at its maximum
+    everywhere. Returns the start, the fit and the hyperparameters solved in turn."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), weight))
+    size, solved = start.coefficients.size, []
 
-    def solve(model):
-        moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
-        return FixedPoint(
-            cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
-            precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
-            effective_effects=float(np.sum(cavity.precision * moments.variance)),
+    def fixed_points(hyperparameters):
+        (asked,) = hyperparameters
+        solved.append(asked)
+        return [None if value(asked) is None else FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=0.0,
+        )]
+
+    def outer_state(_prior, hyperparameters, *arguments):
+        return engine._State(
+            value=value(hyperparameters), rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS,
+            error=0.0, decrement=0.0, offset=0.0,
         )
 
-    def moved(model):
-        return not np.array_equal(np.isinf(model.log_smoothing), np.isinf(weights))
+    def planned(_prior, hyperparameters, *arguments, held_edges, held_finite, **options):
+        target, promised = propose(hyperparameters, held_edges, held_finite)
+        return engine.HyperStep(
+            hyperparameters=target, evidence=value(hyperparameters) + promised, evidence_error=0.0, smoothing_gradient=0.0,
+            stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
+        )
 
-    (free,) = fit_hyperparameters(prior, [start], lambda models: [solve(model) for model in models], _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert free.certified and moved(free.hyperparameters)
-    (held,) = fit_hyperparameters(
-        prior, [start], lambda models: [None if moved(model) else solve(model) for model in models], _WORKING_BYTES, _EVIDENCE_TOLERANCE
-    )
-    assert held.unresolved and not moved(held.hyperparameters)
-    assert not held.certified and held.remaining_gain > _EVIDENCE_TOLERANCE and held.refusal
+    def newton(view, weights, coefficients, *arguments):
+        return engine._NewtonB(
+            view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size),
+            total=np.eye(size), eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
+        )
+
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", outer_state)
+    monkeypatch.setattr(engine, "hyper_step", planned)
+    monkeypatch.setattr(engine, "_newton_b", newton)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    return start, fit, solved
+
+
+@pytest.mark.parametrize("weight", [np.inf, 0.0], ids=["release", "edge"])
+@pytest.mark.parametrize(
+    "promised, there, left", [(3.0, None, 3.0), (-0.9, None, 0.0), (3.4, -0.5, 0.0)], ids=["unjudged", "unjudged loss", "judged and lost"],
+)
+def test_a_refused_move_of_a_weight_leaves_open_only_what_nothing_judged(monkeypatch, weight, promised, there, left):
+    """The plan moves one penalty weight away from its edge, or to it, and nothing else has a gain. Where that move has no
+    fixed point, its promised gain was never measured: the fit ends where it stood, but uncertified, with that gain left;
+    a promised loss takes nothing off. Where the move was measured and lost, the place without it is planned anew, and
+    nothing is left."""
+    moved = lambda hyperparameters: hyperparameters.log_smoothing[0] != weight
+
+    def propose(place, held_edges, held_finite):
+        if moved(place) or 0 in (held_edges if np.isinf(weight) else held_finite):
+            return place, 0.0
+        weights = place.log_smoothing.copy()
+        weights[0] = 0.0 if np.isinf(weight) else np.inf
+        return replace(place, log_smoothing=weights), promised
+
+    start, fit, solved = _scripted_fit(monkeypatch, weight, lambda hyperparameters: there if moved(hyperparameters) else 0.0, propose)
+    assert sum(map(moved, solved)) == 1 and not moved(fit.hyperparameters)
+    np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
+    assert fit.remaining_gain == left and fit.certified == (left == 0.0) and bool(fit.refusal) == (left > 0.0)
+
+
+def test_a_trial_refused_at_xs_maximum_is_solved_once(monkeypatch):
+    """x is at its maximum where the fit starts, so its polish would take no step. A joint step refused there was planned
+    and solved a second time, from the same place marked as polished."""
+    at_start = []
+
+    def value(hyperparameters):
+        at_start[:] = at_start or [hyperparameters.coefficients]
+        return 0.0 if np.array_equal(hyperparameters.coefficients, at_start[0]) else -1.0
+
+    start, fit, solved = _scripted_fit(monkeypatch, 0.0, value, lambda place, *held: (replace(place, coefficients=place.coefficients + 1.0), 3.0))
+    assert sum(not np.array_equal(asked.coefficients, start.coefficients) for asked in solved) == 1
+    np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
+    assert not fit.certified and fit.remaining_gain > _EVIDENCE_TOLERANCE
 
 
 @pytest.mark.xfail(strict=True, reason=_FLAT_REASON)
