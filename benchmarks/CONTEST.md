@@ -59,7 +59,7 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 
   `contest_tuning.csv` has the value of every setting on every tuning trait, with the commit that made it: `python -m benchmarks.contest fit --cohort COHORT --out OUT --traits '*_h0.05_s5' '*_h0.05_s6' --methods METHOD --limit 3600`, with the setting's option added to that method's call in `rivals.py` or `methods.R`.
 - **0 to 4** give the working table. SV-PGS's prior was developed on them and may be changed because of it, so that table is no evidence of a win.
-- **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed; `fit` refuses them without `--final`. If SV-PGS changes after that, the next final table takes the next five seeds.
+- **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed; `fit` refuses them without `--final`. If SV-PGS changes after that, the next final table takes the next five seeds. Every final table that was drawn is reported, the lost ones too.
 
 ## Sizes
 
@@ -81,10 +81,12 @@ The time limit is two hours for one fit at 10,000 training people, on 8 cores. A
 Fixed on 16 December 2026, before any trait of its seeds was drawn.
 
 - **What:** seeds 10 to 14, all ten scenarios, true genotypes, records `all`. There are three comparisons: heritability 5% with 10,000 training people, and 0.7% and 5% with 100,000.
-- **When:** once, after SV-PGS's commit is fixed. Nobody who works on SV-PGS sees a trait or a result of these seeds before every method has been fitted.
+- **When:** once, after SV-PGS's commit is fixed. Nobody who works on SV-PGS sees a trait or a result of these seeds before every method has been fitted. The traits go into a cohort folder of their own, which only these fits read.
+- **Limits:** two hours and 8 cores for a fit at 10,000 people. For 100,000 people the time limit, the cores, the memory and the type of processor are still open. They are measured on seeds 5 and 6 and written here before a trait of seeds 10 to 14 is drawn, and they are the same for every method.
 - **Ahead** of a method in one comparison: SV-PGS finished every fit, the method did too, and the 95% interval of the pooled paired difference lies wholly on SV-PGS's side. If the method did not finish every fit, SV-PGS can only be called ahead on the fits it finished, with their number.
 - **Behind:** the interval lies wholly on the other side, or SV-PGS left a scenario unfinished. **Level:** anything else.
 - The table prints the interval and what is unfinished. These words are applied to it by the rules above.
+- **Ran properly:** in at least 80% of the comparison's fits the method finished with a score that differs between people. A method below that is named as "did not run properly", with its count, and nobody is called ahead of it.
 - **Most accurate** in a comparison: ahead of every method that ran properly there. It has to hold for all of them at once, so the number of methods needs no correction. If it fails for one, the table names that one and nothing is claimed over all.
 - **Gene expression** is a comparison of its own by the same rules. Its final genes are the next ten of each fifth in the order of their Ensembl ids, because the first fifty are looked at earlier.
 - Single scenarios, the measured genotypes, the gain from structural variants, time and memory are reported and carry no claim.
