@@ -24,7 +24,7 @@ metric W = diag(omega).
 
 **Ascent** (``SiteAscent``). Solving at the current sites and rebuilding them there is a natural-gradient step on L of
 length one. The quadratic is not a bound, so the step can overshoot: L is evaluated at every solve, and a step that
-lowers it is retaken from where it began at half the length. Fixed points are L's own whatever the lengths taken.
+lowers it is retaken, shorter, from where it began. Fixed points are L's own whatever the lengths taken.
 
 **The covariates.** Given beta, q(alpha | beta) = N((C'WC)^+ C'W (z - X beta), (C'WC)^+), which profiling alpha by the
 projector H of W^1/2 C does, and the covariates add k/2 log(2 pi) - 1/2 log pdet(C'WC) (``covariate_evidence``, k the
@@ -191,7 +191,13 @@ class BernoulliSites:
 class SiteAscent:
     """The site updates of one solve (module docstring), for any solver that can put back an earlier state.
 
-    ``bound`` is L at the last accepted solution and ``pending`` the gain its new sites could still bring."""
+    ``bound`` is L at the last accepted solution and ``pending`` the gain left there: the smaller of its new sites' bound
+    (``BernoulliSites.updated``) and the gain the last step predicted, over its length.
+
+    **The length.** A step of length t starts at L and its quadratic objective ends P above it. That objective's slope
+    along the step is 2 P at its start, so the parabola through L's start, that slope and L's realized rise D has its
+    vertex at the fraction P / (2 P - D) of the step, which is the next step's length, at most one: a step that realizes
+    its prediction keeps its length, and one that falls short, or lowers L and is retaken, is shortened."""
 
     tolerance: float
     bound: float = -np.inf
@@ -210,18 +216,20 @@ class SiteAscent:
         bound = value + float(np.sum(correction))
         if not np.isfinite(bound):
             raise FloatingPointError("a binary model's objective is not finite.")
-        if remaining + self.pending <= self.tolerance and bound >= self.bound - rounding:
+        predicted, rise = value - self.bound, bound - self.bound
+        self.pending = min(self.pending, max(predicted, 0.0) / self._length)
+        if remaining + self.pending <= self.tolerance and rise >= -rounding:
             self.bound = bound
             return None
-        if bound > self.bound:
-            self.bound, self._length = bound, 1.0
-            self._taken = snapshot(), sites, proposal, correction
-            return proposal
-        self._length *= 0.5
-        if self._taken is None or self._length < _EPSILON:
+        if self._taken is not None:
+            self._length = min(1.0, self._length * predicted / (2.0 * predicted - rise)) if rise < 2.0 * predicted else 1.0
+        if rise > 0.0:
+            self.bound, self._taken = bound, (snapshot(), sites, proposal, correction)
+        elif self._taken is None or not self._length > _EPSILON:
             raise FloatingPointError("no length of a binary model's site update raises its objective.")
-        state, base, proposal, correction = self._taken
-        restore(state)
+        else:
+            restore(self._taken[0])
+        _state, base, proposal, correction = self._taken
         return base.toward(proposal, correction, self._length)
 
 

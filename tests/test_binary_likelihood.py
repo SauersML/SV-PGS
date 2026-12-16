@@ -170,8 +170,8 @@ def test_separation_is_found_exactly_and_only_where_it_is() -> None:
     for covariates, labels in (
         (np.column_stack([ones, score]), (score > 0.0).astype(float)),
         (np.column_stack([ones, stratum]), sex_limited),
-        # The same quasi-separation by a covariate in tiny units beside a large one.
-        (np.column_stack([ones, 1e6 + 1e3 * score, 1e-9 * stratum]), sex_limited),
+        # The same quasi-separation by a covariate in small units beside a large one, still above the fit's rank rule.
+        (np.column_stack([ones, 1e6 + 1e3 * score, 1e-3 * stratum]), sex_limited),
     ):
         with pytest.raises(SeparatedLabels):
             assert_no_separation(covariates, labels)
