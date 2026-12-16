@@ -1,7 +1,7 @@
 """Reserve each job once against its run's immutable budget plan, at most $3,000.
 
 The ledger is the run's own (submit.sh: svpgs/<RUN_ID>/budget), so runs do not share it: nothing here limits what several
-runs cost together. round.py caps a round (spend_cap_usd) and spend.py adds up every run's jobs.
+runs cost together. round.py --follow stops submitting at a round's spend_cap_usd, and spend.py adds up every run's jobs.
 
 No cloud client library is needed on the submission host. Reservations use GCS generation
 preconditions, so two launchers cannot spend the same slot. A failed submission retains its

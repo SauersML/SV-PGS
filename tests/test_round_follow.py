@@ -64,7 +64,7 @@ def _submitted(fake: Path) -> list:
 def _round(tmp_path: Path, **changes):
     repository, commit = _repository(tmp_path / "repo")
     fake = _bucket(tmp_path, repository, "l")
-    plan = planner.build(planner.read_spec(_spec(commit, count=1, **changes)), *planner.read_timeline("budget"), planner.Gcloud(BUCKET, True), repository)
+    plan = planner.build(planner.read_spec(_spec(commit, count=1, **changes)), planner.Gcloud(BUCKET, True), repository)
     return plan, fake
 
 
@@ -416,10 +416,10 @@ def test_a_pair_eb_fitted_no_genetic_signal_in_is_marked_and_not_merged(tmp_path
 
 def test_a_gpu_job_s_attempt_is_capped_and_the_cap_is_within_the_slot(tmp_path) -> None:
     repository, commit = _repository(tmp_path / "repo")
-    plan = planner.build(planner.read_spec(_spec(commit, count=1)), *planner.read_timeline("budget"), None, repository)
+    plan = planner.build(planner.read_spec(_spec(commit, count=1)), None, repository)
     assert all(entry["environment"]["MAX_RUN_HOURS"] == "8" for entry in plan.jobs)
     assert "MAX_RUN_HOURS" not in plan.finishes[0]["environment"]
-    plan = planner.build(planner.read_spec(_spec(commit, count=1, max_run_hours=None)), *planner.read_timeline("budget"), None, repository)
+    plan = planner.build(planner.read_spec(_spec(commit, count=1, max_run_hours=None)), None, repository)
     assert not any("MAX_RUN_HOURS" in entry["environment"] for entry in plan.jobs)
     for wrong in (0, 2.5, 100, True):
         with pytest.raises(planner.RoundError, match="max_run_hours"):

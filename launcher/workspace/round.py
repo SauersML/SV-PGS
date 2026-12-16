@@ -2,15 +2,13 @@
 the plan printed first. Never launched by an agent: launching is the user's decision, and only --execute changes
 anything (it stages, writes and submits); without it the command only reads, and with --offline not even that.
 
-    python3 launcher/workspace/round.py ROUND.json [--timeline budget|today|projected|TIMELINE.json] [--offline]
+    python3 launcher/workspace/round.py ROUND.json [--offline]
     python3 launcher/workspace/round.py ROUND.json --execute
     python3 launcher/workspace/round.py ROUND.json --follow [--execute] [--watch MINUTES]
 
 From one spec (ROUND.json, below) it prints first what it will do: the runs, the steps each takes from its base run
-and the ones its job makes, the jobs with each one's environment, the minutes of each phase of a job on a timeline (the
-round's budget, today's, the owners' projections or a measured one), the round's wall clock, its dollars
-(launcher/workspace/round_cost.py's projection against today's layout), and the checks it made and will make before it
-submits anything. A check marked FAIL stops --execute before it changes anything.
+and the ones its job makes, the jobs with each one's environment, the most the fit jobs can cost, and the checks it made
+and will make before it submits anything. A check marked FAIL stops --execute before it changes anything.
 
 What a round uses:
 - One staged source, svpgs/_rounds/<round>/ in the ops bucket: the commit's tree (git archive), the digests of its
@@ -20,18 +18,18 @@ What a round uses:
   whose base the run is.
 - The steps before the fit (samples .. direct_sv) from each trait's base run, where their keys hold, through BASE_RUN
   (run_mirror's bases: the job restores them from the base's mirror and its push names the base, so no copy is made and
-  the base must be kept as long as the run is). A step's key is its code, its upstream steps' keys and its inputs, the run config's (``workspace_pipeline._run_step``). A run's
-  config is its base run's, but for its marker directory and the keys only the fit and later steps read
-  (CONFIG_OVERRIDES), so the inputs hold; the code is compared between the base's staged source and the commit, by
-  file where the trees' sv_pgs are the same and otherwise by the commit's launcher/workspace/step_codes.py; a step whose
-  code differs, or that reads such a step, is the job's to make. The config names the base's source (accept_steps_from), so a record made before the key's formula changed is still taken where that source
-  made it from these inputs with this code.
-- Each arm's empirical Bayes started from its own arm's saved model of the trait in the trait's warm_from runs (the
-  live round's, by default its base run; warm_seeds): the config
-  names run/fit*/models/{arm}/{trait} of each such run, the same patterns for both arms of a trait so their fit keys
-  agree. The plan reads each model's model.json (names and digests, no values) and says per arm whether it starts warm
-  and from which model, or cold and why; a trait whose two arms would start unlike (one warm, one cold) fails the plan,
-  since the comparison's difference must be the data's, not the starts'.
+  the base must be kept as long as the run is). A step's key is its code, its upstream steps' keys and its inputs, the
+  run config's (``workspace_pipeline._run_step``). A run's config is its base run's, but for its marker directory and
+  the keys only the fit and later steps read (CONFIG_OVERRIDES), so the inputs hold; the code is compared between the
+  base's staged source and the commit, by file where the trees' sv_pgs are the same and otherwise by the commit's
+  launcher/workspace/step_codes.py; a step whose code differs, or that reads such a step, is the job's to make. The
+  config names the base's source (accept_steps_from), so a record made before the key's formula changed is still taken
+  where that source made it from these inputs with this code.
+- Each arm's empirical Bayes started from its own arm's saved model of the trait in the trait's warm_from runs (by
+  default its base run; warm_seeds): the config names run/fit*/models/{arm}/{trait} of each such run, the same patterns
+  for both arms of a trait so their fit keys agree. The plan reads each model's model.json (names and digests, no
+  values) and says per arm whether it starts warm and from which model, or cold and why; a trait whose two arms would
+  start unlike (one warm, one cold) fails the plan, since the comparison's difference must be the data's, not the starts'.
 - Every job: SHARED_RUNTIME=1, Spot with MAX_RETRIES 3 under the job templates' RETRY_TASK lifecycle (a retry only when
   the VM went away), unless the spec says otherwise; a GPU job's attempts capped at max_run_hours.
 - A fit job's shape: one A100 on four local SSDs (ONE_GPU) unless the spec names another. No arm has run on one GPU
@@ -42,35 +40,40 @@ One run and one fit job per trait and arm (FIT_ARMS). Each job scores its own ar
 the run on its VM (PARTNER_RUN), minutes after its fit. A merge job on CPUs (submit.sh merge) is submitted by --follow
 only where both fit jobs have ended, neither run holds the round's last step and each holds its arm's handoff, in the
 run that got further.
---follow also resubmits a job that failed where the next can resume from the mirror (Follower, RESUBMITTED): after preemptions that used up Batch's retries, an attempt's time
-cap with new restart units or steps on the mirror, and once each a VM that stopped answering, a push that kept failing,
-an unreachable GPU, a failed restore or last push. It never resubmits the driver's own error (an out-of-memory error
-fails the same way on the round's code), a time cap with nothing saved (stuck), a deleted job, more than
-max_resubmissions times for one planned job, or once the round's jobs have cost spend_cap_usd. Each resubmission is the
-job's command and environment on a free budget slot of its run like its own (train-3, ...), recorded under the round's
-staging (follow/chains) before it is submitted. With --watch it looks again every so many minutes until the round has
-ended (every job SUCCEEDED or ended failed, nothing waiting); a follow/STOP object or TERM stops it, one follower holds a
-round (follow/lease.json and a lock on its machine), and every action goes to its log (--state's <round>.log, copied to
-follow/follow.log). launcher/workspace/follow.sh runs it detached on the workspace app, and starts it again when the
-app restarts.
+--follow also resubmits a job that failed where the next can resume from the mirror (Follower, RESUBMITTED): after
+preemptions that used up Batch's retries, an attempt's time cap with new restart units or steps on the mirror, and once
+each a VM that stopped answering, a push that kept failing, an unreachable GPU, a failed restore or last push. It never
+resubmits the driver's own error (an out-of-memory error fails the same way on the round's code), a time cap with
+nothing saved (stuck), a deleted job, more than max_resubmissions times for one planned job, or once the round's jobs
+have cost spend_cap_usd. Each resubmission is the job's command and environment on a free budget slot of its run like
+its own (train-3, ...), recorded under the round's staging (follow/chains) before it is submitted. With --watch it looks
+again every so many minutes until the round has ended (every job SUCCEEDED or ended failed, nothing waiting); a
+follow/STOP object or TERM stops it, one follower holds a round (follow/lease.json and a lock on its machine), and every
+action goes to its log (--state's <round>.log, copied to follow/follow.log). launcher/workspace/follow.sh runs it
+detached on the workspace app, and starts it again when the app restarts.
 
 ROUND.json:
-  {"round": "r7", "source_commit": "<sha>",
-   "traits": [{"name": "ldl_cholesterol", "code": "l", "base_run": "aou-wl5"}, ...],
-   "canaries": ["l:snv_indel", "l:with_sv"]}
-  and optionally "arms", "run_prefix" (aou-<round>), the fit's "machine_type", "gpu_type", "gpu_count",
-  "run_disk_type" and "run_disk_gb" (ONE_GPU's; a named A2's GPUs from its name), "provisioning_model" (SPOT), "max_retries" (3 on Spot, else 0),
-  "through" (report, or export), "fit_slot" (train-1), "merge_slot" (train-2), "hourly_usd" (the budget
-  guard's rate; the priced rate rounded up), "env_from" (the first trait's base run), "config" (CONFIG_OVERRIDES' keys), "merge_cpu_machine_type" (a merge job's; CPU_MERGE's), "warm_start" (true: each arm from its own earlier model; false: every arm
-  cold), "max_run_hours" (8: a GPU job's attempt's cap, submit.sh's MAX_RUN_HOURS; null for the slot's),
-  "max_resubmissions" (4) and "spend_cap_usd" (three times the round's projected dollars). A trait may carry its own machine_type, gpu_type, gpu_count, run_disk_type and run_disk_gb, as a trait whose
-  codes outgrow one A100-40 does, and its "warm_from", the runs whose saved models start its arms (its base_run; name
-  both runs of a live pair, such as ["aou-wl5", "aou-wl1"], while their merge has not put both arms in one); a canary
-  is TRAIT:ARM, by the trait's code or name.
+  {"round": "r7", "source_commit": "<sha>", "spend_cap_usd": 100,
+   "traits": [{"name": "ldl_cholesterol", "code": "l", "base_run": "aou-wl5"}, ...]}
+"spend_cap_usd" is the round's cost in dollars at which --follow stops submitting jobs. Each of these may be added:
+  canaries            the arms that try the round's shape first, TRAIT:ARM by the trait's code or name, such as "l:with_sv"
+  arms, run_prefix    both arms; aou-<round>
+  machine_type, gpu_type, gpu_count, run_disk_type, run_disk_gb   a fit job's shape (ONE_GPU; a named A2's GPUs from its name)
+  provisioning_model, max_retries   SPOT; 3 on Spot, else 0
+  max_run_hours       8: the cap of a GPU job's attempt (submit.sh's MAX_RUN_HOURS); null for the budget slot's
+  max_resubmissions   4: the jobs --follow submits for one planned job after it
+  through             report (or export)
+  fit_slot, merge_slot, hourly_usd   train-1; train-2; the budget guard's rate, by default the priced one rounded up
+  env_from            the run whose env.tar is copied: the first trait's base run
+  config              CONFIG_OVERRIDES' keys, for every run
+  merge_cpu_machine_type   a merge job's machine (CPU_MERGE's)
+  warm_start          true: each arm from its own earlier model; false: every arm cold
+A trait may carry its own shape, as one whose codes outgrow one A100-40 does, and its "warm_from", the runs whose saved
+models start its arms (its base_run; name both runs of a pair, such as ["aou-wl5", "aou-wl1"], while neither holds both arms).
 The workspace's own settings come from the environment, as for submit.sh (WORKSPACE_ENVIRONMENT).
 
-Standard library only, Python 3.8 or later (the workspace app's python3). It prints names, sizes, minutes and dollars,
-never a value of the data.
+Standard library only, Python 3.8 or later (the workspace app's python3). It prints names, sizes and dollars, never a
+value of the data.
 """
 from __future__ import annotations
 
@@ -94,9 +97,8 @@ import zipfile
 from pathlib import Path
 
 try:
-    from launcher.workspace import round_cost, spend
+    from launcher.workspace import spend
 except ImportError:  # run as a script, from its own directory
-    import round_cost
     import spend
 
 HERE = Path(__file__).resolve().parent
@@ -153,6 +155,8 @@ BASES = ".bases"
 LOCAL_SSD_GB = 375
 UV_EXTRAS = "--extra gpu"
 """A fit job's extras, which key its shared runtime (run_step.sh.template); a CPU job has none."""
+GPU_TYPES = {"a2-highgpu": "nvidia-tesla-a100", "a2-ultragpu": "nvidia-a100-80gb"}
+"""The GPU of each family of A2 machines."""
 ONE_GPU = {"machine_type": "a2-highgpu-1g", "gpu_type": "nvidia-tesla-a100", "gpu_count": 1, "run_disk_type": "local-ssd", "run_disk_gb": 4 * LOCAL_SSD_GB}
 """A fit job's shape by default: every logged arm's resident codes, 16.6-29.6 GB [real],
 fit one A100-40 beside the fit's own ~4 GB, and the fused sweep is one serial chain that a second device only shards.
@@ -163,49 +167,7 @@ CPU_MERGE = {"machine_type": "n2d-standard-16", "run_disk_type": "pd-balanced", 
 """A merge job's shape (submit.sh merge, on the store job's CPU template): it restores no store, only
 what finishing reads (the steps' records, the cohort and both arms' parts), so a small disk; 16 vCPUs for the report
 is a choice, not a measurement."""
-
-PHASES = (
-    ("start", "queue, boot and environment", "ag-infra"),
-    ("restore", "the run restored from its mirror and its base's", "ag-infra, ag-share"),
-    ("store_digest", "the store's content digest", "ag-setup, ag-resume"),
-    ("fit_setup", "the fit's set-up before Stage 0", "ag-setup"),
-    ("stage0", "Stage 0", "ag-stage0"),
-    ("band_fill", "the band, far field, moment starts and resident fill", "ag-fill, ag-stage0"),
-    ("eb", "empirical Bayes", "ag-sweep, ag-eb, ag-curv, ag-prior, ag-recover"),
-    ("score", "the job's scoring and effects of its own arm", "ag-score"),
-)
-"""A fit job's phases in order: (name, what, the owners of its minutes, shown beside them)."""
-FINISH = ("finish", "the later arm's job finishing the run on its VM", "ag-score")
-PREEMPTION = ("preemption", "what one preemption of the slowest job adds", "ag-restart, ag-resume")
-TIMELINES = {
-    # [real] The whole-genome rounds' minutes: restore 17 is 547 GB on pd-balanced; Stage 0 43-50 earlier, 65-73 in
-    # the live round; band 9-14, moment starts 25+ and fill ~20; a preemption restarts the arm. No job of those rounds
-    # scored its own arm or finished the run, so score and finish are projected's.
-    "today": {
-        "start": (10, 10), "restore": (17, 17), "store_digest": (12, 12), "fit_setup": (5, 5), "stage0": (43, 73),
-        "band_fill": (54, 59), "eb": (60, 300), "score": (4, 10), "finish": (3, 4), "preemption": (90, 90),
-    },
-    # The round's budget for its slowest arm. Score and report take 15: each arm scores its own held-out
-    # rows in its job (10) and the later one finishes the run (5).
-    "budget": {
-        "start": (5, 5), "restore": (8, 8), "store_digest": (0, 0), "fit_setup": (1, 1), "stage0": (8, 8),
-        "band_fill": (10, 10), "eb": (75, 75), "score": (10, 10), "finish": (5, 5), "preemption": (10, 10),
-    },
-    # The owners' projections, not run on a GPU or on Batch: restore 6.5-8.5 is the whole store on local SSD; digest 0
-    # with restore receipts; set-up 0.5 with the identity calls run at once, 5 without; band 0.2 and fill 0-20 (20
-    # without the Stage 0 tee); the arm's own scoring 3-8 and effects 1-2 in its job, then 3-4 to push, adopt the other
-    # arm's parts, finish and push again.
-    "projected": {
-        "start": (6, 9.5), "restore": (6.5, 8.5), "store_digest": (0, 0), "fit_setup": (0.5, 5), "stage0": (2.5, 4),
-        "band_fill": (0.2, 20.2), "eb": (2, 28), "score": (4, 10), "finish": (3, 4), "preemption": (16.5, 24),
-    },
-}
-"""Each phase's minutes (low, high) by timeline; a TIMELINE.json of the same form (a measured profile's) may replace one.
-score is the fit job's own scoring; finish, bringing the two arms to the report on the later arm's VM."""
-TARGET_MINUTES = 150
-"""The round's wall clock goal, submission to every report (2.5 h), one preemption's minutes within it."""
 SHAPE_KEYS = ("machine_type", "gpu_type", "gpu_count", "run_disk_type", "run_disk_gb")
-
 
 
 class RoundError(ValueError):
@@ -292,7 +254,7 @@ def read_spec(raw: dict) -> dict:
     if isinstance(spec["machine_type"], str):
         matched = re.fullmatch(r"a2-\w+-(\d+)g", spec["machine_type"])
         spec.setdefault("gpu_count", int(matched.group(1)) if matched else ONE_GPU["gpu_count"])
-        spec.setdefault("gpu_type", round_cost.GPU_TYPE.get(spec["machine_type"].rsplit("-", 1)[0], ONE_GPU["gpu_type"]))
+        spec.setdefault("gpu_type", GPU_TYPES.get(spec["machine_type"].rsplit("-", 1)[0], ONE_GPU["gpu_type"]))
     for key in SHAPE_KEYS:
         spec.setdefault(key, ONE_GPU[key])
     _shape(spec, "the round")
@@ -336,9 +298,9 @@ def read_spec(raw: dict) -> dict:
     spec.setdefault("max_resubmissions", 4)
     if isinstance(spec["max_resubmissions"], bool) or not isinstance(spec["max_resubmissions"], int) or not 0 <= spec["max_resubmissions"] <= 8:
         raise RoundError("max_resubmissions is 0 to 8: the jobs --follow submits for one planned job after it")
-    spec.setdefault("spend_cap_usd", None)
-    if spec["spend_cap_usd"] is not None and (isinstance(spec["spend_cap_usd"], bool) or not isinstance(spec["spend_cap_usd"], (int, float)) or not 0 < spec["spend_cap_usd"] <= 3000):
-        raise RoundError("spend_cap_usd is the round's dollars past which --follow submits nothing, up to the study's $3,000")
+    cap = spec.get("spend_cap_usd")
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 < cap <= 3000:
+        raise RoundError("spend_cap_usd is needed: the round's cost in dollars at which --follow stops submitting jobs, up to the study's $3,000")
     spec.setdefault("max_run_hours", 8)
     if spec["max_run_hours"] is not None and (isinstance(spec["max_run_hours"], bool) or not isinstance(spec["max_run_hours"], int) or not 1 <= spec["max_run_hours"] <= 72):
         raise RoundError("max_run_hours is 1 to 72 whole hours, a GPU job's attempt's cap (submit.sh's MAX_RUN_HOURS), or null for the budget slot's")
@@ -361,20 +323,8 @@ def shape_of(spec: dict, trait: dict, arm: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Timelines and prices
+# Prices
 # ---------------------------------------------------------------------------
-def read_timeline(name: str) -> tuple:
-    """A timeline by name or from a JSON file of {phase: [low, high]}: (its label, its minutes)."""
-    if name in TIMELINES:
-        return name, TIMELINES[name]
-    raw = json.loads(Path(name).read_text(encoding="utf-8"))
-    phases = [phase for phase, _what, _owner in PHASES] + [FINISH[0], PREEMPTION[0]]
-    missing = sorted(set(phases) - set(raw))
-    if missing:
-        raise RoundError(f"the timeline {name} lacks {missing}")
-    return Path(name).name, {phase: (float(raw[phase][0]), float(raw[phase][1])) for phase in phases}
-
-
 def hourly(machine: str, model: str, disk_type: str, disk_gb: int) -> float:
     rate, unpriced = spend.usd_per_hour(machine, model, [{"type": disk_type, "sizeGb": disk_gb}])
     if rate is None or unpriced:
@@ -824,8 +774,8 @@ class Plan:
     each trait's finish by the later arm's job and its CPU merge job for --follow (``finishes``); the checks and
     the notes."""
 
-    def __init__(self, spec: dict, timeline_label: str, timeline: dict) -> None:
-        self.spec, self.timeline_label, self.timeline = spec, timeline_label, timeline
+    def __init__(self, spec: dict) -> None:
+        self.spec = spec
         self.staging = f"{ROUNDS}/{spec['round']}"
         self.work = Path(tempfile.mkdtemp(prefix="round-"))
         self.files: dict = {}
@@ -866,9 +816,9 @@ def _job(run_id: str, slot: str, command: str, environment: dict) -> dict:
     return {"name": f"svpgs-{run_id}-{slot}", "run_id": run_id, "command": command, "environment": environment, "rate": rate}
 
 
-def build(spec: dict, timeline_label: str, timeline: dict, cloud, repository: Path) -> Plan:
+def build(spec: dict, cloud, repository: Path) -> Plan:
     """The round's plan, with every check that reads (the bucket's, unless ``cloud`` is None: --offline)."""
-    plan = Plan(spec, timeline_label, timeline)
+    plan = Plan(spec)
     commit = plan.work / "source"
     try:
         plan.files = commit_tree(repository, spec["source_commit"], commit)
@@ -989,65 +939,28 @@ def build(spec: dict, timeline_label: str, timeline: dict, cloud, repository: Pa
             first["environment"]["PARTNER_RUN"], second["environment"]["PARTNER_RUN"] = second["run_id"], first["run_id"]
             environment = job_environment(spec, first["run_id"], spec["merge_slot"], shape, plan.staging, first["environment"].get("BASE_RUN"), gpu=False, PARTNER_RUN=second["run_id"])
             plan.finishes.append(dict(_job(first["run_id"], spec["merge_slot"], "merge", environment), after=[first["name"], second["name"]],
-                                      runs=[first["run_id"], second["run_id"]], trait=spec["traits"][len(plan.finishes)]["name"],
-                                      finisher=max(first, second, key=lambda entry: entry["rate"])))
+                                      runs=[first["run_id"], second["run_id"]], trait=spec["traits"][len(plan.finishes)]["name"]))
     return plan
-
-
-def projection(plan: Plan) -> dict:
-    """The round's minutes on the plan's timeline: a fit job's phases at the slowest arm's minutes, the run's finish after
-    the slowest arm, and the wall clock without and with one preemption."""
-    job = tuple(sum(plan.timeline[phase][end] for phase, _what, _owner in PHASES) for end in (0, 1))
-    after = plan.timeline[FINISH[0]] if plan.finishes else (0, 0)
-    preemption = plan.timeline[PREEMPTION[0]]
-    wall = (job[0] + after[0], job[1] + after[1])
-    return {"job": job, "finish": after, "wall": wall, "wall_preempted": (wall[0] + preemption[0], wall[1] + preemption[1])}
-
-
-def cost_jobs(plan: Plan, end: int) -> list:
-    """The plan's jobs for round_cost.project, at the low (0) or high (1) end of each phase. A trait's in-job finish is a
-    merge of its own, minutes on the dearer of its arms' machines after both. The CPU merge jobs, submitted only where no
-    arm's job finished its run, are left out."""
-    def job(name: str, environment: dict, trait: str, kind: str, minutes: dict, after: list) -> dict:
-        return {"name": name, "trait": trait, "kind": kind, "machine": environment["MACHINE_TYPE"], "model": environment["PROVISIONING_MODEL"],
-                "disk": {"type": environment["RUN_DISK_TYPE"], "sizeGb": int(environment["RUN_DISK_GB"])}, "minutes": minutes, "after": after}
-
-    minutes = {phase: plan.timeline[phase][end] for phase, _what, _owner in PHASES}
-    return [
-        *(job(entry["name"], entry["environment"], run["trait"], "fit", minutes, []) for entry, run in zip(plan.jobs, plan.runs)),
-        *(job(f"svpgs-{entry['run_id']}-finish", entry["finisher"]["environment"], entry["trait"], "merge", {"merge": plan.timeline[FINISH[0]][end]}, entry["after"])
-          for entry in plan.finishes),
-    ]
 
 
 def _shown(environment: dict) -> str:
     return " ".join(f"{name}='{value}'" if " " in value or not value else f"{name}={value}" for name, value in environment.items())
 
 
-def _span(pair, digits: int = 0) -> str:
-    low, high = pair
-    shown = f"{low:.{digits}f}", f"{high:.{digits}f}"
-    return shown[0] if shown[0] == shown[1] else f"{shown[0]}-{shown[1]}"
-
-
-def _digits(pair) -> int:
-    return 1 if pair[0] % 1 or pair[1] % 1 else 0
-
-
-def dollars(plan: Plan) -> list:
-    """The round's dollars: round_cost.py's projection at the high end of each phase (its expected preemptions, $ by
-    phase, and per arm, merge, trait and round against today's layout for the same traits with the target of a fifth),
-    with the low end's round."""
-    per_hour = round_cost.PREEMPTIONS_PER_HOUR
-    high, low = (round_cost.project(cost_jobs(plan, end), per_hour) for end in (1, 0))
-    today = round_cost.project(round_cost.layout_today([trait["name"] for trait in plan.spec["traits"]]), per_hour)
-    return [f"dollars (launcher/workspace/round_cost.py, every job at the high end of each phase; at the low end the round is ${low['usd']:.2f}):",
-            *("  " + line if line else "" for line in round_cost.report(high, per_hour, today).splitlines())]
+def dollars(plan: Plan) -> str:
+    """The most the round's fit jobs can cost, each attempt of each one running to its time cap, and the spend cap."""
+    spec = plan.spec
+    price = f"dollars (VM and disk time at launcher/workspace/spend.py's list prices): the {len(plan.jobs)} fit jobs cost "
+    if spec["max_run_hours"]:
+        most = sum(entry["rate"] for entry in plan.jobs) * spec["max_run_hours"] * (1 + spec["max_retries"])
+        price += f"at most ${most:.2f}, every job taking {1 + spec['max_retries']} attempts of {spec['max_run_hours']} h"
+    else:
+        price += "at most their budget slots (max_run_hours null)"
+    return f"{price}; --follow submits no job once the round has cost ${spec['spend_cap_usd']:.2f} (spend_cap_usd)"
 
 
 def render(plan: Plan) -> str:
     spec = plan.spec
-    projected = projection(plan)
     shapes = [run["shape"] for run in plan.runs]
     usual = max(shapes, key=shapes.count)
     lines = [
@@ -1085,23 +998,7 @@ def render(plan: Plan) -> str:
     if plan.finishes:
         lines.append("  each trait: the later of its two arms' jobs finishes the run on its VM (PARTNER_RUN); --follow submits its CPU merge job only "
                      "where both jobs have ended, neither run holds the last step and each holds its arm's handoff")
-    owners = {phase: owner for phase, _what, owner in (*PHASES, FINISH, PREEMPTION)}
-    budget = {phase: high for phase, (_low, high) in TIMELINES["budget"].items() if phase != PREEMPTION[0]}
-
-    def row(phase: str, pair, note: str = "", label: str = "") -> str:
-        over = f"over its budget of {budget[phase]:g}" if phase in budget and pair[1] > budget[phase] else ""
-        shown = f"  {label or phase:<14} {_span(pair, _digits(pair)):>11}  {owners.get(phase, ''):<46} {'; '.join(part for part in (note, over) if part)}"
-        return shown.rstrip()
-
-    lines += ["", f"minutes per phase, slowest fit job, timeline {plan.timeline_label}:", f"  {'phase':<14} {'minutes':>11}  {'owner':<46} note"]
-    lines += [row(phase, plan.timeline[phase]) for phase, _what, _owner in PHASES]
-    lines.append(f"  {'fit job':<14} {_span(projected['job'], _digits(projected['job'])):>11}")
-    if plan.finishes:
-        lines.append(row(FINISH[0], projected["finish"], "on the later arm's VM, after its fit"))
-    verdict = "met" if projected["wall"][1] <= TARGET_MINUTES else "not met" if projected["wall"][0] > TARGET_MINUTES else "met at the low end only"
-    lines.append(f"  {'round':<14} {_span(projected['wall'], _digits(projected['wall'])):>11}  submission to every report; goal {TARGET_MINUTES}: {verdict}")
-    lines.append(row(PREEMPTION[0], projected["wall_preempted"], "the round with one preemption of the slowest job", label="+1 preemption"))
-    lines += ["", *dollars(plan)]
+    lines += ["", dollars(plan)]
     lines += ["", "checks:"] + [f"  [{state}] {text}" for state, text in plan.checks]
     lines.append("  [--execute] the staging's source.sha256 is the commit's (written before its tree) and its names and sizes are the "
                  "commit's files before any job is submitted, and each job checks its copy of the source against source.sha256")
@@ -1231,13 +1128,6 @@ def _local_time(seconds: float) -> str:
         return datetime.datetime.fromtimestamp(seconds).astimezone().strftime("%Y-%m-%d %H:%M %Z")
 
 
-def spend_cap(plan: Plan) -> float:
-    """The round's default spend cap: three times round_cost.py's projection of its jobs at the high end of each phase
-    (cost_jobs). A follower submits nothing once the
-    round's jobs have cost it; jobs already running go on."""
-    return round(3 * round_cost.project(cost_jobs(plan, 1), round_cost.PREEMPTIONS_PER_HOUR)["usd"], 2)
-
-
 def classify(record: dict, exits: list, markers: list) -> tuple:
     """Why a FAILED job failed, as (reason, detail): its tasks' last exits and its run's markers written since it was
     created (run_step.sh's <time>_task_<event>, the driver's <time>_<step>_failed-<error>). Batch's own exits come first:
@@ -1285,7 +1175,7 @@ class Follower:
         self.unsent: set = set()
         # Each trait's verdict on its fitted arms (``signal``), None where they left no model to read.
         self.signals: dict = {}
-        self.cap = plan.spec["spend_cap_usd"] or spend_cap(plan)
+        self.cap = plan.spec["spend_cap_usd"]
         budget = Path(os.environ.get("STUDY_BUDGET") or HERE / "study_budget.template.json")
         self.slots = json.loads(budget.read_text(encoding="utf-8"))["slots"]
 
@@ -1764,7 +1654,6 @@ def watch(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("spec", type=Path, help="The round's spec (ROUND.json).")
-    parser.add_argument("--timeline", default="budget", help="budget, today, projected, or a TIMELINE.json of each phase's [low, high] minutes.")
     parser.add_argument("--offline", action="store_true", help="Plan without reading the bucket (its checks are skipped).")
     parser.add_argument("--execute", action="store_true", help="Stage, write each run's config and submit the fit jobs (with --follow: the CPU merges and resubmissions).")
     parser.add_argument("--follow", action="store_true", help="Resubmit each failed job that can resume, and submit each CPU merge that is needed.")
@@ -1778,12 +1667,11 @@ def main(argv=None) -> int:
     plan = None
     try:
         spec = read_spec(json.loads(args.spec.read_text(encoding="utf-8")))
-        label, timeline = read_timeline(args.timeline)
         bucket = os.environ.get("OPS_BUCKET", "")
         if not args.offline and not bucket:
             raise RoundError("OPS_BUCKET names the workspace's ops bucket (or plan --offline)")
         cloud = None if args.offline else Gcloud(bucket, args.execute)
-        plan = build(spec, label, timeline, cloud, args.repository)
+        plan = build(spec, cloud, args.repository)
         if args.follow:
             return watch(plan, cloud, HERE, os.environ.get("PROJECT_ID", ""), os.environ.get("REGION", ""), args.watch, args.state)
         print(render(plan), flush=True)
