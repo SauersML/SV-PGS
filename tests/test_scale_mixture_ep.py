@@ -819,23 +819,32 @@ def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
         assert abs(found - (np.log(integral) - 0.5 * np.log(2.0 * np.pi))) <= share
 
 
-def test_a_line_integral_whose_settled_errors_outgrow_a_falling_total_raises_the_handled_error(monkeypatch):
-    # A spike on a first-round node inflates the first total; the rough left half-line settles against it, and the
-    # second round misses the spike, so the total falls below what the settled error allows while every open interval
-    # is within its share. It raised numpy's empty-concatenate ValueError, which no caller handles.
+@pytest.mark.parametrize("seen_in", [1, 2])
+def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones_the_handled_error(monkeypatch, seen_in):
+    # A spike on a node inflates that round's total, and the next round misses it. The first round settles no interval, so
+    # nothing is held to its total and the integral comes out right (the spike is 2.5e-5 of it). In the second round the rough
+    # left half-line settles against the inflated total, which then falls below what the settled errors allow while every open
+    # interval is within its share: an error the callers handle, where it was numpy's empty-concatenate ValueError.
     from types import SimpleNamespace
 
     nodes = np.concatenate([-engine._KRONROD_NODES[:-1], engine._KRONROD_NODES[::-1]])
-    spike = (1.0 - (0.5 + 0.5 * nodes[3])) / (0.5 + 0.5 * nodes[3])
+    point = 0.5 + 0.5 * nodes[3] if seen_in == 1 else 0.75 + 0.25 * nodes[3]
+    spike = (1.0 - point) / point
 
     def log_integrand(steps: np.ndarray) -> np.ndarray:
         base = np.where(steps < 0.0, np.exp(-0.5 * (steps / 0.02) ** 2), np.exp(-0.5 * steps**2))
         with np.errstate(divide="ignore"):
-            return np.log(base + 1e3 * np.exp(-0.5 * ((steps - spike) / 1e-9) ** 2))
+            return np.log(base + 1e4 * np.exp(-0.5 * ((steps - spike) / 1e-9) ** 2))
+
+    def integral() -> float:
+        return engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)[0][0]
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: log_integrand(step) for column, step in steps.items()})
-    with pytest.raises(FloatingPointError, match="settled against an earlier total"):
-        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
+    if seen_in == 1:
+        assert integral() == pytest.approx(np.log(0.5 * (1.0 + 0.02)), abs=1e-3)
+    else:
+        with pytest.raises(FloatingPointError, match="settled against an earlier total"):
+            integral()
 
 
 def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_once(monkeypatch):
@@ -1060,7 +1069,7 @@ def test_a_place_has_one_value_whatever_accuracy_is_asked_for():
     assert abs(coarse.value - fine.value) <= coarse.error + fine.error
 
 
-@pytest.mark.parametrize("seed", (101, pytest.param(202, marks=pytest.mark.xfail(strict=True, reason=_FLAT_REASON)), 303))
+@pytest.mark.parametrize("seed", (101, 202, 303))
 def test_the_weights_remaining_gain_covers_every_nearby_weight(seed):
     # 1/2 (|c| + E)^2 / s with an upper bound on |V''| understates the gain. At the point hyper_step certifies,
     # the best certified V over a neighbourhood of its interior weights must stay within the claimed remaining gain,
