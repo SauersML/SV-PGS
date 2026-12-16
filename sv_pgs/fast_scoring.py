@@ -26,8 +26,7 @@ Posterior draws. A model carries K draws beta^(k) of its effects from the law
 its fitting route represents the posterior by, which is not the same law for
 every route. Stage 2's EP route draws exactly from its Gaussian
 approximation q by perturb-and-solve on its own genotype passes. The
-mean-field routes, Stage 2's default (``full_data_fit``) and small-n's
-(``mean_field.MeanFieldFixedPoints.draws``), draw instead from the fitted
+mean-field route, Stage 2's default (``full_data_fit``), draws instead from the fitted
 product approximation prod_j q_j (a mixture of such products,
 ``draw_laws.ProductMixtureDraws``), conditional on the fitted
 hyperparameters: a direction that mixes members in LD has a variance under

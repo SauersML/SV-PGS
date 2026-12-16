@@ -17,9 +17,8 @@ keyed by exactly what determines it, so a restarted fit makes only what it lacks
 
 A key is the digest of named parts (``facts``), each part's own digest recorded in the manifest, so a unit made again
 says which part changed (``explain``). The parts are the inputs and the source of the code that produces the bytes,
-never more: ``module_sources`` for a producer module and every package module it imports, ``definition_sources`` for
-the producing definitions of a module that also holds other code (``gram_space``'s band builder beside its sweeps),
-so an engine edit keeps Stage 0 and an edit to Stage 0 never reuses a stale one. Each unit belongs to a group (the
+never more (``step_code.UNIT_ROOTS``: what its producers reach), so an engine edit keeps Stage 0 and an
+edit to Stage 0 never reuses a stale one. Each unit belongs to a group (the
 LD-sharing group of models it serves, or ``REQUEST`` for the request's completed models): a group's units are
 released (``release``) once its models are checkpointed, and a newer unit of a kind supersedes the group's older ones.
 
@@ -29,18 +28,15 @@ and its upload overlaps the fit. No unit holds a participant-level value outside
 """
 from __future__ import annotations
 
-import ast
 import dataclasses
 import gc
 import hashlib
-import importlib
-import inspect
 import json
 import os
 import shutil
 import tempfile
 import uuid
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,101 +82,6 @@ def facts(parts: Mapping[str, Any]) -> dict[str, str]:
 def unit_key(named: Mapping[str, str]) -> str:
     """The unit's key: the digest of its facts, names and values separated so neither can run into the next."""
     return hashlib.sha256(json.dumps(dict(named), sort_keys=True).encode()).hexdigest()
-
-
-def module_sources(*roots: str) -> str:
-    """The digest of the ``roots`` modules and every ``sv_pgs`` module they import, transitively (function-level
-    imports included): the code a producer runs, as ``workspace_pipeline.module_closure`` keys a step. A relative
-    import is refused rather than silently left out."""
-    found: dict[str, str] = {}
-    pending = list(roots)
-    while pending:
-        name = pending.pop()
-        if name in found:
-            continue
-        source = inspect.getsource(importlib.import_module(name))
-        found[name] = hashlib.sha256(source.encode()).hexdigest()
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                if node.level:
-                    raise ValueError(f"{name} uses a relative import; the restart store keys absolute sv_pgs imports only")
-                names = [f"{node.module}.{alias.name}" for alias in node.names] if node.module == "sv_pgs" else [node.module or ""]
-            else:
-                continue
-            pending.extend(imported for imported in names if imported.startswith("sv_pgs."))
-    return hashlib.sha256(json.dumps(dict(sorted(found.items()))).encode()).hexdigest()
-
-
-def _definitions(module: str) -> tuple[str, dict[str, list[ast.stmt]], dict[str, tuple[str, str | None]]]:
-    """A module's source, its top-level definitions by name (functions, classes, assignments), and the names its
-    top-level ``from sv_pgs...`` imports bind, each as (module, name) (name None for a module imported whole)."""
-    source = inspect.getsource(importlib.import_module(module))
-    definitions: dict[str, list[ast.stmt]] = {}
-    imports: dict[str, tuple[str, str | None]] = {}
-    for node in ast.parse(source).body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            definitions.setdefault(node.name, []).append(node)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                for item in ast.walk(target):
-                    if isinstance(item, ast.Name):
-                        definitions.setdefault(item.id, []).append(node)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module is not None and node.module.startswith("sv_pgs"):
-            for alias in node.names:
-                if node.module == "sv_pgs":
-                    imports[alias.asname or alias.name] = (f"sv_pgs.{alias.name}", None)
-                else:
-                    imports[alias.asname or alias.name] = (node.module, alias.name)
-    return source, definitions, imports
-
-
-def definition_sources(roots: Iterable[tuple[str, str]]) -> str:
-    """The digest of the source of the definitions ``roots`` ((module, name) pairs) and of every definition they name,
-    followed across ``sv_pgs`` modules through each module's imports (top-level and inside the definitions): the code a
-    producer runs where its module also holds code it never runs (``gram_space``'s sweeps beside the band builder).
-    A module imported whole and named in a definition is followed whole. A method reached through an object of another
-    module's class is followed only where that class is named; the units built here name the Stage 0 unit whose
-    classes they read, whose key holds Stage 0's whole modules."""
-    cache: dict[str, tuple[str, dict[str, list[ast.stmt]], dict[str, tuple[str, str | None]]]] = {}
-    chosen: dict[tuple[str, str], str] = {}
-    pending = list(roots)
-    while pending:
-        module, name = pending.pop()
-        if (module, name) in chosen:
-            continue
-        if module not in cache:
-            cache[module] = _definitions(module)
-        source, definitions, imports = cache[module]
-        if name == "*":
-            nodes: list[ast.stmt] = [node for entries in definitions.values() for node in entries]
-            chosen[(module, name)] = source
-        else:
-            if name not in definitions:
-                raise ValueError(f"{module} defines no {name}, which a restart key names")
-            nodes = definitions[name]
-            lines = source.splitlines()
-            chosen[(module, name)] = "\n".join(
-                "\n".join(lines[min([node.lineno, *(item.lineno for item in getattr(node, "decorator_list", []))]) - 1:node.end_lineno])
-                for node in nodes
-            )
-        for node in nodes:
-            for item in ast.walk(node):
-                if isinstance(item, ast.Name):
-                    if item.id in definitions and item.id != name:
-                        pending.append((module, item.id))
-                    elif item.id in imports:
-                        target, imported = imports[item.id]
-                        pending.append((target, imported or "*"))
-                elif isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name) and item.value.id in imports:
-                    target, imported = imports[item.value.id]
-                    if imported is None:
-                        pending.append((target, item.attr))
-                elif isinstance(item, ast.ImportFrom) and item.level == 0 and item.module is not None and item.module.startswith("sv_pgs."):
-                    pending.extend((item.module, alias.name) for alias in item.names)
-    return hashlib.sha256(json.dumps({f"{module}:{name}": text for (module, name), text in sorted(chosen.items())}).encode()).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -442,12 +343,32 @@ def state_key(**parts: Any) -> str:
     return named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays})
 
 
+def _save_checked(path: Path, form: str, key: str, metadata: dict[str, Any], arrays: dict[str, np.ndarray]) -> None:
+    """``metadata`` and ``arrays`` with the format ``form``, ``key`` and a checksum over all of them, replacing ``path``
+    atomically."""
+    metadata = {"format": form, "key": key, **metadata}
+    metadata["digest"] = named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays})
+    save_archive(path, metadata, arrays)
+
+
+def _load_checked(path: Path, form: str, key: str) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """What ``_save_checked`` wrote at ``path``; ValueError where it is another format, key or content."""
+    with np.load(path, allow_pickle=False) as archive:
+        metadata = json.loads(str(archive["metadata"]))
+        if metadata.get("format") != form or metadata.get("key") != key:
+            raise ValueError("another problem or format")
+        arrays = {name: np.array(archive[name]) for name in archive.files if name != "metadata"}
+    digest = metadata.pop("digest")
+    if digest != named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays}):
+        raise ValueError("its checksum differs")
+    return metadata, arrays
+
+
 def save_warm_start(path: Path, key: str, hyperparameters: Any, state: Any) -> None:
     """One model's best refreshed q and its hyperparameters, checksummed, replacing the previous one atomically."""
     arrays: dict[str, np.ndarray] = {}
-    metadata = {"format": WARM_FORMAT, "key": key, "hyperparameters": _encode(hyperparameters, arrays), "state": _encode(state, arrays)}
-    metadata["digest"] = named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays})
-    save_archive(path, metadata, arrays)
+    metadata = {"hyperparameters": _encode(hyperparameters, arrays), "state": _encode(state, arrays)}
+    _save_checked(path, WARM_FORMAT, key, metadata, arrays)
 
 
 def load_warm_start(path: Path, key: str, prior: Any, residual_length: int, sites: Any) -> tuple[Any, Any] | None:
@@ -461,14 +382,7 @@ def load_warm_start(path: Path, key: str, prior: Any, residual_length: int, site
 
     classes = {cls.__name__: cls for cls in (BernoulliSites, _ModelState, MixtureHyperparameters)}
     try:
-        with np.load(path, allow_pickle=False) as archive:
-            metadata = json.loads(str(archive["metadata"]))
-            if metadata.get("format") != WARM_FORMAT or metadata.get("key") != key:
-                raise ValueError("another fitting problem or state format")
-            arrays = {name: np.array(archive[name]) for name in archive.files if name != "metadata"}
-            digest = metadata.pop("digest")
-            if digest != named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays}):
-                raise ValueError("its checksum differs")
+        metadata, arrays = _load_checked(path, WARM_FORMAT, key)
 
         def decode(value: Any) -> Any:
             if not isinstance(value, dict):
@@ -523,33 +437,16 @@ MODE_SOURCE = "mode.{model}.{name}.npz"
 written once, the main fixed point's at each search's start)."""
 
 
-def _save_checked(path: Path, metadata: dict[str, Any], arrays: dict[str, np.ndarray]) -> None:
-    metadata["digest"] = named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays})
-    save_archive(path, metadata, arrays)
-
-
-def _load_checked(path: Path, key: str) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-    with np.load(path, allow_pickle=False) as archive:
-        metadata = json.loads(str(archive["metadata"]))
-        if metadata.get("format") != MODE_FORMAT or metadata.get("key") != key:
-            raise ValueError("another search or format")
-        arrays = {name: np.array(archive[name]) for name in archive.files if name != "metadata"}
-    digest = metadata.pop("digest")
-    if digest != named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays}):
-        raise ValueError("its checksum differs")
-    return metadata, arrays
-
-
 def save_mode_source(path: Path, key: str, mean: np.ndarray, noise: float) -> None:
     """A component's source (``MODE_SOURCE``), checksummed."""
-    _save_checked(path, {"format": MODE_FORMAT, "key": key, "noise": float(noise)}, {"mean": np.asarray(mean, dtype=np.float64)})
+    _save_checked(path, MODE_FORMAT, key, {"noise": float(noise)}, {"mean": np.asarray(mean, dtype=np.float64)})
 
 
 def save_mode_search(path: Path, key: str, position: int, sources: list[list[str]], last_move: np.ndarray, unresolved: np.ndarray, settled: np.ndarray) -> None:
     """The search's index (``MODE_INDEX``) after ``position`` orders (0: its start components and ridge start), each
     model's sources in their components' order, checksummed and replacing the previous one atomically."""
     _save_checked(
-        path, {"format": MODE_FORMAT, "key": key, "position": int(position), "sources": sources},
+        path, MODE_FORMAT, key, {"position": int(position), "sources": sources},
         {"last_move": np.asarray(last_move, dtype=np.float64), "unresolved": np.asarray(unresolved, dtype=np.int64), "settled": np.asarray(settled, dtype=bool)},
     )
 
@@ -558,7 +455,7 @@ def load_mode_search(directory: Path, key: str, members: int, models: int) -> di
     """The search ``key`` saved in ``directory`` with each source it names, whole (position, sources as (name, mean,
     noise) per model, last_move, unresolved, settled), or None with the reason logged: the search then starts again."""
     try:
-        metadata, arrays = _load_checked(directory / MODE_INDEX, key)
+        metadata, arrays = _load_checked(directory / MODE_INDEX, MODE_FORMAT, key)
         sources = metadata["sources"]
         if (
             len(sources) != models or any(not names or names[0] != "main" for names in sources)
@@ -569,7 +466,7 @@ def load_mode_search(directory: Path, key: str, members: int, models: int) -> di
         for model, names in enumerate(sources):
             entries = []
             for name in names:
-                source, values = _load_checked(directory / MODE_SOURCE.format(model=model, name=name), key)
+                source, values = _load_checked(directory / MODE_SOURCE.format(model=model, name=name), MODE_FORMAT, key)
                 mean, noise = values["mean"], float(source["noise"])
                 if mean.shape != (members,) or not np.all(np.isfinite(mean)) or not np.isfinite(noise) or noise <= 0.0:
                     raise ValueError(f"model {model}'s source {name} is not {members} finite means at a positive noise")

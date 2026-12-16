@@ -232,6 +232,9 @@ def _whitened_window(
     if own.start > 0 and own.stop < whitened.shape[0]:
         first, last = slice(0, own.start), slice(own.stop, whitened.shape[0])
         allowance = max(_storage_allowance(whitened[: own.stop, : own.stop], xp), _storage_allowance(whitened[own.start :, own.start :], xp))
+        # Where every site is resolved, B = 0 and eps = 0: the smallest positive float keeps B_bb + eps I definite, and the
+        # corner is zero.
+        allowance = max(allowance, float(np.finfo(np.float64).tiny))
         centre = whitened[own, own].copy()
         centre[xp.arange(centre.shape[0]), xp.arange(centre.shape[0])] += allowance
         lower = _positive_cholesky(centre, xp)
@@ -275,12 +278,7 @@ def _inconsistency(whitened: Any, own: slice, array_module: Any) -> str:
 
 
 def sandwich_diagonal(covariance: NDArray[np.float64], gram: NDArray[np.float64], array_module: Any = np) -> NDArray[np.float64]:
-    """diag(S R S) as sum_k (S R)_ik S_ki: one BLAS product and an elementwise sum, on ``array_module``'s device (a
-    bench-sim window's 5,870-column product on the host was 20% of a genome EP refresh [sim, py-spy]).
-
-    Unoptimized three-operand einsum loops over all (i, j, k) without BLAS; on one 4,430-variant block it was 99.8%
-    of a fit's time (engine's bench-real profile).
-    """
+    """diag(S R S) as sum_k (S R)_ik S_ki: one BLAS product and an elementwise sum, on ``array_module``'s device."""
     xp = array_module
     device_covariance = xp.asarray(covariance)
     return _to_host(xp.sum((device_covariance @ xp.asarray(gram)) * device_covariance.T, axis=1))
@@ -519,18 +517,16 @@ def extent_from_profile(
     lag w whose tail excess, the summed excess r^2 over the pairs more than w apart, is not significantly positive:
     at most z times its null standard deviation, z the standard normal's upper 1 - ``level`` / L quantile over the L
     lags tested (family-wise ``level``, Bonferroni over the lags; the tail sums are nested, so this is conservative).
-    Within one standard deviation alone, a null tail wanders past the bound at some lag with high probability, and
-    the extent then lands deep in the null tail (78 of 150 lags on an LD-3 region). Under no LD beyond w, r^2 of a far pair has mean 1/n and, by Wick's theorem, Cov(r_ij^2, r_kl^2) =
+    Under no LD beyond w, r^2 of a far pair has mean 1/n and, by Wick's theorem, Cov(r_ij^2, r_kl^2) =
     2 rho_ik^2 rho_jl^2 / n^2 to leading order, so the sum over N(w) pairs has variance 2 N(w) l^2 / n^2 with l the
     region's mean LD score (1 + its summed excess over its variants): the near LD each variant carries makes neighbouring
     far pairs' r^2 move together (independent columns, l = 1, give 2 N / n^2). At least 1; the profile's length where
     no lag qualifies.
 
     ``null_scale`` kappa is the unlinked pairs' own mean r^2 n (1: chance alone). A cohort pooled over ancestry groups
-    has kappa above 1 at every distance, the groups' genotype variances differing and co-varying across variants
-    (bench-sim chr22 [sim]: 1.36, flat beyond 5 Mb, unmoved by global-ancestry covariates; 1.02-1.07 within each
-    group). Against 1/n, N pairs at kappa/n exceed any z sqrt(2N)/n once N is a few hundred, and the extent ran to
-    every block's edge (97-99% of each block's width). So a far pair's null is kappa/n: its mean r^2 and its standard
+    has kappa above 1 at every distance, the groups' genotype variances differing and co-varying across variants.
+    Against 1/n, N pairs at kappa/n exceed any z sqrt(2N)/n once N is a few hundred, and the extent would reach every
+    block's edge. So a far pair's null is kappa/n: its mean r^2 and its standard
     deviation (a scaled chi-square(1)) are kappa times chance's, and the excess is read against it."""
     kappa = float(null_scale)
     excess = np.asarray(excess, dtype=np.float64) - (kappa - 1.0) * np.asarray(pairs, dtype=np.float64) / sample_count
@@ -548,9 +544,8 @@ def ld_extent(
     profiles: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
 ) -> int:
     """The lag (in variants, along the block order) beyond which the data show no LD: the whole genome's lag profile
-    (``ld_lag_profiles``) read by ``extent_from_profile``. A looser, per-variant reading of the same test (a
-    variant's own tail LD score against its null resolution) cut the wiring store's 63-column blocks to 62 and failed
-    its cavity information certificate in 1 of 9 blocks, so the extent is the whole tail's. Beyond it the Grams hold
+    (``ld_lag_profiles``) read by ``extent_from_profile``. The test pools the variants: read per variant it is looser and can
+    leave out LD that the certificate then finds. Beyond it the Grams hold
     nothing a window could use, so blocks need be no wider: the leave-block-out windows (the block and its two
     neighbours) then reach at least w on each side, and whatever the data do hold beyond is far field, which
     ``block_information_certificate`` tests. ``level`` is the test's family-wise error (EP: its certificate's,
@@ -643,8 +638,7 @@ def _block_terms(
 class _WindowTermsCache:
     """Each block's window terms (``_block_terms``) formed once per refresh and read by every map of it: the marginal
     variances, the certificate's control variate and the curvature's variance products all take the same window
-    algebra at the same solve, which each used to recompute (three cubic passes over every window per refresh [sim,
-    bench-sim 000 py-spy]). The terms are exact functions of (solve, grams at their scale, block), so a cached copy is
+    algebra at the same solve, a cubic pass over every window. The terms are exact functions of (solve, grams at their scale, block), so a cached copy is
     the recomputation. They are held on the host as cache leases of the fit's ledger (``memory_broker.admit``: from
     what the mandatory leases leave, and dropped when a later mandatory lease needs the bytes); a block whose terms do
     not fit, or were dropped, is recomputed. Outside every ledger scope (a caller with no budget) every block is kept.
@@ -792,12 +786,11 @@ def _edgeworth_correction(skewness: float, probe_count: int, cut: float) -> floa
 def _heavy_cut(skewness: float, probe_count: int, side: float, quantile: float) -> tuple[float, bool]:
     """The heavy tail's cut x >= ``quantile`` whose corrected tail t_{k-1}(x) + correction(x) spends ``side``, and
     whether the expansion is usable there: its first-order term below its zeroth-order term, the normal tail
-    beyond x (Hall's expansion is about Phi; the Student-t base only adds the O(1/k) term exact for Gaussian values).
+    beyond x. Hall's expansion is about Phi, so that is the comparison; the Student-t base only adds the O(1/k) term
+    exact for Gaussian values.
 
-    Both terms fall as x grows past the t quantile, so the cut is bracketed by doubling from it. With zero
-    skewness it is the t quantile itself: the certificate is unchanged for symmetric probe values.
-    [sim-only, review-stats stopgap_sim2: comparing against the Student-t tail instead left rank-1 blocks at k = 16
-    missing 4x the level.]
+    Both terms fall as x grows past the t quantile, so the cut is bracketed by doubling from it. With zero skewness it is
+    the t quantile itself.
     """
     def excess(cut: float) -> float:
         return float(student_t.sf(cut, probe_count - 1)) + _edgeworth_correction(skewness, probe_count, cut) - side
@@ -830,8 +823,7 @@ def _certificate(
     light side keeps the t quantile. The interval only widens, so a block can move from certified or violated to
     undecided, never between the two. Where the expansion is not usable at the cut (its correction at least the
     term it corrects), the block is undecided: k probes cannot place that tail, and more probes (or the exact
-    diagonal) must decide it. [sim-only, review-stats certsim: with the plain t cut, rank-1 blocks at k = 16 missed
-    on the heavy side 9.5x the nominal rate for one block and ~280x under Bonferroni over 144 blocks.]
+    diagonal) must decide it. The plain t cut would miss rank-1 blocks many times more often than ``level`` allows.
 
     ``skewness``, when given, is each block's probe-value skewness known from structure (e.g. the exact Rademacher
     cumulants of a deflated remainder's proxy); otherwise the probes' own sample skewness is used, which is
@@ -1127,10 +1119,8 @@ def cavity_tolerance(
         delta Sigma_jj / Sigma_jj = r_j e_j,   |delta mu|^2_{Sigma^-1} = sum_j (gamma_j e_j / 2)^2,
 
     with r_j = d tau_j / d P_j = (kappa4 / 2 + m kappa3) / V^2 (``tilted_response``) and gamma_j = kappa3 / V^1.5
-    (``tilted_skewness``), the tilted cumulants at the cavity. Measured against exact perturbed fixed points
-    [sim-only: AR(1) LD, mixture priors, n = 400-600]: correlation 0.93-0.998 with the variance prediction,
-    slope 0.59-0.98 (the prediction is the larger), the mean prediction within 5%, and improper cavities
-    exactly where predicted.
+    (``tilted_skewness``), the tilted cumulants at the cavity. Both are first order; in
+    simulations with AR(1) LD and mixture priors the first overstated the exact change on average.
 
     **The tolerance** is the smallest of three:
     - variance channel: sqrt(2/K) posterior sds of a variance is invisible to K draws. With a

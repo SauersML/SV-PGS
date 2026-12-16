@@ -102,6 +102,7 @@ from sv_pgs.marginal_variances import (
     window_width,
     window_working_bytes,
 )
+from sv_pgs.mean_field import sweep as host_sweep
 from sv_pgs.scale_mixture_ep import (
     solve_key,
     Cavity,
@@ -374,7 +375,7 @@ class FullDataFit:
     # in the component's own metric; each scorer's draw picks a component from the weights
     # (``draw_laws.ProductMixtureDraws``), and ``member_mean`` is their weighted average.
     member_components: tuple[tuple[F64Array, F64Array], ...] = ()
-    # Each component's weight per model (components x models), exp(ELBO) normalized (``small_n._mixture_weights``).
+    # Each component's weight per model (components x models), exp(ELBO) normalized.
     component_weights: F64Array | None = None
     # Per component, per model: a binary model's ``BinaryComponent`` (its covariate terms and training-row predictor
     # moments in its own metric), None for a quantitative model.
@@ -1216,7 +1217,7 @@ class _FullDataFixedPoints:
             except _NoDefinitePass as error:
                 # No damped pass keeps the precision definite from here (a warm start's negative sites can sit at the
                 # domain's edge): EP's fixed point is found by the convergent double loop, which never leaves the
-                # domain (``small_n``'s same fallback).
+                # domain.
                 log(f"ep: {error}: the double loop takes over")
                 self._restore(snapshot)
                 return self._double_loop(hyperparameters)
@@ -1238,7 +1239,7 @@ class _FullDataFixedPoints:
         self, hyperparameters: Sequence[MixtureHyperparameters], site_precision: F64Array, site_shift: F64Array,
         marginal_precision: F64Array, marginal_shift: F64Array,
     ) -> _LoopPoint | None:
-        """The inner problem at these sites (``small_n._loop_point`` on the streamed design), or None outside EP's
+        """The inner problem at these sites, or None outside EP's
         domain: q's precision not positive definite, or an inner cavity (P_s - tau, h_s - nu) whose tilted law is
         improper (1 + v_max P <= 0) or has no finite moments. q's moments are the mean solve's and the windows'
         marginal variances (``marginal_variances``); the cavity certificate is the outer step's."""
@@ -1325,8 +1326,8 @@ class _FullDataFixedPoints:
         """The inner problem, min Phi over the sites at fixed marginals, by preconditioned nonlinear conjugate
         gradients (Polak-Ribiere+, the site blocks as the preconditioner) with ``_line_search``, from the current
         sites, until 1/2 g' Cov_r^-1 g is at most ``tolerance``: H >= Cov_r (Cov_q is positive semidefinite), so that
-        bounds Newton's decrement 1/2 g'H^-1 g, the gain still to go to second order, from above (``small_n._newton_step``'s
-        bound; the preconditioner's own decrement can understate it where LD couples the sites). Returns the sites and
+        bounds Newton's decrement 1/2 g'H^-1 g, the gain still to go to second order, from above (the
+        preconditioner's own decrement can understate it where LD couples the sites). Returns the sites and
         the count of accepted steps."""
         point = self._loop_point(hyperparameters, self.site_precision, self.site_shift, marginal_precision, marginal_shift)
         if point is None:
@@ -1355,9 +1356,9 @@ class _FullDataFixedPoints:
             point, gradient, preconditioned = accepted, new_gradient, new_preconditioned
 
     def _double_loop(self, hyperparameters: Sequence[MixtureHyperparameters]) -> list[FixedPoint]:
-        """EP's fixed point by the Opper-Winther double loop on the streamed design (``small_n.double_loop_sites``),
-        with the noise stationary between its runs. Each outer step fixes (P_s, h_s) at q's marginals, which bounds the
-        EC free energy's concave part linearly, and lowers the convex Phi (``_inner``): majorize-minimize, so every
+        """EP's fixed point by the Opper-Winther double loop on the streamed design, with the noise stationary between
+        its runs. Each outer step fixes (P_s, h_s) at q's marginals, which bounds the EC free energy's concave part
+        linearly, and lowers the convex Phi (``_inner``): majorize-minimize, so every
         accepted inner step lowers the free energy. It ends where the undamped EP update's KL is within 1/(2K) nats
         and the noise update's gain within 1/(2K) (the refresh's own checks, at the certified marginal variances), or
         where an outer step leaves the sites unchanged, which is Phi stationary at q's own marginals: EP's fixed point."""
@@ -1495,7 +1496,7 @@ class _LoopPoint:
 
 def _site_blocks(point: _LoopPoint, tilted_only: bool = False) -> tuple[F64Array, F64Array, F64Array]:
     """The 2 x 2 blocks, per site, of Phi's Hessian H = Cov_q + Cov_r: Cov_r of (beta, -beta^2 / 2) under each tilted
-    law alone (``tilted_only``), or plus q's own marginal part (``small_n._newton_step``'s preconditioner)."""
+    law alone (``tilted_only``), or plus q's own marginal part."""
     mean, variance, third, fourth = point.tilted_mean, point.tilted_variance, point.third, point.fourth
     a_r = variance
     b_r = -0.5 * (third + 2.0 * mean * variance)
@@ -1636,17 +1637,16 @@ class _FullDataMeanField:
     # after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
 
-    """``scale_mixture_ep.FixedPoints`` on the full data by the mean-field route (``mean_field``): each model's product
+    """``scale_mixture_ep.FixedPoints`` on the full data by the mean-field route: each model's product
     q = prod_j q_j by coordinate ascent on the ELBO, one pass over the streamed LD blocks per sweep, with the noise
-    stationary between sweeps; the same fixed point, ELBO, certificate and draws as the dense route, on a design the
-    store streams.
+    stationary between sweeps (the ELBO and its maximizer over one q_j: ``mean_field``).
 
     Per block the tile's standardized columns are projected on the model's training rows and covariates,
     Xp_b = (I - H_m) X_b (``DualModels.complement``: H_m the projector of the training rows' covariates), and the
-    dense sweep kernel runs over them with the residual r = y_P - Xp m carried across blocks; the pieces of a block
+    sweep kernel runs over them with the residual r = y_P - Xp m carried across blocks; the pieces of a block
     are as wide as ``working_bytes`` allows two dense (n x width) arrays. ||xp_j||^2 are the dual solver's
-    ``unit_squares``. The fixed point's linear responses (the total curvature's ``cavity_response``) are the dense
-    route's formulas with R^-1 = (diag(tau) + Xp'Xp / sigma^2)^-1 taken from the dual solver at the sites
+    ``unit_squares``. The fixed point's linear responses (``_fixed_point``) take
+    R^-1 = (diag(tau) + Xp'Xp / sigma^2)^-1 from the dual solver at the sites
     tau_j = 1/v_j - omega_j and the shifts m_j / v_j - h_j, at which its Gaussian is q's mean and precision
     (``DualGaussian.iterate``, ``posterior_solve``), and Xp'Xp c by two tile passes. No leave-block-out variance,
     no cavity information certificate: q's variances are its own.
@@ -1785,7 +1785,7 @@ class _FullDataMeanField:
         # was abandoned); and the calls at which its budgeted cold solve was due, run or not.
         self._cold_need = np.zeros(model_count, dtype=np.int64)
         self._cold_calls = np.zeros(model_count, dtype=np.int64)
-        # Each model's highest-ELBO refreshed state and its hyperparameters (``mean_field.MeanFieldFixedPoints.best``):
+        # Each model's highest-ELBO refreshed state and its hyperparameters:
         # the outer loop's objective is not the ELBO and can end below a state it visited.
         self.best_elbo = np.full(model_count, -np.inf)
         self.best_state: list[_ModelState | None] = [None] * model_count
@@ -2154,9 +2154,6 @@ class _FullDataMeanField:
         if self.gaussian.array_module is not np:
             with timed_sweep(self.gaussian.array_module):
                 return self._device_sweep(model, hyperparameters)
-        # ``mean_field`` imports ``small_n``, which imports this module's certificate: the kernel is bound at first use.
-        from sv_pgs.mean_field import _sweep as mean_field_sweep
-
         prior = self.prior
         log_density = np.ascontiguousarray(class_log_density(prior, hyperparameters.coefficients))
         scales = log_scale(prior, hyperparameters.coefficients)
@@ -2169,7 +2166,7 @@ class _FullDataMeanField:
                 with np.errstate(over="ignore"):
                     node_variance = np.exp(log_node_variance)
                 mean, variance, shift, third, fourth = (np.ascontiguousarray(values[rows, model]) for values in (self.mean, self.variance, self.shift, self.third, self.fourth))
-                part = mean_field_sweep(
+                part = host_sweep(
                     projected, np.ascontiguousarray(self.member_squares[rows, model]), np.arange(rows.shape[0], dtype=np.int64), self.class_index[rows],
                     log_density, node_variance, log_node_variance, noise, mean, residual, variance, shift, third, fourth,
                     np.arange(rows.shape[0], dtype=np.int64),
@@ -2338,8 +2335,8 @@ class _FullDataMeanField:
         return outcomes
 
     def _elbo(self, model: int, divergence: float, weighted_variance: float, residual_square: float, sizes: float) -> tuple[float, float]:
-        """As ``MeanFieldFixedPoints._elbo``, on this model's training rows: a binary model's quadratic objective at
-        unit noise, its sites' constant and covariate evidence added."""
+        """This model's ELBO after a sweep and its rounding bound: a binary model's quadratic objective at unit
+        noise, its sites' constant and covariate evidence added."""
         if self.sites[model] is not None:
             fit_term = 0.5 * (residual_square + weighted_variance)
             value = -fit_term - divergence + float(self._bernoulli_offset[model])
@@ -2364,7 +2361,7 @@ class _FullDataMeanField:
 
     def _solve_model(self, model: int, hyperparameters: MixtureHyperparameters, pass_budget: int | None = None) -> None:
         """Sweeps at the current noise, the noise moving to its stationary value between them, until the sweeps'
-        measured remainder (the geometric extrapolation of the last two gains, ``mean_field``) plus the noise's
+        measured remainder (the geometric extrapolation of the last two gains) plus the noise's
         pending gain is within the tolerance, or the solve's derived work budget (``SweepBudget``) is spent, which
         raises ``FloatingPointError`` (the trial is refused, counted in ``unresolved``, and never reported solved).
         ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent."""
@@ -2477,8 +2474,8 @@ class _FullDataMeanField:
                 if model_sites is None:
                     done("solved")
                     return
-                # A binary model at its fixed point for these sites (``mean_field.MeanFieldFixedPoints._solve``): the
-                # joint fixed point, or the next sites, at one read for the predictor variances.
+                # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one
+                # read for the predictor variances.
                 following = ascent.advance(
                     model_sites, value, rounding, self._predictor_moments(model), remaining,
                     lambda: self._state(model), lambda state: self._rewind(state, model),
@@ -2514,8 +2511,7 @@ class _FullDataMeanField:
             site_precision=group_precision, site_shift=group_shift, noise_variance=noise,
             error_bound=np.full(self.model_count, np.sqrt(1.0 / self.draw_count)), probe_residual_ratio=_HALF_PRECISION,
             # q's sites: a scale-mixture member's variance can exceed 1 / omega (its tau is then negative), so R is a
-            # linear response's precision, symmetric and nonsingular, and not always a Gaussian's (``mean_field``'s
-            # dense route solves the same system by a symmetric indefinite factorization).
+            # linear response's precision, symmetric and nonsingular, and not always a Gaussian's.
             indefinite_core=True, finish=False,
         )
         # The factor's own line (no other names it): its reads, and the solve's width, the models' mean columns and the
@@ -2538,7 +2534,7 @@ class _FullDataMeanField:
 
     def __call__(self, hyperparameters: Sequence[MixtureHyperparameters]) -> list[FixedPoint | None]:
         """Each model's fixed point of the higher ELBO between the solve from the carried state and the solve from the
-        start (``MeanFieldFixedPoints.__call__``: coordinate ascent has several fixed points at one x; the latter is not
+        start (coordinate ascent has several fixed points at one x; the latter is not
         run where it is known to need more passes than its budget, ``_solved``), with the dual solver factored at q's
         sites, which the fixed points' responses read (``_fixed_point``).
 
@@ -2624,7 +2620,7 @@ class _FullDataMeanField:
         run side by side, then their cold solves (``_solve_models``: on a device each round's sweeps are one pass over
         the store), each reaching what it reaches alone, in as many of its own passes (``model_passes``).
 
-        The cold solve gets the carried solve's own count of passes, and no more (``mean_field``), so where the cold
+        The cold solve gets the carried solve's own count of passes, and no more, so where the cold
         start is known to need more it can only be abandoned at that count: it is then not run, and the carried solve's
         fixed point is the one the call would have chosen. The need is measured, never assumed: the first call's solve
         starts at the cold start, and every cold solve that runs measures it again (its passes where it converged, one
@@ -2642,7 +2638,7 @@ class _FullDataMeanField:
         entry = [self._state(model) for model in solving]
         first = self.refreshes == 0
         candidates: list[list[_ModelState]] = [[] for _ in range(self.model_count)]
-        # The cold solve gets the carried solve's own count of passes per model, and no more (``mean_field``).
+        # The cold solve gets the carried solve's own count of passes per model, and no more.
         budgets: list[int | None] = [None] * self.model_count
         skipped: list[int] = []
         for model in solving:
@@ -2712,6 +2708,22 @@ class _FullDataMeanField:
         return tuple(chosen), restored
 
     def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
+        """Model ``model``'s state as the outer loop's fixed point, with its response to the hyperparameters x.
+
+        By the envelope theorem d ELBO/dx = sum_j d log Z_j(x; omega_j, h_j)/dx at fixed (omega, h). Its curvature needs
+        their response to x, with sigma^2 = (||r||^2 + sum_j ||x_j||^2 v_j) / n' solved again. Write S = Xp'Xp, D = diag
+        ||x_j||^2, ds = dsigma^2 / sigma^2 and mu_3, mu_4 for q_j's central moments. Then domega = -omega ds, dh = -(S - D)
+        dm / sigma^2 - h ds, and dm = v dh + f domega + m_x with f = -(mu_3 + 2 m v) / 2 and m_x the mean's change at fixed
+        (omega, h), so with R = diag(1 / v - omega) + S / sigma^2 (symmetric, not always positive definite)
+
+            R dm = m_x / v - ds c,    c = h + f omega / v:
+
+        dm = dm_0 - ds dm_1, one solve for dm_1 per fixed point. With dv = v_x + mu_3 dh + kappa domega,
+        kappa = -(mu_4 - v^2) / 2 - m mu_3, dh_0 = -(S - D) dm_0 / sigma^2 and dh_1 = (S - D) dm_1 / sigma^2 - h, the
+        noise's own equation gives the scalar
+
+            dsigma^2 [n' - (2 r'Xp dm_1 + sum_j ||x_j||^2 (mu_3j dh_1j - kappa_j omega_j)) / sigma^2]
+                = -2 r'Xp dm_0 + sum_j ||x_j||^2 (v_xj + mu_3j dh_0j)."""
         omega, tau, _nu, live = self._sites(model)
         noise = float(self.noise[model])
         squares = self.member_squares[:, model].copy()
@@ -2738,8 +2750,7 @@ class _FullDataMeanField:
             return dual.solve(right, relative_tolerance)
 
         def cavity_response(mean_by_z: F64Array, variance_by_z: F64Array, relative_tolerance: float) -> tuple[F64Array, F64Array]:
-            # The dense route's ``cavity_response`` (``mean_field``), with R^-1 by the dual solver to the relative
-            # tolerance asked and Xp'Xp by tile passes.
+            # The docstring's formulas, R^-1 by the dual solver to the relative tolerance asked and Xp'Xp by tile passes.
             nonlocal noise_solve
             scaled = np.where(live[:, None], mean_by_z / np.where(live, variance, 1.0)[:, None], 0.0)
             if binary or noise_solve is not None:
@@ -2761,8 +2772,8 @@ class _FullDataMeanField:
                 noise_solve = shift_one, scalar
             shift_step = -(products - squares[:, None] * mean_step) / noise
             if binary:
-                # Known noise: no noise response. The sites' own response is left out of the curvature, as in
-                # ``mean_field`` (the outer loop accepts its steps on the objective itself), so B is that of fixed
+                # Known noise: no noise response. The sites' own response is left out of the
+                # curvature (the outer loop accepts its steps on the objective itself), so B is that of fixed
                 # sites, not of the sites profiled out, and the certificate's log-determinant and decrement read it.
                 # Against central differences of the profiled gradient on the binary CPU fixtures B differs by
                 # 0.05-0.2% and 1/2 log|B + S| by at most 0.02 nats at genetic scale 0.5, below the 1% by which a
@@ -3315,7 +3326,7 @@ def fit_full_data(
         fixed_points, fits = solve(prior, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(),
                                    model_sites, "continued")
     elif prior.annotation_groups:
-        # Nested empirical Bayes (``small_n.fit_small_n``): the prior without annotation groups first, then the annotated
+        # Nested empirical Bayes: the prior without annotation groups first, then the annotated
         # one continued from its fit, every annotation effect zero at its lambda = infinity edge
         # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
         assert base is not None
@@ -3532,11 +3543,11 @@ def _mode_mixture(
     working_bytes: int, seed: int, hyperparameters: tuple[MixtureHyperparameters, ...], moments: Sequence[MomentStart] = (),
     start: MixtureStart | None = None, orders: int | None = None, progress: tuple[Any, str] | None = None,
 ) -> _Mixture:
-    """The mean-field fit's mixture over coordinate ascent's modes (``small_n._mode_mixture``): between near-duplicate
+    """The mean-field fit's mixture over coordinate ascent's modes: between near-duplicate
     columns the posterior is multimodal and the product family holds one mode, the column visited first taking the
     effect, while the posterior mean averages them. Fixed points are solved at the fitted hyperparameters from zero in
-    random within-block member orders, each weighted per model by its evidence, exp(ELBO) (``small_n._mixture_weights``:
-    a poor fixed point carries no weight; a repeat of a held mode is merged into it). Every searching model tries all K
+    random within-block member orders, each weighted per model by its evidence, exp(ELBO) (a poor
+    fixed point carries no weight; a repeat of a held mode is merged into it). Every searching model tries all K
     orders, with order seeds 1..K in sequence, before reading its settling test: its last admitted order moved its
     weighted fitted genetic values by at most the draws' resolution, ||Xp d||^2 / sigma^2 <= 1/K. A refused order leaves
     the last admitted move standing; with no admitted order the search is unresolved. The main fixed point is the
@@ -3663,8 +3674,7 @@ def _mode_mixture(
         return np.einsum("cm,cjm->jm", weights, np.array(means[model])[:, :, None])[:, 0], weights[:, 0]
 
     def admit(oracle: "_FullDataMeanField", models: Sequence[int], name: str | dict[int, str]) -> None:
-        """For each of ``models``, a new mode, or a repeat of a held one merged into it (``small_n._admit``: the mixture
-        is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept. The
+        """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept. The
         component's panel Grams are released: its order's panels are no other component's. ``name`` is the solve's
         source (per model where a dict), which a new mode keeps."""
         oracle._panel_grams.clear()

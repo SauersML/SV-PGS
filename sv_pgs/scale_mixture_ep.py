@@ -46,13 +46,10 @@ with no point mass at zero.
   that tolerance (log Z's error there is bounded), but each node keeps its own
   variance v = u e^t in the kernel, so a density with its mass below the floor
   is a near-zero effect, never a point mass at zero.
-- o_j is the unit offset, log(kappa_j^2 Var(D_j)) of the stored column D_j
-  with calibration slope kappa_j (``imputation_reliability.ColumnMeasurement``),
-  with coefficient exactly 1 by derivation: the prior is on the raw effect per
-  unit of the true genotype, and a standardized column carries kappa_j sd(D_j)
-  of it. A calibrated dosage (kappa = 1) already holds its reliability in
-  Var(D_j); the reliability enters the frequency function's argument
-  log Var(G_j), an annotation, never the offset a second time.
+- o_j is the unit offset, log Var(D_j) of the stored column D_j, a calibrated
+  conditional mean of its genotype (``imputation_reliability``), with
+  coefficient exactly 1 by derivation: the prior is on the raw effect per
+  unit of the true genotype, and a standardized column carries sd(D_j) of it.
 - d_j is the annotation row centred within its class; theta splits into
   groups, each with a penalty matrix and a learned weight.
 
@@ -4873,7 +4870,7 @@ def _next_radius(newton: _NewtonB, proposal: F64Array, radius: float, length: fl
     where the model's deviation from the realized gain is within the gain's resolution, the cubic term is unseen and
     L / (2 e) at e = resolution / m is no bound (the mode objective's gain is resolved to rounding, so that radius was
     some 1e13 L, and the next Newton step on the weak directions ran thousands of units to where the EP double loop has
-    no fixed point: tests/test_small_n.py's recoding test, which had taken 3 s, never ended), so the radius doubles."""
+    no fixed point and the fit never ended), so the radius doubles."""
     if length < radius * (1.0 - _HALF_PRECISION):
         return radius
     predicted = _predicted_gain(newton, proposal)
