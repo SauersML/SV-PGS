@@ -239,8 +239,8 @@ def _worker(arguments) -> dict:
     from sv_pgs.artifact import StoreCodeBlocks
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.eb_monitor import partial_r2
     from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+    from sv_pgs.held_out_comparison import residualized
     from sv_pgs.scale_mixture_ep import device_scope
 
     root = Path(arguments.root)
@@ -285,7 +285,9 @@ def _worker(arguments) -> dict:
             "mixture_components": int(np.asarray(certificate.mixture_components)[model]),
             "store_rows": np.asarray(scoring.store_rows, dtype=np.int64).tolist(),
             "effects": np.asarray(scoring.coefficients, dtype=float).tolist(),
-            "held_out_partial_r2": partial_r2(targets[held_out, model], scores[held_out, model], covariates[held_out]),
+            "held_out_partial_r2": float(np.corrcoef(
+                residualized(targets[held_out, model], covariates[held_out]), residualized(scores[held_out, model], covariates[held_out]),
+            )[0, 1] ** 2),
         })
     return {
         "label": arguments.label, "device": budget.device_kind, "device_names": list(budget.device_names), "draw_count": arguments.draw_count,

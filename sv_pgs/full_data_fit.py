@@ -1652,9 +1652,6 @@ class _FullDataMeanField:
     # The keyword arguments a sibling oracle (the mode mixture's components, ``_mode_mixture``) is built with beside the
     # common ones: a subclass's own (``_GramMeanField``'s band).
     _siblings: dict = {}
-    # The fit's monitor (``eb_monitor``), shown each call that returns fixed points (``__call__``); a sibling oracle has
-    # none. Nothing of the oracle reads it.
-    monitor: Any = None
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_full_data``: what is left of ``EB_PASSES``
     # after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
@@ -2618,8 +2615,6 @@ class _FullDataMeanField:
                 self.best_elbo[model], self.best_state[model], self.best_hyperparameters[model] = self.elbo[model], state, hyperparameters[model]
                 if self.checkpoint is not None:
                     self.checkpoint(model, hyperparameters[model], state)
-        if self.monitor is not None:
-            self.monitor.observe(self, hyperparameters, solving)
         return [
             None if model in ended else self._held[model][2] if model in held else self._fixed_point(model, hyperparameters[model])
             for model in range(self.model_count)
@@ -3159,7 +3154,6 @@ def fit_full_data(
     start_mean: F64Array | None = None,
     band: GramBand | None = None,
     null_scale: float = 1.0,
-    monitor: Any = None,
     warm_start: WarmStart | None = None,
     mixture_start: MixtureStart | None = None,
     mode_orders: int | None = None,
@@ -3185,10 +3179,6 @@ def fit_full_data(
     ``budget_unresolved`` counts the mode search's solves that ended at their derived work budgets and a spent allowance, and
     ``state_digest`` is the SHA-256 of the returned mean, hyperparameters, noise, components, weights and covariate
     coefficients (``state_digest``).
-
-    ``monitor`` (``eb_monitor.MonitorView``, the mean-field route's) logs each outer-loop call's posterior mean scored
-    on the models' evaluation rows; it is told each stage (a new oracle) and shown each call, and nothing here reads
-    anything of it.
 
     ``warm_start`` (the restart store's ``eb`` units, ``restart_store.WarmStart``): on the mean-field route each solve's
     oracle keeps every model's best-ELBO state there as it finds it, keyed by the request (its store, offsets, problem
@@ -3266,7 +3256,7 @@ def fit_full_data(
 
     def solve(
         model_prior: ScaleMixturePrior, starts: list[MixtureHyperparameters], noise: F64Array, start_mean: F64Array | None,
-        start_sites: Sequence[BernoulliSites | None], stage: str,
+        start_sites: Sequence[BernoulliSites | None],
     ):
         key, resumed = warm_starts(model_prior)
         noise = np.array(noise, dtype=np.float64, copy=True)
@@ -3291,9 +3281,6 @@ def fit_full_data(
             directory = kept[key][0]
             oracle.checkpoint = lambda model, hyperparameters, state: save_warm_start(directory / f"model{model}.npz", key, hyperparameters, state)
         oracle.pass_allowance = allowance.copy()
-        if monitor is not None:
-            monitor.stage(stage)
-            oracle.monitor = monitor
         try:
             with device_scope(device):
                 return oracle, _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count)
@@ -3339,7 +3326,7 @@ def fit_full_data(
     if starts is not None:
         continued_noise = noise if start_noise is None else np.where(binary, 1.0, np.asarray(start_noise, dtype=np.float64))
         fixed_points, fits = solve(prior, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(),
-                                   model_sites, "continued")
+                                   model_sites)
     elif prior.annotation_groups:
         # Nested empirical Bayes: the prior without annotation groups first, then the annotated
         # one continued from its fit, every annotation effect zero at its lambda = infinity edge
@@ -3349,13 +3336,13 @@ def fit_full_data(
             entry[0] if entry is not None else initial_hyperparameters(base, moments[model].mean_variance)
             for model, entry in enumerate(base_resumed)
         ]
-        base_points, base_fits = solve(base, base_starts, noise, None, model_sites, "base")
+        base_points, base_fits = solve(base, base_starts, noise, None, model_sites)
         starts = [embed_hyperparameters(base, prior, fit.hyperparameters) for fit in base_fits]
         fixed_points, fits = solve(
-            prior, starts, np.asarray(base_points.noise, dtype=np.float64).copy(), base_points.mean.copy(), base_points.sites, "annotated",
+            prior, starts, np.asarray(base_points.noise, dtype=np.float64).copy(), base_points.mean.copy(), base_points.sites,
         )
     else:
-        fixed_points, fits = solve(prior, [initial_hyperparameters(prior, moment.mean_variance) for moment in moments], noise, None, model_sites, "prior")
+        fixed_points, fits = solve(prior, [initial_hyperparameters(prior, moment.mean_variance) for moment in moments], noise, None, model_sites)
     if inference == "ep":
         # EP starts where mean field ended (its fitted hyperparameters, noise and sites: q's means and precision), so its
         # refreshes pay for EP's correction to mean field, not the path from the prior. Mean field is its own route to
