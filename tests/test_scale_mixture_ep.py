@@ -2430,6 +2430,68 @@ def test_a_walk_that_never_held_a_certified_state_ascends_until_its_budget(monke
     np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
 
 
+@pytest.mark.parametrize("later", [0.3, -0.3], ids=["won and lost again", "refused"])
+def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later):
+    """Every plan promises .3, and V is 0 wherever x is polished. "Won and lost again": each joint step brings the .3, and the
+    polish from there loses it. "Refused": only the first joint step brings them, for good; every later one loses .3 and is
+    refused, and then a step of x is accepted that changes nothing (100,000 simulated people: six such turns, until the
+    run's time was up). An accepted step gives the search all its trials back, so it went round without end."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.zeros(len(prior.smoothing_blocks)))
+    size, targets, solved = start.coefficients.size, [], []
+
+    def aimed(coefficients):
+        return next((index for index, target in enumerate(targets) if np.array_equal(coefficients, target)), None)
+
+    def value(coefficients):
+        index = aimed(coefficients)
+        if later > 0.0:
+            return 0.0 if index is None else later
+        return 0.0 if index == 0 or (index is None and targets) else -0.3
+
+    def fixed_points(hyperparameters):
+        (asked,) = hyperparameters
+        solved.append(asked.coefficients.copy())
+        return [FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=0.0,
+        )]
+
+    def outer_state(_prior, hyperparameters, *arguments):
+        return engine._State(
+            value=value(hyperparameters.coefficients), rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size),
+            correction=INDEPENDENT_EFFECTS, error=0.01, decrement=0.01, offset=0.0,
+        )
+
+    def planned(_prior, hyperparameters, *arguments, **options):
+        assert len(targets) < 4 * engine.EB_STALL_TRIALS, "the search goes round"
+        promised = value(hyperparameters.coefficients) + 0.3
+        # Against the direction x's objective rises in, so no part of a refused step is worth a trial.
+        targets.append(hyperparameters.coefficients - 1.0)
+        return engine.HyperStep(
+            hyperparameters=replace(hyperparameters, coefficients=targets[-1]), evidence=promised, smoothing_gradient=0.0,
+            stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
+        )
+
+    def newton(view, weights, coefficients, *arguments):
+        # x is at its maximum but after a joint trial, which leaves it one step away.
+        decrement = 0.001 if aimed(solved[-1]) is None else 0.02
+        return engine._NewtonB(
+            view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.full(size, np.sqrt(2.0 * decrement / size)),
+            total=np.eye(size), eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=decrement,
+        )
+
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", outer_state)
+    monkeypatch.setattr(engine, "hyper_step", planned)
+    monkeypatch.setattr(engine, "_newton_b", newton)
+    monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: np.full(size, 1e-6))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert not fit.certified and "no certain rise of V over 8 polished places" in fit.refusal
+    assert value(fit.hyperparameters.coefficients) == 0.0
+    np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
+
+
 @pytest.mark.parametrize("step", [np.nan, np.inf])
 def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integrals(monkeypatch, step):
     from types import SimpleNamespace
