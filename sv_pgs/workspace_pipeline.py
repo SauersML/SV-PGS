@@ -2236,6 +2236,17 @@ def _group_code_moments(store: DosageStore, columns: I64Array, column_groups: I6
     return counts, sums, squares
 
 
+def _group_moments(counts: I64Array, sums: NDArray, squares: NDArray, unit: float = 1) -> tuple[list[F64Array], list[F64Array]]:
+    """Each group's mean and variance of every record, in values of which one is ``unit`` in the ``sums`` and ``squares`` [records,
+    groups] over its ``counts`` people. A group without people takes those of all, which serve only its unfitted store samples."""
+    means, variances = [], []
+    for group, count in enumerate(counts):
+        mean, second = (sums[:, group] / count, squares[:, group] / count) if count else (sums.sum(axis=1) / counts.sum(), squares.sum(axis=1) / counts.sum())
+        means.append(mean / unit)
+        variances.append(np.maximum(second - mean * mean, 0.0) / unit**2)
+    return means, variances
+
+
 def _group_calibration(run: _Run, directory: Path, chromosomes: Sequence[str], pair_positions: Sequence[int]) -> Any:
     """The calibration moments of one group's pairs over every record, in record chunks that fit the host budget.
 
@@ -2323,19 +2334,13 @@ def _measurement_step(run: _Run, directory: Path) -> dict[str, Any]:
         counts, sums, squares = _group_code_moments(store, fit_columns, column_groups[fit_columns], group_count, run.budget)
         strata = np.asarray(VARIANT_CLASS_LEGEND)[store.variant_table.variant_class]
         chromosomes = store.chromosomes
-    pooled = sums.sum(axis=1) / fit_columns.shape[0], squares.sum(axis=1) / fit_columns.shape[0]
+    group_means, group_variances = _group_moments(counts, sums, squares, CODES_PER_DOSAGE)
     reported = np.concatenate([np.load(store_directory / "reported" / f"{chromosome}.npy") for chromosome in chromosomes])
     pair_groups = [int(samples.groups[pair[1]][pair[2]]) for pair in samples.pairs]
     results = []
     certificates = {}
     calibrated = []
-    group_means, group_variances = [], []
     for group, label in enumerate(samples.legend):
-        # A group with no fitted rows takes the pooled moments; its scales then serve only its unfitted store samples.
-        mean, second = (sums[:, group] / counts[group], squares[:, group] / counts[group]) if counts[group] else pooled
-        variance = np.maximum(second - mean * mean, 0.0) / CODES_PER_DOSAGE**2
-        group_means.append(mean / CODES_PER_DOSAGE)
-        group_variances.append(variance)
         members = [position for position in samples.calibrating if pair_groups[position] == group]
         calibration = None
         if members:
@@ -2344,7 +2349,7 @@ def _measurement_step(run: _Run, directory: Path) -> dict[str, Any]:
                 sample_ids=tuple(ResearchId(samples.pairs[position][0]) for position in members),
                 moments=_group_calibration(run, store_directory, chromosomes, members),
             )
-        result = run.bindings.fit_measurement_model(calibration, group_means[-1], variance, strata, reported_reliability=reported)
+        result = run.bindings.fit_measurement_model(calibration, group_means[group], group_variances[group], strata, reported_reliability=reported)
         results.append(result)
         certificates[label] = {"pairs_supplied": len(members), "calibration": samples.calibration, **dict(result.certificate)}
     scales = np.column_stack([np.asarray(result.scales, dtype=np.float64) for result in results])
@@ -2895,18 +2900,12 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
     sums = np.concatenate([arrays["sums"] for arrays in rows])
     squares = np.concatenate([arrays["squares"] for arrays in rows])
     counts = np.bincount(column_groups[fit_columns], minlength=group_count).astype(np.int64)
-    pooled = sums.sum(axis=1) / fit_columns.shape[0], squares.sum(axis=1) / fit_columns.shape[0]
-    results, group_means, group_variances = [], [], []
-    for group in range(group_count):
-        # A group with no fitted rows takes the pooled moments, as in the measurement step.
-        mean, second = (sums[:, group] / counts[group], squares[:, group] / counts[group]) if counts[group] else pooled
-        variance = np.maximum(second - mean * mean, 0.0)
-        group_means.append(mean)
-        group_variances.append(variance)
-        results.append(run.bindings.fit_measurement_model(None, mean, variance, strata, reported_reliability=reliability))
-    direct_model = run.bindings.pooled_measurement_model(
-        results, np.column_stack(group_means).reshape(-1, group_count), np.column_stack(group_variances).reshape(-1, group_count), counts
-    )
+    group_means, group_variances = _group_moments(counts, sums, squares)
+    results = [
+        run.bindings.fit_measurement_model(None, mean, variance, strata, reported_reliability=reliability)
+        for mean, variance in zip(group_means, group_variances)
+    ]
+    direct_model = run.bindings.pooled_measurement_model(results, np.column_stack(group_means), np.column_stack(group_variances), counts)
     imputed_model = run.bindings.load_measurement_model(run.output("measurement") / MEASUREMENT_MODEL_FILE)
     merged_measurement_model(imputed_model, direct_model, is_direct).save(directory / MEASUREMENT_MODEL_FILE)
 

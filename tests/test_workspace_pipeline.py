@@ -1710,6 +1710,16 @@ def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mo
         content_identity.bytes_digest(mount / "cdr" / "ancestry.tsv")
 
 
+def test_a_group_without_fitted_people_takes_the_moments_of_all() -> None:
+    codes, groups = np.array([[0, 2, 4, 6], [1, 1, 1, 3]]), np.array([0, 0, 2, 2])
+    counts = np.bincount(groups, minlength=3)
+    sums, squares = (np.column_stack([values[:, groups == group].sum(axis=1) for group in range(3)]) for values in (codes, codes**2))
+    means, variances = workspace_pipeline._group_moments(counts, sums, squares, 2)
+    for group, people in enumerate((groups == 0, np.ones(4, dtype=bool), groups == 2)):
+        np.testing.assert_allclose(means[group], (codes[:, people] / 2).mean(axis=1))
+        np.testing.assert_allclose(variances[group], (codes[:, people] / 2).var(axis=1))
+
+
 def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:
     samples = 1000
     # An ALT count and a duplication (mode 2) at one frequency, below and above a floor of 0.01: 16 and 24 heterozygotes.
