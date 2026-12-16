@@ -1230,19 +1230,20 @@ def fit_occasion_model(occasions: Occasions, working_bytes: int) -> OccasionMode
     """The fit at the Box-Cox exponent maximizing the profile evidence (``_profiled``).
 
     About sqrt(n) of the n people, evenly spaced, are fitted first. They cost next to nothing, and the search among all
-    the people starts from their exponent and fit; its first step is the last of theirs. The start sets only the cost."""
+    the people starts from their exponent and fit; its first step is the last of theirs. Where that finds nothing the
+    search starts from the identity, so the start sets only the cost."""
     stride = int(np.sqrt(occasions.person_count))
     kept = occasions.person_index % stride == 0
     columns = (occasions.values, occasions.design, occasions.recorded, occasions.slopes)
-    start: tuple[_State | None, float, float] = (None, 1.0, 1.0)
     try:
         few = Occasions(occasions.person_index[kept] // stride, *(column[kept] for column in columns))
-        model, fit, step = _profiled(few, working_bytes, *start)
-        start = (fit[0], model.exponent, step)
+        model, fit, step = _profiled(few, working_bytes, None, 1.0, 1.0)
+        model, fit, _step = _profiled(occasions, working_bytes, fit[0], model.exponent, step)
     except ValueError:
-        pass  # those people lack what a fit needs, such as a repeated occasion or two recorded values
-    model, (state, expectation, evidence), _step = _profiled(occasions, working_bytes, *start)
-    return _result(model, state, expectation, evidence)
+        # Those people lack what a fit needs, such as a repeated occasion, two recorded values or a design of full rank,
+        # or all the people have no certified maximum near their exponent.
+        model, fit, _step = _profiled(occasions, working_bytes, None, 1.0, 1.0)
+    return _result(model, *fit)
 
 
 def _profiled(

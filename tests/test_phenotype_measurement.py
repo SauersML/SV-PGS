@@ -32,6 +32,7 @@ from sv_pgs.phenotype_measurement import (
     _separated,
     box_cox,
     bracketed_maximum,
+    fit_occasion_model,
     laplace_evidence,
     level_posterior,
     person_tolerance,
@@ -467,6 +468,24 @@ def test_the_evidence_takes_no_sign_from_a_null_direction_without_curvature(vani
     expected = -7.0 + 0.5 * float(np.sum(np.log(strengths) - np.log(strengths + np.diag(data)[free:])))
     evidence = laplace_evidence(prior, np.array([1.5]), np.zeros(prior.coefficient_size), -7.0, inverse.T @ data @ inverse)
     np.testing.assert_allclose(evidence, expected, rtol=1e-9)
+
+
+def test_a_trait_without_a_fit_near_the_few_peoples_exponent_is_fitted_from_the_identity(monkeypatch):
+    """The search never leaves a start with no certified maximum at its first three exponents, so the trait was refused."""
+    person_index, values, _gross, design, _mask = _simulated(60, 4.0, 1.0, 15)
+    refused = []
+
+    def fit(model, start):
+        everyone = model.occasions.person_count == 60
+        if everyone and abs(model.exponent - 10.0) < 5.0:
+            refused.append(model.exponent)
+            raise FloatingPointError("no certified maximum")
+        return start, None, -np.square(model.exponent - (1.0 if everyone else 10.0))
+
+    monkeypatch.setattr(_Model, "fit", fit)
+    monkeypatch.setattr("sv_pgs.phenotype_measurement._result", lambda model, *_fit: model.exponent)
+    assert fit_occasion_model(_as_recorded(person_index, values, design), WORKING_BYTES) == 1.0
+    assert refused
 
 
 def test_the_fit_needs_repeated_occasions():
