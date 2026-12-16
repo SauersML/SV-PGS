@@ -12,7 +12,7 @@ the widest LD block, in variants, where the machine would allow a wider one. ``-
 large BLAS calls, the band's factor and its solves: the fit's many small ones are fastest on one. ``compare`` says how far
 two fits' scores and hyperparameters are apart. ``--dual`` leaves the curvature to the dual solver, as where the host has no room for
 the band's factor. ``--save-plans`` keeps every plan's inputs (``planned``), so that it can be made again without the
-genotypes. PASSES lines count the passes over the genotypes (``count_passes``). ``--rounds`` keeps each search's best place, prints V and the memory at every round, and goes on from the places it
+genotypes. PASSES lines count the passes over the genotypes (``count_passes``), FACTOR lines say what slowed the band's factor (``explain_factors``). ``--rounds`` keeps each search's best place, prints V and the memory at every round, and goes on from the places it
 finds in that folder, so that a time limit costs little (``keep_rounds``). ``--saddles`` starts again from both sides of every saddle (``watch_saddles``). ``--thin`` fits every so many
 stretches of records only, and ``--seed-model`` starts from a saved model (``warm_seeds``), such as a thinned fit's: the prior is learned on
 few records first. The progress log on stderr holds the times by phase; the band's factor and its solves are summed at the end.
@@ -102,6 +102,52 @@ def count_passes() -> None:
     oracle = full_data_fit._FullDataMeanField
     oracle._sweeps = counted(oracle._sweeps, "sweep", lambda oracle, requests: len(requests))
     atexit.register(say)
+
+
+def explain_factors() -> None:
+    """A FACTOR line for each factor of the band: its seconds, the processor seconds it used, the seconds in each BLAS call and the slowest
+    single one, how often its threads lost their processor, new pages, the machine's load and the memory in huge pages before and after."""
+    from types import SimpleNamespace
+
+    from sv_pgs import band_solve
+
+    calls: dict[str, list[float]] = {}
+
+    def clocked(name, work):
+        @functools.wraps(work)
+        def run(*given, **named):
+            begun = time.perf_counter()
+            try:
+                return work(*given, **named)
+            finally:
+                calls.setdefault(name, []).append(time.perf_counter() - begun)
+        return run
+
+    band_solve.blas = SimpleNamespace(strsm=clocked("strsm", band_solve.blas.strsm), ssyrk=clocked("ssyrk", band_solve.blas.ssyrk))
+    band_solve.lapack = SimpleNamespace(spotrf=clocked("spotrf", band_solve.lapack.spotrf))
+    begin = band_solve.BandFactor.__init__
+
+    def huge_gb() -> float:
+        for line in Path("/proc/self/smaps_rollup").read_text().splitlines():
+            if line.startswith("AnonHugePages:"):
+                return round(int(line.split()[1]) / 2**20, 2)
+        return -1.0
+
+    def explained(self, *given, **named):
+        calls.clear()
+        huge, before, begun = huge_gb(), resource.getrusage(resource.RUSAGE_SELF), time.perf_counter()
+        try:
+            return begin(self, *given, **named)
+        finally:
+            seconds, after = time.perf_counter() - begun, resource.getrusage(resource.RUSAGE_SELF)
+            print("FACTOR", json.dumps({
+                "seconds": round(seconds, 2), "user": round(after.ru_utime - before.ru_utime, 1), "system": round(after.ru_stime - before.ru_stime, 1),
+                "calls": {name: [len(spent), round(sum(spent), 2), round(max(spent), 2)] for name, spent in calls.items()},
+                "lost_processor": after.ru_nivcsw - before.ru_nivcsw, "waited": after.ru_nvcsw - before.ru_nvcsw, "new_pages": after.ru_minflt - before.ru_minflt,
+                "load": [round(value) for value in os.getloadavg()], "processors": len(os.sched_getaffinity(0)), "huge_gb": [huge, huge_gb()],
+            }), flush=True)
+
+    band_solve.BandFactor.__init__ = explained
 
 
 def keep_rounds(folder: Path) -> None:
@@ -334,6 +380,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
 
         scale_mixture_ep.hyper_step = kept
     count_passes()
+    explain_factors()
     if rounds is not None:
         keep_rounds(rounds)
     if saddles:
