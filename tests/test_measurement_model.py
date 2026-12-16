@@ -282,3 +282,12 @@ def test_the_model_saves_and_loads(tmp_path) -> None:
     for name in ("scales", "residual_variance", "log_reliability"):
         np.testing.assert_array_equal(getattr(loaded, name), getattr(model, name))
     assert loaded.certificate == model.certificate
+
+
+def test_the_pooled_calibration_does_not_square_the_design_s_condition_number() -> None:
+    dosage = np.tile(np.array([0.0, 1.0, 2.0]), (4, 1))
+    design = np.column_stack([np.ones(4), 1e-9 * np.array([-1.0, 0.0, 1.0, 2.0])])
+    slope = np.array([1.0, 2.0, 3.0, 4.0])
+    fitted, between = pooled_calibration(calibration_moments(dosage, slope[:, None] * dosage), design)
+    np.testing.assert_allclose(fitted, slope, atol=1e-12)
+    assert between < 1e-20

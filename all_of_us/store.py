@@ -165,10 +165,10 @@ def clear_chromosome(root: Path, chromosome: str, half_count: int, owner: Path) 
         remove_own(directory, owner)
 
 
-def record_chromosome(directory: Path, chromosome: str, half_count: int, fact: Mapping[str, Any]) -> None:
-    """Write the fact file that marks a chromosome of the step in ``directory`` done, after its arrays and its files beside the store."""
-    beside = [directory / kind / f"{chromosome}{suffix}" for kind, suffix in (("fill", ".npy"), ("reported", ".npy"), ("calibration", ".npz"), ("rows", ".npz"))]
-    sync(*(path for path in (*_chromosome_arrays(directory / "store", chromosome, half_count), *beside) if path.exists()))
+def record_chromosome(directory: Path, chromosome: str, half_count: int, fact: Mapping[str, Any], beside: Sequence[str]) -> None:
+    """Write the fact file that marks a chromosome of the step in ``directory`` done, after its arrays and the files the step wrote
+    ``beside`` the store are on the disk."""
+    sync(*_chromosome_arrays(directory / "store", chromosome, half_count), *(directory / name for name in beside))
     write_json(directory / "chromosomes" / f"{chromosome}.json", fact)
 
 
@@ -279,7 +279,7 @@ def _convert_chromosome(
     sums, squares = map(sum, zip(*(
         assemble_half(
             root, half_index, chromosome, [np.load(task.codes_path, mmap_mode="r") for task in tasks if task.half == half_index],
-            samples.groups[half_index], None, fill, codec=config.codec, budget=run.budget,
+            samples.groups[half_index], None, fill, codec=config.codec, threads=run.budget.cpu_threads,
         )
         for half_index in range(len(samples.halves))
     )))
@@ -404,7 +404,8 @@ def store_step(run: Run, directory: Path) -> dict[str, Any]:
         if not done.is_file():
             clear_chromosome(root, chromosome, len(samples.halves), directory)
             fact = _convert_chromosome(run, directory, root, chromosome, samples, repeats, genes, complexity_legend)
-            record_chromosome(directory, chromosome, len(samples.halves), fact)
+            beside = [f"fill/{chromosome}.npy", f"reported/{chromosome}.npy", *([f"calibration/{chromosome}.npz"] if samples.pairs else [])]
+            record_chromosome(directory, chromosome, len(samples.halves), fact, beside)
             write_marker(config, "store", f"converted-{chromosome}")
         # Also where an earlier run was stopped after it wrote the record: what stays here is a part of the finished store.
         remove_own(directory / "batches" / chromosome, directory)
