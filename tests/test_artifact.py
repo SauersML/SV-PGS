@@ -32,6 +32,7 @@ from sv_pgs.artifact import (
 from sv_pgs.cli import main
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
+from sv_pgs.data import InputError
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.fast_scoring import ScoringModel, posterior_predictive_probability
 from sv_pgs.fit_model import certificate_parts
@@ -309,10 +310,18 @@ def test_a_model_subset_is_laid_out_as_a_fit_of_those_models_alone(store_root: P
     assert load_model(store_root.parent / "subset").model_names == subset.model_names
 
 
-def test_prediction_refuses_covariates_of_the_wrong_shape(store_root: Path) -> None:
-    model = _model(np.random.default_rng(6), store_root)
-    with pytest.raises(ValueError, match="covariates"):
-        predict(model, DosageStore.open(store_root), np.arange(4), np.zeros((4, _COVARIATES + 1)), _budget())
+@pytest.mark.parametrize("samples, covariates, message", [
+    (np.arange(4), np.zeros((4, _COVARIATES + 1)), "covariates must be"),
+    (np.arange(4), np.array([[0.0, 0.0], [0.0, np.nan], [0.0, 0.0], [0.0, 0.0]]), "not finite"),
+    (np.arange(4) + 0.5, np.zeros((4, _COVARIATES)), "integer store columns"),
+    (np.arange(_SAMPLES) % 2 == 0, np.zeros((_SAMPLES, _COVARIATES)), "integer store columns"),
+    (np.array([0, 3, 3, 1]), np.zeros((4, _COVARIATES)), "more than once"),
+    (np.array([0, _SAMPLES]), np.zeros((2, _COVARIATES)), "columns of the store"),
+    (np.array([-1, 0]), np.zeros((2, _COVARIATES)), "columns of the store"),
+])
+def test_prediction_refuses_people_it_would_misread(store_root: Path, samples, covariates, message) -> None:
+    with pytest.raises(InputError, match=message):
+        predict(_model(np.random.default_rng(6), store_root), DosageStore.open(store_root), samples, covariates, _budget())
 
 
 def test_prediction_refuses_a_store_with_another_variant_layout(tmp_path: Path, store_root: Path) -> None:
@@ -323,6 +332,43 @@ def test_prediction_refuses_a_store_with_another_variant_layout(tmp_path: Path, 
         predict(model, DosageStore.open(other_root), np.arange(4), np.zeros((4, _COVARIATES)), _budget())
 
 
+def test_people_s_covariates_are_taken_by_name_and_other_ones_refused(tmp_path: Path, store_root: Path, capsys) -> None:
+    generator = np.random.default_rng(13)
+    model = _model(generator, store_root)
+    save_model(tmp_path / "model", model)
+    samples, covariates, names = np.array([9, 2, 5]), generator.normal(size=(3, _COVARIATES)), np.array(model.covariate_names)
+
+    def scored(name: str, **people) -> int:
+        np.savez(tmp_path / f"{name}.npz", **people)
+        return main(["score", str(tmp_path / "model"), str(store_root), str(tmp_path / f"{name}.npz"), str(tmp_path / f"{name}.scores.npz")])
+
+    assert scored("given", sample_indices=samples, covariates=covariates, covariate_names=names) == 0
+    assert scored("reversed", sample_indices=samples, covariates=covariates[:, ::-1], covariate_names=names[::-1]) == 0
+    with np.load(tmp_path / "given.scores.npz") as given, np.load(tmp_path / "reversed.scores.npz") as reordered:
+        assert all(np.array_equal(given[name], reordered[name]) for name in given.files)
+    capsys.readouterr()
+    assert scored("renamed", sample_indices=samples, covariates=covariates, covariate_names=np.array(["age", "other"])) == 1
+    assert scored("unnamed", sample_indices=samples, covariates=covariates) == 1
+    assert scored("given", sample_indices=samples, covariates=covariates, covariate_names=names) == 1
+    renamed, unnamed, repeated = capsys.readouterr().err.strip().splitlines()
+    assert "the model's are" in renamed and "add covariate_names=np.array(['age', 't2d:sex=female']) to it" in unnamed and "never overwritten" in repeated
+    assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith(".")) == []
+
+
+def test_a_model_without_covariates_needs_no_covariate_names(tmp_path: Path, store_root: Path) -> None:
+    model = _model(np.random.default_rng(14), store_root)
+    save_model(tmp_path / "model", replace(
+        model, covariate_names=(), covariate_columns=np.zeros((2, 0), dtype=bool),
+        scoring=tuple(
+            replace(item, alpha=item.alpha[:1], covariate_draws=item.covariate_draws[:1], covariate_covariance=item.covariate_covariance[:1, :1])
+            for item in model.scoring
+        ),
+    ))
+    for name, named in (("unnamed", {}), ("named", {"covariate_names": np.array([], dtype=str)})):
+        np.savez(tmp_path / f"{name}.npz", sample_indices=np.array([4, 1]), covariates=np.zeros((2, 0)), **named)
+        assert main(["score", str(tmp_path / "model"), str(store_root), str(tmp_path / f"{name}.npz"), str(tmp_path / f"{name}.scores.npz")]) == 0
+
+
 def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: Path, store_root: Path, caplog) -> None:
     generator = np.random.default_rng(9)
     model = _model(generator, store_root)
@@ -330,11 +376,11 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
     save_model(tmp_path / "model", model)
     samples = np.arange(0, _SAMPLES, 3, dtype=np.int64)
     covariates = generator.normal(size=(samples.shape[0], _COVARIATES))
-    np.savez(tmp_path / "people.npz", sample_indices=samples, covariates=covariates)
+    np.savez(tmp_path / "people.npz", sample_indices=samples, covariates=covariates, covariate_names=np.array(model.covariate_names))
     assert main(["score", str(tmp_path / "model"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "scores.npz")]) == 0
     expected = predict(model, DosageStore.open(store_root), samples, covariates, _budget())
     with np.load(tmp_path / "scores.npz") as scores:
-        assert tuple(scores["model_names"]) == model.model_names
+        assert tuple(scores["model_names"]) == model.model_names and np.array_equal(scores["sample_indices"], samples)
         np.testing.assert_array_equal(scores["converged"], [True, False])
         np.testing.assert_allclose(scores["genetic_mean"], expected.genetic.means, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
