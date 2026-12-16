@@ -1,6 +1,5 @@
-"""The step-code comparison of two source trees (launcher/workspace/step_codes.py): a change outside the fit step's
-code keeps the fit key a live run's retries need, and a change to a module the fit imports does not; before the fit, a
-tree is compared by what each step runs."""
+"""The step-code comparison of two source trees (launcher/workspace/step_codes.py): each step is compared by what it runs,
+so an edit moves the keys of the steps that execute it and of no other."""
 from __future__ import annotations
 
 import json
@@ -20,47 +19,49 @@ def _tree(root: Path) -> Path:
     return root
 
 
-def test_only_a_change_to_the_fit_step_s_code_moves_the_fit_key(tmp_path: Path) -> None:
+def _changed(earlier: Path, candidate: Path, config: dict | None = None) -> set[str]:
+    return {name for name, (first, second) in step_codes.compare(earlier, candidate, config).items() if first != second}
+
+
+def _replace(path: Path, old: str, new: str) -> None:
+    text = path.read_text()
+    assert text.count(old) == 1, old
+    path.write_text(text.replace(old, new))
+
+
+def test_a_tree_moves_the_steps_that_run_its_edited_code(tmp_path: Path, capsys) -> None:
     staged, candidate = _tree(tmp_path / "staged"), _tree(tmp_path / "candidate")
-    # A report-only module: the report step's code moves, the fit step's does not.
-    with open(candidate / "sv_pgs" / "held_out_comparison.py", "a", encoding="utf-8") as handle:
-        handle.write("\n# a post-fit change\n")
-    lines, changed = step_codes.compare(staged, candidate)
-    assert "report" in changed and step_codes.FIT not in changed
-    assert any(line.startswith("fit\tsame\t") for line in lines)
-    assert step_codes.main([str(staged), str(candidate)]) == 0
-    # A module the fit imports (the engine's wiring): the fit step's code moves.
-    with open(candidate / "sv_pgs" / "stage2_wiring.py", "a", encoding="utf-8") as handle:
-        handle.write("\n# an engine change\n")
-    _lines, changed = step_codes.compare(staged, candidate)
-    assert step_codes.FIT in changed
-    assert step_codes.main([str(staged), str(candidate)]) == 1
-    assert not list(staged.rglob("__pycache__"))
+    package = candidate / "sv_pgs"
+    # Prose moves nothing, in the engine too.
+    with open(package / "stage2_wiring.py", "a", encoding="utf-8") as handle:
+        handle.write("\n# a comment\n")
+    assert _changed(staged, candidate) == set() and step_codes.main([str(staged), str(candidate)]) == 0
+    # The held-out metrics: the report alone reads the partial r^2.
+    _replace(package / "held_out_comparison.py", "def weighted_partial_r2(", "def weighted_partial_r2 (")
+    assert _changed(staged, candidate) == {"report"} and step_codes.main([str(staged), str(candidate)]) == 0
+    # Who trains, and the effects step's frequency tables: both ran under keys that did not hold them.
+    _replace(package / "workspace_pipeline.py", "def frequency_dependence(", "def frequency_dependence (")
+    assert _changed(staged, candidate) == {"report", "effects"}
+    _replace(package / "workspace_pipeline.py", "def _split_cohort(", "def _split_cohort (")
+    assert _changed(staged, candidate) == {"fit", "score", "report", "effects"}
+    assert step_codes.main([str(staged), str(candidate)]) == 1 and step_codes.main(["--before-fit", str(staged), str(candidate)]) == 0
+    assert "fit\t" not in capsys.readouterr().out.splitlines()[-1] and not list(staged.rglob("__pycache__"))
 
 
 def test_before_the_fit_two_trees_differ_only_where_a_step_runs_other_code(tmp_path: Path) -> None:
     earlier, candidate = _tree(tmp_path / "earlier"), _tree(tmp_path / "candidate")
-    # The engine and the log: no step before the fit runs either.
-    for name in ("stage2_wiring.py", "progress.py"):
-        with open(candidate / "sv_pgs" / name, "a", encoding="utf-8") as handle:
-            handle.write("\n\ndef _added():\n    return None\n")
-    lines, changed = step_codes.compare_before_fit(earlier, candidate)
-    assert changed == [] and len(lines) == 6 and step_codes.main(["--before-fit", str(earlier), str(candidate)]) == 0
     # The measurements' query: only the phenotypes step runs it, and only a run with traits does.
-    path = candidate / "sv_pgs" / "all_of_us.py"
-    text = path.read_text()
     line = "    definition = resolve_measurement_definition(trait)\n    rows = fetch_all_of_us_measurement_rows(definition, client=client)\n"
-    assert text.count(line) == 1
-    path.write_text(text.replace(line, line + "    rows = list(rows)\n"))
-    assert step_codes.compare_before_fit(earlier, candidate)[1] == ["phenotypes"]
+    _replace(candidate / "sv_pgs" / "all_of_us.py", line, line + "    rows = list(rows)\n")
+    assert _changed(earlier, candidate) == {"phenotypes"}
     diseases = tmp_path / "diseases.json"
     diseases.write_text(json.dumps({"diseases": ["gout"], "traits": []}))
-    assert step_codes.compare_before_fit(earlier, candidate, {"diseases": ["gout"], "traits": []})[1] == []
+    assert _changed(earlier, candidate, {"diseases": ["gout"], "traits": []}) == set()
     assert step_codes.main(["--before-fit", "--config", str(diseases), str(earlier), str(candidate)]) == 0
     assert step_codes.main(["--before-fit", str(earlier), str(candidate)]) == 1
     # A tree without a step's body differs there.
     shutil.rmtree(earlier / "sv_pgs")
-    assert set(step_codes.compare_before_fit(earlier, candidate)[1]) == set(STEP_ROOTS)
+    assert _changed(earlier, candidate) == set(STEP_ROOTS)
 
 
 def test_the_tool_run_from_a_tree_leaves_that_tree_as_it_was(tmp_path: Path) -> None:

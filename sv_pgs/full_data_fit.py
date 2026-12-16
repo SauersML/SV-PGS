@@ -3377,7 +3377,7 @@ def fit_full_data(
     noise_gains = np.array(fixed_points.noise_gain, dtype=np.float64)
     component_count = np.ones(model_count, dtype=np.int64)
     budget_unresolved = np.zeros(model_count, dtype=np.int64)
-    if starts is None and prior.annotation_groups and mean_field is not None:
+    if base is not None and mean_field is not None:
         budget_unresolved += np.asarray(base_points.unresolved, dtype=np.int64)
     refusals = list(fixed_points.refusals)
     # An outer loop that ended a model by its no-progress budget says so (``scale_mixture_ep.EB_STALL_TRIALS``).

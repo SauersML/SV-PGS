@@ -72,7 +72,8 @@ def test_a_packed_environment_unpacks_whole_with_run_step_s_unpack(tmp_path: Pat
     template = (LAUNCHER / "run_step.sh.template").read_text()
     (unpack,) = re.findall(r"^unpack\(\) \{\n.*?^\}\n", template, re.MULTILINE | re.DOTALL)
     fresh.mkdir()
-    unpacked = subprocess.run(["bash", "-c", f'set -uo pipefail\n{unpack}RUN="$1"; unpack "$2"', "-", str(fresh), str(published)], capture_output=True, text=True)
+    # The task runs as root, whose tar keeps every mode; another user's takes the umask's bits off them.
+    unpacked = subprocess.run(["bash", "-c", f'set -uo pipefail\numask 022\n{unpack}RUN="$1"; unpack "$2"', "-", str(fresh), str(published)], capture_output=True, text=True)
     assert unpacked.returncode == 0, unpacked.stderr
     expected = {name: shown for name, shown in _tree(built).items() if not name.startswith("source")}
     assert _tree(fresh) == expected

@@ -7,8 +7,8 @@ their fold out: the snv_indel and with_sv genetic scores (the score step's ``hel
 squared correlation with the outcome after both are residualized on the trait's covariates, the structure columns with
 the genetic PCs and the trait's own) and, for a disease, the AUC of the score alone (raw: no covariate enters it). The
 standard errors are the report's, family-clustered influence functions conditional on the fitted models: r^2's through
-the correlation's (``held_out_comparison``), the AUC's through DeLong's placements, and the paired differences are the
-report's comparisons (``paired_delta_r2`` of the residualized scores, ``paired_delta_auc``), positive where the
+the correlation's (``held_out_comparison.r2_influence``), the AUC's through DeLong's placements, and the paired differences are the
+report's comparisons (``paired_delta_r2``, ``paired_delta_auc``), positive where the
 first-named score is the better. As in the report, every value is read on each fold's own people, on the folds
 ``_scored_folds`` keeps, and the folds are combined with weights n_f / n (``_fold_combined``): one fold in a single-split
 run, where the error is the fold's own; across several folds the error leaves out the folds' shared-training
@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import math
 
 import numpy as np
 from scipy import stats
@@ -36,8 +35,8 @@ from sv_pgs.all_of_us import reportable_count
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.workspace_pipeline import (
-    ARMS, COMPLETE_FILE, WorkspaceConfig, _cases_text, _evaluated_counts, _fold_combined, _HeldOutCell, _partial_r2, _fit_cohort, _read_scores,
-    _residualized, _Run, _scored_folds, _shown, workspace_bindings,
+    ARMS, COMPLETE_FILE, WorkspaceConfig, _cases_text, _evaluated_counts, _fold_combined, _HeldOutCell, _fit_cohort, _read_scores,
+    _Run, _scored_folds, _shown, workspace_bindings,
 )
 
 COLUMNS = ("region", "trait", "score", "n", "cases", "metric", "estimate", "standard_error", "ci_lower", "ci_upper")
@@ -48,11 +47,9 @@ INTERVAL_Z = float(stats.norm.ppf(0.975))
 
 
 def partial_r2(outcome: np.ndarray, score: np.ndarray, covariates: np.ndarray, families: np.ndarray) -> tuple[float, float]:
-    """The partial r^2 of ``score`` and its family-clustered standard error, whose influence is 2 r times the residualized
-    correlation's (``paired_delta_r2``'s, with no baseline)."""
-    correlation, influence = held_out_comparison._correlation_influence(_residualized(outcome, covariates), _residualized(score, covariates))
-    totals = held_out_comparison.cluster_totals(2.0 * correlation * influence, families)
-    return _partial_r2(outcome, score, covariates), math.sqrt(float(totals @ totals)) / outcome.shape[0]
+    """The partial r^2 of ``score`` and its family-clustered standard error."""
+    estimate, influence = held_out_comparison.r2_influence(outcome, score, covariates)
+    return estimate, held_out_comparison.clustered_standard_error(influence, families, held_out_comparison.column_basis(covariates).shape[1])
 
 
 def auc(labels: np.ndarray, score: np.ndarray, families: np.ndarray) -> tuple[float, float]:
@@ -86,8 +83,7 @@ def trait_rows(cohort, genetic: np.ndarray, trait: int) -> list[tuple[str, ...]]
     def paired(metric: str, baseline: np.ndarray, candidate: np.ndarray, rows: np.ndarray) -> held_out_comparison.PairedComparison:
         if metric == "pgs_partial_r2":
             covariates = cohort.covariates[np.ix_(rows, np.flatnonzero(cohort.covariate_columns[trait]))]
-            residual = [_residualized(series, covariates) for series in (targets[rows], baseline, candidate)]
-            return held_out_comparison.paired_delta_r2(*residual, cohort.families[rows])
+            return held_out_comparison.paired_delta_r2(targets[rows], baseline, candidate, covariates, cohort.families[rows])
         return held_out_comparison.paired_delta_auc(targets[rows], baseline, candidate, cohort.families[rows])
 
     def add(score: str, metric: str, per_fold: list[tuple[int, held_out_comparison.PairedComparison]]) -> None:

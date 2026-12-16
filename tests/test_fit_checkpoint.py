@@ -56,7 +56,7 @@ def test_checkpoint_preserves_certificates_and_draw_laws(tmp_path, mixture):
 
 
 def test_preemption_resumes_completed_folds_with_original_seeds(tmp_path, monkeypatch):
-    monkeypatch.setattr(stage2_wiring, "store_measurement", lambda *args: None)
+    monkeypatch.setattr(stage2_wiring, "store_log_reliability", lambda *args: None)
     calls = []
     def engine(*args):
         seed = args[7]
@@ -104,7 +104,7 @@ def test_a_group_whose_fit_raises_is_quarantined_and_the_other_groups_are_fitted
     # Three quantitative models on different training rows: three groups. The middle group's fit has no certified
     # fixed point; its model comes back as its covariates alone with the failure among its refusals and its outer
     # criterion unmet (model_acceptance quarantines it), and the request still returns every model.
-    monkeypatch.setattr(stage2_wiring, "store_measurement", lambda *args: None)
+    monkeypatch.setattr(stage2_wiring, "store_log_reliability", lambda *args: None)
     failing = stage2_wiring._seed(91, 1)
 
     def engine(*args):

@@ -18,7 +18,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.full_data_fit import _ridge_mean, block_grams, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-from sv_pgs.scale_mixture_ep import scale_mixture_prior
+from sv_pgs.scale_mixture_ep import AnnotationGroup, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.stage0_support import mosaic_codes
 from tests.test_dosage_store import _write_store
@@ -51,12 +51,12 @@ class _StoreCodes:
             yield start, stop, self.store.read_codes(start, stop)
 
 
-def _store(root: Path, seed: int, tied: bool = False):
+def _store(root: Path, seed: int, tied: bool = False, counts: tuple[int, int] = (180, 140)):
     """Two chromosomes of mosaic dosages in one store half, and a trait with 15 causal variants (h2 = 0.5). With
     ``tied``, every tenth record repeats its predecessor and every tenth one after it is its predecessor's negation
     (dosage 2 - d): exact training ties of both signs, as a hard-genotype store has by the tens of thousands."""
     generator = np.random.default_rng(seed)
-    codes = {name: mosaic_codes(generator, _SAMPLES, count) for name, count in (("chr21", 180), ("chr22", 140))}
+    codes = {name: mosaic_codes(generator, _SAMPLES, count) for name, count in zip(("chr21", "chr22"), counts)}
     if tied:
         for values in codes.values():
             values[1::10] = values[0::10][: values[1::10].shape[0]]
@@ -199,9 +199,10 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
     assert np.all(scores.variances[held_out, 0] > 0.0)
 
-def _mean_field_fit(tmp_path: Path):
+def _mean_field_fit(tmp_path: Path, annotated: bool = False):
     """``test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples``'s problem: a function fitting it by the
-    mean-field route with ``fit_full_data``'s keywords, each fit on a dual solver of its own."""
+    mean-field route with ``fit_full_data``'s keywords, each fit on a dual solver of its own. ``annotated`` gives its
+    prior a group of one noise annotation, so its search is nested."""
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
@@ -216,8 +217,9 @@ def _mean_field_fit(tmp_path: Path):
     start_noise = float(covariate_residual_variance(targets[:, None], mask, store_covariates)[0])
     nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, 0.5 / _DRAWS)
     prior = scale_mixture_prior(
-        class_index=(np.arange(member_count) % 5 == 0).astype(np.int64), log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)),
-        annotation_groups=(), nodes=nodes, floor=floor, top=top,
+        class_index=(np.arange(member_count) % 5 == 0).astype(np.int64), log_variance_offset=offsets,
+        annotation_design=np.random.default_rng(17).standard_normal((member_count, int(annotated))),
+        annotation_groups=(AnnotationGroup(np.array([0]), np.eye(1), "noise"),) if annotated else (), nodes=nodes, floor=floor, top=top,
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
 
@@ -293,6 +295,32 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
         np.testing.assert_allclose(hyperparameters.coefficients, earlier.coefficients, rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=1e-3)
     assert np.corrcoef(warm.member_mean[:, 0], cold.member_mean[:, 0])[0, 1] > 0.999
+
+
+def test_a_solve_the_base_stage_left_unresolved_reaches_the_certificate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A solve that ends at its work budget in the nested search's first stage, the prior without annotations, counts in
+    the fit's certificate as one of the annotated stage does, and changes nothing else that the fit returns."""
+    from sv_pgs import full_data_fit
+
+    loop = full_data_fit._timed_hyperparameters
+    stages: list[int] = []
+
+    def unresolved_base(model_prior, starts, oracle, *arguments):
+        fits = loop(model_prior, starts, oracle, *arguments)
+        stages.append(len(model_prior.annotation_groups))
+        if stages == [0]:
+            oracle.unresolved[0] += 1
+        return fits
+
+    fit = _mean_field_fit(tmp_path, annotated=True)
+    resolved = fit()
+    assert resolved.certificate.budget_unresolved[0] == 0 and resolved.certificate.outer_criterion_met[0]
+    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", unresolved_base)
+    unresolved = fit()
+    assert stages == [0, 1]
+    assert unresolved.certificate.budget_unresolved[0] == 1 and not unresolved.certificate.outer_criterion_met[0]
+    for name in ("member_mean", "member_shift", "member_omega", "covariate_coefficients", "component_weights", "noise_variance"):
+        np.testing.assert_array_equal(getattr(unresolved, name), getattr(resolved, name), err_msg=name)
 
 
 def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
