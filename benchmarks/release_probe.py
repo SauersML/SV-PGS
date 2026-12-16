@@ -1,0 +1,151 @@
+"""Why empirical Bayes stops settling once a penalty weight is released: a real fit is stopped there and its state examined.
+
+    SVPGS_DUAL_RESPONSE=1 python -m benchmarks.release_probe DIR OUT --people 5000 [--calls 12]
+
+The fit runs as it is (``scale_fit``'s first ``--people`` people) until its fixed points have been solved ``--calls`` times at
+a finite weight. At that x, with the weights held, three explanations of a decrement that does not fall are separated:
+
+1. The solve's tolerance: the decrement again with only the fixed point solved tighter.
+2. The curvature: B along the Newton step and along its penalized part, by the dual route, by ``band_solve`` and by differences
+   of the gradient with the fixed point solved again.
+3. Several fixed points: the penalized evidence and its slope along the Newton step, there and back without a restart.
+"""
+import argparse
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+from benchmarks import scale_fit
+from sv_pgs import full_data_fit, stage2_wiring
+from sv_pgs import scale_mixture_ep as ep
+
+
+class Done(BaseException):
+    """The state has been examined; the fit has nothing left to do."""
+
+
+def say(kind: str, **values) -> None:
+    print("PROBE", kind, json.dumps({name: float(value) if np.ndim(value) == 0 and not isinstance(value, (str, int)) else value for name, value in values.items()}), flush=True)
+
+
+def examine(oracle, call, start, band) -> None:
+    prior, bytes_, production = oracle.prior, oracle.working_bytes, oracle.draw_count
+    oracle.pass_allowance = None
+    weights = np.asarray(start.log_smoothing, dtype=np.float64)
+    if np.any(weights == -np.inf):
+        raise ValueError(f"a weight is at its lower limit, which this probe does not place: {weights}")
+    view, allowed = ep._restricted_prior(prior, frozenset(int(k) for k in np.flatnonzero(weights == np.inf)))
+    finite = weights[np.isfinite(weights)]
+    penalty, mapping = ep._penalty_matrix(view, finite), prior.coefficient_map @ allowed
+    origin = allowed.T @ start.coefficients
+    say("state", weights=[str(w) for w in weights], free=int(allowed.shape[1]), outside=np.linalg.norm(start.coefficients - allowed @ origin), size=np.linalg.norm(origin))
+
+    def solve(place, draws, banded=True):
+        oracle.draw_count, oracle.solver_band = draws, band if banded else None
+        passes, started = int(oracle.model_passes[0]), time.time()
+        (point,) = call(oracle, [ep.MixtureHyperparameters(coefficients=allowed @ place, log_smoothing=start.log_smoothing)])
+        if point is None:
+            raise RuntimeError(f"no fixed point: {oracle.refusals[-1:]}")
+        data = ep._data_objective(prior, allowed @ place, point.cavity, bytes_)
+        return SimpleNamespace(
+            point=point, place=place, data_gradient=mapping.T @ data.gradient, gradient=mapping.T @ data.gradient - penalty @ place,
+            fixed=-(mapping.T @ data.hessian @ mapping), evidence=float(oracle.elbo[0]) - 0.5 * float(place @ penalty @ place),
+            sweeps=int(oracle.model_passes[0]) - passes, seconds=time.time() - started,
+        )
+
+    def curvature(at, relative):
+        correction = ep.curvature_correction(prior, allowed @ at.place, at.point.cavity, at.point.posterior, bytes_, relative * prior.coefficient_size)
+        return at.fixed + correction.on(mapping)
+
+    def decrement(gradient, total):
+        return 0.5 * float(gradient @ np.linalg.solve(total + penalty, gradient))
+
+    # 1. The same x, only the fixed point solved tighter. Each B is taken by the production tolerance and by a tight one.
+    first = solve(origin, production, banded=False)
+    engine = ep._outer_state(prior, start, first.point, ep.curvature_correction(prior, start.coefficients, first.point.cavity, first.point.posterior, bytes_, 0.5 / production), bytes_, 0.5 / production)
+    loose = curvature(first, 0.5 / production / prior.coefficient_size)
+    say("engine", decrement=np.nan if engine is None else engine.decrement, error=np.nan if engine is None else engine.error, mine=decrement(first.gradient, loose),
+        smallest=np.linalg.eigvalsh(loose + penalty)[0], largest=np.linalg.eigvalsh(loose + penalty)[-1])
+    levels = [first] + [solve(origin, 2**power) for power in (9, 12, 16, 20, 26, 32)]
+    tight = levels[-1]
+    banded = curvature(tight, 1e-9)
+    dual_at = solve(origin, 2**32, banded=False)
+    dual = curvature(dual_at, 1e-9)
+    for draws, at in zip([production] + [2**power for power in (9, 12, 16, 20, 26, 32)], levels):
+        say("tolerance", nats=0.5 / draws, sweeps=at.sweeps, seconds=at.seconds, evidence_short=tight.evidence - at.evidence,
+            move=float(np.asarray(tight.point.precision_norm(at.point.mean - tight.point.mean)).sum()), decrement=decrement(at.gradient, banded),
+            gradient_error=decrement(at.gradient - tight.gradient, banded))
+    size = np.linalg.norm(dual)
+    say("B", dual_against_band=np.linalg.norm(dual - banded) / size, loose_against_tight=np.linalg.norm(loose - dual) / size)
+
+    # 2. B along the Newton step from the production solve, and along its part the released penalty sees.
+    newton = np.linalg.solve(dual + penalty, first.gradient)
+    values, vectors = np.linalg.eigh(penalty)
+    seen = vectors[:, values > 1e-10 * values[-1]]
+    amplify = np.linalg.eigvals(np.linalg.solve(dual + penalty, tight.fixed + penalty)).real
+    say("amplification", largest=np.max(amplify), newton=float(newton @ (tight.fixed + penalty) @ newton) / float(newton @ (dual + penalty) @ newton))
+    for name, direction in (("newton", newton), ("penalized", seen @ (seen.T @ newton))):
+        direction = direction / np.sqrt(abs(float(direction @ (dual + penalty) @ direction)))
+        products = []
+        for step in (0.1, 0.05):
+            ends = []
+            for sign in (1.0, -1.0):
+                tight.point.restore()
+                ends.append(solve(origin + sign * step * direction, 2**32))
+            products.append((ends[1].data_gradient - ends[0].data_gradient) / (2.0 * step))
+        numeric = products[1] + (products[1] - products[0]) / 3.0
+        say("differences", direction=name, along=direction @ numeric, dual=direction @ dual @ direction, band=direction @ banded @ direction, loose=direction @ loose @ direction,
+            steps_differ=np.linalg.norm(products[1] - products[0]) / np.linalg.norm(numeric), dual_error=np.linalg.norm(dual @ direction - numeric) / np.linalg.norm(numeric),
+            band_error=np.linalg.norm(banded @ direction - numeric) / np.linalg.norm(numeric))
+
+    # 3. Out along the Newton direction as far as the fit's own steps go, and back, each solve started where the last ended.
+    tight.point.restore()
+    along = newton / np.linalg.norm(newton)
+    grid = [0.0, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0]
+    before = tight
+    for way, places in (("out", grid), ("back", grid[::-1]), ("out-", [-t for t in grid]), ("back-", [-t for t in grid[::-1]])):
+        for t in places:
+            at = solve(origin + t * along, 2**20)
+            say("line", way=way, t=t, evidence=at.evidence - tight.evidence, slope=at.gradient @ along, sweeps=at.sweeps,
+                jump=float(np.asarray(tight.point.precision_norm(at.point.mean - before.point.mean)).sum()))
+            before = at
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--people", type=int, required=True)
+    parser.add_argument("--calls", type=int, default=12)
+    given = parser.parse_args()
+    call, bands, solved = full_data_fit._FullDataMeanField.__call__, [], [0]
+
+    class Band(stage2_wiring.GramBand):
+        def __init__(self, *arguments, **named) -> None:
+            super().__init__(*arguments, **named)
+            bands.append(self)
+
+    def watched(oracle, hyperparameters):
+        points = call(oracle, hyperparameters)
+        if points[0] is not None and np.any(np.isfinite(hyperparameters[0].log_smoothing)):
+            solved[0] += 1
+            if solved[0] == given.calls:
+                examine(oracle, call, hyperparameters[0], bands[-1])
+                raise Done()
+        return points
+
+    stage2_wiring.GramBand = Band
+    full_data_fit._FullDataMeanField.__call__ = watched
+    try:
+        scale_fit.fit(given.folder, given.out, given.people, "quantitative", 1.0, None)
+    except Done:
+        print("PROBE finished", flush=True)
+    else:
+        print(f"PROBE never reached: the fit ended after {solved[0]} fixed points at a finite weight", flush=True)
+
+
+if __name__ == "__main__":
+    main()
