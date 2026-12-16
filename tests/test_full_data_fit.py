@@ -296,8 +296,38 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
     assert warm.certificate.outer_criterion_met[0] == cold.certificate.outer_criterion_met[0]
     for hyperparameters, earlier in zip(warm.hyperparameters, cold.hyperparameters):
         np.testing.assert_allclose(hyperparameters.coefficients, earlier.coefficients, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=1e-3)
+    # The main fixed point's own noise. The mixture's moves with its modes, as its mean does: the ridge component's merged here.
+    np.testing.assert_allclose(warm.component_noises[0], cold.component_noises[0], rtol=1e-3)
     assert np.corrcoef(warm.member_mean[:, 0], cold.member_mean[:, 0])[0, 1] > 0.999
+
+
+def test_a_stage_on_a_dual_solver_that_served_another_is_the_stage_on_a_fresh_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fit continued from an earlier one's main fixed point and settled mixture, on a new dual solver (as a restarted
+    fit's stage runs) and again on that solver (as the next stage of an undisturbed fit does): the same bits, its
+    certificate's measured terms included. No ridge start follows such a continuation, so its solver ends on the factor
+    of the very sites the next one starts at, and one that did not forget it ends elsewhere."""
+    from sv_pgs.fit_checkpoint import value_digest
+    from sv_pgs.full_data_fit import MixtureStart
+
+    fit = _mean_field_fit(tmp_path)
+    first = fit()
+    mixture = MixtureStart(
+        means=first.component_means, noises=first.component_noises, counts=first.certificate.mixture_components, settled=first.mixture_settled,
+    )
+
+    def continued():
+        end = fit(starts=first.hyperparameters, start_noise=first.component_noises[0], start_mean=first.component_means[0], mixture_start=mixture)
+        certificate = end.certificate
+        return end.gaussian, value_digest((
+            end.member_mean, end.noise_variance, end.member_shift, tuple(one.coefficients for one in end.hyperparameters),
+            certificate.remaining_gain, certificate.newton_decrement, certificate.prediction_move,
+        ))
+
+    solver, fresh = continued()
+    monkeypatch.setitem(globals(), "DualGaussian", lambda **arguments: solver)
+    assert continued() == (solver, fresh)
+    monkeypatch.setattr(type(solver), "forget", lambda _solver: None)
+    assert continued()[1] != fresh, "a solver that keeps its last solution changes nothing here, so this test shows nothing"
 
 
 def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

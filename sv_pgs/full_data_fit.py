@@ -1542,6 +1542,24 @@ class _ModelState:
         return sum(int(getattr(self, name).nbytes) for name in _MODEL_STATE_ARRAYS)
 
 
+@dataclass(frozen=True)
+class Stage:
+    """What a finished stage of the empirical Bayes hands on: per model its state, hyperparameters and outer fit, whether it
+    went back to its best state (``restore_best``), its mean's error, the sweeps it has left and whether it spent them;
+    and the stage's refusals, sweeps and refreshes."""
+
+    states: tuple[_ModelState, ...]
+    hyperparameters: tuple[MixtureHyperparameters, ...]
+    fits: tuple[OuterFit, ...]
+    restored: BoolArray
+    mean_error: F64Array
+    allowance: I64Array
+    allowance_spent: BoolArray
+    refusals: tuple[str, ...]
+    passes: int
+    refreshes: int
+
+
 _MODEL_STATE_ARRAYS = ("mean", "variance", "shift", "third", "fourth", "residual")
 # The oracle's own live arrays per model beyond a model state's: over the members, the sites (precision and shift)
 # and the metric's column squares (per member, per group, and the training mask's); over the samples, the metric's
@@ -2570,10 +2588,6 @@ class _FullDataMeanField:
         for model in np.flatnonzero(restored):
             self._restore_state(self.best_state[model], int(model))  # type: ignore[arg-type]
             chosen[model] = self.best_hyperparameters[model]  # type: ignore[assignment]
-        # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
-        self.best_state = [None] * self.model_count
-        self._held = [None] * self.model_count
-        self._at = [None] * self.model_count
         return tuple(chosen), restored
 
     def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
@@ -2999,6 +3013,7 @@ def fit_empirical_bayes(
     start_mean: F64Array | None = None,
     band: GramBand | None = None,
     null_scale: float = 1.0,
+    keep: Any = None,
     mixture_start: MixtureStart | None = None,
     mode_orders: int | None = None,
 ) -> EmpiricalBayesFit:
@@ -3010,6 +3025,8 @@ def fit_empirical_bayes(
     - ``starts``, ``start_noise``, ``start_mean``: continue an earlier fit (``EmpiricalBayesFit.continuation``) from its
       hyperparameters carried to this prior, in place of the nested search.
     - ``band``: sweep on the banded Gram (``_GramMeanField``).
+    - ``keep`` (``restart_store.Kept``, the mean-field route's): each stage and each order of the mode search is read from
+      there where it was finished before a stop. Both depend on their start alone, so the fit is the undisturbed one.
     - ``mixture_start``, ``mode_orders``: where the mode search starts and how many orders it tries (``_mode_mixture``).
 
     The certificate describes the returned state. A model returned at its best-ELBO state, not where the outer loop ended
@@ -3046,6 +3063,8 @@ def fit_empirical_bayes(
         model_prior: ScaleMixturePrior, starts: list[MixtureHyperparameters], noise: F64Array, start_mean: F64Array | None,
         start_sites: Sequence[BernoulliSites | None],
     ):
+        # A stage is a function of its start alone, so one begun again from a saved start is the same to the bit.
+        gaussian.forget()
         extra = {} if start_mean is None else {"start_mean": start_mean}
         extra["sites"] = list(start_sites)
         oracle = oracle_class(gaussian, statistics, model_prior, draw_count, working_bytes, seed, noise, **extra, **extra_oracle)
@@ -3079,30 +3098,70 @@ def fit_empirical_bayes(
             allowance[:] = np.maximum(allowance - np.asarray(getattr(oracle, "model_passes", 0), dtype=np.int64), 0)
             allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
 
+    def stage(name: str, stage_prior: ScaleMixturePrior, *start: Any) -> Stage:
+        """What ``solve`` from ``start`` hands on, or that as an earlier run kept it."""
+        def run() -> Stage:
+            oracle, fits = solve(stage_prior, *start)
+            chosen, restored = tuple(fit.hyperparameters for fit in fits), np.zeros(len(fits), dtype=bool)
+            if name != "base":
+                chosen, restored = oracle.restore_best(chosen, 0.5 / draw_count)
+            # The outer loop is over: nothing goes back to a trial's state, and the states' copies need the room.
+            oracle.best_state, oracle._held, oracle._at = [None] * len(fits), [None] * len(fits), [None] * len(fits)
+            return Stage(
+                states=tuple(oracle._state(model) for model in range(len(fits))), hyperparameters=chosen,
+                fits=tuple(replace(fit, step=replace(fit.step, tighten=None, resolve=None)) for fit in fits), restored=restored,
+                mean_error=np.array(oracle.mean_error), allowance=allowance.copy(), allowance_spent=allowance_spent.copy(), refusals=tuple(oracle.refusals),
+                passes=oracle.passes, refreshes=oracle.refreshes,
+            )
+
+        left = run() if keep is None else keep(f"stage {name}", (stage_prior, *(tuple(part) if isinstance(part, list) else part for part in start), allowance), run)
+        allowance[:], allowance_spent[:] = left.allowance, left.allowance_spent
+        # The stage's oracle and its fixed points hold each other: freed before the next oracle is built.
+        _collect_cycles()
+        return left
+
+    def standing(left: Stage) -> Any:
+        """An oracle of ``prior`` where the stage ended: built from what the stage hands on after a run as after a read, so
+        the fit goes on alike."""
+        oracle = oracle_class(
+            gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([state.noise for state in left.states]),
+            sites=[state.sites for state in left.states], **extra_oracle,
+        )
+        for model, state in enumerate(left.states):
+            oracle._restore_state(state, model)
+        oracle._at = [None] * len(left.states)
+        oracle.mean_error, oracle.refusals = left.mean_error, list(left.refusals)
+        oracle.passes, oracle.refreshes = left.passes, left.refreshes
+        return oracle
+
     # A binary model's noise is known: 1 in its whitened coordinates.
     noise = np.where(binary, 1.0, [moment.noise for moment in moments])
     if starts is not None:
         continued_noise = noise if start_noise is None else np.where(binary, 1.0, np.asarray(start_noise, dtype=np.float64))
-        fixed_points, fits = solve(prior, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(),
-                                   model_sites)
+        last = stage(
+            "continued", prior, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(), model_sites,
+        )
     elif prior.annotation_groups:
         # Nested empirical Bayes: the prior without annotation groups first, then the annotated
         # one continued from its fit, every annotation effect zero at its lambda = infinity edge
         # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
         base = without_annotations(prior)
-        base_points, base_fits = solve(base, [initial_hyperparameters(base, moment.mean_variance) for moment in moments], noise, None, model_sites)
-        starts = [embed_hyperparameters(base, prior, fit.hyperparameters) for fit in base_fits]
-        fixed_points, fits = solve(
-            prior, starts, np.asarray(base_points.noise, dtype=np.float64).copy(), base_points.mean.copy(), base_points.sites,
+        first = stage("base", base, [initial_hyperparameters(base, moment.mean_variance) for moment in moments], noise, None, model_sites)
+        embedded = (
+            [embed_hyperparameters(base, prior, hyperparameters) for hyperparameters in first.hyperparameters],
+            np.array([state.noise for state in first.states]), np.column_stack([state.mean for state in first.states]), [state.sites for state in first.states],
         )
+        del first
+        last = stage("annotated", prior, *embedded)
     else:
-        fixed_points, fits = solve(prior, [initial_hyperparameters(prior, moment.mean_variance) for moment in moments], noise, None, model_sites)
+        last = stage("prior", prior, [initial_hyperparameters(prior, moment.mean_variance) for moment in moments], noise, None, model_sites)
+    fixed_points, fits, hyperparameters, restored = standing(last), last.fits, last.hyperparameters, last.restored
+    del last
     if inference == "ep":
         # EP starts where mean field ended (its fitted hyperparameters, noise and sites: q's means and precision), so its
         # refreshes pay for EP's correction to mean field, not the path from the prior. Mean field is its own route to
         # that point; EP then moves both q and the hyperparameters to EP's own fixed point.
-        restored_hyperparameters, _restored = fixed_points.restore_best(tuple(fit.hyperparameters for fit in fits), 0.5 / draw_count)
-        field_hyperparameters = list(restored_hyperparameters)
+        field_hyperparameters = list(hyperparameters)
         log(f"ep: warm start from the mean-field fixed point after {fixed_points.passes} sweeps")
         oracle = _FullDataFixedPoints(
             gaussian, statistics, prior, draw_count, working_bytes, seed, field_hyperparameters, np.asarray(fixed_points.noise, dtype=np.float64).copy(),
@@ -3122,11 +3181,9 @@ def fit_empirical_bayes(
                     fits = _timed_hyperparameters(prior, starts, oracle, working_bytes, 0.5 / draw_count)
             except FloatingPointError as error:
                 raise FloatingPointError(f"{error}; ep refusals: {oracle.refusals}") from error
-        fixed_points = oracle
+        fixed_points, hyperparameters, restored = oracle, tuple(fit.hyperparameters for fit in fits), np.zeros(gaussian.model_count, dtype=bool)
     mean_field = fixed_points if inference == "mean_field" else None
-    hyperparameters = tuple(fit.hyperparameters for fit in fits)
     model_count = gaussian.model_count
-    restored = np.zeros(model_count, dtype=bool)
     refusals = list(fixed_points.refusals)
     # An outer loop that ended a model by its no-progress budget says so (``scale_mixture_ep.EB_STALL_TRIALS``).
     refusals.extend(fit.refusal for fit in fits if fit.refusal)
@@ -3136,7 +3193,6 @@ def fit_empirical_bayes(
             "refused (``full_data_fit.EB_PASSES``): the fit returns its best-ELBO state, uncertified"
         )
     if mean_field is not None:
-        hyperparameters, restored = mean_field.restore_best(hyperparameters, 0.5 / draw_count)
         for model in np.flatnonzero(restored):
             refusals.append(
                 f"model {int(model)}: the fit returns its best-ELBO state, not the one the outer loop ended at; the outer loop's "
@@ -3150,7 +3206,7 @@ def fit_empirical_bayes(
     def search(models: Sequence[int]) -> FullDataFit:
         mixture = None if mean_field is None else _mode_mixture(
             mean_field, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
-            orders=mode_orders, models=models,
+            orders=mode_orders, models=models, keep=keep,
         )
         return _searched_fit(
             gaussian, fixed_points, fits, hyperparameters, restored, unresolved, tuple(refusals), mixture, draw_count, working_bytes, gram_route,
@@ -3278,6 +3334,8 @@ def _ridge_mean(
     precision = 1.0 / (offsets[:, None] * variances[None, :])
     shift = np.zeros_like(precision)
     group_precision, group_shift = group_sites(ties, precision, shift)
+    # From zero, not from the last stage's solution, which a fit begun again after that stage does not have.
+    gaussian.forget()
     gaussian.iterate(
         site_precision=group_precision, site_shift=group_shift,
         noise_variance=np.array([float(moment.noise) for moment in moments]) if noise is None else np.asarray(noise, dtype=np.float64),
@@ -3315,7 +3373,7 @@ class _Mixture:
 def _mode_mixture(
     main: "_FullDataMeanField", gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int,
     working_bytes: int, seed: int, hyperparameters: tuple[MixtureHyperparameters, ...], moments: Sequence[MomentStart] = (),
-    start: MixtureStart | None = None, orders: int | None = None, models: Sequence[int] | None = None,
+    start: MixtureStart | None = None, orders: int | None = None, models: Sequence[int] | None = None, keep: Any = None,
 ) -> _Mixture:
     """The mean-field fit's mixture over coordinate ascent's modes: between near-duplicate
     columns the posterior is multimodal and the product family holds one mode, the column visited first taking the
@@ -3365,19 +3423,13 @@ def _mode_mixture(
     gains: list[list[float]] = [[] for _model in range(count)]
     noises: list[list[float]] = [[] for _model in range(count)]
     columns = (means, residuals, parts, elbos, binaries, moves, gains, noises)
+
     def pieces(oracle: "_FullDataMeanField", model: int) -> tuple:
         return (
             oracle.mean[:, model].copy(), oracle.residual[model].copy(), (oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model]),
             np.array(oracle.elbo[model:model + 1], dtype=np.float64), None if oracle.sites[model] is None else oracle.binary_component(model),
             float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]),
         )
-
-    def held(oracle: "_FullDataMeanField", model: int) -> None:
-        for values, piece in zip(columns, pieces(oracle, model)):
-            values[model].append(piece)
-
-    for model in range(count):
-        held(main, model)
 
     def weighted(model: int) -> tuple[F64Array, F64Array, F64Array]:
         """The model's average over its components: the mean, its residual (affine in the mean), and the weights."""
@@ -3390,20 +3442,28 @@ def _mode_mixture(
         """How far the oracle's fixed point is from a state, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
         return main._move_square(oracle.mean[:, model] - mean, oracle.residual[model] - residual, model) / float(main.noise[model])
 
-    def admit(oracle: "_FullDataMeanField", models: Iterable[int]) -> None:
+    def admitted(oracle: "_FullDataMeanField", models: Iterable[int]) -> tuple[tuple[int, int, tuple], ...]:
         """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes,
         each weighted by its own mass once); the repeat of the higher evidence is kept. The component's panel Grams are
         released: its order's panels are no other component's."""
         oracle._panel_grams.clear()
+        changes = []
         for model in models:
             for index, (kept, kept_residual) in enumerate(zip(means[model], residuals[model])):
                 if moved(oracle, model, kept, kept_residual) <= 1.0 / draw_count:
                     if float(oracle.elbo[model]) > float(elbos[model][index][0]):
-                        for values, piece in zip(columns, pieces(oracle, model)):
-                            values[model][index] = piece
+                        changes.append((model, index, pieces(oracle, model)))
                     break
             else:
-                held(oracle, model)
+                changes.append((model, len(means[model]), pieces(oracle, model)))
+        return tuple(changes)
+
+    def put(changes: Iterable[tuple[int, int, tuple]]) -> None:
+        for model, index, held in changes:
+            for values, piece in zip(columns, held):
+                values[model][index : index + 1] = [piece]
+
+    put((model, 0, pieces(main, model)) for model in range(count))
 
     settled = np.zeros(count, dtype=bool)
     unresolved = np.zeros(count, dtype=np.int64)
@@ -3453,7 +3513,7 @@ def _mode_mixture(
                 # Only until the main fixed point has come back: where the other components end is not read.
                 if not main_found[model] and travelled <= 1.0 / draw_count:
                     main_found[model] = moved(oracle, model, main.mean[:, model], main.residual[model]) <= 1.0 / draw_count
-            admit(oracle, solved)
+            put(admitted(oracle, solved))
             del oracle, solved
         settled = np.zeros(count, dtype=bool) if seeded else found & main_found
         for model in np.flatnonzero(chosen):
@@ -3467,38 +3527,39 @@ def _mode_mixture(
                 )
             )
     average = [weighted(model) for model in range(count)]
+    # What every order's outcome depends on beside its own number: the orders before it follow from this too.
+    begun = (hyperparameters, main.mean, main.noise, tuple(main.residual), chosen, start, orders)
+
+    def tried(part: str, start_of: Callable[[], dict[str, Any]]) -> tuple[int, ...]:
+        """The models solved from one start, their modes admitted; or that outcome as an earlier run kept it (``Kept``)."""
+        def run() -> tuple:
+            oracle = type(main)(gaussian, statistics, prior, draw_count, working_bytes, seed, main.noise.copy(), **main._siblings, sites=list(main.sites), **start_of())
+            solved = tuple(oracle._solved(list(hyperparameters), searching))
+            return solved, admitted(oracle, solved), oracle.unresolved
+
+        solved, changes, ended = run() if keep is None else keep(f"mode search {part}", begun, run)
+        put(changes)
+        unresolved[:] += ended
+        return solved
+
     searching = [model for model in range(count) if chosen[model] and not settled[model]]
     if moments and searching:
         # The dense end (``_ridge_mean``): with many small effects the zero-started fixed point keeps a sparse basin and
         # over-shrinks (bench-sim scenario_001 [sim]: calibration slope 2.33, r2 below the infinitesimal ridge's), and
         # the evidence weights decide between the basins.
         main._sync()
-        ridge = type(main)(
-            gaussian, statistics, prior, draw_count, working_bytes, seed, main.noise.copy(), **main._siblings,
-            start_mean=_ridge_mean(
-                gaussian, statistics, prior, moments, draw_count,
-                np.where([model_sites is not None for model_sites in main.sites], 1.0, [float(moment.noise) for moment in moments]),
-            ),
-            sites=list(main.sites),
-        )
-        admit(ridge, ridge._solved(list(hyperparameters), searching))
+        tried("ridge start", lambda: {"start_mean": _ridge_mean(
+            gaussian, statistics, prior, moments, draw_count,
+            np.where([model_sites is not None for model_sites in main.sites], 1.0, [float(moment.noise) for moment in moments]),
+        )})
         average = [weighted(model) for model in range(count)]
-        del ridge
     for component in range(1, (draw_count if orders is None else orders) + 1):
         if not searching:
             break
-        oracle = type(main)(
-            gaussian, statistics, prior, draw_count, working_bytes, seed, main.noise.copy(), order_seed=component, **main._siblings,
-            sites=list(main.sites),
-        )
-        solved = oracle._solved(list(hyperparameters), searching)
-        unresolved += oracle.unresolved
-        admit(oracle, solved)
-        for model in solved:
+        for model in tried(f"order {component}", lambda: {"order_seed": component}):
             updated = weighted(model)
             last_move[model] = main._move_square(updated[0] - average[model][0], updated[1] - average[model][1], model) / float(main.noise[model])
             average[model] = updated
-        del oracle, solved
     if seeded:
         for model in np.flatnonzero(chosen):
             note = (

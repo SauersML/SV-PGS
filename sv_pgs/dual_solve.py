@@ -1061,6 +1061,10 @@ class DualGaussian:
         self.targets = array_module.where(self.training == 0.0, 0.0, array_module.asarray(targets, dtype=array_module.float64))
         self.unit_squares = array_module.asarray(unit_squares, dtype=array_module.float64)
         self.metric_key = key
+        self.forget()
+
+    def forget(self) -> None:
+        """The next ``iterate`` starts its solves from zero, not from the last one's solution."""
         self._duals = None
 
     def iterate(self, **arguments: Any) -> DualCertificate:
