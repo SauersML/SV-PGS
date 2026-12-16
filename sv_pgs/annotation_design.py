@@ -7,14 +7,13 @@ the rest of the hyperparameters. Nothing here is chosen by hand:
 
 - A continuous annotation f(x) is a cubic spline on a local-support B-spline basis over its observed range, penalized
   by its roughness as a function, the integral of f''(x)^2 over that range (the O'Sullivan penalty; Wand and Ormerod,
-  "On semiparametric regression with O'Sullivan penalized splines", 2008), the basis and its exact penalty built by
-  gamfit (``gamfit.basis.bspline_basis``, ``smoothness_penalty``). The penalty's null space, the
+  "On semiparametric regression with O'Sullivan penalized splines", 2008). The penalty's null space, the
   linear functions, is handled explicitly: the constant is the class densities' (class centring removes it) and the
   linear term is its own column, with a zero entry in the group's penalty (the prior gives the group's penalty null
   space a ridge of its own learned weight, ``scale_mixture_prior``); the penalized part is the basis rotated onto the penalty's eigenvectors, so its
   penalty is diagonal there and is the same function-space penalty, transformed with the basis (a change of basis
   that drops the penalty's null directions changes no function's roughness). x is the annotation standardized over
-  its observed values; the knots are its interior quartiles (``_continuous_spline_knots``), where the
+  its observed values; the knots are the quartiles of its distinct values, where the
   spline space refines toward the full smoothing spline as knots are added, and the penalty, not the knot count,
   sets the smoothness.
 - A factor (a legend-coded annotation, or a numeric one whose observed values are all 0 or 1) is a level per
@@ -80,26 +79,20 @@ from typing import Mapping, Sequence
 
 import numpy as np
 from scipy import sparse
-from gamfit.basis import bspline_basis, smoothness_penalty
+from scipy.interpolate import BSpline
 
-from sv_pgs._typing import F64Array, I64Array, NDArray
+from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.scale_mixture_ep import AnnotationGroup, _sum_to_zero_rows
 
 _EPSILON = float(np.finfo(np.float64).eps)
 # A cubic spline: f'' continuous and piecewise linear, the lowest degree whose roughness integral f''^2 is finite and
 # whose penalty null space is exactly the linear functions.
 _SPLINE_DEGREE = 3
-# The roughness is the integral of the squared second derivative: its null space, the linear functions, is the
-# smooth's fixed part (the constant going to the class densities).
-_ROUGHNESS_DERIVATIVE = 2
 
-
-FREQUENCY = "log_genotype_variance"
 LOG_SCALE_ANNOTATIONS = ("sv_length",)
-"""Annotations that enter the prior on their log scale: a record's length (bp, at least 1) is a learned smooth of log
-length, which spans 1 bp to megabases evenly. On raw base pairs the smooth was one
-cubic over [1, the longest SV], effectively linear across every SV a cohort has, so a length effect fitted between 50 bp
-and 5 kb gave a 2 Mb record hundreds of times its log-variance shift."""
+"""Annotations that enter the prior on their log scale: a record's length spans 1 bp to megabases, and on raw base
+pairs a smooth is one cubic over [1, the longest SV], effectively linear across every SV a cohort has."""
+FREQUENCY = "log_genotype_variance"
 """The frequency function's annotation: each member's log true-genotype variance log Var(G_j), from the unit contract
 (``imputation_reliability.ColumnMeasurement.standardized_terms``)."""
 BY_CLASS = ":by_class"
@@ -185,32 +178,22 @@ def _factor_candidate(name: str, level_of_row: I64Array, labels: Sequence[str]) 
     return _Candidate(name, [np.ascontiguousarray(contrasts[:, position]) for position in range(contrasts.shape[1])], names, np.eye(contrasts.shape[1]))
 
 
-def _continuous_spline_knots(standardized_values: NDArray) -> tuple[float, ...]:
-    """Distinct quartile knots strictly inside the data range; the rank screen drops any hinge a
-    nearby knot makes numerically dependent."""
-    candidate_knots = np.quantile(standardized_values, [0.25, 0.5, 0.75])
-    minimum_value = float(np.min(standardized_values))
-    maximum_value = float(np.max(standardized_values))
-    knot_values: list[float] = []
-    for knot_value in candidate_knots:
-        knot_float = float(knot_value)
-        if minimum_value < knot_float < maximum_value and (not knot_values or knot_float != knot_values[-1]):
-            knot_values.append(knot_float)
-    return tuple(knot_values)
-
-
 def spline_basis(standardized: F64Array) -> tuple[F64Array, F64Array, F64Array]:
     """(knots, B, S) of a cubic B-spline on ``standardized``'s range with interior knots at the quartiles of its
     distinct values: the basis at those points (n x K, local support: at most 4 nonzero per row) and the exact roughness
-    penalty S_ik = integral of B_i''(x) B_k''(x) dx (K x K), both from gamfit (``gamfit.basis``). The knots follow the
-    distinct values, not the rows: a point mass (the millions of SNVs at length 1) put every row quartile at the range's
+    penalty S_ik = integral of B_i''(x) B_k''(x) dx (K x K). The knots follow the distinct values, not the rows: a point mass (the millions of SNVs at length 1) put every row quartile at the range's
     minimum and left the spline with no interior knot at all."""
-    low, high = float(np.min(standardized)), float(np.max(standardized))
-    interior = np.asarray(_continuous_spline_knots(np.unique(standardized)), dtype=np.float64)
-    knots = np.concatenate([np.full(_SPLINE_DEGREE + 1, low), interior, np.full(_SPLINE_DEGREE + 1, high)])
-    basis = np.asarray(bspline_basis(np.clip(standardized, low, high), knots, degree=_SPLINE_DEGREE), dtype=np.float64)
-    penalty, _null_basis = smoothness_penalty(knots, degree=_SPLINE_DEGREE, order=_ROUGHNESS_DERIVATIVE)
-    return knots, basis, np.asarray(penalty, dtype=np.float64)
+    distinct = np.unique(standardized)
+    interior = np.quantile(distinct, [0.25, 0.5, 0.75])
+    knots = np.concatenate([np.full(_SPLINE_DEGREE + 1, distinct[0]), interior, np.full(_SPLINE_DEGREE + 1, distinct[-1])])
+    basis = BSpline.design_matrix(standardized, knots, _SPLINE_DEGREE).toarray()
+    # B'' is linear between knots, so the two-point Gauss rule on each interval integrates the products exactly.
+    nodes, weights = np.polynomial.legendre.leggauss(2)
+    breaks = np.unique(knots)
+    half = 0.5 * np.diff(breaks)[:, None]
+    points = breaks[:-1, None] + half * (1.0 + nodes)
+    curvature = BSpline(knots, np.eye(basis.shape[1]), _SPLINE_DEGREE).derivative(2)(points.ravel())
+    return knots, basis, curvature.T @ ((half * weights).ravel()[:, None] * curvature)
 
 
 def _continuous_candidate(name: str, values: F64Array) -> _Candidate:

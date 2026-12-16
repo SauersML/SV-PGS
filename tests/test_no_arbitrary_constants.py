@@ -132,9 +132,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('engine_kernels.py', 'variant_derivatives'): ('derived', frozenset({8}), "the eight per-row fields of scale_mixture_ep._variant_derivatives (_DERIVATIVE_FIELDS)"),
     ('engine_kernels.py', '_objective_row_bytes'): ('derived', frozenset({6}), "byte accounting of a chunk's device arrays: three float64 inputs, two outputs and the |log Z| temporary per row"),
     ('resident_codes.py', 'read_tile_rows'): ('derived', frozenset({3}), "byte accounting of CodeBlockTile._codes_times: the fp64 total and two recombination terms per row"),
-    ('external_annotations.py', 'TIER_COORDINATE'): ('definitional', frozenset({3}), 'enum code; (chromosome << 32 | position) site key'),
-    ('external_annotations.py', 'MOTIF_MULTIPLES'): ('spec', frozenset({3}), 'TRF reports a period, or twice or three times it'),
-    ('external_annotations.py', '_SITE_STRIDE'): ('definitional', frozenset({32}), 'enum code; (chromosome << 32 | position) site key'),
     ('fast_scoring.py', 'SIGNED_CODE_OFFSET'): ('spec', frozenset({127.0}), '8-bit store code offset'),
     ('fast_scoring.py', '_FLOAT64_BYTES'): ('definitional', frozenset({8}), 'float64 itemsize'),
     ('fast_scoring.py', 'predictive_intercept_shift.xtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
@@ -257,7 +254,6 @@ PENDING: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('all_of_us.py', 'MEASUREMENT_DEFINITIONS.treatment'): ('phenotypes', frozenset({15.0, 10.0, 0.7, 0.8}), 'within-person learned treatment effect'),
     ('config.py', 'ModelConfig.minimum_scale'): ('e2e', frozenset({1e-06}), 'Stage 0 inclusion by the information rule and an exact zero-variance test, not a MAF or SD floor'),
     ('config.py', 'ModelConfig.minimum_minor_allele_frequency'): ('e2e', frozenset({0.01}), 'Stage 0 inclusion by the information rule and an exact zero-variance test, not a MAF or SD floor'),
-    ('external_annotations.py', 'KMER_LENGTH'): ('deslop-store', frozenset({11}), 'match tiers bin continuous evidence; store similarity, ratio and proximity as continuous columns (lead/engine ruling)'),
     ('fast_scoring.py', '_READ_AHEAD_BUFFERS'): ('speed-io', frozenset({3}), 'I/O concurrency from a measurement'),
     ('genotype_buffers.py', 'LAYOUT_ALIGNMENT'): ('speed-io', frozenset({64}), 'cite the cuBLAS int8 tensor-core alignment requirement, or derive from it'),
     ('genotype_buffers.py', 'PROFILE_SAMPLE_TARGET'): ('speed-io', frozenset({16384}), 'derive the cut-profile subsample from the cost model, or use every sample'),
@@ -272,7 +268,7 @@ PENDING: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('genotype_statistics.py', 'plan_genotype_pass'): ('speed-floor', frozenset({64}), 'block-cap search step and tile floors from the budget and alignment'),
     ('genotype_statistics.py', 'plan_genotype_pass.capacity_rows'): ('speed-floor', frozenset({3}), 'block-cap search step and tile floors from the budget and alignment'),
     ('ld_partition.py', 'PAIR_WEIGHT_SCALE'): ('deslop-constants', frozenset({20}), "largest fixed-point scale the int64 cost range allows for the chromosome's size and block cap"),
-    ('annotation_design.py', '_continuous_spline_knots'): ('e2e', frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
+    ('annotation_design.py', 'spline_basis'): ('e2e', frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
     ('sv_fusion.py', 'MINIMUM_PAIRING_Z'): ('novel-measure', frozenset({5.0}), 'fusion acceptance: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
 }
 
