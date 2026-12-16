@@ -135,7 +135,7 @@ class MemberSplit:
         closes the sum."""
         values = np.sqrt(self._variance)[:, None] * generator.standard_normal((self._members.size, columns))
         held = self._sum(np.where(self._reference, self._share, 0.0))
-        values -= (self._variance * self.group_precision[self._group] / (1.0 + np.sqrt(held)))[:, None] * self._sum(values)
+        values -= (self._share / (1.0 + np.sqrt(held)))[:, None] * self._sum(values)
         values = np.where(self._reference[:, None], -self._sum(np.where(self._reference[:, None], 0.0, values)), values)
         result = np.zeros((self.weight.size, columns))
         result[self._members] = self._sign[:, None] * values

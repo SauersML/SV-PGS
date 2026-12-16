@@ -93,6 +93,13 @@ def test_member_draws_sum_to_their_groups_and_have_the_member_covariance(sites, 
     assert np.max(np.abs(draws.mean(axis=1) - dense_mean) / np.sqrt(np.diag(dense_covariance))) <= 5.0 / np.sqrt(count)
 
 
+def test_members_without_variance_draw_no_noise():
+    # Two infinite precisions in one group, and in the other an infinite one beside a finite one, which the sum then fixes.
+    ties = TieGroups(group=np.array([0, 0, 1, 1]), sign=np.array([1.0, -1.0, 1.0, 1.0]), group_count=2)
+    split = MemberSplit(ties, np.array([np.inf, np.inf, np.inf, 2.0]))
+    np.testing.assert_array_equal(split.noise(3, np.random.default_rng(0)), np.zeros((4, 3)))
+
+
 def test_from_tie_map_reads_groups_and_signs():
     tie_map = TieMap(
         kept_indices=np.array([0, 1, 3], dtype=np.int32),
