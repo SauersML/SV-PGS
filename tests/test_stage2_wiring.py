@@ -782,7 +782,7 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     def check(*arguments):
         # Two successful refits are allowed; an uncertified one must never reach the next check.
         refine = refit != "certified" or len(nodes) < 3
-        return scale_mixture_ep.LatticeCheck(float(refine), 0.0, 0.0, 0.0, 0.5)
+        return scale_mixture_ep.LatticeCheck(float(refine), 0.0, 0.0, 0.5)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
     monkeypatch.setattr(stage2_wiring, "lattice_check", check)
@@ -836,7 +836,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
 
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.0, 0.5))
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.5))
     fitted = _fitted_group(store, covariate, targets[:, None], training, tmp_path / "work", 5)
     assert stages == [(False, stages[0][1]), (True, stages[0][1]), (True, 2 * stages[0][1])]
     certificate = fitted.certificate
@@ -877,7 +877,7 @@ def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypa
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(0.0, 0.0, 0.0, 0.0, 0.5))
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(0.0, 0.0, 0.0, 0.5))
     fitted = _fitted_group(store, covariate, targets[:, None], training, tmp_path / "work", 5, seeds=[object()])
     assert len(calls) == 2
     assert np.all(np.isfinite(fitted.scoring[0].coefficients)) and fitted.scoring[0].store_rows.size > 0
