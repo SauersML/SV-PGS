@@ -52,7 +52,8 @@ def keep_rounds(folder: Path) -> None:
     """Every search of the fits that follow writes its accepted place to ``folder`` at each call of its oracle, one file a
     search, in the order the fit runs them ("base1" before the annotations, "annotated1" with them, "annotated2" the band
     fit's closing pass), and begins at that file's place where there is one. A search that goes on so has the place alone: which
-    moves were refused before, its trust radius and its budget of trials begin anew, and its end is judged as any other's."""
+    moves were refused before, its trust radius and its budget of trials begin anew, and its end is judged as any other's. Every V a
+    search reads is also printed in its parts."""
     from sv_pgs import full_data_fit, scale_mixture_ep
 
     folder.mkdir(parents=True, exist_ok=True)
@@ -117,7 +118,28 @@ def keep_rounds(folder: Path) -> None:
             print("RESUMED", current["name"], json.dumps({"noise": place["noise"]}), flush=True)
         return loop(prior, starts, oracle, *given)
 
+    state_of, correct = scale_mixture_ep._outer_state, scale_mixture_ep._corrected
+    reading: list = []
+
+    def read(prior, hyperparameters, point, *given):
+        reading.append(point)
+        try:
+            return state_of(prior, hyperparameters, point, *given)
+        finally:
+            reading.pop()
+
+    def split(view, weights, evidence, *given):
+        corrected = correct(view, weights, evidence, *given)
+        if reading and corrected is not None:
+            print("PARTS", json.dumps({
+                "search": current.get("name"), "e_less_p": evidence.penalized_value + reading[-1].evidence_offset,
+                "determinants": evidence.laplace_value - evidence.penalized_value, "lines": corrected.value - evidence.laplace_value,
+                "error_of_x": evidence.inner_error, "error_of_lines": corrected.error - evidence.error, "decrement": evidence.inner_decrement,
+            }), flush=True)
+        return corrected
+
     scale_mixture_ep._Search.__init__ = made
+    scale_mixture_ep._outer_state, scale_mixture_ep._corrected = read, split
     full_data_fit.TimedOracle = Kept
     full_data_fit._timed_hyperparameters = resumed
 
