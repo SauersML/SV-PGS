@@ -131,7 +131,7 @@ def test_a_raised_version_makes_the_step_and_those_that_read_it_again(fitting, m
     assert json.loads(second["cohort"])["versions"] == {"cohort": workspace_pipeline.STEP_VERSIONS["cohort"]}
     assert _finish(config, client) == second
     _raise(monkeypatch, "store")
-    with pytest.raises(RuntimeError, match="store holds a finished store.*the store step.*move it away.*FIRST_VERSIONS"):
+    with pytest.raises(RuntimeError, match="complete under another key"):
         _finish(config, client)
     assert {name: (config.run_directory / name / COMPLETE_FILE).read_bytes() for name in BEFORE_FIT} == second
 
