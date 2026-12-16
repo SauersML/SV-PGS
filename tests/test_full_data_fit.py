@@ -137,9 +137,9 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
     assert np.all(scores.variances[held_out, 0] > 0.0)
 
-def _mean_field_fit(tmp_path: Path):
+def _mean_field_fit(tmp_path: Path, engine=fit_full_data):
     """``test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples``'s problem: a function fitting it by the
-    mean-field route with ``fit_full_data``'s keywords, each fit on a dual solver of its own."""
+    mean-field route with ``engine`` and its keywords, each fit on a dual solver of its own."""
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
@@ -164,7 +164,7 @@ def _mean_field_fit(tmp_path: Path):
             source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
             grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
         )
-        return fit_full_data(
+        return engine(
             gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, **continuation,
         )
 
@@ -258,8 +258,9 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     fit = _mean_field_fit(tmp_path)
 
     # The empirical Bayes' oracles (an unbounded sibling is the mode mixture's), the calls each takes once spent, and
-    # the passes of those that solved.
+    # the passes of those that solved, and the highest ELBO so far.
     oracles: list[_FullDataMeanField] = []
+    highest = [-np.inf]
     refused_calls = [0]
     solved_after: list[int] = []
     call = _FullDataMeanField.__call__
@@ -269,6 +270,7 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
             oracles.append(self)
         spent_before, passes = bool(self.allowance_spent[0]), int(self.model_passes[0])
         points = call(self, hyperparameters)
+        highest[0] = self.best[0][0].elbo
         if spent_before:
             refused_calls[0] += 1
             assert refused_calls[0] < 1_000, "the outer loop does not end against refused trials"
@@ -297,7 +299,7 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     assert len(solved_after) <= 1
     assert int(oracle.model_passes[0]) < spent
     # The returned state is the best ELBO the stage solved, and still the trait's: certified or not, it scores.
-    assert float(oracle.elbo[0]) >= float(oracle.best_elbo[0]) - 0.5 / _DRAWS
+    assert float(oracle.elbo[0]) >= highest[0] - 0.5 / _DRAWS
     assert np.corrcoef(ended.member_mean[:, 0], unbounded.member_mean[:, 0])[0, 1] > 0.5
 
 
@@ -710,10 +712,10 @@ def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatc
     oracle = oracle_of([0])
     oracle(starts[:1])
     oracle._ensure(oracle._at[0], 0)
-    first = oracle.best_state[0]
-    oracle.best_elbo[0] = -np.inf
+    first = oracle.best[0]
+    first[0].elbo = -np.inf
     oracle([MixtureHyperparameters(coefficients=starts[0].coefficients * 0.9, log_smoothing=starts[0].log_smoothing.copy())])
-    assert oracle.best_state[0] is oracle._at[0] is not first
+    assert oracle.best[0][0] is oracle._at[0] is not first[0]
 
     def singular(*_arguments):
         raise np.linalg.LinAlgError("singular (the test's)")
@@ -721,7 +723,7 @@ def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatc
     monkeypatch.setattr(oracle, "_iterate", singular)
     with pytest.raises(NoResponse):
         oracle._ensure(oracle._at[0], 0)
-    assert oracle.best_state[0] is first and oracle.best_hyperparameters[0] is starts[0]
+    assert oracle.best[0] is first and first[1] is starts[0]
 
 
 def test_a_restored_model_waits_while_another_model_solves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
