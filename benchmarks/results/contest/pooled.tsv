@@ -1,0 +1,14 @@
+method	less	measure	scenarios	pairs	of	difference	low	high	note
+bayesr	svpgs	r2	10	50	50	-0.0418	-0.0541	-0.0295	
+elastic	svpgs	r2	10	50	50	-0.0310	-0.0424	-0.0197	
+gblup	svpgs	r2	10	50	50	-0.2603	-0.2941	-0.2265	
+gmrm	svpgs	r2	10	50	50	-0.0755	-0.0916	-0.0593	
+gvamp	svpgs	r2	10	50	50	-0.0652	-0.0795	-0.0508	
+lasso	svpgs	r2	10	50	50	-0.0579	-0.0710	-0.0448	
+ldpred2	svpgs	r2	10	49	50	-0.0404	-0.0592	-0.0216	ldpred2 has no score in 1 fits
+megaprs	svpgs	r2	10	50	50	-0.0481	-0.0651	-0.0311	
+megaprs_annotated	svpgs	r2	10	50	50	-0.0494	-0.0714	-0.0275	
+prscs	svpgs	r2	10	50	50	-0.0734	-0.0909	-0.0558	
+ridge	svpgs	r2	10	50	50	-0.2523	-0.2852	-0.2195	
+sbayesrc	svpgs	r2	8	28	50	-0.0776	-0.1081	-0.0470	sbayesrc has no score in 22 fits
+sbayesrc_plain	svpgs	r2	8	30	50	-0.0655	-0.0969	-0.0341	sbayesrc_plain has no score in 20 fits
