@@ -288,8 +288,31 @@ def test_the_one_gaussian_arm_keeps_a_start_that_is_a_density_already():
         return [object() for _model in hyperparameters]
 
     oracle.elbo = [-1.0]
-    (fit,) = arms.best_gaussian(None, [start], oracle, 1 << 20, 0.01, [])
+    (fit,) = arms.best_gaussian(None, None, [start], oracle, 1 << 20, 0.01, [])
     assert fit.hyperparameters is start and fit.certified
+
+
+def test_the_one_gaussian_arm_looks_above_the_moments_only_where_the_bound_rises():
+    nodes = np.arange(-20.0, 5.0, arms.GAUSSIAN_SPACING)
+    prior = arms.scale_mixture_prior(
+        class_index=np.zeros(3, dtype=np.int64), log_variance_offset=np.zeros(3), annotation_design=np.zeros((3, 0)),
+        annotation_groups=(), nodes=nodes, floor=nodes[0], top=nodes[-1],
+    )
+    best, asked = np.array([-12.0, -3.0]), []
+
+    def oracle(hyperparameters):
+        levels = np.log([arms.prior_second_moment(prior, entry)[0] for entry in hyperparameters])
+        asked.append(levels)
+        oracle.elbo = -np.square(levels - best)
+        return [object() for _model in hyperparameters]
+
+    start = arms.MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
+    moments = np.array([-10.0, -10.0])
+    fits = arms.best_gaussian(moments, prior, [start, start], oracle, 1 << 20, 0.01, [])
+    found = np.log([arms.prior_second_moment(prior, fit.hyperparameters)[0] for fit in fits])
+    np.testing.assert_allclose(found, best, atol=arms.GAUSSIAN_SPACING)
+    highest = np.max(asked, axis=0)
+    assert highest[0] < moments[0] + arms.GAUSSIAN_REACH and highest[1] < best[1] + 2.0 * arms.GAUSSIAN_REACH
 
 
 def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):

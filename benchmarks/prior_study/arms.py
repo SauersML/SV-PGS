@@ -77,6 +77,8 @@ RECORD = "record"
 GAUSSIAN_SPACING = 0.1
 """``one_gaussian``'s lattice of log variances: a variance between two nodes is their mixture, within 0.3% of one
 Gaussian's fourth moment."""
+GAUSSIAN_REACH = 2.0
+"""How far above the moments' log variance ``one_gaussian`` looks at first, and how far it goes on where the best is there."""
 GOLDEN = 0.5 * (np.sqrt(5.0) - 1.0)
 
 
@@ -135,8 +137,10 @@ def given_prior(prior, starts, oracle, _working_bytes, tolerance, _courses) -> l
     return [settled(start, tolerance) for start in starts]
 
 
-def best_gaussian(prior, starts, oracle, working_bytes, tolerance, _courses) -> list[OuterFit]:
+def best_gaussian(moments, prior, starts, oracle, working_bytes, tolerance, _courses) -> list[OuterFit]:
     """Each model's one Gaussian variance at the ELBO's maximum over the lattice, by golden sections, all models at once.
+    The search begins below ``moments``, the log variances of the engine's moment estimates, and goes above only where the
+    ELBO still rises: at a variance far too large one mean-field solve takes hundreds of sweeps.
     A start that is a density already (the band fit's, continued on the samples) is kept."""
     if any(np.any(start.coefficients) for start in starts):
         return given_prior(prior, starts, oracle, working_bytes, tolerance, _courses)
@@ -152,16 +156,22 @@ def best_gaussian(prior, starts, oracle, working_bytes, tolerance, _courses) -> 
             result.append(density_hyperparameters(prior, weights))
         return result
 
-    low, high = np.full(len(starts), nodes[0]), np.full(len(starts), nodes[-1])
-    inner, outer = high - GOLDEN * (high - low), low + GOLDEN * (high - low)
-    inner_value, outer_value = fixed_points(oracle, at(inner)), fixed_points(oracle, at(outer))
-    while np.max(high - low) > GAUSSIAN_SPACING:
-        left = inner_value > outer_value
-        low, high = np.where(left, low, inner), np.where(left, outer, high)
+    low, high = np.full(len(starts), nodes[0]), np.clip(moments + GAUSSIAN_REACH, nodes[0] + GAUSSIAN_REACH, nodes[-1])
+    rising = np.ones(len(starts), dtype=bool)
+    while np.any(rising):
+        top = high
         inner, outer = high - GOLDEN * (high - low), low + GOLDEN * (high - low)
-        fresh = fixed_points(oracle, at(np.where(left, inner, outer)))
-        inner_value, outer_value = np.where(left, fresh, outer_value), np.where(left, inner_value, fresh)
-    chosen = at(0.5 * (low + high))
+        inner_value, outer_value = fixed_points(oracle, at(inner)), fixed_points(oracle, at(outer))
+        while np.max(high - low) > GAUSSIAN_SPACING:
+            left = inner_value > outer_value
+            low, high = np.where(left, low, inner), np.where(left, outer, high)
+            inner, outer = high - GOLDEN * (high - low), low + GOLDEN * (high - low)
+            fresh = fixed_points(oracle, at(np.where(left, inner, outer)))
+            inner_value, outer_value = np.where(left, fresh, outer_value), np.where(left, inner_value, fresh)
+        best = 0.5 * (low + high)
+        rising &= (top - best < GAUSSIAN_SPACING) & (top < nodes[-1])
+        low, high = np.where(rising, top - GAUSSIAN_REACH, best), np.where(rising, np.minimum(top + GAUSSIAN_REACH, nodes[-1]), best)
+    chosen = at(best)
     fixed_points(oracle, chosen)
     return [settled(entry, tolerance) for entry in chosen]
 
@@ -192,7 +202,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
             yield
         return
     members: dict[str, np.ndarray] = {}
-    production_fit = stage2_wiring.fit_empirical_bayes
+    production_fit, production_moments = stage2_wiring.fit_empirical_bayes, full_data_fit.moment_starts
 
     def keep_variance(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
         members["log_variance"] = log_genotype_variance
@@ -225,11 +235,19 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
             start = MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
         return production_fit(**{"starts": [start] * models, **arguments})
 
+    def keep_moments(statistics, prior):
+        found = production_moments(statistics, prior)
+        members["moments"] = np.log([moment.mean_variance for moment in found])
+        return found
+
+    def learn(*arguments) -> list[OuterFit]:
+        return given_prior(*arguments) if arm == "oracle" else best_gaussian(members["moments"], *arguments)
+
     unmoved = SimpleNamespace(refine=False, extend=False, record=lambda: "the prior is given")
     with (
         replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_empirical_bayes=fit_given),
         replaced(stage2_wiring, required=False, lattice_check=lambda *_arguments: unmoved),  # a failed fit is not checked
-        replaced(full_data_fit, _timed_hyperparameters=given_prior if arm == "oracle" else best_gaussian),
+        replaced(full_data_fit, moment_starts=keep_moments, _timed_hyperparameters=learn),
     ):
         yield
 
