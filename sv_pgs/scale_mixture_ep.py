@@ -5106,8 +5106,7 @@ class _Search:
             if state.polished:
                 yield from self._release(plan)
                 return
-        if not (yield from self._polish(plan.remaining)):
-            yield from self._stay()
+        yield from self._polish(plan.remaining)
 
     # Planning.
 
