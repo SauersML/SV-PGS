@@ -175,7 +175,7 @@ def main_means(law: ProductMixtureDraws, working_bytes: int, component: int = 0)
             members = rows[classes[rows] == position]
             shift = np.asarray(law.shift[component], dtype=np.float64)[members]
             terms = _components(
-                np.asarray(law.log_density[position], dtype=np.float64), np.asarray(law.log_scale, dtype=np.float64)[members], grid,
+                np.asarray(law.log_density[position], dtype=np.float64), law.log_scales(component, members), grid,
                 np.asarray(law.omega[component], dtype=np.float64)[members], shift,
             )
             means[members] = shift * np.sum(np.asarray(terms.responsibility) * np.asarray(terms.conditional_variance), axis=1)
@@ -225,7 +225,7 @@ def seeds_from_model(
         law = scoring.posterior_draws
         if scoring.trait_type != TraitType.QUANTITATIVE or scoring.store_rows.shape[0] == 0:
             continue
-        # The law pads a group's shorter mixtures with their first component at weight zero.
+        # The modes come first in the law; the same prior at other variances and a group's padding at weight zero follow.
         count = int(model.certificate["mixture_components"][index])
         components = component_means(law, working_bytes, count, host_bytes, cpu_threads)
         noises = component_noises(law, float(noise))
