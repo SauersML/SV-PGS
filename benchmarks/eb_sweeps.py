@@ -17,9 +17,7 @@ device's batched pass ``_FullDataMeanField._panel_sweeps``, or the band's ``_Gra
 its phase: the oracle calls of a fit's first, second, ... empirical Bayes search (with annotations: 1 without them, 2 with
 them), split into the first call's solve, carried solves and cold solves, or the mode mixture (``full_data_fit._mode_mixture``), or anything else. The report has each
 phase's sweeps and seconds, each EB run's calls, and each model's fitted state (hyperparameters, noise, certificate
-terms, the scoring model's effects and its held-out partial r^2 on the last fifth), and every read of the store by its
-phase and the ``full_data_fit`` function that made it (a sweep is one; so are a solve's products, a fitted square, a
-residual), with its seconds and the work done on its tiles, so ``compare`` can say how much work
+terms, the scoring model's effects and its held-out partial r^2 on the last fifth), so ``compare`` can say how much work
 a change saved and whether it reached the same fixed point: the effects' correlation and relative distance and the
 held-out r^2 of each model before and after, beside the hyperparameters' largest change.
 
@@ -62,7 +60,6 @@ class _Ledger:
         self.sweeps: dict[str, int] = {}
         self.sweep_seconds: dict[str, float] = {}
         self.phase_seconds: dict[str, float] = {}
-        self.reads: dict[str, list[float]] = {}
         self.runs: list[dict] = []
         self.run: dict | None = None
         self.role: str | None = None
@@ -76,7 +73,6 @@ class _Ledger:
 
     def install(self, stack) -> None:
         from sv_pgs import full_data_fit
-        from sv_pgs.dual_solve import StreamedDualSource
         from sv_pgs.full_data_fit import _FullDataMeanField, _GramMeanField
 
         ledger = self
@@ -102,23 +98,6 @@ class _Ledger:
         for owner in (_FullDataMeanField, _GramMeanField):
             if "_sweep" in owner.__dict__:
                 patch(owner, "_sweep", sweep_of)
-
-        def blocks_of(original):
-            def blocks(self):
-                frame, reader = sys._getframe(1), "other"
-                while frame is not None:
-                    if frame.f_globals.get("__name__") == full_data_fit.__name__ and frame.f_code.co_name not in ("_member_pieces", "_image", "_back"):
-                        reader = frame.f_code.co_name
-                        break
-                    frame = frame.f_back
-                entry = ledger.reads.setdefault(f"{ledger.phase[-1]}:{reader}", [0, 0.0])
-                entry[0] += 1
-                started = time.perf_counter()
-                yield from original(self)
-                entry[1] += time.perf_counter() - started
-            return blocks
-
-        patch(StreamedDualSource, "blocks", blocks_of)
 
         def panel_of(original):
             # A device's batched pass sweeps every requested model at once (never through ``_sweep``): one sweep each.
@@ -220,7 +199,6 @@ class _Ledger:
             "sweeps": dict(sorted(self.sweeps.items())), "total_sweeps": sum(self.sweeps.values()),
             "sweep_seconds": {key: round(value, 3) for key, value in sorted(self.sweep_seconds.items())},
             "phase_seconds": {key: round(value, 3) for key, value in sorted(self.phase_seconds.items())}, "eb_runs": self.runs,
-            "reads": {key: [count, round(seconds, 3)] for key, (count, seconds) in sorted(self.reads.items())},
         }
 
 
@@ -317,9 +295,6 @@ def _compare(before: dict, after: dict) -> list[str]:
         lines.append(f"WARNING sizes differ: {before['sizes']} vs {after['sizes']}")
     for phase in sorted(set(before["sweeps"]) | set(after["sweeps"])):
         lines.append(f"  sweeps {phase}: {before['sweeps'].get(phase, 0)} -> {after['sweeps'].get(phase, 0)}")
-    for reader in sorted(set(before["reads"]) | set(after["reads"])):
-        (count, seconds), (after_count, after_seconds) = before["reads"].get(reader, (0, 0.0)), after["reads"].get(reader, (0, 0.0))
-        lines.append(f"  reads {reader}: {count} ({seconds:.0f} s) -> {after_count} ({after_seconds:.0f} s)")
     ratio = before["total_sweeps"] / max(after["total_sweeps"], 1)
     lines.append(f"  total sweeps {before['total_sweeps']} -> {after['total_sweeps']} ({ratio:.2f}x fewer)")
     lines.append(f"  fit seconds {before['seconds']['fit']:.0f} -> {after['seconds']['fit']:.0f} ({before['seconds']['fit'] / after['seconds']['fit']:.2f}x)")
