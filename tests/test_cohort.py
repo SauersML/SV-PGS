@@ -62,7 +62,7 @@ def test_indicator_columns_drop_exactly_one_level() -> None:
 
 
 def test_components_join_relatives_above_second_degree_and_ignore_outsiders() -> None:
-    samples = ["A", "B", "C", "D", "E"]
+    samples = ["D", "C", "A", "E", "B"]
     third_degree = SECOND_DEGREE_KINSHIP / 2
 
     components = kinship_components(
@@ -72,8 +72,7 @@ def test_components_join_relatives_above_second_degree_and_ignore_outsiders() ->
         kinship=[0.5, 0.25, third_degree, 0.5],
     )
 
-    assert components[0] == components[1] == components[2]
-    assert len({components[0], components[3], components[4]}) == 3
+    np.testing.assert_array_equal(components, [1, 0, 0, 2, 0])
 
 
 def test_folds_keep_components_whole_and_balance_each_stratum() -> None:

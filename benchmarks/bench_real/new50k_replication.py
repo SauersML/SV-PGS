@@ -45,7 +45,8 @@ def remap(value, work):
 
 def load_run(name, work):
     from sv_pgs.compute_budget import detect_compute_budget
-    from sv_pgs.workspace_pipeline import WorkspaceConfig, _Run, workspace_bindings
+    from all_of_us.config import WorkspaceConfig, workspace_bindings
+    from all_of_us.run import Run as _Run
     root = OPS / name
     raw = json.loads((root / 'run_config.json').read_text())
     names, queue = [], [name]
@@ -87,7 +88,9 @@ def saved_fast_pair(name, trait, run):
     from benchmarks.bench_real import aou_fastpgs as fast
     from benchmarks.bench_real.extra_test_people import fast_method_weights
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.workspace_pipeline import _fit_cohort, _final_store, _final_measurement_model, fit_filtered
+    from all_of_us.direct_sv import final_measurement_model as _final_measurement_model, final_store as _final_store
+    from all_of_us.fit import fit_filtered
+    from all_of_us.people import read_cohort as _fit_cohort
 
     config = run.config
     cohort = _fit_cohort(run)
@@ -176,7 +179,7 @@ def original_info(path, chromosome, keys):
 def original_drift(run, table):
     from concurrent.futures import ThreadPoolExecutor
     from benchmarks.bench_real import extra_test_people as extra
-    from sv_pgs.workspace_pipeline import strata_complexity_legend
+    from all_of_us.sites import strata_complexity_legend
     chromosomes, starts, digest = extra.store_layout(run)
     legend = strata_complexity_legend(run.config.popped.strata_directory, chromosomes)
     positions = np.searchsorted(starts, table.rows, side='right') - 1
@@ -204,7 +207,9 @@ def main():
     from benchmarks.bench_real.sv_gain_meta import shown
     from benchmarks.bench_real.sv_gain_replication import batch_drift, drift_lines, replicate, report
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.workspace_pipeline import _read_cohort, _final_store, structural_records
+    from all_of_us.direct_sv import final_store as _final_store
+    from all_of_us.fit import structural_records
+    from all_of_us.people import read_cohort as _read_cohort
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--map', required=True, type=Path)

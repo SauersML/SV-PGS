@@ -1,7 +1,7 @@
 """The All of Us results: the study's summary tables and figures, from the aggregate tables SV-PGS runs export.
 
 Inputs. Each RUN_DIR holds one run's exported tables (``<run>/export``, which the export step stages after
-``workspace_pipeline.check_exportable``) and, where an LDpred2 job ran beside the run, its compare.tsv
+``output_tables.check_exportable``) and, where an LDpred2 job ran beside the run, its compare.tsv
 (benchmarks/bench_real/aou_compare.py) and ldpred2.jsonl (aou_ldpred2.py ``--out``):
 - the report's partial_r2.tsv, paired_differences.tsv, meta_analysis.tsv, trait_covariance.tsv and heterogeneity.tsv:
   each method's held-out partial r^2 with its family-clustered bootstrap interval, overall and per ancestry group, for
@@ -30,7 +30,7 @@ never filled from another table.
 Outputs, in the output directory:
 - ``aou_summary.tsv`` (SUMMARY_COLUMNS): one row per trait.
 - ``aou_ancestry.tsv`` (ANCESTRY_COLUMNS): one row per trait and ancestry group shown.
-- ``aou_meta.tsv`` (workspace_pipeline.META_ANALYSIS_COLUMNS): each paired difference combined over the unflagged traits
+- ``aou_meta.tsv`` (output_tables.META_ANALYSIS): each paired difference combined over the unflagged traits
   whose single test fold gives it a p-value, overall and per ancestry group, fixed and random effects. Where one run
   holds every such trait, its own meta-analysis is copied; otherwise the traits are combined here
   (``held_out_comparison.meta_analysis``) with each run's traits' covariance from its own bootstrap resamples
@@ -70,12 +70,14 @@ try:
 except ImportError:  # run as a script from this directory, as figures.py is
     import figures  # type: ignore[no-redef]
 
+from all_of_us import config as config_step
+from all_of_us.effects import JACKKNIFE_BLOCKS, SHORT_INDEL_CLASS
 from benchmarks.bench_real.aou_compare import COLUMNS as COMPARE_COLUMNS
-from sv_pgs import workspace_pipeline as pipeline
+from sv_pgs import output_tables
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.held_out_comparison import meta_analysis
 
-ARMS = pipeline.ARMS
+ARMS = config_step.ARMS
 BASELINE = "ldpred2_auto"
 STACKED = f"{BASELINE}+with_sv"
 STACKED_STRUCTURAL = f"{BASELINE}+structural"
@@ -85,7 +87,7 @@ PAIRS = (
 )
 """Each (candidate, baseline) difference the summary reads, with its column prefix: the SV gain within SV-PGS, each arm
 against LDpred2-auto, and what LDpred2-auto gains when SV-PGS's score (``stack_gain``) or only its structural part
-(``stack_sv_gain``) is stacked with it on the same people (workspace_pipeline.stacked_scores)."""
+(``stack_sv_gain``) is stacked with it on the same people (all_of_us.held_out.stacked_scores)."""
 COMPARE_PAIRS = {"with_sv - snv_indel": "sv_gain", "with_sv - ldpred2": "with_sv_vs_ldpred2", "snv_indel - ldpred2": "snv_indel_vs_ldpred2"}
 """compare.tsv's paired scores (aou_compare.PAIRS, first less second) by the PAIRS prefix each gives."""
 CONFIDENCE_QUANTILE = 1.959963984540054
@@ -94,12 +96,12 @@ SINGLE_FOLD = "conditional_on_fitted_models"
 """The report's inference where a trait has one test fold, whose paired difference has a p-value (the report's
 ``descriptive_cross_fit`` has none)."""
 SCHEMAS = {
-    "partial_r2.tsv": pipeline.PARTIAL_R2_COLUMNS, "paired_differences.tsv": pipeline.PAIRED_DIFFERENCE_COLUMNS,
-    "meta_analysis.tsv": pipeline.META_ANALYSIS_COLUMNS, "trait_covariance.tsv": pipeline.TRAIT_COVARIANCE_COLUMNS,
-    "heterogeneity.tsv": pipeline.HETEROGENEITY_COLUMNS, "accuracy.tsv": pipeline.ACCURACY_COLUMNS, "comparison.tsv": pipeline.COMPARISON_COLUMNS,
-    "quarantined.tsv": pipeline.QUARANTINE_COLUMNS, "uncertified.tsv": pipeline.UNCERTIFIED_COLUMNS,
-    "genetic_variance.tsv": pipeline.GENETIC_VARIANCE_COLUMNS, "prior_enrichment.tsv": pipeline.PRIOR_ENRICHMENT_COLUMNS,
-    "prior_by_length.tsv": pipeline.PRIOR_BY_LENGTH_COLUMNS, "locus_variance.tsv": pipeline.LOCUS_VARIANCE_COLUMNS,
+    "partial_r2.tsv": output_tables.PARTIAL_R2.columns, "paired_differences.tsv": output_tables.PAIRED_DIFFERENCES.columns,
+    "meta_analysis.tsv": output_tables.META_ANALYSIS.columns, "trait_covariance.tsv": output_tables.TRAIT_COVARIANCE.columns,
+    "heterogeneity.tsv": output_tables.HETEROGENEITY.columns, "accuracy.tsv": output_tables.ACCURACY.columns, "comparison.tsv": output_tables.COMPARISON.columns,
+    "quarantined.tsv": output_tables.QUARANTINED.columns, "uncertified.tsv": output_tables.UNCERTIFIED.columns,
+    "genetic_variance.tsv": output_tables.GENETIC_VARIANCE.columns, "prior_enrichment.tsv": output_tables.PRIOR_ENRICHMENT.columns,
+    "prior_by_length.tsv": output_tables.PRIOR_BY_LENGTH.columns, "locus_variance.tsv": output_tables.LOCUS_VARIANCE.columns,
     "compare.tsv": COMPARE_COLUMNS,
 }
 """Every table read, by file name, with the columns its writer gives it; a file of another name is never read."""
@@ -213,13 +215,15 @@ def read_table(path: Path) -> list[dict[str, str]]:
     a value."""
     with path.open(newline="", encoding="utf-8") as handle:
         lines = list(csv.reader(handle, delimiter="\t"))
-    if not lines or tuple(lines[0]) != SCHEMAS[path.name] or any(len(line) != len(lines[0]) for line in lines[1:]):
+    # A comparison.tsv exported before it had the column certified says nothing of it: blank, not known.
+    earlier = tuple(column for column in SCHEMAS[path.name] if column != "certified")
+    if not lines or tuple(lines[0]) not in (SCHEMAS[path.name], earlier) or any(len(line) != len(lines[0]) for line in lines[1:]):
         raise ValueError(f"{path}: its columns are not those of the pipeline's {path.name}; refused.")
     try:
-        pipeline.check_exportable(path)
+        output_tables.check_exportable(path)
     except ValueError as error:
         raise ValueError(f"{path}: refused by the export check ({str(error).rsplit(': ', 1)[-1].rstrip('.')}).") from None
-    rows = [dict(zip(lines[0], line)) for line in lines[1:]]
+    rows = [{**dict.fromkeys(SCHEMAS[path.name], ""), **dict(zip(lines[0], line))} for line in lines[1:]]
     if any(row.get("metric") in DISEASE_METRICS and not row.get("cases") for row in rows):
         raise ValueError(f"{path}: a disease metric is shown without its case count; refused.")
     return rows
@@ -482,7 +486,7 @@ def ancestry_rows(exports: Exports) -> list[dict[str, str]]:
 
 
 def meta_rows(exports: Exports) -> list[dict[str, str]]:
-    """Each pair's combined difference per cell (workspace_pipeline.META_ANALYSIS_COLUMNS) over the unflagged traits
+    """Each pair's combined difference per cell (output_tables.META_ANALYSIS) over the unflagged traits
     whose differences have a p-value: a run's own meta-analysis where it holds exactly those traits; else the traits
     combined here, each run's traits with their joint-bootstrap covariance (trait_covariance.tsv) and the runs taken as
     independent of each other (their shared people make that optimistic); a run without its covariance table, or a
@@ -506,7 +510,7 @@ def meta_rows(exports: Exports) -> list[dict[str, str]]:
         own = [row for row in exports.tables["meta_analysis"] if (row["candidate"], row["baseline"], row["cell"], row["level"]) == (candidate, baseline, cell, level)
                and sorted(row["traits"].split(";")) == traits and all(entry["origin"] == "bootstrap" for _trait, entry in entries)]
         if own:
-            rows += [{column: row[column] for column in pipeline.META_ANALYSIS_COLUMNS} for row in own]
+            rows += [{column: row[column] for column in output_tables.META_ANALYSIS.columns} for row in own]
             continue
         estimates = np.array([number(entry["estimate"]) for _trait, entry in entries])
         covariance = np.diag([number(entry["standard_error"]) ** 2 for _trait, entry in entries])
@@ -535,7 +539,7 @@ def meta_rows(exports: Exports) -> list[dict[str, str]]:
 
 def loci_rows(exports: Exports) -> list[dict[str, str]]:
     """Per panel window and trait (LOCI_COLUMNS), the with_sv model's genetic variance in the window split by class:
-    SNVs, short indels and every structural class (workspace_pipeline.locus_classes); blank where locus_variance.tsv
+    SNVs, short indels and every structural class (all_of_us.effects.locus_classes); blank where locus_variance.tsv
     shows no value."""
     windows: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
     for row in exports.tables["locus_variance"]:
@@ -546,13 +550,13 @@ def loci_rows(exports: Exports) -> list[dict[str, str]]:
         whole = classes.get("all")
         if whole is None:
             continue
-        structural = {name: number(row["window_share"]) for name, row in classes.items() if name not in ("all", "snv", pipeline.SHORT_INDEL_CLASS)}
+        structural = {name: number(row["window_share"]) for name, row in classes.items() if name not in ("all", "snv", SHORT_INDEL_CLASS)}
         shown = {name: share for name, share in structural.items() if math.isfinite(share)}
         top = max(shown, key=shown.get) if shown else ""
         rows.append({
             "trait": trait, "locus": locus, "kind": whole["kind"], "chromosome": whole["chromosome"], "start": whole["start"], "end": whole["end"],
             "genome_share": whole["genome_share"], "snv_share": classes.get("snv", {}).get("window_share", ""),
-            "short_indel_share": classes.get(pipeline.SHORT_INDEL_CLASS, {}).get("window_share", ""),
+            "short_indel_share": classes.get(SHORT_INDEL_CLASS, {}).get("window_share", ""),
             "sv_share": text(sum(shown.values())) if shown else "", "top_sv_class": top, "top_sv_class_share": text(shown[top]) if top else "",
             "snv_indel_genome_share": arms.get("snv_indel", {}).get("all", {}).get("genome_share", ""), "rare_left_out": whole["rare_left_out"],
         })
@@ -866,10 +870,10 @@ REVIEW_NOTES = {
                      "covariance column says which.",
     "flags": f"{STATUS_MARK}: a quarantined or uncertified fit (quarantined.tsv, uncertified.tsv); left out of every meta-analysis made here.",
     "enrichment": "Heritability enrichment: an SV class's share of the with_sv model's posterior genetic variance over its share of the fitted "
-                  f"records, with {pipeline.JACKKNIFE_BLOCKS}-block jackknife intervals; LD between records is left out of each record's variance.",
+                  f"records, with {JACKKNIFE_BLOCKS}-block jackknife intervals; LD between records is left out of each record's variance.",
     "loci": "Each panel window's share of the with_sv model's posterior genetic variance by class (SNVs, short indels, each SV class); a record "
             f"with fewer than {MINIMUM_REPORTED_PARTICIPANTS} expected carriers enters no value.",
-    "suppression": "Every input passed workspace_pipeline.check_exportable; suppressed cells stay blank and are never filled from another table.",
+    "suppression": "Every input passed output_tables.check_exportable; suppressed cells stay blank and are never filled from another table.",
 }
 """aou_review_notes.json: what the review figures' intervals and summaries do and do not hold."""
 
@@ -1105,8 +1109,8 @@ def loci_review(plt, exports: Exports):
     windows = {key: classes for key, classes in windows.items() if math.isfinite(number(classes.get("all", {}).get("genetic_variance")))}
     if not windows:
         return None
-    structural = list(dict.fromkeys(kind for classes in windows.values() for kind in classes if kind not in ("all", "snv", pipeline.SHORT_INDEL_CLASS)))
-    order = [("snv", "#D9D9D9"), (pipeline.SHORT_INDEL_CLASS, "#A6A6A6")]
+    structural = list(dict.fromkeys(kind for classes in windows.values() for kind in classes if kind not in ("all", "snv", SHORT_INDEL_CLASS)))
+    order = [("snv", "#D9D9D9"), (SHORT_INDEL_CLASS, "#A6A6A6")]
     order += [(kind, colour) for kind, colour in zip(structural, (BLUE, ORANGE, GREEN, VERMILLION, PURPLE, SKY, YELLOW, BLACK))]
 
     def share(classes: dict[str, dict[str, str]], kind: str) -> float:
@@ -1198,7 +1202,7 @@ def main(argv: list[str] | None = None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     made = [
         write_table(args.out / "aou_summary.tsv", SUMMARY_COLUMNS, summary), write_table(args.out / "aou_ancestry.tsv", ANCESTRY_COLUMNS, ancestry),
-        write_table(args.out / "aou_meta.tsv", pipeline.META_ANALYSIS_COLUMNS, meta), write_table(args.out / "aou_loci.tsv", LOCI_COLUMNS, loci),
+        write_table(args.out / "aou_meta.tsv", output_tables.META_ANALYSIS.columns, meta), write_table(args.out / "aou_loci.tsv", LOCI_COLUMNS, loci),
     ]
     made += save("fig_aou_diseases", diseases_figure(summary, meta), 15.40, 4.60, args.out)
     made += save("fig_aou_effects", effects_figure(exports.tables, args.trait), 15.40, 5.00, args.out)

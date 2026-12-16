@@ -3,7 +3,7 @@
 Each person is scored by the model that left their fold out: by both arms (the score step's ``held_out_genetic``) and by
 LDpred2 (aou_ldpred2.py's ``--scores``). Every value is made as the report makes it: partial r^2 given the trait's
 covariates, the AUC of the score alone, family-clustered standard errors for given fitted models, folds weighted by their
-people, and nothing shown for few people (``_shown``). The errors leave out that folds share training people, so across
+people, and nothing shown for few people (``values_shown``). The errors leave out that folds share training people, so across
 several folds they only describe. A difference is positive where the first-named score is the better.
 
 The three scores must cover the same people wherever values are shown, so no count follows from this table less the
@@ -17,16 +17,19 @@ import csv
 import numpy as np
 from scipy import stats
 
+from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
+from all_of_us.held_out import HeldOutCell, evaluated_counts, scored_folds
+from all_of_us.people import read_cohort
+from all_of_us.report import fold_combined
+from all_of_us.run import COMPLETE_FILE, Run
+from all_of_us.score import read_scores
 from sv_pgs import held_out_comparison
 from sv_pgs.all_of_us import reportable_count
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
-from sv_pgs.workspace_pipeline import (
-    ARMS, COMPLETE_FILE, WorkspaceConfig, _cases_text, _evaluated_counts, _fold_combined, _HeldOutCell, _fit_cohort, _read_scores,
-    _Run, _scored_folds, _shown, workspace_bindings,
-)
+from sv_pgs.output_tables import ARMS_AND_BASELINE, cases_text, values_shown
 
-COLUMNS = ("region", "trait", "score", "n", "cases", "metric", "estimate", "standard_error", "ci_lower", "ci_upper")
+COLUMNS = ARMS_AND_BASELINE.columns
 SCORES = (*ARMS, "ldpred2")
 PAIRS = (("with_sv", "snv_indel"), ("snv_indel", "ldpred2"), ("with_sv", "ldpred2"))
 """The paired differences, each the first score's metric less the second's."""
@@ -52,11 +55,11 @@ def trait_rows(cohort, genetic: np.ndarray, trait: int) -> list[tuple[str, ...]]
     name, binary = cohort.trait_names[trait], cohort.trait_types[trait] == TraitType.BINARY
     targets = cohort.targets[:, trait]
     observed = np.isfinite(targets) & np.any(np.isfinite(genetic), axis=0)
-    folds = _HeldOutCell(tuple(np.flatnonzero(observed & (cohort.folds == fold)) for fold in np.unique(cohort.folds[observed]).tolist()))
-    selected = _scored_folds(folds, targets, binary)
-    count, cases = _evaluated_counts(selected, targets, binary)
-    counts = (reportable_count(count), _cases_text(count, cases))
-    shown = _shown(count, cases)
+    folds = HeldOutCell(tuple(np.flatnonzero(observed & (cohort.folds == fold)) for fold in np.unique(cohort.folds[observed]).tolist()))
+    selected = scored_folds(folds, targets, binary)
+    count, cases = evaluated_counts(selected, targets, binary)
+    counts = (reportable_count(count), cases_text(count, cases))
+    shown = values_shown(count, cases)
     if shown and not all(np.all(np.isfinite(genetic[:, rows])) for rows in selected):
         raise ValueError(f"the arms and LDpred2 scored different held-out people of {name}, so their counts would differ by a few.")
     table: list[tuple[str, ...]] = []
@@ -74,7 +77,7 @@ def trait_rows(cohort, genetic: np.ndarray, trait: int) -> list[tuple[str, ...]]
         return held_out_comparison.paired_delta_auc(targets[rows], baseline, candidate, cohort.families[rows])
 
     def add(score: str, metric: str, per_fold: list[tuple[int, held_out_comparison.PairedComparison]]) -> None:
-        combined = _fold_combined(per_fold)
+        combined = fold_combined(per_fold)
         interval = (combined.estimate - INTERVAL_Z * combined.standard_error, combined.estimate + INTERVAL_Z * combined.standard_error)
         table.append((name, score, *counts, metric, *(f"{value:.6g}" for value in (combined.estimate, combined.standard_error, *interval))))
 
@@ -100,12 +103,12 @@ def main(argv: list[str] | None = None) -> int:
     config = WorkspaceConfig.read(args.config)
     budget, bindings = detect_compute_budget(), workspace_bindings()
     regions = config.region_runs() or (("", config),)
-    scored = [(index, name, _Run(region, bindings, budget, {})) for index, (name, region) in enumerate(regions)]
+    scored = [(index, name, Run(region, bindings, budget, {})) for index, (name, region) in enumerate(regions)]
     scored = [(index, name, run) for index, name, run in scored if (run.output("score") / COMPLETE_FILE).is_file()]
     if not scored:
         print(f"{config.run_directory} holds no scored arms (its driver stopped before the score step): nothing to compare", flush=True)
         return 0
-    cohort = _fit_cohort(_Run(config, bindings, budget, {}))
+    cohort = read_cohort(Run(config, bindings, budget, {}))
     with np.load(args.scores, allow_pickle=False) as ldpred2:
         if (
             tuple(ldpred2["regions"].tolist()) != tuple(name for name, _region in regions)
@@ -115,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         held_out = ldpred2["held_out_score"]
     table = [COLUMNS]
     for index, name, run in scored:
-        scores, quarantined = _read_scores(run), run.summary("score")["quarantined"]
+        scores, quarantined = read_scores(run), run.summary("score")["quarantined"]
         for trait in range(len(cohort.trait_names)):
             if cohort.trait_names[trait] in quarantined:
                 # The score step left it out as unscorable (the report's quarantined.tsv): its arms have no held-out scores.

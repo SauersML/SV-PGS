@@ -2,10 +2,10 @@
 reserved or submitted; and a yes asked of a person where a finished fit would have to be run again.
 
 A step is kept where the run's mirror (or a base's, for a step before the fit) holds it finished by the version the
-staged source writes (workspace_pipeline.STEP_VERSIONS) and every step it reads is kept. A changed config or input file
-also makes a step again, which only the job can see: it then stops before it converts a finished store or repeats a
-finished fit (workspace_pipeline._stop_before_repeating). Submitted again with REFIT=1, the question is asked whatever
-this list says of the fit, and the yes lets the job repeat it.
+staged source writes (all_of_us.run.STEP_VERSIONS) and every step it reads is kept. A changed config or input file
+also makes a step again, which only the job can see, once it has restored the run onto its disk: it then stops before it
+converts a finished store or repeats a finished fit (all_of_us.pipeline._stop_before_repeating). Submitted again with
+REFIT=1, the question is asked whatever this list says of the fit, and the yes lets the job repeat it.
 
 It reads submit.sh's variables, prints the list on stderr and, after a yes, 1 on stdout. It changes nothing.
 """
@@ -24,9 +24,9 @@ except ImportError:  # run as a script, from its own directory
 
 
 def steps_of(cloud, run: str, base: str, source: str) -> tuple:
-    """Each finished step's holder; and for each step in order why the job runs it, or None where it is kept. With
-    fit_regions in the run's config the fit and the steps after it are each region's own, as regions/<region>/<step>."""
-    text = cloud.read(f"{source}/source/sv_pgs/workspace_pipeline.py")
+    """Each finished step's holder, and for each step in order why the job runs it, or None where it is kept. With fit_regions in
+    the run's config the fit and the steps after it are each region's own, as regions/<region>/<step>."""
+    text = cloud.read(f"{source}/source/all_of_us/run.py")
     if text is None:
         raise planner.RoundError(f"svpgs/{source}/source is not staged")
     wanted, config = planner.step_versions(text), json.loads(cloud.read(f"{run}/run_config.json") or "{}")
@@ -36,7 +36,8 @@ def steps_of(cloud, run: str, base: str, source: str) -> tuple:
     for named in filter(None, (base, run)):
         held.update(planner.holders(cloud, named, planner.PREPARED)[0])
     held.update(dict.fromkeys(cloud.completed(run, within), run))
-    same = {name: planner.same_versions(name.rpartition("/")[2], record, wanted, config) for name, record in planner.records(cloud, held).items()}
+    finished_as = planner.records(cloud, held)
+    same = {name: planner.same_versions(name.rpartition("/")[2], record, wanted, config) for name, record in finished_as.items()}
     begun = {path.removeprefix(f"{run}/run/").partition("fit.partial/")[0] for path in cloud.matching(f"{run}/run/{within}fit.partial/models/*/*/model.json")}
     why = {}
     for region in regions or [""]:
@@ -59,7 +60,7 @@ def main() -> None:
         print(f"  {name:<{max(map(len, shown))}}  " + (f"runs: {why[name]}" if why[name] else f"kept, finished in {held[name]}"), file=sys.stderr)
     again = [name for name in why if why[name] and name in held]
     if "store" in again:
-        sys.exit(f"svpgs/{held['store']}/run/store is finished, and this source writes another version: the job would stop at it. Submit the source it was made by, or "
+        sys.exit(f"svpgs/{held['store']}/run/store is not kept ({why['store']}): the job would stop at it. Submit the source it was made by, or "
                  "a run without that store to convert it again.")
     rate = budget_guard.hourly(job["MACHINE_TYPE"], job["PROVISIONING_MODEL"], [{"type": job["RUN_DISK_TYPE"], "sizeGb": job["RUN_DISK_GB"]}])
     most = budget_guard.most_usd(rate, int(job["MAX_RUN_HOURS"]), int(job["MAX_RETRIES"]), int(job["TASK_COUNT"]))
