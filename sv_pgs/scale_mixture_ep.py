@@ -4241,9 +4241,10 @@ def hyper_step(
                     moved = (trial_weights, trial)
                     break
                 # The band: where the remaining gain is real but within the tolerance, no move resolves it.
-                # The full Newton step is then taken on a certified rise, and kept only when the next check's decrement
-                # falls (natural monotonicity): Newton's local convergence ends it, not the tolerance's count.
-                if step_length == 1.0 and trial is not None and trial.value - trial.error > evidence.value + evidence.error:
+                # The full Newton step is then taken unless V certainly falls, and kept only when the next check's
+                # decrement falls (natural monotonicity): Newton's local convergence ends it, not the tolerance's count.
+                # Asked for a certified rise, two values known to 0.0048 each refused a step that gained 0.0059.
+                if step_length == 1.0 and trial is not None and trial.value + trial.error > evidence.value - evidence.error:
                     moved = (trial_weights, trial)
                     band = (weights, evidence, check)
                     break
@@ -4902,29 +4903,45 @@ class _Search:
     def _remaining(self, step: HyperStep, predicted: float) -> float:
         return _remaining_gain(predicted, self.remainder, self._state(), step, self.tolerance)
 
+    def _read_again(self, accuracy: float) -> _State:
+        """V at the place once more, its integrals to ``accuracy``: x and its polish stand."""
+        state = self._state()
+        resolved = _outer_state(self.prior, self.place.hyperparameters, self.place.point, self.place.correction, self.working_bytes, accuracy)
+        if resolved is not None:
+            state = replace(resolved, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
+            self.place = replace(self.place, state=state)
+            # Two readings of one V are no fall of it, and no rise.
+            self._remember(self._peak())
+        return state
+
     def _certificate(self, step: HyperStep, weight_tolerance: float) -> _Plan:
         """The plan for ``step``. Where only the pieces that more work can lower keep the remaining gain above the
         tolerance, each is lowered to its share theta = (tolerance - what stays) / their sum: both values are certified
         again to theta times their error, and the weights' bound is tightened. A piece that misses its share by that
-        alone asks the next polish, or the next search of the weights, for it."""
+        alone asks the next polish, or the next search of the weights, for it. x's own part of the prediction (``own``: the
+        step's x is at its maximum, the place's short of it by its decrement) goes with a polish, so it is one of the pieces."""
         state = self._state()
+        margin = step.evidence - state.value - self.tolerance
+        if state.polished and 0.0 < margin < state.error + step.evidence_error:
+            # The step gains more than the tolerance, and its trial could not show it past the errors of V at both ends (0.0085
+            # gained, errors of 0.0044 and 0.0075): both are certified to half of what it clears the tolerance by.
+            state = self._read_again(0.5 * margin)
+            step = (step.resolve(0.5 * margin) if step.resolve is not None else None) or step
         predicted = step.evidence - state.value
-        remaining, pieces = self._remaining(step, predicted), self._resolvable(step)
-        if not (predicted + self.remainder < self.tolerance < remaining < np.inf and 0.0 < pieces < np.inf):
+        own = min(max(predicted, 0.0), state.decrement)
+        stays, remaining, pieces = predicted - own + self.remainder, self._remaining(step, predicted), own + self._resolvable(step)
+        if not (stays < self.tolerance < remaining < np.inf and 0.0 < pieces < np.inf):
             return _Plan(step, predicted, remaining, weight_tolerance)
-        theta = (self.tolerance - predicted - self.remainder) / pieces
+        theta = (self.tolerance - stays) / pieces
         if state.tail > 0.0:
             self.polish_tolerance = min(self.polish_tolerance, theta * state.tail)
         if state.error > 0.0:
-            share = theta * state.error
-            resolved = _outer_state(self.prior, self.place.hyperparameters, self.place.point, self.place.correction, self.working_bytes, share)
-            if resolved is not None:
-                state = replace(resolved, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
-                self.place = replace(self.place, state=state)
-                # Two readings of one V are no fall of it, and no rise.
-                self._remember(self._peak())
-            if state.error > share and max(state.decrement, state.unsettled) > share:
-                self.polish_tolerance = min(self.polish_tolerance, share)
+            share = theta * (own + state.error)
+            state = self._read_again(theta * state.error)
+            # x may take half of the share, the integrals the other half, and it stands in both: in the prediction and in the error.
+            x_part = 0.5 * (0.5 * share)
+            if own + state.error > share and state.distance > x_part:
+                self.polish_tolerance = min(self.polish_tolerance, x_part)
         if step.evidence_error > 0.0 and step.resolve is not None:
             step = step.resolve(theta * step.evidence_error) or step
         if step.stationarity_gain > 0.0 and step.tighten is not None:
@@ -5104,7 +5121,16 @@ class _Search:
             self.whole_uncertifiable = end is None
         gain, resolution, accepted = -np.inf, np.nan, False
         if end is not None:
-            gain, resolution = _path_gain(self.prior, state, end, trial.coefficients - self.place.hyperparameters.coefficients)
+            move = trial.coefficients - self.place.hyperparameters.coefficients
+            gain, resolution = _path_gain(self.prior, state, end, move)
+            margin = gain + end.decrement - self.tolerance
+            if state.polished and 0.0 < margin <= resolution:
+                # As in ``_certificate``: only the values' errors hide a gain past the tolerance.
+                assert reached is not None and point is not None
+                finer = _outer_state(self.prior, trial, point, reached.correction, self.working_bytes, 0.5 * margin)
+                if finer is not None:
+                    reached, end = replace(reached, state=finer), finer
+                    gain, resolution = _path_gain(self.prior, state, end, move)
             if whole:
                 self.remainder = abs(gain - plan.predicted)
             accepted = _rises(gain, resolution, end, self.tolerance)
@@ -5420,12 +5446,14 @@ class _Search:
         by at most 1 / K = 2 tolerance in q's metric, i.e. KL(q || q') <= 1 / (2 K) nats: the scorer's own resolution
         with K posterior draws. With an ``unjudged`` gain left the fit ends there too, but uncertified. A place below one the
         search has left is no maximum, however little is left to gain around it."""
-        move = self._mean_move(point)
+        move, decrement = self._mean_move(point), self._state().decrement
         if not move <= 2.0 * self.tolerance:
+            # V has no more to gain, but q's mean moves past its budget. That move and x's decrement are both quadratic in
+            # x's step, so x polishes on until its share of the move fits twice over.
+            self.polish_tolerance = min(self.polish_tolerance, decrement * self.tolerance / move)
             return
         if self._below_best():
             raise self._ends(np.inf, None, "an earlier polished place has the higher V")
-        decrement = self._state().decrement
         if remaining != self.history[-1]:
             self.history.append(float(remaining))
         if trial is not None:

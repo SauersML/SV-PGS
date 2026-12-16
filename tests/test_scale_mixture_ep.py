@@ -3274,3 +3274,75 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
         print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
         ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
     assert any(ended_so)
+
+
+
+
+def _independent_effects(count: int, signals: int, size: float, seed: int):
+    """(prior, cavity): ``signals`` effects of ``size`` standard errors among ``count`` independent variants."""
+    rng = np.random.default_rng([count, signals, int(10 * size), seed])
+    precision = rng.uniform(100.0, 800.0, count)
+    effect = np.zeros(count)
+    effect[:signals] = size * rng.choice([-1.0, 1.0], signals) / np.sqrt(precision[:signals])
+    cavity = Cavity(precision=precision, shift=precision * effect + np.sqrt(precision) * rng.standard_normal(count))
+    offset = np.zeros(count)
+    nodes, floor, top = derived_lattice(cavity.precision, cavity.shift, offset, _LATTICE_TOLERANCE)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(count, dtype=np.int64), log_variance_offset=offset, annotation_design=np.zeros((count, 0)), annotation_groups=(),
+        nodes=nodes, floor=floor, top=top,
+    )
+    return prior, cavity
+
+
+def _fixed_points_of_independent_effects(prior, cavity):
+    """The fixed points of variants without correlation: the cavity is the data's, whatever the prior."""
+    still = GaussianPosterior(cavity_response=lambda mean, second, tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
+
+    def fixed_points(hyperparameters):
+        moments = tilted_moments(prior, hyperparameters[0], cavity, _WORKING_BYTES)
+        return [FixedPoint(
+            cavity=cavity, posterior=still, mean=moments.mean,
+            precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
+            effective_effects=float(np.sum(cavity.precision * moments.variance)), evidence_offset=0.0,
+        )]
+
+    return fixed_points
+
+
+@pytest.mark.parametrize("count, signals, size, seed", [(60, 4, 5.0, 3), (150, 1, 5.0, 5), (60, 1, 4.0, 0), (60, 4, 4.0, 2)])
+def test_a_search_started_just_beside_its_maximum_certifies(count, signals, size, seed):
+    """x starts where its own decrement is nine tenths of the tolerance or less, so it counts as polished, and the fit
+    ended uncertified a Newton step or two from its maximum. In the first two cases the step to the maximum gains a
+    little more than the tolerance, and its trial was refused within the start's error, which is that same decrement.
+    In the other two V has less than the tolerance to gain, but the step moves the effects' posterior mean past its
+    budget along x's nearly flat direction."""
+    prior, cavity = _independent_effects(count, signals, size, seed)
+    fixed_points = _fixed_points_of_independent_effects(prior, cavity)
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    weights = fit.hyperparameters.log_smoothing
+    assert fit.certified and np.all(weights == np.inf)
+    view, allowed = engine._restricted_prior(prior, frozenset(range(weights.shape[0])))
+    top = allowed.T @ fit.hyperparameters.coefficients
+    objective = _data_objective(view, top, cavity, _WORKING_BYTES)
+    finite = np.zeros(0)
+    _value, _gradient, hessian = engine._penalized(view, objective, finite, engine._penalty_matrix(view, finite), top)
+    curvatures, directions = np.linalg.eigh(-hessian)
+    aside = np.sqrt(2.0 * 0.9 * _EVIDENCE_TOLERANCE / curvatures[0]) * directions[:, 0]
+    for start in (top - aside, top + aside):
+        (again,) = fit_hyperparameters(
+            prior, [MixtureHyperparameters(coefficients=allowed @ start, log_smoothing=weights)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE,
+        )
+        assert again.certified, again.refusal
+        assert abs(again.step.evidence - fit.step.evidence) <= 2.0 * _EVIDENCE_TOLERANCE
+
+
+@pytest.mark.parametrize("seed", [408, 412])
+def test_a_search_goes_on_while_a_cheap_step_is_left(seed):
+    """Both searches ended "planned twice from one state". At seed 408 x's decrement was 1e-5, but its remaining move
+    still changed V's determinants by 0.009, over the tolerance, and no polish was asked. At seed 412 the weight's last
+    Newton step gained 0.006 between two values known to 0.005 each, and was refused each time."""
+    prior, cavity = _annotated_problem(seed)
+    (fit,) = fit_hyperparameters(
+        prior, [initial_hyperparameters(prior)], _fixed_points_of_independent_effects(prior, cavity), _WORKING_BYTES, _EVIDENCE_TOLERANCE,
+    )
+    assert fit.certified, fit.refusal
