@@ -37,6 +37,7 @@ import os
 import shutil
 import tempfile
 import uuid
+import zipfile
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -241,8 +242,14 @@ class Kept:
         key = unit_key(named)
         found = self.store.unit("eb", key)
         if found is not None:
-            log(f"restart store: {part} of {self.group} was finished before the stop: read, not run again")
-            return load_checkpoint(found[0] / "part.npz", key)
+            try:
+                value = load_checkpoint(found[0] / "part.npz", key)
+                log(f"restart store: {part} of {self.group} was finished before the stop: read, not run again")
+                return value
+            except (zipfile.BadZipFile, ValueError) as error:
+                # Left in place it would end every later attempt the same way.
+                log(f"restart store: {part} of {self.group} was finished before the stop but is damaged ({error}): run again")
+                discard(found[0])
         value = run()
         with self.store.build("eb", key, group=self.group, named=named, supersede=False) as directory:
             save_checkpoint(directory / "part.npz", value, key)

@@ -313,6 +313,25 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     store.close()
 
 
+def test_a_damaged_part_is_run_again_and_kept_anew(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    keep, value, ran = restart_store.Kept(RestartStore(tmp_path), "group", "fit"), np.arange(4.0), []
+
+    def part() -> np.ndarray:
+        return keep("a part", 1.0, lambda: (ran.append("run"), value)[1])
+
+    part()
+    np.testing.assert_array_equal(part(), value)
+    assert ran == ["run"]
+    (path,) = tmp_path.glob("eb/*/part.npz")
+    content = bytearray(path.read_bytes())
+    content[content.index(value.tobytes())] ^= 1  # the size, and with it the manifest, still agrees
+    path.write_bytes(content)
+    np.testing.assert_array_equal(part(), value)
+    assert ran == ["run", "run"] and "is damaged" in capsys.readouterr().err
+    np.testing.assert_array_equal(part(), value)
+    assert ran == ["run", "run"]
+
+
 def test_a_fit_stopped_after_any_finished_part_goes_on_to_the_same_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One request stopped as soon as its first stage is sealed, then its second, then the ridge start, then the second
     order of its mode search, and run again each time. Every finished part is read: over all the runs together each part
