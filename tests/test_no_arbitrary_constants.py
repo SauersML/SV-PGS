@@ -35,9 +35,7 @@ CLASSES = frozenset({"spec", "math", "definitional", "derived", "external-config
 
 # (module path relative to sv_pgs/, symbol) -> (class, allowed values, citation)
 REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
-    ('gpu_guard.py', 'TRAIL'): ('external-config', frozenset({128}), 'live_resume/gpu_guard.py TRAIL: the requested live fault report length'),
-    ('device_sweep.py', 'SWEEP_RTOL'): ('external-config', frozenset({1e-9}), 'live_resume/fast_sweep.py RTOL: the existing sweep verification tolerance'),
-    ('device_sweep.py', 'SWEEP_ATOL'): ('external-config', frozenset({1e-300}), 'live_resume/fast_sweep.py ATOL_TINY: the existing sweep verification floor'),
+    ('gpu_guard.py', 'TRAIL'): ('external-config', frozenset({128}), 'the requested fault report length'),
     ('all_of_us.py', 'DISEASE_DEFINITIONS.lab_criteria'): ('spec', frozenset({160.0, 6.5, 60.0, 90, 30.0}), 'JNC 7 stage 2 hypertension (systolic >= 160 mmHg; Chobanian et al. 2003, JAMA 289:2560); NCEP ATP III high LDL cholesterol (>= 160 mg/dL; Circulation 2002, 106:3143); ADA Standards of Care (HbA1c >= 6.5%); KDIGO 2012 CKD (GFR < 60 or ACR >= 30 mg/g for > 90 days)'),
     ('all_of_us.py', 'DISEASE_DEFINITIONS.minimum_case_age_years'): ('spec', frozenset({40.0}), 'GOLD report: COPD diagnosis from age 40'),
     ('all_of_us.py', 'PREGNANCY_WINDOW_DAYS_BEFORE'): ('spec', frozenset({294}), '42 weeks, where post-term begins; ACOG Committee Opinion 736 (2018): postpartum through 12 weeks'),
@@ -64,7 +62,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('run_mirror.py', '_push_step'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('run_mirror.py', 'restore'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('phase_timer.py', 'GB'): ('unit', frozenset({1e9}), 'bytes per GB'),
-    ('phase_timer.py', 'DeviceBusy.kernel_seconds'): ('unit', frozenset({1e3}), 'milliseconds per second: cupy.cuda.get_elapsed_time reports milliseconds (cudaEventElapsedTime)'),
     ('run_mirror.py', '_restore_restart'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('run_mirror.py', '_restore_downloads'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('run_mirror.py', 'COMPOSE_SOURCES'): ('spec', frozenset({32}), "Cloud Storage's compose: at most 32 source objects into one (cloud.google.com/storage/docs/composite-objects)"),
@@ -132,7 +129,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('engine_kernels.py', 'derivative_row_bytes'): ('derived', frozenset({8, 3}), "byte accounting of a derivative chunk's device row: its eight fields and three float64 inputs beside its two K outputs"),
     ('engine_kernels.py', 'variant_derivatives'): ('derived', frozenset({8}), "the eight per-row fields of scale_mixture_ep._variant_derivatives (_DERIVATIVE_FIELDS)"),
     ('engine_kernels.py', '_objective_row_bytes'): ('derived', frozenset({6}), "byte accounting of a chunk's device arrays: three float64 inputs, two outputs and the |log Z| temporary per row"),
-    ('resident_codes.py', 'read_tile_rows'): ('derived', frozenset({3}), "byte accounting of CodeBlockTile._codes_times: the fp64 total and two recombination terms per row"),
     ('fast_scoring.py', 'SIGNED_CODE_OFFSET'): ('spec', frozenset({127.0}), '8-bit store code offset'),
     ('fast_scoring.py', '_FLOAT64_BYTES'): ('definitional', frozenset({8}), 'float64 itemsize'),
     ('fast_scoring.py', 'predictive_intercept_shift.xtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
@@ -148,10 +144,8 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('lasso_path.py', 'DEVIANCE_CHANGE'): ('spec', frozenset({1e-5}), 'glmnet default fdev: the path stops on a smaller fractional deviance change (glmnet.control)'),
     ('lasso_path.py', 'DEVIANCE_MAX'): ('spec', frozenset({0.999}), 'glmnet default devmax: the path stops past this deviance ratio (glmnet.control)'),
     ('device_sweep.py', 'PANEL'): ('spec', frozenset({32}), 'the CUDA warp width (CUDA C++ Programming Guide, warpSize = 32): one lane per panel member, and the shuffles reduce across it'),
-    ('device_sweep.py', 'PROJECT_THREADS'): ('spec', frozenset({1024}), "CUDA's maximum threads per block (CUDA C++ Programming Guide, maxThreadsPerBlock = 1024 for every compute capability >= 2.0), a power of two as the tree reduction needs"),
+    ('device_sweep.py', 'MAX_THREADS'): ('spec', frozenset({1024}), "CUDA's maximum threads per block (CUDA C++ Programming Guide, maxThreadsPerBlock = 1024 for every compute capability >= 2.0), a power of two as the tree reduction needs"),
     ('device_sweep.py', 'PIECE_COLUMNS'): ('definitional', frozenset({3}), 'the per-member ELBO pieces the host sweep returns: KL term, ||x||^2 v, and the KL pieces sizes'),
-    ('device_sweep.py', 'HostPanelKernels.panel_step'): ('math', frozenset({3.0, 6.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2 (mean_field._sweep)'),
-    ('device_sweep.py', '_tilted'): ('math', frozenset({3.0, 4, 6.0, 12.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2 (mean_field._sweep), and their derivatives in the mean d: 3 d^2 + 3 c and 4 d^3 + 12 c d'),
     ('full_data_fit.py', '_FullDataMeanField._gram_columns'): ('derived', frozenset({3}), "byte accounting of a piece's panel Gram build (device_sweep._piece_grams): the decoded columns with the decode's temporaries, their projection and the panels' stack, at most three dense arrays at once"),
     ('marginal_variances.py', 'window_width.fits'): ('definitional', frozenset({3}), 'a window is a block and its two neighbours, b - 1, b and b + 1 (_window_blocks)'),
     ('marginal_variances.py', 'window_width.fits.within'): ('definitional', frozenset({3}), 'a window is a block and its two neighbours, b - 1, b and b + 1 (_window_blocks)'),

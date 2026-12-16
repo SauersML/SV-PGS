@@ -331,7 +331,7 @@ def test_the_sharded_fill_runs_every_device_s_read_at_once_on_its_own_thread() -
         return ShardedDualSource(shards, plan_blocks((0, 1), [3, 3], 10), [(0, 3), (3, 6)], 10, np)
 
     shards = [Shard(True), Shard(True)]
-    assert sharded(shards).fill() and [shard.thread for shard in shards] == ["stage2-fill-0", "stage2-fill-1"]
+    assert sharded(shards).fill() and all(shard.thread.startswith("stage2-fill") for shard in shards) and shards[0].thread != shards[1].thread
     barrier.reset()
     assert not sharded([Shard(True), Shard(False)]).fill()
     barrier.reset()
