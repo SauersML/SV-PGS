@@ -22,6 +22,7 @@ is repeated was refused for its order; one whose evidence rises while the test i
 """
 import argparse
 import cProfile
+import itertools
 import json
 import os
 import pstats
@@ -298,10 +299,10 @@ def promises():
     return watched, told
 
 
-def refused_path(oracle_call, fractions, genetic_variance):
+def refused_path(oracle_call, fractions, genetic_variances):
     """The oracle's call and ``_outer_state``, watched for the first refused joint trial. The way to it is solved at ``fractions`` of the step, each point
     from the state the step left (afresh) and then from the point before it (onward), with the gain promised at the first state's cavities. Then densities
-    of the simulation's effect size: the state's own with a share of the variants moved to a bump that gives all of them ``genetic_variance``."""
+    that give all variants each of ``genetic_variances``: the state's own with a share of the variants moved to a bump."""
     solved, stated, left = [], ep._outer_state, []
 
     def call(oracle, hyperparameters):
@@ -344,10 +345,10 @@ def refused_path(oracle_call, fractions, genetic_variance):
         nodes = prior.log_variance_grid
         basis = prior.coefficient_map[: prior.grid_size, : prior.pooled_size]
         own = ep.class_log_density(prior, origin.coefficients)[0]
-        mean_variance = genetic_variance / float(np.sum(np.exp(prior.log_variance_offset)))
-        say("simulated", mean_variance=mean_variance, own_mean=float(np.exp(own) @ np.exp(nodes)), nodes=[nodes[0], nodes[-1], nodes[1] - nodes[0]])
-        for share, size in ((0.01, 1.0), (0.001, 1.0), (0.1, 1.0), (1.0, 1.0), (0.01, 0.3), (0.01, 3.0)):
-            bump = -0.5 * np.square((nodes - np.log(size * mean_variance / share)) / (1.5 * (nodes[1] - nodes[0])))
+        scale = float(np.sum(np.exp(prior.log_variance_offset)))
+        say("simulated", scale=scale, own_mean=float(np.exp(own) @ np.exp(nodes)), nodes=[nodes[0], nodes[-1], nodes[1] - nodes[0]])
+        for share, size in itertools.product((1.0, 0.1, 0.01, 0.001), genetic_variances):
+            bump = -0.5 * np.square((nodes - np.log(size / scale / share)) / (1.5 * (nodes[1] - nodes[0])))
             bump -= np.log(np.sum(np.exp(bump)))
             density = bump if share == 1.0 else np.logaddexp(np.log1p(-share) + own, np.log(share) + bump)
             x = np.zeros_like(origin.coefficients)
@@ -407,7 +408,7 @@ def main() -> None:
     parser.add_argument("--calls", type=int, default=12)
     parser.add_argument("--refusals", type=int)
     parser.add_argument("--steps", type=int)
-    parser.add_argument("--path", action="store_true")
+    parser.add_argument("--path", type=float, nargs="*", metavar="FRACTION")
     parser.add_argument("--searches", type=Path, help="the folder for the last search's saved states")
     given = parser.parse_args()
     call, bands, solved = full_data_fit._FullDataMeanField.__call__, [], [0]
@@ -455,10 +456,15 @@ def main() -> None:
     elif given.searches:
         given.searches.mkdir(parents=True, exist_ok=True)
         full_data_fit._FullDataMeanField.__call__, full_data_fit.fit_hyperparameters, ep.hyper_step, ep._outer_state = searches(call, given.searches, 3, 6)
-    elif given.path:
+    elif given.path is not None:
         cohort = given.folder / "cohort"
-        genetic = np.load(cohort / "traits.npz")["genetic"][np.flatnonzero(np.load(cohort / "people.npz")["training"])[: given.people]]
-        full_data_fit._FullDataMeanField.__call__, ep._outer_state = refused_path(call, 2.0 ** np.arange(-11.0, -3.0), float(np.var(genetic)))
+        people, traits = np.load(cohort / "people.npz"), np.load(cohort / "traits.npz")
+        training = np.flatnonzero(people["training"])[: given.people]
+        covariates = np.column_stack([np.ones(training.size), people["covariates"][training]])
+        values = np.column_stack([traits["genetic"], traits["quantitative"]])[training]
+        genetic, trait = np.var(values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0], axis=0)
+        say("variances", genetic_with_covariates=np.var(values[:, 0]), genetic=genetic, trait=trait)
+        full_data_fit._FullDataMeanField.__call__, ep._outer_state = refused_path(call, given.path, [*(trait * np.array([0.001, 0.0025, 0.005, 0.01, 0.015])), genetic])
         ep._corrected, ep.hyper_step = promises()
     elif given.refusals:
         ep._corrected, ep.hyper_step = promises()
