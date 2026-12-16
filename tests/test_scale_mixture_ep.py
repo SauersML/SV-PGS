@@ -732,7 +732,7 @@ def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
 @pytest.mark.parametrize("seen_in", [1, 2])
 def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones_the_handled_error(monkeypatch, seen_in):
     # A spike on a node inflates that round's total, and the next round misses it. The first round settles no interval, so
-    # nothing is held to its total and the integral comes out right (the spike is 2.5e-5 of it). In the second round the rough
+    # nothing is held to its total and the integral comes out right (the spike is 2e-4 of it). In the second round the rough
     # left half-line settles against the inflated total, which then falls below what the settled errors allow while every open
     # interval is within its share: an error the callers handle, where it was numpy's empty-concatenate ValueError.
     from types import SimpleNamespace
@@ -744,7 +744,7 @@ def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones
     def log_integrand(steps: np.ndarray) -> np.ndarray:
         base = np.where(steps < 0.0, np.exp(-0.5 * (steps / 0.02) ** 2), np.exp(-0.5 * steps**2))
         with np.errstate(divide="ignore"):
-            return np.log(base + 1e4 * np.exp(-0.5 * ((steps - spike) / 1e-9) ** 2))
+            return np.log(base + 1e5 * np.exp(-0.5 * ((steps - spike) / 1e-9) ** 2))
 
     def integral() -> float:
         return engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3, np.zeros(1), np.inf)[0][0]
@@ -857,6 +857,15 @@ def test_a_line_integral_sees_cliffs_between_its_first_nodes(monkeypatch):
             found, _reached, rounds = _rounds_of_lines(monkeypatch, height, share)
             assert rounds > 1
             assert abs(found - np.log(exact / np.sqrt(2.0 * np.pi))) <= share
+
+
+@pytest.mark.xfail(strict=True, reason="known limit: the first round takes the integrand for monotone between two nodes")
+def test_a_line_integral_sees_a_hill_between_its_first_nodes(monkeypatch):
+    # A second hill of width .2 and height 1 at 5.25 adds a fifth of the unit Gaussian's integral. No line of a fitted
+    # model has shown one; at width .4 none was missed.
+    share = 1e-3
+    found, _reached, _rounds = _rounds_of_lines(monkeypatch, lambda step: np.logaddexp(-0.5 * step**2, -0.5 * ((step - 5.25) / 0.2) ** 2), share)
+    assert abs(found - np.log(1.2)) <= share
 
 
 def test_a_non_finite_curvature_is_not_resolvably_positive_definite():
@@ -1983,46 +1992,41 @@ def test_offset_group_levels_are_the_gathered_helmert_rows_and_many_groups_need_
     np.testing.assert_allclose(per_group.sum(), 0.0, atol=1e-12)
 
 
-def test_the_lattice_check_flags_mass_at_a_lattice_end_and_passes_a_contained_density():
-    """F17: at a fitted state whose density rises to the lattice's top, the extended lattice changes the normalizers;
-    a density well inside a fine lattice changes under neither refinement nor extension."""
-    rng = np.random.default_rng(7)
-    count = 50
-    nodes = np.linspace(-6.0, 2.0, 33)
+def _checked(shape, count=50, nodes=np.linspace(-6.0, 2.0, 33), scale=30.0):
+    """The lattice check of the log density ``shape`` of the nodes, for ``count`` effects of precision 50 whose shifts spread by ``scale``."""
     prior = scale_mixture_prior(
         class_index=np.zeros(count, dtype=np.int64), log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)),
         annotation_groups=(), nodes=nodes, floor=nodes[0] + 1.0, top=nodes[-1] - 1.0,
     )
-    cavity = Cavity(precision=np.full(count, 50.0), shift=rng.normal(0.0, 30.0, count))
-
-    def at(log_density):
-        coefficients = np.zeros(prior.coefficient_size)
-        coefficients[: prior.pooled_size] = prior.coefficient_map[: prior.grid_size, : prior.pooled_size].T @ (log_density - log_density.mean())
-        return MixtureHyperparameters(coefficients=coefficients, log_smoothing=np.zeros(len(prior.smoothing_blocks)))
-
-    rising = engine.lattice_check(prior, at(3.0 * nodes), cavity, 1 << 24, 64)
-    assert rising.extend and rising.extended_log_normalizer > rising.tolerance
-    contained = engine.lattice_check(prior, at(-0.5 * ((nodes + 2.0) / 0.7) ** 2), cavity, 1 << 24, 64)
-    assert not contained.extend and not contained.refine, contained.record()
+    hyperparameters = MixtureHyperparameters(prior.coefficient_map[: prior.grid_size].T @ shape(nodes), np.zeros(len(prior.smoothing_blocks)))
+    cavity = Cavity(precision=np.full(count, 50.0), shift=np.random.default_rng(7).normal(0.0, scale, count))
+    return engine.lattice_check(prior, hyperparameters, cavity, 1 << 24, 64), prior, hyperparameters, cavity
 
 
-@pytest.mark.parametrize("weight", [0.0, np.inf])
-def test_the_lattice_check_passes_a_density_whose_end_at_the_top_is_convex_and_empty(weight):
-    """All effects near zero: the log density falls by 60 nats to the top along a parabola that turns just past it, so its
-    own continuation is as high at the longer lattice's top as at the bottom. No mass is at the top that a longer lattice
-    could show, whether the density is held to a parabola (a weight at infinity) or not."""
-    nodes = np.linspace(-6.0, 2.0, 33)
-    prior = scale_mixture_prior(
-        class_index=np.zeros(50, dtype=np.int64), log_variance_offset=np.zeros(50), annotation_design=np.zeros((50, 0)),
-        annotation_groups=(), nodes=nodes, floor=nodes[0] + 1.0, top=nodes[-1] - 1.0,
-    )
-    log_density = 60.0 * np.square((nodes - 2.1) / 8.1)
-    hyperparameters = MixtureHyperparameters(
-        coefficients=prior.coefficient_map[: prior.grid_size].T @ log_density, log_smoothing=np.full(len(prior.smoothing_blocks), weight),
-    )
-    cavity = Cavity(precision=np.full(50, 50.0), shift=np.random.default_rng(7).normal(0.0, np.sqrt(50.0), 50))
-    check = engine.lattice_check(prior, hyperparameters, cavity, 1 << 24, 64)
-    assert not check.extend, check.record()
+def test_the_lattice_check_asks_for_a_longer_lattice_only_where_the_data_want_one():
+    """A density well inside a fine lattice passes. One that rises to the top passes too where every effect is small: mass
+    past the top would only take from the nodes the data see. With effects far past the top the data want it."""
+    inside = _checked(lambda t: -0.5 * np.square((t + 2.0) / 0.7))[0]
+    assert not inside.extend and not inside.refine, inside.record()
+    assert not _checked(lambda t: 3.0 * t, scale=7.0)[0].extend
+    assert not _checked(lambda t: 60.0 * np.square((t - 2.1) / 8.1), scale=7.0)[0].extend
+    assert _checked(lambda t: 3.0 * t, scale=600.0)[0].extend
+
+
+@pytest.mark.parametrize("scale", [30.0, 120.0, 600.0])
+def test_no_mass_past_the_top_adds_more_than_the_check_allows(scale):
+    """The gain the check states bounds that of every mixture of the density with one node past the top, and it is the slope
+    toward the best of them."""
+    check, prior, hyperparameters, cavity = _checked(lambda t: 0.5 * t, scale=scale)
+    nodes = prior.log_variance_grid
+    past = nodes[-1] + (nodes[1] - nodes[0]) * np.arange(1, nodes.shape[0])
+    here = engine.tilted_moments(prior, hyperparameters, cavity, 1 << 24, np).log_normalizer
+    variance = np.exp(past)[None, :]
+    kept = 1.0 + variance * cavity.precision[:, None]
+    ratio = np.exp(-0.5 * np.log(kept) + 0.5 * np.square(cavity.shift)[:, None] * variance / kept - here[:, None])
+    gains = [np.sum(np.log1p(share * (ratio - 1.0)), axis=0).max() for share in np.geomspace(1e-7, 0.5, 60)]
+    assert max(gains) <= check.gain_past_top + 1e-9
+    np.testing.assert_allclose(check.gain_past_top, max(np.sum(ratio - 1.0, axis=0).max(), 0.0), rtol=1e-9)
 
 
 def test_past_the_top_a_density_goes_on_as_its_polynomial_unless_that_still_rises_at_the_new_top():
@@ -2047,27 +2051,6 @@ def test_past_the_top_a_density_goes_on_as_its_polynomial_unless_that_still_rise
     expected[2, wider > 2.0] = 6.0
     actual = class_log_density(moved, continued.coefficients)
     np.testing.assert_allclose(actual - actual[:, :1], expected - expected[:, :1], atol=1e-7)
-
-
-def test_lattice_check_releases_each_comparison_prior_before_constructing_the_next(monkeypatch):
-    prior, cavity = _problem(variant_count=30, seed=8, node_count=9)
-    hyperparameters = initial_hyperparameters(prior)
-    expected = engine.lattice_check(prior, hyperparameters, cavity, _WORKING_BYTES, 64)
-    previous = []
-
-    def tracked(move):
-        def invoke(*args):
-            assert all(reference() is None for reference in previous), "the previous dense comparison prior is still live"
-            moved, coefficients = move(*args)
-            previous.append(weakref.ref(moved))
-            return moved, coefficients
-        return invoke
-
-    monkeypatch.setattr(engine, "halved_lattice", tracked(engine.halved_lattice))
-    monkeypatch.setattr(engine, "extended_lattice", tracked(engine.extended_lattice))
-    actual = engine.lattice_check(prior, hyperparameters, cavity, _WORKING_BYTES, 64)
-    assert actual == expected
-    assert len(previous) == 2 and all(reference() is None for reference in previous)
 
 
 @pytest.mark.parametrize("move, transfer", [

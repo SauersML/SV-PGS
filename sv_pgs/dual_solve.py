@@ -45,6 +45,7 @@ from typing import Any, Callable, Iterator, Protocol
 import numpy as np
 
 from sv_pgs import host_kernels
+from sv_pgs.column_space import column_space
 from sv_pgs.memory_broker import HOST, current_broker, device_pool
 from sv_pgs.progress import log
 
@@ -163,23 +164,14 @@ def _host(values: Any) -> np.ndarray:
 
 
 def covariate_whitener(array_module: Any, weighted_covariates: Any) -> Any:
-    """F (k x k) with F F' = (A'A)^+ on the numerical column space of A = W^1/2 C (n x k).
-
-    The covariates are shared by every trait, so a model's rows can take their rank away: a
-    sex-restricted disease (prostate cancer: men only) makes the sex indicator equal the intercept and
-    age x female zero, and a fold can hold no member of a rare level. Singular values of A at or below
-    the numerical-rank tolerance max(n, k) eps s_max (Golub and Van Loan 5.4.1) span no direction of
-    its column space; the others give F = V diag(1/s) from A's own SVD, zero columns for the rest, so
-    the Gram's squared condition number never enters. A F has orthonormal (or zero) columns, so
-    H = A F F' A' is the projector onto A's column space and F F' A'y the minimum-norm coefficients.
-    The SVD is taken of R in A = QR (Householder, backward stable), which has A's singular values and
-    right vectors without forming the n x k left ones.
-    """
-    triangle = array_module.linalg.qr(weighted_covariates, mode="r")
-    _, singular_values, right_vectors = array_module.linalg.svd(triangle, full_matrices=False)
-    kept = singular_values > max(weighted_covariates.shape) * np.finfo(np.float64).eps * singular_values[0]
-    inverse = array_module.where(kept, 1.0 / array_module.where(kept, singular_values, 1.0), 0.0)
-    return right_vectors.T * inverse[None, :]
+    """F (k x k) with F F' = (A'A)^+ on the numerical column space of A = W^1/2 C (n x k, ``column_space``), and zero columns for
+    the directions a model's rows have lost. A F has orthonormal (or zero) columns, so H = A F F' A' is the projector onto A's
+    column space and F F' A'y the minimum-norm coefficients. The SVD is R's, A = QR, so A's n x k left vectors are never formed."""
+    rows, columns = weighted_covariates.shape
+    _, singular, right = column_space(array_module.linalg.qr(weighted_covariates, mode="r"), rows, array_module)
+    factor = array_module.zeros((columns, columns))
+    factor[:, : singular.shape[0]] = right * (1.0 / singular)
+    return factor
 
 
 class DualModels:
