@@ -59,7 +59,7 @@ def test_the_submission_certifies_its_synthetic_fits(tmp_path: Path, monkeypatch
         _observed=observed, _columns=columns[n_train:], _records=records,
     )
     module = harness.load_method(SUBMISSION)
-    model = module.fit_with(train, "mean_field", annotated_prior=annotated_prior)
+    model = module.fit_with(train, annotated_prior=annotated_prior)
     # The annotated prior once walked its annotations' unpenalized linear terms to no maximum here and was quarantined
     # uncertified; with their null-space ridge (scale_mixture_prior) it certifies.
     assert model.profile["outer_criterion_met"] and model.profile["acceptance"]["accepted"]

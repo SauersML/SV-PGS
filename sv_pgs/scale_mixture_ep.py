@@ -84,16 +84,16 @@ curvature B + S, with the cavities re-solved (``_total_curvature_columns``). The
 ascends one function, V(rho), with x its inner solve: the weights and x move
 jointly to the maximum of V's local model (``hyper_step`` on the anchored
 objective), accepted on V's realized gain above the tolerance, and x alone by
-Newton on B + S at fixed weights, globalized by the natural monotonicity
-test. It never moves by the fixed-cavity maximizer: that EM step solves
+Newton on B + S at fixed weights, each step taken where E - P at the next fixed
+point rises, or does not fall and the two gradients along it say it rises. It never moves by the fixed-cavity maximizer: that EM step solves
 with A + S, and it overshoots where (A + S)^-1 (B + S) exceeds 2.
 
 Every derivative is computed in z = (eta_1, ..., eta_C, theta), where each variant's log Z_j depends on its
 class's eta_c and its own log u_j, and carried to x by the linear map M.
 
-Noise. A quantitative trait's residual variance takes the stationarity form of its type-II ML with q held,
-sigma^2' = (RSS + sigma^2 gamma) / (n - k), with gamma = p - sum_j tau_j Sigma_jj and the covariates' flat prior
-removing k. Its fixed point is the MacKay form RSS / (n - k - gamma), which is undefined where gamma >= n - k.
+Noise. A quantitative trait's residual variance maximizes the evidence bound with q held:
+sigma^2 = (|r|^2 + sum_j |x_j|^2 v_j) / (n - k), with r the residual at q's mean, v_j q's variances and the
+covariates' flat prior removing k.
 """
 
 from __future__ import annotations
@@ -594,7 +594,7 @@ def initial_hyperparameters(prior: ScaleMixturePrior, mean_variance: float | Non
     return MixtureHyperparameters(coefficients=coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
 
 
-def _log_sum_exp(values: F64Array, axis: int, keepdims: bool = False) -> F64Array:
+def _log_sum_exp(values: F64Array, axis: int) -> F64Array:
     """log sum exp over ``axis``, shifted by the largest term (-inf where every term is -inf). scipy's logsumexp
     computes the same, but its array-API dispatch costs ~0.2 ms a call, which the line integrals' ~10^5 evaluations
     of the data value per hyper step turned into most of its time [sim-only: 131 of 192 s]."""
@@ -603,8 +603,15 @@ def _log_sum_exp(values: F64Array, axis: int, keepdims: bool = False) -> F64Arra
     shifted = values - shift
     np.exp(shifted, out=shifted)
     with np.errstate(divide="ignore"):
-        total = np.log(np.sum(shifted, axis=axis, keepdims=True)) + shift
-    return total if keepdims else np.squeeze(total, axis=axis)
+        return np.squeeze(np.log(np.sum(shifted, axis=axis, keepdims=True)) + shift, axis=axis)
+
+
+def _log_normalized(log_weights: F64Array, axis: int) -> F64Array:
+    """``log_weights`` less their log sum over ``axis``. The largest is taken out first: a log sum as large as
+    the weights is rounded at that size, the density then misses one by as much, and the Hessian's diag(pi) - pi pi'
+    reads that as curvature of either sign."""
+    log_weights = log_weights - np.max(log_weights, axis=axis, keepdims=True)
+    return log_weights - np.log(np.sum(np.exp(log_weights), axis=axis, keepdims=True))
 
 
 @dataclass(frozen=True)
@@ -665,8 +672,7 @@ def _density_and_scale(prior: ScaleMixturePrior, coefficients: F64Array) -> tupl
 
 def class_log_density(prior: ScaleMixturePrior, coefficients: F64Array) -> F64Array:
     """log pi_ck = eta_ck - log sum_m e^eta_cm: the lattice mass of node k (C x K); the uniform weight h cancels."""
-    log_weights, _scale = _density_and_scale(prior, coefficients)
-    return log_weights - _log_sum_exp(log_weights, axis=1, keepdims=True)
+    return _log_normalized(_density_and_scale(prior, coefficients)[0], axis=1)
 
 
 def without_annotations(prior: ScaleMixturePrior) -> ScaleMixturePrior:
@@ -1808,8 +1814,7 @@ def _maximize_coefficients(
     objective's rounding inside the radius, a value-only trial would compare two values at their rounding (on
     gene 1's release trials, whose penalized directions carry a data curvature 1e-9 of the penalty's scale, the
     loop once accepted rounding-level gains and doubled its radius without end): such a step is judged on the
-    gradient instead, taken where its decrement in the current metric falls, as the outer loop judges its inner
-    steps, so x reaches a stationary point to the gradient's resolution when the tolerance asks for it (the
+    gradient instead, taken where its decrement in the current metric falls, so x reaches a stationary point to the gradient's resolution when the tolerance asks for it (the
     engine's verification harness asks with tolerance 0: the value's rounding is not the gradient's).
 
     It ends too once the objective is above ``refused``, a level above which the caller takes no point: the ascent
@@ -1849,8 +1854,8 @@ def _maximize_coefficients(
         step = _trust_region_step(-hessian, gradient, radius, spectrum)
         predicted = float(gradient @ step) + 0.5 * float(step @ hessian @ step)
         if predicted <= rounding:
-            # The value cannot resolve this step; the gradient can. It is judged as the outer loop judges its inner
-            # steps: taken where the decrement in the current metric falls (a strict maximum), or where the trapezoid
+            # The value cannot resolve this step; the gradient can. The step is taken where the decrement in the
+            # current metric falls (a strict maximum), or where the trapezoid
             # gain of the two gradients is positive (a saddle), and the maximization ends otherwise. A step below x's
             # own resolution cannot be told from the point it leaves (the decrements of both sit at their rounding),
             # so it ends the maximization too; and so does a decrement whose ratio to the last one does not fall:
@@ -3094,8 +3099,7 @@ def _lines(
         log_density_of = {}
         totals = {}
         for column, steps in steps_of.items():
-            log_weights = density[None] + steps[:, None, None] * density_steps[column][None]
-            log_density_of[column] = log_weights - _log_sum_exp(log_weights, axis=2, keepdims=True)
+            log_density_of[column] = _log_normalized(density[None] + steps[:, None, None] * density_steps[column][None], axis=2)
             totals[column] = -(penalty + steps * penalty_slopes[column] + 0.5 * np.square(steps) * penalty_curvatures[column])
         xp = _DEVICE.get()
 
@@ -3680,7 +3684,10 @@ def _evidence_once(
     complement = _null_complement(null_basis)
     # F - P is at most the data objective's ceiling (Z_j <= sup l_j for every prior), so an objective above it owes the
     # rest to the anchor's quadratic alone. Where S + C is indefinite the quadratic has no upper bound, and the ascent
-    # from such a point runs outwards without end: it is left there.
+    # from such a point runs outwards without end: it is left there. The point is refused below either way, so this only
+    # saves steps: 25 fits of 300 people and 200 or 400 variants [sim-only] gave the same results bit for bit without
+    # it, but their ascents took 160,425 steps instead of 49,567. The counts hold for one processor: on another, the
+    # rounding of a long ascent differs, and one of these fits took 9,346 steps instead of 7,686.
     refused = np.inf if prior.anchor is None else _data_ceiling(cavity) + tolerance
     # V's determinant terms move with x at first order: an inexact x-hat with decrement d moves V by up to
     # sqrt(c'(-H)^-1 c) sqrt(2 d) / 2, c their x-gradient. The inner tolerance tightens until that is below ``tolerance``.
@@ -4901,9 +4908,20 @@ def _outer_state(
     view, allowed = _restricted_prior(prior, infinite)
     view = _anchored(view, correction, prior.coefficient_map @ hyperparameters.coefficients)
     weights = log_smoothing[np.isfinite(log_smoothing)]
-    evidence = _evidence(view, weights, allowed.T @ hyperparameters.coefficients, point.cavity, correction, working_bytes, tolerance, maximize=False)
+    place = allowed.T @ hyperparameters.coefficients
+    evidence = _evidence(view, weights, place, point.cavity, correction, working_bytes, tolerance, maximize=False)
     corrected = None if evidence is None else _corrected(view, weights, evidence, point.cavity, correction, working_bytes, tolerance)
     if corrected is None:
+        # Which test failed: B + S is not finite, or has a direction that is not down, or neither and another term is not resolved.
+        total = -_penalized(view, _data_objective(view, place, point.cavity, working_bytes), weights, _penalty_matrix(view, weights), place)[2]
+        if np.all(np.isfinite(total)):
+            eigenvalues = np.linalg.eigvalsh(total)
+            reason = f"B + S has eigenvalues {eigenvalues[0]:.3g} to {eigenvalues[-1]:.3g}, " + (
+                "the determinant or the anchor's term is not certified" if evidence is None else "a line integral misses its tolerance"
+            )
+        else:
+            reason = "B + S is not finite"
+        log(f"eb state: no certified value at |x| {np.linalg.norm(place):.4g}: {reason}")
         return None
     mapping = prior.coefficient_map
     fixed = -(mapping.T @ data.hessian @ mapping)

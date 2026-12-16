@@ -1,24 +1,18 @@
-"""The laws a scoring model's K posterior draws come from, read a tile of rows at a time.
+"""The law a scoring model's K posterior draws come from, read a tile of rows at a time.
 
 A fitted model carries K draws beta^(k) of its effects (``fast_scoring``: each is one more weight column of the
 score). Held as a rows x K matrix they are the scoring route's largest array at biobank scale (518k members x 64 draws
 is 265 MB per model, and a mixture of components held one such matrix per component), and nothing needs them all at
 once: the scorer reads the store a block of rows at a time and needs only that block's rows of every draw. So a model's
-draws are a law that yields any tile of rows on demand:
+draws are the fitted law itself (``ProductMixtureDraws``): the mixture q = sum_c w_c q_c of products q_c = prod_j q_cj,
+each member's q_cj the prior's scale mixture tilted by its pseudo-likelihood (omega_cj, h_cj). Its parameters are O(C p),
+and a tile's draws are generated when asked.
 
-- ``DenseDraws``: a rows x K matrix already drawn (the small-n routes, whose problems the dense router bounds). A tile
-  is a view.
-- ``ProductMixtureDraws``: the mean-field route's mixture q = sum_c w_c q_c of products q_c = prod_j q_cj, each
-  member's q_cj the prior's scale mixture tilted by its pseudo-likelihood (omega_cj, h_cj). Its parameters are
-  O(C p), and a tile's draws are generated when asked.
-
-Sampling law of ``ProductMixtureDraws``. Draw k is one sample of the mixture: its component c_k ~ Categorical(w) (an
+Sampling. Draw k is one sample of the mixture: its component c_k ~ Categorical(w) (an
 honest draw from the weights; the draws' components are independent, so the share of draws from component c is
 Binomial(K, w_c), unbiased for w_c at every K), then every member independently from q_(c_k) j: its lattice node from
 the node responsibilities at (omega, h) by inverse CDF, then N(h c_node, c_node) with c_node the node's conditional
-variance (``scale_mixture_ep._components``). This replaces the largest-remainder
-quotas the draws were allotted by before (deterministic counts round(w_c K), which give a component of weight below
-1 / (2K) no draw at all and one of weight 1 - 1/(3K) all of them, so the draws' mixture was not q's).
+variance (``scale_mixture_ep._components``).
 
 Reproducibility. Every uniform comes from Philox4x32-10 (Salmon, Moraes, Dror and Shaw 2011, "Parallel random numbers:
 as easy as 1, 2, 3"), a counter-based generator: the 128-bit output is a fixed function of the key (the model's seed)
@@ -30,8 +24,8 @@ last two for the normal's (by the inverse normal CDF, so one counter gives one n
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Protocol
 
 import numpy as np
 import numba
@@ -97,62 +91,6 @@ def seed_key(*keys: int) -> tuple[int, int]:
     return int(words[0]), int(words[1])
 
 
-class DrawLaw(Protocol):
-    """K draws of a model's effects over its rows, read by tiles of rows."""
-
-    kind: str
-
-    @property
-    def shape(self) -> tuple[int, int]: ...
-
-    def tile(self, start: int, stop: int) -> F64Array:
-        """Rows start..stop-1 of every draw, (stop - start) x K."""
-
-    def tile_row_bytes(self) -> int:
-        """Working bytes per row of a tile beyond the tile itself."""
-
-    def subset(self, rows: np.ndarray) -> "DrawLaw":
-        """The law of ``rows`` (indices or a mask), drawing for each the numbers the whole law draws for it."""
-
-    def arrays(self) -> dict[str, np.ndarray]:
-        """The law's parameters, by name (``artifact``)."""
-
-
-@dataclass(frozen=True)
-class DenseDraws:
-    """Draws already drawn, rows x K."""
-
-    values: F64Array
-    kind: str = "dense"
-
-    def __post_init__(self) -> None:
-        values = np.asarray(self.values)
-        if values.ndim != 2 or values.dtype != np.float64:
-            raise ValueError("dense draws must be a float64 [rows, draws] matrix.")
-        if not np.all(np.isfinite(values)):
-            raise ValueError("posterior draws must be finite.")
-
-    @property
-    def shape(self) -> tuple[int, int]:
-        return (int(self.values.shape[0]), int(self.values.shape[1]))
-
-    def tile(self, start: int, stop: int) -> F64Array:
-        return self.values[start:stop]
-
-    def tile_row_bytes(self) -> int:
-        return 0
-
-    def subset(self, rows: np.ndarray) -> "DenseDraws":
-        """The draws of ``rows`` (indices or a mask)."""
-        return DenseDraws(np.ascontiguousarray(self.values[rows]))
-
-    def arrays(self) -> dict[str, np.ndarray]:
-        return {"values": self.values}
-
-    def __array__(self, dtype=None, copy=None) -> np.ndarray:
-        return np.asarray(self.values, dtype=dtype)
-
-
 # A tile row's draw-wide arrays live at once in ``ProductMixtureDraws.tile`` (8-byte values each): Philox's four
 # counter words and two products, the node uniforms, the normals, the nodes, their conditional variances and the
 # component's values before they are placed.
@@ -179,7 +117,6 @@ class ProductMixtureDraws:
     # Each row's member number for its counters (None: row j is member j), so a subset of the rows draws the very
     # numbers the whole law draws for them (``subset``).
     row_ids: I64Array | None = None
-    kind: str = "product_mixture"
 
     def __post_init__(self) -> None:
         members = int(np.asarray(self.class_index).shape[0])
@@ -288,6 +225,7 @@ class ProductMixtureDraws:
         return out
 
     def arrays(self) -> dict[str, np.ndarray]:
+        """The law's parameters, by name (``artifact``)."""
         return {
             "class_index": np.asarray(self.class_index, dtype=np.int64), "log_scale": np.asarray(self.log_scale, dtype=np.float64),
             "omega": np.asarray(self.omega, dtype=np.float64), "log_density": np.asarray(self.log_density, dtype=np.float64),
@@ -296,6 +234,12 @@ class ProductMixtureDraws:
             "key": np.asarray(self.key, dtype=np.uint64), "draw_count": np.asarray(int(self.draw_count), dtype=np.int64),
             "row_ids": np.arange(self.shape[0], dtype=np.int64) if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64),
         }
+
+    @classmethod
+    def from_arrays(cls, arrays: Mapping[str, np.ndarray]) -> "ProductMixtureDraws":
+        """The law whose ``arrays`` these are."""
+        first, second = arrays["key"]
+        return cls(**(dict(arrays) | {"key": (int(first), int(second)), "draw_count": int(arrays["draw_count"])}))
 
     def subset(self, rows: np.ndarray) -> "ProductMixtureDraws":
         """The law of ``rows`` (indices or a mask), drawing for each the numbers the whole law draws for it."""
@@ -307,28 +251,8 @@ class ProductMixtureDraws:
             shift=np.asarray(self.shift)[:, selected], weights=self.weights, key=self.key, draw_count=self.draw_count, row_ids=ids,
         )
 
-    def __array__(self, dtype=None, copy=None) -> np.ndarray:
-        """Every row of every draw (rows x K): the export path's whole matrix, never the scorer's."""
-        return np.asarray(self.tile(0, self.shape[0]), dtype=dtype)
 
-
-def law_from_arrays(kind: str, arrays: dict[str, np.ndarray]) -> DenseDraws | ProductMixtureDraws:
-    """A law from ``DrawLaw.arrays`` (``artifact.load_model``)."""
-    if kind == "dense":
-        return DenseDraws(np.asarray(arrays["values"], dtype=np.float64))
-    if kind == "product_mixture":
-        key = np.asarray(arrays["key"], dtype=np.uint64)
-        return ProductMixtureDraws(
-            class_index=np.asarray(arrays["class_index"], dtype=np.int64), log_scale=np.asarray(arrays["log_scale"], dtype=np.float64),
-            omega=np.asarray(arrays["omega"], dtype=np.float64), log_density=np.asarray(arrays["log_density"], dtype=np.float64),
-            log_variance_grid=np.asarray(arrays["log_variance_grid"], dtype=np.float64), shift=np.asarray(arrays["shift"], dtype=np.float64),
-            weights=np.asarray(arrays["weights"], dtype=np.float64),
-            key=(int(key[0]), int(key[1])), draw_count=int(arrays["draw_count"]), row_ids=np.asarray(arrays["row_ids"], dtype=np.int64),
-        )
-    raise ValueError(f"no draw law {kind!r}")
-
-
-def tile_rows(law: DrawLaw, working_bytes: int) -> int:
+def tile_rows(law: ProductMixtureDraws, working_bytes: int) -> int:
     """Rows per tile whose draws and working intermediates fit ``working_bytes`` (at least one)."""
     per_row = law.tile_row_bytes() + _FLOAT64_BYTES * law.shape[1]
     return max(1, int(working_bytes) // max(per_row, 1))
