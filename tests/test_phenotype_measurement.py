@@ -551,8 +551,10 @@ def test_a_computed_reading_carries_its_recorded_values_resolution_through_its_d
         person_index=person_index, values=values, design=np.ones((values.size, 1)), recorded=recorded, slopes=-1.2 * values / recorded
     )
     assert occasions.resolution == pytest.approx(0.01)
-    # At the log transform a reading's rounding is |dy/dx| delta / y = 1.2 delta / x, smallest at the largest x.
-    assert _Model(occasions, 0.0, WORKING_BYTES).resolution_variance == pytest.approx(np.square(1.2 * 0.01 / recorded.max()) / 12.0)
+    # At the log transform m + m log(y / m), m the geometric mean, a reading's rounding is m |dy/dx| delta / y =
+    # 1.2 m delta / x, smallest at the largest x.
+    centre = np.exp(np.mean(np.log(values)))
+    assert _Model(occasions, 0.0, WORKING_BYTES).resolution_variance == pytest.approx(np.square(1.2 * centre * 0.01 / recorded.max()) / 12.0)
 
 
 def test_readings_a_rounding_apart_are_one_reading_for_the_recording_resolution() -> None:
