@@ -135,7 +135,7 @@ def best_gaussian(prior, starts, oracle, working_bytes, tolerance, _courses) -> 
     """Each model's one Gaussian variance at the ELBO's maximum over the lattice, by golden sections, all models at once.
     A start that is a density already (the band fit's, continued on the samples) is kept."""
     if any(np.any(start.coefficients) for start in starts):
-        return given_prior(prior, starts, oracle, working_bytes, tolerance)
+        return given_prior(prior, starts, oracle, working_bytes, tolerance, _courses)
     nodes = np.asarray(prior.log_variance_grid)
 
     def at(level: np.ndarray) -> list[MixtureHyperparameters]:

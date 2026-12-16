@@ -176,6 +176,7 @@ def fit(root: Path, work: Path, seed: int, trait_type: TraitType) -> dict:
         "route": "gram" if choice and choice["gram_pass_seconds"] < choice["sample_pass_seconds"] else "samples",
         **choice,
         "noise_variance": float(fitted.noise_variance[0]),
+        "far_field": np.asarray(certificate.far_field).tolist(),
         "budget_unresolved": np.asarray(certificate.budget_unresolved).tolist(),
         "outer_iterations": np.asarray(certificate.outer_iterations).tolist(),
         "outer_criterion_met": np.asarray(certificate.outer_criterion_met).tolist(),
