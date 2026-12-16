@@ -1298,6 +1298,3 @@ def test_phenotype_fingerprint_changes_with_the_definition_and_the_cdr(monkeypat
     assert fingerprint != phenotype_fingerprint(resolve_disease_definition("gout"))
     monkeypatch.setenv("WORKSPACE_CDR", "fc-aou-cdr-prod-ct.C2025Q4R5")
     assert fingerprint != phenotype_fingerprint(height)
-
-
-

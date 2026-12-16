@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from all_of_us.held_out import partial_r2
 from benchmarks.bench_real import aou_fastpgs
 from benchmarks.bench_sim.submissions import ldpred2_auto_allvar
-from sv_pgs.workspace_pipeline import _partial_r2
 from tests.test_full_data_fit import _SAMPLES, _store
 
 
@@ -154,7 +154,7 @@ def test_scores_and_the_tuning_choice() -> None:
     chosen, r2 = aou_fastpgs.choose(labels, tuning, target, covariates)
     assert chosen == {("snv_indel", "ct"): 1, ("with_sv", "ct"): 3, ("with_sv", "ldpred2_auto"): 4}
     assert np.isnan(r2[2])
-    assert r2[1] == pytest.approx(_partial_r2(target, tuning[:, 1], covariates))
+    assert r2[1] == pytest.approx(partial_r2(target, tuning[:, 1], covariates))
     tuning[:, 1] *= -1.0
     against, same = aou_fastpgs.choose(labels, tuning, target, covariates)
     np.testing.assert_allclose(same, r2)

@@ -47,9 +47,10 @@ gpu = [
 
 [project.scripts]
 sv-pgs = "sv_pgs.cli:main"
+all-of-us = "all_of_us.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["sv_pgs*", "benchmarks*"]
+include = ["sv_pgs*", "all_of_us*", "benchmarks*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

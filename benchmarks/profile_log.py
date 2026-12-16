@@ -42,7 +42,7 @@ SHOWN_EXTRAS = (
 )
 """The timing lines' extras the report shows: durations, sizes and counts of the run's
 own work, never of people, where a read's codes came from (``codes``: the store, or Stage 0's kept codes), and a
-pipeline step's state (``workspace_pipeline._run_step``: reused, computed, part or failed)."""
+pipeline step's state (``all_of_us.pipeline._run_step``: reused, computed, part or failed)."""
 FRAMES_SHOWN = 4
 
 
