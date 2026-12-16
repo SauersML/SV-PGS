@@ -741,7 +741,8 @@ def test_quadrature_corrections_are_the_exact_integrals_along_the_standardized_d
     hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
     assert evidence is not None
-    corrections, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    corrections = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    _value, directions = engine._standardized(prior, hyperparameters.log_smoothing, evidence.coefficients, cavity, _WORKING_BYTES)
     value = _data_value(prior, evidence.coefficients, cavity, _WORKING_BYTES) - _penalty_value(prior, hyperparameters.log_smoothing, evidence.coefficients)[0]
     steps = np.linspace(-12.0, 12.0, 4801)
     for index in np.argsort(-np.abs(corrections))[:3]:
@@ -761,7 +762,7 @@ def test_every_direction_is_integrated_however_coarse_the_accuracy_asked_for():
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
     assert evidence is not None
     coarse, fine = (
-        _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, tolerance)[0] for tolerance in (1.0, 0.0)
+        _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, tolerance) for tolerance in (1.0, 0.0)
     )
     assert coarse.shape == fine.shape and np.all(coarse[fine != 0.0] != 0.0)
     np.testing.assert_allclose(coarse, fine, rtol=0.0, atol=0.5 / fine.shape[0])
@@ -806,7 +807,8 @@ def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
     posterior = INDEPENDENT_EFFECTS
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
     assert evidence is not None
-    corrections, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, posterior, _WORKING_BYTES, 0.0)
+    corrections = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, posterior, _WORKING_BYTES, 0.0)
+    _value, directions = engine._standardized(prior, hyperparameters.log_smoothing, evidence.coefficients, cavity, _WORKING_BYTES)
     value = evidence.penalized_value
     share = _EVIDENCE_TOLERANCE / 16.0
     for index in np.argsort(-np.abs(corrections))[:3]:
@@ -2300,7 +2302,7 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
     def no_integral(*arguments):
         pytest.fail("a non-finite difference step must not integrate a line")
 
-    monkeypatch.setattr(engine, "_correction_value", no_integral)
+    monkeypatch.setattr(engine, "_line_corrections", no_integral)
     slopes, errors, second = engine._correction_slopes(
         view, np.zeros(1), evidence, np.ones(1, dtype=bool), None, _WORKING_BYTES, np.array([step]),
     )

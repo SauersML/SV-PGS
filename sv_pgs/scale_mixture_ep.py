@@ -2672,7 +2672,7 @@ class _Evidence:
     comparison uses: the Laplace form from ``_evidence``, and after ``_corrected`` V with its line integrals. ``error``
     sums its sources' numerical bounds: the inner maximizer, the determinant's rounding and B's linear response
     (``_evidence``), and after ``_corrected`` the line quadratures' errors. The mixed cumulants between directions are
-    left out (``_laplace_corrections_once``), so ``error`` does not bound |value - log Z|.
+    left out (``_line_corrections``), so ``error`` does not bound |value - log Z|.
     """
 
     value: float
@@ -3023,8 +3023,8 @@ def _line_log_integrals(
     bisection, and the cliff's bracket shrinks by the node spacing per round. The half-lines are integrated apart
     (each QAGI's inf = 1 case), so zooming in on one side's cliff does not evaluate the other side's nodes.
 
-    Gauss-Hermite rules were tried first and refused: where the integrand falls off a cliff on one side, and consecutive rules agreed to the share at values up to 560 shares from the integral in over a
-    tenth of the cases [sim-only, e2e fastline diagnostic], so no agreement of fixed rules certifies it here.
+    Fixed Gauss-Hermite rules cannot certify these integrals: at such a cliff consecutive rules agree to the share at
+    values up to 560 shares from the integral, in over a tenth of the cases [sim-only].
     """
     count = directions.shape[1]
     if not count:
@@ -3168,38 +3168,32 @@ def _repeated(name: str, cavity: Cavity, inputs: tuple[object, ...], compute: Ca
 
 def _laplace_corrections(
     prior: ScaleMixturePrior, log_smoothing: F64Array, evidence: _Evidence, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float
-) -> tuple[F64Array, F64Array]:
-    """``_laplace_corrections_once``, each distinct input once per cavity (and per correction, held by identity). The
-    corrections depend on the evidence's -H and responses, which come from the correction, so those are keyed too:
-    equal coefficients can come with a different -H once a lazy correction has grown."""
+) -> F64Array:
+    """``_line_corrections`` at an evidence's place to ``tolerance`` / 2 in their sum, each distinct input once per cavity
+    (and per correction, held by identity). They depend on the evidence's -H and responses, which come from the
+    correction, so those are keyed too: equal coefficients can come with a different -H once a lazy correction has grown."""
+    share = 0.5 * tolerance / max(prior.coefficient_size - prior.null_basis.shape[1], 1)
     return _repeated(
         "corrections", cavity,
         (*_prior_digest(prior), log_smoothing, evidence.coefficients, evidence.precision, evidence.responses, working_bytes, tolerance),
-        lambda: _laplace_corrections_once(prior, log_smoothing, evidence, cavity, working_bytes, tolerance), held=correction,
+        lambda: _line_corrections(prior, log_smoothing, evidence.coefficients, cavity, working_bytes, share), held=correction,
     )
 
 
-def _laplace_corrections_once(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, evidence: _Evidence, cavity: Cavity, working_bytes: int, tolerance: float
-) -> tuple[F64Array, F64Array]:
-    """Per direction, the correction from the Laplace term to the exact one-dimensional integral (the log of their
-    ratio; its limit covers a density collapsing to a point), and the standardized directions themselves (columns, in x).
+def _line_corrections(
+    prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int, share: float
+) -> F64Array:
+    """Per standardized direction at x (``_standardized``), the log of its exact line integral over its Laplace term, to
+    ``share``; the limit covers a density collapsing to a point. Every direction is integrated whatever the share, so V
+    is one function of the place. It raises where x is not inside a basin or an integral fails.
 
-    The directions are the eigenvectors of -H's Schur complement on the complement of the profiled null space, each
-    moved with the null coordinates' first-order response and scaled to unit curvature. All m of them are integrated,
-    each to tolerance / (2 m) in its log, so V is one function of the place whatever ``tolerance`` asks. Integrating
-    only the largest Tierney-Kadane terms until the rest summed to tolerance / 2 gave one place two values: .32 nats
-    apart between tolerances 0.031 and 0.0017, because a direction whose term is -0.004 has a correction of -0.31
-    [sim-only]. The terms are the expansion's leading ones, not a remainder bound. What stays uncertified: the
-    integrals are one-dimensional along each direction, so the mixed cumulants between directions are not represented
-    (-x^2/2 - y^2 - x^2 y^2 has exact Gaussian slices and a joint correction of -0.24: M07).
-    """
-    standardized = _standardized(prior, log_smoothing, evidence.coefficients, cavity, working_bytes)
+    What stays uncertified: the integrals are one-dimensional, so the mixed cumulants between directions are not
+    represented (-x^2/2 - y^2 - x^2 y^2 has exact Gaussian slices and a joint correction of -0.24)."""
+    standardized = _standardized(prior, log_smoothing, coefficients, cavity, working_bytes)
     if standardized is None:
         raise FloatingPointError("the Schur complement of -H is not positive definite at x")
     value, directions = standardized
-    share = 0.5 * tolerance / max(directions.shape[1], 1)
-    return _line_log_integrals(prior, log_smoothing, evidence.coefficients, directions, value, cavity, working_bytes, share), directions
+    return _line_log_integrals(prior, log_smoothing, coefficients, directions, value, cavity, working_bytes, share)
 
 
 def _standardized(
@@ -3226,21 +3220,6 @@ def _standardized(
     if eigenvalues.size:
         eigenvalues = np.maximum(eigenvalues, _EPSILON * float(np.max(np.abs(eigenvalues))))
     return value, moved @ eigenvectors / np.sqrt(eigenvalues)[None, :]
-
-
-def _correction_value(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int, share: float
-) -> float | None:
-    """The corrections' sum at x, each line integral resolved to ``share`` in its log; None where x is not inside a
-    basin or an integral fails."""
-    standardized = _standardized(prior, log_smoothing, coefficients, cavity, working_bytes)
-    if standardized is None:
-        return None
-    value, directions = standardized
-    try:
-        return float(np.sum(_line_log_integrals(prior, log_smoothing, coefficients, directions, value, cavity, working_bytes, share)))
-    except FloatingPointError:
-        return None
 
 
 def _coarse_targets(evidence: _Evidence, interior: F64Array, tolerance: float) -> F64Array:
@@ -3279,6 +3258,13 @@ def _correction_slopes(
     count = view.coefficient_size - view.null_basis.shape[1]
     scale = np.maximum(0.5 * (evidence.effective_degrees + evidence.penalty_sizes), _EPSILON * evidence.magnitude)
     target = np.asarray(targets, dtype=np.float64)
+
+    def total(at: F64Array, coefficients: F64Array, share: float) -> float | None:
+        try:
+            return float(np.sum(_line_corrections(view, at, coefficients, cavity, working_bytes, share)))
+        except FloatingPointError:
+            return None
+
     limit = _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights), initial=0.0)))
     for position in np.flatnonzero(interior):
         unit = np.zeros(count_weights)
@@ -3294,7 +3280,7 @@ def _correction_slopes(
             # The outer stall check cannot interrupt this loop [real, aou-wh6: seven-hour silence, cause unconfirmed].
             slopes[position], errors[position] = 0.0, np.inf
             continue
-        centre = _correction_value(view, weights, evidence.coefficients, cavity, working_bytes, share)
+        centre = total(weights, evidence.coefficients, share)
         if centre is None:
             slopes[position], errors[position] = 0.0, np.inf
             continue
@@ -3302,9 +3288,7 @@ def _correction_slopes(
             values = {}
             for multiple in (-1.0, -0.5, 0.5, 1.0):
                 length = multiple * step
-                values[multiple] = _correction_value(
-                    view, weights + length * unit, evidence.coefficients + length * evidence.responses[:, position], cavity, working_bytes, share
-                )
+                values[multiple] = total(weights + length * unit, evidence.coefficients + length * evidence.responses[:, position], share)
             if all(values[multiple] is not None for multiple in values):
                 differences = [(values[1.0] - values[-1.0]) / (2.0 * step), (values[0.5] - values[-0.5]) / step]
                 bounds = [step**2 * scale[position] / 6.0 + accuracy / step, (0.5 * step) ** 2 * scale[position] / 6.0 + 2.0 * accuracy / step]
@@ -3333,7 +3317,7 @@ def _corrected(
     prior: ScaleMixturePrior, log_smoothing: F64Array, evidence: _Evidence | None, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float
 ) -> _Evidence | None:
     """V: the Laplace evidence with each direction's Laplace term replaced by its line integral
-    (``_laplace_corrections_once``).
+    (``_line_corrections``).
 
     It matters most at a fold of the inner maximum, where the data's negative curvature nearly cancels the penalty:
     there -1/2 log|B + S| rises without bound while the integral stays finite, so the Laplace value draws the search
@@ -3345,7 +3329,7 @@ def _corrected(
     if evidence is None:
         return None
     try:
-        corrections, _directions = _laplace_corrections(prior, log_smoothing, evidence, cavity, correction, working_bytes, tolerance)
+        corrections = _laplace_corrections(prior, log_smoothing, evidence, cavity, correction, working_bytes, tolerance)
     except FloatingPointError:
         return None
     return replace(
@@ -4785,7 +4769,7 @@ def fit_hyperparameters(
     ``tolerance`` nats (Newton-B, never plain EP-EM), as the ascent of one function: V(rho), the
     EP-Laplace evidence of the weights with its line-integral corrections, with x its inner solve.
     The tolerance is a numerical convergence criterion on that computed V, not a bound on its error
-    against the exact evidence (``_laplace_corrections_once``).
+    against the exact evidence (``_line_corrections``).
 
     At an EP fixed point x_k the EP evidence's x-gradient is the fixed-cavity g and its negative Hessian the total
     curvature B = A + C, so its local model there is F_k - 1/2 (x - x_k)'C(x - x_k), which ``hyper_step`` searches
