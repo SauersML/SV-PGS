@@ -1,0 +1,19 @@
+first	second	measure	per
+bayesr	svpgs	r2	
+elastic	svpgs	r2	
+gblup	svpgs	r2	
+gmrm	svpgs	r2	
+gvamp	svpgs	r2	
+lasso	svpgs	r2	
+ldpred2	svpgs	r2	
+megaprs	svpgs	r2	
+megaprs_annotated	svpgs	r2	
+prscs	svpgs	r2	
+ridge	svpgs	r2	
+sbayesrc	svpgs	r2	
+sbayesrc_plain	svpgs	r2	
+bayesr	bayesr, without SVs	r2	
+elastic	elastic, without SVs	r2	
+ldpred2	ldpred2, without SVs	r2	
+megaprs	megaprs, without SVs	r2	
+svpgs	svpgs, without SVs	r2	

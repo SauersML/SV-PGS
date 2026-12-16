@@ -1,0 +1,11 @@
+first	second	measure	per
+full	full, without SVs	r2	sv_share
+one_density	one_density, without SVs	r2	sv_share
+oracle	oracle, without SVs	r2	sv_share
+full	full, without SVs	error	sv_share
+one_density	one_density, without SVs	error	sv_share
+oracle	oracle, without SVs	error	sv_share
+oracle	one_density	r2	
+full	one_density	r2	
+oracle, without SVs	one_density, without SVs	r2	
+full, without SVs	one_density, without SVs	r2	

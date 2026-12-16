@@ -2,7 +2,7 @@
 
 **Answer.** Not there yet: no fit at 100,000 people and 100,000 records has converged, and the longest on 16 cores were stopped after 79 to 102 minutes of rounds, still
 in the first of three searches. With 30,000 people one fit had all three converge after 35 minutes of rounds, but its limit ended it more than an hour later in the
-search for other modes that follows. At 100,000 people about two thirds of the rounds' time goes to the curvature of the evidence.
+search for other modes that follows. In the two newest fits at 100,000 people 65% of the rounds' time goes to the curvature of the evidence.
 
 **Goal.** A whole fit of one quantitative trait that converges in under 30 minutes on 16 cores, then in under 10.
 
