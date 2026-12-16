@@ -476,40 +476,43 @@ def _trapezoid_rule(variance: F64Array) -> tuple[F64Array, I64Array]:
     return step, np.ceil(_TRUNCATION / step).astype(np.int64)
 
 
+def normal_expectation(function: Callable[[F64Array], F64Array], mean: F64Array, variance: F64Array) -> F64Array:
+    """E f(mean + sqrt(variance) Z) per entry [functions, entries], ``function`` mapping an array of entries to its
+    values [functions, entries], by the a-priori trapezoid rule of ``_trapezoid_rule``.
+
+    The rule's error is eps relative to |f|'s bound on its strip: 1 for sigmoid and its derivative, and
+    |Re eta| + log 2 + pi / 2 for log(1 + e^eta). Entries are processed in order of their node count, so the work is
+    the total node count and the memory is linear in the entries whatever their variances."""
+    step, half_width = _trapezoid_rule(variance)
+    order = np.argsort(half_width, kind="stable")
+    half_width, step, center, spread = half_width[order], step[order], mean[order], np.sqrt(variance[order])
+    total = step * _INVERSE_ROOT_TWO_PI * function(center)
+    for node in range(1, int(half_width[-1]) + 1 if half_width.size else 0):
+        active = slice(int(np.searchsorted(half_width, node)), None)
+        offset = node * step[active]
+        weight = step[active] * _INVERSE_ROOT_TWO_PI * np.exp(-0.5 * offset * offset)
+        shift = spread[active] * offset
+        total[:, active] += weight * (function(center[active] + shift) + function(center[active] - shift))
+    result = np.empty_like(total)
+    result[:, order] = total
+    return result
+
+
 def posterior_predictive_probability(
     linear_predictor: F64Array,
     predictor_variance: F64Array,
     intercept_shift: float,
 ) -> F64Array:
-    """P(y = 1) = E[sigmoid(eta + c + sqrt(v) Z)] by the a-priori trapezoid rule of ``_trapezoid_rule``.
-
-    Entries are processed in order of their node count, so the work is the total node count and the
-    memory is linear in the entries whatever their variances.
-    """
+    """P(y = 1) = E[sigmoid(eta + c + sqrt(v) Z)] (``normal_expectation``)."""
     eta = np.asarray(linear_predictor, dtype=np.float64) + float(intercept_shift)
     variance = np.asarray(predictor_variance, dtype=np.float64)
     if eta.shape != variance.shape:
         raise ValueError("linear_predictor and predictor_variance must have the same shape.")
     if not np.all(np.isfinite(variance)) or np.any(variance < 0.0):
         raise ValueError("predictor_variance must be finite and non-negative.")
-    step, half_width = _trapezoid_rule(variance.ravel())
-    order = np.argsort(half_width, kind="stable")
-    sorted_half_width = half_width[order]
-    sorted_eta = eta.ravel()[order]
-    sorted_spread = np.sqrt(variance.ravel())[order]
-    sorted_step = step[order]
-    total = sorted_step * _INVERSE_ROOT_TWO_PI * expit(sorted_eta)
-    node_count = int(sorted_half_width[-1]) if total.size else 0
-    for node in range(1, node_count + 1):
-        active = slice(int(np.searchsorted(sorted_half_width, node)), None)
-        offset = node * sorted_step[active]
-        weight = sorted_step[active] * _INVERSE_ROOT_TWO_PI * np.exp(-0.5 * offset * offset)
-        shift = sorted_spread[active] * offset
-        total[active] += weight * (expit(sorted_eta[active] + shift) + expit(sorted_eta[active] - shift))
-    if not np.all(np.isfinite(total)):
+    probability = normal_expectation(lambda values: expit(values)[None], eta.ravel(), variance.ravel())[0]
+    if not np.all(np.isfinite(probability)):
         raise ValueError("the posterior predictive is not finite: the linear predictor holds NaN.")
-    probability = np.empty_like(total)
-    probability[order] = total
     return probability.reshape(eta.shape)
 
 
