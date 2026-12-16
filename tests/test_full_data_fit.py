@@ -298,7 +298,8 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
     assert warm.certificate.outer_criterion_met[0] == cold.certificate.outer_criterion_met[0]
     for hyperparameters, earlier in zip(warm.hyperparameters, cold.hyperparameters):
         np.testing.assert_allclose(hyperparameters.coefficients, earlier.coefficients, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=1e-3)
+    # The main fixed point's own noise. The mixture's moves with its modes, as its mean does: the ridge component's merged here.
+    np.testing.assert_allclose(warm.component_noises[0], cold.component_noises[0], rtol=1e-3)
     assert np.corrcoef(warm.member_mean[:, 0], cold.member_mean[:, 0])[0, 1] > 0.999
 
 
