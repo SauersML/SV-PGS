@@ -19,7 +19,7 @@ from sv_pgs._typing import F64Array, NDArray
 from sv_pgs.held_out_comparison import (
     PairedComparison,
     _binary_inputs,
-    cluster_totals,
+    clustered_standard_error,
     comparison_from_estimate,
     logistic_recalibration_coefficients,
 )
@@ -74,8 +74,7 @@ def paired_frozen_gain(
     candidate's, positive favouring the candidate (for log loss, the gain in log likelihood), with a family-clustered
     standard error conditional on the fitted models and their frozen calibrations."""
     estimate, influence = frozen_gain_influence(labels, baseline_logits, candidate_logits, metric=metric)
-    totals = cluster_totals(influence, clusters)
-    return comparison_from_estimate(estimate, float(np.linalg.norm(totals)))
+    return comparison_from_estimate(estimate, clustered_standard_error(influence, clusters, 1))
 
 
 def frozen_gain_influence(
