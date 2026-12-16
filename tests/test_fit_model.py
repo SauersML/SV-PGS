@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import os
 import json
 from pathlib import Path
 from typing import Any
@@ -423,18 +424,18 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
 
 
 def test_a_work_folder_that_cannot_be_removed_does_not_cost_the_finished_model(
-    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     cohort = _cohort(np.random.default_rng(5))
     _save_cohort(tmp_path / "cohort.npz", cohort)
 
-    def busy(path: Path) -> None:
+    def busy(path: str, **keywords: Any) -> None:
         raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
 
-    monkeypatch.setattr(fit_model.shutil, "rmtree", busy)
-    with pytest.raises(OSError, match="Directory not empty"):
-        fit_model.write_model(store_root, tmp_path / "cohort.npz", tmp_path / "model", _budget())
+    monkeypatch.setattr(os, "rmdir", busy)
+    fit_model.write_model(store_root, tmp_path / "cohort.npz", tmp_path / "model", _budget())
     assert load_model(tmp_path / "model").model_names == cohort.model_names
+    assert "could not remove" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("change, message", [
