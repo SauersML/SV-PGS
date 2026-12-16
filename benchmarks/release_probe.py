@@ -12,11 +12,14 @@ a finite weight. At that x, with the weights held, three explanations of a decre
 
 Last, Newton from that state with the weights held and B taken again at every step, halved only while the penalized evidence
 does not rise: if it settles, the state is no harder than its steps, and what does not settle is the outer loop's control.
+
+With ``--refusals N`` the fit stops instead at the Nth state without a certified value, and every state says which test it failed.
 """
 import argparse
 import json
 import os
 import time
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -149,12 +152,41 @@ def examine(oracle, call, start, band) -> None:
         at = trial
 
 
+def verdict(prior, hyperparameters, point, correction, bytes_, tolerance) -> dict:
+    """The test of V's formula a state fails, which ``_outer_state`` does not say, with the figures the tests read."""
+    x = hyperparameters.coefficients
+    lowest = np.array([bound[0] for bound in ep._smoothing_bounds(prior, ep._data_objective(prior, x, point.cavity, bytes_))])
+    weights = np.where(hyperparameters.log_smoothing == -np.inf, lowest, hyperparameters.log_smoothing)
+    view, allowed = ep._restricted_prior(prior, frozenset(int(k) for k in np.flatnonzero(weights == np.inf)))
+    view, finite, place = ep._anchored(view, correction, prior.coefficient_map @ x), weights[np.isfinite(weights)], allowed.T @ x
+    penalty = ep._penalty_matrix(view, finite)
+    data = ep._data_objective(view, place, point.cavity, bytes_)
+    _value, gradient, hessian = ep._penalized(view, data, finite, penalty, place)
+    values, vectors = np.linalg.eigh(-hessian)
+    figures = {
+        "weights": [str(w) for w in weights], "free": int(allowed.shape[1]), "size": np.linalg.norm(x), "x": np.round(place[:8], 4).tolist(),
+        "evidence": data.value + float(point.evidence_offset) - 0.5 * float(place @ penalty @ place), "effective": float(point.effective_effects),
+        "B_plus_S": values[:4].tolist(), "A_plus_S": np.linalg.eigvalsh(penalty - view.coefficient_map.T @ data.hessian @ view.coefficient_map)[:4].tolist(),
+        "gradient_along": (vectors.T @ gradient)[:4].tolist(), "anchor_term": abs(ep._anchor_value(view, place)[0]), "ceiling_left": ep._data_ceiling(point.cavity) - data.value,
+    }
+    try:
+        rounding = 0.5 * ep._profiled_factor(-hessian, view.null_basis, ep._null_complement(view.null_basis)).rounding
+        evidence = ep._evidence(view, finite, place, point.cavity, correction, bytes_, tolerance, maximize=False)
+        if evidence is None:
+            return {**figures, "failed": f"the determinant's rounding {rounding:.3g} against {tolerance:.3g}, or the anchor's term"}
+        ep._laplace_corrections(view, finite, evidence, point.cavity, correction, bytes_, tolerance)
+    except (np.linalg.LinAlgError, FloatingPointError) as error:
+        return {**figures, "failed": str(error)}
+    return {**figures, "failed": "none"}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--people", type=int, required=True)
     parser.add_argument("--calls", type=int, default=12)
+    parser.add_argument("--refusals", type=int)
     given = parser.parse_args()
     call, bands, solved = full_data_fit._FullDataMeanField.__call__, [], [0]
 
@@ -174,8 +206,26 @@ def main() -> None:
                 os._exit(0)
         return points
 
-    stage2_wiring.GramBand = Band
-    full_data_fit._FullDataMeanField.__call__ = watched
+    stated, refused = ep._outer_state, [0]
+
+    def judged(*arguments):
+        state = stated(*arguments)
+        try:
+            say("state", certified=int(state is not None), **verdict(*arguments))
+        except Exception:
+            # The fit's own answer stands; only its reason is missing.
+            traceback.print_exc()
+        refused[0] += state is None
+        if refused[0] == given.refusals:
+            print("PROBE finished", flush=True)
+            os._exit(0)
+        return state
+
+    if given.refusals:
+        ep._outer_state = judged
+    else:
+        stage2_wiring.GramBand = Band
+        full_data_fit._FullDataMeanField.__call__ = watched
     scale_fit.fit(given.folder, given.out, given.people, "quantitative", 1.0, None, "samples")
     print(f"PROBE never reached: the fit ended after {solved[0]} fixed points at a finite weight", flush=True)
 
