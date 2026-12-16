@@ -789,7 +789,7 @@ def test_a_rerun_skips_completed_steps_and_resumes_after_a_failure(fitting) -> N
     fewer = WorkspaceConfig.from_mapping({**synthetic.raw, "traits": []})
     # The finished fit reads them, so the run stops at the first of them, before it moves or makes anything.
     before = sorted(path.name for path in run.iterdir())
-    with pytest.raises(RuntimeError, match="holds a finished fit.*the phenotypes step.*--refit"):
+    with pytest.raises(RuntimeError, match="holds a finished fit.*the phenotypes step's input files or its config.*--refit"):
         run_pipeline(fewer, _bindings(_Recorder(), client), BUDGET)
     assert sorted(path.name for path in run.iterdir()) == before
     run_pipeline(fewer, _bindings(_Recorder(), client), BUDGET, refit=True)
@@ -802,11 +802,12 @@ def test_what_a_changed_step_would_repeat_is_every_finished_store_or_fit_that_re
     steps = {step.name: step for step in workspace_pipeline._STEPS}
 
     def stopped(name: str, refit: bool = False) -> str:
-        run = SimpleNamespace(config=SimpleNamespace(run_directory=tmp_path), repeats={"fit"} if refit else set())
+        config = SimpleNamespace(run_directory=tmp_path, truth_calls=None, diseases=("gout",), traits=(), fit_regions=None, model_folds=lambda: (0,))
+        run = SimpleNamespace(config=config, repeats={"fit"} if refit else set())
         try:
             workspace_pipeline._stop_before_repeating(run, steps[name])
         except RuntimeError as error:
-            return str(error).split(" holds a finished ")[1].split(",")[0]
+            return re.search(" holds an? (?:un)?finished ([a-z]+)", str(error))[1]
         return ""
 
     assert not any(map(stopped, STEP_NAMES))
@@ -818,6 +819,35 @@ def test_what_a_changed_step_would_repeat_is_every_finished_store_or_fit_that_re
     (tmp_path / "regions/apoe/fit.partial/models/snv_indel/gout").mkdir(parents=True)
     assert [name for name in STEP_NAMES if stopped(name) == "fit"] == ["samples", "phenotypes", "cohort", "measurement", "direct_sv", "fit"]
     assert not any(stopped(name, refit=True) for name in STEP_NAMES if name != "store")
+
+
+FIT_VERSION = workspace_pipeline.STEP_VERSIONS["fit"]
+
+
+@pytest.mark.parametrize("record, held, why", [
+    ({"versions": {"fit": 0}}, "fit holds a finished fit (of version 0)", f"the fit step there is of version 0, and this code writes version {FIT_VERSION}. "),
+    ({"versions": {"fit": FIT_VERSION}}, f"fit holds a finished fit (of version {FIT_VERSION})", "the fit step's input files or its config are not those "),
+    ({}, "fit holds a finished fit (finished before steps had versions)", f"and this code writes version {FIT_VERSION}, or its input files or config have changed. "),
+    (None, "fit.partial holds an unfinished fit with 3 saved models", "the fit step begun there is of another version, config or input. "),
+])
+def test_the_stop_at_an_older_fit_says_which_why_and_what_a_refit_costs(workspace, tmp_path, record, held, why) -> None:
+    synthetic, _client = workspace
+    run_directory = tmp_path / "older"
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, "run_directory": str(run_directory)})
+    if record is None:
+        for model in ("with_sv/atrial_fibrillation", "with_sv/total_bilirubin", "snv_indel/total_bilirubin"):
+            (run_directory / "fit.partial/models" / model).mkdir(parents=True)
+        (run_directory / "fit.partial/models/with_sv/total_bilirubin.json").write_text("{}")
+    else:
+        (run_directory / "fit").mkdir(parents=True)
+        (run_directory / "fit" / COMPLETE_FILE).write_text(json.dumps(record))
+    run = workspace_pipeline._Run(config, None, BUDGET, {})
+    step = next(step for step in workspace_pipeline._STEPS if step.name == "fit")
+    with pytest.raises(RuntimeError) as stop:
+        workspace_pipeline._stop_before_repeating(run, step)
+    assert held in str(stop.value) and why in str(stop.value)
+    # Two arms of the two traits, each on both folds and on all rows.
+    assert "fits 2 arms of 2 traits again, 12 models" in str(stop.value) and "nothing here is changed" in str(stop.value)
 
 
 def test_an_uncertified_fit_is_scored_and_reported_and_named(fitting) -> None:

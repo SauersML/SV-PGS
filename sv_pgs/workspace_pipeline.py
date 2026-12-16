@@ -758,8 +758,8 @@ class _Step:
     body: Callable[[_Run, Path], dict[str, Any]]
     definitions: bool = False
     """Whether the step reads the run's trait definitions, which its key then holds (``_definition_entries``)."""
-    if_finished: str | None = None
-    """Set for a step no run makes again unasked once it is finished: what a person can do (``_stop_before_repeating``)."""
+    if_finished: Callable[[WorkspaceConfig], str] | None = None
+    """Set for a step no run makes again unasked once it is finished: what a person can do, and its cost (``_stop_before_repeating``)."""
 
 
 def _definition_entries(config: WorkspaceConfig) -> list[str]:
@@ -790,6 +790,37 @@ def _steps_read(name: str) -> set[str]:
     return set(step.upstream).union(*map(_steps_read, step.upstream))
 
 
+def _finished_as(versions: Mapping[str, int] | None) -> str:
+    """The ``versions`` of a finished step's record, in the words of the launcher's list of steps (``round.on_trust``)."""
+    return "finished before steps had versions" if versions is None else f"of version {' and '.join(map(str, sorted(set(versions.values()))))}"
+
+
+def _record_versions(directory: Path) -> dict[str, int] | None:
+    return json.loads((directory / COMPLETE_FILE).read_text(encoding="utf-8")).get("versions")
+
+
+def _why_again(run: _Run, step: _Step) -> str:
+    """Why ``step``, of which the run holds something under another key, has to be made again."""
+    here, now = run.config.run_directory / step.name, step_versions(step, run.config)
+    if not (here / COMPLETE_FILE).is_file():
+        return f"the {step.name} step begun there is of another version, config or input"
+    before = _record_versions(here)
+    if before is not None and all(before.get(name, number) == number for name, number in now.items()):
+        return f"the {step.name} step's input files or its config are not those it was made from"
+    either = ", or its input files or config have changed" if before is None else ""
+    return f"the {step.name} step there is {_finished_as(before)}, and this code writes {_finished_as(now).removeprefix('of ')}{either}"
+
+
+def _refit_cost(config: WorkspaceConfig) -> str:
+    """What a person can do about a fit that would be made again."""
+    traits, regions = len(config.diseases) + len(config.traits), config.fit_regions or ()
+    return (
+        "It must not be compared with a fit of this run. --refit (launcher/workspace/submit.sh: REFIT=1) sets it aside and fits "
+        f"{len(ARMS)} arms of {traits} traits again{f' in each of {len(regions)} regions' if regions else ''}, "
+        f"{len(ARMS) * traits * len(config.model_folds()) * max(len(regions), 1)} models, hours on a GPU. Without it nothing here is changed."
+    )
+
+
 def _stop_before_repeating(run: _Run, step: _Step) -> None:
     """Called before what is here of ``step`` under another key is set aside: stops the run where a finished step with
     ``_Step.if_finished``, in the run or in one of its regions, is ``step`` or reads it, so that it would be made again.
@@ -797,12 +828,16 @@ def _stop_before_repeating(run: _Run, step: _Step) -> None:
     for kept in _STEPS:
         if kept.if_finished is None or kept.name in run.repeats or step.name not in {kept.name, *_steps_read(kept.name)}:
             continue
-        for finished in (f"{kept.name}/{COMPLETE_FILE}", f"{kept.name}.partial/models/*/*"):
-            for found in (*run.config.run_directory.glob(finished), *run.config.run_directory.glob(f"{REGIONS_DIRECTORY}/*/{finished}")):
-                raise RuntimeError(
-                    f"{found.parent} holds a finished {kept.name}, which this run would make again: the {step.name} step's input files, its config or its "
-                    f"version (STEP_VERSIONS) are not those it was made from. {kept.if_finished}"
-                )
+        root = run.config.run_directory
+        for place in (root, *sorted(root.glob(f"{REGIONS_DIRECTORY}/*"))):
+            finished, begun = place / kept.name, place / f"{kept.name}.partial"
+            if (finished / COMPLETE_FILE).is_file():
+                held = f"{finished} holds a finished {kept.name} ({_finished_as(_record_versions(finished))})"
+            elif saved := len({path.with_suffix("") for path in begun.glob("models/*/*")}):
+                held = f"{begun} holds an unfinished {kept.name} with {saved} saved models (one an arm and trait)"
+            else:
+                continue
+            raise RuntimeError(f"{held}, which this run would make again: {_why_again(run, step)}. {kept.if_finished(run.config)}")
 
 
 def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
@@ -5132,7 +5167,7 @@ _STEPS = (
     _Step("samples", (), _samples_inputs, _samples_step),
     # The store reads only the samples step's half manifests and groups (``_store_sample_layout``), so it follows samples
     # directly and is keyed by them, not by phenotypes, cohort or the folds.
-    _Step("store", (), _store_inputs, _store_step, if_finished="A store takes days to convert. To convert it again, move it away."),
+    _Step("store", (), _store_inputs, _store_step, if_finished=lambda config: "A store takes days to convert. To convert it again, move it away."),
     _Step("phenotypes", (), _phenotype_inputs, _phenotypes_step, definitions=True),
     _Step(
         "cohort", ("samples", "phenotypes"),
@@ -5149,7 +5184,7 @@ _STEPS = (
         *(() if not config.warm_start_models else (("warm_start_models", config.warm_start_models),)),
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
         *(() if config.fit_memory_gb is None else (("fit_memory_gb", config.fit_memory_gb),)),
-    ), _fit_step, if_finished="A fit takes hours on a GPU. To set it aside and fit again, give --refit (launcher/workspace/submit.sh: REFIT=1)."),
+    ), _fit_step, if_finished=_refit_cost),
     _Step("score", ("cohort", "fit"), lambda config: None, _score_step),
     # The report reads no effects, so the held-out comparison is there before the per-record tables are written.
     _Step("report", ("cohort", "score"), _report_inputs, _report_step),
