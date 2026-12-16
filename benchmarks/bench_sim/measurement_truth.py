@@ -1,4 +1,4 @@
-"""bench-sim measurement arm "truth": every record observed at its true genotype.
+"""The measurement arm "truth": every record observed at its true genotype.
 
 The arm's observed codes are the cohort's true genotypes in the harness's code units (code = genotype * 127),
 streamed from truth_G.npy in row blocks; its imputation file reports r^2 = 1 for every record, since the
