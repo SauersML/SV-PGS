@@ -378,13 +378,12 @@ def test_prepare_all_of_us_disease_sample_table_writes_outputs(tmp_path: Path, m
     assert metadata_payload["n_excluded_sex"] == "0"
     assert metadata_payload["covariate_columns"] == list(disease_covariate_columns())
     assert metadata_payload["phenotype_fingerprint"] == phenotype_fingerprint(resolve_disease_definition("afib"))
-    assert metadata_payload["disease"] == "atrial_fibrillation"
-    assert metadata_payload["case_snomed_codes"] == ["49436004", "5370000"]
-    assert metadata_payload["case_medication"]["atc_codes"] == ["C01B", "C01AA"]
-    assert metadata_payload["lab_criteria"] == []
-    assert "icd10_prefixes" not in metadata_payload
-    assert "icd9_prefixes" not in metadata_payload
-    assert metadata_payload["min_occurrences"] == 2
+    definition = metadata_payload["definition"]
+    assert definition["canonical_name"] == "atrial_fibrillation"
+    assert definition["case_snomed_codes"] == metadata_payload["query_parameters"]["case_snomed_codes"] == ["49436004", "5370000"]
+    assert definition["case_medication"]["atc_codes"] == ["C01B", "C01AA"]
+    assert definition["lab_criteria"] == []
+    assert metadata_payload["min_condition_dates"] == 2
     assert metadata_payload["cdr_dataset"] == "aou_workspace.cdr_dataset"
 
 
@@ -1216,12 +1215,12 @@ def test_prepare_measurement_sample_table_writes_table_sql_and_metadata(tmp_path
     ]
     assert outputs.sql_path.read_text(encoding="utf-8").strip() == build_all_of_us_measurement_sql()
     metadata = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
-    assert metadata["trait"] == "total_bilirubin"
+    assert metadata["definition"]["canonical_name"] == "total_bilirubin"
     assert metadata["phenotype_fingerprint"] == phenotype_fingerprint(definition)
     assert metadata["covariate_columns"] == list(measurement_covariate_columns())
     assert metadata["analysis_scale"].startswith("Box-Cox exponent ")
-    assert metadata["treatment"] is None
-    assert [window["name"] for window in metadata["clinical_windows"]] == ["acute_hepatobiliary", "cirrhosis"]
+    assert metadata["definition"]["treatment"] is None
+    assert [window["name"] for window in metadata["definition"]["clinical_windows"]] == ["acute_hepatobiliary", "cirrhosis"]
     assert metadata["query_parameters"]["loinc_codes"] == ["1975-2"]
     assert metadata["cdr_dataset"] == DATASET
     assert metadata["n_persons"] == metadata["n_persons_with_analyte_rows"] == "120"
