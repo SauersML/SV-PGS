@@ -45,7 +45,7 @@ those fits name a weight that was never tried. No fit with the change had been m
 
 **Added on 2026-12-16, before any of these fits was read.** In 47 converged default fits of `sv_10` and `sv_10_often`, the weights that were never tried
 are those of the annotations and no others. The first search, which has no annotations, did try the classes' weights and left them at infinity. So the change
-can switch on annotations in such fits, but it gives the SVs' own density no new chance. The rule and the prediction stay as they were.
+can switch on annotations in such fits, but it gives the classes' densities no new chance. The rule and the prediction stay as they were.
 
 ## The second part: is one try in the middle enough?
 
@@ -58,7 +58,7 @@ the range to the other, and at two beyond the upper end. The other weights and t
 | In more than one of ten weights V is higher somewhere than at infinity, by more than the fit's tolerance, and the middle misses it | a weight has to be tried where V is highest |
 | The middle is higher, but its Laplace form is not | the Laplace form may not decide whether a weight is tried |
 | V differs from its value at infinity at the upper end | the range ends too early |
-| V is higher than at infinity for the SVs with a weight of their own, but not with the one that all classes share (below) | each class gets its own weight |
+| V is higher than at infinity for a class with a weight of its own, but not with the one that all classes share (below) | each class gets its own weight |
 | None of these | the criterion itself prefers one density. Then the SVs' own density has to come from another kind of prior and not from the search |
 
 **Expected.** Take a weight l on one direction, with penalty l s x^2 / 2 and a log likelihood g x - a x^2 / 2, and let z^2 = g^2 / a. V is highest at
@@ -72,8 +72,9 @@ together. In V, freeing a weight l costs log(1 + a / l) / 2 for each direction w
 large, and at the weight that the SVs need they pay for a freedom they don't use. On the same 16 fits V is therefore also calculated with one weight for each
 class, over the same places, the others at infinity. At infinity both forms are the same model.
 
-**Expected.** With a weight of their own, V is higher for the SVs than at infinity in at least half of the 16 traits. With the shared weight it is in fewer
-than a quarter.
+**Corrected on 2026-12-16, before any of it was calculated.** This page first expected V to be higher for the SVs with a weight of their own. But SVs are not a
+class of the package: long and short deletions are in one, and so are insertions. That expectation can therefore only be tested where SVs have a class, which
+`../prior_sv_class` does. With the package's classes we expect V to be higher than at infinity in fewer than a quarter of the traits, with either form.
 
 ## What this can't show
 
