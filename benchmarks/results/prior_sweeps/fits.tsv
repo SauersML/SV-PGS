@@ -189,102 +189,102 @@ binary_20	0.05	4	all	10000	10000	all	effects_noise_variance_400	all	0.214303	0.6
 binary_20	0.05	4	all	10000	10000	all	effects_noise_variance_1600	all	0.214752	0.6194	yes	84.0		4	3a8b27127736a60d4086929924e421aa887a2264	SV-PGS	3.12			0.9468		8601321668aa889599d2db3d092c475512541bf6
 binary_20	0.05	4	all	10000	10000	all	effects_noise_prior_400	all	0.200832	0.6512	yes	29.4		4	3a8b27127736a60d4086929924e421aa887a2264	SV-PGS	3.12			0.9000		8601321668aa889599d2db3d092c475512541bf6
 binary_20	0.05	4	all	10000	10000	all	effects_noise_prior_1600	all	0.188608	0.6103	yes	101.0		4	3a8b27127736a60d4086929924e421aa887a2264	SV-PGS	3.12			0.8670		8601321668aa889599d2db3d092c475512541bf6
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	package	all	0.497269	0.9982		490.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_10	all	0.528020	0.9600		0.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_25	all	0.522236	0.9588		0.8		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_50	all	0.521258	0.9736		1.6		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_100	all	0.525384	0.9908		3.2		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_200	all	0.529249	0.9931		6.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_400	all	0.527743	0.9940		12.7		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_800	all	0.529743	0.9970		25.4		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_1600	all	0.531872	0.9950		50.8		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_400_with_intervals	all	0.527743	0.9940		11.1		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7650		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	long_chain_from_zero	all	0.527427	0.9924		535.9		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7718		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_true_noise_1600	all	0.545547	0.9781		43.9		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7643		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_noise_400	all	0.533031	0.9933		24.0		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7643		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_noise_1600	all	0.533809	0.9914		92.5		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7710		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_noise_prior_400	all	0.556144	0.9903		155.4		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7892		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_noise_prior_1600	all	0.565099	0.9792		437.8		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8505		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	package	all	0.499995	1.0520		117.2		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_10	all	0.499615	0.9842		0.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_25	all	0.497057	0.9935		0.7		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_50	all	0.505379	1.0173		1.5		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_100	all	0.511192	1.0226		2.9		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_200	all	0.512313	1.0163		5.8		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_400	all	0.511805	1.0233		11.7		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_800	all	0.512904	1.0315		23.4		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_1600	all	0.511604	1.0266		46.7		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_400_with_intervals	all	0.511805	1.0233		10.5		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7548		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	long_chain_from_zero	all	0.513509	1.0351		513.8		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7360		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_true_noise_1600	all	0.526151	0.9980		43.8		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7578		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_noise_400	all	0.514253	1.0318		21.4		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7569		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_noise_1600	all	0.514749	1.0208		89.2		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7503		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_noise_prior_400	all	0.528597	1.0199		147.0		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7792		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_noise_prior_1600	all	0.551159	1.0294		584.7		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8049		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	package	all	0.575477	1.0440		101.5		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_10	all	0.583369	1.0206		0.2		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_25	all	0.585378	1.0211		0.6		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_50	all	0.592121	1.0435		1.2		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_100	all	0.608025	1.0582		2.5		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_200	all	0.600913	1.0461		4.9		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_400	all	0.596865	1.0486		9.9		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_800	all	0.600233	1.0561		19.8		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_1600	all	0.606153	1.0618		39.6		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_400_with_intervals	all	0.596865	1.0486		10.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8153		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	long_chain_from_zero	all	0.603714	1.0605		512.1		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8237		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_true_noise_1600	all	0.613970	1.0368		44.8		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8162		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_noise_400	all	0.599998	1.0506		23.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8161		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_noise_1600	all	0.603205	1.0567		91.9		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8172		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_noise_prior_400	all	0.615983	1.0348		147.1		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8346		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_noise_prior_1600	all	0.637194	1.0269		593.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.9034		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	package	all	0.526607	1.1352		379.4		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_10	all	0.527064	1.0742		0.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_25	all	0.528080	1.0951		0.7		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_50	all	0.551283	1.1394		1.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_100	all	0.546014	1.1380		2.6		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_200	all	0.542731	1.1352		5.2		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_400	all	0.546202	1.1392		10.4		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_800	all	0.544071	1.1340		20.9		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_1600	all	0.545319	1.1340		41.8		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_400_with_intervals	all	0.546202	1.1392		9.6		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8276		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	long_chain_from_zero	all	0.545980	1.1323		468.0		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8325		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_true_noise_1600	all	0.551867	1.0855		43.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8383		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_noise_400	all	0.543863	1.1197		21.2		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8389		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_noise_1600	all	0.548867	1.1289		87.0		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8356		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_noise_prior_400	all	0.558162	1.0727		157.4		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8823		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_noise_prior_1600	all	0.566912	1.0865		569.5		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8974		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	package	all	0.552779	1.0086		564.2		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_10	all	0.565544	0.9889		0.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_25	all	0.571814	1.0080		0.7		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_50	all	0.570403	1.0026		1.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_100	all	0.565652	1.0099		2.7		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_200	all	0.565017	1.0073		5.4		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_400	all	0.569254	1.0062		10.8		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_800	all	0.566125	1.0090		21.6		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_1600	all	0.564581	1.0113		43.2		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_400_with_intervals	all	0.569254	1.0062		8.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7606		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	long_chain_from_zero	all	0.565373	1.0111		530.4		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7655		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_true_noise_1600	all	0.568750	0.9999		42.6		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7709		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_noise_400	all	0.560615	1.0080		21.1		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7552		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_noise_1600	all	0.565799	1.0065		85.1		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7533		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_noise_prior_400	all	0.566790	0.9988		142.5		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7713		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_noise_prior_1600	all	0.583398	0.9909		438.0		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8103		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	package	all	0.495705	0.9842		420.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_10	all	0.490966	0.9125		0.3		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_25	all	0.512143	0.9607		0.8		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_50	all	0.518083	0.9852		1.5		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_100	all	0.523354	0.9851		3.0		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_200	all	0.520297	0.9827		6.0		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_400	all	0.521746	0.9869		12.1		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_800	all	0.522092	0.9968		24.2		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_1600	all	0.520966	0.9949		48.4		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12					bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_400_with_intervals	all	0.521746	0.9869		10.7		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7492		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	long_chain_from_zero	all	0.522273	0.9935		533.6		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7689		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_true_noise_1600	all	0.538223	0.9740		38.9		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7631		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_noise_400	all	0.523974	0.9982		20.4		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7674		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_noise_1600	all	0.524971	0.9935		86.5		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.7615		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_noise_prior_400	all	0.543035	0.9952		143.7		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8034		bd156797c19b90b723c7dae0d7ed9915e05e63e3
-dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_noise_prior_1600	all	0.549466	0.9915		307.7		5	bd156797c19b90b723c7dae0d7ed9915e05e63e3	SV-PGS	3.12			0.8218		bd156797c19b90b723c7dae0d7ed9915e05e63e3
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	package	all	0.497269	0.9982		490.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_10	all	0.528020	0.9600		0.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_25	all	0.522236	0.9588		0.8		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_50	all	0.521258	0.9736		1.6		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_100	all	0.525384	0.9908		3.2		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_200	all	0.529249	0.9931		6.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_400	all	0.527743	0.9940		12.7		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_800	all	0.529743	0.9970		25.4		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_1600	all	0.531872	0.9950		50.8		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_400_with_intervals	all	0.527743	0.9940		11.1		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7650		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	long_chain_from_zero	all	0.527427	0.9924		535.9		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7718		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_true_noise_1600	all	0.545547	0.9781		43.9		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7643		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_noise_400	all	0.533031	0.9933		24.0		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7643		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_noise_1600	all	0.533809	0.9914		92.5		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7710		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_noise_prior_400	all	0.556144	0.9903		155.4		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7892		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	9	all	3000	1800	all	effects_noise_prior_1600	all	0.565099	0.9792		437.8		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8505		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	package	all	0.499995	1.0520		117.2		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_10	all	0.499615	0.9842		0.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_25	all	0.497057	0.9935		0.7		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_50	all	0.505379	1.0173		1.5		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_100	all	0.511192	1.0226		2.9		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_200	all	0.512313	1.0163		5.8		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_400	all	0.511805	1.0233		11.7		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_800	all	0.512904	1.0315		23.4		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_1600	all	0.511604	1.0266		46.7		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_400_with_intervals	all	0.511805	1.0233		10.5		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7548		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	long_chain_from_zero	all	0.513509	1.0351		513.8		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7360		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_true_noise_1600	all	0.526151	0.9980		43.8		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7578		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_noise_400	all	0.514253	1.0318		21.4		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7569		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_noise_1600	all	0.514749	1.0208		89.2		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7503		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_noise_prior_400	all	0.528597	1.0199		147.0		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7792		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	10	all	3000	1800	all	effects_noise_prior_1600	all	0.551159	1.0294		584.7		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8049		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	package	all	0.575477	1.0440		101.5		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_10	all	0.583369	1.0206		0.2		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_25	all	0.585378	1.0211		0.6		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_50	all	0.592121	1.0435		1.2		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_100	all	0.608025	1.0582		2.5		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_200	all	0.600913	1.0461		4.9		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_400	all	0.596865	1.0486		9.9		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_800	all	0.600233	1.0561		19.8		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_1600	all	0.606153	1.0618		39.6		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_400_with_intervals	all	0.596865	1.0486		10.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8153		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	long_chain_from_zero	all	0.603714	1.0605		512.1		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8237		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_true_noise_1600	all	0.613970	1.0368		44.8		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8162		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_noise_400	all	0.599998	1.0506		23.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8161		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_noise_1600	all	0.603205	1.0567		91.9		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8172		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_noise_prior_400	all	0.615983	1.0348		147.1		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8346		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	11	all	3000	1800	all	effects_noise_prior_1600	all	0.637194	1.0269		593.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.9034		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	package	all	0.526607	1.1352		379.4		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_10	all	0.527064	1.0742		0.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_25	all	0.528080	1.0951		0.7		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_50	all	0.551283	1.1394		1.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_100	all	0.546014	1.1380		2.6		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_200	all	0.542731	1.1352		5.2		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_400	all	0.546202	1.1392		10.4		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_800	all	0.544071	1.1340		20.9		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_1600	all	0.545319	1.1340		41.8		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_400_with_intervals	all	0.546202	1.1392		9.6		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8276		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	long_chain_from_zero	all	0.545980	1.1323		468.0		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8325		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_true_noise_1600	all	0.551867	1.0855		43.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8383		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_noise_400	all	0.543863	1.1197		21.2		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8389		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_noise_1600	all	0.548867	1.1289		87.0		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8356		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_noise_prior_400	all	0.558162	1.0727		157.4		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8823		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	13	all	3000	1800	all	effects_noise_prior_1600	all	0.566912	1.0865		569.5		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8974		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	package	all	0.552779	1.0086		564.2		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_10	all	0.565544	0.9889		0.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_25	all	0.571814	1.0080		0.7		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_50	all	0.570403	1.0026		1.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_100	all	0.565652	1.0099		2.7		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_200	all	0.565017	1.0073		5.4		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_400	all	0.569254	1.0062		10.8		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_800	all	0.566125	1.0090		21.6		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_1600	all	0.564581	1.0113		43.2		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_400_with_intervals	all	0.569254	1.0062		8.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7606		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	long_chain_from_zero	all	0.565373	1.0111		530.4		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7655		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_true_noise_1600	all	0.568750	0.9999		42.6		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7709		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_noise_400	all	0.560615	1.0080		21.1		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7552		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_noise_1600	all	0.565799	1.0065		85.1		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7533		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_noise_prior_400	all	0.566790	0.9988		142.5		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7713		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	14	all	3000	1800	all	effects_noise_prior_1600	all	0.583398	0.9909		438.0		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8103		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	package	all	0.495705	0.9842		420.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_10	all	0.490966	0.9125		0.3		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_25	all	0.512143	0.9607		0.8		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_50	all	0.518083	0.9852		1.5		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_100	all	0.523354	0.9851		3.0		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_200	all	0.520297	0.9827		6.0		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_400	all	0.521746	0.9869		12.1		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_800	all	0.522092	0.9968		24.2		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_1600	all	0.520966	0.9949		48.4		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12					930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_400_with_intervals	all	0.521746	0.9869		10.7		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7492		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	long_chain_from_zero	all	0.522273	0.9935		533.6		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7689		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_true_noise_1600	all	0.538223	0.9740		38.9		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7631		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_noise_400	all	0.523974	0.9982		20.4		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7674		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_noise_1600	all	0.524971	0.9935		86.5		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.7615		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_noise_prior_400	all	0.543035	0.9952		143.7		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8034		930eabbb778e2840681d2fb6e3db6c2e460d9c55
+dense_ld_10pct_causal	0.2	15	all	3000	1800	all	effects_noise_prior_1600	all	0.549466	0.9915		307.7		5	930eabbb778e2840681d2fb6e3db6c2e460d9c55	SV-PGS	3.12			0.8218		930eabbb778e2840681d2fb6e3db6c2e460d9c55
 infinitesimal	0.05	0	all	5000	10000	all	package	all	0.344253	1.3555	yes	157.9		4	3a8b27127736a60d4086929924e421aa887a2264	SV-PGS	3.12			0.8068		8601321668aa889599d2db3d092c475512541bf6
 infinitesimal	0.05	0	all	5000	10000	all	effects_10	all	0.334916	1.3252	yes	0.4		4	3a8b27127736a60d4086929924e421aa887a2264	SV-PGS	3.12				0.01031	8601321668aa889599d2db3d092c475512541bf6
 infinitesimal	0.05	0	all	5000	10000	all	effects_25	all	0.333172	1.2950	yes	1.0		4	3a8b27127736a60d4086929924e421aa887a2264	SV-PGS	3.12				0.01058	8601321668aa889599d2db3d092c475512541bf6

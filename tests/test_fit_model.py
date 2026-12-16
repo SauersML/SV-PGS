@@ -64,8 +64,7 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
         else:
             values[field.name] = generator.uniform(size=model_count)
     values.update(outer_criterion_met=np.arange(model_count) != 1, unresolved=np.zeros(model_count, dtype=np.int64),
-                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool),
-                  far_field=np.zeros(model_count))
+                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool))
     return FitCertificate(**values)
 
 

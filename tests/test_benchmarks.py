@@ -420,6 +420,7 @@ def test_the_pooled_table_is_that_of_the_contests_table(tmp_path):
     tables = contest.tables(tmp_path)
     _, line = tables["pooled.tsv"].splitlines()
     assert line.split("\t")[:6] == ["ridge", "svpgs", "r2", "2", "9", "10"] and line.endswith("ridge has no score in 1 fits")
+    assert [verdict.split("\t")[2:] for verdict in tables["verdicts.tsv"].splitlines()[1:2]] == [["", "", "", "", "level", "ridge"]]  # 3 of 5: seed 0's score is the same for everyone
     mean, low, high = line.split("\t")[6:9]
     assert f"{mean} ({low} to {high})" in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"])
 
