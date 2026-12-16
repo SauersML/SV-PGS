@@ -617,11 +617,11 @@ def test_a_prior_expects_the_heritability_its_draws_have_not_that_of_its_mean_va
                 assert found < mean / (mean + noise) - 0.1
 
 
-@pytest.mark.parametrize("count, square", [(20, 0.9), (20, 1.4), (200, 0.9), (200, 1.5), (5_000, 3.0)])
+@pytest.mark.parametrize("count, square", [(20, 0.9), (20, 1.4), (200, 0.9), (200, 1.5), (5_000, 3.0), (200_000, 0.999), (200_000, 1.004), (2_000_000, 1.003)])
 def test_the_average_over_the_variance_is_the_exact_one_of_normal_means(count: int, square: float) -> None:
     """``count`` observations y_j ~ N(0, V + 1) with a mean square of ``square``: the evidence of h = V / (V + 1) is
     (1 - h)^(count / 2) exp(count square h / 2), and the average of h over an even prior is known to any accuracy. A fit at the best single
-    h says 0 where ``square`` is at most 1."""
+    h says 0 where ``square`` is at most 1. With many observations a tiny h is settled, and all of the posterior lies on little of the prior."""
     from sv_pgs.full_data_fit import _heritability, _variance_walk
 
     def evidence(h):
@@ -647,11 +647,13 @@ def test_the_average_over_the_variance_is_the_exact_one_of_normal_means(count: i
             shares = ended.value
             break
     assert set(asked) | {0.0} == set(shares) and sum(shares.values()) == pytest.approx(1.0)
-    fine = (np.arange(200_000) + 0.5) / 200_000
-    weights = np.exp(evidence(fine) - evidence(fine).max())
+    log_odds = np.linspace(-30.0, 15.0, 200_001)
+    fine = _heritability(log_odds)
+    weights = np.exp(evidence(fine) - evidence(fine).max()) * fine * (1.0 - fine)
     exact = float(weights @ fine / weights.sum())
-    assert sum(share * _heritability(answer(at)[1]) for at, share in shares.items()) == pytest.approx(exact, abs=0.03)
-    assert len(asked) <= 10
+    spread = float(np.sqrt(weights @ np.square(fine - exact) / weights.sum()))
+    assert sum(share * _heritability(answer(at)[1]) for at, share in shares.items()) == pytest.approx(exact, abs=0.5 * spread)
+    assert len(asked) <= 20
 
 
 def test_a_trait_the_data_say_little_about_is_averaged_over_its_prior_s_variance(tmp_path: Path) -> None:

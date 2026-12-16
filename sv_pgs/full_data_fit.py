@@ -2595,9 +2595,11 @@ def _variance_walk(
     one's share of the posterior, the fit's own (0) among them.
 
     It goes up from ``first`` by ``step`` until all the prior above the last one, at that one's evidence, would hold at most ``tolerance``
-    of the posterior. Then, unless at most ``tolerance`` of the prior lies below the fit itself, it asks for ``nothing``, where no effect is
-    left, and goes down, at least once since the evidence can be lower between them, until the prior below the last one would hold as
-    much at either's evidence, to ``tolerance``."""
+    of the posterior. Above a fit near no effect ``first`` lies several steps, so it comes back down until the prior below the last one would
+    hold at most ``tolerance`` even at the highest evidence. Where that leads to the fit itself, it asks for ``nothing``, where no effect is
+    left, and goes on below the fit, at least once since the evidence can be lower between them, until the prior below the last one would
+    hold as much at either's evidence, to ``tolerance``. Little of the prior can be all of the posterior, so no step is judged by the
+    prior alone."""
     solved = {0.0: fitted}
 
     def shares() -> tuple[F64Array, float, float]:
@@ -2613,13 +2615,21 @@ def _variance_walk(
     def below(log_odds: float) -> float:
         return heritability_prior(float(_heritability(log_odds)))
 
+    def at_most_below(log_odds: float) -> float:
+        _weights, highest, _total = shares()
+        return share(below(log_odds), highest)
+
     at = first
     while (answer := (yield at)) is not None:
         solved[at] = answer
         if share(1.0 - below(answer[1]), answer[0]) <= tolerance:
             break
         at += step
-    if below(fitted[1]) > tolerance and (answer := (yield nothing)) is not None:
+    last, at = solved.get(first), first - step
+    while at > 0.5 * step and (last is None or at_most_below(last[1]) > tolerance) and (answer := (yield at)) is not None:
+        solved[at] = last = answer
+        at -= step
+    if at_most_below(fitted[1]) > tolerance and (answer := (yield nothing)) is not None:
         none, lowest, at = answer[0], fitted, -step
         solved[nothing] = none, -np.inf
         while at > nothing and (lowest is fitted or abs(share(below(lowest[1]), lowest[0]) - share(below(lowest[1]), none)) > tolerance):
@@ -2664,7 +2674,7 @@ def _average_variances(
         mean_variance = _log_sum_exp(class_log_density(prior, coefficients) + lattice, axis=1)
         expected[model] = _expected_heritability(prior, coefficients)
         noise, first = float(main.noise[model]), step
-        # A fit at no effect: the first variance above it with any of the prior below.
+        # Above a fit near no effect, the first variance with any of the prior below it.
         while heritability_prior(float(_heritability(log_odds(model, first, noise)))) <= tolerance:
             first += step
         walks[model] = _variance_walk(
