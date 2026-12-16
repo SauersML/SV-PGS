@@ -16,7 +16,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import block_grams, covariate_residual_variance, fit_full_data, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.gram_space import GramBand, pass_costs
-from sv_pgs.mean_field import sweep as sample_sweep
+from tests.dense_sweep import sweep as sample_sweep
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource

@@ -374,7 +374,7 @@ class CodeBlockTile:
     @classmethod
     def from_rows(cls, codes: np.ndarray, rows: np.ndarray, means: np.ndarray, scales: np.ndarray) -> CodeBlockTile:
         """A host tile whose variant j is row ``rows[j]`` of the signed codes ``codes`` [records, samples], which its products read
-        where they lie: the caller keeps them while the tile lives. It has no ``aligned_codes`` of its own."""
+        where they lie: the caller keeps them while the tile lives. It has no ``aligned_codes`` of its own (``host_codes``)."""
         tile = cls.__new__(cls)
         tile._array_module, tile._variant_count, tile._sample_count = np, int(rows.shape[0]), int(codes.shape[1])
         tile._means, tile._scales = means, scales
@@ -408,6 +408,16 @@ class CodeBlockTile:
     def aligned_codes(self) -> Any:
         """The held int8 codes [variants, samples], zero-padded to ``INT8_GEMM_ALIGNMENT`` on both axes."""
         return self._codes
+
+    @property
+    def host_codes(self) -> HostCodes:
+        """A host tile's codes and the rows they lie in."""
+        return self._host
+
+    def codes_of(self, local: Any) -> Any:
+        """The int8 codes of the variants ``local``, a row each [len(local), n]."""
+        codes, rows = (self._codes, local) if self._host is None else (self._host.codes, self._host.place[local])
+        return codes[rows, : self._sample_count]
 
     @property
     def means(self) -> Any:

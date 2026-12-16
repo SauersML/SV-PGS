@@ -4,7 +4,8 @@ own components, no sweep lowers the ELBO, and the node sampler is the inverse CD
 import numpy as np
 import pytest
 
-from sv_pgs.mean_field import sample_nodes, sweep
+from sv_pgs.mean_field import sample_nodes
+from tests.dense_sweep import sweep
 from sv_pgs.scale_mixture_ep import _components
 
 

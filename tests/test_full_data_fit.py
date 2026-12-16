@@ -192,15 +192,15 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
     from sv_pgs.full_data_fit import MixtureStart, _FullDataMeanField
 
     fit = _mean_field_fit(tmp_path)
-    sweep = _FullDataMeanField._sweep
+    round_of = _FullDataMeanField._sweeps
     # Sweeps of the empirical Bayes' oracle (the one with an allowance) and of the mode mixture's, and the mixture's
     # searches from the ridge start or from zero.
     sweeps = {"eb": 0, "mixture": 0}
     searches = [0]
 
-    def counted(self, model, hyperparameters):
-        sweeps["eb" if self.pass_allowance is not None else "mixture"] += 1
-        return sweep(self, model, hyperparameters)
+    def counted(self, requests):
+        sweeps["eb" if self.pass_allowance is not None else "mixture"] += len(requests)
+        return round_of(self, requests)
 
     initialize = _FullDataMeanField.__init__
 
@@ -214,7 +214,7 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
         searches[0] += 1
         return ridge_mean(*arguments, **keywords)
 
-    monkeypatch.setattr(_FullDataMeanField, "_sweep", counted)
+    monkeypatch.setattr(_FullDataMeanField, "_sweeps", counted)
     monkeypatch.setattr(_FullDataMeanField, "__init__", made)
     monkeypatch.setattr(full_data_fit, "_ridge_mean", ridge)
     cold = fit()
@@ -566,7 +566,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
 def test_the_cavity_response_matches_finite_differences_of_the_fixed_point(tmp_path: Path) -> None:
     """The response (dh, domega) the fixed point hands the outer loop, against central differences of the fixed point
     solved again at moved hyperparameters by dense sweeps, its noise at the ELBO's stationary value between them."""
-    from sv_pgs.mean_field import sweep
+    from tests.dense_sweep import sweep
     from sv_pgs.scale_mixture_ep import MixtureHyperparameters, class_log_density, log_scale, tilted_moments
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)

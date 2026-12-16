@@ -92,51 +92,6 @@ def tilted_law(h, omega, row, member, log_density, node_variance, log_node_varia
     return law_moments(h, log_weights, conditional, log_weights)
 
 
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
-def sweep(design, squares, members, class_index, log_density, node_variance, log_node_variance, noise, mean, residual, variance, shift, third, fourth, order):
-    """One coordinate-ascent sweep over the members in ``order``, in place: each q_j's moments (``mean`` to ``fourth``),
-    ``residual`` (r = y_P - Xp mean) and ``shift`` (the h_j each q_j was built from). Returns (sum_j KL(q_j || p_j),
-    sum_j ||x_j||^2 v_j, ||r||^2, the sizes of the KL terms' pieces: the scale of the ELBO's rounding bound).
-
-    ``design`` is Xp over the groups (n x groups, Fortran order), ``squares`` their ||x_g||^2, ``members[j]`` member j's
-    group, ``log_density`` (classes x nodes), ``node_variance`` (members x nodes) u_j e^{t_k} and ``log_node_variance`` its
-    log."""
-    divergence = 0.0
-    weighted_variance = 0.0
-    sizes = 0.0
-    log_weights = np.empty(node_variance.shape[1])
-    conditional = np.empty(node_variance.shape[1])
-    for member in order:
-        group = members[member]
-        omega = squares[group] / noise
-        projection = 0.0
-        for sample in range(design.shape[0]):
-            projection += design[sample, group] * residual[sample]
-        old_mean = mean[member]
-        h = (projection + squares[group] * old_mean) / noise
-        log_normalizer, new_mean, new_variance, new_third, new_fourth = tilted_law(
-            h, omega, class_index[member], member, log_density, node_variance, log_node_variance, log_weights, conditional,
-        )
-        step = new_mean - old_mean
-        if step != 0.0:
-            for sample in range(design.shape[0]):
-                residual[sample] -= design[sample, group] * step
-        mean[member] = new_mean
-        variance[member] = new_variance
-        third[member] = new_third
-        fourth[member] = new_fourth
-        shift[member] = h
-        pull = h * new_mean
-        shrink = 0.5 * omega * (new_mean * new_mean + new_variance)
-        divergence += pull - shrink - log_normalizer
-        sizes += abs(pull) + shrink + abs(log_normalizer)
-        weighted_variance += squares[group] * new_variance
-    residual_square = 0.0
-    for sample in range(design.shape[0]):
-        residual_square += residual[sample] * residual[sample]
-    return divergence, weighted_variance, residual_square, sizes
-
-
 @numba.njit(cache=True, nogil=True)
 def sample_nodes(responsibility, uniform, nodes):
     """``nodes[j, k]`` is the number of row j's cumulative responsibilities strictly below ``uniform[j, k]``, capped at

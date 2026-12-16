@@ -100,7 +100,7 @@ def _gram_sweep(
     ``gram`` is the block's Gram R_b (w x w, float32 as Stage 0 stores it, or float64), ``field`` c_b = x_g' r over the
     block's groups (w), ``groups[j]`` member j's group within the block and ``signs[j]`` its tie sign, ``squares`` the
     groups' ||x_g||^2 (R_b's diagonal), the per-member arrays (``node_terms``' two and the moments) in sweep order, and
-    ``moved`` (w) receives each group's signed mean change. Member j's update is ``mean_field.sweep``'s, with its
+    ``moved`` (w) receives each group's signed mean change. Member j's update is the panel sweeps' (``device_sweep``), with its
     projection x_j'r = s_j c_g; after it, c -= R_b[g, :] s_j dm_j over the block (R_b symmetric, so its row g is its
     column g). With ``proximal`` lambda > 0 each update ascends the ELBO less (lambda / 2 sigma^2) ||mbar - a||^2 on the
     groups' signed mean sums, ``anchor`` a - mbar at the block's start per group (``_proximal_shift``). Returns
@@ -142,7 +142,7 @@ def _gram_sweep(
 
 @dataclass
 class SweepResult:
-    """A Gram-space sweep's ELBO pieces: as ``mean_field.sweep``'s, with ``residual_size`` the size of the residual
+    """A Gram-space sweep's ELBO pieces: as ``_FullDataMeanField._sweeps``', with ``residual_size`` the size of the residual
     square's own terms, y'Py + 2 |mbar|'|s| + |mbar|'|G_band||mbar| (its rounding bound's scale)."""
 
     divergence: float
