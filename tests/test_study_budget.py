@@ -94,7 +94,8 @@ else:
     executable.chmod(0o755)
     ledger = {"cap_usd": cap_usd, "before_usd": before_usd, "opened_at": time.time() - 86400, "jobs": {}}
     (tmp_path / "objects.json").write_text(json.dumps({LEDGER: json.dumps(ledger)}))
-    environment = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"], FAKE_CLOUD=str(tmp_path))
+    # The launcher calls python3: the one that runs the test, not a system's old one.
+    environment = dict(os.environ, PATH=os.pathsep.join([str(tmp_path), os.path.dirname(sys.executable), os.environ["PATH"]]), FAKE_CLOUD=str(tmp_path))
     environment.update(
         PROJECT_ID="test-project", REGION="us-central1", OPS_BUCKET="workspace",
         RUN_ID="study", RUN_DISK_GB="2000", THROUGH="fit", BUDGET_SLOT="pilot",
