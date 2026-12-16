@@ -1239,10 +1239,8 @@ def test_the_launcher_templates_parse_and_name_the_preregistered_panel() -> None
     config = WorkspaceConfig.from_mapping(raw)
     # The study's panel is its diseases; the quantitative traits are left out of the template to keep the fit in budget.
     assert (len(config.diseases), len(config.traits), config.fold_count) == (15, 0, 5) and config.truth_calls is None
-    # The direct channel reads the CDR's GATK-SV call set, one VCF per chromosome.
-    assert config.direct_sv is not None and config.direct_sv.gatksv_calls == (
-        "/mnt/disks/cdr/wgs/short_read/structural_variants/vcf/full/AoU_srWGS_SV.v8.{chromosome}.vcf.gz"
-    )
+    # No direct rows: gatksv_store_rows reports r^2 = 1 for a hard-call row however many of its values are filled in.
+    assert config.direct_sv is None
     # Every catalogued disease of the panel, in the catalogue's order (the study abstract's five first, hypertension
     # leading); Alzheimer's disease, catalogued next for the APOE locus's regional run, and the wide screen's diseases
     # after it are not part of it.

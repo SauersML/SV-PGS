@@ -138,7 +138,8 @@ every trait with and without structural variants, and compares the two on held-o
 so a rerun resumes where the last one stopped.
 
 - The steps and their outputs: the docstring of [`sv_pgs/workspace_pipeline.py`](sv_pgs/workspace_pipeline.py)
-- A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json)
+- A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json).
+  It leaves `direct_sv` null: a directly called variant that few people have a call for is still read as measured exactly.
 - The other commands: `uv run sv-pgs --help`
 
 ## Tests
