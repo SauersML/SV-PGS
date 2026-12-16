@@ -232,6 +232,9 @@ def _whitened_window(
     if own.start > 0 and own.stop < whitened.shape[0]:
         first, last = slice(0, own.start), slice(own.stop, whitened.shape[0])
         allowance = max(_storage_allowance(whitened[: own.stop, : own.stop], xp), _storage_allowance(whitened[own.start :, own.start :], xp))
+        # Where every site is resolved, B = 0 and eps = 0: the smallest positive float keeps B_bb + eps I definite, and the
+        # corner is zero.
+        allowance = max(allowance, float(np.finfo(np.float64).tiny))
         centre = whitened[own, own].copy()
         centre[xp.arange(centre.shape[0]), xp.arange(centre.shape[0])] += allowance
         lower = _positive_cholesky(centre, xp)
