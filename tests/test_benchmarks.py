@@ -1,5 +1,4 @@
 """The benchmarks' simulator, metrics and other methods' inputs against direct computations."""
-import csv
 import json
 import os
 
@@ -417,16 +416,15 @@ def test_a_fits_time_is_split_over_its_finished_rounds():
     log = "\n".join(f"[2026-01-01 00:0{minute}:00 | {minute}m0s | peak {2048 + minute} MB | 900 MB] timing: {phase}" for minute, phase in enumerate(phases))
     assert speed.timed(log) == {
         "searches": "0", "rounds": "2", "seconds_stage0": "40", "seconds_rounds": "60", "seconds_curvature": "30", "seconds_factor": "12", "seconds_means": "23", "seconds_rest": "7",
-        "round_seconds": "50,10", "peak_gb": "2.0",
+        "seconds_after": "60", "seconds_whole": "280", "round_seconds": "50,10", "peak_gb": "2.0",
     }
-    assert speed.timed("nothing was logged")["seconds_stage0"] == "-"
+    empty = speed.timed("nothing was logged")
+    assert empty["seconds_stage0"] == empty["seconds_after"] == empty["seconds_whole"] == empty["peak_gb"] == ""
 
 
 def test_the_speed_summary_is_the_one_of_its_fits():
-    with open(speed.RESULTS / "fits.tsv", newline="") as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
-    assert tuple(rows[0]) == speed.COLUMNS and all(None not in row and all(row.values()) for row in rows)
-    assert (speed.RESULTS / "summary.tsv").read_text() == speed.summary(rows)
+    assert (speed.RESULTS / "fits.tsv").read_text().splitlines()[0].split("\t") == list(speed.COLUMNS)
+    assert (speed.RESULTS / "summary.tsv").read_text() == speed.tables(speed.RESULTS)["summary.tsv"]
 
 
 def test_the_versions_in_the_rows_are_those_the_installers_pin():

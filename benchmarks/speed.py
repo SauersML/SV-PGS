@@ -3,12 +3,11 @@
     uv run --with msprime==1.4.2 python -m benchmarks.speed fit 2k WORK
     uv run --with msprime==1.4.2 python -m benchmarks.speed fit 100k WORK [--people 30000] [--commit COMMIT] [--minutes 110]
     uv run python -m benchmarks.speed row LOG
-    uv run python -m benchmarks.speed summary
 
 ``fit`` simulates the cohort in WORK unless it is there, checks that it is the one the table's fits had, fits its quantitative
 trait and prints the fit's row, also where the time limit ended it. The fit runs over the summary band with LD blocks at most
 CAP records wide; left to itself it chooses both by the machine's free memory and disk. ``row`` reads the same columns from the
-log of any fit, and ``summary`` makes ``summary.tsv`` from ``fits.tsv``.
+log of any fit. An unknown value is empty.
 """
 from __future__ import annotations
 
@@ -30,22 +29,28 @@ RESULTS = Path(__file__).parent / "results" / "speed_100k"
 CAP = 8192
 SEED = 1
 CODES = {
-    "2k": "",
-    "100k": "",
+    "2k": "d626828c56286f04f54d270942d63db966ddd2105329a4c74913e370c0f3d0b1",
+    "100k": "b96247b22fd34187889b4d7c6b9997600413074cba0b8a9164a225b664e1af83",
 }
 """The SHA-256 of each cohort's dosages. Another version of msprime or NumPy may draw another cohort."""
-FACTS = ("people", "records", "processors", "threads", "commit", "on_main", "python", "processor")
-ENDS = ("searches", "rounds", "converged", "ended")
-SECONDS = ("seconds_stage0", "seconds_rounds", "seconds_curvature", "seconds_factor", "seconds_means", "seconds_rest")
-COLUMNS = (*FACTS, *ENDS, *SECONDS, "round_seconds", "peak_gb")
-SUMMARY = ("commit", "people", "processor", "rounds", "converged", "ended", "after_round_1", "after_round_5", "after_the_last", "curvature_share", "means_share", "rest_share", "peak_gb")
+SECONDS = ("seconds_stage0", "seconds_rounds", "seconds_curvature", "seconds_factor", "seconds_means", "seconds_rest", "seconds_after", "seconds_whole")
+COLUMNS = (
+    "cohort", "seed", "people", "records", "method", "commit", "on_main", "python", "processor", "card", "cores", "threads", "searches", "rounds", "converged", *SECONDS, "round_seconds", "peak_gb", "note",
+)
+"""``searches`` are the finished ones of three: without annotations, with them, and the closing one on the samples. ``on_main`` says whether
+the commit can be had from main's history. ``seconds_after`` is what ran after the last finished round: a round the fit's limit ended, or what
+follows the searches where all three have finished. ``card`` is the graphics card's name where the fit used one."""
+SUMMARY = (
+    "people", "records", "method", "commit", "processor", "rounds", "converged", "after_round_1", "after_round_5", "after_the_last", "curvature_share", "means_share", "rest_share", "peak_gb",
+)
 PEAK = re.compile(r"\| peak (\d+) MB \|")
 
 
 def timed(text: str) -> dict[str, str]:
-    """A fit's log as columns of its row. The parts are of the finished rounds: what ran after the last of them isn't counted. The
+    """A fit's log as columns of its row. The curvature, the means and the rest are the parts of the finished rounds. The
     curvature's seconds are the band solve's, or the dual solver's where the fit had no other, and the factor is part of them."""
-    phases = profile_log.parse(text.splitlines()).phases
+    log = profile_log.parse(text.splitlines())
+    phases = log.phases
     ends = [place for place, phase in enumerate(phases, 1) if phase.name == "eb_iteration"]
     inside = phases[: ends[-1]] if ends else []
 
@@ -55,12 +60,15 @@ def timed(text: str) -> dict[str, str]:
     rounds, forms, stage0 = of("eb_iteration"), of("curvature_form"), [phase.seconds for phase in phases if phase.name == "stage0"]
     whole, means = sum(phase.seconds for phase in rounds), sum(float(phase.extra["solve"]) for phase in rounds)
     curvature = sum(phase.seconds for phase in forms or of("dual_iterate", "response_solve"))
-    seconds = (sum(stage0) if stage0 else None, whole, curvature, sum(float(phase.extra["factor"]) for phase in forms) if forms else None, means, whole - curvature - means)
+    seconds = (
+        sum(stage0) if stage0 else None, whole, curvature, sum(float(phase.extra["factor"]) for phase in forms) if forms else None,
+        means, whole - curvature - means, log.span - inside[-1].end if inside else None, log.span if phases else None,
+    )
     peaks = [int(peak) for peak in PEAK.findall(text)]
     return {
         "searches": str(sum(phase.name == "eb" for phase in phases)), "rounds": str(len(rounds)),
-        **{name: "-" if value is None else f"{value:.0f}" for name, value in zip(SECONDS, seconds, strict=True)},
-        "round_seconds": ",".join(f"{phase.seconds:.0f}" for phase in rounds) or "-", "peak_gb": f"{max(peaks) / 1024:.1f}" if peaks else "-",
+        **{name: "" if value is None else f"{value:.0f}" for name, value in zip(SECONDS, seconds, strict=True)},
+        "round_seconds": ",".join(f"{phase.seconds:.0f}" for phase in rounds), "peak_gb": f"{max(peaks) / 1024:.1f}" if peaks else "",
     }
 
 
@@ -89,17 +97,17 @@ def fit(name: str, work: Path, people: int | None, commit_name: str, minutes: fl
     commit.run("store", work / name, folder)
     try:
         commit.run("whole", work / name, folder, str(people), str(CAP), limit=60 * minutes)
-        ended = "finished"
+        note = ""
     except Unfinished:
-        ended = f"time limit of {minutes:.0f} min"
-    accepted = ended == "finished" and json.loads((folder / "model" / "model.json").read_text())["acceptance"]["accepted"]
+        note = f"stopped by its time limit of {minutes:.0f} minutes"
+    accepted = not note and json.loads((folder / "model" / "model.json").read_text())["acceptance"]["accepted"]
     on_main = subprocess.run(["git", "-C", str(REPOSITORY), "merge-base", "--is-ancestor", commit.sha, "origin/main"]).returncode == 0
     python = subprocess.run([commit.python, "-c", "import platform; print(platform.python_version())"], check=True, capture_output=True, text=True).stdout.strip()
     processor = re.search(r"^model name\s*:\s*(.*)$", Path("/proc/cpuinfo").read_text(), re.MULTILINE)
     return {
-        "people": str(people), "records": str(size["records"]), "processors": str(len(os.sched_getaffinity(0))), "threads": os.environ["NUMBA_NUM_THREADS"],
-        "commit": commit.name, "on_main": "yes" if on_main else "no", "python": python, "processor": processor[1] if processor else "-",
-        **timed((folder / "whole.log").read_text()), "converged": "yes" if accepted else "no", "ended": ended,
+        "cohort": name, "seed": str(SEED), "people": str(people), "records": str(size["records"]), "method": "SV-PGS", "commit": commit.name, "on_main": "yes" if on_main else "no",
+        "python": python, "processor": processor[1] if processor else "", "card": "", "cores": str(len(os.sched_getaffinity(0))), "threads": os.environ["NUMBA_NUM_THREADS"],
+        **timed((folder / "whole.log").read_text()), "converged": "yes" if accepted else "no", "note": note,
     }
 
 
@@ -107,15 +115,18 @@ def table(columns: tuple[str, ...], rows: list[dict[str, str]]) -> str:
     return "".join("\t".join(line) + "\n" for line in (columns, *([row[name] for name in columns] for row in rows)))
 
 
-def summary(rows: list[dict[str, str]]) -> str:
-    """``summary.tsv``: the fits stopped after different numbers of rounds, so each row has its seconds after the same ones too."""
+def tables(folder: Path) -> dict[str, str]:
+    """``summary.tsv`` from ``fits.tsv``. The fits stopped after different numbers of rounds, so each has its seconds after the same ones too;
+    the shares are of all its finished rounds."""
+    with open(folder / "fits.tsv", newline="") as handle:
+        rows = list(csv.DictReader(handle, delimiter="\t"))
     made = []
     for row in rows:
-        rounds = [int(seconds) for seconds in row["round_seconds"].split(",") if seconds != "-"]
-        after = {f"after_round_{count}": str(sum(rounds[:count])) if len(rounds) >= count else "-" for count in (1, 5)}
-        shares = {f"{part}_share": f"{int(row[f'seconds_{part}']) / sum(rounds):.2f}" if rounds else "-" for part in ("curvature", "means", "rest")}
-        made.append({**row, **after, **shares, "after_the_last": str(sum(rounds)) if rounds else "-"})
-    return table(SUMMARY, made)
+        rounds = [int(seconds) for seconds in row["round_seconds"].split(",") if seconds]
+        after = {f"after_round_{count}": str(sum(rounds[:count])) if len(rounds) >= count else "" for count in (1, 5)}
+        shares = {f"{part}_share": f"{int(row[f'seconds_{part}']) / sum(rounds):.2f}" if rounds else "" for part in ("curvature", "means", "rest")}
+        made.append({**row, **after, **shares, "after_the_last": str(sum(rounds)) if rounds else ""})
+    return {"summary.tsv": table(SUMMARY, made)}
 
 
 def main() -> None:
@@ -128,15 +139,11 @@ def main() -> None:
     fitting.add_argument("--commit", default="HEAD")
     fitting.add_argument("--minutes", type=float, default=110, help="the fit's time limit")
     commands.add_parser("row").add_argument("log", type=Path)
-    commands.add_parser("summary")
     given = parser.parse_args()
     if given.command == "fit":
         print(table(COLUMNS, [fit(given.cohort, given.work, given.people, given.commit, given.minutes)]), end="")
-    elif given.command == "row":
-        print(json.dumps(timed(given.log.read_text(errors="replace"))))
     else:
-        with open(RESULTS / "fits.tsv", newline="") as handle:
-            (RESULTS / "summary.tsv").write_text(summary(list(csv.DictReader(handle, delimiter="\t"))))
+        print(json.dumps(timed(given.log.read_text(errors="replace"))))
 
 
 if __name__ == "__main__":
