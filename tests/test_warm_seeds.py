@@ -1,5 +1,5 @@
 """Warm starts from saved models (``warm_seeds``): what a seed maps onto a new fit's prior and members, and on the
-synthetic store (``test_full_data_fit._store``) that a refit from a fit's own saved model starts at its fixed point
+synthetic store (``stores.trait_store``) that a refit from a fit's own saved model starts at its fixed point
 and that the other arm's fit started from it reaches the fit its cold start reaches. Machinery checks of the start,
 not an accuracy claim."""
 
@@ -11,7 +11,6 @@ import json
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
-from typing import ClassVar
 
 import numpy as np
 import pytest
@@ -23,6 +22,7 @@ from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, open_column, variant_column_directory
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+from sv_pgs.full_data_fit import _FullDataMeanField
 from sv_pgs.scale_mixture_ep import (
     AnnotationGroup,
     Cavity,
@@ -38,12 +38,9 @@ from tests.budgets import cpu_budget
 from tests.stores import trait_store
 
 _TOLERANCE = 0.5 / fit_model.DRAW_COUNT
-_hook = pytest.mark.skipif(
-    "seeds" not in fit_model.FitRequest.__dataclass_fields__, reason="the fit's warm-start hook (FitRequest.seeds, the EB side's patch) is not in this tree",
-)
 _WORKING_BYTES = 1 << 26
 _CHROMOSOMES = (("chr21", 180), ("chr22", 140))
-"""``test_full_data_fit._store``'s chromosomes and their record counts, in store order."""
+"""``stores.trait_store``'s chromosomes and their record counts, in store order."""
 
 
 def _prior(classes: np.ndarray, nodes: np.ndarray) -> object:
@@ -338,34 +335,39 @@ def _request_arguments(store, covariate, targets, offsets, work_dir: Path) -> di
     }
 
 
-class _Counted(full_data_fit._FullDataMeanField):
-    """The sample route's oracle, each one made kept, so a fit's sweeps over the data are counted across its solves (the
-    nested search's base, the annotated prior, each lattice refit)."""
+def _sample_route_oracles(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Every fit from here on takes the sample route (the reference route, pinned: timing alone chooses it), and the
+    list holds every oracle it makes, so its sweeps over the data are counted across its solves (the nested search's
+    base, the annotated prior, each lattice refit, the mode mixture). An oracle's ``order_seed`` is that of a random
+    order of the mode mixture, None for any other solve."""
+    made: list = []
 
-    made: ClassVar[list] = []
+    class Kept(_FullDataMeanField):
+        def __init__(self, *arguments, **keywords) -> None:
+            super().__init__(*arguments, **keywords)
+            self.order_seed = keywords.get("order_seed")
+            made.append(self)
 
-    def __init__(self, *arguments, **keywords) -> None:
-        super().__init__(*arguments, **keywords)
-        _Counted.made.append(self)
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    monkeypatch.setattr(full_data_fit, "_FullDataMeanField", Kept)
+    return made
 
 
 def _fit(request: fit_model.FitRequest, monkeypatch: pytest.MonkeyPatch) -> tuple:
-    """``request``'s fit on the sample route (the reference route, pinned: timing alone chooses it) and the passes over
-    the data every solve of it made, then those before it searched its modes: empirical Bayes'."""
+    """``request``'s fit on the sample route and the passes over the data every solve of it made, then those before it
+    searched its modes: empirical Bayes'."""
     engine, climbed = stage2_wiring.fit_empirical_bayes, []
 
     def counted(**problem):
         fit = engine(**problem)
-        climbed.append(sum(oracle.passes for oracle in _Counted.made))
+        climbed.append(sum(oracle.passes for oracle in made))
         return fit
 
     with monkeypatch.context() as patched:
-        patched.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+        made = _sample_route_oracles(patched)
         patched.setattr(stage2_wiring, "fit_empirical_bayes", counted)
-        patched.setattr(full_data_fit, "_FullDataMeanField", _Counted)
-        _Counted.made = []
         model = fit_model.fit(request)
-    return model, sum(oracle.passes for oracle in _Counted.made), climbed[-1]
+    return model, sum(oracle.passes for oracle in made), climbed[-1]
 
 
 @pytest.fixture(scope="module")
@@ -437,7 +439,6 @@ def test_a_seed_keeps_a_settled_search_only_where_nothing_ended_at_its_budget(ar
         assert seed.settled == (settled and unresolved == 0)
 
 
-@_hook
 def test_a_fit_hands_on_a_settled_search_only_for_the_seed_s_own_problem(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """``fit_model.fit`` gives the wiring each seed with its settled mode search where the request is the seed's own
     problem, offsets and store sites, and with it cleared where any differs, here the targets. The fit's
@@ -469,7 +470,6 @@ def test_a_fit_hands_on_a_settled_search_only_for_the_seed_s_own_problem(arms: S
     assert named(in_memory) == named(dataclasses.replace(in_memory)) != named(dataclasses.replace(in_memory, means=1.01 * in_memory.means))
 
 
-@_hook
 def test_a_refit_from_its_own_saved_model_starts_at_its_fixed_point(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """The with_sv arm refitted from its own saved model: the start is the saved state on the saved lattice, so the
     outer loop finds it stationary and returns the same fit for a fraction of the cold fit's passes."""
@@ -496,7 +496,6 @@ def test_a_refit_from_its_own_saved_model_starts_at_its_fixed_point(arms: Simple
     assert passes < arms.passes["with_sv"] / 2
 
 
-@_hook
 def test_the_other_arm_started_from_this_arm_reaches_its_cold_fit(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """with_sv started from snv_indel's saved model (the shared records' effects, the deletions' at zero, snv_indel's
     one class density as the pooled density) reaches with_sv's cold fit, as two fits of one group agree
@@ -547,30 +546,17 @@ def test_a_saved_model_read_through_the_mounted_bucket_is_a_seed(arms: SimpleNam
     assert seed.source == str(good) and asked == []
 
 
-class _Ordered(_Counted):
-    """``_Counted``, recording each oracle's order seed (a random order of the mode mixture; None for any other solve)."""
-
-    orders: ClassVar[list] = []
-
-    def __init__(self, *arguments, **keywords) -> None:
-        super().__init__(*arguments, **keywords)
-        _Ordered.orders.append(keywords.get("order_seed"))
-
-
 def _seeded_fit(arms: SimpleNamespace, arm: str, monkeypatch: pytest.MonkeyPatch, **request) -> tuple:
     """``arm``'s fit with ``request``'s seeds and mode search, on the sample route: the model, the mode mixture's log
     lines and the order seeds its oracles were made with."""
     lines: list[str] = []
     monkeypatch.setattr(full_data_fit, "log", lines.append)
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
-    monkeypatch.setattr(full_data_fit, "_FullDataMeanField", _Ordered)
-    _Counted.made, _Ordered.orders = [], []
+    made = _sample_route_oracles(monkeypatch)
     work = arms.root / "work" / f"{arm}_{len(list((arms.root / 'work').iterdir()))}"
     model = fit_model.fit(fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets[arm], work), **request))
-    return model, [line for line in lines if line.startswith("mode mixture:")], [order for order in _Ordered.orders if order is not None]
+    return model, [line for line in lines if line.startswith("mode mixture:")], [oracle.order_seed for oracle in made if oracle.order_seed is not None]
 
 
-@_hook
 def test_both_arms_search_their_modes_from_both_arms_saved_modes_alike(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """The matched comparison's seeded search: each arm's empirical Bayes starts from its own saved model, and both
     arms' mode searches start from both arms' saved modes (``start_components``), solve every one of them whatever the
@@ -606,7 +592,6 @@ def test_both_arms_search_their_modes_from_both_arms_saved_modes_alike(arms: Sim
             dataclasses.replace(request, **wrong)
 
 
-@_hook
 def test_a_seeded_search_with_no_start_is_the_main_fixed_point_and_the_ridge_start(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """A cold fit with ``mode_orders`` 0 and no mode seed: its search is its main fixed point and the ridge start, no
     random order, and it is neither unresolved nor settled."""

@@ -6,38 +6,23 @@ a seeded fit with no certified start is fitted from the prior. The arms and thei
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import ClassVar
 
 import numpy as np
 import pytest
 
 from sv_pgs import fit_model, full_data_fit, stage2_wiring
 from sv_pgs.warm_seeds import component_noises, main_means, read_seeds
-from tests.test_warm_seeds import _WORKING_BYTES, _held_out_scores, _request_arguments, arms  # noqa: F401 (``arms`` is the module's fixture)
-
-
-class _Sweeps(full_data_fit._FullDataMeanField):
-    """The sample route's oracle, each one kept: the empirical Bayes' (those with an allowance) and the mode mixture's,
-    whose orders from zero carry an ``order_seed``."""
-
-    made: ClassVar[list] = []
-    orders: ClassVar[int] = 0
-
-    def __init__(self, *arguments, **keywords) -> None:
-        super().__init__(*arguments, **keywords)
-        _Sweeps.made.append(self)
-        _Sweeps.orders += "order_seed" in keywords
+from tests.test_warm_seeds import _WORKING_BYTES, _held_out_scores, _request_arguments, _sample_route_oracles, arms  # noqa: F401 (``arms`` is the module's fixture)
 
 
 def _fit(request: fit_model.FitRequest, monkeypatch: pytest.MonkeyPatch) -> tuple:
-    """``request``'s fit on the sample route and its sweeps: the empirical Bayes' and the mode mixture's."""
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
-    monkeypatch.setattr(full_data_fit, "_FullDataMeanField", _Sweeps)
-    _Sweeps.made, _Sweeps.orders = [], 0
+    """``request``'s fit on the sample route, its empirical Bayes' sweeps (the oracles with an allowance), its mode
+    mixture's, and the mixture's orders from zero."""
+    made = _sample_route_oracles(monkeypatch)
     model = fit_model.fit(request)
-    eb = sum(int(oracle.model_passes.sum()) for oracle in _Sweeps.made if oracle.pass_allowance is not None)
-    mixture = sum(int(oracle.model_passes.sum()) for oracle in _Sweeps.made if oracle.pass_allowance is None)
-    return model, eb, mixture, _Sweeps.orders
+    eb = sum(int(oracle.model_passes.sum()) for oracle in made if oracle.pass_allowance is not None)
+    mixture = sum(int(oracle.model_passes.sum()) for oracle in made if oracle.pass_allowance is None)
+    return model, eb, mixture, sum(oracle.order_seed is not None for oracle in made)
 
 
 def test_a_refit_from_its_own_saved_model_is_the_same_fit_in_a_few_sweeps(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
