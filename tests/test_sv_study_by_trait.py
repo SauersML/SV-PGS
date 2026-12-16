@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from benchmarks.sv_abroad import posterior
-from benchmarks.sv_study_by_trait import Study, accuracies, by_trait, few_large, learned, one_of_many, report
+from benchmarks.sv_study_by_trait import Study, accuracies, by_trait, few_large, learned, one_of_many, report, study_noise
 
 
 def test_with_a_strong_signal_the_tag_holds_its_part_and_the_genotype_everything():
@@ -56,6 +56,9 @@ def test_a_small_cohort_from_genotypes_to_the_table(tmp_path):
     assert study.tag(sv, "single", study.links(sv))[1] == 8
     assert "| closest record | AFR_admixed |" in report(study, found, shares, [4, 5], None)
     assert len(by_trait(found, shares, [4, 5])) == 6 * 3 * 4 * 2
+    noise = study_noise(cohort, "sv_10_often", 0)
+    assert noise.shape == (2_000,) and abs(noise.mean()) < 1e-5 and noise.std() == pytest.approx(1.0, abs=0.05)
+    assert study.background([{**truth, "noise": noise}])["classes", "EUR"][0] == pytest.approx(1.0, abs=0.03)
     shared, _shares = accuracies(study, [truth, truth], workers=2)
     for key, values in found.items():
         np.testing.assert_allclose(shared[key], values, rtol=1e-5)

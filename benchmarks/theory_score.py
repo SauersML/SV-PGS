@@ -51,6 +51,8 @@ FIRST_RUNS = {"scenario": "sv_10_often", "heritability": "0.05", "trained": HOME
 FITTED = ("sv_gain", "sv_gain_all_records")
 """The folders beside this one whose ``fits.tsv`` the predictions are scored on."""
 BACKGROUND = "background"
+OTHERS = ", from other traits"
+"""Added to a version's name where its number is the mean over traits that it drew itself."""
 AT_FIRST = ("best sum", "best sum, other weights counted", "closest record", "closest record, other weights counted")
 Row = dict[str, object]
 
@@ -59,13 +61,15 @@ def written_down(seed: int, version: str) -> Row:
     """When a version's numbers for this trait were written down, the commit whose code gives them, and what had been seen
     by then. The first set's fits were known to every version, the second set's only to ``BACKGROUND``."""
     known = seed <= SETS[1 if version == BACKGROUND else 0][1]
-    if version == BACKGROUND:
-        when, commit = "2026-12-16 @REALISTIC@", "8330be9f"
+    if seed > SETS[-1][1]:
+        when, commit = "17:38", "8330be9f"
+    elif version == BACKGROUND or seed > SETS[1][1]:
+        when, commit = "@PAIRED@", "@COMMIT@"
     elif known and version in AT_FIRST:
-        when, commit = "2026-12-16 15:21", "f5e6ccee"
+        when, commit = "15:21", "f5e6ccee"
     else:
-        when, commit = "2026-12-16 16:27" if seed <= SETS[1][1] else "2026-12-16 @REALISTIC@", "008bbbd0"
-    return {"written": when, "commit": commit, "seen": THESE if known else NO_FIT}
+        when, commit = "16:27", "008bbbd0"
+    return {"written": f"2026-12-16 {when}", "commit": commit, "seen": THESE if known else NO_FIT}
 
 
 def gain_of(method: str) -> str:
@@ -124,7 +128,8 @@ def trait_rows(folder: Path) -> list[Row]:
     rows: list[Row] = []
     own: dict[tuple, dict[tuple[str, str], dict[int, float]]] = {}
     for row in read_table(folder / "predicted.tsv", ("trained", "records", "prediction", "seed", "quantity", "value")):
-        seed, cell = int(row["seed"]), {"scenario": scenario_of(row), **{name: row[name] for name in (*CELL[1:], "records", "scored")}, "prediction": row["prediction"]}
+        seed = int(row["seed"])
+        cell = {"scenario": scenario_of(row), **{name: row[name] for name in (*CELL[1:], "records", "scored")}, "prediction": row["prediction"] + (OTHERS if seed > SETS[-1][1] else "")}
         if seed > SETS[-1][1]:
             own.setdefault(tuple(cell.items()), {}).setdefault((row["quantity"], row["method"]), {})[seed] = float(row["value"])
             continue
@@ -139,7 +144,7 @@ def trait_rows(folder: Path) -> list[Row]:
             gain = values["gain", method]
             expected.append((PER_SHARE, gain_of(method), jackknife(lambda stay: gain[stay].sum() / share[stay].sum(), count)))
             expected.append((GAIN, f"{method}, {WITHOUT}", jackknife(lambda stay: values["r2_without_svs", ""][stay].mean(), count)))
-        rows += [{**dict(cell), **written_down(SETS[-1][1], str(dict(cell)["prediction"])), "measure": measure, "what": what, "predicted": value, "se": error} for measure, what, (value, error) in expected]
+        rows += [{**dict(cell), **written_down(SETS[-1][1] + 1, str(dict(cell)["prediction"])), "measure": measure, "what": what, "predicted": value, "se": error} for measure, what, (value, error) in expected]
     return rows
 
 
@@ -197,14 +202,16 @@ def judged(table: dict[tuple[str, int, str], dict[str, str]], seeds: Sequence[in
         for one in compared or [{}]:
             yield {**row, **one}
 
-    def expected(group: str, measure: str, what: str, found: tuple[float, float], verdicts: bool) -> list[Row]:
-        rows = [row for row in predictions(group, measure, what) if not row["seed"]]
-        return [{"prediction": row["prediction"], "seen": row["seen"], "predicted": float(row["predicted"]), "difference": found[0] - float(row["predicted"]), "difference_se": found[1],
-                 "verdict": judge_gain(found[0] - float(row["predicted"]), found[1]) if verdicts else ""} for row in rows]
+    def expected(group: str, measure: str, what: str, found: tuple[float, float], verdicts: bool) -> Iterator[Row]:
+        """If the prediction is a mean over other traits, the difference has the errors of both means."""
+        for row in predictions(group, measure, what):
+            if not row["seed"]:
+                difference, error = found[0] - float(row["predicted"]), float(np.hypot(found[1], float(row["se"]) if row["prediction"].endswith(OTHERS) else 0.0))
+                yield {"prediction": row["prediction"], "seen": row["seen"], "predicted": float(row["predicted"]), "difference": difference, "difference_se": error, "verdict": judge_gain(difference, error) if verdicts else ""}
 
     for group in groups:
         found = jackknife(lambda stay: per_share(gain[group], share[group], stay), count)
-        compared = expected(group, PER_SHARE, gain_of(method), found, True)
+        compared = [*expected(group, PER_SHARE, gain_of(method), found, True)]
         shares = by_trait(group, "sv_share", "")
         for name, (seen, there) in by_trait(group, GAIN, gain_of(method)).items():
             size = shares[name][1]
@@ -213,7 +220,7 @@ def judged(table: dict[tuple[str, int, str], dict[str, str]], seeds: Sequence[in
         yield from lines(group, PER_SHARE, found, compared)
         for measure, what, values in ((GAIN, f"{method}, {WITHOUT}", without[group]), ("sv_share", "", share[group])):
             found = jackknife(lambda stay: values[stay].mean(), count)
-            compared = expected(group, measure, what, found, False)
+            compared = [*expected(group, measure, what, found, False)]
             for name, (seen, there) in by_trait(group, measure, what).items():
                 difference = jackknife(lambda stay: (values - there)[stay].mean(), count)
                 compared.append({"prediction": name, "seen": seen, "predicted": there.mean(), "difference": difference[0], "difference_se": difference[1]})

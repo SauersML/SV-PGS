@@ -74,6 +74,20 @@ All versions were written down for five more traits before their fits were known
   existed.
 - **Weaker signals and 16,000 people**, from the first calculation. They share its fault, so we expect them to be wrong.
 
+## A rule for other ancestries: what it got right and wrong
+
+A second, separate piece of theory was written down on 16 December 2026 at 14:40, before any fit trained in Europeans was seen, again in a note outside this repository. It was
+tested on ten traits (seeds 0 to 9) fitted with the true prior:
+
+- **Wrong:** how well all other records together, with weights learned in Europeans, predict an SV in another group doesn't tell the gain there. It gave .83 per share in admixed Africans, where the fits
+  gain .26, and .20 in Europeans, where they gain .45. This test counts how much the score's squared error falls; in r2 the fits gain .25 and .44.
+- **Right:** SVs that nobody in training carries bring nothing (-.02, standard error .02). In admixed Africans they hold .55 of the SVs' variance.
+- **Not decided:** a score learns the same share of an SV's own effect in every group. No group differs by more than two standard errors, but in admixed Africans two standard errors are .23, more than
+  the .20 allowed beforehand.
+
+The best possible score under the true prior, computed for 20 other traits of the same kind before these fits were seen, gains .38 per share in Europeans, .34 in East Asians, .23 in admixed Africans,
+.36 in South Asians and .34 in admixed Americans. The fits with the true prior gain .44, .31, .25, .39 and .38. The traits aren't the same, so only the averages can be compared.
+
 ## What this can't show
 
 - **How much SVs add in real people.** That also depends on how much of a trait's variance lies in SVs, which was chosen here.

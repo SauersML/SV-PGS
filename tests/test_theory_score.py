@@ -67,4 +67,4 @@ def test_a_prediction_by_trait_is_compared_in_pairs_and_judged_only_if_it_was_bl
 def test_a_version_made_after_the_second_set_was_seen_is_blind_only_for_the_realistic_traits():
     other = "all neighbours, other weights counted"
     assert [written_down(seed, other)["seen"] for seed in (8, 9, 200)] == [THESE, NO_FIT, NO_FIT]
-    assert [written_down(seed, BACKGROUND)["seen"] for seed in (8, 13, 200)] == [THESE, THESE, NO_FIT]
+    assert [written_down(seed, BACKGROUND)["seen"] for seed in (8, 13, 200, 1000)] == [THESE, THESE, NO_FIT, NO_FIT]

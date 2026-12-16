@@ -10,7 +10,7 @@ records were known. The versions differ in what the score may choose from:
 
 The last version is for many weak effects, where dozens of causal records lie within reach of each other and none of them is
 known. ``background`` takes all records but the SVs as normal effects with the prior's variances, and the SVs one by one with
-their own prior on top. Its posterior mean is exact under that prior. The outcome's noise is drawn, so it learns from data as a fit does.
+their own prior on top. Its posterior mean is exact under that prior. It learns from an outcome with noise, as a fit does: the study's own with ``--seeds``.
 
 ``other weights counted``: a score also puts small weights on records without an effect. A posterior mean is calibrated
 where it was learned: its covariance with the genetic value equals its own variance on average. What the weights around
@@ -22,8 +22,8 @@ records, per share of the genetic variance in SVs, and beside them what the fits
     python -m benchmarks.sv_study_by_trait --cohort <cohort/chr22> --seeds 0 1 2 --out <folder> [--tagging <tagging.npz>] [--measured seeds.tsv]
     python -m benchmarks.sv_study_by_trait --cohort <cohort/chr22> --draw 24 --out <folder> --trained all
 
-With ``--draw`` it draws that many traits of its own by the study's recipe, seeds 1000 and up, to predict traits that
-nobody has seen. The best sum needs ``--tagging``. ``predicted.tsv`` in ``--out`` has everything trait by trait, for ``theory_score``.
+The traits are drawn again by the study's recipe: those of ``--seeds`` with the study's noise, or with ``--draw`` so many
+others, seeds 1000 and up. The best sum needs ``--tagging``. ``predicted.tsv`` in ``--out`` has everything trait by trait, for ``theory_score``.
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ from scipy import linalg
 from benchmarks.prior_study.arms import ALL, Cohort
 from benchmarks.prior_study.sv_gain import held_out_groups, pooled_ratio
 from benchmarks.prior_study.tagging import beyond
-from benchmarks.prior_study.traits import SV_SCENARIOS, draw_effects
+from benchmarks.prior_study.traits import STUDY_SEED, SV_SCENARIOS, draw_effects, stream
 from benchmarks.sv_abroad import Slabs, posterior
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
@@ -219,7 +219,7 @@ class Study:
             effects[truth["causal"], column] = truth["per_allele"]
         causal = np.flatnonzero(effects.any(axis=1))
         genetic = {name: values[causal].T @ effects[causal] for name, values in self.held.items()}
-        noise = np.random.default_rng(3).standard_normal((self.taught.shape[1], len(truths)))
+        noise = np.column_stack([truth["noise"] for truth in truths]) if "noise" in truths[0] else np.random.default_rng(3).standard_normal((self.taught.shape[1], len(truths)))
         outcome = (self.taught[causal].T @ effects[causal]).astype(np.float64) + np.sqrt(1.0 - self.heritability) * noise
         others, svs = np.flatnonzero(~self.is_sv & (self.variance > 0.0)), np.flatnonzero(self.is_sv & (self.variance > 0.0))
         prior = CAUSAL * self.per_allele
@@ -334,6 +334,12 @@ def draw(cohort: Cohort, scenario: str, heritability: float, seeds: list[int]) -
     return [{**truth, "causal": np.flatnonzero(truth["effects"]), "per_allele": truth["effects"][np.flatnonzero(truth["effects"])]} for truth in truths]
 
 
+def study_noise(cohort: Cohort, scenario: str, seed: int) -> np.ndarray:
+    """What the study added to this trait's genetic value in the training people, beyond their covariates, at variance 1."""
+    drawn = np.random.default_rng([STUDY_SEED, stream(scenario), seed, 1]).standard_normal(cohort.codes.shape[1])
+    return beyond(drawn[None, cohort.training], cohort.covariates[cohort.training])[0]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--cohort", type=Path, required=True)
@@ -351,7 +357,9 @@ def main() -> None:
     args = parser.parse_args()
     cohort = Cohort.open(args.cohort, "truth", args.people, args.trained)
     seeds = args.seeds or list(range(OWN_SEEDS, OWN_SEEDS + args.draw))
-    truths = draw(cohort, args.scenario, args.heritability, seeds) if args.draw else [dict(np.load(args.cohort / "study" / f"{args.scenario}_h{args.heritability:g}_s{seed}" / "truth.npz")) for seed in seeds]
+    truths = draw(cohort, args.scenario, args.heritability, seeds)
+    if args.seeds:
+        truths = [{**truth, "noise": study_noise(cohort, args.scenario, seed)} for truth, seed in zip(truths, seeds)]
     study = Study(cohort, args.scenario, args.heritability, args.trained, dict(np.load(args.tagging)) if args.tagging else None)
     found, shares = accuracies(study, truths, args.workers)
     args.out.mkdir(parents=True, exist_ok=True)
