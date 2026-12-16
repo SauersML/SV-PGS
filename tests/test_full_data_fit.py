@@ -590,7 +590,7 @@ def test_the_average_over_the_variance_is_the_exact_one_of_normal_means(count: i
     """``count`` observations y_j ~ N(0, V + 1) with a mean square of ``square``: the evidence of h = V / (V + 1) is
     (1 - h)^(count / 2) exp(count square h / 2), and the average of h over an even prior is known to any accuracy. A fit at the best single
     h says 0 where ``square`` is at most 1."""
-    from sv_pgs.full_data_fit import _variance_walk
+    from sv_pgs.full_data_fit import _heritability, _variance_walk
 
     def evidence(h):
         return 0.5 * count * (np.log1p(-h) + square * h)
@@ -600,11 +600,11 @@ def test_the_average_over_the_variance_is_the_exact_one_of_normal_means(count: i
 
     def answer(at: float) -> tuple[float, float]:
         variance = fitted * np.exp(at)
-        return float(evidence(variance / (variance + 1.0))), float(variance / (variance + 1.0))
+        return float(evidence(variance / (variance + 1.0))), float(np.log(variance))
 
     tolerance, step = 0.5 / 64, 1.3
     first = step
-    while answer(first)[1] <= tolerance:
+    while _heritability(answer(first)[1]) <= tolerance:
         first += step
     walk = _variance_walk(answer(0.0), -40.0, first, step, tolerance)
     asked = [next(walk)]
@@ -618,7 +618,7 @@ def test_the_average_over_the_variance_is_the_exact_one_of_normal_means(count: i
     fine = (np.arange(200_000) + 0.5) / 200_000
     weights = np.exp(evidence(fine) - evidence(fine).max())
     exact = float(weights @ fine / weights.sum())
-    assert sum(share * answer(at)[1] for at, share in shares.items()) == pytest.approx(exact, abs=0.03)
+    assert sum(share * _heritability(answer(at)[1]) for at, share in shares.items()) == pytest.approx(exact, abs=0.03)
     assert len(asked) <= 10
 
 

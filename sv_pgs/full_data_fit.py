@@ -2540,19 +2540,25 @@ def heritability_prior(heritability: float) -> float:
     return heritability
 
 
-def _prior_masses(below: F64Array) -> F64Array:
-    """The prior each of the variances solved at stands for, lowest first, from the prior's share below each: what lies between the
-    midpoints to its neighbours, the lowest taking all below it and the highest all above."""
-    # A higher variance leaves less noise, so more of the prior is below it; two solves' own errors can turn that around between neighbours.
-    below = np.maximum.accumulate(below)
-    return np.diff(np.concatenate([[0.0], 0.5 * (below[1:] + below[:-1]), [1.0]]))
+def _heritability(log_odds: F64Array | float) -> Any:
+    """h of log h / (1 - h)."""
+    return 1.0 / (1.0 + np.exp(-np.asarray(log_odds, dtype=np.float64)))
+
+
+def _prior_masses(log_odds: F64Array, step: float) -> F64Array:
+    """The prior each of the variances solved at stands for, lowest first, from the log odds of the heritability there: what lies between the
+    middles to its neighbours, none further below it than half a ``step``; the lowest takes all below it and the highest all above."""
+    # A higher variance leaves less noise, so its odds are higher; two solves' own errors can turn that around between neighbours.
+    log_odds = np.maximum.accumulate(log_odds)
+    edges = np.maximum(0.5 * (log_odds[1:] + log_odds[:-1]), log_odds[1:] - 0.5 * step)
+    return np.diff(np.concatenate([[0.0], [heritability_prior(float(_heritability(edge))) for edge in edges], [1.0]]))
 
 
 def _variance_walk(
     fitted: tuple[float, float], nothing: float, first: float, step: float, tolerance: float
 ) -> Generator[float, tuple[float, float] | None, dict[float, float]]:
-    """The log factors on a fit's prior variances at which to solve it again: yields each and is sent the evidence there and the
-    prior's share below it, or None where it has no fixed point, which ends that direction. ``fitted`` is the fit's own. Returns each
+    """The log factors on a fit's prior variances at which to solve it again: yields each and is sent the evidence there and the log odds
+    of the heritability, or None where it has no fixed point, which ends that direction. ``fitted`` is the fit's own. Returns each
     one's share of the posterior, the fit's own (0) among them.
 
     It goes up from ``first`` by ``step`` until all the prior above the last one, at that one's evidence, would hold at most ``tolerance``
@@ -2561,25 +2567,28 @@ def _variance_walk(
     solved = {0.0: fitted}
 
     def shares() -> tuple[F64Array, float, float]:
-        evidences, below = np.array([solved[at] for at in sorted(solved)]).T
+        evidences, log_odds = np.array([solved[at] for at in sorted(solved)]).T
         highest = float(evidences.max())
-        weights = _prior_masses(below) * np.exp(evidences - highest)
+        weights = _prior_masses(log_odds, step) * np.exp(evidences - highest)
         return weights / weights.sum(), highest, float(weights.sum())
 
     def share(prior: float, evidence: float) -> float:
         _weights, highest, total = shares()
         return prior * float(np.exp(evidence - highest)) / total
 
+    def below(log_odds: float) -> float:
+        return heritability_prior(float(_heritability(log_odds)))
+
     at = first
     while (answer := (yield at)) is not None:
         solved[at] = answer
-        if share(1.0 - answer[1], answer[0]) <= tolerance:
+        if share(1.0 - below(answer[1]), answer[0]) <= tolerance:
             break
         at += step
-    if fitted[1] > tolerance and (answer := (yield nothing)) is not None:
+    if below(fitted[1]) > tolerance and (answer := (yield nothing)) is not None:
         none, lowest, at = answer[0], fitted, -step
-        solved[nothing] = none, 0.0
-        while at > nothing and abs(share(lowest[1], lowest[0]) - share(lowest[1], none)) > tolerance:
+        solved[nothing] = none, -np.inf
+        while at > nothing and abs(share(below(lowest[1]), lowest[0]) - share(below(lowest[1]), none)) > tolerance:
             if (answer := (yield at)) is None:
                 break
             solved[at] = lowest = answer
@@ -2608,9 +2617,8 @@ def _average_variances(
     )
     genetic: dict[int, float] = {}
 
-    def below(model: int, at: float, noise: float) -> float:
-        variance = genetic[model] * float(np.exp(at))
-        return heritability_prior(variance / (variance + (noise if main.sites[model] is None else LOGISTIC_VARIANCE)))
+    def log_odds(model: int, at: float, noise: float) -> float:
+        return float(at + np.log(genetic[model] / (noise if main.sites[model] is None else LOGISTIC_VARIANCE)))
 
     walks: dict[int, Generator[float, tuple[float, float] | None, dict[float, float]]] = {}
     asked: dict[int, float] = {}
@@ -2623,9 +2631,11 @@ def _average_variances(
         genetic[model] = float(np.sum(np.exp(log_scale(prior, coefficients) + mean_variance[main.class_index])))
         noise, first = float(main.noise[model]), step
         # A fit at no effect: the first variance above it with any of the prior below.
-        while below(model, first, noise) <= tolerance:
+        while heritability_prior(float(_heritability(log_odds(model, first, noise)))) <= tolerance:
             first += step
-        walks[model] = _variance_walk((float(main.elbo[model]), below(model, 0.0, noise)), min(float(lattice[0] - mean_variance.max()), -step), first, step, tolerance)
+        walks[model] = _variance_walk(
+            (float(main.elbo[model]), log_odds(model, 0.0, noise)), min(float(lattice[0] - mean_variance.max()), -step), first, step, tolerance,
+        )
         asked[model] = next(walks[model])
     while walks:
         running = sorted(walks)
@@ -2640,7 +2650,7 @@ def _average_variances(
             at, answer = asked[model], None
             if model in reached:
                 solved[model][at] = _component(walker, model)
-                answer = float(walker.elbo[model]), below(model, at, float(walker.noise[model]))
+                answer = float(walker.elbo[model]), log_odds(model, at, float(walker.noise[model]))
             else:
                 unresolved[model] += 1
                 refusals.append(f"model {model}: no fixed point with its prior variances times {np.exp(at):.3g}, so the average over them ends before it")
@@ -2655,7 +2665,7 @@ def _average_variances(
     modes = np.ones(main.model_count)
     for model in models:
         others = sorted((share, at) for at, share in shares[model].items() if at != 0.0)
-        spare = tolerance if below(model, 0.0, float(main.noise[model])) > tolerance else 0.0
+        spare = tolerance if heritability_prior(float(_heritability(log_odds(model, 0.0, float(main.noise[model]))))) > tolerance else 0.0
         left_out = int(np.searchsorted(np.cumsum([share for share, _at in others]), spare, side="right"))
         held = shares[model][0.0] + sum(share for share, _at in others[left_out:])
         modes[model] = shares[model][0.0] / held
