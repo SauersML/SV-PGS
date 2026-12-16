@@ -39,6 +39,7 @@ from sv_pgs.binary_likelihood import BernoulliSites, calibrated_shift, covariate
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, StreamedDualSource, _WindowLayout, _host, column_squares
 from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.fit_checkpoint import value_digest
 from sv_pgs.memory_broker import HOST, current_broker, device_pool
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
@@ -3528,7 +3529,7 @@ def _mode_mixture(
             )
     average = [weighted(model) for model in range(count)]
     # What every order's outcome depends on beside its own number: the orders before it follow from this too.
-    begun = (hyperparameters, main.mean, main.noise, tuple(main.residual), chosen, start, orders)
+    begun = None if keep is None else value_digest((hyperparameters, main.mean, main.noise, tuple(main.residual), chosen, start, orders))
 
     def tried(part: str, start_of: Callable[[], dict[str, Any]]) -> tuple[int, ...]:
         """The models solved from one start, their modes admitted; or that outcome as an earlier run kept it (``Kept``)."""
