@@ -12,7 +12,6 @@ from scipy import stats
 
 from all_of_us import report
 from all_of_us.config import PanelInputs, WorkspaceConfig
-from all_of_us.report import report_step
 from sv_pgs import held_out_comparison as comparison, output_tables
 from sv_pgs.config import TraitType
 from sv_pgs.probability_calibration import frozen_gain_influence, paired_frozen_gain, proper_scores
@@ -109,10 +108,10 @@ def _panel_run(tmp_path, monkeypatch, weights, primary_fold=1, asthma_cases=None
     monkeypatch.setattr(report, "read_scores", lambda run: scores)
     panel = PanelInputs.from_mapping({"primary_fold": primary_fold, "weights": weights}, cohort.trait_names, 3)
     run = SimpleNamespace(
-        summary=lambda step: {"quarantined": {}}, budget=SimpleNamespace(host_bytes=1 << 28),
+        summary=lambda step: {"quarantined": {}, "uncertified": {}}, budget=SimpleNamespace(host_bytes=1 << 28),
         config=SimpleNamespace(fold_count=3, calibration_fraction=0.1, panel=panel, seed=7, baselines=lambda: tmp_path / "run" / "baselines"),
     )
-    summary = report_step(run, tmp_path)
+    summary = report.report_step(run, tmp_path)
     with (tmp_path / "panel.tsv").open() as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))
     return summary, rows, cohort, scores
