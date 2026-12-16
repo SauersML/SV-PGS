@@ -1,0 +1,12 @@
+quantity	expected	low	high
+genes with a breaking SV	600	300	1200
+genes with two different breaking SVs	100	40	200
+genes with two different breaking SVs on chromosome 22	3	0	8
+effect of an SV per lost copy in standard deviations	-0.9	-1.3	-0.5
+effect of a small variant per lost copy in standard deviations	-0.5	-0.8	-0.3
+rho of SVs	0.75	0.5	0.9
+rho of SVs without the mean	0.4	0.1	0.7
+rho of small variants	0.6	0.4	0.8
+mean product of two control SNVs of a gene	0	-0.02	0.02
+change of the mean expression per whole gene lost	-0.5	-0.55	-0.4
+change of the mean expression per whole gene gained	0.4	0.3	0.55

@@ -10,6 +10,8 @@ and scoring):
   likelihood (``exact_reml``). Its difference from ``one_gaussian`` is what the engine's inference costs.
 - ``oracle``: the prior the effects were drawn from, given; nothing about it is learned.
 - ``exact_oracle``: that prior without the engine: its exact posterior by Gibbs sampling (``gibbs``), the noise given too.
+- ``svs_given``: the SVs' true prior given, everything else learned as in ``one_density``. For the traits whose truth
+  tells only SVs from other records (``traits.SV_SCENARIOS``).
 - ``full_sparse_start``: ``full`` begun far from its own start, at a density of a few large effects. A fit that has
   converged gives the same answer from both.
 - ``full_near_start``: ``full`` begun at one narrow bell with the variance that ``exact_gaussian`` learns from the same people.
@@ -67,12 +69,11 @@ from sv_pgs.scale_mixture_ep import (
     MixtureHyperparameters,
     OuterFit,
     ScaleMixturePrior,
-    prior_second_moment,
     scale_mixture_prior,
 )
 from sv_pgs.store_converter import overlap_group_first
 
-ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "exact_oracle", "full_sparse_start", "full_near_start")
+ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "exact_oracle", "svs_given", "full_sparse_start", "full_near_start")
 SPARSE_SHARE = 0.01
 """``full_sparse_start``: the share of records that hold all but 1% of the prior variance."""
 NEAR_WIDTH = 0.5
@@ -219,6 +220,51 @@ def near_start(prior: ScaleMixturePrior, total: float) -> MixtureHyperparameters
 
 
 @contextlib.contextmanager
+def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[None]:
+    """The engine with the density of its class 1, the SVs, held at the true one: a share ``causal`` has an effect, whose log
+    variance on the standardized genotype is ``log_effect`` for each member. Class 0 is learned as if it were the only one.
+
+    The held density stands on two nodes: the lowest, where the kernel is flat and so no effect is seen, and the one nearest
+    to the SVs' variances, which their offsets then meet exactly. The coefficients don't reach it: its rows of the
+    coefficient map are zero, so no gradient, curvature or penalty of the SVs' class moves anything."""
+    built, parts, lines = scale_mixture_prior, scale_mixture_ep._density_and_scale, scale_mixture_ep._lines
+    line_start: list[np.ndarray | None] = [None]
+
+    def effect_node(nodes: np.ndarray, offset: np.ndarray, svs: np.ndarray) -> int:
+        return int(np.argmin(np.abs(nodes - np.median(log_effect()[svs] - offset[svs]))))
+
+    def prior_with_svs(*, class_index, log_variance_offset, nodes, **design) -> ScaleMixturePrior:
+        svs, nodes = class_index == 1, np.asarray(nodes)
+        node = nodes[effect_node(nodes, log_variance_offset, svs)]
+        prior = built(class_index=class_index, log_variance_offset=np.where(svs, log_effect() - node, log_variance_offset), nodes=nodes, **design)
+        reach = prior.coefficient_map.copy()
+        reach[prior.grid_size : 2 * prior.grid_size] = 0.0
+        return replace(prior, coefficient_map=reach)
+
+    def density_and_scale(prior: ScaleMixturePrior, coefficients: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        density, scale = parts(prior, coefficients)
+        if line_start[0] is None or coefficients is line_start[0]:  # a line's direction moves nothing of the held density
+            density = density.copy()
+            density[1] = np.log(1e-200)
+            density[1, effect_node(prior.log_variance_grid, prior.log_variance_offset, prior.class_index == 1)] = np.log(causal)
+            density[1, 0] = np.log1p(-causal)
+        return density, scale
+
+    def lines_from(prior: ScaleMixturePrior, log_smoothing: np.ndarray, origin: np.ndarray, *rest):
+        line_start[0] = origin
+        try:
+            return lines(prior, log_smoothing, origin, *rest)
+        finally:
+            line_start[0] = None
+
+    with (
+        replaced(stage2_wiring, scale_mixture_prior=prior_with_svs), replaced(scale_mixture_ep, _density_and_scale=density_and_scale),
+        replaced(scale_mixture_ep, required=False, scale_mixture_prior=prior_with_svs, _lines=lines_from),
+    ):
+        yield
+
+
+@contextlib.contextmanager
 def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, near: float | None = None) -> Iterator[None]:
     """The engine with ``arm``'s prior in place of the production one. ``near``: the summed prior variance of ``full_near_start``."""
     if arm == "full":
@@ -246,6 +292,14 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, ne
     def no_annotations(annotations, _legends, *, class_index, **_options) -> AnnotationDesign:
         members["rows"] = np.asarray(annotations[RECORD]).astype(np.int64)
         return AnnotationDesign(design=np.zeros((class_index.shape[0], 0)), groups=(), names=())
+
+    if arm == "svs_given":
+        def log_effect() -> np.ndarray:
+            return members["log_variance"] + np.log(quality[members["rows"]]) + truth["log_scale"][members["rows"]] + truth["nodes"][-1]
+
+        with replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations), svs_given(log_effect, float(truth["weights"][1, -1])):
+            yield
+        return
 
     def simple_prior(*, class_index, log_variance_offset, nodes, floor, top, **_design) -> ScaleMixturePrior:
         if arm == "one_gaussian":
@@ -435,8 +489,10 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
         annotations[RECORD] = np.arange(cohort.quality.size, dtype=np.float64)
     codes = {variant_class.value: index for index, variant_class in enumerate(VARIANT_CLASSES)}
     classes = np.array([codes[name] for name in cohort.table["class_names"]], dtype=np.uint8)
-    if arm in ("one_density", "one_gaussian"):
+    if arm in ("one_density", "one_gaussian", "svs_given"):
         classes[:] = codes[VariantClass.SNV.value]
+    if arm == "svs_given":
+        classes[truth["class_index"] == 1] = codes[VariantClass.DELETION.value]  # any other class: they are the only ones in it
     captured: list[tuple] = []
     production_scoring = stage2_wiring.scoring_models
 
@@ -469,9 +525,14 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
         scoring = fitted.scoring[index]
         # The prior each model was finished on; a fit that failed has none and is scored as no genetic effect.
         prior = next((prior for learned, prior in reversed(captured) if any(item is fitted.hyperparameters[index] for item in learned)), None)
+        law = scoring.posterior_draws
         results.append({
             "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
-            "prior_variance": None if prior is None else prior_second_moment(prior, fitted.hyperparameters[index]),
+            "prior_variance": None if prior is None else np.exp(law.log_scale) * (np.exp(law.log_density) @ np.exp(law.log_variance_grid))[law.class_index],
+            "prior": None if prior is None else {
+                "class_index": law.class_index, "log_scale": law.log_scale, "log_density": law.log_density, "nodes": law.log_variance_grid,
+                "rows": np.asarray(scoring.store_rows), "deviation": np.abs(np.asarray(scoring.signed_scales)) / CODES_PER_DOSAGE, "noise": float(fitted.noise_variance[index]),
+            },
             "posterior_squares": posterior_squares(scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)),
             "scores": None if prior is None else engine_scores(scoring, cohort),
             "meta": {
@@ -753,11 +814,13 @@ def main() -> None:
         return
     if args.arm.startswith("exact") and any(name.startswith("binary") for name in args.scenarios):
         parser.error(f"{args.arm} is a linear model: it takes no binary scenario")
+    if args.arm == "svs_given" and not set(args.scenarios) <= set(traits.SV_SCENARIOS) - {"sv_0"}:
+        parser.error(f"svs_given takes only {', '.join(name for name in traits.SV_SCENARIOS if name != 'sv_0')}: the truth of the others has no class of SVs with effects")
     cohort = Cohort.open(args.cohort, args.measurement, args.train, args.train_group)
-    # The oracle's prior is one scenario's at one heritability. The engine fits every binary trait alone.
+    # A given prior is one scenario's at one heritability. The engine fits every binary trait alone.
     binary = [name for name in args.scenarios if name.startswith("binary")]
     linear = [name for name in args.scenarios if name not in binary]
-    together = [([name], [value]) for name in linear for value in args.heritabilities] if args.arm == "oracle" else [(linear, args.heritabilities)] if linear else []
+    together = [([name], [value]) for name in linear for value in args.heritabilities] if args.arm in ("oracle", "svs_given") else [(linear, args.heritabilities)] if linear else []
     each = [scenario_folders(args.cohort, *pair, args.seeds) for pair in together]
     if args.arm in ("exact_oracle", "full_near_start"):  # one trait's prior, one trait's start
         each = [[folder] for folders in each for folder in folders]
@@ -769,6 +832,8 @@ def main() -> None:
             out.mkdir(parents=True, exist_ok=True)
             if result["scores"] is not None:
                 np.save(out / "scores.npy", result["scores"][0][:, 0])
+                if "prior" in result:
+                    np.savez(out / "prior.npz", **result["prior"])
             (out / "result.json").write_text(json.dumps(record, indent=1))
             print(json.dumps({name: record[name] for name in ("arm", "scenario", "train_count", "r2", "slope", "coverage", "converged", "stages", "untried", "unresolved", "weights", "score_sd", "fit_seconds", "learning_seconds", "peak_rss_gb") if name in record}), flush=True)
 
