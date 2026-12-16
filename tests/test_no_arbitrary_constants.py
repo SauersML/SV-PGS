@@ -78,6 +78,15 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('workspace_pipeline.py', 'JACKKNIFE_BLOCKS'): ('spec', frozenset({200}), "LD score regression's 200-block jackknife (Bulik-Sullivan et al. 2015, Nat Genet 47:291)"),
     ('workspace_pipeline.py', 'FREQUENCY_EDGES'): ('definitional', frozenset({0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2}), 'minor allele frequency display bins of the effects summary at 1-2-5 steps per decade up to 0.5, never a fit input'),
     ('workspace_pipeline.py', 'STACKING_SPLITS'): ('spec', frozenset({5}), 'five-fold cross-fitting of the stacking weights, as in Hastie, Tibshirani and Friedman, The Elements of Statistical Learning (2009), section 7.10.1'),
+    ('host_kernels.py', '_LINE'): ('spec', frozenset({8}), 'bytes in a 64-bit word, and float64 values in a 64-byte cache line'),
+    ('host_kernels.py', '_block_side'): ('derived', frozenset({1024, 18}), 'bytes per KiB, the unit of sysfs cache sizes; 2^18 bytes, a small second-level cache, where none is listed: it changes the time alone'),
+    ('host_kernels.py', '_count_carriers'): ('definitional', frozenset({127, -127}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
+    ('host_kernels.py', '_carriers'): ('definitional', frozenset({127, 0x7F7F7F7F7F7F7F7F, 0x8181818181818181}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127; eight of one in a word'),
+    ('host_kernels.py', '_combine'): ('definitional', frozenset({4}), 'rows its unrolled loop body names (v0 to v3); it orders the terms of a sum and changes nothing else'),
+    ('host_kernels.py', '_back'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
+    ('host_kernels.py', '_forward'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
+    ('host_kernels.py', 'HostCodes.listed'): ('derived', frozenset({4}), 'about the break-even of a product with X transposed on an EPYC 7763: listing the variants with a quarter to a half of the samples as carriers too was slower up to 27 columns and level at 120; it changes the time alone'),
+    ('host_kernels.py', 'HostCodes.__init__'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
     ('code_products.py', 'DIGIT_BITS'): ('derived', frozenset({7}), 'the widest balanced digit that fits int8 with room for the sign'),
     ('code_products.py', 'OPERAND_DIGITS'): ('derived', frozenset({8}), '7 x 8 - 2 >= 53 fp64 mantissa bits (math-epeb)'),
     ('code_products.py', 'INT32_EXACT_DIGIT_ROWS'): ('definitional', frozenset({31}), 'int32 range 2^31 - 1'),
@@ -90,7 +99,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('code_products.py', 'CodeBlockTile._digit_products'): ('derived', frozenset({4}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
     ('code_products.py', 'CodeBlockTile._codes_times_operand'): ('derived', frozenset({3}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
     ('code_products.py', 'CodeBlockTile._squared_codes_times_operand'): ('derived', frozenset({4, 3}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
-    ('code_products.py', 'CodeBlockTile._codes_times_weighted_codes'): ('derived', frozenset({3}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
     ('cohort.py', 'SECOND_DEGREE_KINSHIP'): ('spec', frozenset({-3.5}), 'KING second-degree kinship bound 2^-3.5 (Manichaikul et al. 2010, Table 1)'),
     ('compute_budget.py', '_CGROUP_V1_UNLIMITED'): ('spec', frozenset({63}), 'Linux PAGE_COUNTER_MAX, (2^63 - 1) rounded down to a page (include/linux/page_counter.h)'),
     ('compute_budget.py', '_detect_available_host_ram_bytes'): ('unit', frozenset({1024}), '/proc/meminfo reports kB'),
@@ -379,6 +387,8 @@ def _literals() -> list[tuple[str, int, str, object]]:
     for path in _scanned_modules():
         finder = _LiteralFinder()
         finder.visit(ast.parse(path.read_text()))
+        shared = finder.found and any(module == path.name for module, *_ in rows)
+        assert not shared, f"two modules named {path.name} hold constants, and the tables tell modules apart by file name only"
         rows.extend((path.name, line, symbol, value) for line, symbol, value in finder.found)
     return rows
 

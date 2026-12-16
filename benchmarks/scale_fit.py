@@ -107,7 +107,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
 
         for owner, names in (
             (BandFactor, ("__init__", "solve")),
-            (CodeBlockTile, ("matmat", "accumulate_matmat", "rmatmat", "weighted_column_squares", "weighted_gram")),
+            (CodeBlockTile, ("matmat", "accumulate_matmat", "rmatmat", "weighted_column_squares")),
         ):
             for name in names:
                 setattr(owner, name, threaded(getattr(owner, name)))

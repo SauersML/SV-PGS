@@ -14,7 +14,9 @@ their processes have no meaningful address-space budget.
 The child runs single-threaded with one glibc arena and a fixed mmap threshold, so that its address space
 is the computation's own: no per-thread BLAS buffers, thread stacks or malloc arenas, and no heap growth
 from glibc raising its mmap threshold after a large free. Its first GEMM runs before the baseline is taken,
-large enough to leave OpenBLAS's small-matrix path, so BLAS's working buffer is part of the baseline.
+large enough to leave OpenBLAS's small-matrix path, so BLAS's working buffer is part of the baseline. A function
+that runs a compiled kernel is called once before the baseline too (``warmup``): the compiler's own address space
+is no part of a product's plan.
 
 The limit also allows the allocators' own granularity, which a small allocation can cost in address space
 even when the computation's plan is exact: one CPython object arena, one glibc heap top pad and one page.
@@ -44,7 +46,7 @@ _CHILD = r"""
 import pickle, resource, sys, traceback
 payload_path, result_path = sys.argv[1], sys.argv[2]
 with open(payload_path, "rb") as handle:
-    search_path, module_name, qualified_name, args, kwargs, working_bytes, warmup_side = pickle.load(handle)
+    search_path, module_name, qualified_name, args, kwargs, working_bytes, warmup_side, warmup = pickle.load(handle)
 sys.path[:0] = search_path
 import importlib
 import numpy as np
@@ -53,6 +55,8 @@ for part in qualified_name.split("."):
     function = getattr(function, part)
 # BLAS allocates its working buffer on its first blocked GEMM; do one before the baseline.
 np.ones((warmup_side, warmup_side)) @ np.ones((warmup_side, warmup_side))
+if warmup is not None:
+    function(*warmup)
 with open("/proc/self/status", encoding="ascii") as status:
     baseline = next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
@@ -72,12 +76,15 @@ with open(result_path, "wb") as handle:
 """
 
 
-def run_within_budget(function: Callable[..., Any], *args: Any, working_bytes: int, **kwargs: Any) -> Any:
+def run_within_budget(
+    function: Callable[..., Any], *args: Any, working_bytes: int, warmup: tuple[Any, ...] | None = None, **kwargs: Any
+) -> Any:
     """``function(*args, **kwargs)`` in a child whose address space may grow by at most ``working_bytes`` (plus
     the allocators' granularity).
 
     ``function`` must be importable by module and qualified name, and its arguments and result picklable.
-    Arguments are loaded before the limit is set, so they are not charged to the budget. An exception other
+    Arguments are loaded before the limit is set, so they are not charged to the budget, and neither is a call of
+    ``function(*warmup)``, which loads its compiled kernels. An exception other
     than MemoryError is raised again here. A MemoryError fails the test: the computation reserved address
     space past the budget it plans with.
     """
@@ -99,7 +106,7 @@ def run_within_budget(function: Callable[..., Any], *args: Any, working_bytes: i
         result_path = Path(directory) / "result.pickle"
         with payload_path.open("wb") as handle:
             pickle.dump(
-                (list(sys.path), function.__module__, function.__qualname__, args, kwargs, allowed, _BLAS_WARMUP_SIDE), handle
+                (list(sys.path), function.__module__, function.__qualname__, args, kwargs, allowed, _BLAS_WARMUP_SIDE, warmup), handle
             )
         completed = subprocess.run(
             [sys.executable, "-c", _CHILD, str(payload_path), str(result_path)],
