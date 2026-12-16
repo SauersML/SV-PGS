@@ -4426,6 +4426,21 @@ class Course:
     fell: float = 0.0
 
 
+@dataclass
+class Course:
+    """What one model's fit has been through, over every stage and every fit it was continued from: ``open``, which stages
+    ended without meeting their criterion, and why; by their names, the penalty weights a plan was free to move
+    (``tried``) and those whose planned release was taken back (``refused``), which the outer loop writes as it goes, so
+    a loop that raises leaves them; and ``fell``, the most a stage ended below an earlier place of its own
+    (``OuterFit.fell``). A plan tries a weight at infinity at the middle of its range only (``_maximize_evidence``), so a
+    weight tried in vain can still have an optimum. On another lattice a weight is another weight, not tried yet."""
+
+    open: list[str] = field(default_factory=list)
+    tried: set[str] = field(default_factory=set)
+    refused: set[str] = field(default_factory=set)
+    fell: float = 0.0
+
+
 @dataclass(frozen=True)
 class OuterFit:
     """One model's empirical Bayes: the learned hyperparameters, and what its last check found (``fit_hyperparameters``).

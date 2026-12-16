@@ -70,6 +70,29 @@ def test_a_mandatory_lease_evicts_idle_caches_newest_first_and_never_one_in_use(
     assert broker.held(HOST) == 100
 
 
+def test_a_kept_block_is_charged_once_and_stays_charged_while_it_is_read():
+    broker = MemoryBroker({HOST: 100})
+    cache: dict[str, np.ndarray] = {}
+
+    def read(name: str) -> np.ndarray:
+        lease = broker.reserve(HOST, 50, name)
+        values = np.empty(50, dtype=np.uint8)
+        lease.release_with(values)
+        cache[name] = values
+        lease.keep(lambda: cache.pop(name))
+        return values
+
+    read("first")
+    second = read("second")
+    assert broker.held(HOST) == broker.reclaimable(HOST) == 100
+    room = broker.reserve(HOST, 50, "both are evicted, and only the first one's bytes are free")
+    assert not cache and broker.held(HOST) == 100 and broker.reclaimable(HOST) == 0
+    room.release()
+    assert broker.held(HOST) == 50
+    del second
+    assert broker.held(HOST) == 0
+
+
 class _Refused(Exception):
     pass
 

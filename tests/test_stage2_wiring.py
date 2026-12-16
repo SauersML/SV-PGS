@@ -552,8 +552,11 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
     def refusing(**arguments):
         on_band = arguments["band"] is not None
         if "starts" in arguments:
-            # A lattice check's refit, continued from a fit that had its start.
+            # Continued from a fit that had its start: on the samples after the band, or after a lattice check. A band fit's
+            # curvature keeps the band's factor there.
+            assert (arguments["solver_band"] is not None) == (refused == "joint")
             return engine(**arguments)
+        assert arguments["solver_band"] is arguments["band"]
         calls.append((arguments["gaussian"].model_count, on_band))
         if on_band and (refused == "every" or arguments["gaussian"].model_count > 1):
             raise FloatingPointError("a starting point has no certified fixed point (stub)")
