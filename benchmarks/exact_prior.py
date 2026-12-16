@@ -869,72 +869,105 @@ def distinct(distance: np.ndarray, bound: np.ndarray) -> list[int]:
     return held
 
 
+def weighed_solutions(problem: Problem, values: MixtureHyperparameters) -> dict:
+    """Under one prior: the accuracy of a single mean-field solution and of mixtures over the solutions reached from zero,
+    from the ridge posterior and from zero in random orders. "together" weighs whole solutions by exp(bound) over all
+    blocks, as the engine does; "by_block" weighs each block's own solutions; "by_block_corrected" adds the linear response
+    to each solution's bound. The blocks here are independent, so a block's solutions and their weights do not depend on
+    the other blocks'. On a genome they do, across block borders."""
+    blocks, count = range(len(problem.grams)), problem.class_index.size
+    dense = [solve(gram, score, np.full(score.size, (1.0 - problem.noise) / count), problem.noise)[0] for gram, score in zip(problem.grams, problem.scores)]
+    log_density = np.ascontiguousarray(class_log_density(problem.prior, values.coefficients))
+    log_node_variance = log_scale(problem.prior, values.coefficients)[:, None] + problem.prior.log_variance_grid[None, :]
+
+    def one(job):
+        block, index = job
+        size = problem.scores[block].size
+        order = np.random.default_rng([block, index]).permutation(size) if index > 1 else np.arange(size)
+        return solution(problem, block, order, dense[block] if index == 1 else np.zeros(size), log_density, log_node_variance)
+
+    starts = ORDERS + 2
+    solved = list(problem.pool.map(one, [(block, index) for block in blocks for index in range(starts)]))
+    solved = [solved[block * starts:(block + 1) * starts] for block in blocks]
+    means = [np.array([part[0] for part in block]) for block in solved]
+    bound, response = (np.array([[part[place] for part in block] for block in solved]) for place in (1, 2))
+    distance = []
+    for gram, mean in zip(problem.grams, means):
+        inner = mean @ gram @ mean.T / problem.noise
+        distance.append(np.diag(inner)[:, None] + np.diag(inner)[None, :] - 2.0 * inner)
+
+    def average(values, kept) -> np.ndarray:
+        return np.exp(values[kept] - logsumexp(values[kept]))
+
+    whole = bound.sum(axis=0)
+    kept, top = distinct(sum(distance), whole), int(np.argmax(whole))
+    share = average(whole, kept)
+
+    def counting(weights) -> float:
+        return 1.0 / float(np.sum(np.square(weights)))
+
+    by_block = [distinct(apart, values) for apart, values in zip(distance, bound)]
+    corrected = [values + further if np.any(np.isfinite(further[held])) else values for values, further, held in zip(bound, response, by_block)]
+    scores = {
+        "first": np.concatenate([mean[0] for mean in means]), "best_whole": np.concatenate([mean[top] for mean in means]),
+        "together": np.concatenate([share @ mean[kept] for mean in means]),
+        "by_block": np.concatenate([average(values, held) @ mean[held] for values, held, mean in zip(bound, by_block, means)]),
+        "by_block_corrected": np.concatenate([average(values, held) @ mean[held] for values, held, mean in zip(corrected, by_block, means)]),
+    }
+    return {
+        **{label: {"r2_slope": problem.accuracy(mean), "error_by_block": rounded(problem.errors(mean))} for label, mean in scores.items()},
+        "whole_solutions": len(kept), "solutions_by_block": [len(held) for held in by_block], "solutions_that_count": {
+            "together": counting(share), **{label: rounded(counting(average(values, held)) for values, held in zip(evidence, by_block))
+                                            for label, evidence in (("by_block", bound), ("by_block_corrected", corrected))}},
+        "indefinite_solutions": sum(int(np.sum(~np.isfinite(further[held]))) for further, held in zip(response, by_block)),
+        "evidence": {
+            "first": float(bound[:, 0].sum()), "best_whole": float(whole[top]), "best_by_block": float(bound.max(axis=1).sum()),
+            "by_block": float(sum(logsumexp(values[held]) for values, held in zip(bound, by_block))),
+            "by_block_corrected": float(sum(logsumexp(values[held]) for values, held in zip(corrected, by_block)))},
+    }
+
+
 def mixtures(problem: Problem, rows: dict) -> dict:
-    """For every prior that an earlier run printed: the accuracy of a single mean-field solution and of mixtures over the
-    solutions reached from zero, from the ridge posterior and from zero in random orders. "together" weighs whole solutions
-    by exp(bound) over all blocks, as the engine does; "by_block" weighs each block's own solutions; "by_block_corrected"
-    adds the linear response to each solution's bound. The blocks here are independent, so a block's solutions and their
-    weights do not depend on the other blocks'. On a genome they do, across block borders."""
+    """``weighed_solutions`` for every prior that an earlier run printed, beside its exact posterior."""
     family, again = SHAPES[rows.get("shape", "one")](problem), ridge(problem)["ridge"]["exact_evidence"]
     if abs(again - rows["ridge"]["exact_evidence"]) > 1e-6 * abs(again):
         return {"NOT_USABLE": f"these are other data: ridge's log evidence is {again:.6f} and was {rows['ridge']['exact_evidence']:.6f}"}
-    blocks, count = range(len(problem.grams)), problem.class_index.size
-    dense = [solve(gram, score, np.full(score.size, (1.0 - problem.noise) / count), problem.noise)[0] for gram, score in zip(problem.grams, problem.scores)]
+    return {name: {"exact_r2_slope": row["exact_r2_slope"], "single_r2_slope_before": row.get("own_r2_slope"), "exact_evidence": row["exact_evidence"],
+                   **weighed_solutions(problem, family.hyperparameters(np.array(row["parameters"])))}
+            for name, row in rows.items() if isinstance(row, dict) and "parameters" in row}
+
+
+def by_posterior(problem: Problem, sweeps: int, shape: str) -> dict:
+    """What the posterior's approximation costs, apart from the choice of the prior: one mean-field solution and mixtures of
+    them against the exact posterior, under the prior that the bound learns and under the true one."""
+    family = SHAPES[shape](problem)
+    _notes, parameters = learn(problem, family, "bound", family.starts(np.log((1.0 - problem.noise) / problem.class_index.shape[0])))
     found = {}
-    for name, row in rows.items():
-        if not (isinstance(row, dict) and "parameters" in row):
-            continue
-        values = family.hyperparameters(np.array(row["parameters"]))
-        log_density = np.ascontiguousarray(class_log_density(problem.prior, values.coefficients))
-        log_node_variance = log_scale(problem.prior, values.coefficients)[:, None] + problem.prior.log_variance_grid[None, :]
-
-        def one(job):
-            block, index = job
-            size = problem.scores[block].size
-            order = np.random.default_rng([block, index]).permutation(size) if index > 1 else np.arange(size)
-            return solution(problem, block, order, dense[block] if index == 1 else np.zeros(size), log_density, log_node_variance)
-
-        starts = ORDERS + 2
-        solved = list(problem.pool.map(one, [(block, index) for block in blocks for index in range(starts)]))
-        solved = [solved[block * starts:(block + 1) * starts] for block in blocks]
-        means = [np.array([part[0] for part in block]) for block in solved]
-        bound, response = (np.array([[part[place] for part in block] for block in solved]) for place in (1, 2))
-        distance = []
-        for gram, mean in zip(problem.grams, means):
-            inner = mean @ gram @ mean.T / problem.noise
-            distance.append(np.diag(inner)[:, None] + np.diag(inner)[None, :] - 2.0 * inner)
-
-        def average(values, kept) -> np.ndarray:
-            return np.exp(values[kept] - logsumexp(values[kept]))
-
-        whole = bound.sum(axis=0)
-        kept, top = distinct(sum(distance), whole), int(np.argmax(whole))
-        share = average(whole, kept)
-
-        def counting(weights) -> float:
-            return 1.0 / float(np.sum(np.square(weights)))
-
-        by_block = [distinct(apart, values) for apart, values in zip(distance, bound)]
-        corrected = [values + further if np.any(np.isfinite(further[held])) else values for values, further, held in zip(bound, response, by_block)]
-        scores = {
-            "first": np.concatenate([mean[0] for mean in means]), "best_whole": np.concatenate([mean[top] for mean in means]),
-            "together": np.concatenate([share @ mean[kept] for mean in means]),
-            "by_block": np.concatenate([average(values, held) @ mean[held] for values, held, mean in zip(bound, by_block, means)]),
-            "by_block_corrected": np.concatenate([average(values, held) @ mean[held] for values, held, mean in zip(corrected, by_block, means)]),
-        }
-        found[name] = {
-            "exact_r2_slope": row["exact_r2_slope"], "single_r2_slope_before": row.get("own_r2_slope"),
-            **{label: {"r2_slope": problem.accuracy(mean), "error_by_block": rounded(problem.errors(mean))} for label, mean in scores.items()},
-            "whole_solutions": len(kept), "solutions_by_block": [len(held) for held in by_block], "solutions_that_count": {
-                "together": counting(share), **{label: rounded(counting(average(values, held)) for values, held in zip(evidence, by_block))
-                                                for label, evidence in (("by_block", bound), ("by_block_corrected", corrected))}},
-            "indefinite_solutions": sum(int(np.sum(~np.isfinite(further[held]))) for further, held in zip(response, by_block)),
-            "exact_evidence": row["exact_evidence"], "evidence": {
-                "first": float(bound[:, 0].sum()), "best_whole": float(whole[top]), "best_by_block": float(bound.max(axis=1).sum()),
-                "by_block": float(sum(logsumexp(values[held]) for values, held in zip(bound, by_block))),
-                "by_block_corrected": float(sum(logsumexp(values[held]) for values, held in zip(corrected, by_block)))},
-        }
+    for name, values in (("bound", family.hyperparameters(parameters)), ("true_prior", problem.true_density)):
+        mean, errors = problem.posterior(values, sweeps, 601)
+        found[name] = {"exact_r2_slope": problem.accuracy(mean), "exact_error_real_and_claimed": errors, "exact_error_by_block": rounded(problem.errors(mean)),
+                       **problem.summary(values), **weighed_solutions(problem, values)}
     return found
+
+
+def posterior_table(found: dict[tuple, list[dict]]) -> str:
+    """Over the traits of each kind and over all: r2 lost by one solution against the exact posterior, and gained by weighing
+    each block's own solutions instead of whole ones, with the standard error of the mean and the extremes."""
+    def shown(values) -> str:
+        values = np.array(values)
+        return f"{values.mean():+.4f} ({values.std(ddof=1) / np.sqrt(values.size) if values.size > 1 else np.nan:.4f}), {values.min():+.4f} to {values.max():+.4f}"
+
+    lines, pairs = [], {"exact less one solution": ("exact", "first"), "by block less whole": ("by_block", "together"), "exact less by block": ("exact", "by_block")}
+    for prior in ("bound", "true_prior"):
+        everything = {label: [] for label in pairs}
+        for kind, traits in found.items():
+            r2 = [{label: row[prior][label]["r2_slope"][0] for label in ("first", "together", "by_block")} | {"exact": row[prior]["exact_r2_slope"][0]} for row in traits]
+            differences = {label: [row[more] - row[less] for row in r2] for label, (more, less) in pairs.items()}
+            for label, values in differences.items():
+                everything[label] += values
+            lines.append(f"POSTERIORS {kind}, {prior}, {len(traits)} traits: " + "; ".join(f"{label} {shown(values)}" for label, values in differences.items()))
+        lines.append(f"POSTERIORS every kind, {prior}: " + "; ".join(f"{label} {shown(values)}" for label, values in everything.items()))
+    return "\n".join(lines)
 
 
 def compact_mixtures(setting, found: dict) -> str:
@@ -948,7 +981,8 @@ def compact_mixtures(setting, found: dict) -> str:
         lines.append(f"    solutions that count, 1 / sum of squared weights: together {count['together']:.2f} of {row['whole_solutions']}; by block, median and range: "
                      + ", ".join(f"{label} {np.median(count[label]):.2f} ({min(count[label]):.2f} to {max(count[label]):.2f})" for label in ("by_block", "by_block_corrected"))
                      + f" of {np.median(row['solutions_by_block']):.0f} ({min(row['solutions_by_block'])} to {max(row['solutions_by_block'])})")
-        lines.append("    log evidence less the exact one: " + ", ".join(f"{label} {value - row['exact_evidence'][0]:.2f}" for label, value in row["evidence"].items()))
+        if "exact_evidence" in row:
+            lines.append("    log evidence less the exact one: " + ", ".join(f"{label} {value - row['exact_evidence'][0]:.2f}" for label, value in row["evidence"].items()))
     return "\n".join(lines)
 
 
@@ -1195,7 +1229,7 @@ def compact(setting, rows: dict) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--part", choices=["fixed", "solutions", "learned", "again", "add", "mixture", "engine"], required=True)
+    parser.add_argument("--part", choices=["fixed", "solutions", "posterior", "learned", "again", "add", "mixture", "engine"], required=True)
     parser.add_argument("--results", help="for ``again``, ``add``, ``mixture`` and ``engine``: the log of a ``learned`` run with the same blocks and records")
     parser.add_argument("--people", type=int, nargs="+", default=[100_000, 20_000])
     parser.add_argument("--blocks", type=int, default=32)
@@ -1261,6 +1295,7 @@ def main() -> None:
                     found = engine_prior(problem, SHAPES[rows.get("shape", "one")](problem).hyperparameters(np.array(rows["exact"]["parameters"])), arguments.sweeps)
                     print("ENGINE", json.dumps({"setting": setting, "engine": found}, default=float), flush=True)
             return
+        by_kind: dict[tuple, list[dict]] = {}
         for setting in [setting for setting in added + settings if setting not in finished]:
             print("\n####", setting, flush=True)
             if arguments.part == "fixed":
@@ -1269,6 +1304,12 @@ def main() -> None:
                 found = by_solutions(problem_of(setting), arguments.sweeps)
                 print("BY_SOLUTIONS", json.dumps({"setting": setting, **found}, default=float), flush=True)
                 print(compact_solutions(setting, found), flush=True)
+            elif arguments.part == "posterior":
+                found = by_posterior(problem_of(setting), arguments.sweeps, arguments.shape)
+                print("BY_POSTERIOR", json.dumps({"setting": setting, "shape": arguments.shape, **found}, default=float), flush=True)
+                print(compact_mixtures(setting, found), flush=True)
+                by_kind.setdefault(setting[1:], []).append(found)
+                print(posterior_table(by_kind), flush=True)
             else:
                 rows = learned_prior(problem_of(setting), arguments.sweeps, arguments.newton_steps, None, arguments.shape, arguments.evidences)
                 show(setting, rows)
