@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.full_data_fit import block_grams, covariate_residual_variance, fit_full_data, stage0_lattice
+from sv_pgs.full_data_fit import covariate_residual_variance, fit_full_data, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.gram_space import GramBand, pass_costs
 from tests.dense_sweep import sweep as sample_sweep
@@ -186,13 +186,11 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     sample_space = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     band = GramBand(statistics, 1 << 22)
     exact_space = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     sample_seconds, gram_seconds = pass_costs(band, source, np)
     assert sample_seconds > 0.0 and gram_seconds > 0.0
