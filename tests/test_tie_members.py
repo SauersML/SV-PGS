@@ -2,29 +2,10 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from sv_pgs.data import TieMap
-from sv_pgs.tie_members import TieGroups, group_sites, member_draws, member_moments, tied_groups
-
-
-def test_tied_members_preserve_group_and_member_order_with_gaps_and_mutation():
-    groups = np.array([7, 2, 7, 0, 2, 9, 7, 4], dtype=np.int64)
-    ties = TieGroups(groups, np.ones(groups.size), 11)
-    expected = [[1, 4], [0, 2, 6]]
-    assert [members.tolist() for members in tied_groups(ties)] == expected
-    groups[4] = 9
-    assert [members.tolist() for members in tied_groups(ties)] == [[0, 2, 6], [4, 5]]
-
-
-def test_tied_members_match_direct_membership_for_sparse_and_dense_ties():
-    generator = np.random.default_rng(408)
-    for group_count, members in ((0, 0), (100, 100), (100, 120), (3, 200)):
-        groups = (generator.permutation(group_count) if members == group_count else
-                  generator.integers(group_count, size=members))
-        ties = TieGroups(groups, np.ones(members), group_count)
-        expected = [np.flatnonzero(groups == group).tolist() for group in range(group_count)
-                    if np.count_nonzero(groups == group) > 1]
-        assert [indices.tolist() for indices in tied_groups(ties)] == expected
+from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_draws, member_moments
 
 
 def _problem(seed: int):
@@ -47,40 +28,76 @@ def _posterior(design, precision, shift, target):
     return covariance @ (design.T @ target + shift), covariance
 
 
-def test_the_grouped_solve_and_conditioning_give_the_dense_member_posterior():
-    reduced, members, group, sign, precision, shift, target = _problem(3)
-    ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])
-    dense_mean, dense_covariance = _posterior(members, precision, shift, target)
-    group_precision, group_shift = group_sites(ties, precision, shift)
-    reduced_mean, reduced_covariance = _posterior(reduced, group_precision, group_shift, target)
-    mean, variance = member_moments(ties, precision, shift, reduced_mean, np.diag(reduced_covariance))
-    np.testing.assert_allclose(mean, dense_mean, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(variance, np.diag(dense_covariance), rtol=1e-10, atol=1e-12)
-    # Several models at once (columns).
-    both = member_moments(ties, np.column_stack([precision, precision]), np.column_stack([shift, shift]),
-                          np.column_stack([reduced_mean, reduced_mean]), np.column_stack([np.diag(reduced_covariance)] * 2))
-    np.testing.assert_allclose(both[0][:, 1], dense_mean, rtol=1e-10, atol=1e-12)
+def _split_sites():
+    """The problem's sites, and the hard ones: a flat member, nearly flat ones, and a negative one that stays proper."""
+    _reduced, _members, _group, _sign, precision, shift, _target = _problem(3)
+    for changes in ({}, {1: 0.0}, {3: 0.0}, {2: 1e-13}, {3: -1e-14, 1: 1e-9}, {4: -0.05}):
+        sites = precision.copy()
+        sites[list(changes)] = list(changes.values())
+        yield sites, shift
 
 
-def test_member_draws_sum_to_their_groups_and_have_the_member_covariance():
-    reduced, members, group, sign, precision, shift, target = _problem(5)
+@pytest.mark.parametrize("sites, shift", _split_sites())
+def test_the_grouped_solve_and_conditioning_give_the_dense_member_posterior(sites, shift):
+    reduced, members, group, sign, _precision, _shift, target = _problem(3)
     ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])
-    dense_mean, dense_covariance = _posterior(members, precision, shift, target)
-    group_precision, group_shift = group_sites(ties, precision, shift)
-    reduced_mean, reduced_covariance = _posterior(reduced, group_precision, group_shift, target)
+    dense_mean, dense_covariance = _posterior(members, sites, shift, target)
+    # Two models at once (columns): these sites, and the plain ones.
+    precision, shifts = np.column_stack([sites, _problem(3)[4]]), np.column_stack([shift, shift])
+    group_precision, group_shift = group_sites(ties, precision, shifts)
+    solved = [_posterior(reduced, group_precision[:, model], group_shift[:, model], target) for model in range(2)]
+    mean, variance = member_moments(
+        ties, precision, shifts, np.column_stack([mean for mean, _covariance in solved]), np.column_stack([np.diag(covariance) for _mean, covariance in solved])
+    )
+    np.testing.assert_allclose(mean[:, 0], dense_mean, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(variance[:, 0], np.diag(dense_covariance), rtol=1e-10, atol=1e-12)
+    split = MemberSplit(ties, sites)
+    values = np.random.default_rng(4).standard_normal((group.size, 3))
+    group_covariance = solved[0][1]
+    products = split.conditional(values) + split.weight[:, None] * (group_covariance[group][:, group] @ (split.weight[:, None] * values))
+    np.testing.assert_allclose(products, dense_covariance @ values, rtol=1e-9, atol=1e-11)
+
+
+def test_sites_with_no_proper_split_are_refused():
+    reduced, _members, group, sign, precision, _shift, _target = _problem(3)
+    ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])
+    # Two flat members, a flat one beside a negative one, two negative ones, and a negative one that is not the widest.
+    for changes in ({3: 0.0, 4: 0.0}, {3: 0.0, 4: -1.0}, {3: -1.0, 4: -1.0}, {3: -5.0}):
+        sites = precision.copy()
+        sites[list(changes)] = list(changes.values())
+        with pytest.raises(np.linalg.LinAlgError):
+            MemberSplit(ties, sites)
+    # The mean-field route's block elimination takes any signs: 1 / t_g is the sum of the members' own.
+    np.testing.assert_allclose(MemberSplit(ties, sites, algebraic=True).group_precision[2], 1.0 / np.sum(1.0 / sites[group == 2]), rtol=1e-12)
+
+
+@pytest.mark.parametrize("sites, shift", _split_sites())
+def test_member_draws_sum_to_their_groups_and_have_the_member_covariance(sites, shift):
+    reduced, members, group, sign, _precision, _shift, target = _problem(3)
+    ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])
+    dense_mean, dense_covariance = _posterior(members, sites, shift, target)
+    group_precision, group_shift = group_sites(ties, sites[:, None], shift[:, None])
+    reduced_mean, reduced_covariance = _posterior(reduced, group_precision[:, 0], group_shift[:, 0], target)
     generator = np.random.default_rng(7)
     count = 40000
     group_draws = reduced_mean[:, None] + np.linalg.cholesky(reduced_covariance) @ generator.standard_normal((reduced.shape[1], count))
-    draws = member_draws(ties, precision, shift, group_draws, generator)
+    draws = member_draws(ties, sites, shift, group_draws, generator)
     # Exactly: every group's signed member sum is its draw.
     sums = np.zeros_like(group_draws)
     np.add.at(sums, group, sign[:, None] * draws)
-    np.testing.assert_allclose(sums, group_draws, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(sums, group_draws, rtol=1e-11, atol=1e-11)
     # In distribution: the dense member posterior, to Monte Carlo error (5 standard errors).
     empirical = np.cov(draws)
     scale = np.sqrt(np.outer(np.diag(dense_covariance), np.diag(dense_covariance)))
     assert np.max(np.abs(empirical - dense_covariance) / scale) <= 5.0 * np.sqrt(2.0 / count)
     assert np.max(np.abs(draws.mean(axis=1) - dense_mean) / np.sqrt(np.diag(dense_covariance))) <= 5.0 / np.sqrt(count)
+
+
+def test_members_without_variance_draw_no_noise():
+    # Two infinite precisions in one group, and in the other an infinite one beside a finite one, which the sum then fixes.
+    ties = TieGroups(group=np.array([0, 0, 1, 1]), sign=np.array([1.0, -1.0, 1.0, 1.0]), group_count=2)
+    split = MemberSplit(ties, np.array([np.inf, np.inf, np.inf, 2.0]))
+    np.testing.assert_array_equal(split.noise(3, np.random.default_rng(0)), np.zeros((4, 3)))
 
 
 def test_from_tie_map_reads_groups_and_signs():
@@ -103,7 +120,7 @@ def test_the_drivers_member_posterior_is_the_dense_member_posterior():
 
     reduced, members, group, sign, precision, shift, _target = _problem(9)
     ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])
-    group_precision, _group_shift = group_sites(ties, precision, shift)
+    group_precision = MemberSplit(ties, precision).group_precision
     reduced_covariance = np.linalg.inv(reduced.T @ reduced + np.diag(group_precision))
     member_covariance = np.linalg.inv(members.T @ members + np.diag(precision))
     posterior = _member_posterior(

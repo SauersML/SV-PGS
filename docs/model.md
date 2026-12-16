@@ -62,7 +62,7 @@ For a Gaussian prior $R^{-1}$ is the exact posterior covariance and
 $\log p(y)=\mathrm{ELBO}+\tfrac12\big(\sum_j\log(1/v_j)-\log|R|\big)$.
 
 **Several modes.** Near-duplicate columns make several fixed points. Distinct ones $c$ are mixed with
-$w_c\propto e^{\mathrm{ELBO}_c}$, without the correction above (`mean_field.evidence_correction`).
+$w_c\propto e^{\mathrm{ELBO}_c}$, without the correction above.
 
 ## Empirical Bayes
 

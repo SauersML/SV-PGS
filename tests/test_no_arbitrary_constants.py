@@ -1,4 +1,4 @@
-"""SPEC: no hand-chosen constants anywhere in the package.
+"""No hand-chosen constants anywhere in the package.
 
 Every numeric literal in ``sv_pgs/`` is either exempt by its form or registered
 below with the reason it is not a choice:

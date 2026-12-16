@@ -1,23 +1,14 @@
 """bench-sim submission: LDpred2-auto (bigsnpr), the genome-wide summary-statistic competitor, at its published settings.
 
-As the bigsnpr tutorial and its extended documentation run it (privefl.github.io/bigsnpr/articles/LDpred2.html,
-privefl.github.io/bigsnpr-extdoc/polygenic-scores-pgs.html): marginal effects from the training people, LD in a 3 cM
-window of genetic distance (snp_cor(size = 3 / 1000, infos.pos = genetic position)), h2_init from LD score regression
-(floored at 0.001, as the authors' own analysis code does), 30 chains with vec_p_init = seq_log(1e-4, 0.2, 30), allow_jump_sign = FALSE, shrink_corr = 0.95, use_MLE = FALSE, and
-the tutorial's chain filter on corr_est. LDpred2 is run at HapMap3 density, not on every sequenced record: the SNVs of
-minor allele frequency at least 1% (the HapMap3 set's floor), thinned evenly in genetic distance to HapMap3's density
-on chr22 (about 16,000 of its 1.1 million variants genome-wide). Quantitative traits (a binary one is fitted as its 0/1
-values, the liability-scale linear approximation). Needs R with bigsnpr (module R/4.4.2-openblas-rocky8 and R_LIBS_USER
-at the compete library).
+The settings are those of the bigsnpr tutorial (privefl.github.io/bigsnpr/articles/LDpred2.html) and its extended
+documentation: LD in a 3 cM window, h2_init from LD score regression floored at 0.001, 30 chains from
+seq_log(1e-4, 0.2, 30), allow_jump_sign = FALSE, shrink_corr = 0.95, use_MLE = FALSE and the chain filter on corr_est. It
+runs at HapMap3's density, as published: SNVs of minor allele frequency at least 1%, thinned evenly in genetic distance.
 
-The GWAS is big_univLinReg's with the covariates: by Frisch-Waugh-Lovell, each variant's marginal effect adjusted for
-C = [1, covariates] is b_j = <P x_j, P y> / |P x_j|^2 with P = I - Q Q' (Q an orthonormal basis of C), and its standard
-error has n - k - 1 degrees of freedom (k = rank C). The LD these summary statistics imply is the correlation of
-the same projected dosages: E[b_j] |P x_j| = sum_l corr(P x_j, P x_l) beta_l |P x_l|, so the in-sample LD matrix is
-built from P X, not from the raw dosages. The distinction is not cosmetic in this cohort: its training people are five
-ancestry groups, and raw in-sample correlations carry the ancestry structure the ten PCs remove from the phenotype
-(allele-frequency differences correlate distant variants); a banded raw matrix keeps the near part of that structure,
-drops the far part, and no longer matches the statistics it is paired with.
+The GWAS adjusts for C = [1, covariates]: b_j = <P x_j, P y> / |P x_j|^2 with P the projection off C, and n - k - 1 degrees
+of freedom, k = rank C. The LD is the correlation of the same projected dosages, because E[b_j] |P x_j| =
+sum_l corr(P x_j, P x_l) beta_l |P x_l|. Raw dosages would bring back the ancestry structure that the covariates take out
+of the phenotype. A binary trait is fitted as its 0/1 values. Needs R with bigsnpr.
 """
 from __future__ import annotations
 
