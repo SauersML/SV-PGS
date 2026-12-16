@@ -45,7 +45,7 @@ from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, StreamedDualSource, _host, column_squares
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.memory_broker import HOST, current_broker, device_pool
+from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
 from sv_pgs.phase_timer import TimedOracle, timed_sweep, timing
@@ -227,7 +227,8 @@ class FitCertificate:
       ``stationarity_errors``;
     - ``mean_move``: twice the ELBO gain still to come at the fixed point, extrapolated from the last two sweeps' gains
       (their ratio taken as the sweeps' contraction), against ``draw_tolerance`` = 1 / K, i.e. at most 1 / (2K) nats;
-      ``noise_gain``: the noise update's evidence gain there;
+      ``noise_gain``: the noise update's evidence gain there, or for a binary model an estimate of the gain its site updates
+      have left, which can be several times too low (``SiteAscent``);
     - ``mean_error``: always 0, since the sweeps solve no linear system whose error it would hold;
     - ``effective_effects``: p_eff = sum_j omega_j v_j;
     - ``outer_iterations``, ``halvings`` and ``unresolved``: accepted outer steps, refused trials, and those refused for
@@ -952,12 +953,9 @@ class _FullDataMeanField:
             self.version += 1
 
     def _reweight(self, model: int, sites: BernoulliSites) -> None:
-        """A binary model's new sites with q held (``binary_likelihood``): the metric moves, the residual is q's in it, and
-        the panel Grams of the old metric are released."""
-        self.sites[model] = sites
-        self._install_metric()
+        """A binary model's new sites with q held (``binary_likelihood``): the metric moves and the residual is q's in it."""
+        self._move_sites(model, sites)
         self.residual[model] = self.projected_targets[model] - self._image(self.mean[:, model:model + 1], model)[:, 0]
-        self._panel_grams.drop(model)
         self.reweights += 1
 
     def _moment_pieces(self, count: int) -> Iterator[tuple[int, int]]:
@@ -1211,15 +1209,17 @@ class _FullDataMeanField:
         """The residual at the model's current means: y_P - Xp m."""
         return self.projected_targets[model] - self._image(self.mean[:, model:model + 1], model)[:, 0]
 
-    def factor_band(self, band: GramBand) -> None:
-        """Precondition the curvature's solves by ``band``'s factor, charged for the oracle's life, where host memory holds one."""
-        size = BandFactor.nbytes(band)
+    def factor_band(self, band: GramBand) -> Lease | None:
+        """Precondition the curvature's solves by ``band``'s factor where host memory holds one; the charge for it, which the
+        caller ends with the outer loop: what is held of the fit after that asks for no curvature."""
+        size, lease = BandFactor.nbytes(band), None
         if self._broker is not None:
             if size > self._broker.reclaimable(HOST):
                 log(f"mean-field oracle: the band's factor needs {size / 1e9:.1f} GB, over what the host has left: the dual solver answers the curvature")
-                return
-            weakref.finalize(self, self._broker.reserve(HOST, size, "the band's factor").release)
+                return None
+            lease = self._broker.reserve(HOST, size, "the band's factor")
         self.solver_band = band
+        return lease
 
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> F64Array:
         """T'R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
@@ -2344,8 +2344,7 @@ def fit_empirical_bayes(
         extra = {} if start_mean is None else {"start_mean": start_mean}
         extra["sites"] = list(start_sites)
         oracle = oracle_class(gaussian, statistics, model_prior, draw_count, working_bytes, seed, noise, **extra, **extra_oracle)
-        if solver_band is not None:
-            oracle.factor_band(solver_band)
+        factor = None if solver_band is None else oracle.factor_band(solver_band)
         oracle.pass_allowance = allowance.copy()
         try:
             with device_scope(device):
@@ -2372,6 +2371,8 @@ def fit_empirical_bayes(
             # The oracle's refusals say why it had no fixed point; they belong with the failure.
             raise FloatingPointError(f"{error}; mean_field refusals: {oracle.refusals}") from error
         finally:
+            if factor is not None:
+                factor.release()
             allowance[:] = np.maximum(allowance - np.asarray(getattr(oracle, "model_passes", 0), dtype=np.int64), 0)
             allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
 
