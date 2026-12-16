@@ -354,11 +354,10 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     assert np.corrcoef(ended.member_mean[:, 0], unbounded.member_mean[:, 0])[0, 1] > 0.5
 
 
-def test_a_trial_whose_solve_ended_at_its_budget_does_not_count_against_the_state_returned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_trial_whose_solve_ended_unresolved_does_not_count_against_the_state_returned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The oracle refuses such a trial and goes back to the state it held. A fit that returns that state is the fit without
     the trial, and as certified."""
     from sv_pgs import full_data_fit
-    from sv_pgs.full_data_fit import SweepBudget
 
     fit = _mean_field_fit(tmp_path)
     plain = fit()
@@ -366,20 +365,25 @@ def test_a_trial_whose_solve_ended_at_its_budget_does_not_count_against_the_stat
     search = full_data_fit.fit_hyperparameters
     refused = []
 
-    def with_a_spent_trial(prior, starts, oracle, working_bytes, tolerance):
+    def with_a_refused_trial(prior, starts, oracle, working_bytes, tolerance):
         fits = search(prior, starts, oracle, working_bytes, tolerance)
         engine = oracle._oracle  # the loop holds it inside its timer
+
+        def unresolved(model, hyperparameters):
+            engine.unresolved[model] += 1
+            raise FloatingPointError("the test's solve ends unresolved")
+
         with monkeypatch.context() as patch:
-            patch.setattr(engine, "_sweep_budget", lambda *_arguments: SweepBudget(ceiling=-np.finfo(np.float64).max, tolerance=tolerance))
+            patch.setattr(engine, "_sweep", unresolved)
             trial = replace(fits[0].hyperparameters, coefficients=0.5 * fits[0].hyperparameters.coefficients)
             refused.append((engine([trial]), int(engine.unresolved[0])))
         return fits
 
-    monkeypatch.setattr(full_data_fit, "fit_hyperparameters", with_a_spent_trial)
+    monkeypatch.setattr(full_data_fit, "fit_hyperparameters", with_a_refused_trial)
     spoiled = fit()
-    # Its carried solve and its cold solve both ended at the budget.
-    ((points, unresolved),) = refused
-    assert points == [None] and unresolved == 2
+    # Its carried solve and its cold solve.
+    ((points, count),) = refused
+    assert points == [None] and count == 2
     assert spoiled.certificate.budget_unresolved[0] == 0 and spoiled.certificate.outer_criterion_met[0]
     np.testing.assert_array_equal(spoiled.certificate.state_digest, plain.certificate.state_digest)
 
@@ -607,20 +611,23 @@ def _two_trait_oracle(tmp_path: Path):
 
 
 def test_a_refused_trial_of_one_model_leaves_the_other_its_fixed_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two traits in one oracle, the first's solve ended at its budget: it goes back to the state it held, with no fixed
-    point at the trial, and the second reaches the one it reaches alone."""
-    from sv_pgs.full_data_fit import SweepBudget
-
+    """Two traits in one oracle, the first's solves refused: it goes back to the state it held, with no fixed point at the
+    trial, and the second reaches the one it reaches alone."""
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     joint, alone = oracle_of([0, 1]), oracle_of([1])
     assert None not in (*joint(starts), *alone(starts[1:]))
-    held, budget = joint.mean[:, 0].copy(), joint._sweep_budget
-    spent = SweepBudget(ceiling=-np.finfo(np.float64).max, tolerance=0.5 / _DRAWS)
-    monkeypatch.setattr(joint, "_sweep_budget", lambda model, hyperparameters: replace(spent) if model == 0 else budget(model, hyperparameters))
+    held, sweep = joint.mean[:, 0].copy(), joint._sweep
+
+    def first_refused(model, hyperparameters):
+        if model == 0:
+            raise FloatingPointError("the test's solve is refused")
+        return sweep(model, hyperparameters)
+
+    monkeypatch.setattr(joint, "_sweep", first_refused)
     trials = [replace(start, coefficients=0.5 * start.coefficients) for start in starts]
     refused, reached = joint(trials)
     (expected,) = alone(trials[1:])
-    assert refused is None and joint.unresolved.tolist() == [2, 0]
+    assert refused is None and sum("the test's solve is refused" in reason for reason in joint.refusals) == 2
     np.testing.assert_array_equal(joint.mean[:, 0], held)
     assert reached is not None and expected is not None
     np.testing.assert_allclose(reached.mean, expected.mean, rtol=1e-9, atol=1e-12)
