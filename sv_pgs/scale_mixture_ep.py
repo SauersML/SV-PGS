@@ -3217,14 +3217,13 @@ def _correction_slopes(
     sign where V was then climbing the other way [sim-only, e2e: +0.25 held against +0.04 V's own]. So the slope is
     V's corrections' own, by central differences in rho_i with x on its first-order path x + h dx/drho_i (the
     corrections are smooth there, and no inner maximum is re-solved, so no fold can intervene; x's second-order
-    error cancels in the central difference). Each correction is resolved
-    to a share e / m of its log (m integrals) with e set so the difference errs by about ``targets`` (the slope error
-    the certificate can carry, ``_stationarity``), never below the rounding of the line values (eps times the
-    objective's magnitude), and at the step h = (3 e / s)^(1/3) that balances truncation h^2 s / 6 against e / h (s the scale of
-    V's derivatives); the differences at h and h / 2 must agree within their two errors, and the step
-    halves otherwise. Where a side leaves the basin (the Schur
-    complement is not positive definite there), the one-sided difference on the other side is used, with its larger
-    truncation h s / 2. The error estimate is a posteriori (the h / h/2 agreement); it is not a bound.
+    error cancels in the central difference). With each value known to e = h^3 s / 3, s the scale of V's derivatives, the
+    difference at h / 2 errs by at most 17 h^2 s / 24, and two that agree within their errors, at h and h / 2, lie at most
+    29 h^2 s / 24 apart. The error returned is the sum of the two, so h = sqrt(12 t / (23 s)) keeps it within the target t (the
+    slope error the certificate can carry, ``_stationarity``). Each of the m integrals is resolved to e / m of its log, never below
+    the rounding of the line values (eps times the objective's magnitude). Where the two differences do not agree, or a side leaves
+    the basin (the Schur complement is not positive definite there) and the one-sided difference with its larger truncation h s / 2
+    misses the target, the step halves. The error estimate is a posteriori (the h / h/2 agreement); it is not a bound.
     """
     count_weights = weights.shape[0]
     slopes = np.zeros(count_weights)
@@ -3240,45 +3239,42 @@ def _correction_slopes(
             return None
 
     limit = _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights), initial=0.0)))
+    # No integral is resolved past the rounding of the line values it integrates: each exponent is known to eps
+    # times the objective's magnitude, and QUADPACK's own floor is 50 eps.
+    floor = count * max(_QUADPACK_RELATIVE_FLOOR, _EPSILON * evidence.magnitude)
     for position in np.flatnonzero(interior):
         unit = np.zeros(count_weights)
         unit[position] = 1.0
-        # No integral is resolved past the rounding of the line values it integrates: each exponent is known to eps
-        # times the objective's magnitude, and QUADPACK's own floor is 50 eps.
-        floor = count * max(_QUADPACK_RELATIVE_FLOOR, _EPSILON * evidence.magnitude)
-        accuracy = max(float((2.0 * target[position] / 3.0 ** (2.0 / 3.0)) ** 1.5 / scale[position] ** 0.5), floor)
-        share = accuracy / count
-        step = max(float((3.0 * accuracy / scale[position]) ** (1.0 / 3.0)), limit)
-        if not np.isfinite(step):
-            # A non-finite step never halves to the limit; its slope is unmeasured, as outside a basin.
-            # The outer stall check cannot interrupt this loop [real, aou-wh6: seven-hour silence, cause unconfirmed].
-            slopes[position], errors[position] = 0.0, np.inf
-            continue
-        centre = total(weights, evidence.coefficients, share)
-        if centre is None:
-            slopes[position], errors[position] = 0.0, np.inf
-            continue
-        while True:
+        errors[position] = np.inf
+        step = max(float(np.sqrt(12.0 * target[position] / (23.0 * scale[position]))), limit)
+        # A non-finite step never halves to the limit; its slope stays unmeasured, as outside a basin.
+        # The outer stall check cannot interrupt this loop [real, aou-wh6: seven-hour silence, cause unconfirmed].
+        while np.isfinite(step):
+            accuracy = max(step**3 * scale[position] / 3.0, floor)
+            share = accuracy / count
             values = {}
             for multiple in (-1.0, -0.5, 0.5, 1.0):
                 length = multiple * step
                 values[multiple] = total(weights + length * unit, evidence.coefficients + length * evidence.responses[:, position], share)
+            differences = None
             if all(values[multiple] is not None for multiple in values):
                 differences = [(values[1.0] - values[-1.0]) / (2.0 * step), (values[0.5] - values[-0.5]) / step]
                 bounds = [step**2 * scale[position] / 6.0 + accuracy / step, (0.5 * step) ** 2 * scale[position] / 6.0 + 2.0 * accuracy / step]
             else:
                 side = 1.0 if values[1.0] is not None and values[0.5] is not None else -1.0
-                if values[side] is None or values[0.5 * side] is None:
-                    differences = None
-                else:
+                centre = total(weights, evidence.coefficients, share)
+                if centre is not None and values[side] is not None and values[0.5 * side] is not None:
                     differences = [(values[side] - centre) / (side * step), (values[0.5 * side] - centre) / (0.5 * side * step)]
                     bounds = [step * scale[position] / 2.0 + 2.0 * accuracy / step, 0.25 * step * scale[position] + 4.0 * accuracy / step]
-            if differences is not None and abs(differences[0] - differences[1]) <= bounds[0] + bounds[1]:
-                slopes[position] = differences[1]
-                errors[position] = bounds[1] + abs(differences[0] - differences[1])
-                break
+            if differences is not None:
+                apart = abs(differences[0] - differences[1])
+                if apart <= bounds[0] + bounds[1]:
+                    if bounds[1] + apart < errors[position]:
+                        slopes[position], errors[position] = differences[1], bounds[1] + apart
+                    # At the floor a shorter step only raises the error.
+                    if errors[position] <= target[position] or accuracy <= floor:
+                        break
             if not step > limit:
-                slopes[position], errors[position] = 0.0, np.inf
                 break
             step = max(0.5 * step, limit)
     return slopes, errors
@@ -4046,7 +4042,7 @@ def _stationarity(
     ``budget`` is the gain the certificate leaves the weights (``HyperStep.tighten``): where the bound exceeds it only
     through the correction slopes' error, the slopes are resolved again to the error that meets it, for
     as long as every slope's error falls. Where it exceeds it even with exact slopes (``floor``), the slopes are not
-    what stops the certificate. Infinite, the bound is reported as measured.
+    what stops the certificate. It is never above ``tolerance``, which the search holds the gain to.
 
     The gradient is the Laplace part's (exact) plus the corrections' own slopes (``_correction_slopes``). The curvature
     is -dg/drho of the Laplace part by one forward difference per interior weight, taken on the side the gradient
@@ -4184,10 +4180,10 @@ def _stationarity(
         asked = reached / 4.0
     alpha, beta, gamma, decrement, fold = terms(gradient, fixed, np.maximum(error - fixed, 0.0), least)
     gain = alpha + beta + gamma
-    while np.isfinite(gain) and alpha <= budget < gain:
-        # gain(t) rises in the slopes' error scale t (alpha, beta, gamma >= 0), from at most the budget at t = 0 to
-        # above it at t = 1: its one root in [0, 1) is the error that meets the budget.
-        room = budget - alpha
+    while np.isfinite(gain) and alpha <= needed < gain:
+        # gain(t) rises in the slopes' error scale t (alpha, beta, gamma >= 0), from at most what is needed at t = 0 to
+        # above it at t = 1: its one root in [0, 1) is the error that meets it.
+        room = needed - alpha
         scale_down = 2.0 * room / (beta + float(np.sqrt(beta * beta + 4.0 * gamma * room)))
         slopes = np.maximum(error - fixed, 0.0)
         tighter = interior & (slopes > 0.0)

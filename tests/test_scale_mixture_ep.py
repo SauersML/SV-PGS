@@ -1031,34 +1031,65 @@ def test_the_weights_remaining_gain_covers_every_nearby_weight(seed):
     assert max(gains) <= step.stationarity_gain + 2.0 * _EVIDENCE_TOLERANCE, (max(gains), step.stationarity_gain)
 
 
-def test_the_weights_curvature_is_vs_own_at_a_small_weight():
-    """At a maximum of V where the density's weight is small, the line integrals make V a maximum: the Laplace part alone still has a
-    slope of .1 there. The reference takes V itself, x maximized at every place and the integrals resolved to 1e-7, by second
-    differences. The certificate's own had been taken on x's first-order path at the step that suits a slope, and the integrals'
-    error made them -.6 to -.2 instead of +.13, so the remaining gain was infinite."""
+def test_the_weights_curvature_is_vs_own_at_a_small_weight(monkeypatch):
+    """Where a fit of normal means ends with a small weight, the line integrals make up a good part of V's curvature. The reference
+    is V's own second differences, x maximized at every place and the integrals resolved to 1e-7. The certificate's had been taken
+    on x's first-order path at the step that suits a slope, where the integrals' error made them -.6 to -.2 instead of +.13: the
+    remaining gain was infinite at the maximum, and the fit was not certified."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
-    view, allowed = engine._restricted_prior(prior, frozenset(range(len(prior.smoothing_blocks))) - {0, 4})
-    weights, flat = np.array([-3.14, 0.28]), initial_hyperparameters(prior).coefficients
-    starts = [allowed.T @ start for start in (flat, engine._log_normal_start(prior, flat, cavity, _WORKING_BYTES))]
-    evidence = engine._best_certified(view, weights, starts, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert evidence is not None
+    checks = []
+    stationarity = engine._stationarity
+
+    def kept(*arguments):
+        checks.append((arguments, stationarity(*arguments)))
+        return checks[-1][1]
+
+    def fixed_points(models):
+        points = []
+        for model in models:
+            moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
+            points.append(FixedPoint(
+                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+                precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
+                effective_effects=float(np.sum(cavity.precision * moments.variance)),
+            ))
+        return points
+
+    monkeypatch.setattr(engine, "_stationarity", kept)
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    arguments, check = [(arguments, check) for arguments, check in checks if arguments[1].shape[0] and check.better is None][-1]
+    view, weights, evidence, interior, _cavity, correction = arguments[:6]
+    assert np.all(interior) and weights.shape[0] == 2 and np.min(weights) < -2.0
 
     def value(move):
-        laplace = _evidence(view, weights + move, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
-        found = _corrected(view, weights + move, laplace, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1e-7)
+        laplace = _evidence(view, weights + move, evidence.coefficients + evidence.responses @ move, cavity, correction, _WORKING_BYTES, 0.0)
+        found = _corrected(view, weights + move, laplace, cavity, correction, _WORKING_BYTES, 1e-7)
         assert found is not None
         return found.value
 
     first, other = 0.1 * np.eye(2)
-    along = [(value(move) - 2.0 * value(0.0 * move) + value(-move)) / 0.01 for move in (first, other, first + other)]
+    centre = value(0.0 * first)
+    along = [(value(move) - 2.0 * centre + value(-move)) / 0.01 for move in (first, other, first + other)]
     mixed = 0.5 * (along[2] - along[0] - along[1])
     reference = -np.array([[along[0], mixed], [mixed, along[1]]])
     assert np.linalg.eigvalsh(reference)[0] > 0.0
-    check = engine._stationarity(view, weights, evidence, np.ones(2, dtype=bool), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert check.better is None
     assert np.max(np.abs(check.curvature - reference)) <= 0.05, (check.curvature, reference)
-    nearby = [value(length * move) - value(0.0 * move) for move in (first, other, first + other, first - other) for length in (-10.0, -3.0, -1.0, 1.0, 3.0, 10.0)]
-    assert max(nearby) <= check.gain < np.inf, (max(nearby), check.gain)
+    nearby = [value(length * move) - centre for move in (first, other, first + other, first - other) for length in (-10.0, -3.0, -1.0, 1.0, 3.0, 10.0)]
+    assert max(nearby) <= check.gain <= _EVIDENCE_TOLERANCE, (max(nearby), check.gain)
+    assert fit.certified
+
+
+@pytest.mark.parametrize("share", (1.0, 0.8, 0.1))
+def test_a_correction_slope_is_as_accurate_as_it_was_asked_for(share):
+    """The certificate asks its slopes for the error that meets its bound. They came back with 1.4 times that and more, so where the
+    bound had to fall by a little, the new slopes were worse than the old ones and the fit was left uncertified."""
+    prior, cavity = _annotated_problem(101)
+    weights, evidence, interior = _ascended(prior, cavity)
+    targets = share * engine._coarse_targets(evidence, interior, _EVIDENCE_TOLERANCE)
+    slopes, errors = engine._correction_slopes(prior, weights, evidence, interior, cavity, _WORKING_BYTES, targets)
+    assert np.all(errors[interior] <= targets[interior]), (errors, targets)
+    finer, finest = engine._correction_slopes(prior, weights, evidence, interior, cavity, _WORKING_BYTES, 0.01 * targets)
+    assert np.all(np.abs(slopes - finer) <= errors + finest)
 
 
 def test_a_maximum_at_its_basins_fold_is_certified_one_sided(monkeypatch):
