@@ -45,8 +45,9 @@ TOOLS = {"svpgs": "SV-PGS", "ridge": "this repository", "gblup": "this repositor
          "gmrm": "GMRM f561d2c4", "bayesr": "GMRM f561d2c4", "gvamp": "gVAMP 44117e98", "prscs": "PRS-CS fbc9ec01", "elastic": "LDAK 7.01", "megaprs": "LDAK 7.01", "megaprs_annotated": "LDAK 7.01"}
 """The program behind each method, at the version that ``r_environment.sh`` or ``rivals_environment.sh`` installs."""
 COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
-           "processor", "note", "tested", "trait_r2", "auc")
-"""Of a file with one row for each fit. ``r2`` is that of the true genetic value, ``trait_r2`` that of the outcome."""
+           "processor", "note", "tested", "trait_r2", "auc", "learned_variance", "true_variance")
+"""Of a file with one row for each fit. ``r2`` is that of the true genetic value, ``trait_r2`` that of the outcome. The last two are
+the genetic variance in the test people: what a quantitative fit of SV-PGS expects, and the true one."""
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
 RECORDS = {"": ("all", 4), ".small": ("without SVs and repeats", 2), ".no_svs": ("without SVs", 3)}
 """The cohorts of the same people: what their folder's name ends in, what the table calls them, and the study's first class that they lack."""
@@ -99,6 +100,9 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
     """How accurate a finished fit's scores are. These numbers are not stored."""
     with np.load(result.with_suffix(".npz")) as scores:
         found = compare_commits.evaluate(cohort, result.parent.name, dict(scores))
+        kind, _, genetic, _ = compare_commits.trait_of(cohort, result.parent.name)
+        if "genetic_variance" in scores and kind == "quantitative" and genetic is not None:  # expected over the posterior: the scores' own variance and what each person's score leaves open
+            found |= {"learned_variance": float(scores["genetic_mean"].var() + scores["genetic_variance"].mean()), "true_variance": float(genetic.var())}
     if result.stem in methods.WITHOUT_SCALE:
         found.pop("calibration_slope", None)
     return found
@@ -321,11 +325,13 @@ def tables(folder: Path) -> dict[str, str]:
         places = [place for place in tried if place[0] == scenario]
         proper = [name for name in names if sum(bool(found.get((name, *place))) for place in places) >= PROPERLY * len(places)]
         gaps = {name: pooled([values]) for name in proper if (values := less_ours(name, scenario)).size}
-        best = max(gaps, key=lambda name: gaps[name][0])
         behind = any(place[0] == scenario and ("svpgs", *place) not in found for place in places) or any(mean > half for mean, half in gaps.values())
-        word = "behind" if behind else "ahead" if all(mean < -half for mean, half in gaps.values()) else "level"
-        mean, half = gaps[best]
-        verdicts.append(f"{scenario}\t{len(places)}\t{best}\t{mean:+.4f}\t{mean - half:+.4f}\t{mean + half:+.4f}\t{word}\t{' '.join(sorted(set(names) - set(proper)))}")
+        word = "behind" if behind else "ahead" if gaps and all(mean < -half for mean, half in gaps.values()) else "level"
+        best = "\t\t\t"  # nobody to compare with
+        if gaps:
+            name, (mean, half) = max(gaps.items(), key=lambda gap: gap[1][0])
+            best = f"{name}\t{mean:+.4f}\t{mean - half:+.4f}\t{mean + half:+.4f}"
+        verdicts.append(f"{scenario}\t{len(places)}\t{best}\t{word}\t{' '.join(sorted(set(names) - set(proper)))}")
     return {"pooled.tsv": "\n".join(lines) + "\n", "verdicts.tsv": "\n".join(verdicts) + "\n"}
 
 

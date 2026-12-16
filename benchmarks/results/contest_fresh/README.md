@@ -5,7 +5,7 @@
 The working table (`../contest`) has five traits in each of its ten scenarios, too few to tell SV-PGS from the best other method in eight of them, and
 SV-PGS's prior was developed on those traits. Here every scenario gets 24 traits that nobody has used, seeds 40 to 63, and every method is fitted to
 all of them. One commit of SV-PGS is named in `../../CONTEST.md` before its first fit; what it gives is the result. The same page says how the verdict
-falls.
+falls. Every fit of SV-PGS also gets its row's `converged`, seconds, memory, and the genetic variance it learned beside the true one.
 
 **Expected**, written before the first fit: `predicted.tsv` has the difference from SV-PGS in r2 for each scenario and the method expected to come
 closest, with a range from `low` to `high`. SV-PGS loses `infinitesimal` to ridge regression again (.020), and the yes/no traits stay level. Over all

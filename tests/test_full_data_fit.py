@@ -287,16 +287,14 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     allowance = spent // 3
     monkeypatch.setattr(full_data_fit, "EB_PASSES", allowance)
     ended = fit()
-    # The stage of one variance came first, within the allowance.
-    first, oracle = oracles
-    assert not first.allowance_spent[0]
+    (oracle,) = oracles
     assert oracle.allowance_spent[0] and refused_calls[0] > 0
     certificate = ended.certificate
     assert certificate.budget_unresolved[0] >= 1 and not certificate.outer_criterion_met[0]
     assert any(f"spent its allowance of {allowance} sweeps" in refusal for refusal in certificate.refusals)
     # Past its allowance the stage solved only once more, at its held point (the outer loop's last call).
     assert len(solved_after) <= 1
-    assert int(first.model_passes[0]) + int(oracle.model_passes[0]) < spent
+    assert int(oracle.model_passes[0]) < spent
     # The returned state is the best ELBO the stage solved, and still the trait's: certified or not, it scores.
     assert float(oracle.elbo[0]) >= highest[0] - 0.5 / _DRAWS
     assert np.corrcoef(ended.member_mean[:, 0], unbounded.member_mean[:, 0])[0, 1] > 0.5
@@ -317,12 +315,12 @@ def test_a_trial_whose_solve_ended_unresolved_does_not_count_against_the_state_r
         fits = search(prior, starts, oracle, working_bytes, tolerance, courses)
         engine = oracle._oracle  # the loop holds it inside its timer
 
-        def unresolved(model, hyperparameters):
+        def unresolved(model, *_sweep):
             engine.unresolved[model] += 1
             raise FloatingPointError("the test's solve ends unresolved")
 
         with monkeypatch.context() as patch:
-            patch.setattr(engine, "_sweep", unresolved)
+            patch.setattr(engine, "_elbo", unresolved)
             trial = replace(fits[0].hyperparameters, coefficients=0.5 * fits[0].hyperparameters.coefficients)
             refused.append((engine([trial]), int(engine.unresolved[0])))
         return fits
@@ -531,74 +529,20 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
     return oracle, starts, statistics, prior
 
 
-def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
-    """``fit_place``, two traits in one oracle, against the ELBO at places all over the lattice, each solved by an oracle of its own: no place
-    has more evidence than the one returned, wherever the search starts, and the oracle is left at the fixed points returned."""
-    from sv_pgs.scale_mixture_ep import fit_place, log_normal_hyperparameters
-
-    oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
-    lattice, tolerance = prior.log_variance_grid, 0.5 / _DRAWS
-    spacing = float(lattice[1] - lattice[0])
-    scan = oracle_of([0, 1])
-    evidence = []
-    for place in np.arange(lattice[0], lattice[-1] + 0.25 * spacing, 0.5 * spacing):
-        assert None not in scan([log_normal_hyperparameters(prior, float(place), spacing)] * 2)
-        evidence.append(scan.elbo.copy())
-    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
-    for start in (moments, np.full(2, np.exp(lattice[0])), np.full(2, np.exp(lattice[-1]))):
-        oracle = oracle_of([0, 1])
-        found = fit_place(prior, start, oracle, 1 << 22, tolerance)
-        reached, means = oracle.elbo.copy(), oracle.mean.copy()
-        assert np.all(reached >= np.max(evidence, axis=0) - 2.0 * tolerance)
-        assert np.all(reached > evidence[0] + 1.0), "the traits have signal"
-        again = oracle_of([0, 1])
-        assert None not in again(found)
-        np.testing.assert_allclose(again.elbo, reached, atol=2.0 * tolerance)
-        assert all(np.corrcoef(again.mean[:, model], means[:, model])[0, 1] > 0.99 for model in range(2))
-
-
-def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An outer loop that ends at no effect (one log-normal at the lattice's lower end) from a start with more evidence: the
-    fit returns the start, uncertified, and says how much was lost."""
-    from sv_pgs import full_data_fit
-    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
-
-    fit = _mean_field_fit(tmp_path)
-    given = []
-
-    def falling(prior, starts, oracle, working_bytes, tolerance, courses):
-        given.append(list(starts))
-        assert None not in oracle(list(starts))
-        lattice = prior.log_variance_grid
-        nothing = [log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0])) for _start in starts]
-        assert None not in oracle(nothing)
-        ended = full_data_fit._ended_fits(oracle._oracle, tolerance, "the test's loop ends at no effect")
-        return [replace(one, hyperparameters=lost) for one, lost in zip(ended, nothing)]
-
-    monkeypatch.setattr(full_data_fit, "fit_hyperparameters", falling)
-    ended = fit()
-    certificate = ended.certificate
-    assert not certificate.outer_criterion_met[0] and certificate.restored_best[0]
-    assert any("nats below its start, and it is back there" in refusal for refusal in certificate.refusals)
-    np.testing.assert_array_equal(ended.hyperparameters[0].coefficients, given[-1][0].coefficients)
-    assert np.all(ended.hyperparameters[0].log_smoothing == np.inf)
-    assert np.std(ended.member_mean[:, 0]) > 0.0
-
-
 def test_a_refused_trial_of_one_model_leaves_the_other_its_fixed_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Two traits in one oracle, the first's solves refused: it goes back to the state it held, with no fixed point at the
     trial, and the second reaches the one it reaches alone."""
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     joint, alone = oracle_of([0, 1]), oracle_of([1])
     assert None not in (*joint(starts), *alone(starts[1:]))
-    held, sweep = joint.mean[:, 0].copy(), joint._sweep
+    held, value_after = joint.mean[:, 0].copy(), joint._elbo
 
-    def first_refused(model, hyperparameters):
+    def first_refused(model, *sweep):
         if model == 0:
             raise FloatingPointError("the test's solve is refused")
-        return sweep(model, hyperparameters)
+        return value_after(model, *sweep)
 
-    monkeypatch.setattr(joint, "_sweep", first_refused)
+    monkeypatch.setattr(joint, "_elbo", first_refused)
     trials = [replace(start, coefficients=0.5 * start.coefficients) for start in starts]
     refused, reached = joint(trials)
     (expected,) = alone(trials[1:])
@@ -658,7 +602,10 @@ def test_the_cavity_response_matches_finite_differences_of_the_fixed_point(tmp_p
 
     np.testing.assert_allclose(np.concatenate([point.cavity.shift, point.cavity.precision]), cavity(0.0), rtol=1e-4, atol=1e-3)
     by_step, numeric = difference(tilted), difference(cavity)
+    # Asked coarsely first: the noise's own response, kept between calls, is solved again for the finer one.
+    point.posterior.cavity_response(by_step[:count, None], by_step[count:, None], 0.5)
     shift_step, precision_step = point.posterior.cavity_response(by_step[:count, None], by_step[count:, None], 1e-8)
+    assert point.posterior.reached(1e-8) <= 1e-8 < point.posterior.reached(0.5) <= 0.5
     np.testing.assert_allclose(shift_step[:, 0], numeric[:count], atol=2e-3 * float(np.max(np.abs(numeric[:count]))))
     np.testing.assert_allclose(precision_step[:, 0], numeric[count:], rtol=2e-3)
 
@@ -1174,12 +1121,16 @@ def test_a_continuation_s_mode_mixture_starts_from_the_earlier_fit_s_components(
     np.testing.assert_allclose(searched.mean[:, 0], continued.mean[:, 0], rtol=1e-10, atol=1e-12)
 
 
-def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns():
-    """A tighter relative certificate continues only the unfinished columns, from this solve's answer."""
+@pytest.mark.parametrize("cached", [False, True])
+def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns(cached):
+    """A tighter relative certificate continues only the unfinished columns, from this solve's answer. The
+    cross-fixed-point cache may be absent or contain a stale answer; neither changes the retry's start."""
     from types import SimpleNamespace
     from sv_pgs.full_data_fit import _relative_solve
+    from sv_pgs.scale_mixture_ep import solve_key
 
     right = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    starts = {(0, b"directions", 3): (np.array([[3.0, 4.0, 5.0]]), None)} if cached else None
     seen = []
 
     def posterior_solve(values, model, bound, start):
@@ -1190,18 +1141,29 @@ def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns
         return values.copy(), np.array([0.001]), np.array([[23.0]])
 
     gaussian = SimpleNamespace(array_module=np, posterior_solve=posterior_solve)
-    solved = _relative_solve(gaussian, 0, np.full(2, 100.0))(right, 0.1)
-    assert len(seen) == 2 and seen[0] is None
+    token = solve_key.set(b"directions" if cached else None)
+    try:
+        solved = _relative_solve(gaussian, 0, np.full(2, 100.0), starts)(right, 0.1)
+    finally:
+        solve_key.reset(token)
+    assert len(seen) == 2
+    if cached:
+        np.testing.assert_array_equal(seen[0], [[3.0, 5.0]])
+        np.testing.assert_array_equal(starts[(0, b"directions", 3)][0], [[11.0, 0.0, 23.0]])
+    else:
+        assert seen[0] is None
     np.testing.assert_array_equal(seen[1], [[22.0]])
     np.testing.assert_array_equal(solved, right)
 
 
-def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
+def test_a_response_is_charged_the_error_its_solves_reached():
     """A posterior-solve column whose certificate stopped above its request (float64's floor, ``posterior_solve``) is
     accepted, and the posterior reports the relative error it reached; B's response is charged that, not the request,
-    which can claim a solve 50 times more accurate than it is."""
+    which can claim a solve 50 times more accurate than it is. Below the request the certificate is the exact
+    residual's as well, and is what is charged; a coarser solve before does not count for a finer request."""
+    from functools import partial
     from types import SimpleNamespace
-    from sv_pgs.full_data_fit import _norm_bounds, _relative_solve
+    from sv_pgs.full_data_fit import _largest_error, _norm_bounds, _relative_solve
     from sv_pgs.scale_mixture_ep import _EPSILON, GaussianPosterior, _charged_resolution
 
     right = np.eye(2)
@@ -1213,18 +1175,63 @@ def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
         return values.copy(), np.array([0.5 * bound[0], 50.0 * bound[1]]), np.zeros((1, 2))
 
     gaussian = SimpleNamespace(array_module=np, posterior_solve=posterior_solve)
-    reached: list[float] = []
-    solved = _relative_solve(gaussian, 0, np.ones(2), reached)(right, 1e-4)
+    reached: list[tuple[float, float]] = []
+    solved = _relative_solve(gaussian, 0, np.ones(2), None, reached)(right, 1e-4)
     np.testing.assert_array_equal(solved, right)
     assert len(calls) == 1 and len(reached) == 1
     lower, _upper = _norm_bounds(np.ones(2), np.array([0.5e-4, 50e-4]))
-    assert reached[0] == pytest.approx(50e-4 / lower[1], rel=1e-12) and reached[0] > 1e-4
+    assert reached[0] == (1e-4, pytest.approx(50e-4 / lower[1], rel=1e-12)) and reached[0][1] > 1e-4
     response = lambda mean_by_z, variance_by_z, tolerance: (mean_by_z, variance_by_z)
-    charged = GaussianPosterior(cavity_response=response, reached=lambda: max(reached))
-    assert _charged_resolution(charged, 1e-4) == reached[0]
+    charged = GaussianPosterior(cavity_response=response, reached=partial(_largest_error, [(1e-2, 5e-3), *reached]))
+    assert _charged_resolution(charged, 1e-4) == reached[0][1]
+    assert _charged_resolution(charged, 1e-2) == max(5e-3, reached[0][1])
     assert _charged_resolution(GaussianPosterior(cavity_response=response), 1e-4) == 1e-4
-    assert _charged_resolution(GaussianPosterior(cavity_response=response, reached=lambda: 1e-6), 1e-4) == 1e-4
-    assert _charged_resolution(GaussianPosterior(cavity_response=response, exact=True, reached=lambda: 1.0), 1e-4) == _EPSILON
+    assert _charged_resolution(GaussianPosterior(cavity_response=response, reached=lambda _asked: 1e-6), 1e-4) == 1e-6
+    assert _charged_resolution(GaussianPosterior(cavity_response=response, exact=True, reached=lambda _asked: 1.0), 1e-4) == _EPSILON
+
+
+def test_warm_starts_no_later_solve_asks_for_are_released_after_two_oracle_calls(monkeypatch):
+    """A warm start's key digests its directions, which move with the state: one stored again is kept, one not stored
+    again over two oracle calls gives back its cache lease, an evicted one leaves no stamp behind, and a closed cache
+    (its oracle's outer loop has ended) holds nothing until the oracle is called again."""
+    from types import SimpleNamespace
+    from sv_pgs import full_data_fit
+    from sv_pgs.full_data_fit import _SolveStarts, _hold_start
+
+    released, evictions = [], {}
+
+    def admit(pool, nbytes, purpose, evict, allocated=False):
+        lease = SimpleNamespace(name=len(evictions))
+        lease.release = lambda: released.append(lease.name)
+        evictions[lease.name] = evict
+        return lease
+
+    monkeypatch.setattr(full_data_fit, "current_broker", lambda: SimpleNamespace(capacities={"host": 1}, admit=admit))
+    first, second, third = (0, b"first", 1), (0, b"second", 1), (0, b"third", 1)
+    starts = _SolveStarts()
+    starts.age()
+    _hold_start(starts, first, np.zeros((2, 1)))
+    _hold_start(starts, second, np.zeros((2, 1)))
+    starts.age()
+    _hold_start(starts, second, np.ones((2, 1)))
+    _hold_start(starts, third, np.ones((2, 1)))
+    assert released == [1]
+    starts.age()
+    assert set(starts) == {first, second, third}
+    evictions[3]()
+    starts.age()
+    assert set(starts) == {second} and released == [1, 0] and set(starts.stored) == {second}
+    np.testing.assert_array_equal(starts[second][0], np.ones((2, 1)))
+    starts.age()
+    assert not starts and not starts.stored and released == [1, 0, 2]
+    # The outer loop's end releases every start and keeps none until the oracle is called again.
+    _hold_start(starts, first, np.zeros((2, 1)))
+    starts.close()
+    _hold_start(starts, second, np.zeros((2, 1)))
+    assert not starts and not starts.stored and released == [1, 0, 2, 4]
+    starts.age()
+    _hold_start(starts, second, np.zeros((2, 1)))
+    assert set(starts) == {second}
 
 
 def test_relative_solve_certifies_an_indefinite_response_in_few_rounds():

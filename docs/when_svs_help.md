@@ -1,16 +1,19 @@
 # When do structural variants help?
 
-*The simulations are still running. "…" marks what has no result yet.*
-
 ## The rule
 
-> …
+> A structural variant (SV) adds to a score once it is strong enough to be found on its own: when the number of people in training
+> times the share of the trait's variance that this SV explains is about 30 or more. From 3 to 30 it adds part of its effect, below 3
+> next to nothing.
+
+With 100,000 people, 30 means an SV that explains 0.03% of the trait's variance. The rule comes from simulated traits in one region
+of one chromosome.
 
 ## What decides it
 
-A score without structural variants (SVs) isn't blind to them. The other variants around an SV, called SNPs from here on although
-small indels and short repeats are among them, predict part of its genotype and carry that part of its effect. If they predict it
-with $R^2_j$, and the SV explains the share $h_j$ of the genetic variance, then
+A score without SVs isn't blind to them. The other variants around an SV, called SNPs from here on although small indels and short
+repeats are among them, predict part of its genotype and carry that part of its effect. If they predict it with $R^2_j$, and the SV
+explains the share $h_j$ of the genetic variance, then
 
 $$(1-R^2_j)\,h_j$$
 
@@ -28,48 +31,71 @@ Before a study you therefore need three numbers:
 
 - **People:** 120,000, put together from the public 1000 Genomes haplotypes; 20,001 of them held out.
 - **Variants:** 10,000 of the 72,508 records in 5 Mb of chromosome 22, among them every SV of 50 bp or more, 176 in all.
-- **Traits:** … of the records have an effect. A causal SV's effect has 0, 1, 3, 10 or 30 times the variance of a causal SNV's.
-  All records together explain … of the trait.
-- **Two scores from the same people:** one without the SVs, one with them and a prior for each class of variant, which is the default.
+- **Traits:** 1% of the other records have an effect, and 1% or 10% of the SVs. A causal SV's effect has 10 times the variance of a
+  causal SNV's. All records together explain 5% of the trait.
+- **Two scores from the same people:** one with the SVs, one without them.
 - **Measure:** $r^2$ between the score and the true genetic value in held-out people. The gain is the $r^2$ with SVs minus the $r^2$
-  without them, as mean and standard error over … simulated traits.
+  without them.
 
 One region carries a far stronger signal here than in a real trait. "Like a genome with" gives the number of people that a study of
-the whole genome would need to know as much about each causal variant.
+the whole genome would need to know as much about each causal variant, if the trait has a heritability of 0.5 and 10,000 causal
+variants.
 
 ## Results
 
-| Case | People in training | Like a genome with | Share of the genetic variance in SVs | $r^2$ without SVs | Gain (standard error) | Gain per share of the genetic variance in SVs (standard error) |
-|---|---|---|---|---|---|---|
-| SVs have no effect | … | … | 0 | … | … | |
-| An SV like an SNV | … | … | … | … | … | … |
-| 3 times the variance | … | … | … | … | … | … |
-| **10 times (middle case)** | … | … | … | … | … | … |
-| 30 times | … | … | … | … | … | … |
-| Middle case, fewer people | … | … | … | … | … | … |
-| Middle case, more people | … | … | … | … | … | … |
-| Middle case, most people | … | … | … | … | … | … |
-| **Middle case, most people, signal as weak as in a real trait** | … | … | … | … | … | … |
-| Middle case, more of the SVs causal | … | … | … | … | … | … |
-| Trained on Europeans, scored in Europeans | … | … | … | … | … | … |
-| Trained on Europeans, scored in the other groups | … | … | … | … | … | … |
-| Middle case, SV genotypes with errors | … | … | … | … | … | … |
+<!-- sv_gain -->
+| Case | Like a genome with | Traits | Share of the genetic variance in SVs | $r^2$ without SVs | Gain (standard error) | Gain per share (standard error) | Gain with one density per class |
+|---|---|---|---|---|---|---|---|
+| 1% of the SVs causal | 86,000 people | 6 | 0.10 | 0.556 | +0.036 (0.030) | +0.36 (0.05) | +0.052 (0.033), 6 of 10 fits not converged |
+| 10% of the SVs causal | 82,000 people | 17 | 0.57 | 0.425 | +0.177 (0.021) | +0.31 (0.04) | +0.190 (0.023), 16 of 34 fits not converged |
+| Trained on Europeans, 10% of the SVs causal, scored in Europeans | 61,000 people | 14 | 0.45 | 0.479 | +0.147 (0.023) | +0.32 (0.05) | +0.173 (0.028), 6 of 26 fits not converged |
+| Trained on Europeans, 10% of the SVs causal, scored in East Asians | 61,000 people | 14 | 0.50 | 0.296 | +0.120 (0.026) | +0.24 (0.05) | +0.136 (0.028), 6 of 26 fits not converged |
+| Trained on Europeans, 10% of the SVs causal, scored in South Asians | 61,000 people | 14 | 0.43 | 0.346 | +0.119 (0.027) | +0.28 (0.05) | +0.135 (0.030), 6 of 26 fits not converged |
+| Trained on Europeans, 10% of the SVs causal, scored in admixed Americans | 61,000 people | 14 | 0.49 | 0.371 | +0.140 (0.026) | +0.29 (0.05) | +0.161 (0.028), 6 of 26 fits not converged |
+| Trained on Europeans, 10% of the SVs causal, scored in admixed Africans | 61,000 people | 14 | 0.58 | 0.183 | +0.106 (0.027) | +0.18 (0.05) | +0.115 (0.029), 6 of 26 fits not converged |
+<!-- /sv_gain -->
 
-In the middle case the score reaches … of the largest possible gain, that of the best score anyone could compute who knew how the
-effects were drawn. With one prior for all variants instead of one for each class, the gain is … there. Fits that didn't finish: …
-of …; they are not in the table.
+**The gain depends on the strength of the single SV.** How much of what SNPs miss does the score with SVs recover, by people in
+training times the share of the trait's variance that the SV explains?
 
-How much of the part that SNPs miss does the score with SVs recover? This table carries over better to other data than the first one:
-its rows can be weighted by how well SNPs predict SVs there.
+<!-- sv_gain strength -->
+| People x share of the trait's variance | SVs | Recovered (standard error) |
+|---|---|---|
+| below 1 | 112 | 0.04 (0.02) |
+| 1 to 3 | 41 | 0.06 (0.03) |
+| 3 to 10 | 93 | 0.20 (0.05) |
+| 10 to 30 | 47 | 0.55 (0.09) |
+| 30 to 100 | 36 | 0.97 (0.06) |
+| 100 and above | 8 | 1.03 (0.05) |
+<!-- /sv_gain strength -->
 
-| SNPs predict the SV with $R^2$ | SVs in the simulation | Share recovered with … people (standard error) | Share recovered with … people (standard error) | SVs in real people, by frequency: under 1% / 1 to 5% / 5% and more |
-|---|---|---|---|---|
-| below 0.2 | … | … | … | 216 / 16 / 1 |
-| 0.2 to 0.5 | … | … | … | 152 / 59 / 14 |
-| 0.5 to 0.8 | … | … | … | 140 / 95 / 76 |
-| above 0.8 | … | … | … | 265 / 200 / 167 |
+**The fit doesn't reach what is possible at medium strength.** For eight of these traits the best score that anybody could compute is
+known. It recovers 0.54 from 3 to 10 and 0.75 from 10 to 30, where ours recovers 0.20 and 0.52 on the same SVs. At 30 and more the two
+agree. In $r^2$ of the whole trait ours gets about 80% of the possible gain. Most of the loss seems to come from the prior that the fit
+learns: given the true one, it recovers 0.60 and 0.85 in ten traits trained on Europeans, against 0.20 and 0.59 with a learned one in
+fourteen. So a better prior would move the rule down.
 
-The last column counts 1,401 SVs of 50 bp or more near 419 genes of chromosome 22 in about 585 people of 1000 Genomes, by the
+**In other ancestries the gain is smaller, against the first prediction.** A calculation made before the fits expected more in East
+Asians and admixed Africans than in Europeans when the score is trained on Europeans, because an SV's effect carries over better than
+its tags do. Measured was the reverse: per share of the variance 0.18 in admixed Africans against 0.32 in Europeans, 0.14 less
+(standard error 0.06). There are two reasons:
+
+- Half of the SVs' variance in admixed Africans belongs to SVs that the European training people don't carry, and nothing can be
+  learned about those.
+- The calculation let the best possible sum of SNPs stand in for each SV. A score has to find out which of many neighbours is the causal
+  one. A second calculation includes that. For five traits whose fits its author had not seen it gave 0.31 in Europeans and 0.15 in
+  admixed Africans, and the fits gave 0.31 and 0.14.
+
+## How well SNPs predict SVs in real people
+
+| SNPs predict the SV with $R^2$ | under 1% | 1 to 5% | 5% and more |
+|---|---|---|---|
+| below 0.2 | 216 | 16 | 1 |
+| 0.2 to 0.5 | 152 | 59 | 14 |
+| 0.5 to 0.8 | 140 | 95 | 76 |
+| above 0.8 | 265 | 200 | 167 |
+
+The table counts 1,401 SVs of 50 bp or more near 419 genes of chromosome 22 in about 585 people of 1000 Genomes, by the
 frequency of the rarer allele. Each was predicted from all other records within 1 Mb of the gene, in people that the prediction
 wasn't learned from. Under 1% means fewer than 12 copies of the rarer allele to learn from, so those values are noisy. The part that
 the other records miss, $1-R^2$, is 0.47 (standard error 0.02) on average for SVs under 1%, 0.26 (0.02) from 1 to 5% and 0.17 (0.01)
@@ -79,21 +105,18 @@ from 5% on. With more people to learn from, rare SVs should be predicted better.
 
 - **Whether SVs matter for your trait.** How much larger their effects are than those of SNVs was put in by hand. The table says what
   follows from it, not which row is true.
-- **The size of the gain with all variants.** The set keeps every SV but only one in seven of the other records. In the same simulated
-  people these miss 2.2 times as much of an SV as all records do. For SVs under 5% they also miss more than in real people, so the
-  gain comes out too large. The part missed, $1-R^2$:
+- **The size of the gain with all variants.** Two faults of the simulated people push in opposite directions:
+  - The set keeps every SV but only one in seven of the other records. These miss 2.2 times as much of an SV as all records do, which
+    makes the gain too large. The part missed, $1-R^2$, is 0.60 against 0.47 in real people for SVs under 1%, 0.38 against 0.26 from 1 to 5%
+    and 0.13 against 0.17 from 5% on.
+  - All people come from a few thousand real haplotypes, and enough SNPs recognise which one a person carries. An SV shuffled among the
+    haplotypes, which nothing should predict, is still predicted with a mean $R^2$ of 0.12 in this set and 0.40 from all records. That
+    makes the gain too small.
 
-  | SV frequency | This set | Real people |
-  |---|---|---|
-  | under 1% | 0.60 | 0.47 |
-  | 1 to 5% | 0.38 | 0.26 |
-  | 5% and more | 0.13 | 0.17 |
-
-  In the simulated people the SVs were predicted from SNPs and small indels within 250 kb, learned in 20,000 people. All of them come
-  from a few thousand real haplotypes. How much that alone helps the prediction is still being measured.
+  The first one is larger here, so the gain most likely comes out too large.
 - **The whole genome.** This is one region of one chromosome.
 - **SVs that the reference panel leaves out,** above all multi-copy and complex ones.
 
 ## Run it again
 
-…
+Every fit behind this page is in [`benchmarks/results/sv_gain`](../benchmarks/results/sv_gain/README.md), with the commands.

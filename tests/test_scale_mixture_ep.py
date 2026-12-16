@@ -166,33 +166,6 @@ def assert_tilted_moments_match_quadrature(prior, hyperparameters, cavity, momen
         np.testing.assert_allclose(moments.variance[variant], integrals[2] / integrals[0] - mean * mean, rtol=1e-8)
 
 
-@pytest.mark.parametrize("mean_square", [0.97, 1.02, 1.3, 4.0, 40.0])
-def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
-    """2,000 values with that mean square, each N(0, 1 + e^t): their log evidence in t is largest at e^t = mean square - 1, in closed form,
-    and without signal at the range's lower end. From starts all over the range, also far below where it is flat, the best place asked
-    for is within the tolerance of it."""
-    lowest, highest, tolerance = -12.0, 8.0, _EVIDENCE_TOLERANCE
-
-    def evidence(place):
-        ratio = float(np.exp(place))
-        value = 1000.0 * (mean_square * ratio / (1.0 + ratio) - np.log1p(ratio))
-        return value, 1000.0 * ratio * (mean_square / (1.0 + ratio) - 1.0) / (1.0 + ratio)
-
-    best = evidence(np.log(mean_square - 1.0) if mean_square > 1.0 else lowest)[0]
-    for start in np.linspace(lowest, highest, 9):
-        search = engine._uphill(float(start), lowest, highest, 0.7, tolerance)
-        place, values = next(search), []
-        while place is not None:
-            assert lowest <= place <= highest
-            values.append(evidence(place))
-            try:
-                place = search.send(values[-1])
-            except StopIteration:
-                place = None
-        print(f"mean square {mean_square}, from {start:.3g}: {len(values)} places, {best - max(values)[0]:.2g} short of the best")
-        assert max(values)[0] >= best - tolerance
-
-
 def test_tilted_moments_match_quadrature_of_the_mixture_times_the_cavity():
     prior, cavity = _problem(variant_count=12, seed=1, node_count=9)
     hyperparameters = _hyperparameters(prior, 2)
@@ -1176,9 +1149,30 @@ def test_total_curvature_matches_differences_of_the_evidence_gradient_between_fi
     np.testing.assert_allclose(lazy.on(view.coefficient_map), allowed.T @ whole @ allowed, rtol=1e-8, atol=1e-8 * scale)
     # One direction per independent column of the view's map (M is not injective: eta_bar and the class deviations
     # overlap in z), and only the new ones when every edge is released.
-    assert lazy._basis.shape[1] == np.linalg.matrix_rank(view.coefficient_map) < np.linalg.matrix_rank(mapping)
+    solved = lambda correction: [directions.shape[1] for directions, _total, _reached in correction._solved]
+    assert sum(solved(lazy)) == np.linalg.matrix_rank(view.coefficient_map) < np.linalg.matrix_rank(mapping)
     np.testing.assert_allclose(lazy.on(mapping), whole, rtol=1e-8, atol=1e-8 * scale)
-    assert lazy._basis.shape[1] == np.linalg.matrix_rank(mapping)
+    assert sum(solved(lazy)) == np.linalg.matrix_rank(mapping)
+
+    # Solved coarsely and then tightened, it is the whole correction as well, from the same two solves' directions. The
+    # dense answer is exact whatever error it is asked for; this one errs by just that.
+    erring = GaussianPosterior(cavity_response=lambda mean, second, error: tuple((1.0 + error) * part for part in posterior.cavity_response(mean, second, error)))
+    coarse = curvature_correction(prior, coefficients, cavity, erring, _WORKING_BYTES, 0.1 * coefficients.shape[0])
+    coarse.on(view.coefficient_map)
+    far = float(np.max(np.abs(coarse.on(mapping) - whole)))
+    fine = coarse.tightened(1e-12)
+    assert solved(fine) == solved(lazy) and fine.resolution == 1e-12 and np.isclose(coarse.resolution, 0.1)
+    assert coarse.tightened(coarse.resolution) is coarse
+
+    def unanswered(_directions, _relative_tolerance):
+        raise engine.NoResponse("no finer answer (the test's)")
+
+    coarse._columns = unanswered
+    assert coarse.tightened(1e-12) is coarse
+    # A value of V without an error has a C without one, so a share of zero asks for nothing.
+    assert INDEPENDENT_EFFECTS.tightened(0.0) is INDEPENDENT_EFFECTS
+    np.testing.assert_allclose(fine.on(mapping), whole, rtol=1e-8, atol=1e-8 * scale)
+    assert far > 1e-6 * scale
 
 
 def test_the_outer_step_never_certifies_where_the_total_curvature_is_indefinite(capsys):
@@ -2204,10 +2198,10 @@ def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic
             _EVIDENCE_TOLERANCE, np.eye(prior.coefficient_size), np.zeros(1),
         )
         del anchored, correction
-        resolved = step.resolve(0.25)
+        resolved = step.resolve(0.25, reference())
         tightened = resolved.tighten(0.5)
         assert tightened.evidence == 3.0 and tightened.evidence_error == 0.25 and tightened.stationarity_gain == 0.5
-        again = tightened.resolve(0.25)
+        again = tightened.resolve(0.25, reference())
         assert again.stationarity_gain == 0.5
         del step, resolved, tightened, again
         assert reference() is None

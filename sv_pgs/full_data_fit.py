@@ -4,11 +4,9 @@
 curvature, and the outer steps) from the mean-field fixed points of ``_FullDataMeanField``: the product
 q = prod_j q_j of ``mean_field`` by coordinate ascent on the ELBO, one pass over the genotypes per sweep, with the
 noise variance at its stationary value. ``_GramMeanField`` reaches the same fixed points with its sweeps on Stage 0's
-banded Gram. The priors are nested: one variance for every effect first (``fit_place``), then the class densities from there,
-then the annotation groups. The first starts from each trait's residual variance split into a genetic and a noise part by
-Haseman-Elston moments (``moment_starts``), so the genetic variance never starts above the phenotypic. A stage that ends with
-less evidence than a start without penalty is taken back to that start (``keep_start``): between no effect and a weak signal the evidence has
-a valley, which a richer prior's steps can cross downwards but not back. Its ``search`` then averages over the fixed points that coordinate
+banded Gram. The prior without annotation groups is fitted first, then the annotated one from there. The start splits
+each trait's residual variance into a genetic and a noise part by Haseman-Elston moments (``moment_starts``), so the
+genetic variance never starts above the phenotypic. Its ``search`` then averages over the fixed points that coordinate
 ascent has at the fitted prior (``_mode_mixture``). With K draws at scoring, everything is solved to 1 / (2K) nats, the
 draws' own resolution.
 
@@ -26,8 +24,8 @@ import gc
 import hashlib
 import weakref
 from copy import deepcopy
-from dataclasses import dataclass, replace
-from functools import cached_property
+from dataclasses import dataclass
+from functools import cached_property, partial
 from typing import Any, Callable, Generator, Iterator, Sequence
 
 import time
@@ -51,6 +49,7 @@ from sv_pgs.phase_timer import GB, TimedOracle, timing
 from sv_pgs.progress import log
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
 from sv_pgs.scale_mixture_ep import (
+    solve_key,
     Cavity,
     Course,
     _data_value,
@@ -65,11 +64,10 @@ from sv_pgs.scale_mixture_ep import (
     NoResponse,
     OuterFit,
     ScaleMixturePrior,
-    _penalty_value,
     derived_lattice,
     fit_hyperparameters,
-    fit_place,
     embed_hyperparameters,
+    initial_hyperparameters,
     without_annotations,
     log_scale,
     moment_start,
@@ -340,6 +338,70 @@ def _norm_bounds(products: F64Array, bound: F64Array) -> tuple[F64Array, F64Arra
     return lower, upper
 
 
+class _SolveStarts(dict):
+    """An oracle's warm starts (``_hold_start``: (model, directions' digest, columns) -> (duals, cache lease)), each
+    stamped with the oracle call it was last stored after; ``age``, at each call, releases every start not stored
+    again over the last two calls, and ``close``, when the oracle's outer loop ends (``_timed_hyperparameters``), every
+    start, keeping none until the oracle is called again. A key digests the directions solved for, which move with the
+    state, so a start is asked for again only at the next fixed point, or at its anchor's after one refused trial,
+    never later, and never by another oracle (each stage of a fit has its own). The ledger drops a cache only when a
+    mandatory lease needs its bytes, and the cache's evict callback kept the dict alive in the ledger after its oracle
+    was gone: on the whole-genome canary's two-arm fixture every solve's start held a lease of its own to the end of
+    the fit (none of the first 33 asked for again), which kept the next caches from being admitted."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+        self.stored: dict = {}
+        self.closed = False
+
+    def age(self) -> None:
+        self.calls += 1
+        self.closed = False
+        for key in [key for key, call in self.stored.items() if key not in self or self.calls - call > 2]:
+            self._drop(key)
+
+    def close(self) -> None:
+        self.closed = True
+        for key in list(self.stored) + list(self):
+            self._drop(key)
+
+    def _drop(self, key: tuple) -> None:
+        held = self.pop(key, None)
+        self.stored.pop(key, None)
+        if held is not None and held[1] is not None:
+            held[1].release()
+
+
+def _hold_start(starts: dict, key: tuple, duals: Any) -> None:
+    """Keep ``duals`` as the warm start for ``key``: a cache lease of the current ledger (its device's pool, or the
+    host's), dropped when a mandatory lease needs the bytes or, in an oracle's ``_SolveStarts``, when no later solve
+    asks for it; outside a ledger's scope only the latest per model."""
+    previous = starts.pop(key, None)
+    if previous is not None and previous[1] is not None:
+        previous[1].release()
+    if isinstance(starts, _SolveStarts):
+        if starts.closed:
+            return
+        starts.stored[key] = starts.calls
+    broker = current_broker()
+    if broker is None:
+        for held in [held for held in starts if held[0] == key[0]]:
+            del starts[held]
+        starts[key] = (duals, None)
+        return
+    pool = device_pool(int(duals.device.id)) if hasattr(duals, "device") and hasattr(duals.device, "id") else HOST
+    if pool not in broker.capacities:
+        pool = HOST
+
+    def evict() -> None:
+        starts.pop(key, None)
+
+    lease = broker.admit(pool, int(duals.nbytes), "curvature solve warm start", evict, allocated=pool != HOST)
+    if lease is not None:
+        starts[key] = (duals, lease)
+
+
 def _collect_cycles() -> None:
     """Free the outer loop's unreachable reference cycles before the next fixed point, and log each device's ledger.
 
@@ -358,12 +420,18 @@ def _collect_cycles() -> None:
         )
 
 
+def _largest_error(solves: list[tuple[float, float]], asked: float) -> float:
+    """``GaussianPosterior.reached`` from each solve's (request, largest relative error over its columns)."""
+    return max((error for request, error in solves if request <= asked), default=0.0)
+
+
 def _relative_solve(
-    gaussian: Any, model: int, variances: F64Array, reached: list[float] | None = None,
+    gaussian: Any, model: int, variances: F64Array, starts: dict | None = None, reached: list[tuple[float, float]] | None = None,
 ) -> Callable[[F64Array, float], F64Array]:
     """Sigma R, each column to relative error e in the posterior metric, from any solver with the dual solver's
-    ``posterior_solve`` contract (``dual_solve.DualGaussian``). ``reached`` receives each solve's largest
-    relative error over its columns (``GaussianPosterior.reached``): e, or above it where a column stopped at float64's floor."""
+    ``posterior_solve`` contract (``dual_solve.DualGaussian``), warm-started from
+    ``starts`` (``_posterior``). ``reached`` receives each solve's request e and the largest relative error its
+    certificates give over its columns: at most e, or above it where a column stopped at float64's floor."""
 
     def relative_solve(right: F64Array, relative_tolerance: float) -> F64Array:
         # A column is done when its certified error b is at most e times the lower bound on ||x||_A. The first b
@@ -386,10 +454,18 @@ def _relative_solve(
         bound = relative_tolerance * estimate
         worst = 0.0
         started, solves = time.perf_counter(), 0
-        start = None
+        key = solve_key.get()
+        memory = None if starts is None or key is None else (model, key, values.shape[1])
+        held = None if memory is None or memory not in starts else starts[memory][0]
+        duals = None
+        start = None if held is None else held[:, live]
         while live.size:
             solved, certified, last = gaussian.posterior_solve(values[:, live], model, bound, start)
             solves += 1
+            if memory is not None:
+                if duals is None:
+                    duals = gaussian.array_module.zeros((last.shape[0], values.shape[1]))
+                duals[:, live] = last
             solved, certified = np.asarray(_host(solved), dtype=np.float64), np.asarray(_host(certified), dtype=np.float64)
             if not np.all(np.isfinite(certified)):
                 raise ValueError("a posterior solve has no certificate at float64's accuracy")
@@ -405,13 +481,16 @@ def _relative_solve(
             bound = np.where(lower > 0.0, relative_tolerance * lower, 0.5 * bound)[~done]
             estimate = estimate[~done]
             live = live[~done]
-            # A tighter certificate continues the solve just made.
+            # A tighter certificate continues the solve just made, including where no cross-call cache is open.
+            # ``held`` belongs to the preceding fixed point; retrying it discarded this call's Krylov progress.
             start = last[:, np.flatnonzero(~done)] if live.size else None
+        if memory is not None and duals is not None:
+            _hold_start(starts, memory, duals)
         # Each posterior solve logs its CG; this line is the response's whole, with each solve's image and solution reads and,
         # at new sites, the factor.
-        timing("response_solve", time.perf_counter() - started, columns=values.shape[1], solves=solves)
+        timing("response_solve", time.perf_counter() - started, columns=values.shape[1], solves=solves, warm=int(held is not None))
         if reached is not None:
-            reached.append(worst)
+            reached.append((relative_tolerance, worst))
         return solution
 
     return relative_solve
@@ -618,6 +697,8 @@ class _FullDataMeanField:
         self._layout: SweepLayout | None = None
         self._swept: tuple[dict[int, MixtureHyperparameters], PanelSweeps] | None = None
         self.version = 0
+        # The curvature's posterior solves' last duals per (model, directions), their warm starts (``_posterior``).
+        self._solve_starts = _SolveStarts()
         # Which state each model's column of the dual solver was last factored at (``_ensure``).
         self._solver_version = np.full(model_count, -1, dtype=np.int64)
         # Per model, 1 once its allowance is spent, and the band route's solves whose far field did not settle (reasons in refusals).
@@ -647,10 +728,6 @@ class _FullDataMeanField:
         # again where a later one turns out to have none (``_unanswered``).
         self.best: list[tuple[_ModelState, MixtureHyperparameters] | None] = [None] * model_count
         self._best_factored = list(self.best)
-        # Each model's first fixed point, where its hyperparameters have every penalty weight at infinity, and whether the
-        # model was taken back to it (``keep_start``).
-        self.start: list[tuple[_ModelState, MixtureHyperparameters] | None] = [None] * model_count
-        self.kept_start = np.zeros(model_count, dtype=bool)
         # Each model's held fixed point (``_fixed_point``: its hyperparameters, its state and the point), and the held
         # state the model is at now (a fixed point's, or one ``_restore_state`` put back; None once a solve moves it):
         # where the two are one at the same hyperparameters, a call keeps the point (``__call__``). A fixed point's
@@ -1325,6 +1402,7 @@ class _FullDataMeanField:
         loop ends it uncertified by its own rules, and the fit returns its best-ELBO state (``restore_best``). The first
         refusal counts in ``unresolved`` and is marked in ``allowance_spent``."""
         _collect_cycles()
+        self._solve_starts.age()
         at_held = [
             model for model, (point, state) in enumerate(zip(self._held, self._at))
             if point is not None and state is point[1]
@@ -1347,14 +1425,11 @@ class _FullDataMeanField:
         solving = [model for model in range(self.model_count) if model not in held and model not in ended]
         if held:
             log(f"mean-field oracle: models {', '.join(str(model) for model in held)} keep their fixed points; solving {', '.join(str(model) for model in solving)}")
-        first = self.refreshes == 0
         solved = self._solved(hyperparameters, solving) if solving else []
         self.refreshes += bool(solved)
         for model in solved:
             self._fixed_point(model, hyperparameters[model])
             state, best = self._at[model], self.best[model]
-            if first and np.all(hyperparameters[model].log_smoothing == np.inf):
-                self.start[model] = state, hyperparameters[model]
             if state.elbo > (-np.inf if best is None else best[0].elbo):
                 self.best[model] = state, hyperparameters[model]
         return [self._held[model][2] if model in held or model in solved else None for model in range(self.model_count)]
@@ -1423,47 +1498,18 @@ class _FullDataMeanField:
             self.effective[model] = max(float(np.sum(omega * self.variance[:, model])), _EPSILON * self.prior.variant_count)
         return solved
 
-    def keep_start(self, fits: Sequence[OuterFit], tolerance: float) -> list[OuterFit]:
-        """``fits`` with each model that ended with less evidence than it started put back at its start, uncertified.
-
-        With every penalty weight at infinity nothing is penalized, and V is the ELBO: such a start needs no certificate to be
-        compared. The end's evidence is its V where that is resolved to ``tolerance``, else its ELBO less the penalty at its
-        weights. The start is then the model's best state (``restore_best``): a richer prior's higher ELBO alone doesn't take it from there."""
-        kept = list(fits)
-        for model, (fit, start) in enumerate(zip(fits, self.start)):
-            if start is None:
-                continue
-            if fit.evidence_error <= tolerance:
-                ended = fit.evidence + fit.evidence_error
-            else:
-                weights = fit.hyperparameters.log_smoothing
-                # Where a weight is infinite its penalized directions are zero, and so is its part of the penalty.
-                finite = np.where(weights == np.inf, -np.inf, weights)
-                ended = float(self.elbo[model]) - _penalty_value(self.prior, finite, fit.hyperparameters.coefficients)[0]
-            lost = start[0].elbo - ended
-            if lost > tolerance:
-                self._restore_state(start[0], model)
-                self.best[model], self.kept_start[model] = start, True
-                kept[model] = replace(
-                    fit, hyperparameters=start[1], certified=False, fell=0.0,
-                    refusal=f"model {model}: its empirical Bayes ended {lost:.4g} nats below its start, and it is back there",
-                )
-                log(f"mean-field oracle: {kept[model].refusal}")
-        return kept
-
     def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
         """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
-        ``tolerance``; returns each model's hyperparameters and which models are not where the loop ended, those back at their start
-        (``keep_start``) among them (their outer-loop diagnostics describe another state: ``fit_empirical_bayes``)."""
-        chosen, restored = list(hyperparameters), self.kept_start.copy()
+        ``tolerance``; returns each model's hyperparameters and which models were restored (their outer-loop diagnostics
+        describe another state: ``fit_empirical_bayes``)."""
+        chosen, restored = list(hyperparameters), np.zeros(self.model_count, dtype=bool)
         for model, best in enumerate(self.best):
             if best is not None and best[0].elbo > self.elbo[model] + tolerance:
                 self._restore_state(best[0], model)
                 chosen[model], restored[model] = best[1], True
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
         nothing: list = [None] * self.model_count
-        self.best, self._best_factored, self.start = list(nothing), list(nothing), list(nothing)
-        self._held, self._at = list(nothing), list(nothing)
+        self.best, self._best_factored, self._held, self._at = list(nothing), list(nothing), list(nothing), list(nothing)
         return tuple(chosen), restored
 
     def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
@@ -1497,20 +1543,21 @@ class _FullDataMeanField:
         metric = (self.models, self.root)
         binary = self.sites[model] is not None
         group_variance = np.bincount(self.ties.group, weights=variance, minlength=self.ties.group_count)
-        # R^-1 right: the dual solver's A = Xp'Xp / sigma^2 + diag(tau) at these sites is R itself. The solves hold the
-        # oracle and this host snapshot only: ``_ensure`` refactors the shared solver when they are asked, so no old
-        # device factor belongs to a point an outer state keeps.
-        reached: list[float] = []
+        # R^-1 right: the dual solver's A = Xp'Xp / sigma^2 + diag(tau) at these sites is R itself. The solves are
+        # warm-started across fixed points and hold the oracle and this host snapshot only: ``_ensure`` refactors the
+        # shared solver when they are asked, so no old device factor belongs to a point an outer state keeps.
+        reached: list[tuple[float, float]] = []
         solve = _member_solve(
-            self._answered(state, model, _relative_solve(self.gaussian, model, group_variance, reached)), self.ties, tau,
+            self._answered(state, model, _relative_solve(self.gaussian, model, group_variance, self._solve_starts, reached)), self.ties, tau,
         )
-        noise_solve: tuple[F64Array, float] | None = None
+        # (dh_1, the noise equation's coefficient, the relative tolerance both were solved to).
+        noise_solve: tuple[F64Array, float, float] | None = None
 
         def cavity_response(mean_by_z: F64Array, variance_by_z: F64Array, relative_tolerance: float) -> tuple[F64Array, F64Array]:
             # The docstring's formulas, R^-1 by the dual solver to the relative tolerance asked and Xp'Xp by tile passes.
             nonlocal noise_solve
             scaled = np.where(live[:, None], mean_by_z / np.where(live, variance, 1.0)[:, None], 0.0)
-            if binary or noise_solve is not None:
+            if binary or (noise_solve is not None and noise_solve[2] <= relative_tolerance):
                 mean_step = solve(scaled, relative_tolerance)
                 # Xp'Xp dm and r'Xp dm (``_response_products``: on the samples from one image X dm, which both read).
                 products, residual_terms = self._response_products(residual, mean_step, model, metric)
@@ -1526,7 +1573,7 @@ class _FullDataMeanField:
                 scalar = residual_dimension - (
                     2.0 * residual_one + float(squares @ (variance_by_shift * shift_one[:, 0] - variance_by_omega * omega))
                 ) / noise
-                noise_solve = shift_one, scalar
+                noise_solve = shift_one, scalar, relative_tolerance
             shift_step = -(products - squares[:, None] * mean_step) / noise
             if binary:
                 # Known noise: no noise response. The sites' own response is left out of the
@@ -1537,7 +1584,7 @@ class _FullDataMeanField:
                 # quantitative fixture's B, whose response is exact, differs from its own differences [sim].
                 return shift_step, np.zeros_like(shift_step)
             assert noise_solve is not None
-            shift_one, scalar = noise_solve
+            shift_one, scalar, _asked = noise_solve
             right = -2.0 * residual_terms + squares @ (
                 np.where(live[:, None], variance_by_z, 0.0) + variance_by_shift[:, None] * shift_step
             )
@@ -1551,7 +1598,7 @@ class _FullDataMeanField:
                 return np.inf
             return float(np.sum(np.square(values[live]) / variance[live]))
 
-        posterior = GaussianPosterior(cavity_response=cavity_response, reached=lambda: max(reached, default=0.0))
+        posterior = GaussianPosterior(cavity_response=cavity_response, reached=partial(_largest_error, reached))
         if self.solver_band is not None:
             split = MemberSplit(self.ties, tau)
 
@@ -1857,12 +1904,15 @@ def _timed_hyperparameters(
     prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], oracle: Callable, working_bytes: int, tolerance: float, courses: Sequence[Course],
 ) -> list:
     """``fit_hyperparameters`` on ``oracle``, its rounds and its whole timed in the progress log (``phase_timer.TimedOracle``:
-    each round's solve and the rest, written as the loop runs); the fits are the unwrapped oracle's."""
+    each round's solve and the rest, written as the loop runs); the fits are the unwrapped oracle's. The oracle's
+    curvature warm starts are released when the loop ends (``_SolveStarts``)."""
     timed = TimedOracle(oracle)
     try:
         return fit_hyperparameters(prior, starts, timed, working_bytes, tolerance, courses)
     finally:
         timed.close()
+        if isinstance(getattr(oracle, "_solve_starts", None), _SolveStarts):
+            oracle._solve_starts.close()
 
 
 def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = "") -> list[OuterFit]:
@@ -1951,40 +2001,18 @@ def fit_empirical_bayes(
                 courses[model].open.append(f"{stage(model_prior)} ended uncertified" + (f": {fit.refusal.removeprefix(f'model {model}: ')}" if fit.refusal else ""))
         return fits
 
-    def oracle_on(model_prior: ScaleMixturePrior, noise: F64Array, start_mean: F64Array | None, start_sites: Sequence[BernoulliSites | None]):
-        extra = {} if start_mean is None else {"start_mean": start_mean}
-        extra["sites"] = list(start_sites)
-        oracle = oracle_class(gaussian, statistics, model_prior, draw_count, working_bytes, seed, noise, **extra, **extra_oracle)
-        oracle.pass_allowance = allowance.copy()
-        return oracle
-
-    def charge(oracle: Any) -> None:
-        allowance[:] = np.maximum(allowance - np.asarray(getattr(oracle, "model_passes", 0), dtype=np.int64), 0)
-        allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
-
-    def one_variance(model_prior: ScaleMixturePrior) -> tuple[Any, list[MixtureHyperparameters]]:
-        """The first stage: the oracle at each model's one log-normal, and that (``fit_place``). It asks for no response, so nothing is factored."""
-        oracle = oracle_on(model_prior, noise, None, model_sites)
-        timed = TimedOracle(oracle)
-        try:
-            with device_scope(device):
-                return oracle, fit_place(model_prior, [moment.mean_variance for moment in moments], timed, working_bytes, 0.5 / draw_count)
-        finally:
-            timed.close()
-            charge(oracle)
-            # The next stage's oracle forms its own.
-            oracle._panel_grams.clear()
-
     def solve(
         model_prior: ScaleMixturePrior, starts: list[MixtureHyperparameters], noise: F64Array, start_mean: F64Array | None,
         start_sites: Sequence[BernoulliSites | None],
     ):
-        oracle = oracle_on(model_prior, noise, start_mean, start_sites)
+        extra = {} if start_mean is None else {"start_mean": start_mean}
+        extra["sites"] = list(start_sites)
+        oracle = oracle_class(gaussian, statistics, model_prior, draw_count, working_bytes, seed, noise, **extra, **extra_oracle)
         factor = None if solver_band is None else oracle.factor_band(solver_band)
+        oracle.pass_allowance = allowance.copy()
         try:
             with device_scope(device):
-                fits = _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count, courses)
-                return oracle, ended(model_prior, oracle.keep_start(fits, 0.5 / draw_count))
+                return oracle, ended(model_prior, _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count, courses))
         except (FloatingPointError, np.linalg.LinAlgError) as error:
             spent = bool(oracle.allowance_spent.any())
             stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError)) and not continued
@@ -2003,13 +2031,14 @@ def fit_empirical_bayes(
                 # Put back here, not by ``restore_best``, which compares ELBOs and the state the loop left can have none.
                 for model, (state, _hyperparameters) in enumerate(oracle.best):
                     oracle._restore_state(state, model)
-                return oracle, ended(model_prior, oracle.keep_start(_ended_fits(oracle, 0.5 / draw_count, reason), 0.5 / draw_count))
+                return oracle, ended(model_prior, _ended_fits(oracle, 0.5 / draw_count, reason))
             # The oracle's refusals say why it had no fixed point; they belong with the failure.
             raise FloatingPointError(f"{error}; mean_field refusals: {oracle.refusals}") from error
         finally:
             if factor is not None:
                 factor.release()
-            charge(oracle)
+            allowance[:] = np.maximum(allowance - np.asarray(getattr(oracle, "model_passes", 0), dtype=np.int64), 0)
+            allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
 
     # A binary model's noise is known: 1 in its whitened coordinates.
     noise = np.where(binary, 1.0, [moment.noise for moment in moments])
@@ -2017,21 +2046,20 @@ def fit_empirical_bayes(
         continued_noise = noise if start_noise is None else np.where(binary, 1.0, np.asarray(start_noise, dtype=np.float64))
         fixed_points, fits = solve(prior, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(),
                                    model_sites)
+    elif prior.annotation_groups:
+        # Nested empirical Bayes: the prior without annotation groups first, then the annotated
+        # one continued from its fit, every annotation effect zero at its lambda = infinity edge
+        # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
+        base = without_annotations(prior)
+        base_points, base_fits = solve(base, [initial_hyperparameters(base, moment.mean_variance) for moment in moments], noise, None, model_sites)
+        for course, fit in zip(courses, base_fits):
+            course.fell = max(course.fell, fit.fell)
+        starts = [embed_hyperparameters(base, prior, fit.hyperparameters) for fit in base_fits]
+        fixed_points, fits = solve(
+            prior, starts, np.asarray(base_points.noise, dtype=np.float64).copy(), base_points.mean.copy(), base_points.sites,
+        )
     else:
-        # Nested empirical Bayes: one variance first, then the class densities from there. The solves from the start stay from
-        # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
-        base = without_annotations(prior) if prior.annotation_groups else prior
-        fixed_points, starts = one_variance(base)
-        fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
-        if prior.annotation_groups:
-            # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
-            # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
-            for course, fit in zip(courses, fits):
-                course.fell = max(course.fell, fit.fell)
-            starts = [embed_hyperparameters(base, prior, fit.hyperparameters) for fit in fits]
-            fixed_points, fits = solve(
-                prior, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), fixed_points.mean.copy(), fixed_points.sites,
-            )
+        fixed_points, fits = solve(prior, [initial_hyperparameters(prior, moment.mean_variance) for moment in moments], noise, None, model_sites)
     hyperparameters = tuple(fit.hyperparameters for fit in fits)
     refusals = list(fixed_points.refusals)
     for model in np.flatnonzero(allowance_spent):
@@ -2042,7 +2070,7 @@ def fit_empirical_bayes(
     hyperparameters, restored = fixed_points.restore_best(hyperparameters, 0.5 / draw_count)
     for model in np.flatnonzero(restored):
         refusals.append(
-            f"model {int(model)}: the fit returns its {'start' if fixed_points.kept_start[model] else 'best-ELBO state'}, not the one the outer loop ended at; the outer loop's "
+            f"model {int(model)}: the fit returns its best-ELBO state, not the one the outer loop ended at; the outer loop's "
             "remaining gain, Newton decrement and prediction move describe that other state and are withheld"
         )
     # The search's oracles sweep in other orders, over other panels.

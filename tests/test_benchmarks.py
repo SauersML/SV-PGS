@@ -420,8 +420,19 @@ def test_the_pooled_table_is_that_of_the_contests_table(tmp_path):
     tables = contest.tables(tmp_path)
     _, line = tables["pooled.tsv"].splitlines()
     assert line.split("\t")[:6] == ["ridge", "svpgs", "r2", "2", "9", "10"] and line.endswith("ridge has no score in 1 fits")
+    assert [verdict.split("\t")[2:] for verdict in tables["verdicts.tsv"].splitlines()[1:2]] == [["", "", "", "", "level", "ridge"]]  # 3 of 5: seed 0's score is the same for everyone
     mean, low, high = line.split("\t")[6:9]
     assert f"{mean} ({low} to {high})" in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"])
+
+
+def test_a_row_sets_the_variance_a_fit_expects_beside_the_true_one(tmp_path):
+    _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.25, ("c", "sparse_h0.05_s0", "ridge"): 0.25})
+    scores = dict(np.load(tmp_path / "c/sparse_h0.05_s0/svpgs.npz"))
+    np.savez(tmp_path / "c/sparse_h0.05_s0/svpgs.npz", **{**scores, "genetic_mean": 0.5 * scores["genetic_mean"], "genetic_variance": np.array([0.1, 0.2, 0.3, 0.4])})
+    header, ridge, ours = (line.split("\t") for line in contest.rows([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]).splitlines())
+    ours, ridge = dict(zip(header, ours)), dict(zip(header, ridge))
+    assert float(ours["learned_variance"]) == pytest.approx(0.25 * scores["genetic_mean"].var() + 0.25) and float(ours["true_variance"]) == 1.0
+    assert ridge["learned_variance"] == ridge["true_variance"] == ""
 
 
 def test_a_scenario_is_won_against_every_method_that_ran_properly_and_lost_to_one(tmp_path):
