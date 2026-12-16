@@ -190,15 +190,15 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
     from sv_pgs.full_data_fit import MixtureStart, _FullDataMeanField
 
     fit = _mean_field_fit(tmp_path)
-    sweep = _FullDataMeanField._sweep
+    round_of = _FullDataMeanField._sweeps
     # Sweeps of the empirical Bayes' oracle (the one with an allowance) and of the mode mixture's, and the mixture's
     # searches from the ridge start or from zero.
     sweeps = {"eb": 0, "mixture": 0}
     searches = [0]
 
-    def counted(self, model, hyperparameters):
-        sweeps["eb" if self.pass_allowance is not None else "mixture"] += 1
-        return sweep(self, model, hyperparameters)
+    def counted(self, requests):
+        sweeps["eb" if self.pass_allowance is not None else "mixture"] += len(requests)
+        return round_of(self, requests)
 
     initialize = _FullDataMeanField.__init__
 
@@ -212,7 +212,7 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
         searches[0] += 1
         return ridge_mean(*arguments, **keywords)
 
-    monkeypatch.setattr(_FullDataMeanField, "_sweep", counted)
+    monkeypatch.setattr(_FullDataMeanField, "_sweeps", counted)
     monkeypatch.setattr(_FullDataMeanField, "__init__", made)
     monkeypatch.setattr(full_data_fit, "_ridge_mean", ridge)
     cold = fit()
@@ -528,7 +528,7 @@ def test_the_cavity_response_matches_finite_differences_of_the_fixed_point(tmp_p
     """The response (dh, domega) the fixed point hands the outer loop, against central differences of the fixed point
     solved again at moved hyperparameters by dense sweeps, its noise at its stationary value between them for the divisor the
     oracle's fixed point settled on, which the response holds (C's own move of it enters ``EvidenceTerm.curvature``)."""
-    from sv_pgs.mean_field import sweep
+    from tests.dense_sweep import sweep
     from sv_pgs.scale_mixture_ep import MixtureHyperparameters, class_log_density, log_scale, tilted_moments
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -660,35 +660,6 @@ def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkey
     assert [fit.certified for fit in fits] == [fit.certified for fit in whole]
     with pytest.raises(MemoryError):
         fitted("start")
-
-
-def test_a_sweep_s_columns_are_projected_in_the_two_arrays_its_pieces_count(tmp_path: Path) -> None:
-    """A piece of a host sweep is as wide as two dense (n x width) arrays allow (``_pieces``): the decoded columns and their
-    projection, which is the dense one. A third array of that size beside them is memory nobody counted. The projection's own
-    cache-sized block, whatever the people, is large beside this test's few: it is measured by itself."""
-    import tracemalloc
-
-    oracle_of, *_rest = _two_trait_oracle(tmp_path)
-    oracle = oracle_of([0])
-    pieces = oracle._member_pieces()
-    tile, _members, local = next(pieces)
-    root = oracle.root[:, :1]
-    columns = np.asfortranarray(root * tile.columns(local))
-
-    def peak(work) -> int:
-        work()  # loads the kernels
-        tracemalloc.start()
-        try:
-            work()
-            return tracemalloc.get_traced_memory()[1]
-        finally:
-            tracemalloc.stop()
-
-    projected = oracle._projected(tile, local, 0)
-    block = peak(lambda: oracle.models.complement(columns, np.zeros(local.shape[0], dtype=np.int64))) - projected.nbytes
-    assert 2.0 * projected.nbytes <= peak(lambda: oracle._projected(tile, local, 0)) < 2.5 * projected.nbytes + block
-    basis = np.linalg.qr(root * oracle.gaussian.covariates)[0]
-    np.testing.assert_allclose(projected, columns - basis @ (basis.T @ columns), rtol=0.0, atol=1e-12 * np.max(np.abs(columns)))
 
 
 @pytest.mark.parametrize("route", ["samples", "band"])

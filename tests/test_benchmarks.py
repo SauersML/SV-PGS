@@ -282,6 +282,7 @@ def _results(folder, values, commit="a", **more):
     for cohort in {folder / cohort for cohort, _, _ in values}:
         np.savez(cohort / "traits.npz", genetic=genetic, **{path.name: genetic + other / 2 for path in cohort.iterdir() if path.is_dir()})
         np.savez(cohort / "people.npz", training=np.zeros(4, dtype=bool), covariates=np.zeros((4, 1)))
+        np.save(cohort / "codes.npy", np.zeros((6, 4), dtype=np.uint8))
 
 
 def test_the_table_pools_one_heritability_at_a_time_and_counts_the_pairs(tmp_path):
@@ -405,9 +406,19 @@ def test_every_fit_has_a_row_and_a_failed_one_says_why(tmp_path):
     _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.25, ("c", "sparse_h0.05_s0", "gmrm"): None, ("c.no_svs", "sparse_h0.05_s0", "ldpred2"): 0.09}, seconds=7.0)
     header, *lines = (line.split("\t") for line in contest.rows([tmp_path / "c", tmp_path / "c.no_svs"], tmp_path, list(contest.TOOLS), ["*"]).splitlines())
     failed, ours, without = (dict(zip(header, line, strict=True)) for line in lines)
-    assert (failed["method"], failed["genetic_r2"], failed["note"]) == ("gmrm", "-", "failed: no")
-    assert (ours["scenario"], ours["heritability"], ours["seed"], ours["genetic_r2"], ours["converged"], ours["seconds"], ours["note"]) == ("sparse", "0.05", "0", "0.25", "yes", "7", "-")
-    assert (without["variants"], without["tool"], without["genetic_r2"]) == ("without SVs", "bigsnpr 1.12.21", "0.09")
+    assert (failed["method"], failed["r2"], failed["note"]) == ("gmrm", "", "failed: no")
+    assert (ours["scenario"], ours["heritability"], ours["seed"], ours["records"], ours["r2"], ours["converged"], ours["seconds"], ours["note"]) == ("sparse", "0.05", "0", "6", "0.25", "yes", "7", "")
+    assert (without["variants"], without["tool"], without["r2"]) == ("without SVs", "bigsnpr 1.12.21", "0.09")
+
+
+def test_the_pooled_table_is_that_of_the_contests_table(tmp_path):
+    values = {("c", f"{scenario}_h0.05_s{seed}", method): 0.1 * seed + 0.01 * seed**2 * (method == "ridge") for scenario in ("sparse", "wrong") for seed in range(5) for method in ("svpgs", "ridge")}
+    _results(tmp_path, {**values, ("c", "sparse_h0.05_s3", "ridge"): None})
+    (tmp_path / "fits.tsv").write_text(contest.rows([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]) + "\n")
+    _, line = contest.tables(tmp_path)["pooled.tsv"].splitlines()
+    assert line.split("\t")[:6] == ["ridge", "svpgs", "r2", "2", "9", "10"] and line.endswith("ridge has no score in 1 fits")
+    mean, low, high = line.split("\t")[6:9]
+    assert f"{mean} ({low} to {high})" in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"])
 
 
 def test_the_versions_in_the_rows_are_those_the_installers_pin():

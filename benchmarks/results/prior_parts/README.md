@@ -1,0 +1,40 @@
+# Which part of the learned prior costs accuracy on yes/no traits?
+
+*The fits are running. Everything on this page was written before any of their results was seen.*
+
+**Question.** With the true prior given, SV-PGS predicts traits with 20% cases at an r2 of .306. With the prior it learns, it reaches .252. Which part of
+the learned prior loses the difference, and does the fit miss a better prior or prefer a worse one?
+
+**Compared.** Ten traits: 20% and 5% cases, seeds 0 to 4, 10,000 people and 10,000 records of chromosome 22, SV-PGS at commit 3a8b2712.
+
+*Parts.* After each fit its prior is taken apart into the records' scales (what frequency, length and annotations say about each record) and the
+shape of the density of effects. Each part is replaced by the true one while the other stays. Every version gets its own overall level, such that the
+summed posterior mean of the squared effects is the same as under the true prior. All versions are judged by Gibbs sweeps on the same data.
+
+*Starts.* The same traits are fitted from two more starts: a density of a few large effects, and a place beside the true prior. V, the whole criterion
+that a fit maximizes, is compared at the ends.
+
+**Answer.** Not known yet.
+
+## How it will be judged
+
+1. The part whose replacement alone gives back the largest share of the loss, averaged over the five seeds of a kind, is repaired first. A share under
+   a fifth isn't worked on.
+2. If another start ends with a V more than 0.5 nats above that of the fit's own start, and more than both numerical errors, the search missed a
+   better place in that trait. If the fit's own V is the highest although its r2 is lower, the criterion prefers the worse prior.
+3. If a fit could still gain more than 0.5 nats by its own estimate, its comparison stays open.
+4. The r2 of the fits from their own start must come out as in earlier fits of the same traits, to three decimals. Otherwise the measuring has
+   changed the fit, and the run doesn't count.
+
+## What was known before, and what was expected
+
+The r2 with the learned and the true prior was known for 20% cases, by seed. In one of these traits (seed 3) the learned prior has 35 times the true
+variance, and the bound on the evidence is 9.2 nats lower than at the true prior. The expectations are in `predicted.tsv`: the records' scales should
+matter most, the overall level little.
+
+## What this can't show
+
+- That the whole loss can be won back. About a hundred weak causal records may not be able to teach a fit the true curves.
+- Anything about other kinds of traits, or about more people.
+
+The command and the scripts come with the results.

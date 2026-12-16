@@ -1,0 +1,12 @@
+quantity	expected	low	high
+held-out R2 of deletions and Alu insertions at 5% and more	0.8	0.75	0.85
+held-out R2 of duplications at 5% and more	0.45	0.4	0.5
+held-out R2 of SVs in simple repeats at 5% and more	0.4	0.3	0.5
+held-out R2 of the SNVs beside SVs at 5% and more		0.9	
+held-out R2 under 1%, SVs and SNVs alike	0.3		
+limit under 1%, SVs and SNVs alike	0.6		
+share of all SVs with a limit above 0.8	0.45	0.4	0.5
+share of all SVs with a limit below 0.2		0.15	0.2
+held-out R2 within Africans less that within Europeans, SVs	-0.1		
+R2 in Africans of weights learned in Europeans, over that of their own	0.6		
+R2 in Europeans of weights learned in Africans, over that of their own	0.85		

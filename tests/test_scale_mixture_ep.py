@@ -988,7 +988,7 @@ def test_a_place_has_one_value_whatever_accuracy_is_asked_for():
     weights = np.full(len(prior.smoothing_blocks), -4.0)
     top = _evidence(prior, weights, initial_hyperparameters(prior).coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1e-6)
     place = MixtureHyperparameters(coefficients=top.coefficients, log_smoothing=weights)
-    point = SimpleNamespace(cavity=cavity, evidence_offset=0.0)
+    point = SimpleNamespace(cavity=cavity, followed=cavity, evidence_offset=0.0)
     coarse, fine = (engine._outer_state(prior, place, point, INDEPENDENT_EFFECTS, _WORKING_BYTES, accuracy) for accuracy in (1.0 / 32.0, 1.0 / 2048.0))
     assert coarse.error + fine.error < 0.1  # small enough to see the direction
     assert abs(coarse.value - fine.value) <= coarse.error + fine.error

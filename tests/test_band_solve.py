@@ -60,11 +60,12 @@ def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: 
 )
 @pytest.mark.parametrize("converged", [False, True], ids=["generic", "one-at-once"])
 @pytest.mark.parametrize("tolerance", [1e-3, 1e-6, 1e-9])
-def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.ndarray, converged: bool, tolerance: float) -> None:
+@pytest.mark.parametrize("seed", [2, 3, 4])
+def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.ndarray, converged: bool, tolerance: float, seed: int) -> None:
     """With a factor stored in float32 and far from R. A column along an eigenvector converges at the first step: kept in the
     residual block it made every later step amplify rounding, and the solve never ended. Nor did it over five orders of magnitude and
     more, where rounding hides the tolerance."""
-    generator = np.random.default_rng(2)
+    generator = np.random.default_rng(seed)
     count = spectrum.size
     basis = np.linalg.qr(generator.standard_normal((count, count)))[0]
     noise = generator.standard_normal((count, count))
@@ -93,6 +94,16 @@ def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.nda
 def test_a_singular_precision_has_no_form() -> None:
     with pytest.raises(np.linalg.LinAlgError):
         inverse_form(lambda values: np.diag([1.0, 0.0, 2.0]) @ values, lambda values: values, np.eye(3)[:, :2], 1e-6)
+
+
+def test_the_factor_solves_a_block_without_columns() -> None:
+    """The second pass over a new block has none left where the columns add no direction to the blocks before."""
+    eye = np.eye(3, dtype=np.float32)
+    band = GramBand.from_arrays(
+        within=[eye, eye], cross=[np.full((3, 3), 0.2, dtype=np.float32)], scores=np.zeros(6), target_square=1.0, sample_count=9, residual_dimension=9.0,
+        working_bytes=1 << 20,
+    )
+    assert BandFactor(band, np.full(6, 2.0), np.full(6, 0.5)).solve(np.zeros((6, 0))).shape == (6, 0)
 
 
 def test_a_diagonal_that_is_not_positive_has_no_factor() -> None:

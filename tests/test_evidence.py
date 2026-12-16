@@ -8,7 +8,7 @@ import pytest
 from scipy.optimize import minimize
 
 from sv_pgs.evidence import BlockGrams, correction_curvature, correction_slope, evidence_correction, narrowed
-from sv_pgs.mean_field import sweep
+from tests.dense_sweep import sweep
 from sv_pgs.tie_members import TieGroups
 
 
