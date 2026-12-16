@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import pathlib
 import weakref
-from functools import partial
 from dataclasses import replace
 
 import numpy as np
@@ -3328,7 +3327,6 @@ def test_the_first_step_from_a_place_without_a_value_is_taken_unless_the_penaliz
     finite, infinite = np.full(len(prior.smoothing_blocks), 1.0), np.full(len(prior.smoothing_blocks), np.inf)
     start = MixtureHyperparameters(coefficients=smooth if frees else rough, log_smoothing=infinite if frees else finite)
     trial = MixtureHyperparameters(coefficients=rough if frees else smooth, log_smoothing=finite if frees else infinite)
-    size = smooth.size
     assert _penalty_value(prior, finite, rough)[0] - _penalty_value(prior, finite, smooth)[0] > 1.0
 
     def penalized(coefficients):
