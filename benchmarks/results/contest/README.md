@@ -48,9 +48,11 @@ On Linux with x86-64, from a clean checkout. The first two lines install the oth
 
     bash benchmarks/r_environment.sh $PWD/tools/r && bash benchmarks/rivals_environment.sh $PWD/tools/rivals
     export UV_PYTHON=3.12 PATH=$PATH:$PWD/tools/rivals/bin:$PWD/tools/r/bin && uv sync --locked
-    uv run python -m benchmarks.prior_study.cohort small COHORT
-    uv run python -m benchmarks.prior_study.traits --cohort COHORT/small --seeds 5 --heritabilities 0.05
-    uv run python -m benchmarks.contest prepare --source COHORT/small --training 10000 --out n10000
+    uv run python -m benchmarks.fetch DATA
+    uv run --with cyvcf2 python -m benchmarks.prior_study.cohort --vcf DATA/1kGP*.vcf.gz --ped DATA/*_ped_population.txt --repeats DATA/simpleRepeat.txt.gz \
+        --refseq DATA/ncbiRefSeqCurated.txt.gz --chrom chr22 --size 15000 --test-fraction 0.33333 --region 25000000 30000000 --records 10000 --out COHORT/chr22
+    uv run --with cyvcf2 --with pandas --with threadpoolctl python -m benchmarks.prior_study.traits --cohort COHORT/chr22 --seeds 5 --heritabilities 0.05
+    uv run python -m benchmarks.contest prepare --source COHORT/chr22 --training 10000 --out n10000
 
 One scenario, here the lost one, takes about 5 hours on 8 cores, half of it SV-PGS:
 
@@ -58,7 +60,7 @@ One scenario, here the lost one, takes about 5 hours on 8 cores, half of it SV-P
     uv run --with h5py --with msprime python -m benchmarks.contest table --cohort n10000 --out OUT --traits 'infinitesimal_h0.05_s[0-4]'
 
 `contest rows` with the same options prints the rows of `fits.tsv`. All ten scenarios took about 43 hours on 8 cores. `sv_10` and `sv_10_often` come from
-the larger cohort `wide` with `--scenarios sv_10 sv_10_often --seeds 10`, prepared with the same 10,000 training people. The
+a larger cohort, `--size 120000 --test-fraction 0.1666` with `--scenarios sv_10 sv_10_often --seeds 10`, prepared with the same 10,000 training people. The
 cohort `n10000.no_svs`, which `prepare` writes too, is the one without SVs. `codes.npy` has SHA-256
 `9b0b4928a617ee0901e08507e5f60180d2a6ced30085394594706a84af7d0f34`, that of the larger cohort
 `420eccbdae13a8f4592f1bb1060ea789962e35b233cea6c272996c284f92d4d2`. `tuning.csv` has the fits that chose the other methods' settings (`../../CONTEST.md`).

@@ -51,6 +51,10 @@ The last one failed. The rule was written before the runs, but in working notes 
 - Much about traits without effects. Four of the five fits ended in time, and their scores were zero with and without sweeps.
 - What sweeps do after a change to the prior. With the noise and the whole prior free as well, r2 in strong LD rises by .051 (.006) instead of .022, so
   there the learned prior costs about as much as the average over solutions.
+- How costly the sweeps are. Several traits ran at once, and where the whole prior moves each of them took threads for all processors. Alone on 5 cores the
+  1600 sweeps of `effects_noise_prior_1600` took 7 seconds in place of the 593 in the table. The processor was not recorded.
+- The r2 of `effects_noise_prior_*` to better than about .01. Somebody else repeated the trait with seed 11 in strong LD: 14 of its 16 rows agree in all six
+  digits, but `effects_noise_prior_400` gave .608 in place of .616, and `effects_noise_prior_1600` .638 in place of .637.
 - Anything about 100,000 people, other chromosomes or real traits. The people are mosaics of public haplotypes, and the traits are simulated.
 
 The mean `slope` of `wrong` says nothing: in the trait with seed 1 the score is almost zero.
@@ -81,7 +85,7 @@ And those in strong LD, which need no files:
 The last number is how many traits run at once. Each command took up to two hours on 16 processors with 64 to 80 GB of memory; `null` takes longer than that.
 Three of the fits are being repeated from this repository alone; `repeated.tsv` will hold them.
 
-Each fit writes a JSON file to `OUT` with one entry for each method. A row of `fits.tsv` is one entry; its `r2`, `slope`, `coverage`, `score_variance` and
+Each fit writes a JSON file with one entry for each method: `after_fit.py` to `OUT/full`, the other two to `OUT`. A row of `fits.tsv` is one entry; its `r2`, `slope`, `coverage`, `score_variance` and
 `seconds` are the row's. The entries are called:
 
 | `method` | In the JSON file |

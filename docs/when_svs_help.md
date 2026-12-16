@@ -44,7 +44,7 @@ variants.
 ## Results
 
 <!-- sv_gain -->
-| Case | Like a genome with | Traits | Share of the genetic variance in SVs | $r^2$ without SVs | Gain (standard error) | Gain per share (standard error) | Gain with one density per class |
+| Case | Like a genome with | Traits | Share of the genetic variance in SVs | $r^2$ without SVs | Gain (standard error) | Gain per share (standard error) | Gain with the package's default prior |
 |---|---|---|---|---|---|---|---|
 | 1% of the SVs causal | 86,000 people | 6 | 0.10 | 0.556 | +0.036 (0.030) | +0.36 (0.05) | +0.052 (0.033), 6 of 10 fits not converged |
 | 10% of the SVs causal | 82,000 people | 17 | 0.57 | 0.425 | +0.177 (0.021) | +0.31 (0.04) | +0.190 (0.023), 16 of 34 fits not converged |

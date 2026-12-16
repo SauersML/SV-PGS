@@ -157,7 +157,7 @@ def summary_rows(folder: Path) -> Iterator[dict[str, object]]:
 def gain_table(folder: Path) -> str:
     """What SVs add in each of ``GAIN_CASES`` that has fits, on the traits that a method was fitted to with and without them."""
     fits = read_fits(folder, ("sv_share", "strength_per_causal"))
-    lines = ["| Case | Like a genome with | Traits | Share of the genetic variance in SVs | $r^2$ without SVs | Gain (standard error) | Gain per share (standard error) | Gain with one density per class |",
+    lines = ["| Case | Like a genome with | Traits | Share of the genetic variance in SVs | $r^2$ without SVs | Gain (standard error) | Gain per share (standard error) | Gain with the package's default prior |",
              "|---|---|---|---|---|---|---|---|"]
     for case, cell in GAIN_CASES.items():
         gains = {}
