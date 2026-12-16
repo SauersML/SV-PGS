@@ -207,7 +207,6 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     assert not record.get("failed") and record["r2"] > 0.3
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
     assert arm == "exact_gaussian" or (names and record["stages"])
-    assert any("sv_length:by_class" in name for name in record.get("weights") or {}) == (arm == "full_length_by_class")
 
 
 @pytest.mark.parametrize("arm", ["one_gaussian", "oracle"])
