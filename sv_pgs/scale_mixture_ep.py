@@ -4558,14 +4558,31 @@ def _next_radius(newton: _NewtonB, proposal: F64Array, radius: float, length: fl
     return max(2.0 * radius, radius / (2.0 * deviation)) if deviation * predicted > resolution else 2.0 * radius
 
 
-def _penalized_evidence(newton: _NewtonB, coefficients: F64Array, point: FixedPoint, working_bytes: int) -> float:
-    """E - P at ``coefficients`` (in ``newton``'s view, at its weights) and their fixed point; NaN where the oracle gives
-    E no value."""
+def _penalized_evidence(view: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, point: FixedPoint, working_bytes: int) -> float:
+    """E - P at ``coefficients`` (in ``view``, at its finite log ``weights``) and their fixed point; NaN where the oracle
+    gives E no value."""
     if not np.isfinite(point.evidence_offset):
         return np.nan
-    weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
-    value = _data_value(newton.view, coefficients, point.cavity, working_bytes) + float(point.evidence_offset)
-    return value - _penalty_value(newton.view, weights, coefficients)[0]
+    value = _data_value(view, coefficients, point.cavity, working_bytes) + float(point.evidence_offset)
+    return value - _penalty_value(view, weights, coefficients)[0]
+
+
+def _enters_lower(
+    prior: ScaleMixturePrior, start: MixtureHyperparameters, start_point: FixedPoint, trial: MixtureHyperparameters, trial_point: FixedPoint,
+    working_bytes: int, tolerance: float,
+) -> bool:
+    """Whether the start stands above the trial in E - P at the trial's weights, where the trial was placed as the maximum: its basin
+    is then the worse one. False where those weights do not allow the start's x, or E has no value."""
+    infinite = trial.log_smoothing == np.inf
+    view, allowed = _restricted_prior(prior, frozenset(int(position) for position in np.flatnonzero(infinite)))
+    places = [allowed.T @ end.coefficients for end in (start, trial)]
+    outside = float(np.linalg.norm(start.coefficients - allowed @ places[0]))
+    if outside > _HALF_PRECISION * (1.0 + float(np.linalg.norm(start.coefficients))):
+        return False
+    before, after = (
+        _penalized_evidence(view, trial.log_smoothing[~infinite], place, point, working_bytes) for place, point in zip(places, (start_point, trial_point))
+    )
+    return after < before - tolerance
 
 
 def _inner_step_agreement(start_gradient: F64Array, end_gradient: F64Array, proposal: F64Array) -> tuple[float, float]:
@@ -4758,7 +4775,7 @@ class _OuterTrial:
     radius: float = np.nan
     polishes: bool = False
     # A joint trial from a state where V's formula has no certified value (x_k outside every basin of its integrand at
-    # rho_k): it enters one, accepted where the trial's state is certified, and uncounted (V at x_k is unmeasured).
+    # rho_k): it enters one, accepted where the trial's state is certified and not below x_k (``_enters_lower``).
     enters: bool = False
     # The tolerance the weights were searched to when this trial was planned (``weight_tolerances``).
     weights_tolerance: float = np.nan
@@ -4796,7 +4813,7 @@ def fit_hyperparameters(
       the later halvings move the finite weights by the same fraction, so they tend to the certified state, not to
       (x_k, rho-hat), and halve while a trial has no certified value or its gain is positive and rising. From a state
       where V's formula has no certified value (x_k outside every basin of its integrand at rho_k, as at an arbitrary
-      start) the joint trial enters one: it is accepted where the trial's own state is certified, uncounted, and
+      start) the joint trial enters one: it is accepted where the trial's own state is certified and not below x_k, and
       every accepted joint step lands in a certified state, so only an inner step can leave one (and one from a state
       whose error is mostly x's decrement is refused where it would).
     - Otherwise x takes inner steps at rho_k. An inner step ascends L_rho, not V (a function of the weights alone),
@@ -5353,10 +5370,12 @@ def fit_hyperparameters(
             displaced[model] = True
             stalled[model] += 1
             if entry.newton is None and entry.enters:
-                # The joint trial from a state outside every basin: accepted where the trial's state is certified.
+                # The joint trial from a state outside every basin: accepted where the trial's state is certified and no lower.
                 assert entry.step is not None
                 trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
-                if trial_state is not None:
+                if trial_state is not None and not _enters_lower(
+                    prior, hyperparameters[model], points[model], trial, trial_point, working_bytes, tolerance,
+                ):
                     # A new state: its polish starts from its own Cauchy radius, not one grown at the state it left.
                     hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
                     displaced[model], pending[model], radii[model] = False, None, None
@@ -5599,8 +5618,9 @@ def fit_hyperparameters(
                 if not np.all(np.isfinite(gradient)):
                     end_walk(model, entry.step, newton.decrement, "the inner trial's gradient is not finite")
                     continue
-                here = _penalized_evidence(newton, newton.origin, points[model], working_bytes)
-                there = _penalized_evidence(newton, newton.origin + proposal, trial_point, working_bytes)
+                weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
+                here = _penalized_evidence(newton.view, weights, newton.origin, points[model], working_bytes)
+                there = _penalized_evidence(newton.view, weights, newton.origin + proposal, trial_point, working_bytes)
                 walked, highest = peaks[model]
                 rise, peak = there - here, max(here, highest) if walked is hyperparameters[model] else here
                 falls = there < peak - tolerance
