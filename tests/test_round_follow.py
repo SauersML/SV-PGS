@@ -9,6 +9,7 @@ import ctypes
 import datetime
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -61,7 +62,7 @@ def _submitted(fake: Path) -> list:
 
 
 def _round(tmp_path: Path, **changes):
-    repository, commit = _repository(tmp_path / "repo", partner=True)
+    repository, commit = _repository(tmp_path / "repo")
     fake = _bucket(tmp_path, repository, "l")
     plan = planner.build(planner.read_spec(_spec(commit, count=1, **changes)), *planner.read_timeline("budget"), planner.Gcloud(BUCKET, True), repository)
     return plan, fake
@@ -414,7 +415,7 @@ def test_a_pair_eb_fitted_no_genetic_signal_in_is_marked_and_not_merged(tmp_path
 
 
 def test_a_gpu_job_s_attempt_is_capped_and_the_cap_is_within_the_slot(tmp_path) -> None:
-    repository, commit = _repository(tmp_path / "repo", partner=True)
+    repository, commit = _repository(tmp_path / "repo")
     plan = planner.build(planner.read_spec(_spec(commit, count=1)), *planner.read_timeline("budget"), None, repository)
     assert all(entry["environment"]["MAX_RUN_HOURS"] == "8" for entry in plan.jobs)
     assert "MAX_RUN_HOURS" not in plan.finishes[0]["environment"]
@@ -508,7 +509,7 @@ def test_follow_sh_starts_one_detached_follower_stops_it_and_starts_recorded_rou
         assert not gone(started_pid())
         follow("stop", "r7")
         assert follow("ensure").returncode == 0 and gone(int((state / "r7.pid").read_text()))
-        assert f"export PATH={os.environ['PATH']}" in (state / "r7.env").read_text()
+        assert f"PATH={os.environ['PATH']}" in shlex.split((state / "r7.env").read_text())
     finally:
         follow("stop", "r7")
         libc.prctl(PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)

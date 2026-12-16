@@ -65,14 +65,18 @@ def test_a_packed_environment_unpacks_whole_with_run_step_s_unpack(tmp_path: Pat
     assert (published / runtime_pack.COMPLETE).read_text() == "3\n"
     parts = sorted(published.glob("part-*.tar"))
     assert [part.name for part in parts] == ["part-0.tar", "part-1.tar", "part-2.tar"]
-    # The two large libraries land in different parts.
+    # Each part makes its files' directories itself, whichever part is unpacked first; the two large libraries land in
+    # different parts.
     listed = [subprocess.run(["tar", "-tf", str(part)], capture_output=True, text=True, check=True).stdout for part in parts]
+    for names in (text.splitlines() for text in listed):
+        assert all(str(Path(name).parent) + "/" in names[:index] for index, name in enumerate(names) if "/" in name.rstrip("/"))
     assert sum("libcublas.so.12" in text for text in listed) == 1 and sum("libcusparse.so.12" in text for text in listed) == 1
     assert not any("libcublas.so.12" in text and "libcusparse.so.12" in text for text in listed)
     template = (LAUNCHER / "run_step.sh.template").read_text()
     (unpack,) = re.findall(r"^unpack\(\) \{\n.*?^\}\n", template, re.MULTILINE | re.DOTALL)
     fresh.mkdir()
-    unpacked = subprocess.run(["bash", "-c", f'set -uo pipefail\n{unpack}RUN="$1"; unpack "$2"', "-", str(fresh), str(published)], capture_output=True, text=True)
+    # The task runs as root, whose tar keeps every mode; another user's takes the umask's bits off them.
+    unpacked = subprocess.run(["bash", "-c", f'set -uo pipefail\numask 022\n{unpack}RUN="$1"; unpack "$2"', "-", str(fresh), str(published)], capture_output=True, text=True)
     assert unpacked.returncode == 0, unpacked.stderr
     expected = {name: shown for name, shown in _tree(built).items() if not name.startswith("source")}
     assert _tree(fresh) == expected

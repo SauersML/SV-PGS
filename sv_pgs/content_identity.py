@@ -17,16 +17,13 @@ from sv_pgs.phase_timer import GB, timing
 
 GCS_MOUNTS = "SVPGS_GCS_MOUNTS"
 """The environment variable naming the Cloud Storage buckets mounted on this machine: a JSON object from mount path to
-the ``gs://bucket[/prefix]`` it shows (launcher/workspace sets it for its gcsfuse mounts). A file under one is identified
-by its object's generation, an immutable generation contract the storage provider supplies: GCS gives every write of an
-object a new generation and never reuses one for other content."""
+the ``gs://bucket[/prefix]`` it shows. A file under one is identified by its object's generation, which GCS gives anew
+to every write of an object and never reuses."""
 RESTORED_DIGESTS = "SVPGS_RESTORED_DIGESTS"
-"""The environment variable naming a directory on this machine's own disk for restored digests (launcher/workspace sets
-it beside each job's new disk): the SHA-256 of every byte the run mirror's restore wrote to a file, hashed as the bytes
-reached the disk (``run_mirror.restore``: no second read), each beside the file's stamp (``_stamp``) when its download
-closed it. Each byte is still hashed once on this machine: by the restore that wrote it rather than by a pass
-that reads it back, which for the All of Us whole-genome store was 547 GB and 12 minutes at every job start [real].
-Unset, every digest reads every byte, as before."""
+"""The environment variable naming a directory on this machine's own disk for restored digests: the SHA-256 of every
+file the run mirror's restore wrote, hashed as the bytes reached the disk (``run_mirror.restore``), beside the file's
+stamp (``_stamp``) when its download closed it. It saves the second read of a whole store at a job's start. Unset, every
+digest reads every byte."""
 DIGESTS_FORMAT = "svpgs-restored-digests-v1"
 
 
@@ -87,25 +84,15 @@ def _restored_digests() -> dict[tuple[int, ...], str]:
 
 def _content(path: Path, stamp: tuple[int, ...], restored: dict[tuple[int, ...], str]) -> str:
     """The SHA-256 of a local file: its restored digest while the file keeps the stamp the restore left, else every byte
-    read now. A restored digest certifies content because the restore hashed each byte it wrote; the stamp only ties it
-    to this file. The device and inode name the file on this disk, and the kernel moves its size, modification
-    and change times on any write or truncation after the restore closed it (a time no call can set back is the change
-    time), so a rewritten file is read again. The driver never writes a completed step's files: it replaces a step by
-    renaming it aside and making a new one, whose files are new inodes. The fit trusts those files to stay unchanged
-    for the hours it reads them after any digest, as before."""
+    read now. The stamp ties the digest to this file: the device and inode name it, and the kernel moves its change time,
+    which no call can set back, on any write after the restore closed it."""
     known = restored.get(stamp)
     return known if known is not None else _hashed(str(path), stamp)
 
 
 def file_digest(path: str | Path) -> str:
-    """Hash every byte on each call. Size, mtime and ctime alone cannot certify contents.
-
-    Immutable object generations may replace this pass when explicitly supplied by the
-    storage provider; mutable local files cannot safely use that optimization. A file on a
-    mounted bucket (GCS_MOUNTS) is identified by its object's generation and checksum. A file
-    the run mirror restored on this machine is identified by the digest of the bytes the restore
-    wrote to it, while it is unchanged since (RESTORED_DIGESTS, ``_content``).
-    """
+    """A file's content identity: its object's generation and checksum on a mounted bucket (GCS_MOUNTS), else the SHA-256
+    of its bytes (``_content``). Size and modification time certify nothing."""
     path = Path(path).resolve()
     located = _mounted_object(path)
     if located is not None:
@@ -139,17 +126,7 @@ def _generation_identity(bucket: str, name: str) -> str:
 
 
 def tree_digest(root: str | Path) -> str:
-    """Bind paths and complete contents, including samples, annotations and genotype shards.
-
-    Hash files concurrently but do not reuse mutable metadata as a content identity.
-    In particular, a guest kernel clock does not certify host/remote filesystem ctime
-    granularity or clock alignment. Reuse requires an immutable generation contract, or a
-    restored digest: the digest of the bytes this machine's restore wrote (``_content``).
-
-    Each pass ends with a ``timing: tree_digest`` line (``phase_timer``): its files, their bytes and the root's last two
-    parts, as ``store/`` under a step (``artifact.store_digest``: the All of Us whole-genome store, 547 GB, took about
-    12 minutes a start [real]).
-    """
+    """The SHA-256 of a directory's file names and contents (``_content``), its files hashed at once."""
     started = time.perf_counter()
     root = Path(root).resolve()
     paths = sorted(p for p in root.rglob("*") if p.is_file() and p.name != "CACHE_COMPLETE.json")

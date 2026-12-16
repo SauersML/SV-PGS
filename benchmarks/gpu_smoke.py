@@ -188,7 +188,7 @@ def _sweep_panels(cp):
     import numpy as np
     from sv_pgs.code_products import CodeBlockTile
     from sv_pgs.device_sweep import PANEL, CodePanels, PanelGrams, sweep_piece
-    from sv_pgs.mean_field import _sweep as host_sweep
+    from sv_pgs.mean_field import sweep as host_sweep
 
     rng = np.random.default_rng(11)
     samples, members, nodes = 160, 3 * PANEL + 5, 31

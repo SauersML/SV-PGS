@@ -8,7 +8,7 @@ import pytest
 from benchmarks.bench_real import aou_compare, aou_ldpred2
 from sv_pgs.config import TraitType
 from sv_pgs.held_out_comparison import auc_components, paired_delta_auc, paired_delta_r2
-from sv_pgs.workspace_pipeline import _partial_r2, _residualized
+from sv_pgs.workspace_pipeline import _partial_r2
 from tests.test_full_data_fit import _SAMPLES, _store
 
 
@@ -242,7 +242,7 @@ def test_the_comparison_reads_each_score_as_the_report_does_on_the_same_people()
         assert float(auc[6]) == pytest.approx(delong, rel=0.2)
     for first, second in aou_compare.PAIRS:
         candidate, baseline = genetic[aou_compare.SCORES.index(first), kept], genetic[aou_compare.SCORES.index(second), kept]
-        r2 = paired_delta_r2(*(_residualized(series, covariates) for series in (outcome, baseline, candidate)), families)
+        r2 = paired_delta_r2(outcome, baseline, candidate, covariates, families)
         auc = paired_delta_auc(outcome, baseline, candidate, families)
         assert float(rows[(f"{first} - {second}", "delta_pgs_partial_r2")][5]) == pytest.approx(r2.estimate, rel=1e-5)
         assert float(rows[(f"{first} - {second}", "delta_pgs_auc")][6]) == pytest.approx(auc.standard_error, rel=1e-5)
