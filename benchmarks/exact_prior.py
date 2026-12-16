@@ -10,6 +10,10 @@ density with a separate scale for structural variants, and the engine's own prio
    Carlo gradient, and what each optimum loses in exact evidence and in accuracy. Beside them ridge, one variance per
    class, whose evidence is a closed form, and the engine's own outer loop.
 
+``--part learned`` runs the second on new data sets. The other parts take their data sets and priors from its log: "again"
+repeats the exact side, "add" tries further evidences against the exact optimum found there, "mixture" weighs several
+mean-field solutions, and "engine" runs the engine's outer loop.
+
     uv run --with msprime python -m benchmarks.exact_prior --part learned --people 100000
 """
 from __future__ import annotations
