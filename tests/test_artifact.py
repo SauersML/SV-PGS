@@ -209,6 +209,13 @@ def test_loading_refuses_a_model_that_is_not_exactly_what_was_written(tmp_path: 
     metadata_path.write_text(json.dumps(metadata))
     with pytest.raises(ValueError, match="exactly the arrays"):
         load_model(tmp_path / "model")
+    save_model(tmp_path / "changed", _model(np.random.default_rng(3), store_root))
+    with np.load(tmp_path / "changed" / "arrays.npz") as archive:
+        arrays = dict(archive)
+    arrays["scoring/0/coefficients"][0] += 0.001
+    np.savez(tmp_path / "changed" / "arrays.npz", **arrays)
+    with pytest.raises(ValueError, match="checksum"):
+        load_model(tmp_path / "changed")
 
 
 def test_a_model_has_no_effect_of_a_covariate_it_did_not_adjust_for(store_root: Path) -> None:
