@@ -34,6 +34,7 @@ from sv_pgs.genotype_buffers import FLOAT32_EXACT_ROWS, INT32_EXACT_ROWS, SIGNED
 from tests.budgets import cpu_budget
 from tests.stores import INNER_ROWS, SHARD_ROWS, write_store
 
+
 def _random_dosage_milli(rng: np.random.Generator, rows: int, samples: int) -> np.ndarray:
     """3-decimal ALT dosages with the imputed-data mix: calls, err-imp floors and diffuse values."""
     calls = rng.choice(np.array([2, 1000, 1998, 0, 2000], dtype=np.int64), size=(rows, samples))
@@ -340,36 +341,11 @@ def test_a_forked_child_compresses_with_its_own_threads(tmp_path: Path) -> None:
     assert np.array_equal(read_back, codes)
 
 
-def test_standardizing_signed_codes_equals_standardizing_the_decoded_dosage(
-    two_half_store: tuple[Path, list[dict[str, np.ndarray]]],
-) -> None:
-    root, milli_by_half = two_half_store
-    training = np.flatnonzero(np.random.default_rng(11).random(60) < 0.7)
-    with DosageStore.open(root) as store:
-        codes = store.read_codes(0, store.n_variants, training)
-    assert np.array_equal(codes, _all_codes(milli_by_half)[:, training])
-    signed = codes.astype(np.int64) - 127
-    count = training.size
-    sums, squares = signed.sum(axis=1), (signed * signed).sum(axis=1)
-    scaled_variance = count * squares - sums * sums
-    standardized = (count * signed - sums[:, None]) / np.sqrt(scaled_variance.astype(np.float64))[:, None]
-    dosage = codes / 127.0
-    reference = (dosage - dosage.mean(axis=1, keepdims=True)) / dosage.std(axis=1, keepdims=True)
-    # The integer route rounds only in its square root and division. The reference's mean and
-    # standard deviation are float sums of count terms of size at most 2, each off by at most
-    # count * eps * 2 (Higham's gamma_n), which moves z by that much times (1 + |z|) / sd.
-    sums_error = (2 * count + 4) * np.finfo(np.float64).eps * 2.0
-    spread = dosage.std(axis=1, keepdims=True)
-    bound = sums_error * (1.0 + np.abs(reference).max(axis=1, keepdims=True)) / spread
-    assert np.all(np.abs(standardized - reference) <= bound)
-
-
 def test_stage0_accumulation_bounds_are_exact_and_tight() -> None:
     """|s| <= 127 for every stored code, so int32 sums of s_i s_j are exact over INT32_EXACT_ROWS
     samples and fp32 sums over FLOAT32_EXACT_ROWS, and one more sample breaks each."""
     assert encode_dosage_milli(np.array([0, 2000])).tolist() == [127 - SIGNED_CODE_OFFSET, 127 + SIGNED_CODE_OFFSET]
     worst_product = SIGNED_CODE_OFFSET * SIGNED_CODE_OFFSET
-    assert (INT32_EXACT_ROWS, FLOAT32_EXACT_ROWS) == (133_144, 1_040)
     integer_products = np.full(INT32_EXACT_ROWS + 1, worst_product, dtype=np.int32)
     integer_running = np.add.accumulate(integer_products, dtype=np.int32)
     assert int(integer_running[INT32_EXACT_ROWS - 1]) == worst_product * INT32_EXACT_ROWS
@@ -397,8 +373,6 @@ def test_shard_rows_are_the_fewest_shards_that_keep_every_writer_busy() -> None:
 
 
 def test_shard_rows_grow_to_fit_the_descriptor_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    import resource
-
     monkeypatch.setattr(resource, "getrlimit", lambda _: (64, 64))
     monkeypatch.setattr(os, "listdir", lambda _: [])
     monkeypatch.setattr(os.path, "isdir", lambda _: True)

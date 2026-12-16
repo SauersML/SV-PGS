@@ -30,6 +30,7 @@ from sv_pgs.store_converter import (
     core_spans,
     decode_batch,
     decode_called_batch,
+    encoding_flattened,
     gene_overlap,
     no_call_fill,
     overlap_group_first,
@@ -204,28 +205,42 @@ def _reported_info(identifier: str) -> float:
     return {"snv1": 0.98, "ins1": 0.61, "snv2": 0.3}[identifier]
 
 
-def _write_batch(path, dosages, omit_info=False) -> None:
-    """A popped batch: GT:DS:GP with GP consistent with DS, and INFO/INFO; ``dosages`` is [records][samples]."""
-    samples = len(dosages[0])
+def _write_vcf(path, sample, declared, rows) -> None:
+    """A batch's file over the sites: its declared fields, and each site's INFO after its ID, its FORMAT and its samples' fields."""
     lines = [
         "##fileformat=VCFv4.2",
         '##INFO=<ID=ID,Number=1,Type=String,Description="atomic id">',
-        '##INFO=<ID=INFO,Number=1,Type=Float,Description="imputation r2">',
+        *declared,
         '##FORMAT=<ID=GT,Number=1,Type=String,Description="genotype">',
+        "##contig=<ID=chr22,length=50818468>",
+        "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT"] + [f"{path.stem}_{sample}{index}" for index in range(len(rows[0][2]))]),
+    ]
+    for (position, ref, alt, identifier, _, _), (info, form, fields) in zip(_SITES, rows):
+        lines.append("\t".join(["chr22", str(position), ".", ref, alt, ".", "PASS", f"ID={identifier}{info}", form, *fields]))
+    path.write_text("\n".join(lines) + "\n")
+
+
+def _write_batch(path, dosages, omit_info=False) -> None:
+    """A popped batch: GT:DS:GP with GP consistent with DS, and INFO/INFO; ``dosages`` is [records][samples]."""
+    declared = [
+        '##INFO=<ID=INFO,Number=1,Type=Float,Description="imputation r2">',
         '##FORMAT=<ID=DS,Number=1,Type=Float,Description="dosage">',
         '##FORMAT=<ID=GP,Number=G,Type=Float,Description="genotype probabilities">',
-        "##contig=<ID=chr22,length=50818468>",
-        "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT"] + [f"{path.stem}_s{index}" for index in range(samples)]),
     ]
-    for (position, ref, alt, identifier, _, _), row in zip(_SITES, dosages):
+    rows = []
+    for site, row in zip(_SITES, dosages):
         fields = []
         for dosage in row:
             second = max(dosage - 1.0, 0.0)
             first = dosage - 2.0 * second
             fields.append(f"0|0:{dosage:.3f}:{1.0 - first - second:.3f},{first:.3f},{second:.3f}")
-        info = "" if omit_info else f";INFO={_reported_info(identifier):.3f}"
-        lines.append("\t".join(["chr22", str(position), ".", ref, alt, ".", "PASS", f"ID={identifier}{info}", "GT:DS:GP", *fields]))
-    path.write_text("\n".join(lines) + "\n")
+        rows.append(("" if omit_info else f";INFO={_reported_info(site[3]):.3f}", "GT:DS:GP", fields))
+    _write_vcf(path, "s", declared, rows)
+
+
+def _write_called_batch(path, genotypes) -> None:
+    """Hard calls only (GT), as the long-read panel members' genotypes come; ``genotypes`` [records][samples]."""
+    _write_vcf(path, "lr", [], [("", "GT", row) for row in genotypes])
 
 
 def _expected_sites(positions_override=None) -> ExpectedSites:
@@ -247,24 +262,18 @@ _BATCH_DOSAGES = (
 )
 
 
-def test_decode_and_assemble_write_background_corrected_codes(tmp_path) -> None:
-    expected = _expected_sites()
+def _decoded_batches(folder, expected) -> list:
+    """The imputed batches of _BATCH_DOSAGES, written and read back, every person in one group."""
     batches = []
     for index, dosages in enumerate(_BATCH_DOSAGES):
-        path = tmp_path / f"batch{index}.vcf"
+        path = folder / f"batch{index}.vcf"
         _write_batch(path, dosages)
-        groups = np.zeros(len(dosages[0]), dtype=np.int64)
-        batches.append(decode_batch(path, expected, groups, 1, tmp_path / f"batch{index}.npy"))
+        batches.append(decode_batch(path, expected, np.zeros(len(dosages[0]), dtype=np.int64), 1, folder / f"batch{index}.npy"))
+    return batches
 
-    root = tmp_path / "store"
-    sums, squares = assemble_half(root, 0, "chr22", [batch.codes for batch in batches], np.zeros(5, dtype=np.int64), None, _fill_of(batches), codec="raw", threads=1)
 
-    dosage_milli = np.rint(np.hstack([np.asarray(dosages) for dosages in _BATCH_DOSAGES]) * 1000).astype(np.uint16)
-    corrected = value_matched_background(dosage_milli, expected.kept_paths, expected.carrying_paths).dosage_milli
-    expected_codes = encode_dosage_milli(corrected)
-    # Single-path snv1 loses its 1 and 2 milli backgrounds; ins1 (K = 10, m = 2) its 2 and 4;
-    # snv2's paths were never kept (m = 0), so its 1 and 3 milli stay.
-    assert corrected.tolist() == [[0, 1000, 0, 0, 500], [0, 0, 1500, 1000, 0], [1, 0, 2000, 3, 1]]
+def _write_columns(root, expected, sums, squares) -> dict:
+    """The sites' variant columns, with the sums of the stored codes; what a manifest says of the chromosome."""
     table = VariantTable(
         chromosome=np.full(3, 22, dtype=np.int8),
         position=expected.positions,
@@ -283,13 +292,22 @@ def test_decode_and_assemble_write_background_corrected_codes(tmp_path) -> None:
         id_offsets=np.concatenate([[0], np.cumsum([len(identifier) for identifier in expected.identifiers])]).astype(np.int64),
     )
     write_variant_columns(root, "chr22", table, slice(0, 3))
-    write_manifest(
-        root,
-        chromosomes=["chr22"],
-        record_counts=[3],
-        half_sample_counts=[5],
-        chromosome_sites_md5=[sites_md5(table.position, table.ref_length, table.alt_length)],
-    )
+    return dict(chromosomes=["chr22"], record_counts=[3], chromosome_sites_md5=[sites_md5(table.position, table.ref_length, table.alt_length)])
+
+
+def test_decode_and_assemble_write_background_corrected_codes(tmp_path) -> None:
+    expected = _expected_sites()
+    batches = _decoded_batches(tmp_path, expected)
+    root = tmp_path / "store"
+    sums, squares = assemble_half(root, 0, "chr22", [batch.codes for batch in batches], np.zeros(5, dtype=np.int64), None, _fill_of(batches), codec="raw", threads=1)
+
+    dosage_milli = np.rint(np.hstack([np.asarray(dosages) for dosages in _BATCH_DOSAGES]) * 1000).astype(np.uint16)
+    corrected = value_matched_background(dosage_milli, expected.kept_paths, expected.carrying_paths).dosage_milli
+    expected_codes = encode_dosage_milli(corrected)
+    # Single-path snv1 loses its 1 and 2 milli backgrounds; ins1 (K = 10, m = 2) its 2 and 4;
+    # snv2's paths were never kept (m = 0), so its 1 and 3 milli stay.
+    assert corrected.tolist() == [[0, 1000, 0, 0, 500], [0, 0, 1500, 1000, 0], [1, 0, 2000, 3, 1]]
+    write_manifest(root, half_sample_counts=[5], **_write_columns(root, expected, sums, squares))
     store = DosageStore.open(root)
     np.testing.assert_array_equal(store.read_codes(0, 3), expected_codes)
     assert batches[0].zeroed.tolist() == [2, 2, 0] and batches[1].zeroed.tolist() == [1, 1, 0]
@@ -332,28 +350,9 @@ def _fill_of(batches):
     return no_call_fill(sum(batch.group_sums for batch in batches), sum(batch.group_counts for batch in batches))
 
 
-def _write_called_batch(path, genotypes) -> None:
-    """Hard calls only (GT), as the long-read panel members' genotypes come; ``genotypes`` [records][samples]."""
-    samples = len(genotypes[0])
-    lines = [
-        "##fileformat=VCFv4.2",
-        '##INFO=<ID=ID,Number=1,Type=String,Description="atomic id">',
-        '##FORMAT=<ID=GT,Number=1,Type=String,Description="genotype">',
-        "##contig=<ID=chr22,length=50818468>",
-        "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT"] + [f"{path.stem}_lr{index}" for index in range(samples)]),
-    ]
-    for (position, ref, alt, identifier, _, _), row in zip(_SITES, genotypes):
-        lines.append("\t".join(["chr22", str(position), ".", ref, alt, ".", "PASS", f"ID={identifier}", "GT", *row]))
-    path.write_text("\n".join(lines) + "\n")
-
-
 def test_a_long_read_half_joins_the_imputed_halves_on_the_same_sites(tmp_path) -> None:
     expected = _expected_sites()
-    imputed = []
-    for index, dosages in enumerate(_BATCH_DOSAGES):
-        path = tmp_path / f"batch{index}.vcf"
-        _write_batch(path, dosages)
-        imputed.append(decode_batch(path, expected, np.zeros(len(dosages[0]), dtype=np.int64), 1, tmp_path / f"imputed{index}.npy"))
+    imputed = _decoded_batches(tmp_path, expected)
     called_path = tmp_path / "long_read.vcf"
     _write_called_batch(called_path, [["0|1", "1|1"], ["0|0", "1|0"], ["1|1", "0|0"]])
     long_read = decode_called_batch(called_path, expected, np.zeros(2, dtype=np.int64), 1, tmp_path / "long_read.npy")
@@ -362,32 +361,9 @@ def test_a_long_read_half_joins_the_imputed_halves_on_the_same_sites(tmp_path) -
     fill = _fill_of([*imputed, long_read])
     imputed_sums, imputed_squares = assemble_half(root, 0, "chr22", [batch.codes for batch in imputed], np.zeros(5, dtype=np.int64), None, fill, codec="raw", threads=1)
     long_read_sums, long_read_squares = assemble_half(root, 1, "chr22", [long_read.codes], np.zeros(2, dtype=np.int64), None, fill, codec="zstd", threads=1)
-    positions = expected.positions
-    ref_lengths = np.array([len(site[1]) for site in _SITES], dtype=np.int32)
-    alt_lengths = np.array([len(site[2]) for site in _SITES], dtype=np.int32)
-    table = VariantTable(
-        chromosome=np.full(3, 22, dtype=np.int8),
-        position=positions,
-        genetic_position_cm=np.zeros(3),
-        ref_length=ref_lengths,
-        alt_length=alt_lengths,
-        variant_class=np.zeros(3, dtype=np.uint8),
-        codes_per_unit=np.full(3, CODES_PER_DOSAGE, dtype=np.uint8),
-        value_origin=np.zeros(3, dtype=np.int64),
-        group_first=np.arange(3, dtype=np.int64),
-        sum_code=(imputed_sums + long_read_sums).astype(np.uint64),
-        sum_code2=(imputed_squares + long_read_squares).astype(np.uint64),
-        annotations={},
-        annotation_legends={},
-        id_bytes=np.frombuffer("".join(expected.identifiers).encode(), dtype=np.uint8),
-        id_offsets=np.concatenate([[0], np.cumsum([len(identifier) for identifier in expected.identifiers])]).astype(np.int64),
-    )
-    write_variant_columns(root, "chr22", table, slice(0, 3))
     write_store_manifest(
         root,
-        chromosomes=["chr22"],
-        record_counts=[3],
-        chromosome_sites_md5=[sites_md5(positions, ref_lengths, alt_lengths)],
+        **_write_columns(root, expected, imputed_sums + long_read_sums, imputed_squares + long_read_squares),
         half_sample_counts=[5, 2],
         half_samples=[
             HalfSamples("dragen_sample", tuple(name for batch in imputed for name in batch.sample_ids)),
@@ -471,8 +447,6 @@ def test_a_record_no_sample_measured_fails(tmp_path) -> None:
 
 
 def test_records_the_8_bit_codes_make_monomorphic_are_counted_across_batches() -> None:
-    from sv_pgs.store_converter import encoding_flattened
-
     # Record 0: dosages 0.000-0.003 in one batch and 0 in the other, every code 0: flattened. Record 1: dosages to 1.000,
     # codes to 127: kept. Record 2: constant dosage: not flattened. Record 3: no called sample in batch two (empty range).
     first_dosage = np.array([[0, 3], [0, 1000], [500, 500], [0, 2]])
