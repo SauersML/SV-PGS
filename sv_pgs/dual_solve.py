@@ -470,11 +470,10 @@ def certified_block_cg(
     A column is done when its exact residual meets ||b - S z|| <= residual_bound; ``SolveResult.residual_bound`` says which
     bound it met. float64 cannot resolve a residual below the rounding of forming it, eps (||b|| + (n + p) lambda ||z||) with
     lambda the largest Ritz value seen, so a bound below that is raised to it at each restart, and a column whose exact
-    residual did not fall across a restart stops at that residual. That progress bounds the restarts, and a cycle ends after
-    n iterations in a row that raise no column's b'z + z'r, which is b'z - (z'Sz - b'z) and grows with every exact CG step:
-    exact arithmetic needs n in all, float64 several times n on a widely spread spectrum, and there the residual itself can
-    rise for longer than n. A residual that is not finite raises: NaN is below no bound and above none, so it would pass as
-    certified.
+    residual did not fall across a restart stops at that residual. That progress bounds the restarts. Each iteration rounds
+    that much off again, so a cycle also lets a column rest once its residual is below the sum over the iterations: the rest
+    may be rounding alone, and with a site far above the others in S it can stay above the bound for good. A residual that
+    is not finite raises: NaN is below no bound and above none, so it would pass as certified.
 
     ``relaxed`` lets the products' operands be rounded (van den Eshof and Sleijpen 2004): iteration k's product error F_k
     moves the true residual away from the recursive one by at most ||F_k|| ||r_k|| (S >= I and orthonormal directions give
@@ -497,6 +496,12 @@ def certified_block_cg(
     iterations = 0
     restarts = 0
     zero_start = not bool(array_module.any(solution != 0.0))
+
+    def rounding() -> Any:
+        """What forming b - S z rounds off in each column."""
+        size = source.sample_count + source.variant_count
+        return np.finfo(np.float64).eps * (right_norms + size * operator_scale * array_module.linalg.norm(solution, axis=0))
+
     while True:
         if zero_start and restarts == 0:
             residual = right_hand_side.copy()
@@ -507,7 +512,7 @@ def certified_block_cg(
         norms = array_module.linalg.norm(residual, axis=0)
         if not bool(array_module.all(array_module.isfinite(norms))):
             raise FloatingPointError("an exact residual is not finite: the right-hand side or the operator holds NaN or inf.")
-        floor = np.finfo(np.float64).eps * (right_norms + (source.sample_count + source.variant_count) * operator_scale * array_module.linalg.norm(solution, axis=0))
+        floor = rounding()
         bound = array_module.maximum(requested, floor)
         open_mask = _host(norms > bound)
         if restarts:
@@ -539,9 +544,9 @@ def certified_block_cg(
             block = _orthonormal_block(array_module, residual[:, columns])
             if block.shape[1]:
                 directions[model] = (columns, block)
-        cycle_iterations, gained_at = 0, 0
-        energy = array_module.einsum("ij,ij->j", solution, right_hand_side + residual)
-        while directions and cycle_iterations - gained_at < source.sample_count:
+        cycle_iterations = 0
+        gathered = array_module.zeros_like(bound)
+        while directions:
             order = sorted(directions)
             block_models = array_module.asarray(np.concatenate([np.full(directions[model][1].shape[1], model) for model in order]))
             stacked = array_module.concatenate([directions[model][1] for model in order], axis=1)
@@ -557,6 +562,8 @@ def certified_block_cg(
             image = apply_operator(source, models, stacked, block_models, relative_error, count, f"{label}:{iterations}")
             iterations += 1
             cycle_iterations += 1
+            gathered += rounding()
+            enough = array_module.maximum(bound, gathered)
             relative_errors.append(relative_error)
             next_directions: dict[int, tuple[np.ndarray, Any]] = {}
             offset = 0
@@ -570,14 +577,14 @@ def certified_block_cg(
                 device_columns = array_module.asarray(columns)
                 spent[device_columns] += 2 * operator_scale * relative_error * residual_norms[device_columns]
                 operator_scale = max(operator_scale, ritz)
-                live = columns[_host(residual_norms[device_columns] + spent[device_columns] > bound[device_columns])]
+                live = columns[_host(residual_norms[device_columns] + spent[device_columns] > enough[device_columns])]
                 if live.size == 0:
                     continue
                 step = array_module.linalg.solve(curvature, block.T @ residual[:, live])
                 solution[:, live] += block @ step
                 residual[:, live] -= applied @ step
                 live_device = array_module.asarray(live)
-                still = live[_host(array_module.linalg.norm(residual[:, live], axis=0) + spent[live_device] > bound[live_device])]
+                still = live[_host(array_module.linalg.norm(residual[:, live], axis=0) + spent[live_device] > enough[live_device])]
                 if still.size == 0:
                     continue
                 candidate = residual[:, still]
@@ -592,10 +599,6 @@ def certified_block_cg(
                     share = recursive_share(float(np.log(cycle_start_worst)), rate, operator_scale, source.sample_count)
                     drift_budget = (1.0 - share) * bound
             worst = float(array_module.max(array_module.linalg.norm(residual[:, open_columns], axis=0) / bound[open_columns]))
-            reached = array_module.einsum("ij,ij->j", solution, right_hand_side + residual)
-            if bool(array_module.any(reached > energy)):
-                gained_at = cycle_iterations
-            energy = array_module.maximum(energy, reached)
             if 0.0 < worst < cycle_start_worst:
                 # The measured average contraction replaces the worst-case one once the cycle has made progress.
                 # A cycle that solved every open column exactly (an identity bulk operator) has none to measure.
