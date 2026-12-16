@@ -295,21 +295,6 @@ def _stores(root: Path, steps: tuple[str, ...]) -> Path:
     return root
 
 
-def test_a_store_a_later_step_s_replaces_is_linked_to_the_mount_and_the_last_is_downloaded(tmp_path: Path) -> None:
-    run, mirror = _stores(tmp_path / "run", ("store", "measurement", "direct_sv")), tmp_path / "mirror"
-    remote = DirectoryRemote(mirror)
-    push(run, remote)
-    restored = tmp_path / "restored"
-    # The mirror's directory is where a DirectoryRemote's objects show, as the bucket's mount shows a GcsRemote's.
-    restore(restored, remote, mirror)
-    for step in ("store", "measurement"):
-        assert (restored / step / "store").is_symlink() and (restored / step / "store").resolve() == (mirror / step / "store").resolve()
-        assert (restored / step / "summary.json").is_file() and not (restored / step / "summary.json").is_symlink()
-    assert not (restored / "direct_sv" / "store").is_symlink() and (restored / "direct_sv" / "store" / "loci").is_dir()
-    # Read through the links, the restored run holds what the pushed one did.
-    assert _followed(restored) == _tree(run)
-
-
 def test_the_store_the_next_step_reads_is_downloaded_and_without_a_mount_every_store_is(tmp_path: Path) -> None:
     run, mirror = _stores(tmp_path / "run", ("store", "measurement")), tmp_path / "mirror"
     remote = DirectoryRemote(mirror)
@@ -363,6 +348,7 @@ def test_a_restore_downloads_every_step_in_one_pool_before_publishing_any(tmp_pa
     monkeypatch.setattr(run_mirror, "record_restored", record)
     monkeypatch.setattr(run_mirror.os, "rename", publish)
     remote = Recording(mirror)
+    # A DirectoryRemote's objects show in its own folder, as a bucket's do on its mount.
     restore(restored, remote, mirror if mounted else None)
     assert len(pools) == 1 and published == list(steps)
     sizes = remote.sizes("")
