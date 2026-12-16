@@ -202,10 +202,16 @@ def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
         np.save(tmp_path / "scores.npy", trait.genetic_value - (1.0 - share) * trait.unseen[:, 0])
         svs = trait.scored("C", tmp_path)
         assert sv_gain.pooled_ratio(svs["variance"] - svs["covariance"], svs["variance"], svs["seed"])[0] == pytest.approx(share, abs=1e-5)
+        recovered = trait.recovered(tmp_path)
+        assert recovered.shape == (3,) and recovered[0] == pytest.approx(share, abs=1e-5)
     assert 0.0 < svs["r2_from_snps"][0] < 1.0
     assert list(trait.sizes) == [scored for _scenario, _seed, scored, *_rest in trait.in_groups] == ["all", "first", "second"]
-    for _scenario, _seed, scored, record, _kind, _frequency, share, r2_trained, r2_all in trait.in_groups:
+    for _scenario, _seed, scored, record, _kind, _frequency, _strength, share, r2_trained, r2_all in trait.in_groups:
         assert record == row[0] and share == pytest.approx(trait.sizes[scored][0]) and r2_trained < 1.0 and r2_all == pytest.approx(0.0)
+    cohort.codes[1] = cohort.codes[0]  # this process's copy only
+    expected = (np.square(np.corrcoef(trait.beyond(cohort.dosages(np.arange(200), cohort.test).T).T)) > 0.9).sum(axis=0) - 1
+    np.testing.assert_array_equal(sv_gain.close_records(cohort, np.arange(200), np.ones(cohort.test.size, dtype=bool)), expected)
+    assert expected[0] == expected[1] == 1
     whole, beyond, strength = trait.sizes["all"]
     assert 0.0 < beyond < whole < 1.0 and strength == pytest.approx(600 * 0.5 / 200, rel=0.5)
 

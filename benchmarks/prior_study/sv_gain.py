@@ -18,7 +18,9 @@ default prior with them. Three tables:
   over the seeds.
 - ``svs.tsv``: each trait's causal SVs in each scored group: the frequency and the SV's part of the genetic variance there,
   and what the other records predict of it there, by weights learned in the training group (``r2_trained``) and in all
-  groups (``r2_all``). It is below 0 where the training group's weights mislead.
+  groups (``r2_all``). It is below 0 where the training group's weights mislead. ``people_x_h2`` is the SV's strength in a
+  training set of that group's people, ``close_records`` how many other records have r2 above .9 with it in the training
+  group. ``recovered_*`` is each arm's recovered part. Pool SVs with the weight share_of_genetic_variance x (1 - r2_trained).
 
 ``tagging.npz`` is ``tagging``'s: the SVs' rows in the cohort (``row``) and their dosages predicted from the other records
 in the held-out people, learned in others (``predicted``, or in Europeans only ``predicted_european``; [SVs, people]).
@@ -98,6 +100,23 @@ def held_out_groups(cohort: Cohort) -> dict[str, np.ndarray]:
     return {"all": np.ones(group.size, dtype=bool), **{str(name): group == index for index, name in enumerate(samples["group_names"])}}
 
 
+def close_records(cohort: Cohort, rows: np.ndarray, held: np.ndarray) -> np.ndarray:
+    """How many other records have r2 above .9 with each of ``rows`` in the held-out people ``held``, beyond the covariates."""
+    people, basis = cohort.test[held], np.linalg.qr(cohort.covariates[cohort.test][held])[0]
+
+    def standardized(records: np.ndarray) -> np.ndarray:
+        values = cohort.dosages(records, people).astype(np.float64)
+        varies = np.ptp(values, axis=1) > 0
+        values -= (values @ basis) @ basis.T
+        return values * varies[:, None] / np.maximum(np.linalg.norm(values, axis=1, keepdims=True), np.finfo(np.float64).tiny)
+
+    own, close = standardized(rows), np.zeros(rows.size, dtype=np.int64)
+    for first in range(0, len(cohort.codes), 1000):
+        records = np.arange(first, min(first + 1000, len(cohort.codes)))
+        close += ((np.square(standardized(records) @ own.T) > 0.9) & (records[:, None] != rows)).sum(axis=0)
+    return close
+
+
 class Trait:
     """One trait's causal SVs in the held-out people: what the other records predict of each, and its size."""
 
@@ -113,25 +132,36 @@ class Trait:
             "seed": np.full(place.size, seed), "kind": cohort.table["class_names"][rows[place]], "minor_allele_frequency": np.minimum(frequency, 1.0 - frequency),
             "r2_from_snps": 1.0 - variance / total, "people_x_h2": people * total, "people_x_h2_beyond_snps": people * variance, "variance": variance,
         }
-        self.sizes, self.in_groups = {}, []
+        self.sizes, self.in_groups, self.unseen_in = {}, [], []
         for scored, held in held_out_groups(cohort).items():
             parts = (dosages, dosages - predicted[place].T, dosages - predicted_all[place].T)
-            whole, unseen, unseen_all = (np.square(self.beyond(part[held], held) * effects).mean(axis=0) for part in parts)
+            values = [self.beyond(part[held], held) * effects for part in parts]
+            whole, unseen, unseen_all = (np.square(part).mean(axis=0) for part in values)
+            self.unseen_in.append((held, values[1]))
             genetic = self.beyond(self.genetic_value[held], held).var()
             self.sizes[scored] = float(whole.sum() / genetic), float(unseen.sum() / genetic), float(people * genetic / self.truth["causal"].size)
             with np.errstate(divide="ignore", invalid="ignore"):  # an SV can be absent from a group
-                columns = dosages[held].mean(axis=0) / 2.0, whole / genetic, 1.0 - unseen / whole, 1.0 - unseen_all / whole
+                columns = dosages[held].mean(axis=0) / 2.0, people * whole, whole / genetic, 1.0 - unseen / whole, 1.0 - unseen_all / whole
             self.in_groups += [[scenario, seed, scored, int(row), str(kind), *map(float, values)] for row, kind, *values in zip(rows[place], self.svs["kind"], *columns)]
 
     def beyond(self, values: np.ndarray, held: np.ndarray | slice = slice(None)) -> np.ndarray:
         covariates = self.covariates[held]
         return values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0]
 
+    def error(self, folder: Path) -> np.ndarray:
+        scores = folder / "scores.npy"
+        return self.genetic_value - (np.load(scores) if scores.exists() else 0.0)
+
     def scored(self, arm: str, folder: Path) -> dict[str, np.ndarray]:
         """The SVs with the covariance of their unseen parts with the error of ``folder``'s score."""
-        scores = folder / "scores.npy"
-        error = self.beyond(self.genetic_value - (np.load(scores) if scores.exists() else 0.0))
+        error = self.beyond(self.error(folder))
         return {**self.svs, "arm": np.full(self.unseen.shape[1], arm), "covariance": self.unseen.T @ error / error.size}
+
+    def recovered(self, folder: Path) -> np.ndarray:
+        """The recovered part of each SV in each scored group, in the order of ``in_groups``."""
+        error = self.error(folder)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.concatenate([1.0 - unseen.T @ error[held] / np.square(unseen).sum(axis=0) for held, unseen in self.unseen_in])
 
 
 def recovered_rows(svs: dict[str, np.ndarray]) -> Iterator[list]:
@@ -165,7 +195,10 @@ def main() -> None:
     for (group, people), fits in sorted(read_fits(args.results).items()):
         cohort, predicted = Cohort.open(args.cohort, "truth", people, group), tagging[PREDICTED[group]]
         traits = {key: Trait(cohort, tagging["row"], predicted, tagging[PREDICTED["all"]], *key) for key in sorted({key for found in fits.values() for key in found})}
-        svs += [[group, people, *row] for trait in traits.values() for row in trait.in_groups]
+        close = dict(zip(tagging["row"].tolist(), close_records(cohort, tagging["row"], held_out_groups(cohort)[group]).tolist()))
+        for key, trait in traits.items():
+            held = [trait.recovered(found[key][1]) if key in found else np.full(len(trait.in_groups), np.nan) for found in fits.values()]
+            svs += [[group, people, *row, close[row[3]], *map(float, parts)] for row, *parts in zip(trait.in_groups, *held)]
         for scored in held_out_groups(cohort):
             gains += [[group, people, *row] for row in gain_rows(fits, {key: trait.sizes[scored] for key, trait in traits.items()}, scored)]
         for scenario in sorted({scenario for scenario, _seed in traits}):
@@ -174,7 +207,7 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     write(args.out / "gain.tsv", "trained people trait scored seeds r2_A r2_B r2_C C-A se C-B se sv_share sv_share_beyond_snps people_x_variance_per_causal C-A_per_sv_share se missing failed unconverged", gains)
     write(args.out / "recovered.tsv", "trained people trait arm group value SVs h2_beyond_snps recovered se", recovered)
-    write(args.out / "svs.tsv", "trained people trait seed scored record kind frequency share_of_genetic_variance r2_trained r2_all", svs)
+    write(args.out / "svs.tsv", "trained people trait seed scored record kind frequency people_x_h2 share_of_genetic_variance r2_trained r2_all close_records recovered_A recovered_B recovered_C", svs)
     print((args.out / "gain.tsv").read_text(), (args.out / "recovered.tsv").read_text(), sep="\n")
 
 
