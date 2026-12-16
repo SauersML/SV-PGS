@@ -65,7 +65,7 @@ so a rerun resumes where the last one stopped.
 | `examples/` | the simulated data above |
 | `sv_pgs/` | the package: the store, the fit, the model and its scores |
 | `all_of_us/` | the biobank pipeline, one module for each step |
-| `launcher/workspace/` | the biobank pipeline as Google Batch jobs: `stage.sh` uploads the source, `submit.sh` starts one job, `round.py` plans and starts a whole study and `follow.sh` watches it, all under the cost limit of `budget_guard.py` |
+| [`launcher/workspace/`](launcher/workspace/README.md) | the biobank pipeline as Google Batch jobs, under one cost limit |
 | [`benchmarks/`](benchmarks/README.md) | comparisons with other methods on simulated and real data, timings, and the pre-registered analysis plans |
 | `tests/` | |
 

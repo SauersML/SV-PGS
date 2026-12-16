@@ -1,21 +1,14 @@
-"""Estimate what each of the study's Google Batch jobs has cost (budget_guard.py keeps the study's ledger and its cap). It
-submits, changes and deletes nothing: it reads one `gcloud batch jobs list` (and, with --per-task, each job's `gcloud
-batch tasks list`), from gcloud or from saved files.
-It prints job names, machine shapes, durations and dollars, nothing about participants, and no clock times.
+"""Estimate what each of the study's Batch jobs has cost, from Batch's own listing. It changes nothing.
 
-A job costs its VM hours times its machine's hourly price for its provisioning model (an A2's price includes its GPUs),
-plus its disks at their price per GiB-month over HOURS_PER_MONTH. VM hours are the time Batch reports the job RUNNING
-(status.runDuration; for a running job, since it became RUNNING), times its task count for a job of several tasks, an
-upper bound, since each task has its own VM and they end at different times. --per-task counts each task's spans on a VM
-instead (from its assignment to a VM to its end, every attempt). A VM's boot before the job is RUNNING and a boot disk
-the job does not name (tens of GB, under a cent an hour) are not counted. Prices are list prices (PRICES_SOURCE): Spot
-prices can change daily, and a machine without a price is listed as unpriced, never guessed.
+    python3 launcher/workspace/spend.py --location us-central1 [--per-task]
+    gcloud batch jobs list --location us-central1 --format=json > jobs.json
+    python3 launcher/workspace/spend.py --listing jobs.json
 
-  python3 launcher/workspace/spend.py --location us-central1
-  python3 launcher/workspace/spend.py --location us-central1 --per-task
-  gcloud batch jobs list --location us-central1 --format=json > jobs.json
-  python3 launcher/workspace/spend.py --listing jobs.json
-"""
+A job costs its hours RUNNING times its machine's list price (PRICES_SOURCE; an A2's includes its GPUs), plus its disks. For a job
+of several tasks that is an upper bound, since their VMs end at different times; --per-task counts each task's own hours. A VM's
+start and its boot disk are left out, and a machine without a price is listed as unpriced, never guessed.
+
+It prints job names, machine shapes, durations and dollars, nothing about participants, and no clock times."""
 from __future__ import annotations
 
 import argparse
