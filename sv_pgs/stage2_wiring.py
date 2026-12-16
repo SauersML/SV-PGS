@@ -652,7 +652,7 @@ def _fit_group(
     if seeded:
         lattices = [(warm_seeds.seed_lattice(seeds[model], nodes), floor, top) for model, (nodes, floor, top) in zip(genetic, lattices)]
     nodes, floor, top = lattices[0]
-    first_prior = scale_mixture_prior(
+    shared = scale_mixture_prior(
         class_index=class_index.astype(np.int64),
         log_variance_offset=offsets,
         annotation_design=annotations.design,
@@ -661,7 +661,7 @@ def _fit_group(
         floor=floor,
         top=top,
     )
-    priors = [first_prior, *(on_lattice(first_prior, *lattice) for lattice in lattices[1:])]
+    priors = [on_lattice(shared, *lattice) for lattice in lattices]
     # Each genetic model's start from its seed, where it has one (``warm_seeds.warm_start``).
     warm: list[warm_seeds.WarmStart | None] = [None] * count
     if seeded:

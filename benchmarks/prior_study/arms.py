@@ -206,9 +206,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         return AnnotationDesign(design=np.zeros((class_index.shape[0], 0)), groups=(), names=())
 
     def simple_prior(*, class_index, log_variance_offset, nodes, floor, top, **_design) -> ScaleMixturePrior:
-        if arm == "one_gaussian":
-            nodes = np.arange(nodes[0], nodes[-1], GAUSSIAN_SPACING)
-        else:
+        if arm == "oracle":
             # The engine's offsets are the columns' log variances less their largest, a level its learned densities take
             # up (``imputation_reliability.standardized_terms``); the true densities have their own.
             log_variance_offset = members["log_variance"] + np.log(quality[members["rows"]]) + truth["log_scale"][members["rows"]]
