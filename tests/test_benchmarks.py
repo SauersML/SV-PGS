@@ -15,6 +15,14 @@ def test_the_auc_counts_ties_as_half():
     assert result["auc"] == 0.875
 
 
+def test_the_auc_gives_no_credit_for_the_covariates():
+    rng = np.random.default_rng(7)
+    ancestry, genetic = rng.normal(size=20_000), rng.normal(size=20_000)
+    outcome = (ancestry + genetic + rng.normal(size=20_000) > 1).astype(float)
+    alone, both, own = (compare_commits.accuracy("binary", outcome, genetic, ancestry[:, None], score, None)["auc"] for score in (ancestry, ancestry + genetic, genetic))
+    assert alone == 0.5 and both == pytest.approx(own)
+
+
 def test_the_logistic_calibration_is_of_the_outcome_on_the_predictor_and_nan_where_there_is_none():
     rng = np.random.default_rng(5)
     predictor = rng.normal(size=200_000)
@@ -261,11 +269,17 @@ def test_the_pooled_interval_of_two_scenarios_is_welchs():
 
 
 def _results(folder, values, commit="a", **more):
-    """Writes result files: (cohort, trait, method) to the measure's value, or to None for a fit that failed."""
+    """Writes four test people and result files: (cohort, trait, method) to the score's ``genetic_r2``, or to None for a fit that failed."""
+    genetic, other = np.array([1.0, -1.0, 1.0, -1.0]), np.array([1.0, 1.0, -1.0, -1.0])
     for (cohort, trait, method), value in values.items():
         path = folder / cohort / trait / f"{method}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"commit": commit, **more, **({"failed": "no"} if value is None else {"genetic_r2": value})}))
+        path.write_text(json.dumps({"commit": commit, **more, **({"failed": "no"} if value is None else {})}))
+        if value is not None:
+            np.savez(path.with_suffix(".npz"), genetic_mean=np.sqrt(value) * genetic + np.sqrt(1 - value) * other if value else np.zeros(4))
+    for cohort in {folder / cohort for cohort, _, _ in values}:
+        np.savez(cohort / "traits.npz", genetic=genetic, **{path.name: genetic + other / 2 for path in cohort.iterdir() if path.is_dir()})
+        np.savez(cohort / "people.npz", training=np.zeros(4, dtype=bool), covariates=np.zeros((4, 1)))
 
 
 def test_the_table_pools_one_heritability_at_a_time_and_counts_the_pairs(tmp_path):
@@ -275,6 +289,11 @@ def test_the_table_pools_one_heritability_at_a_time_and_counts_the_pairs(tmp_pat
     assert "| 0.007 | ridge, all | svpgs, all | 1 of 1 | 3 of 3 | +0.2000 (+0.2000 to +0.2000) |" in lines
     assert "| 0.05 | ridge, all | svpgs, all | 1 of 1 | 2 of 3 | Only on the fits that ridge finished. +0.2000 (+0.2000 to +0.2000) |" in lines
     assert not any("ridge" in line and "+" in line for line in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*_s7"]).splitlines())
+
+
+def test_the_table_takes_every_measure_from_the_scores(tmp_path):
+    _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.25}, genetic_r2=0.9, seconds=7.0)
+    assert "| sparse_h0.05 | all | svpgs | 1 | 0.2500 |" in (text := contest.table([tmp_path / "c"], tmp_path, ["svpgs"], ["*"])) and "7.0000" in text
 
 
 def test_the_table_pairs_each_cohort_with_itself(tmp_path):
@@ -347,6 +366,7 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path):
     (cohort / "renamed.npz").replace(cohort / "traits.npz")
     contest.fit([cohort], ["svpgs", "ridge"], ["sparse*"], 1, 900.0, "HEAD", tmp_path / "out")
     for method in ("svpgs", "ridge"):
-        found = json.loads((tmp_path / "out/cohort" / name / f"{method}.json").read_text())
-        assert found["genetic_r2"] > 0.05, found
+        result = tmp_path / "out/cohort" / name / f"{method}.json"
+        assert "seconds" in (stored := json.loads(result.read_text())) and "genetic_r2" not in stored
+        assert contest.measures(cohort, result)["genetic_r2"] > 0.05
     assert "| 1 of 1 | 1 of 1 |" in contest.table([cohort], tmp_path / "out", ["svpgs", "ridge"], ["*"])
