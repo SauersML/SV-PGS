@@ -1502,6 +1502,29 @@ def test_a_rise_that_rests_on_xs_decrement_counts_only_at_the_polished_place(mon
     assert fit.certified == (polished > 0.0), fit.refusal
 
 
+@pytest.mark.parametrize("start_error, end_error", [(0.75, 0.1), (0.1, 0.75)], ids=["start", "end"])
+def test_a_gain_past_the_tolerance_hidden_by_the_error_at_one_end_is_read_again_there(monkeypatch, start_error, end_error):
+    """The step promises less than the tolerance and gains a quarter more than it, but V is known at one end to three quarters of
+    the tolerance only. The plan alone gives no reason to read V again. Its trial does, at the end with the larger error: refused, it
+    would neither rise nor certify, and the same step would be planned again."""
+    gained, planned = 1.25 * _EVIDENCE_TOLERANCE, []
+
+    def value(hyperparameters):
+        return gained if planned and np.array_equal(hyperparameters.coefficients, planned[0].coefficients) else 0.0
+
+    def propose(place, *held):
+        if value(place) > 0.0:
+            return place, 0.0
+        planned.append(replace(place, coefficients=place.coefficients + 1.0))
+        return planned[-1], 0.8 * _EVIDENCE_TOLERANCE
+
+    measured = lambda value, accuracy: (value, (end_error if value > 0.0 else start_error) * accuracy)
+    _start, fit, _solved = _scripted_fit(monkeypatch, 0.0, value, propose, measured=measured)
+    assert len(planned) == 1 and fit.halvings == 0, fit.refusal
+    assert fit.certified, fit.refusal
+    np.testing.assert_array_equal(fit.hyperparameters.coefficients, planned[0].coefficients)
+
+
 def test_a_finer_reading_of_v_at_the_best_place_is_no_fall_of_it(monkeypatch):
     """One place, at x's maximum, with nothing to gain: only V's error keeps the remaining gain above the tolerance, so the
     certificate has V measured again, and it comes out .3 lower. The place is still the best one, and is certified."""
