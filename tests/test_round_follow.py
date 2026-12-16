@@ -9,6 +9,7 @@ import ctypes
 import datetime
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -508,7 +509,7 @@ def test_follow_sh_starts_one_detached_follower_stops_it_and_starts_recorded_rou
         assert not gone(started_pid())
         follow("stop", "r7")
         assert follow("ensure").returncode == 0 and gone(int((state / "r7.pid").read_text()))
-        assert f"export PATH={os.environ['PATH']}" in (state / "r7.env").read_text()
+        assert f"PATH={os.environ['PATH']}" in shlex.split((state / "r7.env").read_text())
     finally:
         follow("stop", "r7")
         libc.prctl(PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)

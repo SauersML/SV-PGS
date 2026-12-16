@@ -45,6 +45,7 @@ entries key the phenotypes step in the tables' place, so an entry added for one 
 _PIPELINE = "sv_pgs.workspace_pipeline"
 _MEASUREMENT = "sv_pgs.measurement_model"
 _ARTIFACT = "sv_pgs.artifact"
+_STORE = "sv_pgs.dosage_store"
 STEP_ROOTS = {
     "samples": (f"{_PIPELINE}:_samples_step",),
     "store": (f"{_PIPELINE}:_store_step",),
@@ -67,6 +68,16 @@ STEP_ROOTS = {
 }
 """Each step's roots, "module:name" (a definition) or "module" (all of it): its body, and the bindings it calls
 (``workspace_pipeline.WorkspaceBindings``) in their production form."""
+UNIT_ROOTS = {
+    "stage0": ("sv_pgs.genotype_statistics:compute_genotype_statistics", "sv_pgs.genotype_statistics:DosageStoreTileSource", f"{_STORE}:DosageStore"),
+    "statistics": ("sv_pgs.restart_store:save_statistics", "sv_pgs.restart_store:load_statistics"),
+    "farfield": ("sv_pgs.gram_space:far_field_scale",),
+    "band": ("sv_pgs.gram_space:summary_band", "sv_pgs.gram_space:BandStore"),
+    "codes": ("sv_pgs.store_block_source:StoreGenotypeBlockSource", f"{_STORE}:DosageStore"),
+    "model": ("sv_pgs.fit_model:fit", "sv_pgs.fit_model:FitRequest", f"{_STORE}:DosageStore"),
+}
+"""The roots of what a restart unit holds (``restart_store``): its producers, and the classes of the objects they are
+handed and read it from. ``statistics`` is the form Stage 0's arrays are saved in, ``model`` a completed model."""
 BEFORE_FIT = tuple(STEP_ROOTS)[: tuple(STEP_ROOTS).index("fit")]
 PHENOTYPE_ENTRY_POINTS = {
     "diseases": (
@@ -396,6 +407,6 @@ def code_digests(root: Path, steps: Mapping[str, Sequence[str]], unreached: Mapp
 
 
 @lru_cache(maxsize=None)
-def source_digest(*roots: str) -> str:
-    """The digest of what ``roots`` reach in the running tree: the producer's part of a restart unit's key."""
-    return code_digests(SOURCE_TREE, {"": roots})[""]
+def unit_digests() -> dict[str, str]:
+    """The running tree's digest of each of UNIT_ROOTS: the producer's part of a restart unit's key."""
+    return code_digests(SOURCE_TREE, UNIT_ROOTS)

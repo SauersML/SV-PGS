@@ -45,7 +45,7 @@ from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.restart_store import RestartStore, unit_key
 from sv_pgs.stage2_wiring import fit_models
-from sv_pgs.step_code import source_digest
+from sv_pgs.step_code import unit_digests
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
@@ -290,7 +290,7 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     is solved again by whatever engine reads it, and is the newer progress on the same problem whatever seed it began
     from, so a preempted fit resumes its own even where the retry chose another seed."""
     identity = {
-        "source": source_digest("sv_pgs.fit_model:fit"),
+        "source": unit_digests()["model"],
         "store": store_key,
         "offset": offset_digest(request.log_variance_offset),
         "problem": problem_digest(

@@ -44,7 +44,7 @@ from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, device_pool
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.restart_store import CodeCache, facts, unit_key
-from sv_pgs.step_code import source_digest
+from sv_pgs.step_code import unit_digests
 
 _GATHER_SOURCE = r"""
 extern "C" __global__
@@ -474,7 +474,7 @@ class StoreGenotypeBlockSource:
         Stage 0. A block's host copy lives for that block alone, charged to the ledger."""
         cache = self._code_cache
         if self._code_keys is None:
-            source = source_digest("sv_pgs.store_block_source:StoreGenotypeBlockSource")
+            source = unit_digests()["codes"]
             samples = self._sample_indices if self._sample_indices is not None else np.arange(self._samples, dtype=np.int64)
             self._code_keys = []
             for rows in self._block_rows:

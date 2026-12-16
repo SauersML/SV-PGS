@@ -67,7 +67,7 @@ from sv_pgs.restart_store import (
     REQUEST, CodeCache, RestartStore, WarmStart, facts, load_statistics, save_statistics, unit_key,
 )
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
-from sv_pgs.step_code import source_digest
+from sv_pgs.step_code import unit_digests
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes, code_cache_on
 from sv_pgs import warm_seeds
@@ -544,8 +544,8 @@ def _stage0(
         "store": store_key, "candidates": candidates, "training": training_columns, "covariates": covariates, "targets": targets,
         "config": repr(config), "devices": repr((budget.device_kind, len(budget.device_ids), budget.device_compute_capabilities,
                                                  budget.cpu_threads if budget.device_kind == "cpu" else None)),
-        "source": source_digest("sv_pgs.genotype_statistics:compute_genotype_statistics", "sv_pgs.genotype_statistics:DosageStoreTileSource"),
-        "codec": source_digest("sv_pgs.restart_store:save_statistics", "sv_pgs.restart_store:load_statistics"),
+        "source": unit_digests()["stage0"],
+        "codec": unit_digests()["statistics"],
     })
     usable = min(_cap_limits(store, candidates, training_columns, covariates.shape[1], budget))
     built = [
@@ -588,7 +588,7 @@ def _band(
     the Stage 0 unit."""
     named = facts({
         "stage0": stage0, "samples": sample_count, "level": repr(float(level)), "kappa": repr(float(kappa)),
-        "source": source_digest("sv_pgs.gram_space:summary_band", "sv_pgs.gram_space:BandStore"),
+        "source": unit_digests()["band"],
     })
     key = unit_key(named)
     found = restart.unit("band", key)
@@ -841,7 +841,7 @@ def _fit_group(
         stage0_linked = np.array([ld.has_adjacent(block + 1) for block in range(ld.block_count - 1)], dtype=bool)
         far_named = facts({
             "stage0": stage0_unit[1]["id"], "store": store_key, "training": training_columns, "covariates": covariates, "draws": draw_count,
-            "seed": str(_seed(seed, _FAR_FIELD_KEY)), "source": source_digest("sv_pgs.gram_space:far_field_scale"),
+            "seed": str(_seed(seed, _FAR_FIELD_KEY)), "source": unit_digests()["farfield"],
         })
         far_unit = restart.unit("farfield", unit_key(far_named))
         if far_unit is None:

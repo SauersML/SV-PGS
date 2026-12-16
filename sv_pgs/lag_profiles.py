@@ -4,9 +4,8 @@ they are, which sets the block's LD extent (``marginal_variances.extent_from_pro
 block (``genotype_statistics._project_block``), and ``marginal_variances.ld_lag_profiles`` sums it from a stored Gram
 by the same steps, to the bit.
 
-A module of its own: Stage 0's restart unit is keyed by the source of Stage 0's modules and every module they import
-(``step_code.source_digest``), so this arithmetic keys it, and the window algebra and certificates beside
-``ld_lag_profiles`` in ``marginal_variances`` do not."""
+Stage 0's restart unit is keyed by what its pass reaches (``step_code.UNIT_ROOTS``): this arithmetic, and not the window
+algebra and certificates beside ``ld_lag_profiles`` in ``marginal_variances``."""
 from __future__ import annotations
 
 from typing import Any

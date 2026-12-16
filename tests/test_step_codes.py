@@ -37,12 +37,12 @@ def test_a_tree_moves_the_steps_that_run_its_edited_code(tmp_path: Path, capsys)
         handle.write("\n# a comment\n")
     assert _changed(staged, candidate) == set() and step_codes.main([str(staged), str(candidate)]) == 0
     # The held-out metrics: the report alone reads the partial r^2.
-    _replace(package / "held_out_comparison.py", "def weighted_partial_r2(", "def weighted_partial_r2( ")
+    _replace(package / "held_out_comparison.py", "def weighted_partial_r2(", "def weighted_partial_r2 (")
     assert _changed(staged, candidate) == {"report"} and step_codes.main([str(staged), str(candidate)]) == 0
     # Who trains, and the effects step's frequency tables: both ran under keys that did not hold them.
-    _replace(package / "workspace_pipeline.py", "def frequency_dependence(", "def frequency_dependence( ")
+    _replace(package / "workspace_pipeline.py", "def frequency_dependence(", "def frequency_dependence (")
     assert _changed(staged, candidate) == {"report", "effects"}
-    _replace(package / "workspace_pipeline.py", "def _split_cohort(", "def _split_cohort( ")
+    _replace(package / "workspace_pipeline.py", "def _split_cohort(", "def _split_cohort (")
     assert _changed(staged, candidate) == {"fit", "score", "report", "effects"}
     assert step_codes.main([str(staged), str(candidate)]) == 1 and step_codes.main(["--before-fit", str(staged), str(candidate)]) == 0
     assert "fit\t" not in capsys.readouterr().out.splitlines()[-1] and not list(staged.rglob("__pycache__"))

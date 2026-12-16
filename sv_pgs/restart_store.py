@@ -17,7 +17,7 @@ keyed by exactly what determines it, so a restarted fit makes only what it lacks
 
 A key is the digest of named parts (``facts``), each part's own digest recorded in the manifest, so a unit made again
 says which part changed (``explain``). The parts are the inputs and the source of the code that produces the bytes,
-never more (``step_code.source_digest``: what the producer's definitions reach), so an engine edit keeps Stage 0 and an
+never more (``step_code.UNIT_ROOTS``: what its producers reach), so an engine edit keeps Stage 0 and an
 edit to Stage 0 never reuses a stale one. Each unit belongs to a group (the
 LD-sharing group of models it serves, or ``REQUEST`` for the request's completed models): a group's units are
 released (``release``) once its models are checkpointed, and a newer unit of a kind supersedes the group's older ones.
