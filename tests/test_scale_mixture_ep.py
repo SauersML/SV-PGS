@@ -1491,6 +1491,31 @@ def test_a_search_returns_the_best_place_it_was_polished_at(monkeypatch, after, 
         np.testing.assert_array_equal(solved[-1].coefficients, start.coefficients)
 
 
+def test_rises_of_v_too_small_to_tell_add_up_over_the_polished_places(monkeypatch):
+    """V is higher at every polished place, each time by less than the two values' errors but over two places by more. The
+    search goes on through more such places than it allows without a rise, and certifies the last."""
+    rounds, targets = engine.EB_STALL_TRIALS + 4, []
+
+    def tried(hyperparameters):
+        return any(np.array_equal(hyperparameters.coefficients, target.coefficients) for target in targets)
+
+    def value(hyperparameters):
+        # A target's V is .3 above the place it was planned from; the polish from it leaves one tolerance of that.
+        return _EVIDENCE_TOLERANCE * (len(targets) - 1) + 0.3 if tried(hyperparameters) else _EVIDENCE_TOLERANCE * len(targets)
+
+    def propose(place, *held):
+        if tried(place) or len(targets) == rounds:
+            return place, 0.0
+        targets.append(replace(place, coefficients=place.coefficients + 1.0))
+        return targets[-1], 0.3
+
+    # Solved in turn: the start, a joint target, the polish from it, the next target.
+    climb = lambda solves: (0.0 if solves % 2 else 0.5, 1.0)
+    _start, fit, _solved = _scripted_fit(monkeypatch, 0.0, value, propose, climb=climb, measured=lambda value, accuracy: (value, 0.75 * accuracy))
+    assert len(targets) == rounds, fit.refusal
+    assert fit.certified, fit.refusal
+
+
 def test_a_finer_reading_of_v_at_the_best_place_is_no_fall_of_it(monkeypatch):
     """One place, at x's maximum, with nothing to gain: only V's error keeps the remaining gain above the tolerance, so the
     certificate has V measured again, and it comes out .3 lower. The place is still the best one, and is certified."""

@@ -3046,7 +3046,7 @@ def _line_log_integrals(
     interval can no longer be halved, as QUADPACK reports a failure. (QUADPACK's epsilon extrapolation is not used:
     the integrands are analytic, and subdivision alone meets the tolerance.)
 
-    Along the replaced directions the integrand falls off a cliff: the class density's mass switches between nodes
+    Along some directions the integrand falls off a cliff: the class density's mass switches between nodes
     within a small step, and V drops by up to 4.5e5 nats past it on one side [real, ENSG00000204859.13]. Inside an
     interval holding the cliff the rule cannot resolve it: QUADPACK's estimate saturates at the interval's absolute
     deviation, which only halves with the interval, so bisection zoomed in over 8-12 rounds per cliff while the
@@ -4413,9 +4413,8 @@ def _checked_hyper_step(
 
     def resolve(budget: float) -> HyperStep | None:
         """This step with V at its returned weights certified to ``budget``: x re-maximized to the inner tolerance
-        that budget asks (the determinant's first-order move under x's remaining decrement), then more of the
-        Tierney-Kadane directions integrated exactly; the stationarity check as it stands. None where V has no
-        certified value there."""
+        that budget asks (the determinant's first-order move under x's remaining decrement), then the line integrals
+        to that budget; the stationarity check as it stands. None where V has no certified value there."""
         refined = _evidence(final_view, weights, evidence.coefficients, cavity, correction, working_bytes, budget)
         resolved = _corrected(final_view, weights, refined, cavity, correction, working_bytes, budget)
         if resolved is None:
@@ -4818,8 +4817,10 @@ class _Search:
         # The certified place an inner step left for one without a certified value.
         self.departure: _Place | None = None
         # The polished place with the highest V so far. A polish raises x's objective, not V, so V can fall again on the way to
-        # the next one. ``rounds`` counts the polished places since V was last certainly higher at one, or a move newly refused.
+        # the next one. ``since`` is the one V last rose to for certain, and ``rounds`` counts the polished places after it, or
+        # after a move newly refused.
         self.best: _Peak | None = None
+        self.since: _Peak | None = None
         self.rounds = 0
         # What the last plan was made from: the place, whether x was polished there, the refused moves away from an infinite
         # weight and to it, and ``own_hill``.
@@ -4964,9 +4965,8 @@ class _Search:
             if resolved is not None:
                 state = replace(resolved, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
                 self.place = replace(self.place, state=state)
-                if self.best is not None and _same_point(self.best.hyperparameters, self.place.hyperparameters):
-                    # What is remembered of the best place follows the place: two readings of one V are no fall of it.
-                    self.best = self._peak()
+                # Two readings of one V are no fall of it, and no rise.
+                self._remember(self._peak())
             if state.error > share and max(state.decrement, state.unsettled) > share:
                 self.polish_tolerance = min(self.polish_tolerance, share)
         if step.evidence_error > 0.0 and step.resolve is not None:
@@ -5170,9 +5170,8 @@ class _Search:
         if move <= 2.0 * self.tolerance and abs(change) <= self.tolerance:
             return False
         log(f"eb outer: model {self.model} goes on from a second solve of its place, which moved q's mean by {move:.3g} and V by {change:.3g}")
-        if self.best is not None and _same_point(self.best.hyperparameters, self.place.hyperparameters):
-            # That V was read before the place was at its fixed point.
-            self.best = None
+        # V was read here before the place was at its fixed point.
+        self._remember(None)
         self.place, self.moved, self.displaced, self.planned_at, self.radius, self.gains = again, move, False, None, None, []
         return True
 
@@ -5307,12 +5306,24 @@ class _Search:
         self.place = replace(self.place, state=replace(state, polished=True))
         if not np.isfinite(state.offset):
             return
-        here, best = self._peak(), self.best
-        if best is None or here.value > best.value:
+        here = self._peak()
+        if self.best is None or here.value > self.best.value:
             self.best = here
-        self.rounds = 0 if best is None or here.value - best.value > here.error + best.error else self.rounds + 1
+        # Counted from the best place, which moves up with every rise too small to tell, such rises would never add up.
+        if self.since is None or here.value - self.since.value > here.error + self.since.error:
+            self.since, self.rounds = here, 0
+        else:
+            self.rounds += 1
         if self.rounds >= EB_STALL_TRIALS:
-            raise self._ends(np.inf, None, f"V no higher at any of {self.rounds} polished places in a row")
+            raise self._ends(np.inf, None, f"no certain rise of V over {self.rounds} polished places")
+
+    def _remember(self, peak: _Peak | None) -> None:
+        """``peak`` is what is remembered of the search's place from now on, where that is one of the places it remembers."""
+        here = self.place.hyperparameters
+        if self.best is not None and _same_point(self.best.hyperparameters, here):
+            self.best = peak
+        if self.since is not None and _same_point(self.since.hyperparameters, here):
+            self.since = peak
 
     def _peak(self) -> _Peak:
         state = self._state()
