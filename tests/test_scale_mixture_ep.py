@@ -1652,7 +1652,7 @@ def test_the_trust_region_step_takes_the_hard_case_exactly():
 
 
 def test_offset_group_levels_shift_every_variant_of_a_group_by_its_level_whatever_its_class():
-    """review-mathbugs P2 (lead ruling): levels are gene-owned offsets, sum-to-zero over groups, never class-centred."""
+    """Levels are gene-owned offsets, sum-to-zero over groups, never class-centred."""
     class_index = np.array([0, 1, 0, 1, 1, 0, 0, 1])
     groups = np.array([0, 0, 0, 1, 1, 1, 1, 0])
     nodes = np.linspace(np.log(1e-5), np.log(0.5), 8)
@@ -2175,7 +2175,7 @@ def test_derivative_chunk_reclaims_idle_memory_or_refuses_a_tiny_chunk(monkeypat
 
 def test_the_device_kernels_set_their_error_flag_atomically():
     """Every thread that finds an improper cavity sets its launch's one error flag; plain stores of the same value from
-    many threads race in CUDA's memory model, so each is an atomic exchange (Codex EB review 14). Read from the
+    many threads race in CUDA's memory model, so each is an atomic exchange. Read from the
     kernels' source here: they run only on a device (``test_engine_kernels_cuda``)."""
     source = engine.engine_kernels._SOURCE
     assert "*improper = 1" not in source
