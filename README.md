@@ -25,7 +25,8 @@ A GPU is used when one is present. Expect to need one for a whole-genome cohort.
 
 ## Fit and score
 
-This simulates 2,000 people, fits a model on four fifths of them and scores the rest:
+This simulates 2,000 people, fits a model on four fifths of them and scores the rest. On four processor cores the first fit
+took under five minutes:
 
 ```bash
 uv run python examples/simulate.py                         # writes store, cohort.npz and people.npz

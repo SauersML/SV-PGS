@@ -4,10 +4,12 @@ from pathlib import Path
 import runpy
 
 import numpy as np
+import pytest
 
 from sv_pgs.cli import main
 
 
+@pytest.mark.slow
 def test_the_example_fits_and_predicts_people_it_did_not_train_on(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     simulated = runpy.run_path(str(Path(__file__).parents[1] / "examples" / "simulate.py"))
