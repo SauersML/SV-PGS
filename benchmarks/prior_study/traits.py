@@ -48,9 +48,12 @@ from sv_pgs.variant_typing import (
 )
 
 STUDY_SEED = 20261215
+CONTEST = ("infinitesimal", "sparse", "classes", "sv_per_record", "sv_per_base", "annotated", "wrong", "structured", "binary_5", "binary_20")
+FINAL_SEEDS = range(10, 15)
+"""These seeds of these scenarios belong to the contest's final comparison (benchmarks/CONTEST.md)."""
 SV_SCENARIOS = {"sv_0": (0.0, 0.01), "sv_1": (1.0, 0.01), "sv_3": (3.0, 0.01), "sv_10": (10.0, 0.01), "sv_30": (30.0, 0.01), "sv_10_often": (10.0, 0.1)}
 """A causal SV's variance relative to another causal record's, and the share of SVs that are causal."""
-SCENARIOS = ("infinitesimal", "sparse", "classes", "sv_per_record", "sv_per_base", "annotated", "wrong", "structured", "binary_5", "binary_20", "null", *SV_SCENARIOS)
+SCENARIOS = (*CONTEST, "null", *SV_SCENARIOS)
 HERITABILITIES = (0.007, 0.05)
 """Chromosome 22 carries about 1/70 of a genome's heritability: 0.7% of the variance for a trait of heritability 0.5.
 5% is the stronger setting."""
@@ -218,11 +221,16 @@ def save(path: Path, **arrays: np.ndarray) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--cohort", type=Path, required=True)
-    parser.add_argument("--seeds", type=int, default=5)
+    parser.add_argument("--seeds", type=int, default=5, help="how many, counted from --first")
+    parser.add_argument("--first", type=int, default=0, help="the first seed")
+    parser.add_argument("--final", action="store_true", help="draw the final comparison's seeds too, in a cohort of their own")
     parser.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=SCENARIOS)
     parser.add_argument("--heritabilities", nargs="+", type=float, default=HERITABILITIES)
     parser.add_argument("--measured", action="store_true", help="only write the codes with repeats and SVs measured with error, after the traits")
     args = parser.parse_args()
+    seeds = range(args.first, args.first + args.seeds)
+    if not args.final and set(seeds) & set(FINAL_SEEDS) and set(args.scenarios) & set(CONTEST):
+        parser.error(f"seeds {FINAL_SEEDS[0]} to {FINAL_SEEDS[-1]} of the contest's scenarios belong to its final comparison (CONTEST.md) and need --final")
     if args.measured:
         write_measured(args.cohort)
         return
@@ -239,7 +247,7 @@ def main() -> None:
     save(args.cohort / "study_table.npz", **table)
     print(dict(zip(table["class_labels"], np.bincount(table["class_index"]).tolist())), flush=True)
 
-    keys = [(scenario, heritability, seed) for scenario in args.scenarios for heritability in args.heritabilities for seed in range(args.seeds)]
+    keys = [(scenario, heritability, seed) for scenario in args.scenarios for heritability in args.heritabilities for seed in seeds]
     truths = [draw_effects(scenario, seed, table, variance, heritability) for scenario, heritability, seed in keys]
     effects = np.column_stack([truth["effects"] for truth in truths]).astype(np.float32)
     genetic = np.zeros((people, len(keys)), dtype=np.float64)

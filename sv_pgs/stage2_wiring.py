@@ -913,7 +913,7 @@ def _fit_group(
         def solve(fit_prior: ScaleMixturePrior, **continuation) -> FullDataFit:
             fit = fit_full_data(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                inference=inference, sites=fit_sites, null_scale=kappa, band=fit_band, mode_orders=mode_orders,
+                inference=inference, sites=fit_sites, null_scale=kappa, band=fit_band, solver_band=fit_band, mode_orders=mode_orders,
                 **continuation,
             )
             if fit_band is not None and np.any(fit.certificate.outer_criterion_met):
@@ -926,7 +926,7 @@ def _fit_group(
                 fit_band.release()
                 fit = fit_full_data(
                     gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                    inference=inference, sites=fit_sites, null_scale=kappa, band=None, starts=fit.hyperparameters,
+                    inference=inference, sites=fit_sites, null_scale=kappa, band=None, solver_band=fit_band, starts=fit.hyperparameters,
                     start_noise=fit.main_noise, start_mean=fit.member_mean,
                     mixture_start=fit.mixture_start(), mode_orders=mode_orders,
                 )

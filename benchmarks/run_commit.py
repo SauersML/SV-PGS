@@ -25,7 +25,8 @@ def store(cohort: Path, work: Path) -> None:
     count, people = codes.shape
     classes = {
         "snv": VariantClass.SNV, "deletion": VariantClass.DELETION, "insertion": VariantClass.INSERTION, "str_vntr_repeat": VariantClass.STR_VNTR_REPEAT,
-        "sv_deletion": VariantClass.DELETION, "sv_insertion": VariantClass.INSERTION_MEI, "sv_duplication": VariantClass.DUPLICATION,
+        "sv_deletion": VariantClass.DELETION, "sv_insertion": VariantClass.INSERTION_MEI, "sv_duplication": VariantClass.DUPLICATION, "sv_inversion": VariantClass.INVERSION,
+        "sv_other_insertion": VariantClass.INSERTION, "sv_complex": VariantClass.OTHER_COMPLEX_SV,
     }
     legend = np.array([VARIANT_CLASSES.index(classes[str(name)]) for name in records["class_names"]], dtype=np.uint8)
     blocks = [slice(start, min(start + 4096, count)) for start in range(0, count, 4096)]
@@ -42,8 +43,8 @@ def store(cohort: Path, work: Path) -> None:
         ref_length=records["ref_length"].astype(np.int32), alt_length=records["alt_length"].astype(np.int32), variant_class=legend[records["kind"]],
         codes_per_unit=codes_per_unit, value_origin=value_origin, group_first=groups,
         sum_code=np.concatenate([part[0] for part in sums]), sum_code2=np.concatenate([part[1] for part in sums]),
-        annotations={"quality": records["quality"], "sv_length": records["sv_length"].astype(float), "log_tss_distance": records["log_tss_distance"],
-                     "in_gene": records["in_gene"], "in_exon": records["in_exon"]},
+        annotations={"quality": records["quality"], "sv_length": records["sv_length"].astype(float),
+                     **{str(name): records[str(name)] for name in records.get("annotation_names", ("log_tss_distance", "in_gene", "in_exon"))}},
         annotation_legends={}, id_bytes=np.frombuffer(b"".join(ids), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, ids)]),
     )
     write_dosage_store(work / "store", people, table, (np.asarray(codes[block]) for block in blocks), codec="zstd")
@@ -68,7 +69,7 @@ def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
         work / "cohort.npz", research_ids=np.array([f"person{person}" for person in range(count)]), store_columns=np.arange(count),
         covariates=covariates, covariate_names=people["covariate_names"], covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool),
         targets=np.where(people["training"], traits[trait], 0.0)[:, None], training=people["training"][:, None],
-        model_names=np.array([trait]), trait_types=np.array([trait]),
+        model_names=np.array([trait]), trait_types=np.array(["binary" if np.isin(traits[trait], (0, 1)).all() else "quantitative"]),
     )
     sys.exit(main(["fit", str(work / "store"), str(work / "cohort.npz"), str(work / "model")]))
 
