@@ -49,10 +49,10 @@ from sv_pgs.memory_broker import HOST, current_broker, device_pool
 from sv_pgs.progress import log
 
 _DUAL_LIVE_COLUMN_ARRAYS = (
-    "right-hand sides", "start", "previous duals", "solution", "residual", "direction blocks", "stacked directions", "image",
+    "resolved designs", "right-hand sides", "start", "previous duals", "solution", "residual", "direction blocks", "stacked directions", "image",
     "candidate", "next directions",
 )
-"""The n x columns arrays ``DualGaussian.iterate`` holds at once: its stacked right-hand sides, the start, the duals kept
+"""The n x columns arrays ``DualGaussian.iterate`` holds at once: the resolved designs and the stacked right-hand sides, the start, the duals kept
 from the last call, and ``certified_block_cg``'s solution, residual, per-model direction blocks, their concatenation, the
 operator's image, the conjugation candidate and the next orthonormal directions."""
 _DUAL_SAMPLE_ARRAYS = ("training", "targets", "offsets", "sample weights", "genetic image")
@@ -367,15 +367,33 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount)
     return squares
 
 
-def resolved_spikes(spikes: Any, sample_count: int, array_module: Any) -> np.ndarray:
-    """The variants whose spike D_k ||xt_k||^2 exceeds 1 plus the bulk's mean eigenvalue (a fixed point)."""
-    chosen = array_module.zeros(spikes.shape[0], dtype=bool)
-    while True:
-        level = float(array_module.sum(array_module.where(chosen, 0.0, spikes))) / sample_count
-        updated = spikes > 1.0 + level
-        if bool(array_module.all(updated == chosen)):
-            return _host(array_module.flatnonzero(chosen))
-        chosen = updated
+def solve_bytes(source: DualTileSource) -> tuple[int, int]:
+    """What a block CG solve takes beside what its source holds: a pass's bytes whatever its width (two blocks of codes, one read
+    while the other computes, and one column's ``_COMPLEMENT_ARRAYS``), and each column's (``_DUAL_LIVE_COLUMN_ARRAYS``, and
+    X_b'V and D_b X_b'V of the widest block)."""
+    number, widest = np.dtype(np.float64).itemsize, max(stop - start for start, stop in source.block_bounds)
+    return (
+        source.sample_count * (2 * widest + number * len(_COMPLEMENT_ARRAYS)),
+        number * (source.sample_count * len(_DUAL_LIVE_COLUMN_ARRAYS) + 2 * widest),
+    )
+
+
+def resolved_spikes(spikes: Any, columns: int, room: int, sample_count: int, array_module: Any) -> np.ndarray:
+    """The variants to eliminate: the k of largest spike s = D ||xt||^2 whose elimination makes the solves cheapest.
+
+    Eliminating k sites adds k columns to the ``columns`` solved anyway, and CG on the rest's spectrum [1, 1 + E_k] takes
+    iterations in proportion to sqrt(1 + E_k) (Chebyshev's bound), so k <= ``room`` minimizes (k + columns) sqrt(1 + E_k). With
+    L = sum s / n and M = sum s^2 / n over the rest, E_k = (sqrt(L) + sqrt(M / L))^2: for independent columns of one spike
+    it is Marchenko and Pastur's edge. A few sites far above the rest go; the equal sites of a ridge stay where they are many
+    more than ``columns``."""
+    order = array_module.argsort(-spikes)
+    # Sums over the rest from its smallest member up, for every k, the last with no rest at all.
+    first, second = (
+        array_module.concatenate([array_module.cumsum(spikes[order[::-1]] ** power)[::-1], array_module.zeros(1)]) / sample_count for power in (1, 2)
+    )
+    edge = array_module.where(first > 0.0, (array_module.sqrt(first) + array_module.sqrt(second / array_module.where(first > 0.0, first, 1.0))) ** 2, 0.0)
+    count = int(array_module.argmin(((columns + array_module.arange(edge.shape[0])) * array_module.sqrt(1.0 + edge))[: room + 1]))
+    return _host(order[:count])
 
 
 @dataclass
@@ -494,7 +512,11 @@ def certified_block_cg(
     residual below the rounding of forming b - S z, eps (||b|| + (n + p) lambda ||z||) (lambda the
     largest Ritz value seen), so a column's bound below that estimate is raised to it at each restart, and a
     column whose exact residual did not fall across a restart has reached what float64 attains for it
-    and stops at that residual. ``residual_bound`` reports the bound each column met, the one asked for
+    and stops at that residual. Each iteration rounds that much off again, so a cycle also ends once n
+    iterations in a row brought no new lowest residual and every column's is within its bound plus the sum over the
+    iterations: what is left can be rounding alone, and with a site far above the others in S it stays for good. Above
+    that a cycle goes on: on a widely spread spectrum the residual can rise for more than n iterations before it falls.
+    ``residual_bound`` reports the bound each column met, the one asked for
     or the one float64 set, so the caller sees which. A residual that is not finite fails loudly: NaN
     compares false against every bound, so it would otherwise pass as certified.
     """
@@ -511,6 +533,12 @@ def certified_block_cg(
     iterations = 0
     restarts = 0
     zero_start = not bool(array_module.any(solution != 0.0))
+
+    def rounding() -> Any:
+        """What forming b - S z rounds off in each column."""
+        size = source.sample_count + source.variant_count
+        return np.finfo(np.float64).eps * (right_norms + size * operator_scale * array_module.linalg.norm(solution, axis=0))
+
     while True:
         if zero_start and restarts == 0:
             residual = right_hand_side.copy()
@@ -519,7 +547,7 @@ def certified_block_cg(
         norms = array_module.linalg.norm(residual, axis=0)
         if not bool(array_module.all(array_module.isfinite(norms))):
             raise FloatingPointError("an exact residual is not finite: the right-hand side or the operator holds NaN or inf.")
-        floor = np.finfo(np.float64).eps * (right_norms + (source.sample_count + source.variant_count) * operator_scale * array_module.linalg.norm(solution, axis=0))
+        floor = rounding()
         bound = array_module.maximum(requested, floor)
         open_mask = _host(norms > bound)
         if restarts:
@@ -555,7 +583,8 @@ def certified_block_cg(
             block = _orthonormal_block(array_module, seed)
             if block.shape[1]:
                 directions[model] = (columns, block)
-        cycle_iterations = 0
+        cycle_iterations, lowest, lowest_at = 0, cycle_start_worst, 0
+        gathered = bound.copy()
         while directions:
             order = sorted(directions)
             block_models = array_module.asarray(np.concatenate([np.full(directions[model][1].shape[1], model) for model in order]))
@@ -572,6 +601,7 @@ def certified_block_cg(
             image = apply_operator(source, models, stacked, block_models, relative_error, count, f"{label}:{iterations}")
             iterations += 1
             cycle_iterations += 1
+            gathered += rounding()
             relative_errors.append(relative_error)
             next_directions: dict[int, tuple[np.ndarray, Any]] = {}
             offset = 0
@@ -609,7 +639,12 @@ def certified_block_cg(
                 if relaxed:
                     share = recursive_share(float(np.log(cycle_start_worst)), rate, operator_scale, source.sample_count)
                     drift_budget = (1.0 - share) * bound
-            worst = float(array_module.max(array_module.linalg.norm(residual[:, open_columns], axis=0) / bound[open_columns]))
+            left_norms = array_module.linalg.norm(residual[:, open_columns], axis=0)
+            worst = float(array_module.max(left_norms / bound[open_columns]))
+            if worst < lowest:
+                lowest, lowest_at = worst, cycle_iterations
+            elif cycle_iterations - lowest_at >= source.sample_count and bool(array_module.all(left_norms <= gathered[open_columns])):
+                break
             if 0.0 < worst < cycle_start_worst:
                 # The measured average contraction replaces the worst-case one once the cycle has made progress.
                 # A cycle that solved every open column exactly (an identity bulk operator) has none to measure.
@@ -1102,11 +1137,22 @@ class DualGaussian:
         positive = precision > 0.0
         variances = array_module.where(positive, 1.0 / array_module.where(positive, precision, 1.0), 0.0)
         spikes = variances * self.unit_squares / array_module.asarray(self.noise_variance)[None, :]
+        nonpositive = [_host(array_module.flatnonzero(~positive[:, model])) for model in range(self.model_count)]
+        # The columns the ledger can still grant beside those the solve has in any case.
+        broker = current_broker()
+        pass_bytes, column_bytes = solve_bytes(source)
+        pool = HOST if array_module is np else device_pool(int(array_module.cuda.runtime.getDevice()))
+        room = source.variant_count * self.model_count
+        if broker is not None and pool in broker.capacities:
+            room = max((broker.reclaimable(pool) - pass_bytes) // column_bytes - self.model_count - int(self.probes.shape[1]) - sum(sites.size for sites in nonpositive), 0)
         resolved: dict[int, np.ndarray] = {}
         for model in range(self.model_count):
-            nonpositive = _host(array_module.flatnonzero(~positive[:, model]))
             candidate = array_module.where(positive[:, model], spikes[:, model], 0.0)
-            resolved[model] = np.union1d(nonpositive, resolved_spikes(candidate, int(self.training_counts[model]), array_module)).astype(np.int64)
+            # The model's columns of this solve.
+            columns = nonpositive[model].size + 1 + self.probe_count
+            chosen = resolved_spikes(candidate, columns, room, int(self.training_counts[model]), array_module)
+            room -= chosen.size
+            resolved[model] = np.union1d(nonpositive[model], chosen).astype(np.int64)
         bulk_variances = variances.copy()
         for model, indices in resolved.items():
             bulk_variances[array_module.asarray(indices), model] = 0.0
@@ -1128,15 +1174,10 @@ class DualGaussian:
         column_models = np.concatenate(
             [np.arange(self.model_count)] + [np.full(int(designs[model].shape[1]), model) for model in order] + [self.probe_models]
         )
-        broker = current_broker()
         if broker is not None and array_module is np:
-            # The solve's sample-side arrays on the host (``_DUAL_LIVE_COLUMN_ARRAYS``, n x columns float64 each), charged
-            # to the shared ledger before they are formed and released when ``iterate`` returns (on a device the ledger's
-            # allocator meters them).
-            self._iterate_lease = broker.reserve(
-                HOST, len(_DUAL_LIVE_COLUMN_ARRAYS) * np.dtype(np.float64).itemsize * source.sample_count * int(column_models.shape[0]),
-                "the dual solve's sample-side arrays",
-            )
+            # The solve's columns on the host (``solve_bytes``), charged to the shared ledger before they are formed and
+            # released when ``iterate`` returns (on a device the ledger's allocator meters them).
+            self._iterate_lease = broker.reserve(HOST, column_bytes * int(column_models.shape[0]), "the dual solve's columns")
         stacked = array_module.concatenate(blocks, axis=1)
         widths = [self.model_count] + [int(designs[model].shape[1]) for model in order] + [int(self.probes.shape[1])]
         offsets = np.concatenate([[0], np.cumsum(widths)])
