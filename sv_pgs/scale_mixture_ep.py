@@ -5441,6 +5441,10 @@ def fit_hyperparameters(
 
     def plan(model: int) -> _OuterTrial | None:
         state = states[model]
+        if state is not None and not state.polished and max(state.decrement, tail_of(model)) <= polish_tolerances[model]:
+            # x is at its maximum already, so a polish would take no step (``inner``). Planned as unpolished, the state is
+            # planned again once its trials are refused, and those trials are solved a second time.
+            state = states[model] = replace(state, polished=True, tail=tail_of(model))
         planned = weight_tolerances[model]
         # Keep the polish's contraction history when planning again at the same state. A new
         # accepted joint state or a provisional release starts a new history below.
