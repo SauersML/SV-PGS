@@ -1,7 +1,7 @@
 """A fitted model as the start of another fit, in place of the prior's moment start.
 
 A saved model (``artifact.save_model``) holds everything a start needs: each member's store row and standardization
-scale, the noise variance, the hyperparameters and, in the mean-field draw law (``draw_laws.ProductMixtureDraws``), the
+scale, the noise variance, the hyperparameters and, in its draw law (``draw_laws.ProductMixtureDraws``), the
 lattice, every class's log density on it, every member's log prior scale and each mixture component's natural
 parameters, from which the main fixed point's means are exact (``main_means``). A saved mean-field model of a
 quantitative trait can seed (``Seed``) a later fit of that trait on the same store sites (``artifact.sites_digest``),
@@ -87,15 +87,14 @@ class Seed:
     problem_digest: str
     offset_digest: str
     # The saved mode mixture's components' means (components x members, the main fixed point's first), their noise
-    # variances (each fixed point's own, the first ``noise``: ``component_noises``) and whether its search settled with
-    # nothing ended at its budget (``full_data_fit.MixtureStart``); none and False where unknown.
-    components: F64Array | None = None
-    component_noises: F64Array | None = None
-    settled: bool = False
+    # variances (each fixed point's own, the first ``noise``: ``component_noises``), their weights in it
+    # (``ProductMixtureDraws.weights``) and whether its search settled with nothing ended at its budget
+    # (``full_data_fit.MixtureStart``).
+    components: F64Array
+    component_noises: F64Array
+    weights: F64Array
+    settled: bool
     digest: str = ""
-    # Each component's weight in the saved mixture (``ProductMixtureDraws.weights``), parallel to ``components``; None
-    # where unknown.
-    weights: F64Array | None = None
 
     def __post_init__(self) -> None:
         rows = np.asarray(self.store_rows)
@@ -122,15 +121,13 @@ class Seed:
             raise ValueError("a seed's hyperparameters must be finite coefficients and non-NaN log penalty weights.")
         if not np.isfinite(self.noise) or self.noise <= 0.0:
             raise ValueError("a seed's noise variance must be positive.")
-        if self.components is not None:
-            components = np.asarray(self.components)
-            if components.ndim != 2 or components.shape[0] == 0 or components.shape[1] != members or components.dtype != np.float64 or not np.all(np.isfinite(components)):
-                raise ValueError("a seed's mixture components must be finite float64, components x members.")
-            noises = np.asarray(self.component_noises if self.component_noises is not None else np.zeros(0))
-            if noises.shape != components.shape[:1] or not np.all(np.isfinite(noises)) or not np.all(noises > 0.0):
-                raise ValueError("a seed's mixture components each need a positive noise variance.")
-            if self.weights is not None and (np.shape(self.weights) != components.shape[:1] or not np.all(np.asarray(self.weights) >= 0.0)):
-                raise ValueError("a seed's component weights must be non-negative, one per component.")
+        components, noises, weights = self.components, self.component_noises, self.weights
+        if components.ndim != 2 or components.shape[0] == 0 or components.shape[1] != members or components.dtype != np.float64 or not np.all(np.isfinite(components)):
+            raise ValueError("a seed's mixture components must be finite float64, components x members.")
+        if noises.shape != components.shape[:1] or not np.all(np.isfinite(noises)) or not np.all(noises > 0.0):
+            raise ValueError("a seed's mixture components each need a positive noise variance.")
+        if weights.shape != components.shape[:1] or not np.all(weights >= 0.0):
+            raise ValueError("a seed's component weights must be non-negative, one per component.")
 
 
 def content_digest(seed: Seed) -> str:
@@ -144,12 +141,8 @@ def content_digest(seed: Seed) -> str:
         "log_variance_grid": seed.log_variance_grid, "coefficients": seed.hyperparameters.coefficients,
         "log_smoothing": seed.hyperparameters.log_smoothing, "noise": np.array([seed.noise]), "settled": str(seed.settled),
         "sites_digest": seed.sites_digest, "problem_digest": seed.problem_digest, "offset_digest": seed.offset_digest,
+        "components": seed.components, "component_noises": seed.component_noises, "weights": seed.weights,
     }
-    if seed.components is not None:
-        parts["components"] = seed.components
-        parts["component_noises"] = np.asarray(seed.component_noises, dtype=np.float64)
-    if seed.weights is not None:
-        parts["weights"] = np.asarray(seed.weights, dtype=np.float64)
     return named_digest(parts)
 
 
@@ -221,36 +214,31 @@ def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:
 def seeds_from_model(
     model: FittedModel, source: str, working_bytes: int, digest: str = "", host_bytes: int = 0, cpu_threads: int = 1,
 ) -> dict[str, Seed]:
-    """Each model of ``model`` that can seed a fit, by its name: a quantitative model fitted by the mean-field route
-    (its draw law the product mixture's, which holds its lattice, densities, log scales and its main fixed point's
-    natural parameters) with at least one member. A binary model (its start is its sites, which no artifact
-    holds), a tied fit (a dense law) and the null genetic model (no member) are none. Its components' means are
-    read several at once within ``host_bytes`` and ``cpu_threads`` (``component_means``)."""
+    """Each model of ``model`` that can seed a fit, by its name: a quantitative one with at least one member, whose draw
+    law holds its lattice, densities, log scales and its fixed points' natural parameters. A binary model (its start is
+    its sites, which no artifact holds) and the null genetic model (no member) are none. Its components'
+    means are read several at once within ``host_bytes`` and ``cpu_threads`` (``component_means``)."""
     seeds: dict[str, Seed] = {}
-    # Each model's count of components (the law pads a group's shorter mixtures with its first at weight zero), whether
-    # nothing of its fit ended at a work budget, its mode search included (``FitCertificate.budget_unresolved``), and
-    # whether its search settled under the whole-budget rule (``FitCertificate.mixture_settled``; a model saved before
-    # that rule has no such term, and its search, stopped at the first order that moved nothing, is not kept).
-    counts = np.asarray(model.certificate.get("mixture_components", np.zeros(len(model.model_names))), dtype=np.int64)
-    budgeted = np.asarray(model.certificate.get("budget_unresolved", np.ones(len(model.model_names))), dtype=np.int64)
-    whole = np.asarray(model.certificate.get("mixture_settled", np.zeros(len(model.model_names))), dtype=bool)
+    # A search that settled is kept only where nothing of the fit ended at a work budget (``FitCertificate``).
+    settled = np.asarray(model.certificate["mixture_settled"], dtype=bool) & (np.asarray(model.certificate["budget_unresolved"]) == 0)
     for index, (name, scoring, hyperparameters, noise) in enumerate(zip(model.model_names, model.scoring, model.hyperparameters, np.asarray(model.noise_variance))):
         law = scoring.posterior_draws
-        if scoring.trait_type != TraitType.QUANTITATIVE or getattr(law, "kind", None) != "product_mixture" or scoring.store_rows.shape[0] == 0:
+        if scoring.trait_type != TraitType.QUANTITATIVE or scoring.store_rows.shape[0] == 0:
             continue
-        count = int(counts[index])
-        components = component_means(law, working_bytes, count, host_bytes, cpu_threads) if 0 < count <= len(law.shift) else None
+        # The law pads a group's shorter mixtures with their first component at weight zero.
+        count = int(model.certificate["mixture_components"][index])
+        components = component_means(law, working_bytes, count, host_bytes, cpu_threads)
         noises = component_noises(law, float(noise))
         seeds[name] = Seed(
             source=source, model_name=name, store_rows=np.asarray(scoring.store_rows, dtype=np.int64),
-            signed_scales=np.asarray(scoring.signed_scales, dtype=np.float64), means=main_means(law, working_bytes) if components is None else components[0].copy(),
+            signed_scales=np.asarray(scoring.signed_scales, dtype=np.float64), means=components[0].copy(),
             class_index=np.asarray(law.class_index, dtype=np.int64), log_scale=np.asarray(law.log_scale, dtype=np.float64),
             log_density=np.asarray(law.log_density, dtype=np.float64), log_variance_grid=np.asarray(law.log_variance_grid, dtype=np.float64),
             hyperparameters=hyperparameters, noise=float(noises[0]), sites_digest=model.provenance.sites_digest,
             problem_digest=model.provenance.problem_digest, offset_digest=model.provenance.offset_digest,
-            components=components, settled=components is not None and int(budgeted[index]) == 0 and bool(whole[index]), digest=digest,
-            component_noises=None if components is None else noises[:count].copy(),
-            weights=None if components is None else np.asarray(law.weights, dtype=np.float64)[:count].copy(),
+            components=components, settled=bool(settled[index]), digest=digest,
+            component_noises=noises[:count].copy(),
+            weights=np.asarray(law.weights, dtype=np.float64)[:count].copy(),
         )
     return seeds
 
@@ -277,10 +265,10 @@ class WarmStart:
     mean: F64Array
     note: str
     # The seed's mixture components mapped as ``mean`` (components x this fit's members), their noise variances and
-    # whether its search settled (``full_data_fit.MixtureStart``); None where the seed holds none.
-    components: F64Array | None = None
-    component_noises: F64Array | None = None
-    settled: bool = False
+    # whether its search settled (``full_data_fit.MixtureStart``).
+    components: F64Array
+    component_noises: F64Array
+    settled: bool
 
 
 def _class_labels(rows: I64Array, class_index: I64Array, class_count: int, variant_class: np.ndarray) -> tuple[int, ...]:
@@ -389,15 +377,13 @@ def warm_start(seed: Seed, prior: ScaleMixturePrior, member_rows: I64Array, scal
     mean = np.zeros(rows.shape[0])
     ratio = np.asarray(scales, dtype=np.float64)[at] / seed.signed_scales[seed_at]
     mean[at] = seed.means[seed_at] * ratio
-    components = None
-    if seed.components is not None:
-        components = np.zeros((seed.components.shape[0], rows.shape[0]))
-        components[:, at] = seed.components[:, seed_at] * ratio[None, :]
+    components = np.zeros((seed.components.shape[0], rows.shape[0]))
+    components[:, at] = seed.components[:, seed_at] * ratio[None, :]
     labels = _class_labels(rows, prior.class_index, prior.class_count, variant_class)
     seed_labels = _class_labels(seed.store_rows, seed.class_index, seed.log_density.shape[0], variant_class)
     found = _own_prior(seed, prior, labels, seed_labels, at, seed_at)
     hyperparameters, how = found if found is not None else _density_start(seed, prior, seed_at)
-    if not np.all(np.isfinite(hyperparameters.coefficients)) or not np.all(np.isfinite(mean)) or (components is not None and not np.all(np.isfinite(components))):
+    if not np.all(np.isfinite(hyperparameters.coefficients)) or not np.all(np.isfinite(mean)) or not np.all(np.isfinite(components)):
         log(f"warm seeds: {seed.source} ({seed.model_name}) gives no finite start on this prior; not used")
         return None
     note = (
@@ -412,7 +398,7 @@ def warm_start(seed: Seed, prior: ScaleMixturePrior, member_rows: I64Array, scal
     own = found is not None and at.shape[0] == rows.shape[0] == seed.store_rows.shape[0]
     return WarmStart(
         hyperparameters=hyperparameters, noise=float(seed.noise), mean=mean, note=note, components=components,
-        component_noises=None if components is None else np.asarray(seed.component_noises, dtype=np.float64).copy(), settled=seed.settled and own,
+        component_noises=seed.component_noises.copy(), settled=seed.settled and own,
     )
 
 
@@ -441,19 +427,14 @@ def start_components(seeds: Sequence[Seed | None], member_rows: I64Array, scales
             continue
         _shared, at, seed_at = np.intersect1d(rows, seed.store_rows, assume_unique=True, return_indices=True)
         ratio = np.asarray(scales, dtype=np.float64)[at] / seed.signed_scales[seed_at]
-        if seed.components is None:
-            chosen, states, state_noises = [0], seed.means[None, :], np.array([seed.noise])
-        else:
-            weights = np.ones(seed.components.shape[0]) if seed.weights is None else np.asarray(seed.weights, dtype=np.float64)
-            chosen = [0, *np.flatnonzero(weights[1:] >= 1.0 / draw_count) + 1]
-            states, state_noises = seed.components, np.asarray(seed.component_noises, dtype=np.float64)
+        chosen = [0, *np.flatnonzero(seed.weights[1:] >= 1.0 / draw_count) + 1]
         for component in chosen:
             mapped = np.zeros(rows.shape[0])
-            mapped[at] = states[component, seed_at] * ratio
+            mapped[at] = seed.components[component, seed_at] * ratio
             if not np.all(np.isfinite(mapped)):
                 continue
             means.append(mapped)
-            noises.append(float(state_noises[component]))
+            noises.append(float(seed.component_noises[component]))
         log(
             f"warm seeds: mode starts from {seed.model_name} of {seed.source}: components {', '.join(str(int(component)) for component in chosen)} "
             f"({at.shape[0]:,} of this fit's {rows.shape[0]:,} members mapped)"

@@ -30,7 +30,6 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Callable, Mapping, Sequence
 
 import numpy as np
@@ -40,10 +39,12 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.binary_likelihood import BernoulliSites, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
+from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
@@ -243,13 +244,15 @@ class _CovariateFit:
 
 
 def _covariate_least_squares(covariates: F64Array, targets: F64Array) -> _CovariateFit:
-    alpha, _sums, rank, _singular = np.linalg.lstsq(covariates, targets, rcond=None)
+    left, singular, right = column_space(covariates)
+    inverse = right / singular
+    alpha = inverse @ (left.T @ targets)
     residual = targets - covariates @ alpha
     residual_sum = float(residual @ residual)
-    degrees = int(targets.shape[0] - rank)
+    degrees = int(targets.shape[0]) - singular.size
     resolution = max(covariates.shape) * _EPSILON * float(np.linalg.norm(targets))
     return _CovariateFit(
-        gram_pseudo_inverse=np.linalg.pinv(covariates.T @ covariates),
+        gram_pseudo_inverse=inverse @ inverse.T,
         alpha=alpha,
         noise=residual_sum / degrees if degrees > 0 else np.inf,
         degrees=degrees,
@@ -273,7 +276,10 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         signed_means=np.zeros(0),
         signed_scales=np.zeros(0),
         coefficients=np.zeros(0),
-        posterior_draws=np.zeros((0, draw_count)),
+        posterior_draws=ProductMixtureDraws(
+            class_index=np.zeros(0, dtype=np.int64), log_scale=np.zeros(0), log_density=np.zeros((0, 1)), log_variance_grid=np.zeros(1),
+            shift=np.zeros((1, 0)), omega=np.zeros((1, 0)), weights=np.ones(1), key=(0, 0), draw_count=draw_count,
+        ),
         alpha=covariate_fit.alpha,
         trait_type=TraitType.QUANTITATIVE,
         predictive_intercept_shift=0.0,
@@ -291,7 +297,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         mean_move=np.zeros(1),
         draw_tolerance=np.full(1, 1.0 / draw_count),
         noise_gain=np.zeros(1),
-        mean_error=np.zeros(1),
         # p_eff = 0: there are no effects, so the prediction tolerance p_eff / K is 0 and the move is 0 with it.
         effective_effects=np.zeros(1),
         outer_iterations=np.zeros(1, dtype=np.int64),
@@ -316,8 +321,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         refused_releases=np.zeros(1, dtype=np.int64),
         fell=np.zeros(1),
         far_field=np.zeros(1),
-        far_field_scale=np.zeros(1),
-        far_field_scale_error=np.zeros(1),
     )
     return _ModelFit(
         scoring=scoring,
@@ -444,8 +447,7 @@ def _quarantine_codes(fit: _ModelFit) -> list[str]:
         field.name: np.asarray(getattr(certificate, field.name)) for field in dataclasses.fields(FitCertificate)
         if not isinstance(getattr(certificate, field.name), tuple) and np.ndim(getattr(certificate, field.name)) > 0
     }
-    decision = acceptance(SimpleNamespace(certificate=terms, refusals=certificate.refusals, model_names=("model",), scoring=(fit.scoring,)))
-    return [issue["code"] for issue in decision["issues"] if issue["severity"] == "fatal"]
+    return [issue["code"] for issue in acceptance(terms, certificate.refusals)["issues"] if issue["severity"] == "fatal"]
 
 
 def stage2_source(
@@ -827,7 +829,7 @@ def _fit_group(
                 )
             else:
                 log(f"stage2 wiring: {sum(components.shape[0] == 0 for components, _noises in mapped)} of the group's models have no mode start: the seeded search runs from the ridge start and its orders alone")
-        elif continuation and all(entry.components is not None and entry.component_noises is not None for entry in starting):
+        elif continuation:
             # The seeds' mode mixtures start this fit's (``full_data_fit.MixtureStart``), a shorter one padded with its first.
             counts = np.array([entry.components.shape[0] for entry in starting], dtype=np.int64)
             continuation["mixture_start"] = MixtureStart(
