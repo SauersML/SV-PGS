@@ -473,7 +473,7 @@ def _collect_cycles() -> None:
 
 
 def _relative_solve(
-    gaussian: Any, model: int, variances: F64Array, ensure: Callable[[], None], starts: dict | None = None, reached: list[float] | None = None,
+    gaussian: Any, model: int, variances: F64Array, starts: dict | None = None, reached: list[float] | None = None,
 ) -> Callable[[F64Array, float], F64Array]:
     """Sigma R, each column to relative error e in the posterior metric, from any solver with the dual solver's
     ``posterior_solve`` contract (``dual_solve.DualGaussian``), warm-started from
@@ -500,7 +500,6 @@ def _relative_solve(
         estimate = np.sqrt(np.square(values[:, live]).T @ variances)
         bound = relative_tolerance * estimate
         worst = 0.0
-        ensure()
         started, solves = time.perf_counter(), 0
         key = solve_key.get()
         memory = None if starts is None or key is None else (model, key, values.shape[1])
@@ -535,8 +534,8 @@ def _relative_solve(
             start = gaussian.last_posterior_duals[:, np.flatnonzero(~done)] if live.size else None
         if memory is not None and duals is not None:
             _hold_start(starts, memory, duals)
-        # Each posterior solve logs its CG; this line is the response's whole (with each solve's image and solution
-        # reads), after ``ensure``, whose refactoring, if any, is the dual iterate's own line.
+        # Each posterior solve logs its CG; this line is the response's whole, with each solve's image and solution reads and,
+        # at new sites, the factor.
         timing("response_solve", time.perf_counter() - started, columns=values.shape[1], solves=solves, warm=int(held is not None))
         if reached is not None:
             reached.append(worst)
@@ -684,10 +683,10 @@ class _ModelState:
 
 
 _MODEL_STATE_ARRAYS = ("mean", "variance", "shift", "third", "fourth", "residual")
-# The oracle's own live arrays per model beyond a model state's: over the members, the sites (precision and shift)
+# The oracle's own live arrays per model beyond a model state's: over the members, the sites' precision
 # and the metric's column squares (per member, per group, and the training mask's); over the samples, the metric's
 # weights, root weights and targets, the training targets, the projected target and the cold start's residual.
-_ORACLE_MEMBER_ARRAYS = ("site_precision", "site_shift", "member_squares", "group_squares", "training_squares")
+_ORACLE_MEMBER_ARRAYS = ("site_precision", "member_squares", "group_squares", "training_squares")
 _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
 
 
@@ -804,7 +803,6 @@ class _FullDataMeanField:
         self.fourth = np.zeros((count, model_count))
         self.residual = [self._start_residual(model) for model in range(model_count)]
         self.site_precision = np.zeros((count, model_count))
-        self.site_shift = np.zeros((count, model_count))
         self.effective = np.full(model_count, float(count))
         self.mean_move = np.full(model_count, np.inf)
         self.noise_gain = np.full(model_count, np.inf)
@@ -1062,7 +1060,6 @@ class _FullDataMeanField:
         self.effective[model] = float(self.prior.variant_count)
         self.mean_move[model], self.noise_gain[model], self.elbo[model] = np.inf, np.inf, -np.inf
         self.site_precision[:, model] = 0.0
-        self.site_shift[:, model] = 0.0
 
     def _restore_state(self, state: _ModelState, model: int) -> None:
         """Model ``model`` back at ``state``: its metric, columns and residual, its scalars, and its sites from them."""
@@ -1072,8 +1069,7 @@ class _FullDataMeanField:
         self.residual[model] = state.residual.copy()
         self.noise[model], self.effective[model] = state.noise, state.effective
         self.mean_move[model], self.noise_gain[model], self.elbo[model] = state.mean_move, state.noise_gain, state.elbo
-        _omega, tau, nu, _live = self._sites(model)
-        self.site_precision[:, model], self.site_shift[:, model] = tau, nu
+        self.site_precision[:, model] = self._sites(model)[1]
         self._at[model] = state
 
     def _rewind(self, state: _ModelState, model: int) -> None:
@@ -1081,10 +1077,10 @@ class _FullDataMeanField:
         self._restore_state(state, model)
         self._at[model] = None
 
-    def _ensure(self, state: _ModelState, model: int) -> None:
-        """The dual solver's column of ``model`` back at this fixed point's sites and metric before it answers for it (a
-        later trial may have moved either); the other models' columns are factored at the oracle's current sites and
-        metrics, and no model's solves read another's. The oracle's own state stays where it was."""
+    def _ensure(self, state: _ModelState, model: int, alone: bool = False) -> None:
+        """The dual solver's column of ``model`` at this fixed point's sites and metric before it answers for it (a later trial
+        may have moved either). The other models' columns stand at the oracle's current sites and metrics or, ``alone``, have
+        no variance, and no model's solves read another's. The oracle's own state stays where it was."""
         if self._solver_version[model] == state.version and state.sites is self.sites[model] and self.gaussian.metric_key == self.metric_key:
             return
         current = self.sites[model]
@@ -1092,43 +1088,21 @@ class _FullDataMeanField:
         if moved:
             self.sites[model] = state.sites
             self._install_metric()
-        precision, shift, noise = self.site_precision.copy(), self.site_shift.copy(), self.noise.copy()
+        precision, noise = self.site_precision.copy(), self.noise.copy()
         omega = self.member_squares[:, model] / state.noise
         live = state.variance > 0.0
         with np.errstate(divide="ignore"):
             precision[:, model] = np.where(live, 1.0 / np.where(live, state.variance, 1.0), np.inf) - omega
-            shift[:, model] = np.where(live, state.mean / np.where(live, state.variance, 1.0) - state.shift, 0.0)
         noise[model] = state.noise
-        # The other models' columns are factored where the oracle stands, each at the state it was last put at.
-        beside = list(self._at)
         try:
-            try:
-                self._iterate(precision, shift, noise)
-            except (np.linalg.LinAlgError, MemoryError):
-                if self.model_count == 1:
-                    raise
-                # What has no factor may be another model's trial: once more with this model alone.
-                beside = [None] * self.model_count
-                self._iterate(precision, shift, noise, only=model)
-        except (np.linalg.LinAlgError, MemoryError) as error:
-            # The resolved sites are the dual solve's columns (``DualGaussian.iterate``): a trial far from the held point
-            # can resolve more of them than the device holds, and is refused as one with no factor, so the outer loop
-            # halves. The oracle's first points have nothing to fall back to.
-            if isinstance(error, MemoryError):
-                if self.refreshes == 1:
-                    raise
-                log(f"mean-field oracle: the trial's dual solve does not fit ({str(error).split(' | ')[0]}); the trial is refused")
-            # What the solver holds now is no state's factor.
-            self._solver_version[:] = -1
-            raise self._unanswered(state, model, f"the dual solver has no {'room' if isinstance(error, MemoryError) else 'factor'} at q's sites: {error}") from error
+            self._iterate(precision, noise, only=model if alone else None)
         finally:
             if moved:
                 self.sites[model] = current
                 self._install_metric()
-        self._solver_version[:] = [-1 if at is None else at.version for at in beside]
+        # The other models' columns are where the oracle stands, each at the state it was last put at.
+        self._solver_version[:] = [-1 if at is None or alone else at.version for at in self._at]
         self._solver_version[model] = state.version
-        for other, version in enumerate(self._solver_version):
-            self._responds(other, version)
 
     def _responds(self, model: int, version: int) -> None:
         """A response of ``model``'s state ``version`` can be solved: where it is the model's best state, it may stay that."""
@@ -1142,6 +1116,39 @@ class _FullDataMeanField:
             self.best_elbo[model], self.best_state[model], self.best_hyperparameters[model] = self._best_factored[model]
         self.refusals.append(reason)
         return NoResponse(reason)
+
+    def _answered(self, state: _ModelState, model: int, solve: Callable[[F64Array, float], F64Array]) -> Callable[[F64Array, float], F64Array]:
+        """``solve`` (``_relative_solve``) with the dual solver at this fixed point's sites (``_ensure``). The first solve there
+        makes the factor, so a factor that does not exist, or has no room, fails in either; NoResponse then, and this state is
+        not the best one."""
+
+        def answered(right: F64Array, relative_tolerance: float) -> F64Array:
+            try:
+                try:
+                    self._ensure(state, model)
+                    solution = solve(right, relative_tolerance)
+                except (np.linalg.LinAlgError, MemoryError):
+                    if self.model_count == 1:
+                        raise
+                    # What has no factor, or leaves no room for this one, may be another model's trial: once more with this model alone.
+                    self._solver_version[:] = -1
+                    self._ensure(state, model, alone=True)
+                    solution = solve(right, relative_tolerance)
+            except (np.linalg.LinAlgError, MemoryError) as error:
+                # What the solver holds now is no state's factor.
+                self._solver_version[:] = -1
+                # The resolved sites are the dual solve's columns (``DualGaussian``): a trial far from the held point can resolve
+                # more of them than the device holds, and is refused as one with no factor, so the outer loop halves. The
+                # oracle's first points have nothing to fall back to.
+                if isinstance(error, MemoryError):
+                    if self.refreshes == 1:
+                        raise
+                    log(f"mean-field oracle: the trial's dual solve does not fit ({str(error).split(' | ')[0]}); the trial is refused")
+                raise self._unanswered(state, model, f"the dual solver has no {'room' if isinstance(error, MemoryError) else 'factor'} at q's sites: {error}") from error
+            self._responds(model, state.version)
+            return solution
+
+        return answered
 
     # the design, streamed
 
@@ -1543,43 +1550,30 @@ class _FullDataMeanField:
                     "extrapolated to go: unresolved"
                 )
 
-    def _iterate(self, site_precision: F64Array, site_shift: F64Array, noise: F64Array, only: int | None = None) -> None:
-        """The dual solver at q's precision and mean: sites tau = 1/v - omega and nu = m/v - h per member (identity
-        ties), whose Gaussian has precision diag(tau) + Xp'Xp / sigma^2 = R and mean m. Only its factor is read (the
-        fixed points' responses, ``posterior_solve``), so the solve stops there (``DualGaussian.iterate``'s ``finish``):
-        the dual solver's own mean, its image and its refresh's variance pieces were two more reads at every call,
-        one of them as wide as the resolved sites, that nothing of the route reads (q's mean is the oracle's). ``only`` factors one
-        model: the others' columns then have no variance."""
+    def _iterate(self, site_precision: F64Array, noise: F64Array, only: int | None = None) -> None:
+        """The dual solver at q's precision: sites tau = 1/v - omega per member (identity ties), whose Gaussian has precision
+        diag(tau) + Xp'Xp / sigma^2 = R. q's mean is the oracle's, so the solver is given no shift, solves for none and reads
+        nothing here: a model's first response solves its factor (``DualGaussian.posterior_solve``). ``only`` gives one model
+        its sites: the others' columns then have no variance."""
         columns = np.arange(self.model_count) if only is None else np.array([only])
         group_precision = np.full((self.ties.group_count, self.model_count), np.inf)
-        group_shift = np.zeros_like(group_precision)
-        group_precision[:, columns], group_shift[:, columns] = group_sites(
-            self.ties, site_precision[:, columns], site_shift[:, columns],
-        )
+        sites = site_precision[:, columns]
+        group_precision[:, columns] = group_sites(self.ties, sites, np.zeros_like(sites))[0]
         self._sync()
-        started, passes = time.perf_counter(), self.gaussian.count.passes
-        certificate = self.gaussian.iterate(
-            site_precision=group_precision, site_shift=group_shift, noise_variance=noise,
-            error_bound=np.full(self.model_count, np.sqrt(1.0 / self.draw_count)), probe_residual_ratio=_HALF_PRECISION,
+        self.gaussian.iterate(
+            site_precision=group_precision, noise_variance=noise, probe_residual_ratio=_HALF_PRECISION,
             # q's sites: a scale-mixture member's variance can exceed 1 / omega (its tau is then negative), so R is a
             # linear response's precision, symmetric and nonsingular, and not always a Gaussian's.
-            indefinite_core=True, finish=False,
-        )
-        # The factor's own line (no other names it): its reads, and the solve's width, the models' mean columns and the
-        # resolved sites', which sets each read's cost.
-        timing(
-            "dual_iterate", time.perf_counter() - started, iterations=certificate.iterations, restarts=certificate.restarts,
-            passes=self.gaussian.count.passes - passes, columns=self.model_count + self.gaussian.resolved_count,
+            indefinite_core=True,
         )
 
-    def _sites(self, model: int) -> tuple[F64Array, F64Array, F64Array, np.ndarray]:
+    def _sites(self, model: int) -> tuple[F64Array, F64Array, np.ndarray]:
         omega = self.member_squares[:, model] / float(self.noise[model])
         variance = self.variance[:, model]
         live = variance > 0.0
         with np.errstate(divide="ignore"):
             tau = np.where(live, 1.0 / np.where(live, variance, 1.0), np.inf) - omega
-            nu = np.where(live, self.mean[:, model] / np.where(live, variance, 1.0) - self.shift[:, model], 0.0)
-        return omega, tau, nu, live
+        return omega, tau, live
 
     def __call__(self, hyperparameters: Sequence[MixtureHyperparameters]) -> list[FixedPoint | None]:
         """Each model's fixed point of the higher ELBO between the solve from the carried state and the solve from the
@@ -1714,7 +1708,7 @@ class _FullDataMeanField:
             self._restore_state(max(candidates[model], key=lambda state: state.elbo), model)
         del candidates
         for model in range(self.model_count):
-            omega, _tau, _nu, _live = self._sites(model)
+            omega = self._sites(model)[0]
             self.effective[model] = max(float(np.sum(omega * self.variance[:, model])), _EPSILON * self.prior.variant_count)
         return entry
 
@@ -1753,7 +1747,7 @@ class _FullDataMeanField:
 
             dsigma^2 [n' - (2 r'Xp dm_1 + sum_j ||x_j||^2 (mu_3j dh_1j - kappa_j omega_j)) / sigma^2]
                 = -2 r'Xp dm_0 + sum_j ||x_j||^2 (v_xj + mu_3j dh_0j)."""
-        omega, tau, _nu, live = self._sites(model)
+        omega, tau, live = self._sites(model)
         noise = float(self.noise[model])
         squares = self.member_squares[:, model].copy()
         # The fixed point's restore point is its model's state, and its responses read those same arrays.
@@ -1772,7 +1766,7 @@ class _FullDataMeanField:
         # shared solver when they are asked, so no old device factor belongs to a point an outer state keeps.
         reached: list[float] = []
         solve = _member_solve(
-            _relative_solve(self.gaussian, model, group_variance, lambda: self._ensure(state, model), self._solve_starts, reached), self.ties, tau,
+            self._answered(state, model, _relative_solve(self.gaussian, model, group_variance, self._solve_starts, reached)), self.ties, tau,
         )
         noise_solve: tuple[F64Array, float] | None = None
 
