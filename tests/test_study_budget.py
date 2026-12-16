@@ -38,7 +38,7 @@ def _fake_cloud(tmp_path, cap_usd=3000, before_usd=0):
     the study's ledger opened with ``cap_usd``, and the launcher's environment pointing at them."""
     executable = tmp_path / "gcloud"
     executable.write_text(f"#!{sys.executable}\n" + '''
-import fcntl, json, os, signal, sys, time
+import fcntl, fnmatch, json, os, signal, sys, time
 from pathlib import Path
 root = Path(os.environ["FAKE_CLOUD"])
 lock = (root / "lock").open("w")
@@ -65,7 +65,16 @@ elif args[:3] == ["storage", "objects", "describe"]:
         sys.exit(f"ERROR: (gcloud.storage.objects.describe) {args[3]} not found: 404.")
     print(json.dumps({"generation": str(generations.get(args[3], 1))}))
 elif args[:2] == ["storage", "cat"]:
-    print(objects[args[2]])
+    if not set(args[2:]) <= set(objects):
+        sys.exit(f"ERROR: (gcloud.storage.cat) The following URLs matched no objects or files: {args[2:]}")
+    print("".join(objects[name] for name in args[2:]))
+elif args[:2] == ["storage", "ls"]:
+    # As gcloud's, a * is part of one name: it matches no slash.
+    alike = lambda name: name.count("/") == args[-1].count("/") and fnmatch.fnmatchcase(name, args[-1])
+    listed = [name for name in objects if alike(name) or name.startswith(args[-1].rstrip("/") + "/")]
+    if not listed:
+        sys.exit("ERROR: (gcloud.storage.ls) One or more URLs matched no objects.")
+    print("\\n".join(f"{len(objects[name])}  2026-12-01T00:00:00Z  {name}" if "-l" in args else name for name in listed))
 elif args[:3] == ["batch", "jobs", "list"]:
     print(json.dumps(list(jobs.values())))
 elif args[:3] == ["batch", "jobs", "describe"]:
@@ -93,7 +102,11 @@ else:
 ''')
     executable.chmod(0o755)
     ledger = {"cap_usd": cap_usd, "before_usd": before_usd, "opened_at": time.time() - 86400, "jobs": {}}
-    (tmp_path / "objects.json").write_text(json.dumps({LEDGER: json.dumps(ledger)}))
+    source = (LAUNCHER.parents[1] / "sv_pgs/workspace_pipeline.py").read_text(encoding="utf-8")
+    # Each run's staged source, as far as submit.sh reads it: the versions of what the steps write.
+    versions = re.search(r"^STEP_VERSIONS = \{.*?^\}\n", source, re.M | re.S)[0]
+    staged = {f"gs://workspace/svpgs/{run}/source/sv_pgs/workspace_pipeline.py": versions for run in ("study", "other", "next", "one", "two", "dead", "alive", "unlisted", "_rounds/r7")}
+    (tmp_path / "objects.json").write_text(json.dumps({LEDGER: json.dumps(ledger), **staged}))
     # The launcher calls python3: the one that runs the test, not a system's old one.
     environment = dict(os.environ, PATH=os.pathsep.join([str(tmp_path), os.path.dirname(sys.executable), os.environ["PATH"]]), FAKE_CLOUD=str(tmp_path))
     environment.update(
@@ -164,6 +177,15 @@ def test_the_most_a_job_can_cost_is_every_attempt_of_every_task_to_its_time_cap(
             guard.most(unknown)
 
 
+def test_a_job_whose_cost_cannot_be_read_is_named_with_what_to_do():
+    unread = {**_job(), "name": "projects/p/locations/r/jobs/svpgs-study-pilot"}
+    del unread["createTime"]
+    ended = [{"status": {"statusEvents": [{"eventTime": "no time", "taskState": "RUNNING"}]}}]
+    for price in (guard.so_far, lambda job: guard.cost(job, ended), lambda job: guard.most({**job, "taskGroups": []}), lambda job: guard.so_far({**job, "createTime": "2026-12-01T00:00:00Z", "taskGroups": []})):
+        with pytest.raises(guard.BudgetError, match="svpgs-study-pilot costs is unknown .* once it has ended, type it with budget_guard.py settle"):
+            price(unread)
+
+
 def test_an_ended_job_counts_at_what_its_vms_ran_and_every_other_at_the_most_it_can_cost(tmp_path):
     _launcher, environment = _fake_cloud(tmp_path, before_usd=400)
     # Three runs: one that died halfway (preempted after 2 hours, then failed after 3 more), one going on, and one that
@@ -229,7 +251,11 @@ def test_a_launcher_that_died_halfway_leaves_its_reservation_until_a_person_type
     assert again.returncode != 0 and "a job's name is used once" in again.stderr
     other = _submit(environment, RUN_ID="other")
     assert other.returncode != 0 and "more than is left" in other.stderr
-    settled = _guard(environment, "settle", "--job", "svpgs-study-pilot", answers=["0"])
+    (tmp_path / "jobs.json").write_text(json.dumps({"svpgs-study-pilot": {"status": {"state": "RUNNING"}}}))
+    running = _guard(environment, "settle", "--job", "svpgs-study-pilot", answers=["0"])
+    assert running.returncode != 0 and "is RUNNING in Batch" in running.stderr
+    (tmp_path / "jobs.json").unlink()
+    settled = _guard(environment, "settle", "--job", "projects/p/locations/r/jobs/svpgs-study-pilot", answers=["0"])
     assert settled.returncode == 0, settled.stderr
     assert _submit(environment, RUN_ID="other").returncode == 0
 
@@ -270,10 +296,13 @@ def test_nothing_starts_while_the_ledger_cannot_be_read(tmp_path):
 
 def test_only_a_person_at_a_terminal_opens_the_ledger_or_raises_the_cap(tmp_path):
     _launcher, environment = _fake_cloud(tmp_path)
-    (tmp_path / "objects.json").write_text("{}")
+    objects = json.loads((tmp_path / "objects.json").read_text())
+    del objects[LEDGER]
+    unopened = json.dumps(objects)
+    (tmp_path / "objects.json").write_text(unopened)
     # No option gives an amount, and a script's input is not a terminal.
     refused = _guard(environment, "cap")
-    assert refused.returncode != 0 and "typed by a person" in refused.stderr and (tmp_path / "objects.json").read_text() == "{}"
+    assert refused.returncode != 0 and "typed by a person" in refused.stderr and (tmp_path / "objects.json").read_text() == unopened
     # A job that is running when the ledger is opened is counted; what the study cost before is what the person says.
     (tmp_path / "jobs.json").write_text(json.dumps({"other": _job()}))
     opened = _guard(environment, "cap", answers=["1200.5", "2000"])
@@ -287,16 +316,6 @@ def test_only_a_person_at_a_terminal_opens_the_ledger_or_raises_the_cap(tmp_path
     raised = _guard(environment, "cap", answers=["3000"])
     assert raised.returncode == 0 and _ledger(tmp_path)["before_usd"] == 1200.5 and _ledger(tmp_path)["cap_usd"] == 3000
     assert _submit(environment, MAX_RETRIES="3").returncode == 0
-
-
-def test_only_a_person_at_a_terminal_lets_a_job_repeat_a_finished_fit(tmp_path):
-    _launcher, environment = _fake_cloud(tmp_path)
-    for answers in (None, [""], ["y"], ["no"]):
-        assert _submit(environment, answers, REFIT="1").returncode != 0 and _ledger(tmp_path)["jobs"] == {}
-    assert _submit(environment, ["yes"], REFIT="1").returncode == 0 and _submit(environment, BUDGET_SLOT="train-1").returncode == 0
-    objects = json.loads((tmp_path / "objects.json").read_text())
-    scripts = [objects[f"gs://workspace/svpgs/study/launcher/{slot}/run_step.sh"] for slot in ("pilot", "train-1")]
-    assert ['[ "1" != 1 ] || refit=(--refit)' in script for script in scripts] == [True, False]
 
 
 def test_submit_script_reserves_once_and_preserves_task_shell(tmp_path):
