@@ -1361,10 +1361,10 @@ def test_a_place_solved_further_is_polished_again(monkeypatch):
     """x has half a nat left where the fit starts, but its curvature is so steep that no step can be resolved, so the place
     counts as polished. A second solve moves q and leaves x half a nat short on an ordinary slope: that x was never polished,
     so an inner step comes next, and the fit certifies where it leads."""
-    climb = lambda solves: (0.5 if solves < 4 else 0.0, 1e20 if solves < 3 else 1.0)
+    climb = lambda solves: (0.5 if solves < 3 else 0.0, 1e20 if solves < 2 else 1.0)
     start, fit, solved = _scripted_fit(monkeypatch, 0.0, lambda hyperparameters: 0.0, lambda place, *held: (place, 0.0), (1.0, 0.0), climb)
     short = [np.allclose(asked.coefficients, start.coefficients, rtol=0.0, atol=1e-8) for asked in solved]
-    assert short[:4] == [True, True, True, False]
+    assert short[:3] == [True, True, False]
     assert fit.certified and not np.allclose(fit.hyperparameters.coefficients, start.coefficients)
 
 
