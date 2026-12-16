@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 import dataclasses
+from itertools import pairwise, repeat
 import multiprocessing
 from pathlib import Path
 import shutil
@@ -48,8 +49,16 @@ from sv_pgs.dosage_store import (
     write_variant_columns,
 )
 from sv_pgs.feature_identity import chromosome_identity
-from sv_pgs.gatksv_source import GatksvSource
-from sv_pgs.gatksv_store_rows import ImputedSvRecords, PairEvidence, RELIABILITY_SOURCES, gatksv_block_rows, gatksv_sites, one_to_one
+from sv_pgs.gatksv_source import GatksvBlock, GatksvSource
+from sv_pgs.gatksv_store_rows import (
+    GatksvRows,
+    ImputedSvRecords,
+    PairEvidence,
+    RELIABILITY_SOURCES,
+    gatksv_block_rows,
+    gatksv_sites,
+    one_to_one,
+)
 from sv_pgs.sample_crosswalk import ABSENT_COLUMN, SampleCrosswalk, source_columns_for_store_samples
 from sv_pgs.store_converter import NO_LOCUS, gene_overlap, unbreakable_group_first
 from sv_pgs.store_rows import StoreRowReader
@@ -175,298 +184,273 @@ def _merged_code_blocks(
         yield codes
 
 
+def interleaved(is_direct: BoolArray, imputed: Any, direct: Any, dtype: Any) -> NDArray:
+    """One value per row of the merged order: ``direct``'s where ``is_direct``, ``imputed``'s elsewhere, each in its own order."""
+    values = np.empty(is_direct.shape[0], dtype=dtype)
+    values[~is_direct] = np.asarray(imputed, dtype=dtype)
+    values[is_direct] = np.asarray(direct, dtype=dtype)
+    return values
+
+
 def merged_measurement_model(imputed: Any, direct: Any, is_direct: BoolArray) -> Any:
     """The measurement model over a store holding direct rows: ``imputed``'s values at the imputed records, in their
     order, and ``direct``'s at the direct rows, both models of one class (``measurement_model.MeasurementModel``). The
     certificate keeps both models'."""
-    imputed_rows = np.flatnonzero(~is_direct)
-    direct_rows = np.flatnonzero(is_direct)
-    if np.asarray(imputed.log_reliability).shape != imputed_rows.shape or np.asarray(direct.log_reliability).shape != direct_rows.shape:
+    direct_count = int(np.count_nonzero(is_direct))
+    if (len(imputed.log_reliability), len(direct.log_reliability)) != (is_direct.shape[0] - direct_count, direct_count):
         raise ValueError("the imputed and direct measurement models need one record per imputed and per direct row.")
-
-    def merged(name: str) -> F64Array:
-        values = np.empty(is_direct.shape[0], dtype=np.float64)
-        values[imputed_rows] = getattr(imputed, name)
-        values[direct_rows] = getattr(direct, name)
-        return values
-
     return dataclasses.replace(
         imputed,
-        scales=merged("scales"),
-        residual_variance=merged("residual_variance"),
-        log_reliability=merged("log_reliability"),
+        scales=interleaved(is_direct, imputed.scales, direct.scales, np.float64),
+        residual_variance=interleaved(is_direct, imputed.residual_variance, direct.residual_variance, np.float64),
+        log_reliability=interleaved(is_direct, imputed.log_reliability, direct.log_reliability, np.float64),
         certificate={"imputed_records": imputed.certificate, "direct_rows": direct.certificate},
     )
 
 
-def _direct_chromosome(
-    config: WorkspaceConfig, budget: ComputeBudget, directory: Path, source: DosageStore, source_root: Path, root: Path, chromosome: str,
-    crosswalk: SampleCrosswalk, gene: GeneIntervals, complexity_legend: tuple[str, ...] | None, fit_columns: I64Array, column_groups: I64Array,
-    group_count: int,
-) -> dict[str, Any]:
-    """One chromosome of the store with its GATK-SV rows merged in, and the direct rows' reported r^2 and fitted-cohort moments for the measurement model.
+@dataclasses.dataclass(frozen=True)
+class _Merge:
+    """What the chromosomes of the merged store share. ``fit_columns`` are the fitted people's store columns, and
+    ``column_groups`` is every column's ancestry group, of ``group_count``."""
 
-    The call set is read in blocks of records that hold half the host (``gatksv_block_rows``), each block's rows saved
-    as they are built; the pairs of every block are resolved one to one together (``one_to_one``). The direct rows go in
-    coordinate order after the imputed records at their POS, and ``group_first`` keeps each imputed group, each same-POS
-    set and each pair unbroken (``unbreakable_group_first``).
-    """
-    assert config.direct_sv is not None
-    index = source.chromosomes.index(chromosome)
-    start, stop = int(source.chromosome_starts[index]), int(source.chromosome_starts[index + 1])
-    table = source.variant_table
-    positions = np.asarray(table.position[start:stop], dtype=np.int64)
-    if np.any(np.diff(positions) < 0):
-        raise ValueError(f"{chromosome}: the store's records are not in position order, so direct rows have no place among them.")
-    identifiers, records = _imputed_site_list(config, chromosome, complexity_legend)
-    if identifiers != tuple(table.variant_ids(np.arange(start, stop))):
-        raise ValueError(f"{chromosome}: the imputed site list names other records than the store holds.")
-    candidate_rows, candidate_sites = imputed_sv_sites(chromosome, positions, records, table.variant_class[start:stop])
-    fit_groups = column_groups[fit_columns]
+    config: WorkspaceConfig
+    budget: ComputeBudget
+    directory: Path
+    source_root: Path
+    crosswalk: SampleCrosswalk
+    complexity_legend: tuple[str, ...] | None
+    fit_columns: I64Array
+    column_groups: I64Array
+    group_count: int
 
-    path = config.direct_sv.gatksv_path(chromosome)
-    call_set = GatksvSource(path)
-    halves = source.half_samples()
-    columns = call_set_columns(halves, call_set.sample_ids, crosswalk)
-    sample_count = columns.shape[0]
-    per_record = len(call_set.sample_ids) * _CALL_SET_BYTES_PER_ENTRY + sample_count * (_CALL_SET_BYTES_PER_ENTRY + np.dtype(np.uint8).itemsize)
-    # Half the host holds a block of records with its aligned copy and its rows; the other half the imputed codes the
-    # block pairs with and the reads behind them.
-    block_records = max(1, int(budget.host_bytes // 2 // per_record))
-    blocks = directory / "blocks" / chromosome
-    blocks.mkdir(parents=True, exist_ok=True)
-    spellings = chromosome_spellings(chromosome)
-    half_starts = np.asarray(source.half_sample_starts, dtype=np.int64)
-    kept: dict[str, list[Any]] = {name: [] for name in (
-        "records", "positions", "ends", "lengths", "ids", "refs", "alts", "svtypes", "classes", "codes_per_unit", "value_origin",
-        "filled", "clipped", "reliability", "sources", "no_calls", "sums", "squares",
-    )}
-    evidence_parts: list[PairEvidence] = []
-    block_count = offset = unobserved = 0
+    @property
+    def root(self) -> Path:
+        return self.directory / "store"
+
+
+def _row_type(half_count: int, group_count: int) -> np.dtype:
+    """A direct row without its codes. ``record`` counts the call set's kept records; ``no_calls`` is per half, and ``sums``
+    and ``squares`` are the fitted people's per ancestry group, in the row's own units (copies for a copy number)."""
+    return np.dtype([
+        ("record", np.int64), ("position", np.int64), ("end", np.int64), ("length", np.float64),
+        ("id", object), ("ref", object), ("alt", object), ("svtype", object), ("variant_class", np.uint8),
+        ("codes_per_unit", np.uint8), ("value_origin", np.int64), ("filled_from_imputed", bool), ("clipped_count", np.int64),
+        ("reported_reliability", np.float64), ("reliability_source", np.uint8),
+        ("no_calls", np.uint32, (half_count,)), ("sums", np.float64, (group_count,)), ("squares", np.float64, (group_count,)),
+    ])
+
+
+def _block_rows(merge: _Merge, block: GatksvBlock, built: GatksvRows, first_record: int, half_starts: Sequence[int]) -> NDArray:
+    """The direct rows (``_row_type``) ``built`` from a block of the call set, whose first record is ``first_record``."""
+    own = built.gatksv_records
+    rows = np.empty(own.shape[0], dtype=_row_type(len(half_starts) - 1, merge.group_count))
+    rows["record"] = first_record + own
+    rows["position"], rows["end"], rows["length"] = block.positions[own], block.ends[own], built.lengths
+    for name, values in (("id", block.variant_ids), ("ref", block.refs), ("alt", block.alts), ("svtype", block.svtypes)):
+        rows[name] = np.array(values, dtype=object)[own]
+    rows["variant_class"] = [VARIANT_CLASSES.index(block.variant_classes[record]) for record in own.tolist()]
+    rows["codes_per_unit"], rows["value_origin"] = built.codes_per_unit, built.value_origin
+    rows["filled_from_imputed"], rows["clipped_count"] = built.filled_from_imputed, built.clipped_counts
+    rows["reported_reliability"], rows["reliability_source"] = built.reported_reliability, built.reliability_sources
+    for half, (first, stop) in enumerate(pairwise(half_starts)):
+        rows["no_calls"][:, half] = block.no_call[own, first:stop].sum(axis=1)
+    groups = merge.column_groups[merge.fit_columns]
+    for row, codes in enumerate(built.codes):
+        values = codes[merge.fit_columns] / float(built.codes_per_unit[row]) + float(built.value_origin[row])
+        rows["sums"][row] = np.bincount(groups, weights=values, minlength=merge.group_count)
+        rows["squares"][row] = np.bincount(groups, weights=values * values, minlength=merge.group_count)
+    return rows
+
+
+def _call_set_rows(
+    merge: _Merge, source: DosageStore, chromosome: str, call_set: GatksvSource, imputed_rows: I64Array, imputed_sites: SvSites,
+) -> tuple[NDArray, list[Path], PairEvidence]:
+    """The call set's direct rows (``_row_type``), the files that hold their codes, and the evidence of every pair with one
+    of the store's ``imputed_rows``.
+
+    The records are read in blocks that take half the host with their aligned copy and their rows (``gatksv_block_rows``);
+    the other half is for the imputed codes a block pairs with and the reads behind them."""
+    half_starts = [int(start) for start in source.half_sample_starts]
+    columns = call_set_columns(source.half_samples(), call_set.sample_ids, merge.crosswalk)
+    per_record = len(call_set.sample_ids) * _CALL_SET_BYTES_PER_ENTRY + columns.shape[0] * (_CALL_SET_BYTES_PER_ENTRY + np.dtype(np.uint8).itemsize)
+    directory = merge.directory / "blocks" / chromosome
+    directory.mkdir(parents=True, exist_ok=True)
+    rows = [np.empty(0, dtype=_row_type(len(half_starts) - 1, merge.group_count))]
+    pairs = [PairEvidence(np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64), np.empty(0), np.empty(0), np.empty(0))]
+    codes: list[Path] = []
+    first_record = 0
     reader = StoreRowReader(source)
-    for block in call_set.blocks(block_records):
-        foreign = sorted(set(block.chromosomes) - set(spellings))
+    for block in call_set.blocks(max(1, int(merge.budget.host_bytes // 2 // per_record))):
+        foreign = sorted(set(block.chromosomes) - set(chromosome_spellings(chromosome)))
         if foreign:
-            raise ValueError(f"{path}: records lie on {foreign}, not on {chromosome}.")
+            raise ValueError(f"{call_set.vcf_path}: records lie on {foreign}, not on {chromosome}.")
         aligned = block.aligned_to_store_samples(columns)
         sites = gatksv_sites(aligned)
         # A pair needs sizes within a factor of MINIMUM_SIZE_RATIO, so no smaller imputed record pairs with this block.
-        reachable = np.flatnonzero(candidate_sites.sizes >= MINIMUM_SIZE_RATIO * sites.sizes.min())
-        needed = reachable[np.unique(candidate_pairs(_site_rows(candidate_sites, reachable), sites).first_rows)]
-        imputed = ImputedSvRecords(
-            sites=_site_rows(candidate_sites, needed),
-            codes=reader.read(start + candidate_rows[needed]),
-        )
-        rows, evidence = gatksv_block_rows(aligned, imputed, column_groups)
-        np.save(blocks / f"block{block_count}.npy", rows.codes)
-        block_count += 1
-        evidence_parts.append(dataclasses.replace(
-            evidence, imputed_records=candidate_rows[needed[evidence.imputed_records]], gatksv_records=offset + evidence.gatksv_records,
+        reachable = np.flatnonzero(imputed_sites.sizes >= MINIMUM_SIZE_RATIO * sites.sizes.min())
+        needed = reachable[np.unique(candidate_pairs(_site_rows(imputed_sites, reachable), sites).first_rows)]
+        imputed = ImputedSvRecords(sites=_site_rows(imputed_sites, needed), codes=reader.read(imputed_rows[needed]))
+        built, evidence = gatksv_block_rows(aligned, imputed, merge.column_groups)
+        codes.append(directory / f"block{len(codes)}.npy")
+        np.save(codes[-1], built.codes)
+        rows.append(_block_rows(merge, aligned, built, first_record, half_starts))
+        pairs.append(dataclasses.replace(
+            evidence, imputed_records=imputed_rows[needed[evidence.imputed_records]], gatksv_records=first_record + evidence.gatksv_records,
         ))
-        own = rows.gatksv_records
-        kept["records"].append(offset + own)
-        kept["positions"].append(aligned.positions[own])
-        kept["ends"].append(aligned.ends[own])
-        kept["lengths"].append(rows.lengths)
-        for name, values in (("ids", aligned.variant_ids), ("refs", aligned.refs), ("alts", aligned.alts), ("svtypes", aligned.svtypes)):
-            kept[name].extend(values[record] for record in own.tolist())
-        kept["classes"].append(np.array([VARIANT_CLASSES.index(aligned.variant_classes[record]) for record in own.tolist()], dtype=np.uint8))
-        kept["codes_per_unit"].append(rows.codes_per_unit)
-        kept["value_origin"].append(rows.value_origin)
-        kept["filled"].append(rows.filled_from_imputed)
-        kept["clipped"].append(rows.clipped_counts)
-        kept["reliability"].append(rows.reported_reliability)
-        kept["sources"].append(rows.reliability_sources)
-        kept["no_calls"].append(np.column_stack([
-            aligned.no_call[own, int(half_starts[half]) : int(half_starts[half + 1])].sum(axis=1) for half in range(len(halves))
-        ]).reshape(own.shape[0], len(halves)))
-        sums = np.zeros((own.shape[0], group_count))
-        squares = np.zeros((own.shape[0], group_count))
-        for row in range(own.shape[0]):
-            # The fitted cohort's moments in the row's own units (copies for a copy number): code / codes_per_unit + origin.
-            values = rows.codes[row, fit_columns] / float(rows.codes_per_unit[row]) + float(rows.value_origin[row])
-            sums[row] = np.bincount(fit_groups, weights=values, minlength=group_count)
-            squares[row] = np.bincount(fit_groups, weights=values * values, minlength=group_count)
-        kept["sums"].append(sums)
-        kept["squares"].append(squares)
-        unobserved += int(rows.unobserved_records.shape[0])
-        offset += block.record_count
-        del aligned, imputed, rows
+        first_record += block.record_count
+        del aligned, imputed, built
+    joined = np.concatenate(rows)
+    if np.any(np.diff(joined["position"]) < 0):
+        raise ValueError(f"{call_set.vcf_path}: the call set's records are not in position order.")
+    return joined, codes, PairEvidence(*(np.concatenate(column) for column in zip(*map(dataclasses.astuple, pairs))))
 
-    def joined(name: str, dtype: Any, width: int | None = None) -> NDArray:
-        parts = kept[name]
-        if parts:
-            return np.concatenate(parts).astype(dtype)
-        return np.zeros((0,) if width is None else (0, width), dtype=dtype)
 
-    direct_records = joined("records", np.int64)
-    direct_positions = joined("positions", np.int64)
-    if np.any(np.diff(direct_positions) < 0):
-        raise ValueError(f"{path}: the call set's records are not in position order.")
-    direct_count = direct_positions.shape[0]
-    evidence = PairEvidence(*(
-        np.concatenate([getattr(part, field.name) for part in evidence_parts]) if evidence_parts else np.zeros(0)
-        for field in dataclasses.fields(PairEvidence)
-    ))
+def _merged_annotations(source: DosageStore, span: slice, is_direct: BoolArray, own: dict[str, NDArray]) -> dict[str, NDArray]:
+    """The imputed records' annotations with the direct rows' ``own`` among them, and which rows are direct. A direct row
+    joins no repeat locus (it keeps its GATK-SV class); what is not its own is missing: its legend's -1, or NaN."""
+    table = source.variant_table
+    own = {"tr_locus": np.asarray(NO_LOCUS), **own}
+    annotations = {
+        name: interleaved(is_direct, values[span], own.get(name, -1 if name in table.annotation_legends else np.nan), values.dtype)
+        for name, values in table.annotations.items()
+    }
+    return {**annotations, ROW_SOURCE: is_direct.astype(np.int32)}
+
+
+def _write_merged_codes(
+    merge: _Merge, source: DosageStore, chromosome: str, first_row: int, is_direct: BoolArray, rows: NDArray, codes: Sequence[Path],
+) -> tuple[NDArray, NDArray]:
+    """Write every half's codes and no-calls of the merged chromosome; its records' sums of codes and of squared codes."""
+    direct_codes = _StackedRows(codes, int(source.half_sample_starts[-1]))
+    widest = int(np.diff(source.half_sample_starts).max())
+    block_rows = max(1, int(merge.budget.host_bytes // 2 // (_MERGED_COPIES * widest)))
+    totals = np.zeros((2, is_direct.shape[0]), dtype=np.uint64)
+    for half, (first, stop) in enumerate(pairwise(source.half_sample_starts.tolist())):
+        blocks = _merged_code_blocks(source, first_row, is_direct, direct_codes, slice(first, stop), block_rows)
+        sums = write_half_codes(merge.root, half, chromosome, is_direct.shape[0], stop - first, blocks, codec=merge.config.codec)
+        totals += np.asarray(sums).astype(np.uint64)
+        no_calls, _attributes = open_column(statistic_column_directory(merge.source_root, half, chromosome, "no_calls"))
+        write_column(
+            statistic_column_directory(merge.root, half, chromosome, "no_calls"), interleaved(is_direct, no_calls, rows["no_calls"][:, half], np.uint32)
+        )
+    return totals[0], totals[1]
+
+
+def _direct_chromosome(merge: _Merge, source: DosageStore, chromosome: str, gene: GeneIntervals) -> dict[str, Any]:
+    """Write one chromosome of the store with its GATK-SV rows merged in, and the direct rows' reported r^2 and
+    fitted-cohort moments for the measurement model; return its record.
+
+    The pairs of all blocks are resolved one to one together (``one_to_one``). The direct rows go in coordinate order after
+    the imputed records at their POS, and ``group_first`` keeps each imputed group, each same-POS set and each pair unbroken."""
+    config, table = merge.config, source.variant_table
+    assert config.direct_sv is not None
+    if ROW_SOURCE in table.annotations:
+        raise ValueError(f"{merge.source_root} already holds direct rows.")
+    index = source.chromosomes.index(chromosome)
+    span = slice(int(source.chromosome_starts[index]), int(source.chromosome_starts[index + 1]))
+    positions = np.asarray(table.position[span], dtype=np.int64)
+    if np.any(np.diff(positions) < 0):
+        raise ValueError(f"{chromosome}: the store's records are not in position order, so direct rows have no place among them.")
+    identifiers, records = _imputed_site_list(config, chromosome, merge.complexity_legend)
+    if identifiers != tuple(table.variant_ids(np.arange(span.start, span.stop))):
+        raise ValueError(f"{chromosome}: the imputed site list names other records than the store holds.")
+
+    call_set = GatksvSource(config.direct_sv.gatksv_path(chromosome))
+    candidates, candidate_sites = imputed_sv_sites(chromosome, positions, records, table.variant_class[span])
+    rows, codes, evidence = _call_set_rows(merge, source, chromosome, call_set, span.start + candidates, candidate_sites)
+    direct_count = rows.shape[0]
     chosen = one_to_one(evidence)
-    pair_imputed = evidence.imputed_records[chosen].astype(np.int64)
-    pair_records = evidence.gatksv_records[chosen].astype(np.int64)
-    pair_direct = np.searchsorted(direct_records, pair_records)
-    # A pair's z is read over its record's called samples, so a record with none (no row) pairs with nothing; a pair
-    # whose record has no row would otherwise take the next row's place.
-    if np.any(pair_direct >= direct_count) or not np.array_equal(direct_records[np.minimum(pair_direct, max(direct_count - 1, 0))], pair_records):
-        raise ValueError(f"{path}: a paired GATK-SV record has no row of its own.")
+    # A pair's z is read over its record's called samples, so a record with none (no row) pairs with nothing.
+    if not np.all(np.isin(evidence.gatksv_records[chosen], rows["record"])):
+        raise ValueError(f"{call_set.vcf_path}: a paired GATK-SV record has no row of its own.")
 
-    # The merged order: each direct row after the imputed records at or before its POS.
-    record_count = positions.shape[0]
-    merged_count = record_count + direct_count
-    direct_merged = np.searchsorted(positions, direct_positions, side="right") + np.arange(direct_count)
-    is_direct = np.zeros(merged_count, dtype=bool)
-    is_direct[direct_merged] = True
-    imputed_merged = np.flatnonzero(~is_direct)
+    is_direct = np.zeros(positions.shape[0] + direct_count, dtype=bool)
+    is_direct[np.searchsorted(positions, rows["position"], side="right") + np.arange(direct_count)] = True
 
     def merged(imputed_values: Any, direct_values: Any, dtype: Any) -> NDArray:
-        values = np.empty(merged_count, dtype=dtype)
-        values[imputed_merged] = imputed_values
-        values[direct_merged] = direct_values
-        return values
+        return interleaved(is_direct, imputed_values, direct_values, dtype)
 
-    direct_lengths = joined("lengths", np.float64)
-    direct_refs, direct_alts, direct_svtypes = tuple(kept["refs"]), tuple(kept["alts"]), tuple(kept["svtypes"])
-    direct_ends = tuple(int(end) for end in joined("ends", np.int64).tolist())
+    merged_positions = merged(positions, rows["position"], np.int64)
+    pairs = np.full(is_direct.shape[0], -1, dtype=np.int64)
+    pairs[np.flatnonzero(~is_direct)[evidence.imputed_records[chosen] - span.start]] = np.arange(chosen.shape[0])
+    pairs[np.flatnonzero(is_direct)[np.searchsorted(rows["record"], evidence.gatksv_records[chosen])]] = np.arange(chosen.shape[0])
+    group_first = unbreakable_group_first(merged(table.group_first[span] - span.start, -1, np.int64), merged_positions, pairs)
+
     unique_positions, first_of_position = np.unique(positions, return_index=True)
     if direct_count and unique_positions.shape[0] < 2:
         raise ValueError(f"{chromosome}: a direct row's genetic position is interpolated between the imputed records', which needs two positions.")
-    direct_centimorgans = (
-        interpolated_genetic_positions(unique_positions, table.genetic_position_cm[start:stop][first_of_position], direct_positions)
+    centimorgans = (
+        interpolated_genetic_positions(unique_positions, table.genetic_position_cm[span][first_of_position], rows["position"])
         if direct_count else np.zeros(0)
     )
-    direct_sites = RecordSites(
-        refs=direct_refs, alts=direct_alts, sv_types=direct_svtypes, sv_lengths=direct_lengths, ends=direct_ends,
-        genetic_position_cm=direct_centimorgans,
+    sites = RecordSites(
+        refs=tuple(rows["ref"]), alts=tuple(rows["alt"]), sv_types=tuple(rows["svtype"]), sv_lengths=rows["length"],
+        ends=tuple(rows["end"].tolist()), genetic_position_cm=centimorgans,
     )
-    core_starts, core_ends = store_core_spans(direct_positions, direct_sites)
-    gene_columns = gene_overlap(gene.gene_starts, gene.gene_ends, gene.exon_starts, gene.exon_ends, gene.tss, core_starts, core_ends)
-    annotations: dict[str, NDArray] = {}
-    legends = dict(table.annotation_legends)
-    for name, values in table.annotations.items():
-        own_values = np.asarray(values[start:stop])
-        if name == ROW_SOURCE:
-            raise ValueError(f"{source_root} already holds direct rows.")
-        if name == "sv_length":
-            direct_values: NDArray = direct_lengths
-        elif name == "tr_locus":
-            # A direct row joins no repeat locus: it keeps its GATK-SV class.
-            direct_values = np.full(direct_count, NO_LOCUS)
-        elif name in gene_columns:
-            direct_values = gene_columns[name]
-        elif name in legends:
-            # The legend's missing state (annotation_design): the imputed sidecar's own fields say nothing of a direct row.
-            direct_values = np.full(direct_count, -1)
-        else:
-            direct_values = np.full(direct_count, np.nan)
-        annotations[name] = merged(own_values, direct_values, own_values.dtype)
-    annotations[ROW_SOURCE] = is_direct.astype(np.int32)
-    legends[ROW_SOURCE] = ROW_SOURCES
-    merged_positions = merged(positions, direct_positions, np.int64)
-    pair_groups = np.full(merged_count, -1, dtype=np.int64)
-    pair_groups[imputed_merged[pair_imputed]] = np.arange(chosen.shape[0])
-    pair_groups[direct_merged[pair_direct]] = np.arange(chosen.shape[0])
-    group_first = unbreakable_group_first(
-        merged(np.asarray(table.group_first[start:stop], dtype=np.int64) - start, np.full(direct_count, -1), np.int64), merged_positions, pair_groups,
-    )
-
-    direct_codes = _StackedRows([blocks / f"block{block}.npy" for block in range(block_count)], sample_count)
-    widest = int(np.diff(half_starts).max())
-    merge_rows = max(1, int(budget.host_bytes // 2 // (_MERGED_COPIES * widest)))
-    direct_no_calls = joined("no_calls", np.uint32, len(halves))
-    sums_total = np.zeros(merged_count, dtype=np.uint64)
-    squares_total = np.zeros(merged_count, dtype=np.uint64)
-    for half in range(len(halves)):
-        half_columns = slice(int(half_starts[half]), int(half_starts[half + 1]))
-        sums, squares = write_half_codes(
-            root, half, chromosome, merged_count, half_columns.stop - half_columns.start,
-            _merged_code_blocks(source, start, is_direct, direct_codes, half_columns, merge_rows), codec=config.codec,
-        )
-        sums_total += sums.astype(np.uint64)
-        squares_total += squares.astype(np.uint64)
-        imputed_no_calls, _ = open_column(statistic_column_directory(source_root, half, chromosome, "no_calls"))
-        write_column(
-            statistic_column_directory(root, half, chromosome, "no_calls"), merged(np.asarray(imputed_no_calls), direct_no_calls[:, half], np.uint32)
-        )
-    del direct_codes
-
-    direct_ids = tuple(kept["ids"])
-    merged_ids = merged(np.array(identifiers, dtype=object), np.array(direct_ids, dtype=object), object).tolist()
+    genes = gene_overlap(gene.gene_starts, gene.gene_ends, gene.exon_starts, gene.exon_ends, gene.tss, *store_core_spans(rows["position"], sites))
+    sum_code, sum_code2 = _write_merged_codes(merge, source, chromosome, span.start, is_direct, rows, codes)
+    merged_ids = merged(identifiers, rows["id"], object).tolist()
     encoded = [identifier.encode() for identifier in merged_ids]
-    direct_classes = joined("classes", np.uint8)
     merged_table = VariantTable(
-        chromosome=np.full(merged_count, chromosome_number(chromosome), dtype=np.int8),
+        chromosome=np.full(is_direct.shape[0], chromosome_number(chromosome), dtype=np.int8),
         position=merged_positions,
-        genetic_position_cm=merged(table.genetic_position_cm[start:stop], direct_centimorgans, np.float64),
-        ref_length=merged(table.ref_length[start:stop], [len(ref) for ref in direct_refs], np.int32),
-        alt_length=merged(table.alt_length[start:stop], [len(alt) for alt in direct_alts], np.int32),
-        variant_class=merged(table.variant_class[start:stop], direct_classes, np.uint8),
-        codes_per_unit=merged(table.codes_per_unit[start:stop], joined("codes_per_unit", np.uint8), np.uint8),
-        value_origin=merged(table.value_origin[start:stop], joined("value_origin", np.int64), np.int64),
+        genetic_position_cm=merged(table.genetic_position_cm[span], centimorgans, np.float64),
+        ref_length=merged(table.ref_length[span], [len(ref) for ref in sites.refs], np.int32),
+        alt_length=merged(table.alt_length[span], [len(alt) for alt in sites.alts], np.int32),
+        variant_class=merged(table.variant_class[span], rows["variant_class"], np.uint8),
+        codes_per_unit=merged(table.codes_per_unit[span], rows["codes_per_unit"], np.uint8),
+        value_origin=merged(table.value_origin[span], rows["value_origin"], np.int64),
         group_first=group_first,
-        sum_code=sums_total,
-        sum_code2=squares_total,
-        annotations=annotations,
-        annotation_legends=legends,
+        sum_code=sum_code,
+        sum_code2=sum_code2,
+        annotations=_merged_annotations(source, span, is_direct, {"sv_length": rows["length"], **genes}),
+        annotation_legends={**table.annotation_legends, ROW_SOURCE: ROW_SOURCES},
         id_bytes=np.frombuffer(b"".join(encoded), dtype=np.uint8),
         id_offsets=np.concatenate([[0], np.cumsum([len(identifier) for identifier in encoded])]).astype(np.int64),
     )
-    write_variant_columns(root, chromosome, merged_table, slice(0, merged_count))
-    shutil.copytree(source_root / "loci" / chromosome, root / "loci" / chromosome, dirs_exist_ok=True)
-    identity = chromosome_identity(
-        genome_build=config.genome_build, chromosome=chromosome, positions=merged_positions,
-        refs=merged(np.array(records.refs, dtype=object), np.array(direct_refs, dtype=object), object).tolist(),
-        alts=merged(np.array(records.alts, dtype=object), np.array(direct_alts, dtype=object), object).tolist(),
-        identifiers=merged_ids,
-        ends=merged(np.array(records.ends, dtype=object), np.array(direct_ends, dtype=object), object).tolist(),
-        sv_types=merged(np.array(records.sv_types, dtype=object), np.array(direct_svtypes, dtype=object), object).tolist(),
-        sv_lengths=merged(records.sv_lengths, direct_lengths, np.float64),
-        codes_per_unit=merged_table.codes_per_unit, value_origin=merged_table.value_origin,
-    )
-    sources = joined("sources", np.uint8)
-    filled = joined("filled", bool)
+    write_variant_columns(merge.root, chromosome, merged_table, slice(0, is_direct.shape[0]))
+    shutil.copytree(merge.source_root / "loci" / chromosome, merge.root / "loci" / chromosome, dirs_exist_ok=True)
     np.savez(
-        directory / "rows" / f"{chromosome}.npz",
-        merged_rows=direct_merged.astype(np.int64),
-        classes=direct_classes,
-        reported_reliability=joined("reliability", np.float64),
-        sums=joined("sums", np.float64, group_count),
-        squares=joined("squares", np.float64, group_count),
+        merge.directory / "rows" / f"{chromosome}.npz",
+        merged_rows=np.flatnonzero(is_direct),
+        classes=rows["variant_class"],
+        reported_reliability=rows["reported_reliability"],
+        sums=rows["sums"],
+        squares=rows["squares"],
     )
+    filled = int(rows["filled_from_imputed"].sum())
     return {
-        "feature_identity": identity,
-        "records": int(merged_count),
+        "feature_identity": chromosome_identity(
+            genome_build=config.genome_build, chromosome=chromosome, positions=merged_positions,
+            refs=merged(records.refs, rows["ref"], object).tolist(), alts=merged(records.alts, rows["alt"], object).tolist(),
+            identifiers=merged_ids, ends=merged(records.ends, rows["end"], object).tolist(),
+            sv_types=merged(records.sv_types, rows["svtype"], object).tolist(), sv_lengths=merged(records.sv_lengths, rows["length"], np.float64),
+            codes_per_unit=merged_table.codes_per_unit, value_origin=merged_table.value_origin,
+        ),
+        "records": int(is_direct.shape[0]),
         "sites_md5": sites_md5(merged_positions, merged_table.ref_length, merged_table.alt_length),
-        "call_set": {"file": path.name, "bytes": int(path.stat().st_size)},
-        "direct_rows": int(direct_count),
-        "kept_records": int(call_set.kept_record_count),
+        "call_set": {"file": call_set.vcf_path.name, "bytes": int(call_set.vcf_path.stat().st_size)},
+        "direct_rows": direct_count,
+        "kept_records": call_set.kept_record_count,
         "skipped_records": dict(call_set.skipped_records),
-        "uncalled_records": int(unobserved),
+        "uncalled_records": call_set.kept_record_count - direct_count,
         "candidate_pairs": int(evidence.pairing_z.shape[0]),
         "pairs": int(chosen.shape[0]),
         "pairs_in_conflict": int(np.sum(evidence.conflicts[chosen] > MINIMUM_PAIRING_Z)),
-        "filled_from_paired_imputed_ds": int(filled.sum()),
-        "filled_from_observed_mean": int(direct_count - filled.sum()),
-        "clipped_entries": int(joined("clipped", np.int64).sum()),
-        "reliability_sources": {name: int(np.sum(sources == code)) for code, name in enumerate(RELIABILITY_SOURCES)},
+        "filled_from_paired_imputed_ds": filled,
+        "filled_from_observed_mean": direct_count - filled,
+        "clipped_entries": int(rows["clipped_count"].sum()),
+        "reliability_sources": {name: int(np.sum(rows["reliability_source"] == code)) for code, name in enumerate(RELIABILITY_SOURCES)},
     }
 
 
-def _direct_chromosome_task(task: tuple[Any, ...]) -> str:
-    """One chromosome of the direct_sv step in its own process (``_direct_chromosome``), written with its fact file,
-    whose presence marks it done, and its blocks of rows removed."""
-    config, budget, directory, source_root, root, chromosome, *rest = task
-    with DosageStore.open(source_root) as source:
-        fact = _direct_chromosome(config, budget, directory, source, source_root, root, chromosome, *rest)
-        record_chromosome(directory, chromosome, len(source.half_sample_starts) - 1, fact)
-    remove_own(directory / "blocks" / chromosome, directory)
-    return chromosome
+def _direct_chromosome_task(merge: _Merge, chromosome: str, gene: GeneIntervals) -> None:
+    """One chromosome of the direct_sv step (``_direct_chromosome``) in its own process, with its record, whose presence
+    marks it done, and its blocks of rows removed."""
+    with DosageStore.open(merge.source_root) as source:
+        record = _direct_chromosome(merge, source, chromosome, gene)
+        record_chromosome(merge.directory, chromosome, len(source.half_sample_starts) - 1, record)
+    remove_own(merge.directory / "blocks" / chromosome, merge.directory)
 
 
 def direct_sv_inputs(config: WorkspaceConfig) -> Any:
@@ -531,16 +515,14 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
         run.budget, device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(),
         host_bytes=run.budget.host_bytes // workers, cpu_threads=max(1, run.budget.cpu_threads // workers),
     )
-    tasks = [
-        (config, worker_budget, directory, source_root, root, chromosome, crosswalk, genes[chromosome], complexity_legend, fit_columns, column_groups, group_count)
-        for chromosome in pending
-    ]
+    merge = _Merge(config, worker_budget, directory, source_root, crosswalk, complexity_legend, fit_columns, column_groups, group_count)
+    tasks = repeat(merge), pending, [genes[chromosome] for chromosome in pending]
     if workers == 1:
-        for task in tasks:
-            _direct_chromosome_task(task)
+        for task in zip(*tasks):
+            _direct_chromosome_task(*task)
     else:
         with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-            list(pool.map(_direct_chromosome_task, tasks))
+            list(pool.map(_direct_chromosome_task, *tasks))
     remove_own(directory / "blocks", directory)  # with those of a run stopped after it wrote a chromosome's record
     facts = chromosome_facts(directory, config.chromosomes)
     # A single pair can contradict its row, such as two events taken for one; most of many pairs do only where the rows'
