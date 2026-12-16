@@ -705,6 +705,45 @@ def test_a_band_route_fit_the_gate_would_quarantine_is_fitted_again_on_the_sampl
     assert decision["accepted"], decision["issues"]
 
 
+@pytest.mark.parametrize(("route", "trait_type"), [("samples", TraitType.QUANTITATIVE), ("gram", TraitType.QUANTITATIVE), ("samples", TraitType.BINARY)])
+def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, trait_type: TraitType,
+) -> None:
+    """A fold fitted after another fold of its request is bit for bit the same where the people it holds out, whom the
+    other fold trained on, have other genotypes, outcomes and covariates."""
+    from sv_pgs import stage2_wiring
+    from sv_pgs.dosage_store import DosageStore
+    from tests.test_dosage_store import _write_store
+
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf) if route == "samples" else (np.inf, 0.0))
+    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    held_out = np.arange(store.n_samples) >= store.n_samples * 4 // 5
+    training = np.column_stack([np.roll(~held_out, store.n_samples // 5), ~held_out])
+    codes = store.read_codes(0, store.n_variants).copy()
+    codes[:, held_out] = codes[::-1, held_out]
+    milli = np.rint(codes / 127.0 * 1000.0).astype(np.int64)
+    _write_store(tmp_path / "changed", [{"chr21": milli[:180], "chr22": milli[180:]}])
+    changed = DosageStore.open(tmp_path / "changed")
+    np.testing.assert_array_equal(changed.read_codes(0, store.n_variants), codes)
+    if trait_type is TraitType.BINARY:
+        targets = (targets > np.median(targets)).astype(np.float64)
+    fits = []
+    for name, source, people, outcomes in (
+        ("fit", store, covariate, targets), ("fit_changed", changed, np.where(held_out, -covariate, covariate), np.where(held_out, 1.0 - targets, targets)),
+    ):
+        (tmp_path / name).mkdir()
+        fits.append(stage2_wiring.fit_models(
+            store=source, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), people]),
+            covariate_columns=np.ones((2, 2), dtype=bool), targets=np.column_stack([outcomes, outcomes]), training=training,
+            trait_types=(trait_type,) * 2, log_variance_offset=None, budget=_budget(), work_dir=tmp_path / name, seed=5, draw_count=16,
+        ))
+    (other, fold), (other_changed, fold_changed) = (fit.scoring for fit in fits)
+    assert not np.array_equal(other.coefficients, other_changed.coefficients)
+    for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance"):
+        np.testing.assert_array_equal(getattr(fold, name), getattr(fold_changed, name), err_msg=name)
+    assert fits[0].noise_variance[1] == fits[1].noise_variance[1]
+
+
 def test_a_group_resumes_only_when_every_model_is_checkpointed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from sv_pgs import stage2_wiring
 
