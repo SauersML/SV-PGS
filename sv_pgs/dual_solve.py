@@ -1344,7 +1344,9 @@ class DualGaussian:
         source = self.source
         state = self._state
         models = state["models"]
-        values, _bulk_values, resolved, column_models, image, _solved = self._bulk_image(probes, model)
+        values, _bulk_values, resolved, column_models, image, unsolved = self._bulk_image(probes, model)
+        if unsolved is not None:
+            raise RuntimeError("the resolved sites have no Z_L yet: after an iterate with no mean, a posterior_solve comes first")
         columns = int(values.shape[1])
         image_norms = array_module.linalg.norm(image, axis=0)
         # The bound scales with ||u||, so a column with no bulk image, which the zero start solves, asks nothing of it.
@@ -1403,17 +1405,17 @@ class DualGaussian:
         target = array_module.broadcast_to(array_module.asarray(error_bound, dtype=array_module.float64), (columns,))
         start = array_module.zeros_like(rhs) if start is None else array_module.asarray(start, dtype=array_module.float64)
 
-        solution = None
+        solution = formed = None  # the answer, and the block it was formed with
 
         def exact_residual(duals: Any) -> Any:
-            nonlocal solution
+            nonlocal solution, formed
             width = int(duals.shape[1]) - columns  # Z_L's columns, first, where this solve has them
             duals = duals.copy()
             if width:
                 state["blocks"][model] = resolved_block(
                     array_module, design, state["precision"][resolved, model], duals[:, :width], array_module.zeros_like(design), self.indefinite_core
                 )
-            block = state["blocks"].get(model)
+            formed = block = state["blocks"].get(model)
             if block is not None:
                 resolved_values = _core_solve(array_module, block, values[resolved] + block.design.T @ duals[:, width:])
                 duals[:, width:] -= block.duals @ resolved_values
@@ -1439,9 +1441,9 @@ class DualGaussian:
             return residual
 
         def certify(result: SolveResult) -> tuple[Any, Any, Any]:
-            if solution is None:  # a zero start that met every bound
-                exact_residual(result.solution)
             block = state["blocks"].get(model)
+            if solution is None or formed is not block:  # a start that met every bound, so no read was made since Z_L's refinement
+                exact_residual(result.solution)
             if block is None:
                 return result.residual_norm, result.residual_norm, solution
             certificate = split_columns(array_module, block, values[resolved], result.solution, result.residual)[2]

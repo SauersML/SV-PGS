@@ -667,7 +667,8 @@ def test_solves_sharing_z_l_refine_it_only_where_it_limits_the_certificate() -> 
 def test_a_solve_refines_a_loosely_solved_z_l_until_it_meets_its_bound() -> None:
     # Correlated columns and flat sites, Z_L solved with an answer asked to 1e-2 and then read by one asked to 1e-5. The error
     # Z_L leaves in the resolved rows is Z_L's: charged to the solve's own residual, it left Z_L as it was and every column
-    # 500 times off.
+    # 500 times off. A right side on the resolved sites alone, or nearly, needs no CG at all: its answer still has to be the
+    # one of the refined Z_L, which its certificate is about.
     rng = np.random.default_rng(1)
     sample_count, variant_count = 400, 1200
     raw = np.zeros((sample_count, variant_count))
@@ -678,21 +679,28 @@ def test_a_solve_refines_a_loosely_solved_z_l_until_it_meets_its_bound() -> None
     genotypes = (raw - raw.mean(0)) / raw.std(0)
     bounds = [(start, start + 100) for start in range(0, variant_count, 100)]
     precision = variant_count * np.exp(rng.standard_normal((variant_count, 1)))
-    precision[rng.choice(variant_count, 15, replace=False)] = -5.0
-    right = rng.standard_normal((variant_count, 6))
+    sites = rng.choice(variant_count, 15, replace=False)
+    precision[sites] = -5.0
+    everywhere = rng.standard_normal((variant_count, 6))
+    on_sites = np.zeros_like(everywhere)
+    on_sites[sites] = everywhere[sites]
     posterior_precision = genotypes.T @ genotypes + np.diag(precision[:, 0])
-    exact = np.linalg.solve(posterior_precision, right)
-    scale = np.sqrt(np.sum(exact * right, axis=0))
     gaussian = dual_solve.DualGaussian(
         source=DenseDualSource(genotypes, bounds), training=np.ones((sample_count, 1)), targets=np.zeros((sample_count, 1)),
         offsets=np.zeros((sample_count, 1)), covariates=np.ones((sample_count, 1)), grams=_grams(bounds, False), probe_count=0, seed=1,
     )
-    gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=1e-2, indefinite_core=True)
-    assert np.all(gaussian.posterior_solve(right[:, :1], 0, 1e-2 * scale[:1])[1] <= 1e-2 * scale[:1])
-    solved, certificate = gaussian.posterior_solve(right, 0, 1e-5 * scale)
-    assert np.all(certificate <= 1e-5 * scale)
-    error = solved - exact
-    assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= certificate + variant_count * np.linalg.cond(posterior_precision) * EPS * scale)
+    for right in (everywhere, on_sites, on_sites + 1e-9 * everywhere):
+        gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=1e-2, indefinite_core=True)
+        with pytest.raises(RuntimeError, match="posterior_solve"):
+            gaussian.information_solve(right, 0, 1e-2)
+        for values, relative in ((everywhere[:, :1], 1e-2), (right, 1e-5)):
+            exact = np.linalg.solve(posterior_precision, values)
+            scale = np.sqrt(np.sum(exact * values, axis=0))
+            solved, certificate = gaussian.posterior_solve(values, 0, relative * scale)
+            assert np.all(certificate <= relative * scale)
+            error = solved - exact
+            rounding = variant_count * np.linalg.cond(posterior_precision) * EPS * scale
+            assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= certificate + rounding)
 
 
 def test_a_posterior_bound_below_float64_resolution_returns_the_floors_certificate() -> None:
