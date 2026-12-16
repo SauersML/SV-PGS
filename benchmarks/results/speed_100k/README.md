@@ -13,7 +13,7 @@ take only its first 30,000 people. `2k` is a small cohort like it, to try the co
 another outer loop (5b0175a8) 1,633; main's 6,011 seconds are 16 rounds. Two loops needn't be equally far after five rounds either.
 `seconds_rounds` leaves out reading the data (`seconds_stage0`) and whatever came after the last finished round (`seconds_after`).
 `converged` is about the whole fit: a fit that was stopped has "no", also where its searches had converged.
-The one fit whose three searches converged had made 25 solves of the search for other modes in 65 minutes when it was stopped.
+The one fit whose three searches converged had made 25 of up to 65 solves of the search for other modes in 65 minutes when it was stopped.
 
 ## What this doesn't show
 
