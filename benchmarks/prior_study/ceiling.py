@@ -249,6 +249,8 @@ def main() -> None:
         cross = np.einsum("kj,kj->k", transform, gram[rows]) / training.size
         unseen = np.maximum(seen + alone - 2.0 * cross, 0.0)
         places = {"with": linked(gram), "guessed": linked(guessed_gram)}
+        guessed_gram = guessed_gram.astype(np.float32, copy=False)
+        sampled = gram.astype(np.float32, copy=False)  # the sampler waits for memory most of the time
         print(f"{training.size} people: products done; SVs unseen on average {np.mean(unseen / np.maximum(seen, 1e-12)):.3f}", flush=True)
 
         scale = np.sqrt(np.maximum(np.diag(gram), 1e-12))
@@ -273,7 +275,7 @@ def main() -> None:
             genetic_part, noise_part = np.sqrt(louder), np.sqrt((1.0 - heritability) / (1.0 - args.traits_heritability))
             score = genetic_part * scores[0][index] + noise_part * scores[1][index]
             variance, causal, noise = trait["variance"] * louder, trait["causal"].copy(), 1.0 - heritability
-            matrix, (bounds, partners) = (gram, places["with"]) if arm == "with" else (guessed_gram, places["guessed"])
+            matrix, (bounds, partners) = (sampled, places["with"]) if arm == "with" else (guessed_gram, places["guessed"])
             if arm != "with":
                 noise += float(np.sum(causal[rows] * variance[rows] * unseen))
                 score = score.copy()
@@ -309,7 +311,7 @@ def main() -> None:
                                "one_untagged": one_causal(np.eye(1), signal[:1], causal[cluster[:1]], strength, DRAWS, index)[0],
                                "one_by_q1": one_causal(np.eye(1), signal[:1] * left, causal[cluster[:1]], strength * np.sqrt(left), DRAWS, index)[0]})
             row["svs"] = [{**(single[at] if single else {}), "sv": int(k), "record": int(rows[k]), "present": float(present[rows[k]]), "best_tags": best_tags[k], "q1": averaged[name, heritability][0][k], "q2": averaged[name, heritability][1][k], "q1_known": known[0][at], "q2_known": known[1][at],
-                           "explains": float(effects[rows[k]] ** 2 * seen[k]), "prior": float(variance[rows[k]] * seen[k]), "beyond": float(unseen[k] / seen[k]),
+                           "effect_held": float(chains[:, rows[k]].mean() / effects[rows[k]]), "explains": float(effects[rows[k]] ** 2 * seen[k]), "prior": float(variance[rows[k]] * seen[k]), "beyond": float(unseen[k] / seen[k]),
                            "recovered": 1.0 - float(unique[k] @ error / (effects[rows[k]] * (unique[k] @ unique[k])))} for at, k in enumerate(carriers)]
             return row
 

@@ -2,13 +2,15 @@
 import itertools
 
 import numpy as np
+import pytest
 
 from benchmarks.prior_study.ceiling import left_by_ridge, linked, one_causal, posterior_mean
 from benchmarks.prior_study.tagging import products, ridge
 from benchmarks.sv_value import learned
 
 
-def test_the_posterior_of_linked_records_is_the_enumerated_one():
+@pytest.mark.parametrize("storage", [np.float32, np.float64])
+def test_the_posterior_of_linked_records_is_the_enumerated_one(storage):
     rng = np.random.default_rng(3)
     people, records, noise = 60, 6, 0.8
     shared = rng.normal(size=(people, 2))
@@ -26,7 +28,7 @@ def test_the_posterior_of_linked_records_is_the_enumerated_one():
         means.append(mean)
     weights = np.exp(np.array(log_weights) - max(log_weights))
     exact = weights @ np.array(means) / weights.sum()
-    found = posterior_mean(gram, score, noise, causal, variance, *linked(gram), 1_000, 200_000, 1)[0]
+    found = posterior_mean(gram.astype(storage), score, noise, causal, variance, *linked(gram), 1_000, 200_000, 1)[0]
     np.testing.assert_allclose(found, exact, atol=0.002)
     assert np.abs(exact).max() > 0.1
 
