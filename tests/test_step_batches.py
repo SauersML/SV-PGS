@@ -13,10 +13,10 @@ from sv_pgs.units import RECORD, Unit
 from tests.directory_remote import DirectoryRemote
 
 
-def _of(partial: Path, key: str = "step", models: tuple[int, ...] = (0, 1)) -> Unit:
-    partial.mkdir(parents=True, exist_ok=True)
-    (partial / KEY_FILE).write_text(key)
-    return batch_unit(partial, key, models=list(models))
+def _of(directory: Path, key: str = "step", models: tuple[int, ...] = (0, 1)) -> Unit:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / KEY_FILE).write_text(key)
+    return batch_unit(directory, key, models=list(models))
 
 
 def _commit(batch: Unit, values: bytes = b"whole values") -> None:
@@ -26,10 +26,10 @@ def _commit(batch: Unit, values: bytes = b"whole values") -> None:
 
 
 def test_a_batch_is_of_its_step_and_its_ordered_models(tmp_path: Path) -> None:
-    partial = tmp_path / "score.partial"
-    batch = _of(partial)
+    directory = tmp_path / "score"
+    batch = _of(directory)
     _commit(batch)
-    for other in (_of(partial, key="changed code or upstream"), _of(partial, models=(1, 0)), _of(partial, models=(0,))):
+    for other in (_of(directory, key="changed code or upstream"), _of(directory, models=(1, 0)), _of(directory, models=(0,))):
         assert other.record() is None
         _commit(other)
     assert batch.record() is not None
@@ -38,8 +38,8 @@ def test_a_batch_is_of_its_step_and_its_ordered_models(tmp_path: Path) -> None:
 @pytest.mark.parametrize("step", ["score", "effects"])
 def test_only_whole_batches_are_mirrored_and_completion_drops_the_batch_copies(tmp_path: Path, step: str) -> None:
     run, remote = tmp_path / "run", DirectoryRemote(tmp_path / "mirror")
-    partial = run / f"{step}.partial"
-    batch = _of(partial)
+    directory = run / step
+    batch = _of(directory)
     with pytest.raises(RuntimeError, match="preempted"):
         with batch.make() as folder:
             (folder / "values").write_bytes(b"half")
@@ -50,13 +50,11 @@ def test_only_whole_batches_are_mirrored_and_completion_drops_the_batch_copies(t
     push(run, remote)
     restored = tmp_path / "restored"
     restore(restored, remote)
-    assert _of(restored / partial.name).record() == batch.record()
+    assert _of(restored / step).record() == batch.record()
     # The step's own files are all a completed step needs to restore.
-    (partial / "output").write_bytes(b"assembled")
-    (partial / COMPLETE_FILE).write_text('{"key": "step"}')
-    partial.rename(run / step)
+    (directory / "output").write_bytes(b"assembled")
+    (directory / COMPLETE_FILE).write_text('{"key": "step"}')
     push(run, remote)
-    assert not remote.sizes(f"{step}.partial/")
     assert not remote.sizes(f"{step}/batches/")
     restore(tmp_path / "completed", remote)
     assert (tmp_path / "completed" / step / "output").read_bytes() == b"assembled"
@@ -72,26 +70,26 @@ class _InterruptedUpload(DirectoryRemote):
 @pytest.mark.parametrize("replacement", [False, True])
 def test_an_interrupted_upload_never_leaves_a_record(tmp_path: Path, replacement: bool) -> None:
     run, mirror = tmp_path / "run", tmp_path / "mirror"
-    batch = _of(run / "effects.partial")
+    batch = _of(run / "effects")
     _commit(batch)
     if replacement:
         push(run, DirectoryRemote(mirror))
         _commit(batch, b"other values")
     with pytest.raises(PushIncomplete, match="preempted upload") as failed:
         push(run, _InterruptedUpload(mirror))
-    assert [(step, type(error)) for step, error in failed.value.failures] == [("effects", ConnectionError)]
+    assert [(name, type(error)) for name, error in failed.value.failures] == [(f"effects/batches/{batch.place.name}", ConnectionError)]
     restored = tmp_path / "restored"
     restore(restored, DirectoryRemote(mirror))
-    assert _of(restored / "effects.partial").record() is None
+    assert _of(restored / "effects").record() is None
     push(run, DirectoryRemote(mirror))
     shutil.rmtree(restored)
     restore(restored, DirectoryRemote(mirror))
-    assert _of(restored / "effects.partial").record() == batch.record()
+    assert _of(restored / "effects").record() == batch.record()
 
 
 def test_a_batch_replaced_during_its_upload_is_never_mirrored_mixed(tmp_path: Path) -> None:
     run, mirror = tmp_path / "run", tmp_path / "mirror"
-    batch = _of(run / "score.partial")
+    batch = _of(run / "score")
     _commit(batch)
 
     class ReplacingRemote(DirectoryRemote):
@@ -100,22 +98,22 @@ def test_a_batch_replaced_during_its_upload_is_never_mirrored_mixed(tmp_path: Pa
             if name.endswith("/values"):
                 _commit(batch)
 
-    # push treats the replaced batch like a step renamed by the driver, and tries again next time.
+    # push leaves the replaced batch for the next time.
     push(run, ReplacingRemote(mirror))
     assert not [name for name in DirectoryRemote(mirror).sizes("") if name.endswith(RECORD)]
     push(run, DirectoryRemote(mirror))
     restore(tmp_path / "restored", DirectoryRemote(mirror))
-    assert _of(tmp_path / "restored" / "score.partial").record() == batch.record()
+    assert _of(tmp_path / "restored" / "score").record() == batch.record()
 
 
 def test_a_new_step_key_replaces_every_mirrored_batch_of_the_previous_step(tmp_path: Path) -> None:
     run, remote = tmp_path / "run", DirectoryRemote(tmp_path / "mirror")
-    partial = run / "effects.partial"
-    _commit(_of(partial))
+    directory = run / "effects"
+    _commit(_of(directory))
     push(run, remote)
-    shutil.rmtree(partial)
-    current = _of(partial, key="new inputs")
+    shutil.rmtree(directory)
+    current = _of(directory, key="new inputs")
     _commit(current)
     push(run, remote)
     restore(tmp_path / "restored", remote)
-    assert [path.name for path in (tmp_path / "restored" / partial.name / "batches").iterdir()] == [current.place.name]
+    assert [path.name for path in (tmp_path / "restored" / "effects" / "batches").iterdir()] == [current.place.name]

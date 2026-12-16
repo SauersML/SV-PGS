@@ -37,10 +37,6 @@ from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, _single_
 BOOKKEEPING = ("batches",)
 """The score and effects steps' batches (``sv_pgs.units``): restart state whose records carry a fresh
 generation each time they are written, not an output; the step's outputs are assembled from them and compared."""
-HANDOFF = ("fit_key", "model_files")
-"""What the mirror adds to a fit step's model record as it pushes it (``all_of_us.mirror._push_partial``): the key the model
-was fitted under and its files' sizes, so an arm handed to another run carries them. The models themselves, and every
-other field of the record, are compared byte for byte."""
 
 
 class _Preempted(RuntimeError):
@@ -49,19 +45,19 @@ class _Preempted(RuntimeError):
 
 def _outputs(run: Path, steps: Sequence[str]) -> dict[str, object]:
     """Every file of these steps: its bytes, a gzip table's content, an NPZ's arrays, a completion record's key and
-    summary."""
+    summary, a saved model's record without the id of its making."""
     found: dict[str, object] = {}
     for step in steps:
         for path in sorted((run / step).rglob("*")):
             relative = path.relative_to(run)
             if not path.is_file() or relative.parts[1] in BOOKKEEPING:
                 continue
-            if path.name == COMPLETE_FILE:
+            if path == run / step / COMPLETE_FILE:
                 record = json.loads(path.read_text(encoding="utf-8"))
                 found[relative.as_posix()] = (record["key"], json.dumps(record["summary"], sort_keys=True))
-            elif relative.match("fit/models/*/*.json"):
+            elif path.name == RECORD:
                 record = json.loads(path.read_text(encoding="utf-8"))
-                found[relative.as_posix()] = json.dumps({name: value for name, value in record.items() if name not in HANDOFF}, sort_keys=True)
+                found[relative.as_posix()] = json.dumps({name: value for name, value in record.items() if name != "build"}, sort_keys=True)
             elif path.suffix == ".npz":
                 with np.load(path, allow_pickle=False) as arrays:
                     found[relative.as_posix()] = {name: arrays[name] for name in arrays.files}
@@ -195,17 +191,17 @@ def test_a_step_stopped_part_way_and_started_again_makes_an_uninterrupted_run_s_
 def test_an_interrupted_assembly_opens_no_model_and_a_damaged_batch_alone_is_made_again(whole, step, where, payload) -> None:
     """The step stopped after its last batch, its own tables half written; then the same with one batch's file cut
     short, under its record."""
-    partial = whole.run / f"{step}.partial"
+    directory = whole.run / step
     expected = {name: value for name, value in whole.outputs.items() if name.split("/")[0] == step}
     for damaged in (False, True):
         whole.before(step)
-        shutil.copytree(whole.whole_run / step, partial)
-        (partial / COMPLETE_FILE).unlink()
-        for path in partial.iterdir():
+        shutil.copytree(whole.whole_run / step, directory)
+        (directory / COMPLETE_FILE).unlink()
+        for path in directory.iterdir():
             if path.is_file() and path.name != KEY_FILE:
                 path.write_bytes(b"interrupted assembly")
         if damaged:
-            batch = next(path for record in sorted(partial.glob(f"batches/*/{RECORD}")) for path in sorted(record.parent.glob(payload)))
+            batch = next(path for record in sorted(directory.glob(f"batches/*/{RECORD}")) for path in sorted(record.parent.glob(payload)))
             batch.write_bytes(batch.read_bytes()[:-1])
         whole.through(step)
         assert whole.calls.made[where] == damaged and bool(whole.calls.made["bindings.load_model"]) == damaged

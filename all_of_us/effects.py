@@ -15,9 +15,9 @@ from scipy import special, stats
 
 from all_of_us.config import ARMS
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES
-from all_of_us.fit import checked_trait_model, fitted_model_directory, structural_lengths
+from all_of_us.fit import checked_trait_model, saved_model, structural_lengths
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.run import KEY_FILE, Run, StepPart, write_json
+from all_of_us.run import Run, StepPart, write_json
 from all_of_us.score import ARM_SCORES, arm_scores, batch_unit, opened_store, read_scores, score_batch, scored_traits
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
@@ -497,14 +497,14 @@ class _StoreRecords:
 
 
 HANDOFF = "handoff.json"
-"""An arm's handoff in the effects step's partial (``arm_handoff``)."""
+"""An arm's handoff in the effects step (``arm_handoff``)."""
 
 
 def arm_handoff(directory: Path, step_key: str, arm: str) -> Unit:
     """The handoff of one arm's parts (ARM_PARTS) in the effects step's ``directory``, keyed by the
-    step and the arm. The arm's run writes it last, once the arm's models, scores and effects are all in their partials, and it
+    step and the arm. The arm's run writes it last, once the arm's models, scores and effects are all in their steps, and it
     names them for a run holding the other arm to adopt (``all_of_us.mirror.adopt``): the traits whose models and records are the
-    arm's in the fit's partial, and the arm's batch directories in the score step's partial and in this step's."""
+    arm's in the fit step, and the arm's batch directories in the score step and in this one."""
     return batch_unit(directory, step_key, handoff=arm)
 
 
@@ -539,7 +539,7 @@ def _effects_batch(
     run: Run, directory: Path, step_key: str, cohort: Cohort, loci: Sequence[Mapping[str, Any]], read_records: Callable[[str], _StoreRecords],
     arm: str, trait: int,
 ) -> Path:
-    """The effects step's batch of one arm and trait, made where the partial in ``directory`` does not hold it whole: its
+    """The effects step's batch of one arm and trait, made where ``directory`` does not hold it whole: its
     per-record table and its already formatted summary rows, committed together."""
     trait_name = cohort.trait_names[trait]
     table_name = f"{trait_name}.{arm}.tsv.gz"
@@ -549,7 +549,7 @@ def _effects_batch(
     records = read_records(f"the {arm} effects of {trait_name}")
     table = records.table
     with unit.make() as folder:
-        fitted = checked_trait_model(run, cohort, arm, trait, fitted_model_directory(run, arm, trait_name))
+        fitted = checked_trait_model(run, cohort, arm, trait, saved_model(run, arm, trait_name).place)
         require_scorable(fitted)
         scoring = fitted.scoring[list(fitted.model_names).index(cohort.model_names[cohort.all_rows_model(trait)])]
         effects = variant_effects(scoring, records.codes_per_unit, run.budget.host_bytes // 2)
@@ -578,12 +578,12 @@ def _hand_off_effects(run: Run, directory: Path, step_key: str, cohort: Cohort, 
     handoff = arm_handoff(directory, step_key, arm)
     if handoff.record() is not None:
         return
-    score_directory, score_key = run.output("score.partial"), run.keys["score"]
+    score_directory, score_key = run.output("score"), run.keys["score"]
     traits = scored_traits(run, cohort, arm)
     shape = (cohort.store_columns.shape[0], len(cohort.model_names))
     recorded = arm_scores(score_directory, score_key, arm, [cohort.trait_names[trait] for trait in traits], shape)
     if recorded.record() is None:
-        raise ValueError(f"the score step's partial holds no record of the {arm} scores.")
+        raise ValueError(f"the score step holds no record of the {arm} scores.")
     plan = json.loads((recorded.place / ARM_SCORES).read_text(encoding="utf-8"))
     made = [batch(arm, trait) for trait in traits if cohort.trait_names[trait] not in plan["invalid_predictions"]]
     scored = [score_batch(score_directory, score_key, cohort, arm, [cohort.trait_names.index(name) for name in names]).place for names in plan["batches"]]
@@ -598,7 +598,7 @@ def effects_step(run: Run, directory: Path) -> dict[str, Any]:
     """Both arms' all-rows model of each reported trait: a table of every record's effect (``_effects_batch``), which stays in the
     workspace, summaries by class, length and frequency, and the structural records' share of the score's variance. A run with the
     parts of some arms makes theirs, hands them off and stops there (StepPart)."""
-    step_key = (directory / KEY_FILE).read_text(encoding="utf-8")
+    step_key = run.keys["effects"]
     cohort = read_cohort(run)
     loci = [] if run.config.locus_panel is None else read_locus_panel(run.config.locus_panel)
     stored: list[_StoreRecords] = []

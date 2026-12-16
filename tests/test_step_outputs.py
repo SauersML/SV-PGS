@@ -67,8 +67,10 @@ def _arrays(directory: Path, of_the_run: Sequence[str]) -> Iterator[tuple[str, n
             yield name, np.load(path, allow_pickle=False)
         elif path.suffix in (".f32", ".f64"):
             yield name, np.fromfile(path, dtype={".f32": np.float32, ".f64": np.float64}[path.suffix])
-        elif path.name not in (COMPLETE_FILE, KEY_FILE, "model.pickle") and "/c/" not in name:
+        elif name not in (COMPLETE_FILE, KEY_FILE) and path.name != "model.pickle" and "/c/" not in name:
             text = (gzip.decompress(path.read_bytes()) if path.suffix == ".gz" else path.read_bytes()).decode()
+            if path.name == RECORD:
+                text = json.dumps(json.loads(text)["values"], sort_keys=True)
             for word in of_the_run:
                 text = text.replace(word, "")
             yield name, np.array(re.split(r"[\s,:\"'\[\]{}()]+", text))
@@ -99,8 +101,8 @@ def _outputs(directory: Path) -> dict[str, dict[str, list[Any]]]:
         plain = WorkspaceConfig.from_mapping({**split_glimpse2(synthetic).raw, "run_directory": str(directory / "plain")})
         run_pipeline(plain, _bindings(_Recorder(), client), BUDGET, through="store")
     made = {**{step: config.run_directory / step for step in STEP_NAMES}, "store of plain_batches": plain.run_directory / "store"}
-    model_record = json.loads(next((config.run_directory / "fit/models").glob("*/*.json")).read_text())
-    of_the_run = [str(directory), *((output / KEY_FILE).read_text() for output in made.values()), *model_record["offset_digests"].values()]
+    values = json.loads(next((config.run_directory / "fit/models").glob(f"*/*/{RECORD}")).read_text())["values"]
+    of_the_run = [str(directory), *((output / KEY_FILE).read_text() for output in made.values()), *values["offset_digests"].values()]
     return {name: {part: _described(array) for part, array in _arrays(output, of_the_run)} for name, output in made.items()}
 
 

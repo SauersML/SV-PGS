@@ -38,7 +38,7 @@ def steps_of(cloud, run: str, base: str, source: str) -> tuple:
     held.update(dict.fromkeys(cloud.completed(run, within), run))
     finished_as = planner.records(cloud, held)
     same = {name: planner.same_versions(name.rpartition("/")[2], record, wanted, config) for name, record in finished_as.items()}
-    begun = {path.removeprefix(f"{run}/run/").partition("fit.partial/")[0] for path in cloud.matching(f"{run}/run/{within}fit.partial/models/*/*/model.json")}
+    begun = {path.removeprefix(f"{run}/run/").rpartition("fit/models/")[0] for path in cloud.matching(f"{run}/run/{within}fit/models/*/*/model.json")}
     why = {}
     for region in regions or [""]:
         names = {step: step if step in planner.PREPARED else region + step for step in planner.STEPS}

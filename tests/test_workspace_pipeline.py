@@ -86,7 +86,7 @@ from sv_pgs.gatksv_store_rows import gatksv_block_rows
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
 from sv_pgs.output_tables import check_exportable
 from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
-from sv_pgs.units import RECORD
+from sv_pgs.units import RECORD, Unit, facts, read_record
 from tests.oracles import fit_at_exponent
 from tests.test_store_converter import recalibrated_codes
 
@@ -538,7 +538,6 @@ class _Recorder:
 
 
 def _save_model(path: Path, model: _Fitted) -> None:
-    path.mkdir()
     (path / "model.pickle").write_bytes(pickle.dumps(model))
 
 
@@ -742,7 +741,7 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
     # 5049 is genotyped but in no table: a cohort row with no target and no fit row.
     untabled = list(cohort["research_ids"]).index("5049")
     assert np.all(np.isnan(cohort["targets"][untabled])) and not fit_rows[untabled] and "7099" in cohort["research_ids"]
-    assert all(json.loads((run / "fit" / "models" / arm / f"{trait}.json").read_text())["outer_criterion_met"] == [True] * 3 for arm in ARMS for trait in traits)
+    assert all(read_record(run / "fit" / "models" / arm / trait)["values"]["outer_criterion_met"] == [True] * 3 for arm in ARMS for trait in traits)
 
     # Scores: in both arms every observed target has its own fold's held-out prediction, and the arms differ.
     predictions = np.load(run / "score" / "predictions.npz")
@@ -806,10 +805,10 @@ def test_a_rerun_skips_completed_steps_and_resumes_after_a_failure(fitting) -> N
     with pytest.raises(RuntimeError, match="preempted"):
         run_pipeline(config, _bindings(_Recorder(fits_before_failing=1), client), BUDGET)
     run = config.run_directory
-    assert (run / "fit.partial").is_dir() and any(path.name.endswith("_fit_failed-RuntimeError") for path in config.marker_directory.iterdir())
+    assert (run / "fit").is_dir() and any(path.name.endswith("_fit_failed-RuntimeError") for path in config.marker_directory.iterdir())
     # The first arm's fit finished before the preemption and every trait of it was saved; the rerun fits the other arm.
-    assert all((run / "fit.partial" / "models" / ARMS[0] / f"{trait}.json").is_file() for trait in ("atrial_fibrillation", "total_bilirubin"))
-    assert not (run / "fit.partial" / "models" / ARMS[1]).exists()
+    assert all(read_record(run / "fit" / "models" / ARMS[0] / trait) is not None for trait in ("atrial_fibrillation", "total_bilirubin"))
+    assert not (run / "fit" / "models" / ARMS[1]).exists()
     finished = {step: _completed_at(run, step) for step in STEP_NAMES[:5]}
     recorder = _Recorder()
     run_pipeline(config, _bindings(recorder, client), BUDGET)
@@ -847,7 +846,8 @@ def test_what_a_changed_step_would_repeat_is_every_finished_store_or_fit_that_re
     (tmp_path / "store/_COMPLETE.json").write_text("{}")
     assert {name: stopped(name) for name in STEP_NAMES if stopped(name)} == {"store": "store"} and stopped("store", refit=True) == "store"
     # A region's fit with one saved model is repeated by every step up to it, unless a person says so.
-    (tmp_path / "regions/apoe/fit.partial/models/snv_indel/gout").mkdir(parents=True)
+    (tmp_path / "regions/apoe/fit/models/snv_indel/gout").mkdir(parents=True)
+    (tmp_path / "regions/apoe/fit/models/snv_indel/gout" / RECORD).write_text("{}")
     assert [name for name in STEP_NAMES if stopped(name) == "fit"] == ["samples", "phenotypes", "cohort", "measurement", "direct_sv", "fit"]
     assert not any(stopped(name, refit=True) for name in STEP_NAMES if name != "store")
 
@@ -859,7 +859,7 @@ FIT_VERSION = STEP_VERSIONS["fit"]
     ({"versions": {"fit": 0}}, "fit holds a finished fit (of version 0)", f"the fit step there is of version 0, and this code writes version {FIT_VERSION}. "),
     ({"versions": {"fit": FIT_VERSION}}, f"fit holds a finished fit (of version {FIT_VERSION})", "the fit step's input files or its config are not those "),
     ({}, "fit holds a finished fit (finished before steps had versions)", f"and this code writes version {FIT_VERSION}, or its input files or config have changed. "),
-    (None, "fit.partial holds an unfinished fit with 3 saved models", "the fit step begun there is of another version, config or input. "),
+    (None, "fit holds an unfinished fit with 3 saved models", "the fit step begun there is of another version, config or input. "),
 ])
 def test_the_stop_at_an_older_fit_says_which_why_and_what_a_refit_costs(workspace, tmp_path, record, held, why) -> None:
     synthetic, _client = workspace
@@ -867,8 +867,8 @@ def test_the_stop_at_an_older_fit_says_which_why_and_what_a_refit_costs(workspac
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "run_directory": str(run_directory)})
     if record is None:
         for model in ("with_sv/atrial_fibrillation", "with_sv/total_bilirubin", "snv_indel/total_bilirubin"):
-            (run_directory / "fit.partial/models" / model).mkdir(parents=True)
-        (run_directory / "fit.partial/models/with_sv/total_bilirubin.json").write_text("{}")
+            (run_directory / "fit/models" / model).mkdir(parents=True)
+            (run_directory / "fit/models" / model / RECORD).write_text("{}")
     else:
         (run_directory / "fit").mkdir(parents=True)
         (run_directory / "fit" / COMPLETE_FILE).write_text(json.dumps(record))
@@ -1182,8 +1182,8 @@ def test_store_shards_on_their_own_disks_meet_in_the_mirror_and_make_the_store_o
     for shard, chromosome in enumerate(CHROMOSOMES):
         restore(run, remote)
         summaries = run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="export", store_shard=shard)
-        assert list(summaries) == ["samples"] and not (run / "store").exists()
-        assert sorted(path.name for path in (run / "store.partial" / "chromosomes").iterdir()) == [f"{chromosome}.json"]
+        assert list(summaries) == ["samples"] and not (run / "store" / COMPLETE_FILE).exists()
+        assert sorted(path.name for path in (run / "store" / "chromosomes").iterdir()) == [f"{chromosome}.json"]
         shards.append(run.rename(run.with_name(f"shard{shard}")))
     events = {path.name.split("_", 1)[1] for path in config.marker_directory.iterdir()}
     assert {f"store_converted-{chromosome}" for chromosome in CHROMOSOMES} | {"store_part-done"} <= events
@@ -1229,11 +1229,11 @@ def test_each_arm_can_be_fitted_by_its_own_run(fitting) -> None:
     """A run given fit_arms fits only those and leaves the fit step to the run that finds every arm on disk."""
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
-    partial = config.run_directory / "fit.partial" / "models"
+    models = config.run_directory / "fit" / "models"
     first = _Recorder()
     summaries = run_pipeline(config, _bindings(first, client), BUDGET, through="fit", fit_arms=("with_sv",))
     assert "fit" not in summaries and len(first.fit_calls) == 1
-    assert (partial / "with_sv").is_dir() and not (partial / "snv_indel").exists()
+    assert (models / "with_sv").is_dir() and not (models / "snv_indel").exists()
     assert any(path.name.endswith("_fit_part-done") for path in config.marker_directory.iterdir())
     second = _Recorder()
     summaries = run_pipeline(config, _bindings(second, client), BUDGET, through="fit", fit_arms=("snv_indel",))
@@ -2176,19 +2176,18 @@ def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting
     other = dataclasses.replace(config, run_directory=config.run_directory.with_name("run-b"))
     restore(other.run_directory, DirectoryRemote(mirror_a))
     # Each job starts with the same upstream steps but keeps only its own arm's output.
-    shutil.rmtree(other.run_directory / "fit.partial")
+    shutil.rmtree(other.run_directory / "fit")
     run_pipeline(other, _artifact_bindings(second, client, flagged=flagged), BUDGET, through="fit", fit_arms=(ARMS[1],))
-    partial_a, partial_b = config.run_directory / "fit.partial", other.run_directory / "fit.partial"
-    assert (partial_a / KEY_FILE).read_bytes() == (partial_b / KEY_FILE).read_bytes()
+    assert (config.run_directory / "fit" / KEY_FILE).read_bytes() == (other.run_directory / "fit" / KEY_FILE).read_bytes()
     assert len(first.fit_calls) == len(second.fit_calls) == 1
     trait = config.traits[0]
-    folder = partial_b / "models" / ARMS[1] / trait
-    fitted = artifact.load_model(folder)
-    shutil.rmtree(folder)
-    artifact.save_model(folder, artifact.model_subset(fitted, tuple(reversed(fitted.model_names))))
+    folder = other.run_directory / "fit" / "models" / ARMS[1] / trait
+    fitted, record = artifact.load_model(folder), read_record(folder)
+    with Unit(folder, record["facts"]).make(**record["values"]) as again:
+        artifact.save_model(again, artifact.model_subset(fitted, tuple(reversed(fitted.model_names))))
     mirror_b = config.run_directory.with_name("mirror-b")
     push(other.run_directory, DirectoryRemote(mirror_b))
-    shutil.copytree(mirror_b / "fit.partial" / "models" / ARMS[1], mirror_a / "fit.partial" / "models" / ARMS[1])
+    shutil.copytree(mirror_b / "fit" / "models" / ARMS[1], mirror_a / "fit" / "models" / ARMS[1])
     shutil.rmtree(config.run_directory)
     restore(config.run_directory, DirectoryRemote(mirror_a))
     resumed = _Recorder(fits_before_failing=0)
@@ -2331,15 +2330,15 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
     summaries = run_pipeline(first, _artifact_bindings(recorder, client), BUDGET, through="report", fit_arms=(ARMS[0],))
     assert len(recorder.fit_calls) == 1 and {"fit", "score", "effects", "report"}.isdisjoint(summaries)
     for step in ("fit", "score", "effects"):
-        assert (first.run_directory / f"{step}.partial").is_dir() and not (first.run_directory / step).exists()
-    assert list((first.run_directory / "effects.partial" / "batches").glob("*/handoff.json"))
+        assert (first.run_directory / step / KEY_FILE).is_file() and not (first.run_directory / step / COMPLETE_FILE).exists()
+    assert list((first.run_directory / "effects" / "batches").glob("*/handoff.json"))
     assert not (first.run_directory / "report").exists()
     mirror_a, mirror_b = DirectoryRemote(root / "mirror-a"), DirectoryRemote(root / "mirror-b")
     push(first.run_directory, mirror_a)
     # The other arm's job starts from the same steps before the fit and makes its own arm's parts.
     restore(second.run_directory, mirror_a)
     for step in ("fit", "score", "effects"):
-        shutil.rmtree(second.run_directory / f"{step}.partial")
+        shutil.rmtree(second.run_directory / step)
     run_pipeline(second, _artifact_bindings(recorder, client), BUDGET, fit_arms=(ARMS[1],))
     assert len(recorder.fit_calls) == 2
 
@@ -2347,8 +2346,8 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
     single = runs("single")
     restore(single.run_directory, mirror_a)
     for step in ("score", "effects"):
-        shutil.rmtree(single.run_directory / f"{step}.partial")
-    shutil.copytree(second.run_directory / "fit.partial" / "models" / ARMS[1], single.run_directory / "fit.partial" / "models" / ARMS[1])
+        shutil.rmtree(single.run_directory / step)
+    shutil.copytree(second.run_directory / "fit" / "models" / ARMS[1], single.run_directory / "fit" / "models" / ARMS[1])
     run_pipeline(single, _artifact_bindings(recorder, client), BUDGET)
     assert len(recorder.fit_calls) == 2
     expected = _finished_outputs(single.run_directory)
@@ -2357,14 +2356,14 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
     shutil.rmtree(first.run_directory)
     restore(first.run_directory, mirror_a)
     run_pipeline(first, dataclasses.replace(_artifact_bindings(recorder, client), fit=_fail, predict=_fail), BUDGET, through="report", fit_arms=(ARMS[0],))
-    assert not (first.run_directory / "effects").exists()
+    assert not (first.run_directory / "effects" / COMPLETE_FILE).exists()
 
     # A finishing job elsewhere restores no store and no fit checkpoint, and waits while the partner has no parts.
     finishing = runs("finishing")
     restore(finishing.run_directory, mirror_a, finishing=True)
     for step in STEP_NAMES[: STEP_NAMES.index("fit")]:
         restored = sorted(path.name for path in (finishing.run_directory / step).iterdir())
-        assert restored == [COMPLETE_FILE] or step in FINISH_INPUTS
+        assert restored == [COMPLETE_FILE, KEY_FILE] or step in FINISH_INPUTS
     assert not (finishing.run_directory / RESTART_DIRECTORY).exists()
     assert adopt(finishing.run_directory, DirectoryRemote(root / "empty-mirror")) is False
     push(second.run_directory, mirror_b)
@@ -2375,7 +2374,7 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
         patched.setattr(DosageStore, "open", _fail)
         summaries = run_pipeline(finishing, unpredicting, BUDGET, through="report", finish=True)
         assert "report" in summaries and "effects" not in summaries and "export" not in summaries
-        assert not (finishing.run_directory / "effects").exists()
+        assert not (finishing.run_directory / "effects" / COMPLETE_FILE).exists()
         _assert_postfit_outputs(finishing.run_directory / "report", expected["report"])
         summaries = run_pipeline(finishing, unpredicting, BUDGET, finish=True)
         assert set(summaries) == set(STEP_NAMES)
@@ -2392,83 +2391,115 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
     with pytest.raises(ValueError, match="adopt"):
         run_pipeline(unfinished, unpredicting, BUDGET, finish=True)
     shutil.copytree(root / "mirror-b", root / "mirror-c")
-    (root / "mirror-c" / "effects.partial" / KEY_FILE).write_text("another key")
+    (root / "mirror-c" / "effects" / KEY_FILE).write_text("another key")
     with pytest.raises(ValueError, match="keyed"):
         adopt(unfinished.run_directory, DirectoryRemote(root / "mirror-c"))
     # The handoff names the arm's batches; an adopted batch damaged on the disk is adopted again whole.
-    (handoff,) = (root / "mirror-b" / "effects.partial" / "batches").glob("*/handoff.json")
+    (handoff,) = (root / "mirror-b" / "effects" / "batches").glob("*/handoff.json")
     listed = json.loads(handoff.read_text())
     assert listed["arm"] == ARMS[1]
-    assert sorted(listed["models"]) == sorted(path.stem for path in (second.run_directory / "fit.partial" / "models" / ARMS[1]).glob("*.json"))
+    assert sorted(listed["models"]) == sorted(path.name for path in (second.run_directory / "fit" / "models" / ARMS[1]).iterdir())
     assert adopt(unfinished.run_directory, mirror_b) is True
-    batch = unfinished.run_directory / "score.partial" / "batches" / listed["score"][-1]
+    batch = unfinished.run_directory / "score" / "batches" / listed["score"][-1]
     payload = next(path for path in batch.iterdir() if path.name != RECORD)
     payload.write_bytes(payload.read_bytes()[1:])
-    shutil.rmtree(unfinished.run_directory / "effects.partial" / "batches" / handoff.parent.name)
+    shutil.rmtree(unfinished.run_directory / "effects" / "batches" / handoff.parent.name)
     assert adopt(unfinished.run_directory, mirror_b) is True
-    assert payload.read_bytes() == (root / "mirror-b" / "score.partial" / "batches" / listed["score"][-1] / payload.name).read_bytes()
+    assert payload.read_bytes() == (root / "mirror-b" / "score" / "batches" / listed["score"][-1] / payload.name).read_bytes()
     shutil.rmtree(unfinished.run_directory / "cohort")
     with pytest.raises(ValueError, match="before the fit"):
         run_pipeline(unfinished, unpredicting, BUDGET, finish=True)
 
 
-def test_records_carry_the_arms_offsets_and_a_disagreement_or_their_absence_stops_the_fit(fitting) -> None:
-    """The arms' expected record offsets travel in their records, read once from the store by each arm's run."""
+def test_records_carry_the_arms_offsets_and_a_disagreement_stops_the_fit(fitting) -> None:
+    """The arms' expected record offsets travel in their models' records, read once from the store by each arm's run."""
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     bindings = _artifact_bindings(_Recorder(), client)
     run_pipeline(config, bindings, BUDGET, through="fit", fit_arms=(ARMS[0],))
-    records = sorted((config.run_directory / "fit.partial" / "models" / ARMS[0]).glob("*.json"))
+    records = sorted((config.run_directory / "fit" / "models" / ARMS[0]).glob(f"*/{RECORD}"))
     contents = [json.loads(record.read_text()) for record in records]
-    assert len(records) > 1 and all(set(content["offset_digests"]) == set(ARMS) for content in contents)
-    assert contents[0]["offset_digests"][ARMS[0]] != contents[0]["offset_digests"][ARMS[1]]
-    disagreeing = {**contents[0], "offset_digests": {arm: "another store" for arm in ARMS}}
-    records[0].write_text(json.dumps(disagreeing))
+    (offsets, *others) = [content["values"]["offset_digests"] for content in contents]
+    assert others and all(other == offsets for other in others) and set(offsets) == set(ARMS) and offsets[ARMS[0]] != offsets[ARMS[1]]
+
+    def now_with(record: Path, content: dict, digests: dict) -> None:
+        record.write_text(json.dumps({**content, "values": {**content["values"], "offset_digests": digests}}))
+
+    now_with(records[0], contents[0], dict.fromkeys(ARMS, "another store"))
     with pytest.raises(ValueError, match="disagree on the arms' record offsets"):
         run_pipeline(config, bindings, BUDGET, through="fit", fit_arms=(ARMS[0],))
     # Alike in every record, the missing arm's is compared with the store's before anything is fitted.
     for record, content in zip(records, contents):
-        record.write_text(json.dumps({**content, "offset_digests": {**content["offset_digests"], ARMS[1]: "another store"}}))
+        now_with(record, content, {**offsets, ARMS[1]: "another store"})
     with pytest.raises(ValueError, match="fitted on another store"):
         run_pipeline(config, dataclasses.replace(bindings, fit=_fail), BUDGET, through="fit")
-    for record, content in zip(records, contents):
-        content.pop("offset_digests")
-        record.write_text(json.dumps(content))
-    with pytest.raises(ValueError, match="is not of this fit"):
-        run_pipeline(config, bindings, BUDGET, finish=True)
 
 
-@pytest.mark.parametrize("damage", ["missing_directory", "missing_trait", "wrong_key", "wrong_names", "wrong_covariates", "wrong_record", "truncated_file"])
-def test_a_bad_arm_handoff_stops_before_any_fitter_is_called(fitting, damage) -> None:
+def test_a_fit_stopped_between_two_models_keeps_the_first_and_saves_only_the_second(fitting) -> None:
+    """The arm's fit leaves what it finished in its restart folder, which is emptied once every trait's models are saved."""
+    synthetic, client = fitting
+    config = WorkspaceConfig.from_mapping(synthetic.raw)
+    recorder, saved = _Recorder(), []
+
+    def fit(request: FitRequest) -> _Fitted:
+        with Unit(request.restart_dir / "models" / "0", facts({"model": 0})).make() as folder:
+            (folder / "model").write_bytes(b"finished")
+        return recorder.fit(request)
+
+    def save(folder: Path, model: _Fitted) -> None:
+        if saved:
+            raise RuntimeError("preempted")
+        saved.append(model)
+        _save_model(folder, model)
+
+    bindings = dataclasses.replace(_bindings(recorder, client), fit=fit)
+    models, restart = config.run_directory / "fit" / "models" / ARMS[0], config.run_directory / RESTART_DIRECTORY / ARMS[0]
+    with pytest.raises(RuntimeError, match="preempted"):
+        run_pipeline(config, dataclasses.replace(bindings, save_model=save), BUDGET, through="fit", fit_arms=(ARMS[0],))
+    (first,) = models.iterdir()
+    build = read_record(first)["build"]
+    assert list(restart.iterdir())
+    run_pipeline(config, bindings, BUDGET, through="fit", fit_arms=(ARMS[0],))
+    assert read_record(first)["build"] == build and all(read_record(models / trait) is not None for trait in (*config.diseases, *config.traits))
+    assert not list(restart.iterdir())
+
+
+@pytest.mark.parametrize("damage", ["missing", "another_fit_s", "cut_file"])
+def test_an_arm_that_lacks_a_model_and_has_nothing_to_go_on_from_is_not_fitted_again(fitting, damage) -> None:
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="fit", fit_arms=(ARMS[0],))
-    root = config.run_directory / "fit.partial" / "models" / ARMS[0]
-    folder, record = root / config.diseases[0], root / (config.diseases[0] + ".json")
-    if damage in ("missing_directory", "missing_trait"):
+    folder = config.run_directory / "fit" / "models" / ARMS[0] / config.diseases[0]
+    if damage == "missing":
         shutil.rmtree(folder)
-        if damage == "missing_trait":
-            record.unlink()
-    elif damage in ("wrong_key", "wrong_record", "truncated_file"):
-        content = json.loads(record.read_text())
-        if damage == "wrong_key":
-            content["fit_key"] = "other run"
-        elif damage == "wrong_record":
-            content["models"] = ["other_trait/fold0"]
-        else:
-            content["model_files"] = {"model.pickle": (folder / "model.pickle").stat().st_size + 1}
-        record.write_text(json.dumps(content))
+    elif damage == "another_fit_s":
+        record = json.loads((folder / RECORD).read_text())
+        (folder / RECORD).write_text(json.dumps({**record, "facts": {**record["facts"], "fit": "other run"}}))
     else:
-        model = _load_model(folder)
-        if damage == "wrong_names":
-            model.model_names = tuple("other/" + name for name in model.model_names)
-        else:
-            model.covariate_names = tuple(reversed(model.covariate_names))
-        (folder / "model.pickle").write_bytes(pickle.dumps(model))
+        (folder / "model.pickle").write_bytes((folder / "model.pickle").read_bytes()[:-1])
     recorder = _Recorder(fits_before_failing=0)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=rf"holds 1 of the {ARMS[0]} arm's 2 models, .*{config.diseases[0]}"):
         run_pipeline(config, _bindings(recorder, client), BUDGET, through="fit")
-    assert not recorder.fit_calls and not (config.run_directory / "fit").exists()
+    assert not recorder.fit_calls and not (config.run_directory / "fit" / COMPLETE_FILE).exists()
+
+
+@pytest.mark.parametrize("damage, why", [("names", "does not hold its trait's models"), ("covariates", "different covariate names or order")])
+def test_a_model_of_other_names_or_covariates_is_never_scored(fitting, damage, why) -> None:
+    synthetic, client = fitting
+    config = WorkspaceConfig.from_mapping(synthetic.raw)
+    bindings = _bindings(_Recorder(), client)
+    run_pipeline(config, bindings, BUDGET, through="fit")
+    folder = config.run_directory / "fit" / "models" / ARMS[0] / config.diseases[0]
+    model, record = _load_model(folder), read_record(folder)
+    if damage == "names":
+        model.model_names = tuple("other/" + name for name in model.model_names)
+    else:
+        model.covariate_names = tuple(reversed(model.covariate_names))
+    with Unit(folder, record["facts"]).make(**record["values"]) as again:
+        _save_model(again, model)
+    with pytest.raises(ValueError, match=why):
+        run_pipeline(config, bindings, BUDGET, through="score")
+    assert not (config.run_directory / "score" / COMPLETE_FILE).exists()
 
 
 @pytest.mark.parametrize("all_traits", [False, True])
@@ -2533,39 +2564,14 @@ def test_prediction_workspace_excludes_loaded_models_shared_arrays_and_results()
         _prediction_budget(dataclasses.replace(BUDGET, host_bytes=values.nbytes), cohort, [model], {"output": values})
 
 
-@pytest.mark.parametrize("damage", ["other_arm", "other_problem"])
-def test_saved_provenance_rejects_an_arm_or_training_problem_swap(fitting, damage) -> None:
+def test_one_arm_s_models_are_never_taken_for_the_other_s(fitting) -> None:
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
-    bindings = _artifact_bindings(_Recorder(), client)
-    run_pipeline(config, bindings, BUDGET, through="fit", fit_arms=(ARMS[0],))
-    root = config.run_directory / "fit.partial" / "models"
-    if damage == "other_arm":
-        shutil.copytree(root / ARMS[0], root / ARMS[1])
-    else:
-        folder = root / ARMS[0] / config.diseases[0]
-        fitted = artifact.load_model(folder)
-        shutil.rmtree(folder)
-        artifact.save_model(folder, dataclasses.replace(fitted, provenance=dataclasses.replace(fitted.provenance, problem_digest="other training rows")))
-    resumed = _Recorder(fits_before_failing=0)
-    with pytest.raises(ValueError, match="different arm offsets|different cohort or training problem"):
-        run_pipeline(config, _artifact_bindings(resumed, client), BUDGET, through="fit")
-    assert not resumed.fit_calls
-
-
-def test_a_record_s_verdict_comes_from_its_model(workspace) -> None:
-    synthetic, client = workspace
-    config = WorkspaceConfig.from_mapping(synthetic.raw)
-    run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="fit", fit_arms=(ARMS[0],))
-    root = config.run_directory / "fit.partial" / "models" / ARMS[0]
-    for record in root.glob("*.json"):
-        content = json.loads(record.read_text())
-        content.pop("acceptance")
-        record.write_text(json.dumps(content))
-    recorder = _Recorder()
-    run_pipeline(config, _bindings(recorder, client), BUDGET, through="report")
-    assert len(recorder.fit_calls) == 1
-    assert (config.run_directory / "report" / COMPLETE_FILE).is_file()
+    run_pipeline(config, _artifact_bindings(_Recorder(), client), BUDGET, through="fit", fit_arms=(ARMS[0],))
+    models = config.run_directory / "fit" / "models"
+    shutil.copytree(models / ARMS[0], models / ARMS[1])
+    with pytest.raises(RuntimeError, match="preempted"):
+        run_pipeline(config, _artifact_bindings(_Recorder(fits_before_failing=0), client), BUDGET, through="fit")
 
 
 def test_an_entirely_unscorable_fit_finishes_with_only_quarantine_rows(fitting) -> None:

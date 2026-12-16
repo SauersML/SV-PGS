@@ -347,14 +347,21 @@ def test_the_later_arm_finishes_the_run_and_a_cpu_merge_is_the_fallback(tmp_path
     assert planner.follow(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")[0][1]["svpgs-aou-r7-l2-train-1"] == "RUNNING"
     (fake / "jobs/svpgs-aou-r7-l2-train-1").write_text("FAILED")
     svpgs = fake / "gcs" / BUCKET / "svpgs"
-    (svpgs / "aou-r7-l1/run/effects.partial/batches/a1").mkdir(parents=True)
-    (svpgs / "aou-r7-l1/run/effects.partial/batches/a1/handoff.json").write_text("{}")
+    (svpgs / "aou-r7-l1/run/effects/batches/a1").mkdir(parents=True)
+    (svpgs / "aou-r7-l1/run/effects/batches/a1/handoff.json").write_text("{}")
     # aou-r7-l2's job failed without its arm's parts: the merge cannot run, and the follower says so and stops waiting.
     follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")
     assert planner.follow(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r", follower) == []
     assert "aou-r7-l2 no handoff" in follower.ended["svpgs-aou-r7-l1-train-2"][1]
-    (svpgs / "aou-r7-l2/run/effects.partial/batches/b2").mkdir(parents=True)
-    (svpgs / "aou-r7-l2/run/effects.partial/batches/b2/handoff.json").write_text("{}")
+    # A run that finished its effects step has no handoff left on the mirror, and is not waited for.
+    (svpgs / "aou-r7-l2/run/effects").mkdir(parents=True)
+    (svpgs / "aou-r7-l2/run/effects/_COMPLETE.json").write_text("{}")
+    follower = planner.Follower(plan, planner.Gcloud(BUCKET, False), cloud, "p", "r")
+    ((merge, _states),) = planner.follow(plan, planner.Gcloud(BUCKET, False), cloud, "p", "r", follower)
+    assert merge == "svpgs-aou-r7-l1-train-2" and not follower.ended
+    (svpgs / "aou-r7-l2/run/effects/_COMPLETE.json").unlink()
+    (svpgs / "aou-r7-l2/run/effects/batches/b2").mkdir(parents=True)
+    (svpgs / "aou-r7-l2/run/effects/batches/b2/handoff.json").write_text("{}")
     (svpgs / "aou-r7-l2/run/report").mkdir(parents=True)
     (svpgs / "aou-r7-l2/run/report/_COMPLETE.json").write_text("{}")
     assert planner.follow(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r") == [] and not (fake / "submitted.jsonl").exists()
@@ -372,8 +379,8 @@ def test_the_later_arm_finishes_the_run_and_a_cpu_merge_is_the_fallback(tmp_path
     chain.unlink()
     # The run that got further is the merge's RUN_ID: aou-r7-l2 adopted l1's parts and pushed both
     # arms' handoffs before its finish failed, so the merge finishes in it, not in l1.
-    (svpgs / "aou-r7-l2/run/effects.partial/batches/c3").mkdir(parents=True)
-    (svpgs / "aou-r7-l2/run/effects.partial/batches/c3/handoff.json").write_text("{}")
+    (svpgs / "aou-r7-l2/run/effects/batches/c3").mkdir(parents=True)
+    (svpgs / "aou-r7-l2/run/effects/batches/c3/handoff.json").write_text("{}")
     assert planner.follow(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r") == []
     submitted = json.loads((fake / "submitted.jsonl").read_text().splitlines()[-1])
     assert (submitted["RUN_ID"], submitted["PARTNER_RUN"], submitted["BUDGET_SLOT"]) == ("aou-r7-l2", "aou-r7-l1", "train-2")
@@ -446,7 +453,7 @@ def _arrays(path: Path, scale: float, count: int = 100_000) -> None:
 
 def test_a_model_s_effect_scale_is_read_from_a_small_part_of_its_archive(tmp_path, cloud) -> None:
     fake = _bucket(tmp_path, _repository(tmp_path / "repo")[0], "l")
-    folder = fake / "gcs" / BUCKET / "svpgs/aou-wl1/run/fit.partial/models/snv_indel/ldl_cholesterol"
+    folder = fake / "gcs" / BUCKET / "svpgs/aou-wl1/run/fit/models/snv_indel/ldl_cholesterol"
     folder.mkdir(parents=True)
 
     def scale() -> float:

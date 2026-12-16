@@ -420,7 +420,7 @@ def test_what_a_stopped_run_left_behind_is_not_kept_in_the_finished_step(workspa
             patch.setattr(module, "remove_own", stopped)
         with pytest.raises(KeyboardInterrupt):
             run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through=step)
-    assert list((config.run_directory / f"{step}.partial" / left / "chr21").iterdir())
+    assert list((config.run_directory / step / left / "chr21").iterdir())
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through=step)
     assert not list((config.run_directory / step).glob(f"{left}/*"))
 

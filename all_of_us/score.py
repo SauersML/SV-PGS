@@ -14,9 +14,9 @@ import numpy as np
 
 from all_of_us.config import ARMS
 from all_of_us.direct_sv import final_store
-from all_of_us.fit import checked_trait_model, fitted_model_directory, structural_records
+from all_of_us.fit import checked_trait_model, saved_model, structural_records
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.run import KEY_FILE, Run, StepPart, write_json
+from all_of_us.run import Run, StepPart, write_json
 from sv_pgs import held_out_comparison
 from sv_pgs._typing import F64Array
 from sv_pgs.artifact import NonFinitePredictions, model_part
@@ -115,8 +115,10 @@ def _fit_verdicts(run: Run, cohort: Cohort, unscorable: bool, arms: Sequence[str
     found: dict[str, list[str]] = {}
     for arm in arms:
         for trait_name in cohort.trait_names:
-            folder = fitted_model_directory(run, arm, trait_name)
-            verdict = json.loads(folder.with_name(folder.name + ".json").read_text(encoding="utf-8"))["acceptance"]
+            record = saved_model(run, arm, trait_name).record()
+            if record is None:
+                raise FileNotFoundError(f"the fit step holds no whole {arm} model of {trait_name}.")
+            verdict = record["values"]["acceptance"]
             codes = unscorable_codes(verdict) if unscorable else sorted({issue["code"] for issue in verdict["issues"] if issue["severity"] == "fatal"})
             if codes:
                 found.setdefault(trait_name, []).append(f"{arm} ({', '.join(codes)})")
@@ -127,7 +129,7 @@ SCORE_COLUMNS = ("linear_predictor", "genetic_mean", "structural_mean")
 """What the score step keeps of every model of each arm: posterior means, which draw nothing. ``structural_mean`` is the part of
 a ``with_sv`` model's genetic score that its structural records carry, and NaN in the other arm."""
 ARM_SCORES = "arm.json"
-"""An arm's record in the score step's partial (``arm_scores``)."""
+"""An arm's record in the score step (``arm_scores``)."""
 
 
 def batch_unit(directory: Path, step_key: str, **named: Any) -> Unit:
@@ -185,7 +187,7 @@ def _score_models(run: Run, cohort: Cohort, arm: str, traits: Sequence[int], hel
     names = [cohort.trait_names[trait] for trait in traits]
     store = opened_store(run, f"the {arm} scores of {names}")
     started = time.perf_counter()
-    models = [checked_trait_model(run, cohort, arm, trait, fitted_model_directory(run, arm, name)) for trait, name in zip(traits, names)]
+    models = [checked_trait_model(run, cohort, arm, trait, saved_model(run, arm, name).place) for trait, name in zip(traits, names)]
     for model in models:
         require_scorable(model)
     count = sum(len(model.model_names) for model in models)
@@ -223,7 +225,7 @@ def _arm_scores(run: Run, directory: Path, step_key: str, cohort: Cohort, arm: s
     scored = arm_scores(directory, step_key, arm, [cohort.trait_names[trait] for trait in traits], (cohort.store_columns.size, len(cohort.model_names)))
     plan = None if scored.record() is None else json.loads((scored.place / ARM_SCORES).read_text(encoding="utf-8"))
     if plan is None:
-        folders = [fitted_model_directory(run, arm, cohort.trait_names[trait]) for trait in traits]
+        folders = [saved_model(run, arm, cohort.trait_names[trait]).place for trait in traits]
         sizes = [sum(path.stat().st_size for path in folder.iterdir()) for folder in folders]
         batches = [[traits[position] for position in batch] for batch in score_batches(sizes, run.budget.host_bytes)]
     else:
@@ -303,7 +305,7 @@ def score_step(run: Run, directory: Path) -> dict[str, Any]:
     those with predictions that are not finite), the ``uncertified`` ones, scored like the rest, and the ``uncalibrated``
     disease models, whose logits stay NaN. A run whose fit stopped after its own arms scores those and stops too (StepPart), so
     the run that joins the arms needs no store."""
-    step_key = (directory / KEY_FILE).read_text(encoding="utf-8")
+    step_key = run.keys["score"]
     cohort = read_cohort(run)
     if "fit" in run.parts:
         arms = tuple(run.fit_arms or ARMS)

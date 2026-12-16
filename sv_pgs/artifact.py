@@ -295,9 +295,9 @@ def _staging(target: Path) -> Iterator[Path]:
 
 
 def save_model(path: str | Path, model: FittedModel) -> None:
-    """Write ``model`` to the new directory ``path``, atomically."""
+    """Write ``model`` to ``path``, a new directory or an empty one, atomically."""
     target = Path(path)
-    if target.exists():
+    if target.exists() and any(target.iterdir()):
         raise FileExistsError(f"{target} exists; a model is never overwritten.")
     arrays: dict[str, np.ndarray] = {"noise_variance": model.noise_variance, "covariate_columns": np.asarray(model.covariate_columns)}
     for index, scoring in enumerate(model.scoring):

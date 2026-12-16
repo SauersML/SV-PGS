@@ -215,7 +215,7 @@ def test_a_step_s_line_says_when_it_stopped_after_its_part_or_failed(workspace, 
     push(config.run_directory, mine)
     restore(partner.run_directory, mine)
     for step in ("fit", "score", "effects"):
-        shutil.rmtree(partner.run_directory / f"{step}.partial")
+        shutil.rmtree(partner.run_directory / step)
     run_pipeline(partner, _bindings(_Recorder(), client), BUDGET, fit_arms=("with_sv",))
     push(partner.run_directory, theirs)
     assert adopt(config.run_directory, theirs) is True

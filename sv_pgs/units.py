@@ -46,6 +46,16 @@ def read_record(place: Path) -> dict[str, Any] | None:
         return None
 
 
+def places(folder: Path) -> list[Path]:
+    """The places of the units in ``folder``, but not those under way or being removed."""
+    found = []
+    for place, folders, files in os.walk(folder):
+        folders[:] = [name for name in folders if not name.startswith(".")]
+        if RECORD in files and Path(place) != folder:
+            found.append(Path(place))
+    return found
+
+
 def sync(*paths: Path) -> None:
     """Bring each file, or each folder with all it holds, to the disk: a record written after it names nothing that a power cut takes."""
     for path in paths:

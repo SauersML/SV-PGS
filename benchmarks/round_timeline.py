@@ -59,7 +59,7 @@ STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct
 """``all_of_us.run.STEP_NAMES``, in order (tests/test_round_timeline.py checks they agree); the log's analysis does
 not import sv_pgs."""
 ARM_PARTS = ("score", "effects")
-"""``all_of_us.run.ARM_PARTS``: after an arm's partial fit, the only steps its run passes, each doing its arm's part
+"""``all_of_us.run.ARM_PARTS``: after a fit of its own arm, the only steps its run passes, each doing its arm's part
 (the report is the finishing run's)."""
 STEP = "step_"
 """A step line's phase prefix: ``step_<name>``."""

@@ -367,13 +367,10 @@ class Gcloud:
         return {path.removeprefix(f"{run}/run/").removesuffix(f"/{COMPLETE}") for path in self.matching(f"{run}/run/{within}*/{COMPLETE}")}
 
     def models(self, run: str) -> dict:
-        """The saved models a run's mirror holds, its completed fit's and its partial's (a FIT_ARMS run's own arm before its
-        merge): each model's directory under svpgs/ by (arm, trait), from one listing of their model.json."""
-        found: dict = {}
-        for path in self.matching(f"{run}/run/fit*/models/*/*/model.json"):
-            folder = path.removesuffix("/model.json")
-            found.setdefault(tuple(folder.split("/")[-2:]), []).append(folder)
-        return found
+        """The directory under svpgs/ of each model that a run's fit holds on the mirror, by (arm, trait), from one listing of their
+        model.json."""
+        folders = [path.removesuffix("/model.json") for path in self.matching(f"{run}/run/fit/models/*/*/model.json")]
+        return {tuple(folder.split("/")[-2:]): folder for folder in folders}
 
     def copy(self, source: str, target: str) -> None:
         """One object, server-side."""
@@ -1076,11 +1073,11 @@ class Follower:
                     if f"svpgs-{run}-{slot}" not in reserved and self.record(f"svpgs-{run}-{slot}") is None)
 
     def progressed(self, run: str, record: dict) -> bool:
-        """Whether the run's mirror holds restart units or partial steps written after the job's last attempt began."""
+        """Whether the run's mirror holds restart units or parts of its last steps written after the job's last attempt began."""
         events = record.get("status", {}).get("statusEvents", [])
         began = [spend.moment(event["eventTime"]).timestamp() for event in events if "to RUNNING" in event.get("description", "")]
         since = max(began) if began else spend.moment(record["createTime"]).timestamp()
-        written = [stamp for path in ("run/restart", "run/fit.partial", "run/score.partial", "run/effects.partial", f"run/{REGIONS}")
+        written = [stamp for path in ("run/restart", "run/fit", "run/score", "run/effects", f"run/{REGIONS}")
                    for _size, stamp in self.cloud.listing(f"{run}/{path}").values()]
         return any(stamp > since for stamp in written)
 
@@ -1140,18 +1137,12 @@ class Follower:
             if text is not None:
                 self.signals[name] = json.loads(text)
             else:
-                found: dict = {}
-                for run in runs:
-                    for (arm, held), folders in self.cloud.models(run["run_id"]).items():
-                        if held == name:
-                            found.setdefault(arm, []).extend(folders)
+                models = {arm: folder for run in runs for (arm, held), folder in self.cloud.models(run["run_id"]).items() if held == name}
                 arms = sorted(run["arm"] for run in runs)
-                if any(arm not in found for arm in arms):
+                if any(arm not in models for arm in arms):
                     # An arm whose fit left no model (its chain ended failed): nothing to read.
                     self.signals[name] = None
                     continue
-                # A completed fit's model, else its partial's.
-                models = {arm: min(found[arm], key=lambda folder: "/run/fit/" not in folder) for arm in arms}
                 try:
                     scales = {arm: effect_scale(self.cloud, folder) for arm, folder in models.items()}
                 except ValueError as error:
@@ -1233,9 +1224,9 @@ class Follower:
 def follow(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, follower=None) -> list:
     """Each CPU merge job not yet submitted, submitted (with --execute) only where both of its trait's fit jobs have
     ended, neither run holds the round's last step (the later arm's job finished neither) and each holds its arm's handoff
-    (effects.partial's handoff.json, written last). Its RUN_ID is the run that got further: one whose fit is complete or
-    that holds both arms' handoffs pushed its adoption, so the merge finishes in it, its partner's models being gone from a
-    completed fit's partial; otherwise the plan's order. None for a trait whose arms EB fitted no genetic signal in
+    (the effects step's handoff.json, written last). Its RUN_ID is the run that got further: one whose fit is complete or
+    that holds both arms' handoffs pushed its adoption, so the merge finishes in it: a step it has completed no longer has the
+    parts that its partner would adopt; otherwise the plan's order. None for a trait whose arms EB fitted no genetic signal in
     (``Follower.signal``, with --execute). Then the fit jobs --execute did not reach. A job it waits for is its chain
     (``Follower``): ended where it SUCCEEDED, or FAILED with no resubmission left. Returns what still waits, with why; a
     merge that can no longer run is the follower's ``ended``, not waiting."""
@@ -1255,8 +1246,8 @@ def follow(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str,
         if any(value not in ("SUCCEEDED", "FAILED", "DELETED") for value in before.values()):
             waiting.append((planned["name"], before))
             continue
-        handoffs = {run: [name for name in cloud.listing(f"{run}/run/effects.partial/batches") if name.endswith("/handoff.json")] for run in planned["runs"]}
-        missing = [run for run, found in handoffs.items() if not found]
+        handoffs = {run: [name for name in cloud.listing(f"{run}/run/effects/batches") if name.endswith("/handoff.json")] for run in planned["runs"]}
+        missing = [run for run, found in handoffs.items() if not found and "effects" not in complete[run]]
         if missing:
             why = "; ".join(f"{run} no handoff: its arm's parts are not mirrored, and its fit job ended failed" for run in missing)
             follower.ended[planned["name"]] = ("FAILED", why)

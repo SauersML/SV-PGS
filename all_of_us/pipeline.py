@@ -1,10 +1,10 @@
 """The pipeline that runs inside the All of Us workspace: imputed batches to held-out scores, one step after another (``_STEPS``).
 
-A step writes into ``<run>/<step>.partial`` and is complete once that directory, holding COMPLETE_FILE with the step's key, is
-renamed to ``<run>/<step>``. The key is a digest of the config and files the step reads, the keys of the steps before it and its
-version (STEP_VERSIONS). A rerun skips every step whose key is unchanged, resumes a partial step from what it has finished, and
-moves a step whose key changed aside as ``<step>.superseded-<key>``, but stops first where that would repeat a finished step
-that no run makes again unasked (``Step.if_finished``).
+A step is made in ``<run>/<step>``, which holds the step's key from its start (KEY_FILE) and is complete once it holds COMPLETE_FILE,
+written last. The key is a digest of the config and files the step reads, the keys of the steps before it and its version
+(STEP_VERSIONS). A rerun skips every complete step whose key is unchanged, goes on with one that was begun under its key, and moves
+a step whose key changed aside as ``<step>.superseded-<key>``, but stops first where that would repeat a finished step that no run
+makes again unasked (``Step.if_finished``).
 
 Every output is derived from participants and stays in the workspace: nothing is sent anywhere, and moving a staged file out is a
 person's action. Progress shows only as empty marker files named by step and event."""
@@ -50,7 +50,7 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import bytes_digest
 from sv_pgs.output_tables import EXPORTABLE_FILE, exportable_tables
 from sv_pgs.phase_timer import timing
-from sv_pgs.units import sync
+from sv_pgs.units import places, sync
 
 LOGGER = logging.getLogger(__name__)
 
@@ -103,11 +103,11 @@ def _stop_before_repeating(run: Run, step: Step) -> None:
             continue
         root = run.config.run_directory
         for place in (root, *sorted(root.glob(f"{REGIONS_DIRECTORY}/*"))):
-            finished, begun = place / kept.name, place / f"{kept.name}.partial"
-            if (finished / COMPLETE_FILE).is_file():
-                held = f"{finished} holds a finished {kept.name} ({_finished_as(_record_versions(finished))})"
-            elif saved := len({path.with_suffix("") for path in begun.glob("models/*/*")}):
-                held = f"{begun} holds an unfinished {kept.name} with {saved} saved models (one an arm and trait)"
+            there = place / kept.name
+            if (there / COMPLETE_FILE).is_file():
+                held = f"{there} holds a finished {kept.name} ({_finished_as(_record_versions(there))})"
+            elif saved := len(places(there / "models")):
+                held = f"{there} holds an unfinished {kept.name} with {saved} saved models (one an arm and trait)"
             else:
                 continue
             raise RuntimeError(f"{held}, which this run would make again: {_why_again(run, step)}. {kept.if_finished(run.config)}")
@@ -121,49 +121,37 @@ def _run_step(run: Run, step: Step) -> dict[str, Any]:
     # Every run keys every step, a completed one too, so a resumed run's start pays each step's input identities
     # (``each``): ``timing: <step>_key`` gives what each one cost.
     started = time.perf_counter()
-    key = step_key(step, run.config, run.keys)
+    key = run.keys[step.name] = step_key(step, run.config, run.keys)
     timing(f"{step.name}_key", time.perf_counter() - started)
-    root = run.config.run_directory
-    final = root / step.name
-    if (final / COMPLETE_FILE).is_file():
-        record = json.loads((final / COMPLETE_FILE).read_text(encoding="utf-8"))
-        if record["key"] == key:
-            # A completed fit was checked when its partial was finalized (below); checking it again here would load
-            # every saved model on each later pass, which a resumed score or effects step must not do.
-            run.keys[step.name] = key
-            write_marker(run.config, step.name, "skipped")
-            timing(f"step_{step.name}", time.perf_counter() - started, state="reused")
-            return dict(record["summary"])
-        if run.finish and STEP_NAMES.index(step.name) < STEP_NAMES.index("fit"):
-            raise ValueError(f"{step.name} is complete here under another key, and a finishing run makes no step before the fit.")
-        _stop_before_repeating(run, step)
-        set_aside(final, record["key"])
-    elif final.exists():
-        raise RuntimeError(f"{final} exists without {COMPLETE_FILE}, so this driver did not write it; move it away first.")
-    elif run.finish and STEP_NAMES.index(step.name) < STEP_NAMES.index("fit"):
+    place = run.output(step.name)
+    held = (place / KEY_FILE).read_text(encoding="utf-8") if (place / KEY_FILE).is_file() else None
+    finished = (place / COMPLETE_FILE).is_file()
+    if finished and held == key:
+        write_marker(run.config, step.name, "skipped")
+        timing(f"step_{step.name}", time.perf_counter() - started, state="reused")
+        return run.summary(step.name)
+    if run.finish and STEP_NAMES.index(step.name) < STEP_NAMES.index("fit"):
         raise ValueError(
-            f"{step.name} is not complete here, and a finishing run makes no step before the fit: restore it first "
-            "(run-mirror restore --finishing)."
+            f"{step.name} is {'complete here under another key' if finished else 'not complete here'}, and a finishing run makes no "
+            "step before the fit: restore it first (run-mirror restore --finishing)."
         )
-    partial = root / f"{step.name}.partial"
-    if partial.exists():
-        written_key = (partial / KEY_FILE).read_text(encoding="utf-8") if (partial / KEY_FILE).is_file() else "unkeyed"
-        if written_key != key and run.finish and step.name in ("fit", *ARM_PARTS):
+    if held is None and place.exists() and any(place.iterdir()):
+        raise RuntimeError(f"{place} exists without {KEY_FILE}, so this driver did not write it; move it away first.")
+    if held is not None and held != key:
+        if run.finish and not finished and step.name in ("fit", *ARM_PARTS):
             raise ValueError(
-                f"the {step.name} parts here are keyed {written_key[:16]}, not {key[:16]}: the arms' runs ran other code "
+                f"the {step.name} parts here are keyed {held[:16]}, not {key[:16]}: the arms' runs ran other code "
                 "or config than this finishing run, which makes none of them."
             )
-        if written_key != key:
-            _stop_before_repeating(run, step)
-            set_aside(partial, written_key)
-    partial.mkdir(parents=True, exist_ok=True)
-    (partial / KEY_FILE).write_text(key, encoding="utf-8")
+        _stop_before_repeating(run, step)
+        set_aside(place, held)
+    if held != key:
+        place.mkdir(parents=True, exist_ok=True)
+        (place / KEY_FILE).write_text(key, encoding="utf-8")
     write_marker(run.config, step.name, "started")
     try:
-        summary = step.body(run, partial)
+        summary = step.body(run, place)
     except StepPart:
-        # The steps after this one key their parts by it (ARM_PARTS), as they would key their whole steps.
-        run.keys[step.name] = key
         run.parts.add(step.name)
         write_marker(run.config, step.name, "part-done")
         timing(f"step_{step.name}", time.perf_counter() - started, state="part")
@@ -172,10 +160,8 @@ def _run_step(run: Run, step: Step) -> dict[str, Any]:
         write_marker(run.config, step.name, f"failed-{type(error).__name__}")
         timing(f"step_{step.name}", time.perf_counter() - started, state="failed")
         raise
-    sync(partial)
-    write_json(partial / COMPLETE_FILE, {"key": key, "versions": step_versions(step, run.config), "summary": summary, "finished": utc()})
-    os.rename(partial, final)
-    run.keys[step.name] = key
+    sync(place)
+    write_json(place / COMPLETE_FILE, {"key": key, "versions": step_versions(step, run.config), "summary": summary, "finished": utc()})
     write_marker(run.config, step.name, "completed")
     timing(f"step_{step.name}", time.perf_counter() - started, state="computed")
     return summary
@@ -242,7 +228,7 @@ their keys (``all_of_us.mirror.restore``'s ``finishing``)."""
 
 def _steps(run: Run, steps: Sequence[Step], through: str | None, label: str) -> dict[str, dict[str, Any]]:
     """Run ``steps`` in order for ``run``, through ``through`` when given. A step stopped after its part (StepPart) ends the
-    run there, except that after a partial fit the steps of ARM_PARTS do their own parts, skipping the report even
+    run there, except that after a part of the fit the steps of ARM_PARTS do their own parts, skipping the report even
     when it is ``through`` so each arm leaves its effects and handoff. The run's opened store is closed at the end,
     however it ends."""
     summaries = {}

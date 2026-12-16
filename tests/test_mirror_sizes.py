@@ -26,8 +26,8 @@ def _whole_genome_run(run: str, date: str, final_crc: str = "final==") -> list[d
         (f"{run}/run/direct_sv/{COMPLETE_FILE}", 1, "c=="),
         (f"{run}/run/direct_sv/store/dosage/half0/chr1/c/0", 500 * 10**9, final_crc),
         (f"{run}/run/direct_sv/measurement_model.npz", 10**6, "d=="),
-        (f"{run}/run/fit.partial/_KEY", 1, "e=="),
-        (f"{run}/run/fit.partial/models/with_sv/trait/arrays.npz", 2 * 10**9, "f=="),
+        (f"{run}/run/fit/_KEY", 1, "e=="),
+        (f"{run}/run/fit/models/with_sv/trait/arrays.npz", 2 * 10**9, "f=="),
         (f"{run}/env.tar", 5 * 10**9, "g=="),
         (f"{run}/source/pyproject.toml", 10**3, "h=="),
         (f"{run}/launcher/train-1/batch.log", 10**6, "i=="),
@@ -47,7 +47,7 @@ def test_each_run_is_sized_by_part_and_a_store_several_runs_hold_is_named_once()
     objects = _whole_genome_run("hypertension", "2026-10-19") + _whole_genome_run("asthma", "2026-09-20")
     # A run whose direct_sv store differs, and one with only a store step partway: neither shares a payload.
     objects += _whole_genome_run("gout", "2026-10-19", final_crc="other==")
-    objects += [_object("ldl/run/store.partial/_KEY", 1, "k==", "2026-10-18"), _object("ldl/run/store.partial/store/dosage/half0/chr1/c/0", 7 * 10**9, "l==", "2026-10-18")]
+    objects += [_object("ldl/run/store/_KEY", 1, "k==", "2026-10-18"), _object("ldl/run/store/store/dosage/half0/chr1/c/0", 7 * 10**9, "l==", "2026-10-18")]
     text = mirror_sizes.report(objects, 0.02, datetime.date(2026, 10, 20))
     rows = {line.split()[0]: line.split() for line in text.splitlines()[1:5]}
     # idle days, TB, $/month, then restored, linked stores, partial, staged, logs, and the completed steps
@@ -67,7 +67,7 @@ def test_each_run_is_sized_by_part_and_a_store_several_runs_hold_is_named_once()
 def test_a_base_mirror_is_named_with_the_runs_it_carries_and_flagged_once_it_holds_no_completed_step() -> None:
     """A run whose mirror a base carries steps for names it under run/.bases/ (mirror.Base.reference)."""
     named = lambda run, base: _object(f"{run}/run/.bases/workspace/svpgs/{base}/run", 0, "AAAAAA==", "2026-10-19")
-    objects = _whole_genome_run("hypertension", "2026-10-19") + [_object("ldl/run/fit.partial/_KEY", 1, "k==", "2026-10-19")]
+    objects = _whole_genome_run("hypertension", "2026-10-19") + [_object("ldl/run/fit/_KEY", 1, "k==", "2026-10-19")]
     objects += [named("ldl", "hypertension"), named("gout", "hypertension"), named("asthma", "pruned")]
     text = mirror_sizes.report(objects, 0.02, datetime.date(2026, 10, 20))
     assert text.split("base mirrors that carry other runs' completed steps (keep each while those runs are kept):\n")[1].splitlines() == [

@@ -30,6 +30,20 @@ def _write(path: Path, content: str | bytes) -> Path:
     return path
 
 
+def _complete(place: Path, key: str) -> None:
+    """Mark the step at ``place`` complete under ``key``."""
+    _write(place / KEY_FILE, key)
+    _write(place / COMPLETE_FILE, json.dumps({"key": key}))
+
+
+def _model(run: Path, arm: str, payload: bytes = b"model") -> Path:
+    """The fit step's saved model of ``arm`` for one trait (``all_of_us.fit.saved_model``)."""
+    unit = Unit(run / "fit" / "models" / arm / "asthma", facts({"fit": "fitkey", "arm": arm, "trait": "asthma"}))
+    with unit.make(refusals=[]) as folder:
+        _write(folder / "model.pickle", payload)
+    return unit.place
+
+
 STAGE0, MODEL = "with_sv/model0/stage0", "with_sv/models/0"
 """Two units of an arm's restart folder: Stage 0 of a group being fitted, and a finished model."""
 
@@ -60,21 +74,18 @@ def _followed(root: Path) -> dict[str, bytes]:
 
 
 def _run(root: Path) -> Path:
-    """A run directory with two completed steps, a superseded one, the fit step's partial (scratch, a saved model with
-    its record and a saved model without one yet)
-    and what a stopped fit goes on from: Stage 0, a finished model and a unit still being made."""
+    """A run directory with two completed steps, a superseded one, the fit step begun (scratch, a saved model and one still
+    being saved) and what a stopped fit goes on from: Stage 0, a finished model and a unit still being made."""
     _write(root / "samples" / "samples.json", "{}")
-    _write(root / "samples" / COMPLETE_FILE, '{"key": "a"}')
+    _complete(root / "samples", "a")
     _write(root / "store" / "store" / "chunk" / "0", np.arange(64, dtype=np.uint8).tobytes())
-    _write(root / "store" / COMPLETE_FILE, '{"key": "b"}')
+    _complete(root / "store", "b")
     (root / "store" / "calibration").mkdir()
-    _write(root / "store.superseded-0123" / COMPLETE_FILE, '{"key": "old"}')
-    partial = root / "fit.partial"
-    _write(partial / KEY_FILE, "fitkey")
-    _write(partial / "work" / "with_sv" / "scratch" / "state.npz", b"scratch")
-    _write(partial / "models" / "snv_indel" / "asthma" / "model.pickle", b"model")
-    _write(partial / "models" / "snv_indel" / "asthma.json", '{"fit_key": "fitkey"}')
-    _write(partial / "models" / "snv_indel" / "gout" / "model.pickle", b"unrecorded")
+    _complete(root / "store.superseded-0123", "old")
+    _write(root / "fit" / KEY_FILE, "fitkey")
+    _write(root / "fit" / "work" / "with_sv" / "scratch" / "state.npz", b"scratch")
+    _model(root, "snv_indel")
+    _write(root / "fit" / "models" / "snv_indel" / ".gout.unfinished" / "model.pickle", b"half")
     _unit(root, STAGE0)
     _unit(root, MODEL)
     _write(root / "restart" / "with_sv" / "model0" / ".band.unfinished" / "within.f32", b"half")
@@ -88,38 +99,35 @@ def test_a_restore_brings_back_completed_steps_and_the_fit_s_durable_progress_on
     restore(restored, remote)
     expected = {
         name: content for name, content in _tree(run).items()
-        if not name.startswith("store.superseded")
-        and "/." not in name and "/gout/" not in name and "/work/" not in name
+        if not name.startswith("store.superseded") and "/." not in name and "/work/" not in name
     }
     assert {name for name in expected if name.startswith("restart/")} == {
         f"restart/{unit}/{name}" for unit in (STAGE0, MODEL) for name in (RECORD, "ld/gram.f32", "statistics.npz")
     }
-    record = "fit.partial/models/snv_indel/asthma.json"
-    expected[record] = (json.dumps({"fit_key": "fitkey", "model_files": {"model.pickle": len(b"model")}}, indent=2, sort_keys=True) + "\n").encode()
-    assert _tree(restored) == expected
+    assert _tree(restored) == expected and f"fit/models/snv_indel/asthma/{RECORD}" in expected
     assert (restored / "store" / "calibration").is_dir()
 
 
-def test_store_shards_push_their_converted_chromosomes_into_one_partial_and_a_restore_takes_each_whole_one(tmp_path: Path) -> None:
+def test_store_shards_push_their_converted_chromosomes_into_one_step_and_a_restore_takes_each_whole_one(tmp_path: Path) -> None:
     """Each converted chromosome is a unit: its store arrays and its fill, reported and calibration files, its record
     chromosomes/<chromosome>.json last. chr1's files are not chr10's, and a chromosome without its record, or a batch's
     decoded codes, stays behind."""
     remote = DirectoryRemote(tmp_path / "mirror")
     shards = []
     for shard, chromosomes in enumerate((["chr1"], ["chr10", "chr2"])):
-        partial = tmp_path / f"shard{shard}" / "store.partial"
-        _write(partial / KEY_FILE, "storekey")
+        step = tmp_path / f"shard{shard}" / "store"
+        _write(step / KEY_FILE, "storekey")
         for chromosome in chromosomes:
-            _write(partial / "store" / "dosage" / "half0" / chromosome / "shard0", chromosome.encode())
-            _write(partial / "store" / "stats" / "half0" / chromosome / "sum_code" / "values", b"sums")
-            _write(partial / "store" / "variants" / chromosome / "position" / "values", b"positions")
-            _write(partial / "store" / "loci" / chromosome / "tr_start" / "values", b"loci")
+            _write(step / "store" / "dosage" / "half0" / chromosome / "shard0", chromosome.encode())
+            _write(step / "store" / "stats" / "half0" / chromosome / "sum_code" / "values", b"sums")
+            _write(step / "store" / "variants" / chromosome / "position" / "values", b"positions")
+            _write(step / "store" / "loci" / chromosome / "tr_start" / "values", b"loci")
             for directory in ("fill", "reported"):
-                _write(partial / directory / f"{chromosome}.npy", chromosome.encode())
-            _write(partial / "calibration" / f"{chromosome}.npz", b"pairs")
-            _write(partial / "batches" / chromosome / "batch0.codes.npy", b"decoded")
-        _write(partial / "chromosomes" / f"{chromosomes[0]}.json", "{}")
-        shards.append(partial.parent)
+                _write(step / directory / f"{chromosome}.npy", chromosome.encode())
+            _write(step / "calibration" / f"{chromosome}.npz", b"pairs")
+            _write(step / "batches" / chromosome / "batch0.codes.npy", b"decoded")
+        _write(step / "chromosomes" / f"{chromosomes[0]}.json", "{}")
+        shards.append(step.parent)
     for shard in shards:
         push(shard, remote)
     push(shards[0], remote)
@@ -130,7 +138,7 @@ def test_store_shards_push_their_converted_chromosomes_into_one_partial_and_a_re
         if "/batches/" not in name and "chr2" not in name
     }
     assert _tree(restored) == expected
-    assert {"store.partial/store/dosage/half0/chr1/shard0", "store.partial/store/dosage/half0/chr10/shard0"} <= set(expected)
+    assert {"store/store/dosage/half0/chr1/shard0", "store/store/dosage/half0/chr10/shard0"} <= set(expected)
 
 
 def test_a_step_made_again_under_another_key_drops_its_stale_mirrored_copy(tmp_path: Path) -> None:
@@ -139,36 +147,35 @@ def test_a_step_made_again_under_another_key_drops_its_stale_mirrored_copy(tmp_p
     push(run, remote)
     # The driver sets the completed store aside and makes it again: the mirror must not restore the old one over it.
     (run / "store").rename(run / "store.superseded-b")
-    _write(run / "store.partial" / KEY_FILE, "newstore")
+    _write(run / "store" / KEY_FILE, "newstore")
     push(run, remote)
     restored = tmp_path / "restored"
     restore(restored, remote)
-    assert not (restored / "store").exists() and (restored / "store.partial" / KEY_FILE).read_text() == "newstore"
+    assert _tree(restored / "store") == {KEY_FILE: b"newstore"}
 
 
-def test_a_push_sends_only_what_changed_and_a_finished_step_drops_its_partial(tmp_path: Path) -> None:
+def test_a_push_sends_only_what_changed_and_a_step_that_ends_keeps_what_the_mirror_has_of_it(tmp_path: Path) -> None:
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
-    remote = DirectoryRemote(mirror)
+    remote = _Recording(mirror)
     push(run, remote)
     pushed = {path: path.stat().st_mtime_ns for path in mirror.rglob("*") if path.is_file()}
+    remote.sent.clear()
     push(run, remote)
     assert {path: path.stat().st_mtime_ns for path in mirror.rglob("*") if path.is_file()} == pushed
-    # The fit finishes: the driver renames its partial into place, and the mirror keeps the step instead.
-    (run / "fit.partial").rename(run / "fit")
-    _write(run / "fit" / COMPLETE_FILE, '{"key": "c"}')
+    shutil.rmtree(run / "fit" / "work")
+    shutil.rmtree(run / "fit" / "models" / "snv_indel" / ".gout.unfinished")
+    _complete(run / "fit", "fitkey")
     push(run, remote)
-    assert not (mirror / "fit.partial").exists() and (mirror / "fit" / COMPLETE_FILE).is_file()
+    assert _tree(mirror / "fit") == _tree(run / "fit") and remote.sent == []
 
 
-def test_a_partial_under_another_key_replaces_the_mirrored_one(tmp_path: Path) -> None:
+def test_a_begun_step_of_another_key_replaces_the_mirrored_one(tmp_path: Path) -> None:
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
-    remote = DirectoryRemote(mirror)
-    push(run, remote)
-    _write(run / "fit.partial" / KEY_FILE, "newkey")
-    (run / "fit.partial" / "models" / "snv_indel" / "asthma.json").unlink()
-    push(run, remote)
-    assert (mirror / "fit.partial" / KEY_FILE).read_text() == "newkey"
-    assert not (mirror / "fit.partial" / "models" / "snv_indel" / "asthma.json").exists()
+    push(run, DirectoryRemote(mirror))
+    _write(run / "fit" / KEY_FILE, "newkey")
+    shutil.rmtree(run / "fit" / "models")
+    push(run, DirectoryRemote(mirror))
+    assert _tree(mirror / "fit") == {KEY_FILE: b"newkey"}
 
 
 def test_an_interrupted_push_is_never_restored_and_a_restore_keeps_what_the_disk_holds(tmp_path: Path) -> None:
@@ -180,7 +187,7 @@ def test_an_interrupted_push_is_never_restored_and_a_restore_keeps_what_the_disk
     restored = tmp_path / "restored"
     _write(restored / "samples" / COMPLETE_FILE, "local")
     restore(restored, remote)
-    assert not (restored / "store").exists()
+    assert _tree(restored / "store") == {KEY_FILE: b"b"}
     assert (restored / "samples" / COMPLETE_FILE).read_text() == "local"
     assert not list(restored.glob("*.restoring"))
 
@@ -225,9 +232,9 @@ def test_a_push_killed_in_the_middle_goes_on_where_it_stopped(tmp_path: Path, un
         prefix = "store"
         for name, content in shards.items():
             _write(run / prefix / name, content)
-        _write(run / prefix / COMPLETE_FILE, '{"key": "b"}')
+        _complete(run / prefix, "b")
     elif unit == "chromosome":
-        prefix = "store.partial"
+        prefix = "store"
         for name, content in {**shards, KEY_FILE: b"b", "chromosomes/chr21.json": b"{}"}.items():
             _write(run / prefix / name, content)
     else:
@@ -260,18 +267,17 @@ def test_a_push_killed_in_the_middle_goes_on_where_it_stopped(tmp_path: Path, un
     assert again.sent == []
 
 
-def test_a_step_made_again_under_another_key_sends_only_the_files_that_differ(tmp_path: Path) -> None:
+def test_a_complete_step_of_another_key_leaves_nothing_of_the_first_on_the_mirror(tmp_path: Path) -> None:
     run, mirror = tmp_path / "run", tmp_path / "mirror"
     for shard in range(3):
         _write(run / "store" / "store" / str(shard), bytes([shard]) * 100)
-    _write(run / "store" / COMPLETE_FILE, '{"key": "b"}')
+    _complete(run / "store", "b")
     push(run, DirectoryRemote(mirror))
     _write(run / "store" / "store" / "1", b"y" * 100)
     (run / "store" / "store" / "2").unlink()
-    _write(run / "store" / COMPLETE_FILE, '{"key": "c"}')
-    remote = _Recording(mirror)
-    push(run, remote)
-    assert remote.sent == ["store/store/1"]
+    _complete(run / "store", "c")
+    push(run, DirectoryRemote(mirror))
+    assert _tree(mirror / "store") == _tree(run / "store")
     restore(tmp_path / "restored", DirectoryRemote(mirror))
     assert _tree(tmp_path / "restored" / "store") == _tree(run / "store")
 
@@ -305,7 +311,7 @@ def _stores(root: Path, steps: tuple[str, ...]) -> Path:
         _write(root / step / "store" / "chunk" / "0", bytes([position]) * 16)
         (root / step / "store" / "loci").mkdir()
         _write(root / step / "summary.json", "{}")
-        _write(root / step / COMPLETE_FILE, f'{{"key": "{step}"}}')
+        _complete(root / step, step)
     return root
 
 
@@ -474,7 +480,7 @@ def test_a_restore_pools_gcs_objects_from_the_run_and_its_bases(tmp_path: Path, 
     base_run = _stores(tmp_path / "base-run", ("store", "measurement"))
     own_run = tmp_path / "own-run"
     _write(own_run / "cohort" / "cohort.npz", b"cohort")
-    _write(own_run / "cohort" / COMPLETE_FILE, '{"key": "cohort"}')
+    _complete(own_run / "cohort", "cohort")
     local, carried = DirectoryRemote(tmp_path / "own-mirror"), DirectoryRemote(tmp_path / "base-mirror")
     push(own_run, local)
     push(base_run, carried)
@@ -502,7 +508,7 @@ def _pieced_run(root: Path) -> Path:
     rng = np.random.default_rng(5)
     for chromosome, size in (("chr1", 350), ("chr2", 1000), ("chr22", 60)):
         _write(root / "store" / "store" / "dosage" / "half0" / chromosome / "c" / "0" / "0", rng.integers(0, 256, size, dtype=np.uint8).tobytes())
-    _write(root / "store" / COMPLETE_FILE, '{"key": "b"}')
+    _complete(root / "store", "b")
     return root
 
 
@@ -701,24 +707,19 @@ def test_a_restore_keeps_the_digest_of_every_byte_it_wrote_so_the_store_digest_r
         content_identity.tree_digest(restored / "store" / "store" / "chunk")
 
 
-def test_a_saved_model_marker_does_not_hide_a_missing_companion(tmp_path: Path) -> None:
+def test_a_saved_model_s_record_does_not_hide_a_missing_file(tmp_path: Path) -> None:
+    run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
+    push(run, DirectoryRemote(mirror))
+    (mirror / "fit" / "models" / "snv_indel" / "asthma" / "model.pickle").unlink()
+    push(run, DirectoryRemote(mirror))
+    assert _tree(mirror / "fit" / "models" / "snv_indel" / "asthma") == _tree(run / "fit" / "models" / "snv_indel" / "asthma")
+
+
+def test_a_replacement_model_loses_its_old_record_until_its_upload_finishes(tmp_path: Path) -> None:
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     remote = DirectoryRemote(mirror)
     push(run, remote)
-    payload = mirror / "fit.partial" / "models" / "snv_indel" / "asthma" / "model.pickle"
-    payload.unlink()
-    push(run, remote)
-    assert payload.read_bytes() == b"model"
-    marker = json.loads((payload.parent.with_suffix(".json")).read_text())
-    assert marker["fit_key"] == "fitkey" and marker["model_files"] == {"model.pickle": len(b"model")}
-
-
-def test_a_replacement_model_loses_its_old_marker_until_its_upload_finishes(tmp_path: Path) -> None:
-    run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
-    remote = DirectoryRemote(mirror)
-    push(run, remote)
-    model = run / "fit.partial" / "models" / "snv_indel" / "asthma"
-    _write(model / "model.pickle", b"replacement model")
+    model = _model(run, "snv_indel", b"replacement model")
 
     class InterruptedUpload(DirectoryRemote):
         def upload(self, path, name):
@@ -730,18 +731,9 @@ def test_a_replacement_model_loses_its_old_marker_until_its_upload_finishes(tmp_
         push(run, InterruptedUpload(mirror))
     restored = tmp_path / "restored"
     restore(restored, remote)
-    assert not (restored / "fit.partial" / "models" / "snv_indel" / "asthma").exists()
+    assert not (restored / model.relative_to(run)).exists()
     push(run, remote)
-    assert (mirror / "fit.partial" / "models" / "snv_indel" / "asthma.json").is_file()
-
-
-def test_an_arm_record_from_another_fit_key_is_not_pushed(tmp_path: Path) -> None:
-    run = _run(tmp_path / "run")
-    record = run / "fit.partial" / "models" / "snv_indel" / "asthma.json"
-    record.write_text(json.dumps({"fit_key": "another fit"}))
-    with pytest.raises(PushIncomplete, match="different fit key") as refused:
-        push(run, DirectoryRemote(tmp_path / "mirror"))
-    assert isinstance(refused.value.__cause__, ValueError)
+    assert _tree(mirror / model.relative_to(run)) == _tree(model)
 
 
 def test_a_completed_step_marker_does_not_hide_a_missing_payload(tmp_path: Path) -> None:
@@ -760,9 +752,9 @@ def _base(tmp_path: Path) -> tuple[Path, Base]:
     store payload), pushed to its mirror; and the base as another run names it."""
     run = _stores(tmp_path / "base", ("store", "measurement"))
     _write(run / "samples" / "samples.json", "{}")
-    _write(run / "samples" / COMPLETE_FILE, '{"key": "samples"}')
+    _complete(run / "samples", "samples")
     _write(run / "fit" / "models.json", "{}")
-    _write(run / "fit" / COMPLETE_FILE, '{"key": "basefit"}')
+    _complete(run / "fit", "basefit")
     mirror = tmp_path / "base-mirror"
     push(run, DirectoryRemote(mirror))
     return run, Base(DirectoryRemote(mirror), "gs://ops/svpgs/base/run", mirror)
@@ -779,10 +771,10 @@ def test_a_base_carries_the_steps_before_the_fit_that_a_run_s_mirror_lacks_and_i
     assert not (run / "measurement" / "store").is_symlink() and (run / "measurement" / "store" / "loci").is_dir()
     assert _followed(run) == {name: content for name, content in _tree(base_run).items() if not name.startswith("fit/")}
     # The run's own work goes to its own mirror; the steps the base carries do not, and the mirror names the base.
-    _write(run / "fit.partial" / KEY_FILE, "fitkey")
+    _write(run / "fit" / KEY_FILE, "fitkey")
     push(run, remote, bases=[base])
     push(run, remote, bases=[base])
-    assert set(_tree(tmp_path / "mirror")) == {f"fit.partial/{KEY_FILE}", ".bases/ops/svpgs/base/run"}
+    assert set(_tree(tmp_path / "mirror")) == {f"fit/{KEY_FILE}", ".bases/ops/svpgs/base/run"}
     assert {path: path.stat().st_mtime_ns for path in (tmp_path / "base-mirror").rglob("*")} == written
     # The next job's new disk is filled the same way.
     again = tmp_path / "again"
@@ -793,16 +785,16 @@ def test_a_base_carries_the_steps_before_the_fit_that_a_run_s_mirror_lacks_and_i
 def test_a_run_s_own_steps_come_before_a_base_s_and_a_step_made_as_the_base_holds_it_is_the_base_s(tmp_path: Path) -> None:
     _base_run, base = _base(tmp_path)
     remote, mirror = DirectoryRemote(tmp_path / "mirror"), tmp_path / "mirror"
-    # This run's measurement was made under another key (another cohort), and its store is partway (a fan-out).
+    # This run's measurement was made under another key (another cohort), and its store is begun (a fan-out).
     run = _stores(tmp_path / "run", ("measurement",))
-    _write(run / "measurement" / COMPLETE_FILE, '{"key": "other cohort"}')
-    _write(run / "store.partial" / KEY_FILE, "storekey")
+    _complete(run / "measurement", "other cohort")
+    _write(run / "store" / KEY_FILE, "storekey")
     push(run, remote, bases=[base])
     assert (mirror / "measurement" / COMPLETE_FILE).read_text() == '{"key": "other cohort"}'
     restored = tmp_path / "restored"
     restore(restored, remote, None, bases=[base])
     assert (restored / "measurement" / COMPLETE_FILE).read_text() == '{"key": "other cohort"}'
-    assert (restored / "store.partial" / KEY_FILE).read_text() == "storekey" and not (restored / "store").exists()
+    assert _tree(restored / "store") == {KEY_FILE: b"storekey"}
     assert (restored / "samples" / COMPLETE_FILE).read_text() == '{"key": "samples"}'
     # Made again as the base holds it, the step is the base's: this mirror's stale copy is removed, not sent again.
     shutil.rmtree(run / "measurement")
@@ -838,7 +830,7 @@ def test_a_run_reads_the_bases_its_mirror_names_and_those_each_base_names(tmp_pa
     opened = {name: Base(DirectoryRemote(tmp_path / name), f"gs://ops/svpgs/{name}/run", tmp_path / name) for name in ("s", "a", "r")}
     open_base = lambda url: opened[url.split("/")[-2]]
     store = _stores(tmp_path / "store-run", ("store",))
-    _write(store / "samples" / COMPLETE_FILE, '{"key": "samples"}')
+    _complete(store / "samples", "samples")
     push(store, opened["s"].remote)
     first = tmp_path / "first-run"
     restore(first, opened["a"].remote, None, bases=bases_of(opened["a"].url, opened["a"].remote, [opened["s"].url], open_base))
@@ -925,7 +917,7 @@ def test_a_unit_whose_upload_is_refused_holds_back_neither_the_finished_models_n
     assert sent.index(f"restart/{MODEL}/ld/gram.f32") < next(index for index, name in enumerate(sent) if "/stage0/" in name)
     assert (mirror / "restart" / MODEL / RECORD).is_file() and not (mirror / "restart" / STAGE0 / RECORD).exists()
     assert (mirror / "store" / COMPLETE_FILE).is_file()
-    assert (mirror / "fit.partial" / "models" / "snv_indel" / "asthma.json").is_file()
+    assert (mirror / "fit" / "models" / "snv_indel" / "asthma" / RECORD).is_file()
     push(run, DirectoryRemote(mirror))
     restore(tmp_path / "restored", DirectoryRemote(mirror))
     assert _here(tmp_path / "restored", STAGE0) and _here(tmp_path / "restored", MODEL)
@@ -1013,17 +1005,17 @@ def test_a_region_s_restart_units_mirror_in_its_directory(tmp_path: Path) -> Non
 
 
 def test_a_direct_sv_chromosome_is_restored_only_with_its_rows(tmp_path: Path) -> None:
-    partial = tmp_path / "run" / "direct_sv.partial"
-    _write(partial / KEY_FILE, "directkey")
+    step = tmp_path / "run" / "direct_sv"
+    _write(step / KEY_FILE, "directkey")
     for chromosome in ("chr1", "chr2"):
-        _write(partial / "store" / "dosage" / "half0" / chromosome / "shard0", chromosome.encode())
-        _write(partial / "chromosomes" / f"{chromosome}.json", "{}")
-    _write(partial / "rows" / "chr1.npz", b"rows")
+        _write(step / "store" / "dosage" / "half0" / chromosome / "shard0", chromosome.encode())
+        _write(step / "chromosomes" / f"{chromosome}.json", "{}")
+    _write(step / "rows" / "chr1.npz", b"rows")
     remote = DirectoryRemote(tmp_path / "mirror")
     push(tmp_path / "run", remote)
-    # chr2's rows did not reach the mirror (a mirror before it carried them): chr2 is made again, never restored half.
+    # chr2 has no rows: it is made again, never restored half.
     restore(tmp_path / "restored", remote)
-    restored = tmp_path / "restored" / "direct_sv.partial"
+    restored = tmp_path / "restored" / "direct_sv"
     assert (restored / "rows" / "chr1.npz").read_bytes() == b"rows" and (restored / "chromosomes" / "chr1.json").is_file()
     assert not (restored / "chromosomes" / "chr2.json").exists() and not (restored / "store" / "dosage" / "half0" / "chr2").exists()
 
@@ -1033,13 +1025,13 @@ def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: 
     vouch there for the old step's files; the next push sends the new step whole."""
     run, mirror = tmp_path / "run", tmp_path / "mirror"
     _write(run / "report" / "a.tsv", "old")
-    _write(run / "report" / COMPLETE_FILE, '{"key": "old"}')
+    _complete(run / "report", "old")
 
     class Replacing(DirectoryRemote):
         def sizes(self, prefix: str) -> dict[str, int]:
             if prefix == "report/":
                 _write(run / "report" / "b.tsv", "new")
-                _write(run / "report" / COMPLETE_FILE, '{"key": "new"}')
+                _complete(run / "report", "new")
             return super().sizes(prefix)
 
     push(run, Replacing(mirror))
@@ -1057,14 +1049,14 @@ def test_a_step_made_again_under_its_own_key_keeps_its_mirrored_copy(tmp_path: P
     _write(run / "samples" / COMPLETE_FILE, '{"key": "a", "finished": "later"}')
     push(run, remote)
     assert (mirror / "samples" / COMPLETE_FILE).read_bytes() == pushed
-    # A partial under the completed step's own key leaves the mirrored step; one under another key does not.
+    # A begun step of the completed one's own key leaves the mirrored step; one of another key does not.
     other = tmp_path / "other"
-    _write(other / "store.partial" / KEY_FILE, "b")
+    _write(other / "store" / KEY_FILE, "b")
     push(other, remote)
     assert (mirror / "store" / COMPLETE_FILE).is_file()
-    _write(other / "store.partial" / KEY_FILE, "newstore")
+    _write(other / "store" / KEY_FILE, "newstore")
     push(other, remote)
-    assert not (mirror / "store").exists()
+    assert _tree(mirror / "store") == {KEY_FILE: b"newstore"}
 
 
 def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(tmp_path: Path, monkeypatch) -> None:
@@ -1133,34 +1125,32 @@ def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(t
 
 
 def test_a_released_unit_stays_on_the_mirror_while_what_replaced_it_moves_during_the_push(tmp_path: Path) -> None:
-    """The fit ends while its last push runs: its finished model leaves the restart folder and its step is renamed before either is
-    sent. That push removes nothing, and the next one sends the step and removes what was released."""
+    """The fit ends while its last push runs: its finished model leaves the restart folder before it is sent. That push removes
+    nothing, and the next one sends the step's record and removes what was released."""
     run, mirror = tmp_path / "run", tmp_path / "mirror"
     _unit(run, STAGE0)
     push(run, DirectoryRemote(mirror))
     _unit(run, MODEL)
     discard(run / "restart" / STAGE0)
-    _write(run / "fit.partial" / KEY_FILE, "fitkey")
-    _write(run / "fit.partial" / "models" / "with_sv" / "asthma" / "model.pickle", b"model")
-    _write(run / "fit.partial" / "models" / "with_sv" / "asthma.json", '{"fit_key": "fitkey"}')
+    _write(run / "fit" / KEY_FILE, "fitkey")
+    _model(run, "with_sv")
 
     class Ending(DirectoryRemote):
         def upload(self, path: Path, name: str) -> None:
             if name.startswith(f"restart/{MODEL}/"):
                 discard(run / "restart" / MODEL)
-            elif name.startswith("fit.partial/models/"):
-                _write(run / "fit.partial" / COMPLETE_FILE, '{"key": "fitkey"}')
-                (run / "fit.partial").rename(run / "fit")
+            elif name.startswith("fit/models/"):
+                _complete(run / "fit", "fitkey")
             super().upload(path, name)
 
     push(run, Ending(mirror))
     restore(tmp_path / "between", DirectoryRemote(mirror))
-    assert _here(tmp_path / "between", STAGE0) and not (tmp_path / "between" / "fit").exists()
+    assert _here(tmp_path / "between", STAGE0) and not (tmp_path / "between" / "fit" / COMPLETE_FILE).exists()
     push(run, DirectoryRemote(mirror))
     assert (mirror / "fit" / COMPLETE_FILE).is_file() and not DirectoryRemote(mirror).sizes("restart/")
 
 
-@pytest.mark.parametrize("refused", [f"restart/{MODEL}/", "fit.partial/models/"])
+@pytest.mark.parametrize("refused", [f"restart/{MODEL}/", "fit/models/"])
 def test_a_released_unit_stays_on_the_mirror_while_anything_else_is_not_pushed(tmp_path: Path, refused: str) -> None:
     """A group's Stage 0 is released once its models are kept, and an arm's models once each trait's is saved in the fit step: while
     what replaced a unit is refused, the mirror keeps the unit."""
@@ -1168,9 +1158,8 @@ def test_a_released_unit_stays_on_the_mirror_while_anything_else_is_not_pushed(t
     _unit(run, STAGE0)
     push(run, DirectoryRemote(mirror))
     _unit(run, MODEL)
-    _write(run / "fit.partial" / KEY_FILE, "fitkey")
-    _write(run / "fit.partial" / "models" / "with_sv" / "asthma" / "model.pickle", b"model")
-    _write(run / "fit.partial" / "models" / "with_sv" / "asthma.json", '{"fit_key": "fitkey"}')
+    _write(run / "fit" / KEY_FILE, "fitkey")
+    _model(run, "with_sv")
     discard(run / "restart" / STAGE0)
 
     class Refusing(DirectoryRemote):
