@@ -238,7 +238,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     streamed source's to its tolerance."""
     from sv_pgs import compute_budget, dual_solve, stage2_wiring, store_block_source
     from sv_pgs.device_plan import ShardedDualSource
-    from sv_pgs.full_data_fit import block_grams, covariate_residual_variance, fit_full_data, stage0_lattice
+    from sv_pgs.full_data_fit import covariate_residual_variance, fit_full_data, stage0_lattice
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
     from sv_pgs.scale_mixture_ep import scale_mixture_prior
     from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _store
@@ -297,8 +297,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     means = []
     for source in (streamed, sharded):
         gaussian = dual_solve.DualGaussian(
-            source=source, training=np.ones((_TRAINING, 1)), targets=targets[training, None], offsets=np.zeros((_TRAINING, 1)),
-            covariates=covariates, grams=block_grams(statistics), probe_count=_DRAWS, seed=11, probe_sample_indices=training,
+            source=source, training=np.ones((_TRAINING, 1)), targets=targets[training, None], covariates=covariates,
         )
         fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
         means.append(fit.member_mean[:, 0])
