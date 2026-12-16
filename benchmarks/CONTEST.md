@@ -40,6 +40,7 @@ Not run, and therefore not beaten: BOLT-LMM, REGENIE, Quickdraws, SBayesR of GCT
 The simulated traits come from the family of SV-PGS's own prior, so the contest has a second part in which nothing is simulated (`expression.py`): the expression of each gene of chromosome 22 in the 730 people of MAGE, from the records within 1 Mb of its transcription start.
 
 - A gene is held out in one fifth of the people, about 146, and trained on the rest. Genes take the five fifths in turn.
+- Fifty genes are compared: in each fifth, the ten whose Ensembl ids come first. All 419 would take weeks of computing. They were named before any score was looked at; four of them had been fitted before to find errors and times.
 - Covariates are MAGE's own 66: sex, 5 components of ancestry and 60 factors of expression.
 - The genetic value is unknown. The main measure is `r2`, the outcome's. The main comparison is the paired difference from SV-PGS, averaged over the genes tested on the same fifth of the people, with a 95% t interval over the five fifths. The fifths share training people, so this interval is still somewhat too narrow.
 - Genes that may belong to the set kept for a last confirmation are left out.
@@ -72,7 +73,8 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 
 The time limit is two hours for one fit at 10,000 training people, on 8 cores. A method that fails, reaches the time limit or is not run is reported as such and never as beaten. The main comparison shows how many pairs of fits it rests on. A fit of SV-PGS that fails or does not finish leaves no pair, which would flatter SV-PGS, so every such scenario counts as lost, and SV-PGS is not called better over all scenarios while there is one.
 
-## What the times do and do not say
+## What the numbers do and do not say
 
 - SV-PGS compiles its kernels in its first fit. That fit is made on a tiny cohort, its seconds are printed, and they are not in the table.
+- With 10,000 people and one chromosome, SBayesRC's sampler often drops every record in its first rounds and never takes one up again. Its score is then the same for everyone. On the tuning traits where that happened, other seeds helped in 5 of 33 tries and lower thresholds in none of 22. Its accuracy at this size says little about large studies.
 - gVAMP is built as its authors build it, with the C++ library's debug checks, and without the AVX-512 code that the machines here lack. Its time says nothing about how fast it can be.
