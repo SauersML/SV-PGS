@@ -1338,9 +1338,7 @@ class StrataSites:
 
 def strata_complexity_legend(directory: Path, chromosomes: Sequence[str]) -> tuple[str, ...] | None:
     """The store's one legend for the sidecar's ``cx``: None where every chromosome's ``cx`` is numeric, else the sorted
-    levels of every chromosome's together. A legend per chromosome either failed the finished store's read (a legend
-    that changes at a chromosome) or, where one chromosome's ``cx`` alone held a non-numeric token, cast every later
-    chromosome's numbers to that legend's codes beside the earlier ones' values."""
+    levels of every chromosome's together."""
     columns = [
         pd.read_csv(directory / f"{chromosome}.strata.tsv.gz", sep="\t", comment=None, skiprows=1, header=None,
                     names=_strata_names(directory / f"{chromosome}.strata.tsv.gz"), usecols=["cx"], keep_default_na=False)["cx"]
@@ -1757,8 +1755,8 @@ def store_group_first(bubble: NDArray, positions: NDArray, classes: NDArray, rec
     ``store_converter.overlap_group_first`` groups bench-sim's: a locus's SNVs join a group only through a bubble or a
     shared position, so a locus spans no more records than its repeat holds."""
     tr_class = np.asarray(classes) == VARIANT_CLASSES.index(VariantClass.STR_VNTR_REPEAT)
-    # A TR-class record outside every repeat interval (typed by its SVTYPE or ALT token) has no locus: NO_LOCUS, a valid
-    # non-negative id, grouped every such record of a chromosome into one span past any block cap.
+    # A TR-class record outside every repeat interval (typed by its SVTYPE or ALT token) stands in no locus group; NO_LOCUS, a
+    # valid id, would make all of a chromosome's one span.
     locus_groups = np.where(tr_class & (np.asarray(record_locus) != NO_LOCUS), np.asarray(record_locus).astype(np.int64), -1)
     return unbreakable_group_first(bubble, positions, locus_groups)
 
@@ -2168,8 +2166,7 @@ def _store_step(run: _Run, directory: Path) -> dict[str, Any]:
         (directory / subdirectory).mkdir(exist_ok=True)
     repeats = read_tandem_repeats(config.tandem_repeats)
     genes = read_gene_annotation(config.gene_annotation)
-    # Every store chromosome must be in both by the store's own spelling: a chr-less file (Ensembl's "21") converted
-    # every chromosome with no TR loci, no gene and a NaN TSS distance, in silence.
+    # Both must name the store's chromosomes as it does: from one that writes "21" no record would have a locus or a gene.
     for name, table in (("tandem_repeats", repeats), ("gene_annotation", genes)):
         absent = [chromosome for chromosome in config.chromosomes if chromosome not in table]
         if absent:
@@ -2311,8 +2308,7 @@ def rewrite_recalibrated_store(
                     scales[start:stop, :half_groups] if measurement == "imputed_dosage" else None,
                     np.load(fill_directory / f"{chromosome}.npy"), codec=codec, budget=budget,
                 )
-    # A resumed measurement step rewrites into the same partial directory, so a copy an interrupted attempt left is
-    # overwritten (copytree raised FileExistsError on every resume).
+    # A resumed step writes over the copy that an interrupted attempt left.
     if (source_root / IDENTITY_FILE).exists():
         shutil.copy2(source_root / IDENTITY_FILE, target_root / IDENTITY_FILE)
     shutil.copytree(source_root / "variants", target_root / "variants", dirs_exist_ok=True)
