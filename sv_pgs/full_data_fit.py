@@ -43,7 +43,7 @@ from sv_pgs.device_plan import block_devices, native_blocks
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
-from sv_pgs.dual_solve import DualGaussian, DualModels, StreamedDualSource, _host, certified_block_cg, column_squares, mean_right_hand_side
+from sv_pgs.dual_solve import DualGaussian, DualModels, _host, certified_block_cg, column_squares, mean_right_hand_side
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
@@ -118,15 +118,14 @@ def block_grams(
     """Stage 0's projected Grams, R_b within each block and R_{b,b+1} between neighbours (zero across a chromosome's
     end), as the stored float32 arrays themselves: memory-mapped views, no copy. A model's metric W = training /
     sigma^2 enters as ``scale = 1 / noise``; every model of a fit shares the arrays through
-    ``dataclasses.replace(grams, scale=...)``, and ``marginal_variances`` promotes one window at a time to float64.
+    ``dataclasses.replace(grams, scale=...)``.
     (Building float64 copies per model and refresh held about 12 GB of each kind per model at p = 466k and ran
     e2e-scale's chr22 fit out of host memory at 45 GB.)
 
     With ``working_bytes`` the blocks are cut into parts no wider than the data's LD reaches (``ld_extent``) and
     whose leave-block-out windows fit the budget (``window_width`` on ``array_module``): a window of three whole Stage 0
     blocks is sized only by Stage 0's budget (256 GB of float64 working set at bench-sim's 28k-column blocks), not by
-    the fit's, and its cost, |W|^3 per window, is set by its width. The dual solver and the
-    marginal variances must be given the same partition."""
+    the fit's, and its cost, |W|^3 per window, is set by its width."""
     ld = statistics.ld
     blocks = tuple(np.asarray(ld.block(block_index).reduced_columns, dtype=np.int64) for block_index in range(ld.block_count))
     within = tuple(ld.block(block_index).projected_gram for block_index in range(ld.block_count))
@@ -229,7 +228,6 @@ class FitCertificate:
       (their ratio taken as the sweeps' contraction), against ``draw_tolerance`` = 1 / K, i.e. at most 1 / (2K) nats;
       ``noise_gain``: the noise update's evidence gain there, or for a binary model an estimate of the gain its site updates
       have left, which can be several times too low (``SiteAscent``);
-    - ``mean_error``: always 0, since the sweeps solve no linear system whose error it would hold;
     - ``effective_effects``: p_eff = sum_j omega_j v_j;
     - ``outer_iterations``, ``halvings`` and ``unresolved``: accepted outer steps, refused trials, and those refused for
       having no fixed point, whose reasons ``refusals`` keeps; ``outer_history``: each model's decrement plus remaining
@@ -248,7 +246,6 @@ class FitCertificate:
     mean_move: F64Array
     draw_tolerance: F64Array
     noise_gain: F64Array
-    mean_error: F64Array
     effective_effects: F64Array
     outer_iterations: I64Array
     halvings: I64Array
@@ -266,8 +263,8 @@ class FitCertificate:
     # is False for every fit this package can produce, so the outer steps' decisions charge the fixed points' own
     # error along them as zero (the oracles' perturbation probes are not wired yet); its docstring says a
     # caller must then treat the result as uncertified. The name says what the outer loop did establish, so no reader
-    # has to know that rule to avoid overclaiming. None where a route does not record it.
-    outer_criterion_met: BoolArray | None = None
+    # has to know that rule to avoid overclaiming.
+    outer_criterion_met: BoolArray
     # The certificate's binding to the state the fit returns (``fit_full_data``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
     # decrement and prediction move are withheld (NaN) and its criterion is unmet; ``budget_unresolved``: the mode
@@ -277,48 +274,40 @@ class FitCertificate:
     # ``mixture_components``: the components of the returned mixture, whose largest mean move and noise gain the
     # fixed-point terms report; ``mixture_settled``: whether the model's mode search settled under the whole-budget
     # rule (``_mode_mixture``: its K orders tried, the last admitted one moving nothing, or a continuation of such a
-    # search that stood), what a later fit seeded from this one may keep (``warm_seeds.seeds_from_model``: a model
-    # saved without this term settled under the earlier first-quiet-order rule, which is no settled search now);
-    # ``state_digest``: models x 32 uint8, the SHA-256 of the returned state (``state_digest``). None where a route
-    # does not record them, which an artifact refuses.
-    restored_best: BoolArray | None = None
-    budget_unresolved: I64Array | None = None
-    mixture_components: I64Array | None = None
-    mixture_settled: BoolArray | None = None
-    state_digest: np.ndarray | None = None
+    # search that stood), what a later fit seeded from this one may keep (``warm_seeds.seeds_from_model``);
+    # ``state_digest``: models x 32 uint8, the SHA-256 of the returned state (``state_digest``).
+    restored_best: BoolArray
+    budget_unresolved: I64Array
+    mixture_components: I64Array
+    mixture_settled: BoolArray
+    state_digest: np.ndarray
     # What a met criterion does not say, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
     # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
     # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
     # that nothing says what they would gain; how many stand there after their release was taken back; and how far, in
     # nats, a stage ended below an earlier place of its own, 0 where none did.
-    open_stages: I64Array | None = None
-    penalty_weights: I64Array | None = None
-    never_tried: I64Array | None = None
-    refused_releases: I64Array | None = None
-    fell: F64Array | None = None
+    open_stages: I64Array
+    penalty_weights: I64Array
+    never_tried: I64Array
+    refused_releases: I64Array
+    fell: F64Array
     # Per model, the far field the fit left out of its likelihood: 0 on every route, since each reads the samples' own
     # fields (the band route corrects the far field from them; its size is logged, ``_GramMeanField.far_field``).
-    far_field: F64Array | None = None
-    # Per model, the far-field scale a fit on the band alone would have measured into its likelihood: 0, since no route
-    # leaves the far field out; ``model_acceptance`` refuses an artifact that reports one.
-    far_field_scale: F64Array | None = None
-    far_field_scale_error: F64Array | None = None
+    far_field: F64Array
 
 
 @dataclass(frozen=True)
 class FullDataFit:
     gaussian: DualGaussian
-    site_precision: F64Array
-    site_shift: F64Array
     hyperparameters: tuple[MixtureHyperparameters, ...]
     noise_variance: F64Array
     certificate: FitCertificate
     # Each member's q_j by its pseudo-likelihood (omega, shift) and its mean, and the covariate coefficients at the
     # fixed point.
-    member_mean: F64Array | None = None
-    member_shift: F64Array | None = None
-    member_omega: F64Array | None = None
-    covariate_coefficients: F64Array | None = None
+    member_mean: F64Array
+    member_shift: F64Array
+    member_omega: F64Array
+    covariate_coefficients: F64Array
     working_bytes: int = 0
     # The mean-field mixture's components (``fit_full_data``): each fixed point's (shift, omega), members x models, omega
     # in the component's own metric; each scorer's draw picks a component from the weights
@@ -557,11 +546,11 @@ def _relative_solve(
 
 
 def _member_solve(
-    group_solve: Callable[[F64Array, float], F64Array], ties: TieGroups, member_precision: F64Array, algebraic: bool = False
+    group_solve: Callable[[F64Array, float], F64Array], ties: TieGroups, member_precision: F64Array
 ) -> Callable[[F64Array, float], F64Array]:
     """Sigma R over the tie members from the solver's over the groups (``tie_members``): Sigma_members = C + W Sigma_groups W',
     with W the members' signed shares and C their covariance given their groups' sums."""
-    split = MemberSplit(ties, member_precision, algebraic)
+    split = MemberSplit(ties, member_precision)
     weight = split.weight[:, None]
 
     def solve(right: F64Array, relative_tolerance: float) -> F64Array:
@@ -819,7 +808,6 @@ class _FullDataMeanField:
         self.effective = np.full(model_count, float(count))
         self.mean_move = np.full(model_count, np.inf)
         self.noise_gain = np.full(model_count, np.inf)
-        self.mean_error = np.zeros(model_count)
         self.elbo = np.full(model_count, -np.inf)
         self.refusals: list[str] = []
         self.refreshes = 0
@@ -1565,9 +1553,8 @@ class _FullDataMeanField:
         columns = np.arange(self.model_count) if only is None else np.array([only])
         group_precision = np.full((self.ties.group_count, self.model_count), np.inf)
         group_shift = np.zeros_like(group_precision)
-        # A linear response's sites, not a Gaussian's: the members' elimination needs no sign (``MemberSplit``).
         group_precision[:, columns], group_shift[:, columns] = group_sites(
-            self.ties, site_precision[:, columns], site_shift[:, columns], algebraic=True,
+            self.ties, site_precision[:, columns], site_shift[:, columns],
         )
         self._sync()
         started, passes = time.perf_counter(), self.gaussian.count.passes
@@ -1785,7 +1772,7 @@ class _FullDataMeanField:
         # shared solver when they are asked, so no old device factor belongs to a point an outer state keeps.
         reached: list[float] = []
         solve = _member_solve(
-            _relative_solve(self.gaussian, model, group_variance, lambda: self._ensure(state, model), self._solve_starts, reached), self.ties, tau, algebraic=True,
+            _relative_solve(self.gaussian, model, group_variance, lambda: self._ensure(state, model), self._solve_starts, reached), self.ties, tau,
         )
         noise_solve: tuple[F64Array, float] | None = None
 
@@ -1836,7 +1823,7 @@ class _FullDataMeanField:
 
         posterior = GaussianPosterior(cavity_response=cavity_response, reached=lambda: max(reached, default=0.0))
         if self.solver_band is not None:
-            split = MemberSplit(self.ties, tau, algebraic=True)
+            split = MemberSplit(self.ties, tau)
 
             def curvature(mean_by_x: F64Array, variance_by_x: F64Array, relative_tolerance: float) -> F64Array:
                 try:
@@ -2380,8 +2367,6 @@ def _searched_fit(
     noise = np.sum(mixture.weights * np.array(mixture.component_noises), axis=0)
     covariate_coefficients = np.column_stack([fixed_points.covariate_coefficients(model, mixture.mean[:, model]) for model in range(model_count)])
     far_field = np.zeros(model_count)
-    far_field_scale = np.zeros(model_count)
-    far_field_scale_error = np.zeros(model_count)
     if gram_route:
         far_field = np.array([fixed_points.far_field(model, mixture.mean[:, model]) for model in range(model_count)])
         log(f"gram space: far-field variance ratio {', '.join(f'{value:.3g}' for value in far_field)} (chance LD beyond the band, per unit noise)")
@@ -2397,8 +2382,6 @@ def _searched_fit(
     ])
     return FullDataFit(
         gaussian=gaussian,
-        site_precision=fixed_points.site_precision,
-        site_shift=fixed_points.site_shift,
         member_mean=mixture.mean,
         member_components=mixture.components,
         binary_components=mixture.binaries,
@@ -2421,7 +2404,6 @@ def _searched_fit(
             mean_move=mixture.mean_move,
             draw_tolerance=np.full(gaussian.model_count, 1.0 / draw_count),
             noise_gain=mixture.noise_gain,
-            mean_error=fixed_points.mean_error,
             effective_effects=fixed_points.effective,
             outer_iterations=np.array([fit.iterations for fit in fits], dtype=np.int64),
             halvings=np.array([fit.halvings for fit in fits], dtype=np.int64),
@@ -2444,8 +2426,6 @@ def _searched_fit(
             refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),
             fell=np.array([course.fell for course in courses], dtype=np.float64),
             far_field=far_field,
-            far_field_scale=far_field_scale,
-            far_field_scale_error=far_field_scale_error,
         ),
     )
 
@@ -2788,7 +2768,6 @@ def scoring_models(
     binary model's anchor_c - loading_c b_k in the metric of the draw's own component c (``BinaryComponent``), as
     loading_c S tile."""
     ties = TieGroups.from_tie_map(statistics.tie_map)
-    assert fit.member_mean is not None and fit.member_shift is not None and fit.member_omega is not None and fit.covariate_coefficients is not None
     mean, alpha = fit.member_mean, fit.covariate_coefficients
     class_index = np.asarray(prior.class_index, dtype=np.int64)
     models = []

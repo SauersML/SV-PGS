@@ -22,7 +22,7 @@ from all_of_us.people import Cohort, read_cohort
 from all_of_us.run import KEY_FILE, Run, StepPart, remove_own, write_json
 from sv_pgs import fit_model
 from sv_pgs._typing import BoolArray, F64Array
-from sv_pgs.artifact import CERTIFICATE_STATUS, cohort_digest, model_subset, sites_digest
+from sv_pgs.artifact import cohort_digest, model_subset, sites_digest
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
@@ -222,7 +222,7 @@ def _offset_digests(store: DosageStore, reliability: F64Array) -> dict[str, str]
 def _endings(fitted: Any) -> dict[str, list[Any]]:
     """Per model of a trait's fit, whether it converged and, beside that, how many of its stages ended without meeting their
     criterion, its penalty weights and how many were never tried."""
-    return {term: np.asarray(fitted.certificate[term]).tolist() for term in (CERTIFICATE_STATUS, "open_stages", "penalty_weights", "never_tried")}
+    return {term: np.asarray(fitted.certificate[term]).tolist() for term in ("outer_criterion_met", "open_stages", "penalty_weights", "never_tried")}
 
 
 def _recorded_model(
@@ -241,7 +241,7 @@ def _recorded_model(
         "fitted_records": [int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
         **_endings(fitted),
         "refusals": [str(refusal) for refusal in fitted.refusals],
-        "acceptance": acceptance(fitted),
+        "acceptance": acceptance(fitted.certificate, fitted.refusals),
         "offset_digests": dict(offsets),
     }
     if checked != record:
@@ -295,14 +295,14 @@ def _seed_compatible(metadata: Mapping[str, Any], name: str, people: str) -> boo
 
 def _saved_models(patterns: Sequence[str], sites: str, arm: str, trait_name: str) -> dict[str, Mapping[str, Any]]:
     """The model.json, by folder, of each saved model ``patterns`` name for this arm and trait that indexes the store's
-    sites (``sites``) and holds a mean-field model; the log says why another starts no fit."""
+    sites (``sites``); the log says why another starts no fit."""
     found: dict[str, Mapping[str, Any]] = {}
     for pattern in patterns:
         for folder in sorted(glob.glob(pattern.replace("{arm}", glob.escape(arm)).replace("{trait}", glob.escape(trait_name)))):
             try:
                 metadata = json.loads((Path(folder) / "model.json").read_text(encoding="utf-8"))
-                if metadata["provenance"]["sites_digest"] != sites or "product_mixture" not in metadata["draw_laws"]:
-                    raise ValueError("another store's sites, or no mean-field model")
+                if metadata["provenance"]["sites_digest"] != sites:
+                    raise ValueError("another store's sites")
             except (OSError, ValueError, KeyError, TypeError) as error:
                 LOGGER.info("workspace pipeline: %s starts no fit (%s)", folder, error)
                 continue
@@ -416,7 +416,7 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any]:
         "arms": {
             arm: {
                 "models": sum(len(record["models"]) for record in by_trait.values()),
-                "outer_criterion_met": sum(sum(record[CERTIFICATE_STATUS]) for record in by_trait.values()),
+                "outer_criterion_met": sum(sum(record["outer_criterion_met"]) for record in by_trait.values()),
                 "refusals": sum(len(record["refusals"]) for record in by_trait.values()),
                 "uncertified": [name for name in cohort.trait_names if not by_trait[name]["acceptance"]["accepted"]],
             }
