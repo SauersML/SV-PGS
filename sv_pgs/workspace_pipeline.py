@@ -275,7 +275,7 @@ CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tup
     ("a list of names", _are_texts, tuple, ("chromosomes", "diseases", "traits", "export")),
     (*_column_names("research", "sequencing"), ("crosswalk_columns",)),
     (*_column_names("first", "second", "kinship"), ("relatedness_columns",)),
-    ("a list of saved-model path patterns over {arm} and {trait}", _are_texts, tuple, ("warm_start_models", "mode_seed_models")),
+    ("a list of saved-model path patterns over {arm} and {trait}", _are_texts, tuple, ("mode_seed_models",)),
     ("'raw' or 'zstd'", lambda value: value in ("raw", "zstd"), _unchanged, ("codec",)),
     ("gaussian_working or bernoulli", lambda value: value in ("gaussian_working", "bernoulli"), _unchanged, ("disease_likelihood",)),
     ("a genome build's name", _is_text, _unchanged, ("genome_build",)),
@@ -430,13 +430,10 @@ class WorkspaceConfig:
     locus_panel: str | None = None
     """A panel of genome windows (benchmarks/bench_real/locus_panel.json's format) whose genetic variance the effects step reports
     per trait, arm and class (``locus_variance``), or None."""
-    warm_start_models: tuple[str, ...] = ()
-    """Earlier fits' saved models, as ``glob`` patterns over ``{arm}`` and ``{trait}``: each model's empirical Bayes starts from the
-    best of them (``_warm_seeds``). They are in the fit's key, since another start can end at another optimum. Name runs that
-    no longer change, or a restarted fit can find another start."""
     mode_seed_models: tuple[str, ...] = ()
-    """Saved models whose mode mixtures start every fit's mode search (``_mode_seeds``), as patterns that each name their arm.
-    Needs ``mode_orders``; in the fit's key."""
+    """Saved models whose mode mixtures start every fit's mode search (``_mode_seeds``), as ``glob`` patterns over ``{arm}`` and
+    ``{trait}`` that each name their arm. Needs ``mode_orders``; in the fit's key. Name runs that no longer change, or a
+    restarted fit can find another start."""
     mode_orders: int | None = None
     """The random orders of every fit's mode search after its seeds' components and the ridge start, 0 to fit_model.DRAW_COUNT.
     None: the whole-budget search of DRAW_COUNT orders. In the fit's key."""
@@ -3217,16 +3214,6 @@ def _checked_records(run: _Run, directory: Path, cohort: _Cohort, key: str, prob
     return records
 
 
-def _seed_rank(metadata: Mapping[str, Any], problem: str, offsets: str, modified: float) -> tuple:
-    """A saved model's rank as a seed (``_warm_seeds``), best last: the same records' reliabilities (the same arm and
-    filters), the same fitting problem, an accepted fit, then the newer."""
-    provenance = metadata["provenance"]
-    return (
-        provenance.get("offset_digest") == offsets, provenance.get("problem_digest") == problem,
-        bool(metadata.get("acceptance", {}).get("accepted", False)), modified,
-    )
-
-
 def _request_people(request: FitRequest, model: int) -> str:
     """The digest of model ``model``'s training research IDs in ``request`` (``artifact.cohort_digest``)."""
     return cohort_digest([research_id for research_id, kept in zip(request.research_ids, request.training[:, model]) if kept])
@@ -3255,11 +3242,6 @@ def _saved_models(patterns: Sequence[str], sites: str, arm: str, trait_name: str
     return found
 
 
-def _seed_reader(run: _Run) -> Callable[[str], Mapping[str, Seed]]:
-    """``read_seeds`` of a folder, read once."""
-    return functools.cache(lambda folder: read_seeds(folder, run.budget.working_bytes, run.budget.host_bytes // 2, run.budget.cpu_threads))
-
-
 def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[tuple[Seed, ...], ...] | None:
     """Each of ``request``'s models' mode seeds (``warm_seeds.start_components``), or None where none is configured: from every
     readable saved model that ``WorkspaceConfig.mode_seed_models`` names on this store's sites, in path order, its model of the
@@ -3269,7 +3251,8 @@ def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequ
     sites = sites_digest(store.root)
     modes: list[list[Seed]] = [[] for _name in request.model_names]
     for trait, trait_name in enumerate(cohort.trait_names):
-        folders, read = _saved_models(run.config.mode_seed_models, sites, arm, trait_name), _seed_reader(run)
+        folders = _saved_models(run.config.mode_seed_models, sites, arm, trait_name)
+        read = functools.cache(lambda folder: read_seeds(folder, run.budget.working_bytes, run.budget.host_bytes // 2, run.budget.cpu_threads))
         used: dict[str, None] = {}
         for model in cohort.trait_models(trait).tolist():
             name, people = request.model_names[model], _request_people(request, model)
@@ -3281,36 +3264,6 @@ def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequ
                     used[folder] = None
         LOGGER.info("workspace pipeline: the %s fit of %s starts its mode search from %d saved models: %s", arm, trait_name, len(used), ", ".join(used))
     return tuple(tuple(entry) for entry in modes)
-
-
-def _warm_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[Seed | None, ...] | None:
-    """Each of ``request``'s models' start from the saved models that ``WorkspaceConfig.warm_start_models`` names for this
-    ``arm``, or None where none is configured: the best (``_seed_rank``) on this store's sites that holds a model of the same
-    name trained on the same people alone (``_seed_compatible``); without one a model starts cold, and an unreadable one is
-    passed over. A pattern can start an arm from the other's models, but then part of the arms' difference is the starts' and
-    not the data's."""
-    if not run.config.warm_start_models:
-        return None
-    sites = sites_digest(store.root)
-    problem = fit_model.request_problem(request)
-    offsets = fit_model.offset_digest(request.log_variance_offset)
-    seeds: list[Seed | None] = [None] * len(request.model_names)
-    for trait, trait_name in enumerate(cohort.trait_names):
-        candidates, read = _saved_models(run.config.warm_start_models, sites, arm, trait_name), _seed_reader(run)
-        ranked = sorted(
-            candidates, key=lambda folder: _seed_rank(candidates[folder], problem, offsets, (Path(folder) / "model.json").stat().st_mtime), reverse=True,
-        )
-        for model in cohort.trait_models(trait).tolist():
-            name, people = request.model_names[model], _request_people(request, model)
-            compatible = [folder for folder in ranked if _seed_compatible(candidates[folder], name, people)]
-            seed = seeds[model] = next((read(folder)[name] for folder in compatible if name in read(folder)), None)
-            if seed is None:
-                LOGGER.info("workspace pipeline: no warm seed for the %s fit of %s among %d candidates (%d trained on its training people alone)",
-                            arm, name, len(candidates), len(compatible))
-            else:
-                LOGGER.info("workspace pipeline: the %s fit of %s starts from %s (%d candidates, %d trained on its training people alone)",
-                            arm, name, seed.source, len(candidates), len(compatible))
-    return tuple(seeds)
 
 
 def fit_budget(config: WorkspaceConfig, budget: ComputeBudget) -> ComputeBudget:
@@ -3325,8 +3278,7 @@ def fit_budget(config: WorkspaceConfig, budget: ComputeBudget) -> ComputeBudget:
 
 
 def _arm_request(run: _Run, cohort: _Cohort, store: DosageStore, reliability: F64Array, arm: str, work: Path) -> FitRequest:
-    """One arm's fit of every trait's models, with their starts from earlier fits where configured (``_warm_seeds``,
-    ``_mode_seeds``). Both arms have the same models in the same order and the same seed, so each group's probes and draws are
+    """One arm's fit of every trait's models, with their mode seeds where configured (``_mode_seeds``). Both arms have the same models in the same order and the same seed, so each group's probes and draws are
     common random numbers across the arms where the models' layouts permit it."""
     config = run.config
     request = FitRequest(
@@ -3334,11 +3286,7 @@ def _arm_request(run: _Run, cohort: _Cohort, store: DosageStore, reliability: F6
         budget=fit_budget(config, run.budget), work_dir=work, restart_dir=config.run_directory / RESTART_DIRECTORY / arm,
         annotated_prior=config.annotated_prior,
     )
-    seeds = _warm_seeds(run, cohort, store, request, arm) or ()
-    return dataclasses.replace(
-        request, seeds=seeds if any(seed is not None for seed in seeds) else None,
-        mode_seeds=_mode_seeds(run, cohort, store, request, arm), mode_orders=config.mode_orders,
-    )
+    return dataclasses.replace(request, mode_seeds=_mode_seeds(run, cohort, store, request, arm), mode_orders=config.mode_orders)
 
 
 def _fit_models(
@@ -5144,7 +5092,6 @@ _STEPS = (
     _Step("fit", ("cohort", "measurement", "direct_sv"), lambda config: (
         config.seed, config.disease_likelihood, config.annotated_prior, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
         None if config.fit_variant_sites is None else bytes_digest(Path(config.fit_variant_sites)), config.fit_region,
-        *(() if not config.warm_start_models else (("warm_start_models", config.warm_start_models),)),
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
         *(() if config.fit_memory_gb is None else (("fit_memory_gb", config.fit_memory_gb),)),
     ), _fit_step, if_finished=_refit_cost),

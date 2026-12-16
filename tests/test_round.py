@@ -1,7 +1,6 @@
 """The round launcher (launcher/workspace/round.py) on fixture specs, against a fixture git repository and a fake
 gcloud over a local directory, never a cloud account: the plan of an 11-trait round and the most
-it can cost, which steps each run takes from its base and why the others are its job's, each arm's warm or cold start
-and why, that a dry run changes nothing, that --execute stages once and checks it, copies a step's record last and submits each job with the round's
+it can cost, which steps each run takes from its base and why the others are its job's, that a dry run changes nothing, that --execute stages once and checks it, copies a step's record last and submits each job with the round's
 settings, the shapes (one GPU by default, canaries), the finish by the later arm's job and its CPU merge (--follow), and a job built from a round's staging that checks its copy of the
 source."""
 from __future__ import annotations
@@ -150,7 +149,6 @@ VERSIONS = {"samples": 1, "store": 2, "phenotypes of diseases": 1, "phenotypes o
 def _repository(root: Path) -> tuple[Path, str]:
     """A git repository standing in for the study's: the files round.py reads of a commit."""
     files = {
-        "sv_pgs/artifact.py": 'MODEL_FORMAT = "svpgs-model v3"\n',
         "sv_pgs/workspace_pipeline.py": f"STEP_VERSIONS = {{\n    {str(VERSIONS)[1:-1]},\n}}\n",
         "launcher/workspace/submit.sh": "exit 1\n",
         "uv.lock": "version = 1\n",
@@ -264,26 +262,6 @@ def test_a_spec_takes_the_round_s_defaults_and_refuses_what_would_move_a_key_or_
     named = planner.read_spec(dict(unshaped, machine_type="a2-ultragpu-1g"))
     assert (named["gpu_count"], named["gpu_type"]) == (1, "nvidia-a100-80gb")
     assert planner.read_spec(dict(unshaped, canaries=["ldl_cholesterol:snv_indel", "l:with_sv"]))["canaries"] == ["l:snv_indel", "l:with_sv"]
-    # Warm starts by default, each trait from its base run unless it names its own warm_from runs; none where the spec
-    # turns them off or names warm_start_models itself. The spec's own trait entries are left as they were.
-    raw = _spec("abc1234", count=2)
-    raw["traits"][1]["warm_from"] = ["aou-we6", "aou-we5"]
-    spec = planner.read_spec(raw)
-    assert spec["warm_start"] is True and [trait["warm_from"] for trait in spec["traits"]] == [["aou-wl5"], ["aou-we6", "aou-we5"]]
-    assert "warm_from" not in raw["traits"][0]
-    assert planner.warm_patterns(spec["traits"][1]) == [f"/mnt/disks/ops/svpgs/{run}/run/fit*/models/{{arm}}/{{trait}}" for run in ("aou-we6", "aou-we5")]
-    assert all(trait["warm_from"] == [] for trait in planner.read_spec(_spec("abc1234", warm_start=False))["traits"])
-    assert all(trait["warm_from"] == [] for trait in planner.read_spec(_spec("abc1234", config={"warm_start_models": ["/x/{arm}/{trait}"]}))["traits"])
-    for changes, message in (
-        ({"warm_start": False}, "warm_start is false"), ({"config": {"warm_start_models": []}}, "config sets warm_start_models"),
-        ({"warm_start": True, "warm_from_value": ["aou-wl1", "aou-wl1"]}, "each once"), ({"warm_start": True, "warm_from_value": ["Bad"]}, "warm_from"),
-    ):
-        raw = _spec("abc1234", count=1, **{key: value for key, value in changes.items() if key != "warm_from_value"})
-        raw["traits"][0]["warm_from"] = changes.get("warm_from_value", ["aou-wl1"])
-        with pytest.raises(planner.RoundError, match=message):
-            planner.read_spec(raw)
-    with pytest.raises(planner.RoundError, match="true .* or false"):
-        planner.read_spec(_spec("abc1234", warm_start="yes"))
     for changes, message in (
         ({"config": {"seed": 3}}, "moves a reused step's key"), ({"run_disk_gb": 1000}, "multiple of 375"),
         ({"traits": [{"name": "asthma", "code": "a", "base_run": "x", "run_disk_gb": 1000}]}, "aou-r7-a1's local-ssd run_disk_gb"),
@@ -449,9 +427,6 @@ def test_a_dry_run_takes_every_step_from_the_base_and_changes_nothing(tmp_path, 
     config = plan.runs[0]["config"]
     assert config["marker_directory"] == "/mnt/disks/ops/svpgs/aou-r7-l1/markers"
     assert config["diseases"] == ["ldl_cholesterol"] and config["seed"] == 7
-    # The base runs hold no saved model: every arm starts cold, and the plan says so.
-    assert config["warm_start_models"] == ["/mnt/disks/ops/svpgs/aou-wl5/run/fit*/models/{arm}/{trait}"]
-    assert ("warn", "warm starts: 0 of 4 arms start from an earlier model, 4 cold (each named under its run)") in plan.checks
     with pytest.raises(RuntimeError, match="outside --execute"):
         planner.Gcloud(BUCKET, False).copy("a", "b")
 
@@ -463,88 +438,24 @@ def _arrays(path: Path, scale: float, count: int = 100_000) -> None:
                       "scoring/0/alpha": np.zeros(count)})
 
 
-def test_each_arm_starts_from_its_own_earlier_model_and_the_plan_names_each_start(tmp_path, cloud) -> None:
-    """warm_start_models by default: a run's config names its trait's warm_from runs' saved models, the same patterns
-    for both arms so their fit keys agree, and the plan reads the bucket for each arm's start: warm from a mean-field
-    model on the store the run keeps, cold where its runs hold none (and why), and a trait whose two arms would start
-    unlike fails the plan (the study's rule: both cold, or each from its own arm)."""
-    repository, commit = _repository(tmp_path / "repo")
-    fake = _bucket(tmp_path, repository, "le")
-    svpgs = fake / "gcs" / BUCKET / "svpgs"
-    # A live pair before its merge: aou-wl5 holds with_sv's model in its fit partial and aou-wl1 snv_indel's, on a copy
-    # of the same store.
-    shutil.copytree(svpgs / "aou-wl5/run/store", svpgs / "aou-wl1/run/store")
+def test_a_model_s_effect_scale_is_read_from_a_small_part_of_its_archive(tmp_path, cloud) -> None:
+    fake = _bucket(tmp_path, _repository(tmp_path / "repo")[0], "l")
+    folder = fake / "gcs" / BUCKET / "svpgs/aou-wl1/run/fit.partial/models/snv_indel/ldl_cholesterol"
+    folder.mkdir(parents=True)
 
-    def save(run: str, directory: str, arm: str, laws=("product_mixture",), accepted: bool = True, model_format: str = "svpgs-model v3",
-             scale: float = 1e-3) -> Path:
-        folder = svpgs / run / "run" / directory / "models" / arm / "ldl_cholesterol"
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "model.json").write_text(json.dumps({"format": model_format, "draw_laws": list(laws), "acceptance": {"accepted": accepted}, "provenance": {}}))
-        _arrays(folder / "arrays.npz", scale)
-        return folder
+    def scale() -> float:
+        return planner.effect_scale(planner.Gcloud(BUCKET, False), str(folder.relative_to(fake / "gcs" / BUCKET / "svpgs")))
 
-    save("aou-wl5", "fit.partial", "with_sv")
-    save("aou-wl1", "fit.partial", "snv_indel", accepted=False)
-    raw = _spec(commit, count=2)
-    raw["traits"][0]["warm_from"] = ["aou-wl5", "aou-wl1"]
-    raw["traits"][1]["warm_from"] = []
-
-    def plan_of():
-        return planner.build(planner.read_spec(raw), planner.Gcloud(BUCKET, False), repository)
-
-    plan = plan_of()
-    patterns = [f"/mnt/disks/ops/svpgs/{run}/run/fit*/models/{{arm}}/{{trait}}" for run in ("aou-wl5", "aou-wl1")]
-    assert [run["config"].get("warm_start_models") for run in plan.runs] == [patterns, patterns, None, None]
-    assert plan.runs[0]["start"] == ("warm", "svpgs/aou-wl1/run/fit.partial/models/snv_indel/ldl_cholesterol (a fit not accepted)")
-    assert plan.runs[1]["start"] == ("warm", "svpgs/aou-wl5/run/fit.partial/models/with_sv/ldl_cholesterol (an accepted fit)")
-    assert plan.runs[3]["start"] == ("cold", "no warm_from run named")
-    assert not [text for state, text in plan.checks if state == "FAIL"]
-    assert ("warn", "warm starts: 2 of 4 arms start from an earlier model, 2 cold (each named under its run)") in plan.checks
-    shown = planner.render(plan)
-    assert "warm snv_indel ldl_cholesterol: svpgs/aou-wl1/run/fit.partial/models/snv_indel/ldl_cholesterol (a fit not accepted)" in shown
-    assert "cold with_sv egfr_ckd_epi_2021: no warm_from run named" in shown
-    # One arm's model on another store, or not a mean-field model: that arm is cold, and the trait's arms would start
-    # unlike, which fails the plan.
-    (svpgs / "aou-wl1/run/store" / planner.COMPLETE).write_text(json.dumps({"key": "another-store"}))
-    plan = plan_of()
-    assert plan.runs[0]["start"] == ("cold", "no saved model in aou-wl5; aou-wl1's store is not the one this run keeps")
-    assert [text for state, text in plan.checks if state == "FAIL"] == [
-        "warm starts: each trait's arms start alike, but not ldl_cholesterol: name the run holding the cold arm's model in its warm_from, or [] for both cold"]
-    (svpgs / "aou-wl1/run/store" / planner.COMPLETE).write_text(json.dumps({"key": "store-key"}))
-    save("aou-wl1", "fit.partial", "snv_indel", laws=("gaussian",))
-    assert plan_of().runs[0]["start"][1].endswith("aou-wl1/run/fit.partial/models/snv_indel/ldl_cholesterol holds no mean-field model")
-    save("aou-wl1", "fit.partial", "snv_indel", model_format="svpgs-model v2")
-    assert plan_of().runs[0]["start"][1].endswith("ldl_cholesterol is a 'svpgs-model v2' model, not 'svpgs-model v3'")
-    # After the merge both arms' models are in one run's completed fit: each arm finds two, and the job ranks them.
-    save("aou-wl1", "fit.partial", "snv_indel")
-    save("aou-wl5", "fit", "snv_indel")
-    assert plan_of().runs[0]["start"] == (
-        "warm", "svpgs/aou-wl5/run/fit/models/snv_indel/ldl_cholesterol (an accepted fit; 2 models, the job takes the best)")
-    # A seed whose coefficients collapsed to the null (as aou-ws6's, mean |b| 2.8e-21) is refused, though the arm has
-    # another: the job would rank it among its seeds, and a fit started from it stays at the null. Its coefficients
-    # are read by byte ranges, a few reads of a small part of the archive.
-    folder = save("aou-wl1", "fit.partial", "snv_indel", scale=1e-20)
-    calls = fake / "calls.log"
-    calls.write_text("")
-    plan = plan_of()
-    why = ("svpgs/aou-wl1/run/fit.partial/models/snv_indel/ldl_cholesterol is a collapsed null model (mean |b| 1.0e-20, under 1e-12): "
-           "the job would rank it among its seeds")
-    assert plan.runs[0]["start"] == ("refused", why)
-    assert [text for state, text in plan.checks if state == "FAIL"] == [
-        f"warm starts: no seed is a collapsed null model (mean |b| under 1e-12), but {plan.runs[0]['run_id']} snv_indel ldl_cholesterol: {why}. "
-        "Drop that run from the trait's warm_from, or set warm_start false"]
-    ranges = [line.split() for line in calls.read_text().splitlines() if line.startswith("storage cat -r") and "aou-wl1" in line]
+    _arrays(folder / "arrays.npz", 1e-20)
+    assert scale() == pytest.approx(1e-20)
+    ranges = [line.split() for line in _calls(fake) if line.startswith("storage cat -r")]
     fetched = sum(int(last) - int(first) + 1 for first, last in (line[3].split("-") for line in ranges))
-    assert len(ranges) <= 3 and fetched < (folder / "arrays.npz").stat().st_size / 2
-    assert planner.effect_scale(planner.Gcloud(BUCKET, False), "aou-wl1/run/fit.partial/models/snv_indel/ldl_cholesterol") == pytest.approx(1e-20)
+    assert 0 < len(ranges) <= 3 and fetched < (folder / "arrays.npz").stat().st_size / 2
+    _arrays(folder / "arrays.npz", np.nan)
+    assert np.isnan(scale())
     (folder / "arrays.npz").write_bytes(b"a")
-    assert plan_of().runs[0]["start"][0] == "refused"
-    save("aou-wl1", "fit.partial", "snv_indel", scale=np.nan)
-    assert plan_of().runs[0]["start"][0] == "refused"
-    save("aou-wl1", "fit.partial", "snv_indel")
-    # Offline the patterns are named and the starts unchecked.
-    plan = planner.build(planner.read_spec(raw), None, repository)
-    assert "start unchecked (the bucket was not read): warm_start_models " + " ".join(patterns) in planner.render(plan)
+    with pytest.raises(ValueError, match="not a zip file"):
+        scale()
 
 
 def test_a_step_of_another_version_and_the_steps_reading_it_are_the_job_s_to_make(tmp_path, cloud, monkeypatch) -> None:

@@ -1462,33 +1462,6 @@ def test_the_simpler_prior_reaches_every_fit_call(fitting):
     assert recorder.fit_calls and all(not call.annotated_prior for call in recorder.fit_calls)
 
 
-def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matches(fitting):
-    """``warm_start_models`` is a list of saved-model patterns, in the fit step's key: a run given them after its fit
-    completed stops, and fits again only where told to (a start elsewhere can end at another mode). A request is seeded
-    only where a pattern finds a saved model (``test_warm_seeds`` fits from real ones); a run without them keeps its fit
-    key as it was."""
-    synthetic, client = fitting
-    for wrong in ("fit/models/{arm}/{trait}", [""], [7]):
-        with pytest.raises(ValueError, match="warm_start_models"):
-            WorkspaceConfig.from_mapping({**synthetic.raw, "warm_start_models": wrong})
-    config = WorkspaceConfig.from_mapping(synthetic.raw)
-    assert config.warm_start_models == ()
-    steps = {step.name: step for step in workspace_pipeline._STEPS}
-    assert all(not isinstance(value, tuple) or value[:1] != ("warm_start_models",) for value in steps["fit"].inputs(config))
-    recorder = _Recorder()
-    run_pipeline(config, _bindings(recorder, client), BUDGET, through="fit")
-    assert recorder.fit_calls and all(getattr(call, "seeds", None) is None for call in recorder.fit_calls)
-    pattern = str(config.run_directory.parent / "earlier" / "fit" / "models" / "{arm}" / "{trait}")
-    seeded = WorkspaceConfig.from_mapping({**synthetic.raw, "warm_start_models": [pattern]})
-    assert seeded.warm_start_models == (pattern,) and steps["fit"].inputs(seeded) != steps["fit"].inputs(config)
-    assert all(steps[name].inputs(seeded) == steps[name].inputs(config) for name in STEP_NAMES[:STEP_NAMES.index("fit")])
-    again = _Recorder()
-    with pytest.raises(RuntimeError, match="holds a finished fit.*the fit step.*--refit"):
-        run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit")
-    assert not again.fit_calls and (config.run_directory / "fit/_COMPLETE.json").is_file()
-    run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit", refit=True)
-    assert again.fit_calls and all(getattr(call, "seeds", None) is None for call in again.fit_calls)
-    assert any(path.name.startswith("fit.superseded-") for path in config.run_directory.iterdir())
 
 
 def test_mode_orders_make_every_fit_s_mode_search_the_seeded_one_and_key_the_fit(fitting):
