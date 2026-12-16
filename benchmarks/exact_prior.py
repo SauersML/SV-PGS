@@ -387,6 +387,11 @@ class Evidence:
     def __init__(self, problem: Problem, family: LogNormalFamily, name: str) -> None:
         self.problem, self.family, self.name = problem, family, name
         self.points, self.calls, self.refused = problem.points("ep" if name == "ep" else "bound"), 0, 0
+        if name == "free":
+            self.roots = []
+            for part in problem.parts:
+                values, vectors = np.linalg.eigh(problem.grams[0][np.ix_(part, part)])
+                self.roots.append(vectors * np.sqrt(np.maximum(values, 0.0)))
         self.held: list | None = None  # for "modes": every block's solutions, which the next prior starts from; None searches anew
 
     @property
@@ -403,12 +408,14 @@ class Evidence:
         if point is None:
             raise ArithmeticError(self.points.log[-1])
         self.cavity = point.cavity
+        if self.name == "free":
+            return self.points.evidence + free_response(self.points, self.problem.parts, self.roots, self.problem.rank)
         parts = {"corrected": None, "by_part": self.problem.parts if self.name == "by_part" else None}
         return self.points.evidence + (linear_response(self.points, parts[self.name])[0] if self.name in parts else 0.0)
 
     def with_gradient(self, parameters) -> tuple[float, np.ndarray]:
         value = self.value(parameters)
-        if self.name in ("corrected", "by_part", "modes"):
+        if self.name in ("corrected", "by_part", "free", "modes"):
             step = 0.05 if self.name == "modes" else 0.02
             moves = step * np.eye(parameters.shape[0])
             return value, np.array([self.value(parameters + move) - self.value(parameters - move) for move in moves]) / (2.0 * step)
@@ -462,6 +469,39 @@ def linear_response(points: BlockPoints, parts: list[np.ndarray] | None = None) 
         else:
             indefinite += 1
     return total, indefinite
+
+
+def free_response(points: BlockPoints, parts: list[np.ndarray], roots: list[np.ndarray], people: float) -> float:
+    """The linear response over all records from the LD blocks ``parts`` alone, where these share their people but are
+    otherwise independent, so that their terms in people's space add like free random matrices. With a block's effective
+    number of parameters per person s = tr[t G / noise (A + t G / noise)^-1] / people, A = 1 / v - omega, and
+    t = (1 - sum of all s) / (1 - s), log|R| is the sum of log|A + t G / noise| + people log(1 - s), less people
+    log(1 - sum of all s). ``roots`` holds an L with L L' = G for every block. Not defined where a block's part of R is
+    not positive definite."""
+    omega = points.squares / points.noise
+
+    def one(job):
+        part, root = job
+        inverse = 1.0 / points.variance[part]
+        held = inverse - omega[part]
+        np.linalg.cholesky(root @ root.T / points.noise + np.diag(held))
+        return float(np.sum(np.log(np.abs(held)))), np.linalg.eigvalsh(root.T @ (root / held[:, None])) / points.noise, float(np.sum(np.log(inverse)))
+
+    found = list(points.pool.map(one, zip(parts, roots)))
+    scale = np.ones(len(parts))
+    for _round in range(1_000):
+        shares = np.array([np.sum(value * spectrum / (1.0 + value * spectrum)) for value, (_held, spectrum, _inverse) in zip(scale, found)]) / people
+        moved = (1.0 - shares.sum()) / (1.0 - shares)
+        change, scale = np.abs(moved - scale).max(), moved
+        if change < 1e-12:
+            break
+    else:
+        raise ArithmeticError("the blocks' shares of the people do not settle")
+    for value, part, root in zip(scale, parts, roots):
+        np.linalg.cholesky(value * (root @ root.T) / points.noise + np.diag(1.0 / points.variance[part] - omega[part]))
+    log_determinant = sum(held + float(np.sum(np.log(np.abs(1.0 + value * spectrum)))) for value, (held, spectrum, _inverse) in zip(scale, found))
+    log_determinant += people * float(np.sum(np.log1p(-shares)) - np.log1p(-shares.sum()))
+    return 0.5 * (sum(inverse for _held, _spectrum, inverse in found) - log_determinant)
 
 
 def response_spectrum(points: BlockPoints, values: MixtureHyperparameters) -> dict:

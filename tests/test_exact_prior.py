@@ -9,7 +9,7 @@ import pytest
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 
-from benchmarks.exact_prior import NATS_LEFT, Evidence, LogNormalFamily, Problem, TwoLogNormalFamily, bent_metric, climb, curvature, ridge
+from benchmarks.exact_prior import NATS_LEFT, Evidence, LogNormalFamily, Problem, TwoLogNormalFamily, bent_metric, climb, curvature, free_response, linear_response, ridge
 from sv_pgs.scale_mixture_ep import class_log_density
 
 
@@ -84,6 +84,28 @@ def test_the_noise_learned_with_the_prior_on_independent_records():
         assert evidence(found) >= highest - 0.01
         one_variance = ridge(problem)["ridge"]
         assert one_variance["exact_evidence"] == pytest.approx(given(one_variance["noise"], np.zeros(1), np.array([one_variance["h2"] / count])), abs=1e-6)
+
+
+@pytest.mark.parametrize("linked", [0.0, 0.9])
+def test_the_chance_ld_between_blocks_follows_from_the_blocks(linked):
+    """Eight blocks in the same 1,000 people: the response over all records, whose chance LD the sum over blocks leaves out."""
+    rng, people, noise = np.random.default_rng(7), 1_000, 0.6
+    design = rng.normal(size=(people, 8, 75))
+    for index in range(1, 75):
+        design[:, :, index] = linked * design[:, :, index - 1] + np.sqrt(1.0 - linked**2) * design[:, :, index]
+    design = design.reshape(people, -1)
+    effects = np.sqrt(0.4 / 600) * rng.normal(size=600)
+    with ThreadPoolExecutor(1) as pool:
+        problem = Problem.given([design.T @ design], [design.T @ (design @ effects + np.sqrt(noise) * rng.normal(size=people))], [np.zeros(600, dtype=np.int64)], noise, people, pool)
+        problem.parts, problem.rank = np.split(np.arange(600), 8), float(people)
+        family, free = TwoLogNormalFamily(problem), Evidence(problem, TwoLogNormalFamily(problem), "free")
+        for start in family.starts(np.log(0.4 / 600)):
+            value = free.value(start)
+            whole, by_block = (linear_response(free.points, parts)[0] for parts in (None, problem.parts))
+            missing = whole - by_block
+            assert missing > 1.0
+            assert free_response(free.points, problem.parts, free.roots, problem.rank) == pytest.approx(whole, abs=0.05 * missing)
+            assert value == pytest.approx(free.points.evidence + whole, abs=0.05 * missing)
 
 
 @pytest.mark.parametrize("fall", [2.0, 0.15, 0.0, -1.0, -30.0])
