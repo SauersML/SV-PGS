@@ -2076,16 +2076,18 @@ class _FullDataMeanField:
         projected = models.complement(masked, xp.full(local.shape[0], model, dtype=xp.int64))
         return np.asfortranarray(np.asarray(_host(projected), dtype=np.float64))
 
-    def _image(self, coefficients: F64Array, model: int, metric: tuple | None = None) -> F64Array:
-        """Xp c (n x r) for c (p x r): the tiles' X_b c_b, weighted (the training mask, or W^1/2) and projected."""
+    def _image(self, coefficients: F64Array, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
+        """Xp c (n x r) for c (p x r): the tiles' X_b c_b, weighted (the training mask, or W^1/2) and projected, in one
+        ``model``'s metric or each column in its own of r models."""
         models, root = self._metric(metric)
         xp = self.gaussian.array_module
         values = self._group_values(np.asarray(coefficients, dtype=np.float64))
         image = np.zeros((self.sample_count, values.shape[1]))
         for start, stop, tile in self.gaussian.source.blocks():
             image += np.asarray(_host(tile.matmat(xp.asarray(values[start:stop]))), dtype=np.float64)
-        masked = xp.asarray(image * root[:, model][:, None])
-        return np.asarray(_host(models.complement(masked, xp.full(values.shape[1], model, dtype=xp.int64))), dtype=np.float64)
+        masked = xp.asarray(image * root[:, model].reshape(self.sample_count, -1))
+        columns = np.array(np.broadcast_to(model, values.shape[1]), dtype=np.int64)
+        return np.asarray(_host(models.complement(masked, xp.asarray(columns))), dtype=np.float64)
 
     def _back(self, samples: F64Array, model: int, metric: tuple | None = None) -> F64Array:
         """Xp' u (p x r) for u (n x r): (I - H) and the weights (the training mask, or W^1/2), then the tiles' X_b' u."""
@@ -2231,6 +2233,21 @@ class _FullDataMeanField:
             for model, values in zip(sorted(requests), sweeps.residuals()):
                 self.residual[model] = values
 
+    def _check_residuals(self, models: Sequence[int]) -> None:
+        """After a device route's solves of ``models``, solved or refused: each residual its sweeps carried is y_P - Xp m at
+        the means they left, by one pass of products no sweep kernel has a part in. Sweeps after an error in the carried
+        residual solve for targets off by it, and their ELBO still rises, so no later sweep would tell. Rounding is far
+        below half the digits of y_P, the bound here; a residual off by more is a kernel's or the card's fault, which no
+        smaller step mends, so it ends the fit instead of refusing the trial."""
+        if self._layout is None:
+            return
+        images = self._image(self.mean[:, models], models)
+        for model, image in zip(models, images.T, strict=True):
+            targets = self.projected_targets[model]
+            size, off = float(np.linalg.norm(targets)), float(np.linalg.norm(self.residual[model] - (targets - image)))
+            if off > np.sqrt(_EPSILON) * size:
+                raise RuntimeError(f"model {model}: the device sweeps' residual is not that of their means (off by {off / size:.3g} of the targets)")
+
     def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float] | BaseException]:
         """One sweep of each requested model: on a device, every one in one batched pass (``_panel_sweeps``); else each
         model's own (``_sweep``), a model's refusal (FloatingPointError, ZeroDivisionError) its outcome, the others
@@ -2296,13 +2313,16 @@ class _FullDataMeanField:
         models in each launch). A solve reads and moves only its model's columns, residual, sites and noise, and its pass
         budget counts its model's passes, so each model reaches the state it reaches alone, in as many sweeps; one model's
         solve is ``_solve_model`` itself. Returns each model's outcome: None where it ended solved, else what it raised
-        (``_PassBudget``, or a refusal's FloatingPointError or ZeroDivisionError)."""
+        (``_PassBudget``, or a refusal's FloatingPointError or ZeroDivisionError). A device's residuals are checked
+        (``_check_residuals``)."""
         if len(models) == 1:
+            outcome: BaseException | None = None
             try:
                 self._solve_model(models[0], hyperparameters[models[0]], pass_budget=budgets[0])
             except (_PassBudget, FloatingPointError, ZeroDivisionError) as error:
-                return [error]
-            return [None]
+                outcome = error
+            self._check_residuals(models)
+            return [outcome]
         outcomes: dict[int, BaseException | None] = {}
         solves = {model: self._solve_steps(model, hyperparameters[model], budget) for model, budget in zip(models, budgets)}
         swept: dict[int, Any] = {model: None for model in models}
@@ -2326,6 +2346,7 @@ class _FullDataMeanField:
                             swept[model] = outcome
         finally:
             self._fetch_moments()
+        self._check_residuals(models)
         return [outcomes[model] for model in models]
 
     def _solve_steps(

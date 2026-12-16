@@ -247,6 +247,48 @@ def test_a_failed_sweep_leaves_the_oracle_where_the_host_last_had_it(tmp_path: P
     np.testing.assert_array_equal(oracle.residual, residuals)
 
 
+class _Faulty(HostPanelKernels):
+    """The numpy kernels with a ``fault`` of relative ``size`` in model 0's part of the third launch that projects a panel,
+    or of every one (``always``)."""
+
+    def __init__(self, fault: str, size: float, always: bool = False) -> None:
+        super().__init__(2 * PANEL)
+        self.fault, self.size, self.always, self.launches = fault, size, always, 0
+
+    def panel_step(self, device, state, codes, residuals, applied, projected, panel_first, grams, couplings) -> None:
+        self.launches += projected[1] > 0
+        faulty = projected[1] > 0 and (self.always or self.launches == 3)
+        if faulty and self.fault == "residual":  # one training sample's residual
+            residuals[0, np.flatnonzero(state.masks[0])[0]] += self.size * np.max(np.abs(residuals[0]))
+        if faulty and self.fault == "gram":  # what one member's step takes from another's product
+            grams = grams.copy()
+            grams[panel_first // PANEL, 0, 1, 0] *= 1.0 + self.size
+        super().panel_step(device, state, codes, residuals, applied, projected, panel_first, grams, couplings)
+        if faulty and self.fault == "mean":  # one member's mean, not its step
+            state.mean[projected[0] + 2, 0] *= 1.0 + self.size
+        if faulty and self.fault == "step":  # one member's step, not its mean
+            state.steps[0, 2] *= 1.0 + self.size
+
+
+@pytest.mark.parametrize("fault, size", [("residual", 1e-4), ("mean", 1e-3), ("step", 1e-3)])
+@pytest.mark.parametrize("models", [[0], [0, 1]])
+def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, models: list[int], fault: str, size: float) -> None:
+    """One launch of a whole fit moves a residual without the means, or a mean without the residual, by too little for a
+    sweep to lower the ELBO: the fit raises at that solve's end, no refused trial."""
+    from sv_pgs.full_data_fit import _FullDataMeanField, fit_full_data
+    from tests.test_full_data_fit import _DRAWS
+
+    kernels = _Faulty(fault, size)
+    monkeypatch.setattr(_FullDataMeanField, "_sweeps", lambda self, requests: self._panel_sweeps(requests, kernels))
+    monkeypatch.setattr(_FullDataMeanField, "_sweep", lambda self, model, prior: self._panel_sweeps({model: prior}, kernels)[model])
+    oracle_of, _starts, statistics, prior = _oracle(tmp_path)
+    with pytest.raises(RuntimeError, match="model 0: the device sweeps' residual is not that of their means"):
+        fit_full_data(
+            gaussian=oracle_of(models).gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
+            inference="mean_field",
+        )
+
+
 def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """On the batched route (its numpy reference), the group's solves run side by side, every round's sweeps one pass,
     and reach the states the one-model solves reach, bit for bit, in the same passes of each model; an oracle call,
