@@ -64,7 +64,7 @@ so a rerun resumes where the last one stopped.
 | `docs/poster/` | the ASHG 2026 poster: its scripts and figures |
 | `examples/` | the simulated data above |
 | `sv_pgs/` | the package |
-| `launcher/workspace/` | the biobank pipeline as Google Batch jobs: staging, submitting, following and what they cost |
+| `launcher/workspace/` | the biobank pipeline as Google Batch jobs: `stage.sh` uploads the source, `submit.sh` starts one job, `round.py` plans and starts a whole study and `follow.sh` watches it, all under the cost limit of `budget_guard.py` |
 | `benchmarks/` | comparisons with other methods on simulated and real data, timings, and the pre-registered analysis plans |
 | `tests/` | |
 
