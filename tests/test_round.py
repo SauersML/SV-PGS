@@ -189,7 +189,7 @@ def _ledger(fake: Path, jobs=(), cap_usd: float = 3000) -> None:
 def _bucket(tmp_path: Path, repository: Path, codes: str, **versions) -> Path:
     """The ops bucket's base runs, one per trait code: each run's config, its staged source (the repository's tree) and
     env.tar, and every step before the fit completed in its mirror, its record naming the commit's versions but for
-    ``versions`` (None: finished before steps had versions)."""
+    ``versions`` (None: it names none)."""
     runs = tmp_path / "fake/gcs" / BUCKET / "svpgs"
     _ledger(tmp_path / "fake")
     for code in codes:
@@ -548,44 +548,24 @@ def test_each_arm_starts_from_its_own_earlier_model_and_the_plan_names_each_star
 
 
 def test_a_step_of_another_version_and_the_steps_reading_it_are_the_job_s_to_make(tmp_path, cloud, monkeypatch) -> None:
-    """A base whose cohort is of another version; one whose steps were finished before versions, taken as version 1, which this
-    commit's store and cohort are not: the plan says so, and fails on the store; and one whose popped store of version 1 the
-    job has to look at, where a plain one of version 1 fails the plan."""
+    """A base whose cohort is of another version, and two whose store the job would convert again, which fails the plan: one of
+    another version, and one whose records name none."""
     repository, commit = _repository(tmp_path / "repo")
     assert planner.step_versions(Path(workspace_pipeline.__file__).read_text(encoding="utf-8")) == workspace_pipeline.STEP_VERSIONS
 
-    def planned(where: str, strata: str | None = None, **versions):
-        base = _bucket(tmp_path / where, repository, "l", **versions) / "gcs" / BUCKET / "svpgs/aou-wl5/run_config.json"
-        base.write_text(json.dumps({**json.loads(base.read_text()), "strata_directory": strata}))
+    def planned(where: str, **versions):
+        _bucket(tmp_path / where, repository, "l", **versions)
         monkeypatch.setenv("FAKE_GCS", str(tmp_path / where / "fake"))
         plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, False), repository)
-        return plan.runs[0], {state: [text for found, text in plan.checks if found == state] for state in ("FAIL", "warn")}
+        return plan.runs[0], [text for found, text in plan.checks if found == "FAIL"]
 
-    run, checks = planned("raised", cohort=2)
-    assert run["reuse"] == ["samples", "store", "phenotypes"] and not checks["FAIL"]
+    run, failed = planned("raised", cohort=2)
+    assert run["reuse"] == ["samples", "store", "phenotypes"] and not failed
     assert run["made"] == {"cohort": "finished by another version of the code", "measurement": "reads cohort, made again", "direct_sv": "reads cohort, measurement, made again"}
-    run, checks = planned("older", **dict.fromkeys(planner.PREPARED))
-    assert run["reuse"] == ["samples", "phenotypes"] and any("before steps had versions" in text for text in checks["warn"])
-    assert any("would convert the store again (finished by another version of the code)" in text for text in checks["FAIL"])
-    run, checks = planned("popped", strata="/strata", store=1)
-    assert "store" in run["reuse"] and not checks["FAIL"]
-    assert any("store (of version 1, kept where version 2 writes the same)" in text for text in checks["warn"])
-    run, checks = planned("plain", store=1)
-    assert "store" not in run["reuse"] and any("would convert the store again" in text for text in checks["FAIL"])
-
-
-def test_a_popped_store_of_version_1_counts_as_version_2() -> None:
-    """The job sees whether it is the same; one of plain batches or with truth calls of version 1 never is."""
-    wanted, popped = {"store": 2, "store of truth_calls": 2}, {"strata_directory": "/strata"}
-    for record in ({}, {"versions": {"store": 1}}, {"versions": {"store": 2}}):
-        assert planner.same_versions("store", record, wanted, popped)
-        assert planner.same_versions("store", record, wanted, {}) == (record == {"versions": {"store": 2}})
-        assert not planner.same_versions("store", record, wanted, {**popped, "truth_calls": "/truth"})
-    assert not planner.same_versions("store", {}, {**wanted, "store": 3}, popped)
-    assert planner.on_trust("store", {"versions": {"store": 2}}, wanted) is None
-    assert planner.on_trust("store", {"versions": {"store": 1}}, wanted) == "of version 1, kept where version 2 writes the same"
-    assert planner.on_trust("store", {}, wanted) == "finished before steps had versions, kept where version 2 writes the same"
-    assert planner.on_trust("samples", {}, {"samples": 1}) == "finished before steps had versions and taken as version 1"
+    for where, versions, kept, why in (("store", {"store": 1}, ["samples", "phenotypes", "cohort"], " by another version of the code)"),
+                                       ("unnamed", dict.fromkeys(planner.PREPARED), [], ", but its record names no version; restamp_steps.py")):
+        run, failed = planned(where, **versions)
+        assert run["reuse"] == kept and any(f"would convert the store again (finished{why}" in text for text in failed)
 
 
 def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path, cloud) -> None:

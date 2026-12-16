@@ -501,15 +501,17 @@ def step_versions(source: str) -> dict:
 
 def reusable(complete: set, same: dict, steps: tuple = PREPARED) -> tuple:
     """Which of ``steps`` a run keeps, and why its job makes each other one: a step's key holds its version and its
-    upstream steps' keys, so it is kept only where it is finished, its version is the commit's (``same``: step -> True
-    or False) and every step it reads is kept too."""
+    upstream steps' keys, so it is kept only where it is finished, its version is the commit's (``same``, by
+    ``same_versions``) and every step it reads is kept too."""
     taken, made = [], {}
     for step in steps:
         blocked = [up for up in UPSTREAM[step] if up not in taken]
         if step not in complete:
             made[step] = "not finished"
         elif not same[step]:
-            made[step] = "finished by another version of the code"
+            made[step] = "finished by another version of the code" if same[step] is False else "finished, but its record names no version"
+            if step == "store" and same[step] is None:
+                made[step] += "; restamp_steps.py, kept outside this repository, checks such a store and gives it today's"
         elif blocked:
             made[step] = f"reads {', '.join(blocked)}, made again"
         else:
@@ -530,23 +532,11 @@ def records(cloud: Gcloud, held: dict) -> dict:
     return dict(zip(held, found))
 
 
-def same_versions(step: str, record: dict, wanted: dict, config: dict) -> bool:
-    """Whether a finished step's ``record`` is of the versions a commit writes (``wanted``, its ``step_versions``). One
-    finished before steps had versions is taken as version 1 of what the run's ``config`` lists. A store of popped batches of
-    version 1 counts as version 2: the job keeps it where the two are the same, which only it can see, and else stops."""
+def same_versions(step: str, record: dict, wanted: dict, config: dict) -> bool | None:
+    """Whether a finished step's ``record`` names the versions a commit writes (``wanted``, its ``step_versions``) of what the
+    run's ``config`` lists; None for a record that names none."""
     names = [name for name in wanted if name == step or (name.startswith(f"{step} of ") and config.get(name.rpartition(" ")[2]))]
-    versions, now = record.get("versions", dict.fromkeys(names, 1)), {name: wanted[name] for name in names}
-    return versions == now or bool(config.get("strata_directory")) and (versions, now) == ({"store": 1}, {"store": 2})
-
-
-def on_trust(step: str, record: dict, wanted: dict) -> str | None:
-    """Why only the job can tell whether a finished step that ``same_versions`` keeps is one of the commit's versions; None
-    where its ``record`` says so."""
-    versions = record.get("versions")
-    if step == "store" and (versions is None or versions.get("store") != wanted["store"]):
-        finished = "finished before steps had versions" if versions is None else f"of version {versions.get('store')}"
-        return f"{finished}, kept where version {wanted['store']} writes the same"
-    return "finished before steps had versions and taken as version 1" if versions is None else None
+    return record["versions"] == {name: wanted[name] for name in names} if record.get("versions") else None
 
 
 class _Ranged(io.RawIOBase):
@@ -695,9 +685,7 @@ def run_config(base: dict, run_id: str, trait: dict, spec: dict) -> dict:
     """A run's config: its base run's, with its own marker directory, the round's fit-only keys and warm_start_models of
     its trait's warm_from runs (none where the spec's config names them)."""
     config = dict(base, marker_directory=f"{OPS_MOUNT}/{run_id}/markers")
-    # A base a round made carries that round's starts, not this run's; one made before steps had versions names the
-    # source that accepted its steps, which no driver reads any more.
-    config.pop("accept_steps_from", None)
+    # A base a round made carries that round's starts, not this run's.
     for key in STARTS:
         config.pop(key, None)
     config.update(spec["config"])
@@ -828,10 +816,6 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
                 found[base] = held, records(cloud, held)
             held, finished = found[base]
             taken, made = reusable(set(held), {step: same_versions(step, record, wanted, bases.get(base, {})) for step, record in finished.items()})
-            trusted = [f"{step} ({reason})" for step in taken if (reason := on_trust(step, finished[step], wanted))]
-            if trusted:
-                plan.check(False, f"{run_id}: the job still has to check these steps of {base}: {', '.join(trusted)}. It makes again each that "
-                           "is not what this commit writes, and stops before it converts a store", failure="warn")
             if "store" not in taken:
                 plan.check(False, f"{run_id}: its job would convert the store again ({made['store']}): name a base whose store this commit keeps")
             if spec["warm_start"] and "warm_start_models" not in spec["config"]:

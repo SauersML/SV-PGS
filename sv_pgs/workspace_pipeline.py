@@ -169,37 +169,6 @@ STEP_VERSIONS = {
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
 makes of that key of the config, in the key of the runs that set it: a change to how diseases are prepared makes no trait's run
 again, and one to how truth calls are stored no run without them."""
-FIRST_VERSIONS = {
-    "samples": (
-        "db0b8fffe3ed721365b1620ef0354a789907a1f7b1237007860b1c673ebef4c3",
-        "dc4d513953a2c30c90848854b502c846b33703eee408f54b904e068bbf3f87bc",
-        "5faca24835812d153f7d6dcef3463143bb31c156dc83e61e6e638b1aaa8c93df",
-    ),
-    "store": (
-        "d01908eb899e3904ecd814bc432387166ca903abdedea1e28d91a97a9631a995",
-        "c6a1085f52e67ad25aed6b430d2e6f8f83cd78ab329e6fc16c1a64c12d9002b6",
-    ),
-    "phenotypes of diseases": ("d5aa40f017b00ec3d7bc836a43417064efe0699675c03aa25117cd222c9aa89e",),
-    "phenotypes of traits": (
-        "ec87850d042ac65c701f27c33e1d4a48956a90658504f4817f5bf8d920accd1d",
-        "f00edf13ea8186fdb8e0af9ed29221c6d291cbb1006b2c56775b1b59a54a3e87",
-        "14eac2048de16d10ddffd3f7bc5009516a319535ea2cd2cb432eedd2d458670e",
-        "dcd4c96258ab2983b1c032d66a0220b06b8c93cd23f8b3051979267bc95842b6",
-        "d4444e91f4e14d80e15cf38a3a2f957e16676ced297444cb716d5fc736b83007",
-        "03f1d18417433bee281b70734b78707dc4a2472c8506a4f5452e5b71886d204c",
-    ),
-    "phenotypes of diseases and phenotypes of traits": (
-        "fe759f982ff4a7a403d3bcedab41d7b51e16fdf967143c48ac2f983157342911",
-        "77f2627c378880ad8be866f98b729d4a945555dd88afc274cf16118ce6713db5",
-    ),
-    "cohort": (
-        "fc386b451add278c262e9bde9cbfcdfc3da3334e4b6716473886f152ced01ff6",
-        "8cc8d00451e4591e6075b87738da28933b86b4dcb92a2840281becdb15d2ec48",
-    ),
-}
-"""What stands for version 1 in a step's key: the digests of its source that keyed it before steps had versions. The first keys
-the step, and a finished step keyed by any of them is kept. A step's lines go when its version is raised, unless the step says
-which of its finished outputs of version 1 stand (``_Step.first_stands``)."""
 ARMS = ("snv_indel", "with_sv")
 """The study's two arms, fitted on the same people, folds and seeds, so that their held-out predictions are paired: ``snv_indel``
 without the records of COMMUNITY_SV_MINIMUM_LENGTH and longer and the copy numbers, ``with_sv`` with every record."""
@@ -767,9 +736,6 @@ class _Run:
     """The chromosomes this run's store step converts, or None for every one (``run_pipeline``'s ``store_shard``)."""
     fit_arms: tuple[str, ...] | None = None
     """The arms this run's fit step fits, or None for every one (``run_pipeline``'s ``fit_arms``)."""
-    recorded: dict[str, str] = dataclasses.field(default_factory=dict)
-    """The key in each finished step's record: its key in ``keys``, or the one it was finished under before steps had
-    versions (``FIRST_VERSIONS``), which keys the steps finished after it then."""
     finish: bool = False
     """Whether this run only finishes the steps from the fit on from the parts its arms' runs left in it (``run_pipeline``'s
     ``finish``): it makes no step before the fit, fits nothing and reads no store."""
@@ -803,8 +769,6 @@ class _Step:
     """Whether the step reads the run's trait definitions, which its key then holds (``_definition_entries``)."""
     if_finished: str | None = None
     """Set for a step no run makes again unasked once it is finished: what a person can do (``_stop_before_repeating``)."""
-    first_stands: Callable[[_Run, Path], bool] | None = None
-    """Set for a step of version 2 that keeps what version 1 finished where this holds of it: version 2 writes the same."""
 
 
 def _definition_entries(config: WorkspaceConfig) -> list[str]:
@@ -821,22 +785,12 @@ def step_versions(step: _Step, config: WorkspaceConfig) -> dict[str, int]:
     return {name: STEP_VERSIONS[name] for name, (made_by, _of, key) in parts.items() if made_by == step.name and (not key or getattr(config, key))}
 
 
-def step_codes(step: _Step, config: WorkspaceConfig) -> list[str]:
-    """What stands for ``step``'s code in its key, its versions with the trait definitions it reads, and then what may
-    stand for it in the key of a step finished before steps had versions (``FIRST_VERSIONS``): each digest with those
-    definitions, and alone, as the first drivers keyed it."""
-    versions = step_versions(step, config)
-    first = FIRST_VERSIONS.get(" and ".join(versions)) if set(versions.values()) == {1} else None
-    version, *earlier = first or [", ".join(f"{name}: version {number}" for name, number in versions.items())]
-    if not step.definitions:
-        return [version, *earlier]
-    entries = _definition_entries(config)
-    return [*(_digest([code, entries]) for code in (version, *earlier)), *earlier]
-
-
-def step_key(step: _Step, inputs: Any, upstream: Mapping[str, str], code: str) -> str:
-    """The key of ``step``: the digest of its ``inputs``, the keys of the steps it reads and its ``code``."""
-    return _digest({"step": step.name, "inputs": inputs, "upstream": {name: upstream[name] for name in step.upstream}, "code": code})
+def step_key(step: _Step, config: WorkspaceConfig, upstream: Mapping[str, str]) -> str:
+    """The key of ``step``: the digest of its inputs, its versions, the trait definitions it reads and the keys of the steps it reads."""
+    return _digest({
+        "step": step.name, "inputs": step.inputs(config), "upstream": {name: upstream[name] for name in step.upstream},
+        "versions": step_versions(step, config), "definitions": _definition_entries(config) if step.definitions else [],
+    })
 
 
 def _steps_read(name: str) -> set[str]:
@@ -870,22 +824,16 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
     # Every run keys every step, a completed one too, so a resumed run's start pays each step's input identities
     # (``_each``): ``timing: <step>_key`` gives what each one cost.
     started = time.perf_counter()
-    inputs, codes = step.inputs(run.config), step_codes(step, run.config)
-    key = step_key(step, inputs, run.keys, codes[0])
+    key = step_key(step, run.config, run.keys)
     timing(f"{step.name}_key", time.perf_counter() - started)
     root = run.config.run_directory
     final = root / step.name
-
-    def keyed_by(codes: Sequence[str]) -> set[str]:
-        return {step_key(step, inputs, upstream, code) for upstream in (run.keys, run.recorded) for code in codes}
-
     if (final / COMPLETE_FILE).is_file():
         record = json.loads((final / COMPLETE_FILE).read_text(encoding="utf-8"))
-        first = keyed_by(FIRST_VERSIONS.get(" and ".join(step_versions(step, run.config)), ()))
-        if record["key"] in keyed_by(codes) or (record["key"] in first and step.first_stands is not None and step.first_stands(run, final)):
+        if record["key"] == key:
             # A completed fit was checked when its partial was finalized (below); checking it again here would load
             # every saved model on each later pass, which a resumed score or effects step must not do.
-            run.keys[step.name], run.recorded[step.name] = key, record["key"]
+            run.keys[step.name] = key
             _mark(run.config, step.name, "skipped")
             timing(f"step_{step.name}", time.perf_counter() - started, state="reused")
             return dict(record["summary"])
@@ -918,7 +866,7 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
         summary = step.body(run, partial)
     except StepPart:
         # The steps after this one key their parts by it (ARM_PARTS), as they would key their whole steps.
-        run.keys[step.name] = run.recorded[step.name] = key
+        run.keys[step.name] = key
         run.parts.add(step.name)
         _mark(run.config, step.name, "part-done")
         timing(f"step_{step.name}", time.perf_counter() - started, state="part")
@@ -930,7 +878,7 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
     _sync(partial)
     _write_json(partial / COMPLETE_FILE, {"key": key, "versions": step_versions(step, run.config), "summary": summary, "finished": _utc()})
     os.rename(partial, final)
-    run.keys[step.name] = run.recorded[step.name] = key
+    run.keys[step.name] = key
     _mark(run.config, step.name, "completed")
     timing(f"step_{step.name}", time.perf_counter() - started, state="computed")
     return summary
@@ -2219,21 +2167,6 @@ def _store_gates(config: WorkspaceConfig, facts: Sequence[Mapping[str, Any]]) ->
     }
 
 
-def _first_store_stands(run: _Run, directory: Path) -> bool:
-    """Whether version 2 writes the finished store of version 1 in ``directory`` again as it is: its batches are popped, and it
-    holds no single changed base that REF and ALT write with the same bases around it (CAG>CTG), an SNV that version 1 typed
-    as a complex event or a repeat. Such a record's ``sv_length`` is the one base of its trimmed core, or its |SVLEN|, 0 for
-    alleles of one length; a longer substitution's is above 1, or 0 by its SVLEN, which counts as the other. A finishing run
-    has only the store's record (``FINISH_INPUTS``): the runs whose parts it finishes asked this of the store."""
-    if run.config.popped is None or run.finish:
-        return run.finish
-    with DosageStore.open(directory / "store") as store:
-        table = store.variant_table
-        padded = (table.ref_length == table.alt_length) & (table.ref_length > 1) & (np.asarray(table.annotations["sv_length"]) <= 1.0)
-        stands = not np.any(padded & (table.variant_class != VARIANT_CLASSES.index(VariantClass.SNV)))
-    if not stands:
-        LOGGER.warning("workspace pipeline: the finished store holds SNVs written with unchanged bases around them as another class, so it has to be converted again.")
-    return stands
 
 
 def _store_step(run: _Run, directory: Path) -> dict[str, Any]:
@@ -5387,10 +5320,7 @@ _STEPS = (
     _Step("samples", (), _samples_inputs, _samples_step),
     # The store reads only the samples step's half manifests and groups (``_store_sample_layout``), so it follows samples
     # directly and is keyed by them, not by phenotypes, cohort or the folds.
-    _Step("store", (), _store_inputs, _store_step, if_finished=(
-        "A store takes days to convert. To convert it again, move it away. To keep it, if its versions are all 1 and the source that finished it writes the "
-        "same store, add that source's digest to FIRST_VERSIONS: its own sv_pgs/step_code.py gives it."
-    ), first_stands=_first_store_stands),
+    _Step("store", (), _store_inputs, _store_step, if_finished="A store takes days to convert. To convert it again, move it away."),
     _Step("phenotypes", (), _phenotype_inputs, _phenotypes_step, definitions=True),
     _Step(
         "cohort", ("samples", "phenotypes"),
@@ -5517,7 +5447,7 @@ def _region_steps(shared: _Run, config: WorkspaceConfig, through: str | None) ->
             raise RuntimeError(f"{link} is not the shared run's {name}; move it away first.")
         if not link.is_symlink():
             link.symlink_to(os.path.relpath(shared.output(name), config.run_directory), target_is_directory=True)
-    run = _Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, dict(shared.recorded), finish=shared.finish, repeats=shared.repeats)
+    run = _Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, finish=shared.finish, repeats=shared.repeats)
     return _steps(run, later, through, f"region {config.run_directory.name}: ")
 
 

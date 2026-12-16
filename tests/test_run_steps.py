@@ -113,36 +113,17 @@ def test_a_region_s_finished_fit_is_run_again_only_after_a_person_types_yes(clou
     assert _submit(environment, "yes", THROUGH="fit", BUDGET_SLOT="train-1")[0]
 
 
-def test_a_finished_store_of_another_version_stops_the_job_before_it_starts(cloud):
+@pytest.mark.parametrize("record, why", [
+    ({"key": "k", "versions": {"store": 0}}, "(finished by another version of the code)"), ({"key": "k"}, "(finished, but its record names no version; restamp_steps.py"),
+])
+def test_a_finished_store_of_another_version_or_none_stops_the_job_before_it_starts(cloud, record, why):
     root, environment = cloud
-    _finish(root, "study", planner.PREPARED, store=0)
+    _finish(root, "study", planner.PREPARED)
+    objects = json.loads((root / "objects.json").read_text())
+    objects["gs://workspace/svpgs/study/run/store/_COMPLETE.json"] = json.dumps(record)
+    (root / "objects.json").write_text(json.dumps(objects))
     submitted, text = _submit(environment, "yes")
-    assert not submitted and "svpgs/study/run/store is finished, and this source writes another version" in text and _ledger(root)["jobs"] == {}
-
-
-def test_a_popped_store_of_version_1_is_left_to_the_job_and_a_plain_one_stops_it_here(cloud):
-    root, environment = cloud
-    _finish(root, "study", planner.PREPARED, store=1)
-    submitted, text = _submit(environment)
-    assert not submitted and "svpgs/study/run/store is finished, and this source writes another version" in text
-    objects = json.loads((root / "objects.json").read_text())
-    objects["gs://workspace/svpgs/study/run_config.json"] = json.dumps({"strata_directory": "/strata"})
-    (root / "objects.json").write_text(json.dumps(objects))
-    submitted, text = _submit(environment)
-    assert submitted and _shown(text)["store"] == "kept if the job finds it unchanged, finished in study: of version 1, kept where version 2 writes the same"
-    assert _shown(text)["samples"] == "kept, finished in study"
-    # Finished before steps had versions, the case of the runs made before the version table.
-    objects = json.loads((root / "objects.json").read_text())
-    objects["gs://workspace/svpgs/study/run/store/_COMPLETE.json"] = json.dumps({"key": "store-key"})
-    (root / "objects.json").write_text(json.dumps(objects))
-    submitted, text = _submit(environment, BUDGET_SLOT="train-2")
-    assert submitted and _shown(text)["store"].endswith("finished in study: finished before steps had versions, kept where version 2 writes the same")
-    # With truth calls it is another version's, whatever it holds.
-    objects = json.loads((root / "objects.json").read_text())
-    objects["gs://workspace/svpgs/study/run_config.json"] = json.dumps({"strata_directory": "/strata", "truth_calls": "/truth"})
-    (root / "objects.json").write_text(json.dumps(objects))
-    submitted, text = _submit(environment, BUDGET_SLOT="train-1")
-    assert not submitted and "svpgs/study/run/store is finished, and this source writes another version" in text
+    assert not submitted and f"svpgs/study/run/store is not kept {why}" in text and _ledger(root)["jobs"] == {}
 
 
 def test_a_source_that_is_not_staged_starts_no_job(cloud):

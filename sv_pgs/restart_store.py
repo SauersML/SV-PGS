@@ -42,15 +42,6 @@ UNIT_VERSIONS = {"stage0": 1, "statistics": 1, "farfield": 1, "band": 1, "codes"
 """The version of what each producer makes. Raise it in the commit that makes the producer give something else for the same
 inputs, and in no other: a key holds no source code, so a restarted fit would go on from what the old code made. A completed
 model's key names the package's source instead (``fit_model.fit_identity``)."""
-FIRST_VERSIONS = {
-    "stage0": "ab92caa8afdc381a4f50d706428a14ca300a217c1cf46da77d07c8ed12423cb9",
-    "statistics": "8d1d779c2dedb8e774de3c17bd03739cd77cce5758ad043b09e747e5552947fc",
-    "farfield": "087a518fcf0d266d504987cc6983bd5c723dc036afac8d4befda81b9d332f8bb",
-    "band": "a1667833d525d5d21e2157d1ce7ddfdc869321fd2dcb20c79dac83cfb95b8dfe",
-    "codes": "538a75ba0a178d88a7ea7faa8cf6ec3dc405d1006036f75f39c970f885f42c23",
-}
-"""What stands for version 1 in a key: the digest of the producer's source that keyed the units made before they had
-versions, which keep their keys. A producer's line goes when its version is raised."""
 STATISTICS = "statistics.npz"
 
 
@@ -80,7 +71,7 @@ def unit_key(named: Mapping[str, str]) -> str:
 
 def unit_version(name: str) -> str:
     """What stands for the code that makes ``name`` (UNIT_VERSIONS) in a unit's key."""
-    return f"version {UNIT_VERSIONS[name]}" if UNIT_VERSIONS[name] > 1 else FIRST_VERSIONS[name]
+    return f"version {UNIT_VERSIONS[name]}"
 
 
 # ---------------------------------------------------------------------------
