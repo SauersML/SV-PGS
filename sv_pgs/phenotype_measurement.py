@@ -22,7 +22,8 @@ A rounded reading's likelihood is a probability, so together their densities are
 variance is therefore the mean of w^2 over 2 pi: at its peak a normal of that variance has density 1 over w's root mean
 square, which is at least w's geometric mean. A smaller one takes equal rounded readings for exact repeats, and
 gains without limit from them: from the smallest w a wrong lambda could win. (The geometric mean would hold the bound
-too, but where many readings sit at the lowest recordable value they are the equal ones, and the widest.)
+too, but where many readings sit at the lowest recordable value they are the equal ones, and the widest. The mean's
+price is that one reading of a great width, such as a mistyped one at a negative lambda, raises everyone's floor.)
 The lattice reaches the largest squared within-person deviation, past it by its own width,
 and its spacing is halved until its quadrature in t meets the evidence tolerance. The extent past the largest
 deviation is generous, not derived.
@@ -37,15 +38,15 @@ Inference is exact in T_i, which is one-dimensional: EM over the complete data
   (``_NoiseTables``) and a person costs their nodes times their occasions, however fine the lattice.
 - M-steps (ECME, Liu and Rubin 1994): gamma and tau^2 by PX-EM (the levels' prior mean expanded and absorbed
   into the intercept, Liu, Rubin and Wu 1998), then the density's coefficients by Newton on the exact penalized
-  marginal likelihood, whose curvature is the observed information by Louis' identity. Where that curvature is
-  not negative definite (far from the maximum, or where components' masses vanish) EM's own
+  marginal likelihood, whose curvature is the observed information by Louis' identity. Where there is no Laplace
+  evidence (far from the maximum, or where components' masses vanish) EM's own
   updates are accelerated by SQUAREM (Varadhan and Roland 2008). Speculative points whose E-step does not exist
   are rejected, never approximated.
 - The penalty weight maximizes the Laplace evidence of the exact marginal likelihood (the engine's B + S
   form: the penalty's log pseudo-determinant, the null space profiled), whose curvature is the observed
   information by Louis' identity. At the upper end of its resolvable range it moves to infinity exactly, which the
-  evidence tends to; towards 0 the evidence falls without end. A maximum that is not certified (no positive definite
-  -H, by Cholesky, or a Newton decrement above FIT_TOLERANCE) counts as the lowest evidence.
+  evidence tends to; towards 0 the evidence falls without end. A maximum that is not certified (the penalized
+  coefficients' curvature not positive definite, or a Newton decrement above FIT_TOLERANCE) counts as the lowest evidence.
 
 Tolerances hold numerical error below statistical error. Every stop resolves EVIDENCE_TOLERANCE, 1/2 nat of
 total evidence (within one posterior standard deviation of the parameters it settles), and each person's
@@ -1011,11 +1012,12 @@ class _Model:
         E-step with Louis' information.
 
         Each iteration takes gamma and tau^2 by their EM step (``level_step``) together with the density's Newton
-        step on the exact marginal likelihood (``newton_direction``), from one E-step. Where that step does not rise,
-        it takes SQUAREM-accelerated EM updates instead (``squarem_step``), which rise. Near
+        step on the exact marginal likelihood (``newton_direction``), from one E-step. Where the point has no evidence
+        (``laplace_evidence``), or that step does not rise, it takes SQUAREM-accelerated EM updates instead
+        (``squarem_step``), which rise. Near
         the maximum the ascent is linear at a rate r, so after an increment d the remaining gain is
         d r / (1 - r). It stops when that bound, with r the ratio of the last two increments, the increment itself
-        and the density's Newton decrement are below FIT_TOLERANCE, or when an increment is not
+        and (where there is one) the density's Newton decrement are below FIT_TOLERANCE, or when an increment is not
         positive. Only there is the lattice refined (``_refined``), and the ascent goes on where it was too coarse: on the
         way, a density that has not reached the readings asks for a far finer one. It also says whether the end is certified:
         at a finite weight only a Newton decrement below FIT_TOLERANCE certifies it; at the infinite one, where the evidence
@@ -1027,9 +1029,11 @@ class _Model:
         previous = np.inf
         while True:
             base = self.penalized(state, expectation)
-            direction, decrement = self.newton_direction(state, expectation, log_smoothing)
-            candidate = self._with_density(self.level_step(state, expectation), state.hyperparameters.coefficients + direction, log_smoothing)
-            candidate_expectation = self.trial(candidate, expectation.grid)
+            candidate_expectation, decrement = None, np.inf
+            if evaluable := self.evidence(state, expectation) > -np.inf:
+                direction, decrement = self.newton_direction(state, expectation, log_smoothing)
+                candidate = self._with_density(self.level_step(state, expectation), state.hyperparameters.coefficients + direction, log_smoothing)
+                candidate_expectation = self.trial(candidate, expectation.grid)
             if candidate_expectation is None or self.penalized(candidate, candidate_expectation) <= base:
                 candidate, candidate_expectation = self.squarem_step(state, expectation, log_smoothing)
             increment = self.penalized(candidate, candidate_expectation) - base
@@ -1039,8 +1043,8 @@ class _Model:
             remaining = increment * rate / (1.0 - rate) if previous < np.inf and 0.0 <= rate < 1.0 else np.inf
             previous = increment
             # Every step rises in exact arithmetic, so at an increment of 0 or less the quadrature no longer resolves the
-            # gain. Else the density's own remaining gain is its Newton decrement.
-            if increment <= 0.0 or max(increment, remaining, decrement) < FIT_TOLERANCE:
+            # gain. Else the density's own remaining gain is its Newton decrement, where there is an evidence to certify.
+            if increment <= 0.0 or (max(increment, remaining) < FIT_TOLERANCE and (decrement < FIT_TOLERANCE or not evaluable)):
                 refined = self._refined(state, expectation)
                 if refined.prior.grid_size == state.prior.grid_size:
                     return state, expectation, log_smoothing[0] == np.inf or decrement < FIT_TOLERANCE

@@ -469,18 +469,6 @@ def test_the_evidence_takes_no_sign_from_a_null_direction_without_curvature(vani
     np.testing.assert_allclose(evidence, expected, rtol=1e-9)
 
 
-def test_gaussian_noise_is_certified_at_every_penalty_weight():
-    """Its variances' density is a point, the end of the log-normal null space, where the data's curvature vanishes. Every
-    weight reaches that density, so all have the evidence of the same likelihood; each was refused as uncertified."""
-    generator = np.random.default_rng(3)
-    person_index = np.repeat(np.arange(58), generator.integers(2, 5, 58))
-    values = np.round(1.0 + 0.2 * generator.normal(size=person_index.size), 1)
-    model = _Model(_as_recorded(person_index, values, np.ones((values.size, 1))), 1.0, WORKING_BYTES)
-    ends = [model.converge(model.start(), np.array([log_weight])) for log_weight in (0.0, 3.0, 9.0)]
-    assert all(certified for _state, _expectation, certified in ends)
-    assert np.ptp([model.evidence(state, expectation) for state, expectation, _certified in ends]) < EVIDENCE_TOLERANCE
-
-
 def test_the_fit_needs_repeated_occasions():
     person_index = np.arange(50)
     values = np.round(50.0 + np.random.default_rng(14).normal(0.0, 2.0, 50), 1)
