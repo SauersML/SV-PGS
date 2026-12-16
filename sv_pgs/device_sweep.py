@@ -1,7 +1,7 @@
 """The mean-field coordinate-ascent sweep on CUDA devices, for the streamed full-data route.
 
 The host sweep (``mean_field._sweep``) updates each q_j in order from c_j = x_j' r, then moves the residual r by
-x_j dm_j: two passes over the n samples per coordinate. ``sweep_models`` runs the same updates in the same order, a panel
+x_j dm_j: two passes over the n samples per coordinate. ``PanelSweeps`` runs the same updates in the same order, a panel
 of ``PANEL`` columns at a time. For a panel with projected columns Xp_P = (I - H) M X_P (M the root weights: the training
 mask, or a binary model's sqrt(omega); H the covariate projector):
 
@@ -437,7 +437,7 @@ class PanelGrams:
     so a kept panel is never rebuilt. A panel is admitted only from what the device's pool has left once the fit's
     mandatory buffers are reserved, and a later mandatory lease evicts it (the panel is then rebuilt when met), so the
     cache never takes what a mandatory buffer needs. A panel is named by its device's pool, its model and its members'
-    own indices in sweep order, so a panel of another order or of other members never reads it, and is charged to the pool of the device that built it (``sweep_models`` builds each block's on its own
+    own indices in sweep order, so a panel of another order or of other members never reads it, and is charged to the pool of the device that built it (``PanelSweeps`` builds each block's on its own
     device). Sweeps visit the panels in one cycle, where any eviction order misses every evicted panel once per sweep,
     so the cache keeps the panels it met first and rebuilds the rest. With no ``broker`` every panel is kept."""
 
@@ -584,119 +584,135 @@ def _piece_grams(
     return grams, couplings
 
 
-@traced
-def sweep_models(
-    xp: Any, kernels: Any, layout: SweepLayout, tiles: Iterator[tuple[int, int, Any, int]], *, grams: PanelGrams, keys: Sequence[tuple],
-    masks: np.ndarray, residuals: np.ndarray, noise: np.ndarray, log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray,
-    squares: np.ndarray, state: dict[str, np.ndarray], covariate_pinvs: Sequence[Any], gram_columns: Callable[[int], int],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """One sweep of each of M models over every member, in place on the host arrays ``state`` (MOMENTS name -> (members,
-    M)); returns (the residuals (M, n), the ELBO pieces' totals (M, PIECE_COLUMNS), the residuals' squares (M)), on the host.
+class PanelSweeps:
+    """Sweeps of M models over every member, side by side, their moments on the devices from one sweep to the next: a solve
+    reads only a sweep's sums, so its host reads the moments (``moments``) once, at its end.
 
-    ``tiles`` yields (start, stop, tile, device) per block in order (``device_plan.native_blocks``), each tile a
-    ``code_products.CodeBlockTile`` on its device; ``layout`` places the members. Per model: ``keys`` its panel Grams'
-    name (model, metric), ``masks`` M (n), ``residuals`` r (n, in the projected space), ``noise`` sigma^2,
-    ``log_density`` its classes' log pi (C x K) on the lattice ``grid``, ``log_scale`` log u_j and ``squares``
-    ||xp_j||^2 per member (members x M), ``covariate_pinvs`` (C'M^2 C)^+ (k x k), on the caller's device. Each block's work
-    runs on its device's current stream, the residuals handed from one block's device to the next (``moved``), the panel
-    Grams built there on a miss (``gram_columns(width)`` columns decoded at once) and named by that device's pool.
+    ``layout`` places the members. Per model: ``keys`` its panel Grams' name (model, metric), ``masks`` M (n),
+    ``residuals`` r (n, in the projected space), ``log_density`` its classes' log pi (C x K) on the lattice ``grid``,
+    ``log_scale`` log u_j, ``squares`` ||xp_j||^2 and ``mean`` per member (members x M), ``covariate_pinvs`` (C'M^2 C)^+
+    (k x k), on the caller's device. ``gram_columns(width)`` columns of a piece are decoded at once to build its panel
+    Grams, on its block's device and named by that device's pool.
 
     Every sum is a model's own, in an order set by the samples, the members and the devices alone, so a model's sweep is
     the same to the bit whichever models share it."""
-    model_count, sample_count = masks.shape
-    node_count, class_count, covariate_count = int(grid.shape[0]), int(log_density.shape[1]), int(layout.devices[0].covariates.shape[1])
-    arrays, scratch = [], []
-    for device in layout.devices:
-        with _cupy_device_context(xp, device.device_id):
-            members = device.members
 
-            def put(values: np.ndarray) -> Any:
-                return xp.asarray(np.ascontiguousarray(values))
+    def __init__(
+        self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: PanelGrams, keys: Sequence[tuple], masks: np.ndarray, residuals: np.ndarray,
+        log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, squares: np.ndarray, mean: np.ndarray, covariate_pinvs: Sequence[Any],
+        gram_columns: Callable[[int], int],
+    ) -> None:
+        self._xp, self._kernels, self._layout, self._grams, self._keys = xp, kernels, layout, grams, keys
+        self._covariate_pinvs, self._gram_columns = covariate_pinvs, gram_columns
+        self._residual: Any = np.array(residuals, dtype=np.float64)
+        models, samples = masks.shape
+        nodes, covariates = int(grid.shape[0]), int(layout.devices[0].covariates.shape[1])
 
-            # A sweep reads each member's mean and writes all of its moments.
-            held = {name: xp.empty((members.shape[0], model_count)) for name in MOMENTS}
-            held.update(
-                mean=put(state["mean"][members]), log_scale=put(log_scale[members]), squares=put(squares[members]),
-                pieces=xp.empty((members.shape[0], model_count, PIECE_COLUMNS)), masks=put(masks), noise=put(noise), log_density=put(log_density),
-                grid=put(grid),
-            )
-            threads = kernels.threads(sample_count)
-            blocks = -(-sample_count // threads)
-            arrays.append(held)
-            scratch.append(dict(
-                threads=threads, blocks=blocks, steps=xp.zeros((model_count, PANEL)), covariate_steps=xp.zeros((model_count, covariate_count)),
-                partials=xp.zeros((model_count, blocks, PANEL)), partial_totals=xp.zeros((model_count, blocks)), counter=xp.zeros(1, dtype=xp.uint32),
-                conditional=xp.empty((layout.widest_piece, model_count, node_count)), base=xp.empty((layout.widest_piece, model_count, node_count)),
-                metrics={},
-            ))
-    residual: Any = np.array(residuals, dtype=np.float64)
-    for block, (start, _stop, tile, device_id) in zip(layout.blocks, tiles, strict=True):
-        device = layout.devices[block.device]
-        if int(device_id) != device.device_id or int(start) != block.start:
-            raise ValueError("a block's tile is not where the sweep's layout places it")
-        held, work = arrays[block.device], scratch[block.device]
-        pool = device_pool(device.device_id)
-        with _cupy_device_context(xp, device.device_id):
-            residual = moved(xp, residual, device.device_id)
-            codes = tile.aligned_codes
-            # Every launch of the block reads these; only the panels' positions (and each piece's Grams) change.
-            fixed = (codes, np.int64(codes.shape[1]), xp.ascontiguousarray(tile.means), xp.ascontiguousarray(tile.scales), device.rows, device.signs)
-            moving = (
-                device.covariates_t, np.int32(covariate_count), held["masks"], residual, np.int32(model_count), np.int32(sample_count),
-                work["steps"], work["covariate_steps"], work["partials"], work["partial_totals"], work["counter"], work["conditional"], work["base"],
-            )
-            applied, applied_width = 0, 0
-            for first, last in block.pieces:
-                offset, width = block.offset + first, last - first
-                piece = block.members[first:last]
-                piece_rows, piece_signs = device.rows[offset:offset + width], device.signs[offset:offset + width]
-                parts = []
-                for index, key in enumerate(keys):
+        def put(values: np.ndarray) -> Any:
+            return xp.asarray(np.ascontiguousarray(values))
 
-                    def build(index: int = index) -> tuple[Any, Any]:
-                        if index not in work["metrics"]:
-                            work["metrics"][index] = device.covariates * held["masks"][index][:, None], moved(xp, covariate_pinvs[index], device.device_id)
-                        return _piece_grams(xp, tile, piece_rows, piece_signs, held["masks"][index], *work["metrics"][index], gram_columns(width))
-
-                    parts.append(grams.get((*key, np.ascontiguousarray(piece, dtype=np.int64).tobytes()), build, pool=pool))
-                piece_grams, piece_couplings = (xp.ascontiguousarray(xp.stack(part, axis=1)) for part in zip(*parts))
-                del parts
-                span = (np.int64(offset), np.int32(width), np.int32(model_count), np.int32(node_count))
-                kernels.node_terms(
-                    (held["log_scale"], held["squares"], device.classes, held["log_density"], held["grid"], held["noise"], *span, np.int32(class_count),
-                     work["conditional"], work["base"]),
-                    width * model_count * node_count,
-                )
-                chain = (np.int32(node_count), held["squares"], held["noise"], piece_grams, piece_couplings)
-                for panel_first in range(0, width, PANEL):
-                    projected, projected_width = offset + panel_first, min(PANEL, width - panel_first)
-                    kernels.panel_step(work["blocks"], work["threads"], (
-                        *fixed, np.int64(applied), np.int32(applied_width), np.int64(projected), np.int32(projected_width), *moving,
-                        np.int64(panel_first), *chain, np.int64(panel_first // PANEL), held["mean"], held["shift"],
-                    ))
-                    applied, applied_width = projected, projected_width
-                kernels.node_moments(
-                    (work["conditional"], work["base"], held["squares"], held["noise"], *span, held["mean"], held["shift"], held["variance"],
-                     held["third"], held["fourth"], held["pieces"]),
-                    width * model_count,
-                )
-            if applied_width:
-                # The block's last panel's move: no panel follows on these codes (the next block's first launch projects).
-                kernels.panel_step(work["blocks"], work["threads"], (
-                    *fixed, np.int64(applied), np.int32(applied_width), np.int64(0), np.int32(0), *moving, np.int64(0), *chain, np.int64(0),
-                    held["mean"], held["shift"],
+        self._held: list[dict[str, Any]] = []
+        for device in layout.devices:
+            with _cupy_device_context(xp, device.device_id):
+                members = device.members
+                threads = kernels.threads(samples)
+                blocks = -(-samples // threads)
+                # A sweep reads each member's mean and writes all of its moments.
+                self._held.append(dict(
+                    {name: xp.empty((members.shape[0], models)) for name in MOMENTS}, mean=put(mean[members]), log_scale=put(log_scale[members]),
+                    squares=put(squares[members]), pieces=xp.empty((members.shape[0], models, PIECE_COLUMNS)), masks=put(masks),
+                    log_density=put(log_density), grid=put(grid), threads=threads, blocks=blocks, steps=xp.zeros((models, PANEL)),
+                    covariate_steps=xp.zeros((models, covariates)), partials=xp.zeros((models, blocks, PANEL)), partial_totals=xp.zeros((models, blocks)),
+                    counter=xp.zeros(1, dtype=xp.uint32), conditional=xp.empty((layout.widest_piece, models, nodes)),
+                    base=xp.empty((layout.widest_piece, models, nodes)), metrics={},
                 ))
-    swept = _to_host(residual)
-    totals = np.zeros((model_count, PIECE_COLUMNS))
-    for device, held in zip(layout.devices, arrays):
-        with _cupy_device_context(xp, device.device_id):
-            for name in MOMENTS:
-                state[name][device.members] = _to_host(held[name])
-            for index in range(model_count):
-                # Each model's own column summed alone, in one order whichever models share the sweep.
-                totals[index] += _to_host(xp.ascontiguousarray(held["pieces"][:, index]).sum(axis=0))
-    return swept, totals, np.array([float(values @ values) for values in swept])
+
+    @traced
+    def sweep(self, tiles: Iterator[tuple[int, int, Any, int]], noise: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """One sweep of each model at its ``noise`` sigma^2: (the residuals (M, n), the ELBO pieces' totals (M,
+        PIECE_COLUMNS)), on the host. ``tiles`` yields (start, stop, tile, device) per block in order
+        (``device_plan.native_blocks``), each tile a ``code_products.CodeBlockTile`` on its device. Each block's work runs
+        on its device's current stream, the residuals handed from one block's device to the next (``moved``)."""
+        xp, kernels, layout = self._xp, self._kernels, self._layout
+        models, class_count, nodes = self._held[0]["log_density"].shape
+        samples, covariates = self._residual.shape[1], int(layout.devices[0].covariates.shape[1])
+        for device, held in zip(layout.devices, self._held):
+            with _cupy_device_context(xp, device.device_id):
+                held["noise"] = xp.asarray(np.ascontiguousarray(noise))
+        for block, (start, _stop, tile, device_id) in zip(layout.blocks, tiles, strict=True):
+            device, held = layout.devices[block.device], self._held[block.device]
+            if int(device_id) != device.device_id or int(start) != block.start:
+                raise ValueError("a block's tile is not where the sweep's layout places it")
+            pool = device_pool(device.device_id)
+            with _cupy_device_context(xp, device.device_id):
+                residual = self._residual = moved(xp, self._residual, device.device_id)
+                codes = tile.aligned_codes
+                # Every launch of the block reads these; only the panels' positions (and each piece's Grams) change.
+                fixed = (codes, np.int64(codes.shape[1]), xp.ascontiguousarray(tile.means), xp.ascontiguousarray(tile.scales), device.rows, device.signs)
+                moving = (
+                    device.covariates_t, np.int32(covariates), held["masks"], residual, np.int32(models), np.int32(samples),
+                    held["steps"], held["covariate_steps"], held["partials"], held["partial_totals"], held["counter"], held["conditional"], held["base"],
+                )
+                applied, applied_width = 0, 0
+                for first, last in block.pieces:
+                    offset, width = block.offset + first, last - first
+                    piece = block.members[first:last]
+                    piece_rows, piece_signs = device.rows[offset:offset + width], device.signs[offset:offset + width]
+                    parts = []
+                    for index, key in enumerate(self._keys):
+
+                        def build(index: int = index) -> tuple[Any, Any]:
+                            mask = held["masks"][index]
+                            if index not in held["metrics"]:
+                                held["metrics"][index] = device.covariates * mask[:, None], moved(xp, self._covariate_pinvs[index], device.device_id)
+                            return _piece_grams(xp, tile, piece_rows, piece_signs, mask, *held["metrics"][index], self._gram_columns(width))
+
+                        parts.append(self._grams.get((*key, np.ascontiguousarray(piece, dtype=np.int64).tobytes()), build, pool=pool))
+                    piece_grams, piece_couplings = (xp.ascontiguousarray(xp.stack(part, axis=1)) for part in zip(*parts))
+                    del parts
+                    span = (np.int64(offset), np.int32(width), np.int32(models), np.int32(nodes))
+                    kernels.node_terms(
+                        (held["log_scale"], held["squares"], device.classes, held["log_density"], held["grid"], held["noise"], *span, np.int32(class_count),
+                         held["conditional"], held["base"]),
+                        width * models * nodes,
+                    )
+                    chain = (np.int32(nodes), held["squares"], held["noise"], piece_grams, piece_couplings)
+                    for panel_first in range(0, width, PANEL):
+                        projected, projected_width = offset + panel_first, min(PANEL, width - panel_first)
+                        kernels.panel_step(held["blocks"], held["threads"], (
+                            *fixed, np.int64(applied), np.int32(applied_width), np.int64(projected), np.int32(projected_width), *moving,
+                            np.int64(panel_first), *chain, np.int64(panel_first // PANEL), held["mean"], held["shift"],
+                        ))
+                        applied, applied_width = projected, projected_width
+                    kernels.node_moments(
+                        (held["conditional"], held["base"], held["squares"], held["noise"], *span, held["mean"], held["shift"], held["variance"],
+                         held["third"], held["fourth"], held["pieces"]),
+                        width * models,
+                    )
+                if applied_width:
+                    # The block's last panel's move: no panel follows on these codes (the next block's first launch projects).
+                    kernels.panel_step(held["blocks"], held["threads"], (
+                        *fixed, np.int64(applied), np.int32(applied_width), np.int64(0), np.int32(0), *moving, np.int64(0), *chain, np.int64(0),
+                        held["mean"], held["shift"],
+                    ))
+        totals = np.zeros((models, PIECE_COLUMNS))
+        for device, held in zip(layout.devices, self._held):
+            with _cupy_device_context(xp, device.device_id):
+                for model in range(models):
+                    # Each model's own column summed alone, in one order whichever models share the sweep.
+                    totals[model] += _to_host(xp.ascontiguousarray(held["pieces"][:, model]).sum(axis=0))
+        return _to_host(self._residual), totals
+
+    def moments(self) -> dict[str, np.ndarray]:
+        """Each of ``MOMENTS`` after the last sweep, (members, M) on the host."""
+        layout = self._layout
+        count = sum(device.members.shape[0] for device in layout.devices)
+        moments = {name: np.empty((count, self._residual.shape[0])) for name in MOMENTS}
+        for device, held in zip(layout.devices, self._held):
+            for name, values in moments.items():
+                values[device.members] = _to_host(held[name])
+        return moments
 
 
 def _to_host(values: Any) -> np.ndarray:
-    return np.asarray(values.get() if hasattr(values, "get") else values)
+    return values.get() if hasattr(values, "get") else np.array(values)

@@ -1,6 +1,6 @@
 """The device sweep's kernels (``device_sweep._SOURCE``) in numpy, operation for operation where numpy allows (no fused
 multiply-adds, its own order within the node and sample sums), with the same layouts, the same blocks of ``threads``
-samples and the same partial sums: the reference the CUDA kernels are checked against, and ``sweep_models``' on the host."""
+samples and the same partial sums: the reference the CUDA kernels are checked against, and ``PanelSweeps``' on the host."""
 from __future__ import annotations
 
 import numpy as np

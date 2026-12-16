@@ -335,7 +335,7 @@ class ShardedDualSource:
         ``code_products.CodeBlockTile`` of a store source), valid until the next block is requested. The caller enters
         the device to use it; no device context spans a yield.
 
-        A mean-field sweep (``device_sweep.sweep_models``) reads the held codes where they are and hands its residual
+        A mean-field sweep (``device_sweep.PanelSweeps``) reads the held codes where they are and hands its residual
         from one block's device to the next: through ``blocks`` each panel's columns were decoded on the block's device
         and copied home, 25 array operations and a peer copy of n x 32 float64 for every 32 columns, the All of Us
         whole-genome sweeps' 35-70 s [real]."""

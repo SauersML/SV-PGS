@@ -242,7 +242,7 @@ def _fit(source, statistics, prior, covariates, target, binary):
         sample_weights=None if sites is None else sites.weights[:, None], probe_sample_indices=np.arange(TRAINING),
     )
     observed = {"curvature": 0, "responses": 0, "derivatives": 0, "sweeps": 0, "widths": []}
-    curvature, derivatives, sweep, mixture = engine.curvature_correction, engine._variant_derivatives, full.sweep_models, full._mode_mixture
+    curvature, derivatives, sweep, mixture = engine.curvature_correction, engine._variant_derivatives, full.PanelSweeps.sweep, full._mode_mixture
 
     response_columns = engine._total_curvature_columns
 
@@ -263,11 +263,11 @@ def _fit(source, statistics, prior, covariates, target, binary):
         observed["derivatives"] += 1
         return result
 
-    def counted_sweep(*args, **kwargs):
-        # The batched sweep over the held codes (``device_sweep.sweep_models``): its layout's pieces are the widths.
-        result = sweep(*args, **kwargs)
+    def counted_sweep(sweeps, *args):
+        # The batched sweep over the held codes: its layout's pieces are the widths.
+        result = sweep(sweeps, *args)
         observed["sweeps"] += 1
-        observed["widths"].extend(last - first for block in args[2].blocks for first, last in block.pieces)
+        observed["widths"].extend(last - first for block in sweeps._layout.blocks for first, last in block.pieces)
         return result
 
     def measured_mixture(main, *args, **kwargs):
@@ -281,7 +281,7 @@ def _fit(source, statistics, prior, covariates, target, binary):
         "sv_pgs.store_block_source.StoreGenotypeBlockSource._iter_streamed", side_effect=AssertionError("resident fit touched disk")
     )
     with resident_read, patch.object(engine, "curvature_correction", counted_curvature), patch.object(engine, "_variant_derivatives", counted_derivatives), \
-            patch.object(full, "sweep_models", counted_sweep), patch.object(full, "_mode_mixture", measured_mixture), \
+            patch.object(full.PanelSweeps, "sweep", counted_sweep), patch.object(full, "_mode_mixture", measured_mixture), \
             patch.object(engine, "_total_curvature_columns", counted_response):
         fit = full.fit_full_data(
             gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=working_bytes,

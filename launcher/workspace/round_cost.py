@@ -21,7 +21,7 @@ or --layout builds one of three layouts from phase minutes (MINUTES):
 round's shape until one-GPU arms have been measured: Stage 0 and the fill decode the store on an a2-highgpu-1g's 12
 vCPUs, and its 85 GB of host memory hold the fit's buffers, neither yet run. The report then says how many arms are
 canaries.
-One A100 does what two do for this fit's largest part. The fused mean-field sweep (sv_pgs/device_sweep.sweep_models) is
+One A100 does what two do for this fit's largest part. The fused mean-field sweep (sv_pgs/device_sweep.PanelSweeps) is
 one serial Gauss-Seidel chain whose residual is handed from device to device, so a second A100 shards only the products
 and Stage 0's reads. An arm whose codes one device holds therefore sweeps as fast on one A100, at half the price.
 An arm's resident codes are its kept rows times its training rows, one byte each: 1.06e6 x n bytes for the AoU arms

@@ -1,11 +1,11 @@
-"""Seconds per mean-field sweep (``device_sweep.sweep_models``) on held int8 codes, synthetic, on one GPU by default:
+"""Seconds per mean-field sweep (``device_sweep.PanelSweeps``) on held int8 codes, synthetic, on one GPU by default:
 
     python -m benchmarks.sweep_bench [--samples 44000] [--members 524288] [--blocks 28] [--devices 1]
 
 The blocks are planned over the devices as Stage 2 plans them (``device_plan.plan_blocks``), one piece per block. Three
 sweeps of three models (the first builds the panel Grams; the next two are timed as the warm sweeps a solve repeats); one
 with every launch made to an empty kernel with the same arguments, the host's share (the launches' submissions, the
-state's copies, the Grams' stacking: where it is below the full sweep's time the GPU is the bottleneck); one of model 0
+Grams' stacking: where it is below the full sweep's time the GPU is the bottleneck); one of model 0
 alone and two of nine models (three groups' models read in one pass of the codes), model 0 the same to the bit in each.
 
 Each warm time is extrapolated per member to the All of Us whole-genome fits' 1.0e6 members [real], three models a
@@ -123,7 +123,7 @@ def _bench(samples, members, blocks, devices):
     import cupy
     import numpy as np
     from sv_pgs.device_plan import native_blocks
-    from sv_pgs.device_sweep import MOMENTS, PANEL, CudaPanelKernels, PanelGrams, SweepLayout, sweep_models
+    from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 
     device_ids = tuple(range(min(devices, int(cupy.cuda.runtime.getDeviceCount()))))
     _require(bool(device_ids), "no CUDA GPU visible")
@@ -150,33 +150,39 @@ def _bench(samples, members, blocks, devices):
     times, first = {}, {}
 
     def start(models):
-        return {"state": {name: np.zeros((members, models)) for name in MOMENTS}, "residuals": problem["residuals"][:models].copy(), "grams": PanelGrams()}
-
-    def sweep(run, label, launched=kernels):
-        models = run["residuals"].shape[0]
-        started = time.perf_counter()
-        run["residuals"], totals, squares = sweep_models(
-            cupy, launched, layout, native_blocks(problem["sharded"], cupy), grams=run["grams"], keys=[(model, b"") for model in range(models)],
-            masks=problem["masks"][:models], residuals=run["residuals"], noise=problem["noise"][:models], log_density=problem["log_density"][:models],
-            grid=problem["grid"], log_scale=np.ascontiguousarray(problem["log_scale"][:, :models]),
-            squares=np.ascontiguousarray(problem["squares"][:, :models]), state=run["state"],
+        return PanelSweeps(
+            cupy, kernels, layout, grams=PanelGrams(), keys=[(model, b"") for model in range(models)], masks=problem["masks"][:models],
+            residuals=problem["residuals"][:models], log_density=problem["log_density"][:models], grid=problem["grid"],
+            log_scale=problem["log_scale"][:, :models], squares=problem["squares"][:, :models], mean=np.zeros((members, models)),
             covariate_pinvs=[cupy.asarray(pinv) for pinv in problem["pinvs"][:models]], gram_columns=lambda width: GRAM_COLUMNS,
         )
+
+    def sweep(run, label):
+        started = time.perf_counter()
+        residuals, totals = run.sweep(native_blocks(problem["sharded"], cupy), problem["noise"][:len(run._keys)])
         synchronize()
         times[label] = time.perf_counter() - started
-        if launched is kernels:
-            _require(np.all(np.isfinite(totals)) and np.all(np.isfinite(squares)), "a sweep is not finite")
-        return {"residual": run["residuals"][0].copy(), "totals": totals[0].copy(), **{name: values[:, 0].copy() for name, values in run["state"].items()}}
+        _require(np.all(np.isfinite(totals)), "a sweep is not finite")
+        return residuals, totals
+
+    def model_0(run, label):
+        """Model 0's (residual, totals, moments) after a sweep, copied."""
+        residuals, totals = sweep(run, label)
+        started = time.perf_counter()
+        moments = run.moments()
+        times[f"{label} moments"] = time.perf_counter() - started
+        return {"residual": residuals[0].copy(), "totals": totals[0].copy(), **{name: values[:, 0].copy() for name, values in moments.items()}}
 
     def as_first(run, label):
-        for name, values in sweep(run, label).items():
+        for name, values in model_0(run, label).items():
             np.testing.assert_array_equal(values, first[name], err_msg=name)
 
     run = start(MODELS)
-    checks.run(f"sweep 1 of {MODELS} models (builds the panel Grams)", lambda: first.update(sweep(run, "cold")))
+    checks.run(f"sweep 1 of {MODELS} models (builds the panel Grams)", lambda: first.update(model_0(run, "cold")))
     checks.run(f"sweep 2 of {MODELS} models", lambda: sweep(run, "warm 2"))
     checks.run(f"sweep 3 of {MODELS} models", lambda: sweep(run, "warm 3"))
-    checks.run("the host's share (every launch made to an empty kernel)", lambda: sweep(run, "host", empty))
+    run._kernels = empty
+    checks.run("the host's share (every launch made to an empty kernel)", lambda: sweep(run, "host"))
     checks.run(f"model 0 alone is its sweep among {MODELS}, bit for bit", lambda: as_first(start(1), "alone"))
     del run
     wide = start(WIDE_MODELS)
@@ -187,7 +193,7 @@ def _bench(samples, members, blocks, devices):
     warm, scale = min(times["warm 2"], times["warm 3"]), WHOLE_GENOME_MEMBERS / members
     print(f"INFO {members} members in {panels} panels over {blocks} blocks, {samples} samples, {NODES} nodes, {COVARIATES} covariates, "
           f"{len(device_ids)} device(s) ({cupy.cuda.runtime.getDeviceProperties(0)['name'].decode()})")
-    for models, label, seconds in ((MODELS, "cold", times["cold"]), (MODELS, "warm", warm), (MODELS, "host share", times["host"]),
+    for models, label, seconds in ((MODELS, "cold", times["cold"]), (MODELS, "warm", warm), (MODELS, "host share", times["host"]), (MODELS, "moments to the host", times["cold moments"]),
                                    (WIDE_MODELS, "cold", times["wide cold"]), (WIDE_MODELS, "warm", times["wide"])):
         print(f"INFO {models} models, {label}: {seconds:.3f} s a sweep ({1e6 * seconds / panels:.1f} us a panel)")
     print(f"RESULT seconds per sweep at {WHOLE_GENOME_MEMBERS:.1e} members, {samples} samples: {warm * scale:.2f} s for {MODELS} models, "
