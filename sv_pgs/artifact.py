@@ -33,7 +33,7 @@ from sv_pgs.content_identity import tree_digest
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore, read_manifest
-from sv_pgs.draw_laws import ProductMixtureDraws, law_from_arrays
+from sv_pgs.draw_laws import law_from_arrays
 from sv_pgs.feature_identity import layout_digest, portable
 from sv_pgs.fast_scoring import (
     BatchReducer,
@@ -402,26 +402,12 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
             zip(metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["draw_laws"], strict=True)
         )
     )
-    noise_variance = arrays["noise_variance"]
-    if "noise_variance_of" not in metadata:
-        # Saved when a fit returned its first mode's noise: the mixture's is that times f = sum_c w_c r_c. These lines go
-        # once no run that is kept holds a model without the key.
-        factors = np.array([
-            np.average(law.noise_ratios(), weights=law.weights)
-            if model.trait_type == TraitType.QUANTITATIVE and isinstance(law := model.posterior_draws, ProductMixtureDraws) else 1.0
-            for model in scoring
-        ])
-        for name, factor in zip(metadata["model_names"], factors):
-            if factor != 1.0:
-                LOGGER.info("%s was saved with its first mode's noise variance; loaded with its mixture's, %.6g times that", name, factor)
-        noise_variance = noise_variance * factors
-        scoring = tuple(replace(model, covariate_covariance=model.covariate_covariance * factor) for model, factor in zip(scoring, factors))
     return FittedModel(
         model_names=tuple(metadata["model_names"]),
         covariate_names=tuple(metadata["covariate_names"]),
         covariate_columns=arrays["covariate_columns"],
         scoring=scoring,
-        noise_variance=noise_variance,
+        noise_variance=arrays["noise_variance"],
         hyperparameters=tuple(
             MixtureHyperparameters(
                 coefficients=arrays[f"hyperparameters/{index}/coefficients"],
