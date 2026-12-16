@@ -40,7 +40,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | How long does a fit have to search for other solutions? | Not known yet. | [`mode_search`](results/mode_search) |
 | Is the rewritten search of the prior better than the one in main? | Not known yet. | [`prior_loops`](results/prior_loops) |
 | Which part of the learned prior costs accuracy on yes/no traits? | Not known yet. | [`prior_parts`](results/prior_parts) |
-| Does the fit miss a better prior because of where its search starts? | Not known yet. | [`prior_starts`](results/prior_starts) |
+| Does the fit miss a better prior because of where its search starts? | No. From a better starting density four traits in strong LD end at most 4.1 nats higher, and r2 doesn't change (mean -.0007, from .4789), while a simpler search on the same data reaches .545. The likely reason was found afterwards and is not shown here: the simpler search assumes another size of effects, which the fit could only learn with its curve over frequency, and it never tried that curve. | [`prior_starts`](results/prior_starts) |
 | Does a fit need a class of its own for structural variants? | Not known yet. | [`prior_sv_class`](results/prior_sv_class) |
 | Does the score get better when Gibbs sweeps follow the fit? | Not everywhere, so they stay out. With 100 sweeps, r2 falls by .009 (standard error .006) on traits with few large effects, and the rule allowed .002. It rises by .022 (.004) in strong LD with many causal variants and by .014 (.006) on traits with 20% cases. | [`prior_sweeps`](results/prior_sweeps) |
 | Does a fit miss parts of its prior because it never tries them? | Not known yet. | [`prior_untried`](results/prior_untried) |
