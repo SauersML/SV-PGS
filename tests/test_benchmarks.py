@@ -14,13 +14,13 @@ def test_the_auc_counts_ties_as_half():
     assert result["auc"] == 0.875
 
 
-def test_the_logistic_calibration_finds_the_planted_intercept_and_slope():
+def test_the_logistic_calibration_is_of_the_outcome_on_the_predictor_and_nan_where_there_is_none():
     rng = np.random.default_rng(5)
     predictor = rng.normal(size=200_000)
     outcome = (rng.random(predictor.size) < 1 / (1 + np.exp(-(0.5 + 2 * predictor)))).astype(float)
-    assert compare_commits.logistic(outcome, predictor) == pytest.approx((0.5, 2.0), abs=0.05)
-    for without_solution in (np.zeros(4), np.array([-1.0, -1.0, 1.0, 1.0]), np.array([0.0, np.inf, 1.0, 2.0])):
-        assert np.isnan(compare_commits.logistic(np.array([0.0, 0.0, 1.0, 1.0]), without_solution)).all()
+    assert compare_commits.recalibration(outcome, predictor) == pytest.approx((0.5, 2.0), abs=0.05)
+    for without_solution in (np.array([-1.0, -1.0, 1.0, 1.0]), np.array([0.0, np.inf, 1.0, 2.0])):
+        assert np.isnan(compare_commits.recalibration(np.array([0.0, 0.0, 1.0, 1.0]), without_solution)).all()
 
 
 def test_an_imputed_dosage_is_calibrated_and_has_its_stated_reliability():

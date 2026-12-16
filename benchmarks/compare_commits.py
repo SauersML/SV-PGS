@@ -28,13 +28,14 @@ import tomllib
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import norm, rankdata
+from scipy.stats import norm
 
+from benchmarks import profile_log
 from benchmarks.simulate import SIZES
+from sv_pgs.held_out_comparison import auc_components, logistic_recalibration_coefficients, residualized
 
 BASELINE = "58517c3"
 RUNNER = "benchmarks/run_commit.py"
-TIMING = re.compile(r"timing: (\S+) ([0-9.]+) s")
 ROUTE = re.compile(r"a pass costs .*: (.*) route")
 REFIT = re.compile(r"fitted again (?:alone )?on the sample route")
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -153,15 +154,14 @@ class Commit:
         names and how many band fits were fitted again on the samples."""
         result, text = measured([self.python, str(self.runner), step, str(cohort), str(work), *arguments], work / f"{step}.log", self.tree, self.environment, limit)
         phases: dict[str, float] = {}
-        for phase, value in TIMING.findall(text):
-            phases[phase] = phases.get(phase, 0.0) + float(value)
+        for phase in profile_log.parse(text.splitlines()).phases:
+            phases[phase.name] = phases.get(phase.name, 0.0) + phase.seconds
         return {**result, "phases": phases, "routes": ["band" if "band" in route else "samples" for route in ROUTE.findall(text)], "refits": len(REFIT.findall(text))}
 
 
 def beyond(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:
     """``values`` less their least-squares fit on the intercept and the covariates."""
-    design = np.column_stack([np.ones(values.size), covariates])
-    return values - design @ np.linalg.lstsq(design, values, rcond=None)[0]
+    return residualized(values, np.column_stack([np.ones(values.size), covariates]))
 
 
 def score_beyond(covariates: np.ndarray, score: np.ndarray) -> np.ndarray:
@@ -170,21 +170,14 @@ def score_beyond(covariates: np.ndarray, score: np.ndarray) -> np.ndarray:
     return left if np.linalg.norm(left) > np.sqrt(np.finfo(np.float64).eps) * np.linalg.norm(score) else np.zeros(score.size)
 
 
-def logistic(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, float]:
-    """The maximum likelihood intercept and slope of a binary outcome on ``predictor``; nan where there is none, as for a
-    constant predictor or one that separates the outcomes."""
-    design, coefficients = np.column_stack([np.ones(outcome.size), predictor]), np.zeros(2)
-    with np.errstate(over="ignore", invalid="ignore"):
-        for _ in range(50):
-            mean = 1 / (1 + np.exp(-design @ coefficients))
-            try:
-                step = np.linalg.solve((design * (mean * (1 - mean))[:, None]).T @ design, design.T @ (outcome - mean))
-            except np.linalg.LinAlgError:
-                break
-            coefficients += step
-            if np.abs(step).max() < 1e-10:
-                return float(coefficients[0]), float(coefficients[1])
-    return float("nan"), float("nan")
+def recalibration(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, float]:
+    """The logistic intercept and slope of a binary outcome on ``predictor``; nan where there are none, as for a predictor
+    that separates the outcomes, so that one such fit does not end the comparison."""
+    try:
+        intercept, slope = logistic_recalibration_coefficients(predictor, outcome)
+    except ValueError:
+        return float("nan"), float("nan")
+    return float(intercept), float(slope)
 
 
 def trait_of(cohort: Path, trait: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -210,9 +203,7 @@ def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray, covariates: n
     residual, predicted = beyond(covariates, outcome), score_beyond(covariates, score)
     constant = not predicted.any()
     if trait == "binary":
-        cases = outcome == 1
-        ranks = rankdata(score)
-        result["auc"] = float((ranks[cases].mean() - (cases.sum() + 1) / 2) / (~cases).sum())
+        result["auc"] = auc_components(outcome, score).auc
     else:
         along = residual @ predicted
         result["r2"] = 0.0 if constant else float(along * abs(along) / (predicted @ predicted) / ((outcome - outcome.mean()) ** 2).sum())
@@ -228,7 +219,7 @@ def evaluate(cohort: Path, trait: str, scores: dict) -> dict[str, float]:
     result = accuracy(trait, outcome, genetic, covariates, score, log_densities(trait, outcome, scores))
     if trait == "binary" and "predictive_mean" in scores:
         mean = scores["predictive_mean"]
-        result["calibration_intercept"], result["calibration_slope"] = logistic(outcome, np.log(mean) - np.log1p(-mean))
+        result["calibration_intercept"], result["calibration_slope"] = recalibration(outcome, np.log(mean) - np.log1p(-mean))
         result["predicted_less_observed_rate"] = float(mean.mean() - outcome.mean())
     elif trait == "quantitative":
         predicted = score_beyond(covariates, score)
