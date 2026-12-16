@@ -71,11 +71,14 @@ class BandFactor:
 
 def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], diagonal: F64Array, right: F64Array, tolerance: float) -> tuple[F64Array, int]:
     """T'R^-1 T for ``right`` = T (groups x k), and the products it took: ``product`` is P -> R P, ``solve`` the
-    preconditioner and ``diagonal`` R's. The error is at most ``tolerance`` relative to the form in every direction.
+    preconditioner and ``diagonal`` R's. It stops where the error is estimated at ``tolerance`` relative to the form in every
+    direction.
 
     T is first written on the directions it has to float64, orthonormal in the inverse diagonal's metric. The columns then
-    share one block Krylov space, and the form grows with it. What is left is E'RE = r'R^-1 r for the residual r, taken as
-    r'M^-1 r over the smallest Ritz value of M^-1 R so far."""
+    share one block Krylov space, and the form grows with it. What is left is E'RE = r'R^-1 r for the residual r, at most
+    r'M^-1 r over the smallest eigenvalue of M^-1 R. The space's smallest Ritz value stands for that eigenvalue. It is never
+    below it, so this is an estimate and not a bound: a direction the columns hardly touch can hide a smaller one. R offers no
+    bound of its own, since 1/v - omega is negative where a variance passes 1/omega."""
     weighted = right.T @ (right / diagonal[:, None])
     values, vectors = np.linalg.eigh(0.5 * (weighted + weighted.T))
     seen = values > _EPSILON * values.shape[0] * max(float(values[-1]), 0.0)
@@ -86,7 +89,10 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
     form = np.zeros((roots.shape[0], roots.shape[0]))
     direction = solve(residual)
     preconditioned = residual.T @ direction
-    smallest, products = np.inf, 0
+    # M^-1 R on the preconditioned residuals z_k = d_k + d_(k-1) b_k, which are orthogonal in M: block tridiagonal.
+    ritz = np.zeros((0, 0))
+    carried, step, before = np.zeros_like(form), np.zeros_like(form), None
+    products = 0
     while True:
         image = product(direction)
         products += 1
@@ -98,8 +104,15 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
         whitener = basis[:, kept] / np.sqrt(sizes[kept])
         gained = whitener.T @ (direction.T @ residual)
         form += gained.T @ gained
-        # The block's Ritz values of M^-1 R: its energy against its preconditioned size, r'M^-1 r.
-        smallest = min(smallest, 1.0 / float(np.linalg.eigvalsh(whitener.T @ preconditioned @ whitener)[-1]))
+        lengths, axes = np.linalg.eigh(0.5 * (preconditioned + preconditioned.T))
+        present = lengths > _EPSILON * lengths.shape[0] * float(lengths[-1])
+        unit = axes[:, present] / np.sqrt(lengths[present])
+        across = np.zeros((ritz.shape[0], unit.shape[1]))
+        if before is not None:
+            across[-before.shape[1]:] = before.T @ carried @ step @ unit
+        ritz = np.block([[ritz, across], [across.T, unit.T @ (energy + step.T @ carried @ step) @ unit]])
+        smallest = float(np.linalg.eigvalsh(ritz)[0])
+        carried, before = energy, unit
         residual = residual - image @ (whitener @ gained)
         following = solve(residual)
         left = residual.T @ following
@@ -107,7 +120,8 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
         excess = np.linalg.solve(whitened, np.linalg.solve(whitened, 0.5 * (left + left.T)).T)
         if float(np.linalg.eigvalsh(excess)[-1]) <= tolerance * smallest:
             break
-        direction = following - direction @ (whitener @ (whitener.T @ (image.T @ following)))
+        step = whitener @ (whitener.T @ (image.T @ following))
+        direction = following - direction @ step
         preconditioned = left
     back = roots[:, None] * vectors[:, seen].T
     return back.T @ form @ back, products

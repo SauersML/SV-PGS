@@ -43,6 +43,20 @@ def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: 
         assert np.linalg.norm(form - dense) <= tolerance * np.linalg.norm(dense)
 
 
+@pytest.mark.parametrize("spectrum", [np.linspace(0.1, 3.0, 400), np.logspace(-3, 0, 400)], ids=["even", "wide"])
+@pytest.mark.parametrize("tolerance", [1e-2, 1e-4])
+def test_the_error_is_within_the_tolerance_in_every_direction_without_a_good_preconditioner(spectrum: np.ndarray, tolerance: float) -> None:
+    """The stop reads the space's smallest Ritz value. A step's own energy over its size is larger and stopped too early here."""
+    generator = np.random.default_rng(2)
+    basis = np.linalg.qr(generator.standard_normal((spectrum.size, spectrum.size)))[0]
+    total = (basis * spectrum) @ basis.T
+    right = generator.standard_normal((spectrum.size, 6))
+    dense = right.T @ np.linalg.solve(total, right)
+    form, _products = inverse_form(lambda values: total @ values, np.copy, np.ones(spectrum.size), right, tolerance)
+    whitened = np.linalg.inv(np.linalg.cholesky(dense))
+    assert np.max(np.abs(np.linalg.eigvalsh(whitened @ (form - dense) @ whitened.T))) <= tolerance
+
+
 def _curvature(oracle: _FullDataMeanField, hyperparameters, prior) -> np.ndarray:
     (point,) = oracle([hyperparameters])
     coefficients = hyperparameters.coefficients
