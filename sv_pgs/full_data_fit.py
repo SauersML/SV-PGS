@@ -1247,13 +1247,20 @@ class _FullDataMeanField:
         models, root = metric
         source, xp = self.gaussian.source, self.gaussian.array_module
         weight = xp.asarray(root[:, model])[:, None]
+        leases: list[Lease] = []
 
         def product(values: F64Array) -> F64Array:
+            if self._broker is not None:
+                leases.append(self._broker.reserve(HOST, 2 * values.nbytes, "the band solve's blocks"))  # (Q, M^-1 Q) of this step
             image = _times(source, values)
             projected = weight * models.complement(image * weight, xp.full(values.shape[1], model, dtype=xp.int64))
             return precision[:, None] * values + _transposed_times(source, projected) / noise
 
-        form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
+        try:
+            form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
+        finally:
+            for lease in leases:
+                lease.release()
         timing(
             "curvature_form", time.perf_counter() - started, factor=factored - started, columns=right.shape[1], rank=rank,
             products=products, coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
@@ -1822,8 +1829,11 @@ class _FullDataMeanField:
                         mean_by_x, variance_by_x, omega, (mean, variance, shift, third, fourth), None if binary else residual_dimension,
                         lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
                     )
-                except np.linalg.LinAlgError as error:
-                    raise self._unanswered(state, model, f"the curvature has no solution at q's sites: {error}") from error
+                except (np.linalg.LinAlgError, MemoryError) as error:
+                    # As in ``_answered``: what has no room is a trial refused, but for the first points, which have nothing to fall back to.
+                    if isinstance(error, MemoryError) and self.refreshes == 1:
+                        raise
+                    raise self._unanswered(state, model, f"the curvature has no {'room' if isinstance(error, MemoryError) else 'solution'} at q's sites: {error}") from error
                 self._responds(model, state.version)
                 return part
 

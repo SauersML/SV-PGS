@@ -52,7 +52,11 @@ CAUSAL = 0.01
 KINDS = ("sv_without", "sv_guessed", "sv_with", "other")
 """What a score holds of a variant: an SV without its genotype, one replaced by its best guess from SNPs with European
 weights, one with its genotype, and another record with its genotype."""
-SETTINGS = ((10_000, 0.05, 0.1, (10.0,)), (10_000, 0.05, 0.01, (1.0, 3.0, 10.0, 30.0)), (16_000, 0.05, 0.01, (10.0, 30.0)), (16_000, 0.005, 0.01, (10.0, 30.0)), (16_000, 0.0008, 0.01, (10.0, 30.0)))
+SETTINGS = (
+    *((10_000, heritability, often, (10.0,)) for heritability in (0.05, 0.005, 0.0008) for often in (0.1, 0.01)),
+    (10_000, 0.05, 0.01, (1.0, 3.0, 30.0)),
+    *((16_000, heritability, 0.01, (10.0, 30.0)) for heritability in (0.05, 0.005, 0.0008)),
+)
 """People, heritability, the share of SVs that are causal, and how many times another record's variance a causal SV has."""
 EDGES = (0.0, 0.01, 0.05, 0.5001)
 TAGGED = (-1.0, 0.2, 0.5, 0.8, 1.0)

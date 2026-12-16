@@ -3,16 +3,15 @@
     python -m benchmarks.bench_sim.harness run --method m.py --cohort <cohort/chr22> --scenario <dev/scenario_003> --arm beagle --out <results>
     python -m benchmarks.bench_sim.harness score --cohort ... --scenario ... --arm beagle --prediction <results/prediction.npz>
 
-First run ``cohort``, ``annotations``, the arm's ``measurement*``, ``truth`` and ``gpu_kernels``, in this order. A method is a
-file with ``fit(train: TrainData) -> model``, whose ``model.score(test: ScoreData)`` gives each person's prediction, or
-{"total", "structural"} with the part that TR and SV records carry. It sees observed codes, the variant table, covariates,
-PCs and the training phenotype, never the truth. --drop-classes TR,SV fits the same records without those classes.
+First run ``cohort``, ``annotations``, the arm's ``measurement*``, ``truth`` and ``principal_components``, in this order. A
+method is a file with ``fit(train: TrainData) -> model``, whose ``model.score(test: ScoreData)`` gives each person's
+prediction, or {"total", "structural"} with the part that TR and SV records carry. It sees observed codes, the variant
+table, covariates, PCs and the training phenotype, never the truth. --drop-classes TR,SV leaves out those classes.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import json
 import resource
@@ -21,17 +20,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import norm, rankdata
+from scipy.stats import norm
 
 from benchmarks.bench_sim.records import measured_records
+from sv_pgs.held_out_comparison import auc_components, residualized
 
-CODES_PER_DOSAGE = 127
 # Measurement arms: observed codes and their per-record quality, plus the label every result carries.
 ARMS = {
-    "glimpse2": ("observed.npy", "imputation.npz", "GLIMPSE2-imputed"),
     "beagle": ("observed_beagle.npy", "imputation_beagle.npz", "Beagle-imputed"),
-    # Every measured record observed at its true genotype (measurement_truth.py): the arm that isolates the
-    # method's recovery of a known genetic architecture from the imputation arms' measurement loss.
     "truth": ("observed_truth.npy", "imputation_truth.npz", "true genotypes"),
 }
 VARIANT_FIELDS = ("pos", "cm", "cls", "len_change", "ref_len", "alt_len")
@@ -67,19 +63,6 @@ class TrainData:
 
     def codes(self, rows) -> np.ndarray:
         return _selected_codes(self._observed, self._records, self._columns, rows)
-
-    def codes_identity(self) -> str:
-        """What determines every code ``codes`` returns: the observed file (its resolved path, size and modification time,
-        which any rewrite changes) and the records and samples read from it."""
-        source = Path(self._observed.filename).resolve()
-        status = source.stat()
-        digest = hashlib.sha256()
-        digest.update(json.dumps([str(source), status.st_size, status.st_mtime_ns]).encode())
-        for indices in (self._records, self._columns):
-            values = np.ascontiguousarray(indices, dtype=np.int64)
-            digest.update(json.dumps(values.shape).encode())
-            digest.update(values.tobytes())
-        return digest.hexdigest()
 
 
 @dataclass
@@ -138,26 +121,19 @@ def load_method(path: Path):
     return module
 
 
-def run(
-    method: Path, cohort: Path, scenario: Path, out: Path, cores: int, arm: str, dropped: tuple = (), train_count: int | None = None,
-    train_seed: int = 0,
-):
-    """Fit ``method`` on the scenario's training samples, score the test samples, write the prediction and meta, and
-    return the fitted model. ``train_count`` fits on that many training samples, drawn without replacement by
-    ``train_seed`` (the power study's sample-size sweep, benchmarks/power/grid.py); None fits on every one."""
-    train, test = views(cohort, scenario, cores, arm, dropped, train_count, train_seed)
+def run(method: Path, cohort: Path, scenario: Path, out: Path, cores: int, arm: str, dropped: tuple = ()) -> None:
+    """Fit ``method`` on the scenario's training samples, score the test samples and write the prediction and meta."""
+    train, test = views(cohort, scenario, cores, arm, dropped)
     module = load_method(method)
     started = time.time()
     model = module.fit(train)
     write_prediction(model, test, out, time.time() - started, method=str(method), scenario=str(scenario), cores=cores,
-                     measurement=ARMS[arm][2], dropped_classes=list(dropped), train_count=int(train.n_samples), train_seed=train_seed,
-                     **certification(model))
-    return model
+                     measurement=ARMS[arm][2], dropped_classes=list(dropped), train_count=train.n_samples, **certification(model))
 
 
 def certification(model) -> dict:
-    """The fit's certification verdict for its meta, where the method records one (``profile["acceptance"]``)."""
-    verdict = getattr(model, "profile", {}).get("acceptance")
+    """The fit's certification verdict for its meta, where the method records one (``acceptance``)."""
+    verdict = getattr(model, "acceptance", None)
     return {} if verdict is None else {"certified": bool(verdict["accepted"]),
                                        "certification_issues": sorted({i["code"] for i in verdict["issues"] if i["severity"] == "fatal"})}
 
@@ -215,28 +191,14 @@ def views(
 
 
 def incremental_r2(outcome: np.ndarray, prediction: np.ndarray, covariates: np.ndarray) -> tuple[float, float]:
-    """R2 gain of adding the prediction to an OLS on covariates (test samples), and the prediction's slope."""
+    """The R2 that the prediction adds to a linear regression on the covariates, and its slope there; 0 for a constant."""
+    if np.ptp(prediction) == 0.0:
+        return 0.0, 0.0
     base = np.column_stack([np.ones(outcome.size), covariates])
-
-    def fit(design: np.ndarray) -> tuple[float, np.ndarray]:
-        coefficients, *_ = np.linalg.lstsq(design, outcome, rcond=None)
-        residual = outcome - design @ coefficients
-        centred = outcome - outcome.mean()
-        return 1.0 - residual @ residual / (centred @ centred), coefficients
-
-    r2_base, _ = fit(base)
-    r2_full, coefficients = fit(np.column_stack([base, prediction]))
-    return r2_full - r2_base, float(coefficients[-1])
-
-
-def auc(outcome: np.ndarray, score: np.ndarray) -> float:
-    ranks = rankdata(score, method="average")
-    positives = outcome > 0.5
-    count_positive = positives.sum()
-    count_negative = score.size - count_positive
-    if not count_positive or not count_negative:
-        raise ValueError("AUC requires both positive and negative outcomes.")
-    return float((ranks[positives].sum() - count_positive * (count_positive + 1) / 2) / (count_positive * count_negative))
+    residual, predicted = residualized(outcome, base), residualized(prediction, base)
+    slope = float(residual @ predicted / (predicted @ predicted))
+    centred = outcome - outcome.mean()
+    return slope * float(residual @ predicted) / float(centred @ centred), slope
 
 
 def score(cohort: Path, scenario: Path, prediction_path: Path, arm: str) -> dict:
@@ -258,7 +220,7 @@ def score(cohort: Path, scenario: Path, prediction_path: Path, arm: str) -> dict
         prevalence = params["prevalence"]
         height = norm.pdf(norm.ppf(1.0 - prevalence))
         result["liability_r2"] = gain * prevalence * (1.0 - prevalence) / height**2
-        result["auc"] = auc(outcome, total)
+        result["auc"] = auc_components(outcome, total).auc
     groups = samples["group"][test_columns]
     names = samples["group_names"]
     for index, name in enumerate(names):
@@ -274,25 +236,14 @@ def score(cohort: Path, scenario: Path, prediction_path: Path, arm: str) -> dict
 
 
 def genetic_accuracy(genetic_value: np.ndarray, prediction: np.ndarray, covariates: np.ndarray) -> tuple[float, float]:
-    """The prediction against the simulated genetic value itself, both beyond the covariates: the squared partial
-    correlation and the slope of the genetic value on the prediction (1 = calibrated on the genetic scale).
-
-    On the phenotype the test people's non-genetic part enters every method's score: on the polygenic scenario 001
-    (h2 0.046, 10,000 test people) 40-45% of each method's covariance with the phenotype was covariance with that
-    noise, correlated across methods, so phenotype r2 differences there were mostly the draw. The genetic value has no
-    such term; it is the simulation's noise-free measure of what each method learned, and the phenotype r2 stays the
-    one comparable with real data."""
-    base = np.column_stack([np.ones(genetic_value.size), covariates])
-
-    def residual(values: np.ndarray) -> np.ndarray:
-        coefficients, *_ = np.linalg.lstsq(base, values, rcond=None)
-        return values - base @ coefficients
-
-    genetic, predicted = residual(np.asarray(genetic_value, dtype=np.float64)), residual(np.asarray(prediction, dtype=np.float64))
-    if not np.any(predicted):
+    """The squared partial correlation of the prediction with the true genetic value, and the value's slope on it (1 when
+    calibrated). It leaves out the test people's noise, which on a weak trait is in every method's phenotype r2 alike."""
+    if np.ptp(prediction) == 0.0:
         return 0.0, float("nan")
-    correlation = float(genetic @ predicted / np.sqrt((genetic @ genetic) * (predicted @ predicted)))
-    return correlation * correlation, float(genetic @ predicted / (predicted @ predicted))
+    base = np.column_stack([np.ones(genetic_value.size), covariates])
+    genetic, predicted = residualized(genetic_value, base), residualized(prediction, base)
+    shared = float(genetic @ predicted)
+    return shared**2 / float((genetic @ genetic) * (predicted @ predicted)), shared / float(predicted @ predicted)
 
 
 def main() -> None:
