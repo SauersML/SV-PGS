@@ -448,8 +448,12 @@ def certified_block_cg(
     operator_scale: float = 1.0,
     relaxed: bool = False,
     label: str = "cg",
+    exact_residual: Callable[[Any], Any] | None = None,
 ) -> SolveResult:
     """Solve S_m z = b for every column; each model's columns share one block Krylov space.
+
+    ``exact_residual(z)``, where given, forms b - S z in place of a read of its own. The last z it is given is the solution
+    returned, except where a zero start meets its bound with no read.
 
     A column is done when its exact residual meets ||b - S z|| <= residual_bound; ``SolveResult.residual_bound`` says which
     bound it met. float64 cannot resolve a residual below the rounding of forming it, eps (||b|| + (n + p) lambda ||z||) with
@@ -481,6 +485,8 @@ def certified_block_cg(
     while True:
         if zero_start and restarts == 0:
             residual = right_hand_side.copy()
+        elif exact_residual is not None:
+            residual = exact_residual(solution)
         else:
             residual = right_hand_side - apply_operator(source, models, solution, column_models, 0.0, count, f"{label}:exact")
         norms = array_module.linalg.norm(residual, axis=0)
@@ -1146,7 +1152,7 @@ class DualGaussian:
 
     def _certified(
         self, right: Any, start: Any, column_models: Any, target: Any, certify: Callable[[SolveResult], tuple[Any, Any, Any]], label: str,
-        result: SolveResult | None = None,
+        result: SolveResult | None = None, exact_residual: Callable[[Any], Any] | None = None,
     ) -> tuple[SolveResult, Any, Any]:
         """Solve S_S z = ``right`` from ``start`` until every column's certificate meets ``target``: (the solve, the
         certificates, the answer). ``result`` is a first solve already made.
@@ -1174,7 +1180,9 @@ class DualGaussian:
         while True:
             if result is None:
                 started = time.perf_counter()
-                result = certified_block_cg(self.source, models, right, start, column_models, bound, self.count, relaxed=True, label=label)
+                result = certified_block_cg(
+                    self.source, models, right, start, column_models, bound, self.count, relaxed=True, label=label, exact_residual=exact_residual
+                )
                 log(f"{label} solve: {host_models.size} columns, {result.iterations} CG iterations, {result.restarts} restarts, {time.perf_counter() - started:.1f} s")
             iterations, restarts = iterations + result.iterations, restarts + result.restarts
             certificate, exact, answer = certify(result)
@@ -1338,7 +1346,11 @@ class DualGaussian:
         S_S z_b = -Xt_S D_S v_S, the resolved rows are x_L = core^-1 (v_L + Xt_L'z_b), and
         x_S = D_S v_S + D_S Xt_S'(z_b - Z_L x_L), with split_columns' certificate. Every certificate meets
         `error_bound` except where float64 cannot (``_certified``), and then says so to the caller.
-        Two reads plus the CG passes.
+
+        The read that forms the solve's exact residual forms the answer: at z = z_b - Z_L x_L, one read gives
+        x_S = D_S (v_S + Xt_S'z) and Xt_S x_S, and S_S z_b = S_S z + (Xt_L - R_L) x_L makes z_b's residual
+        -(z + Xt_S x_S + (Xt_L - R_L) x_L). So a solve is its CG passes and two reads, Xt_S D_S v_S and this one; a start's
+        own residual is a third.
         """
         array_module = self.array_module
         source = self.source
@@ -1351,23 +1363,40 @@ class DualGaussian:
         target = array_module.broadcast_to(array_module.asarray(error_bound, dtype=array_module.float64), (columns,))
         start = array_module.zeros_like(rhs) if start is None else array_module.asarray(start, dtype=array_module.float64)
 
-        def certify(result: SolveResult) -> tuple[Any, Any, tuple[Any, Any]]:
+        solution = None
+
+        def exact_residual(duals: Any) -> Any:
+            nonlocal solution
+            block = state["blocks"].get(model)
+            if block is not None:
+                resolved_values = _core_solve(array_module, block, values[resolved] + block.design.T @ duals)
+                duals = duals - block.duals @ resolved_values
+            left = models.sample_to_design(duals, column_models)
+            solution = array_module.empty(values.shape)
+            fitted = array_module.zeros((source.sample_count, columns))
+            operand = None
+            for first, last, tile in source.blocks():
+                operand = tile.sample_operand(left, np.finfo(np.float64).eps / 2) if operand is None else operand
+                solution[first:last] = bulk_variances[first:last, None] * (bulk_values[first:last] + tile.rmatmat(operand))
+                fitted += tile.matmat(solution[first:last])
+            self.count.note(columns, 0.0, "posterior:exact")
+            residual = -duals - models.design_to_sample(fitted, column_models)
+            if block is not None:
+                solution[resolved] = resolved_values
+                residual -= (block.design - block.residual) @ resolved_values
+            return residual
+
+        def certify(result: SolveResult) -> tuple[Any, Any, None]:
             block = state["blocks"].get(model)
             if block is None:
-                return result.residual_norm, result.residual_norm, (result.solution, None)
+                return result.residual_norm, result.residual_norm, None
             split = (array_module, block, values[resolved], result.solution, result.residual)
-            resolved_values, duals, certificate = split_columns(*split)
-            return certificate, exact_resolved_certificate(*split), (duals, resolved_values)
+            return split_columns(*split)[2], exact_resolved_certificate(*split), None
 
-        result, certificate, (duals, resolved_values) = self._certified(rhs, start, column_models, target, certify, "posterior")
+        result, certificate, _ = self._certified(rhs, start, column_models, target, certify, "posterior", exact_residual=exact_residual)
         self.last_posterior_duals = result.solution
-        left = models.sample_to_design(duals, column_models)
-        solution = bulk_variances[:, None] * bulk_values
-        for start, stop, tile in source.blocks():
-            solution[start:stop] += bulk_variances[start:stop, None] * tile.rmatmat(left)
-        self.count.note(columns, 0.0, "posterior-solution")
-        if resolved_values is not None:
-            solution[resolved] = resolved_values
+        if solution is None:  # a zero start that met every bound
+            exact_residual(result.solution)
         return solution, certificate
 
     def residual_sum_of_squares(self) -> np.ndarray:

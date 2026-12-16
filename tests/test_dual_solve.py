@@ -1015,6 +1015,14 @@ def test_a_warm_started_posterior_solve_is_the_dense_inverse_and_takes_fewer_ite
         energy = np.sqrt(np.einsum("pc,pq,qc->c", error, posterior_precision, error))
         assert np.all(energy <= certificate + np.linalg.cond(posterior_precision) * genotypes.shape[1] * EPS * scale)
     assert passes[1] <= passes[0], passes
+    # Where Z_L need not be refined, a solve reads the design once for its right-hand side, once per CG iteration, and once
+    # for its exact residual and its answer together.
+    before = gaussian.count.passes
+    solved, certificate = gaussian.posterior_solve(right, model, 1e4 * bound)
+    labels = [label for label, _columns, _error in gaussian.count.records[before:]]
+    assert len(labels) > 2 and labels == ["bulk-image", *(f"posterior:{step}" for step in range(len(labels) - 2)), "posterior:exact"]
+    error = solved - exact
+    assert np.all(np.sqrt(np.einsum("pc,pq,qc->c", error, posterior_precision, error)) <= certificate * (1.0 + np.sqrt(EPS)))
 
 
 def test_an_iterate_with_no_shift_solves_for_the_factor_alone() -> None:
