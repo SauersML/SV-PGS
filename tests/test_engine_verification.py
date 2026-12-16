@@ -22,7 +22,9 @@ from sv_pgs.scale_mixture_ep import (
     AnnotationGroup,
     Cavity,
     MixtureHyperparameters,
+    ScaleMixturePrior,
     class_log_density,
+    halved_lattice,
     initial_hyperparameters,
     kernel_floor,
     kernel_top,
@@ -35,6 +37,7 @@ from sv_pgs.tilted_moments import (
     _data_objective,
     _data_value,
     _kernel_terms,
+    lattice_check,
     site_targets,
     tilted_moments,
 )
@@ -250,8 +253,8 @@ def _smooth_log_density(nodes: np.ndarray, floor: float, top: float, bump_width:
     return np.logaddexp(first, second)
 
 
-def _lattice_sum(cavity: Cavity, offset: np.ndarray, spacing: float, floor: float, top: float, bump_width: float) -> tuple[float, float]:
-    """sum_j log Z_j on the lattice of ``spacing`` over the density's support, and sum_j M_j / Z_j there."""
+def _two_bump_model(cavity: Cavity, offset: np.ndarray, spacing: float, floor: float, top: float, bump_width: float) -> tuple[ScaleMixturePrior, MixtureHyperparameters]:
+    """The two-bump density on the lattice of ``spacing`` over its support."""
     # Beyond sqrt(2 ln(1/eps)) bump widths from either end of the range the density is below eps of its peak.
     reach = np.sqrt(2.0 * np.log(1.0 / _EPSILON)) * bump_width
     start, stop = floor - reach, top + reach
@@ -263,47 +266,55 @@ def _lattice_sum(cavity: Cavity, offset: np.ndarray, spacing: float, floor: floa
     log_density = _smooth_log_density(nodes, floor, top, bump_width)
     basis = prior.coefficient_map[: prior.grid_size, : prior.pooled_size]
     coefficients = basis.T @ (log_density - log_density.mean())
-    hyperparameters = _hyperparameters(prior, coefficients)
-    total = float(np.sum(tilted_moments(prior, hyperparameters, cavity, _WORKING_BYTES).log_normalizer))
-    return total, quadrature_majorant_ratio(prior, hyperparameters, cavity, _WORKING_BYTES)
+    return prior, _hyperparameters(prior, coefficients)
 
 
-def _certified_spacing_error(seed: int, kind: str, bump_width: float) -> float:
+def _lattice_sum(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity) -> float:
+    return float(np.sum(tilted_moments(prior, hyperparameters, cavity, _WORKING_BYTES).log_normalizer))
+
+
+def _lattice_problem(seed: int, kind: str) -> tuple[Cavity, np.ndarray, float, float, float]:
+    """(cavity, offset, floor, top, start spacing): the spacing every M_j / Z_j at its minimum of one allows."""
     generator = np.random.default_rng(seed)
     variant_count = 12
     cavity = _cavity(generator, kind, variant_count)
     offset = np.log(generator.uniform(0.2, 1.0, variant_count))
     floor = kernel_floor(cavity.precision, cavity.shift, offset, _LATTICE_TOLERANCE)
     top = kernel_top(cavity.precision, cavity.shift, offset, floor)
-    # The spacing the certificate allows at the lattice it is evaluated on (every M_j / Z_j >= 1 starts it).
-    spacing = spacing_bound(float(variant_count), _LATTICE_TOLERANCE)
-    total, majorant = _lattice_sum(cavity, offset, spacing, floor, top, bump_width)
-    while spacing > spacing_bound(majorant, _LATTICE_TOLERANCE):
-        spacing = spacing_bound(majorant, _LATTICE_TOLERANCE)
-        total, majorant = _lattice_sum(cavity, offset, spacing, floor, top, bump_width)
-    # The reference: the same continuous density on a lattice four times finer, whose trapezoid error is the
-    # fourth power of the certified one's relative size (the error falls as exp(-pi^2 / h)).
-    reference, _majorant = _lattice_sum(cavity, offset, spacing / 4.0, floor, top, bump_width)
-    return abs(total - reference)
+    return cavity, offset, floor, top, spacing_bound(float(variant_count), _LATTICE_TOLERANCE)
 
 
 @pytest.mark.parametrize("seed", _SEEDS)
 @pytest.mark.parametrize("kind", _KINDS)
 def test_the_derived_spacing_certifies_the_trapezoid_error_for_a_smooth_density(seed, kind):
     """A density smooth on the strip's scale (bumps two units wide in t, beyond the strip's pi/2)."""
-    assert _certified_spacing_error(seed, kind, bump_width=2.0) <= _LATTICE_TOLERANCE
+    cavity, offset, floor, top, spacing = _lattice_problem(seed, kind)
+    model = _two_bump_model(cavity, offset, spacing, floor, top, 2.0)
+    while spacing > (bound := spacing_bound(quadrature_majorant_ratio(*model, cavity, _WORKING_BYTES), _LATTICE_TOLERANCE)):
+        spacing = bound
+        model = _two_bump_model(cavity, offset, spacing, floor, top, 2.0)
+    # The reference: the same continuous density on a lattice four times finer, whose trapezoid error is the
+    # fourth power of the certified one's relative size (the error falls as exp(-pi^2 / h)).
+    reference = _two_bump_model(cavity, offset, spacing / 4.0, floor, top, 2.0)
+    assert abs(_lattice_sum(*model, cavity) - _lattice_sum(*reference, cavity)) <= _LATTICE_TOLERANCE
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "finding reported to e2e: quadrature_majorant_ratio weighs |L_j(t + i pi/2)| by the real-axis density pi_k, so "
-    "M_j omits the density's own growth |g(t + i pi/2)| / g(t) (exp(pi^2 / (8 sigma^2)) for a log-normal bump of "
-    "width sigma); for bumps narrower than the strip the certified spacing errs by 4 to 660 times its tolerance [sim-only]"
-))
-def test_the_derived_spacing_certifies_the_trapezoid_error_for_a_sharp_density():
-    """A density sharper than the strip (bumps 0.3 wide in t), in every regime: the majorant must account for the
-    density's own growth off the real axis, not only the kernel's."""
-    errors = {(seed, kind): _certified_spacing_error(seed, kind, bump_width=0.3) for seed in _SEEDS for kind in _KINDS}
-    assert max(errors.values()) <= _LATTICE_TOLERANCE, errors
+def test_halving_certifies_the_lattice_of_a_density_sharper_than_the_strip():
+    """Bumps 0.3 wide in t: ``spacing_bound`` knows the kernels' growth off the real axis and not such a density's, so
+    the start spacing errs. A fit halves its lattice until ``lattice_check`` passes, and passes only a lattice that is
+    fine enough: with changes that at least halve at each halving, the lattice errs by at most twice the tolerance."""
+    start_errors = []
+    for seed in _SEEDS:
+        for kind in _KINDS:
+            cavity, offset, floor, top, spacing = _lattice_problem(seed, kind)
+            model = _two_bump_model(cavity, offset, spacing, floor, top, 0.3)
+            start = _lattice_sum(*model, cavity)
+            while lattice_check(*model, cavity, _WORKING_BYTES, round(0.5 / _LATTICE_TOLERANCE)).refine:
+                model = halved_lattice(*model)
+            reference = _lattice_sum(*halved_lattice(*halved_lattice(*model)), cavity)
+            start_errors.append(abs(start - reference))
+            assert abs(_lattice_sum(*model, cavity) - reference) <= 2.0 * _LATTICE_TOLERANCE, (seed, kind)
+    assert max(start_errors) > _LATTICE_TOLERANCE
 
 
 # ---------------------------------------------------------------- 3. the objective's derivatives by differences of values
