@@ -67,6 +67,7 @@ variants and alleles in the same order and dosage units. Anything else is refuse
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 
 `converged` says, per model, whether its fit reached its own stopping criterion, which does not include the numerical error
-of the steps it is made of. Where it is false, the scores are the best state the fit reached, not its solution; `fit` and
-`score` both print a warning with the reason. A fit with annotations runs in two stages, and solves that its first stage
-left unfinished do not count towards `converged`.
+of the steps it is made of. Where it is false, the scores are the best state the fit reached, not its solution, and both
+variances are NaN. Where it is true, it speaks for the place the fit reached, which need not be the best one. `never_tried`
+counts those of a model's `penalty_weights` that the fit never tried to release; each can switch on a part of the prior, such
+as an annotation. `fit` and `score` print a warning with the reasons and with what is left open.

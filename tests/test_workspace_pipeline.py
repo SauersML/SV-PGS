@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from all_of_us import direct_sv as direct_sv_step, pipeline, report as report_step, store as store_step
+from all_of_us import direct_sv as direct_sv_step, pipeline, report, store as store_step
 from all_of_us.config import ARMS, BASELINE_DIRECTORY, PanelInputs, REGIONS_DIRECTORY, WorkspaceBindings, WorkspaceConfig
 from all_of_us.direct_sv import direct_sv_inputs, final_store
 from all_of_us.effects import (
@@ -67,7 +67,6 @@ from all_of_us.held_out import (
 from all_of_us.measurement import _group_code_moments, group_moments
 from all_of_us.people import Cohort, development_calibration, read_cohort
 from all_of_us.pipeline import FINISH_INPUTS, _STEPS, _export_step, _steps, _stop_before_repeating, completed_through, run_pipeline
-from all_of_us.report import report_step
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, Run, STEP_NAMES, STEP_VERSIONS, StepPart
 from all_of_us.samples import samples_inputs
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
@@ -84,6 +83,7 @@ from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic, score_
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.gatksv_store_rows import gatksv_block_rows
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
+from sv_pgs.model_acceptance import ENDING_TERMS
 from sv_pgs.output_tables import check_exportable
 from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
 from sv_pgs.units import RECORD, Unit, facts, read_record
@@ -530,7 +530,7 @@ class _Recorder:
                 alpha[0], alpha[1:][own] = coefficients[0], coefficients[1:]
             models.append(ScoringModel(active.astype(np.int64), means[active], scales[active], effects, draws, alpha, trait_type, 0.0,
                                       np.repeat(alpha[:, None], draws.shape[1], axis=1), np.zeros((alpha.size, alpha.size))))
-        return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), {"outer_criterion_met": np.ones(len(models), dtype=bool), "unresolved": np.zeros(len(models)), "budget_unresolved": np.zeros(len(models)), "restored_best": np.zeros(len(models)), "far_field_scale": np.zeros(len(models))}, covariate_columns=np.asarray(request.covariate_columns), provenance=artifact.Provenance(
+        return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), {"outer_criterion_met": np.ones(len(models), dtype=bool), "unresolved": np.zeros(len(models)), "budget_unresolved": np.zeros(len(models)), "restored_best": np.zeros(len(models)), "far_field_scale": np.zeros(len(models)), **{term: np.zeros(len(models), dtype=np.int64) for term in ENDING_TERMS}}, covariate_columns=np.asarray(request.covariate_columns), provenance=artifact.Provenance(
             code_digest="synthetic fitter", store_digest=artifact.store_digest(store.root), sites_digest=artifact.sites_digest(store.root),
             cohort_digest=artifact.cohort_digest(request.research_ids), offset_digest=artifact.offset_digest(offset),
             problem_digest=fit_model.request_problem(request), prior_digest="synthetic prior",
@@ -2544,8 +2544,8 @@ def test_empty_held_out_folds_keep_named_report_rows_and_do_not_enter_the_panel(
     directory.mkdir()
     panel = PanelInputs(0, tuple((name, 1.0) for name in cohort.trait_names))
     run.config = dataclasses.replace(config, panel=panel)
-    with patch.object(report_step, "read_cohort", return_value=cohort):
-        summary = report_step(run, directory)
+    with patch.object(report, "read_cohort", return_value=cohort):
+        summary = report.report_step(run, directory)
     assert summary["panel"]["left_out"] == list(cohort.trait_names)
     with (directory / "accuracy.tsv").open() as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))
