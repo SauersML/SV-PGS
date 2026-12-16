@@ -5,7 +5,7 @@ import pytest
 from scipy.interpolate import BSpline
 from scipy.integrate import quad
 
-from sv_pgs.annotation_design import FREQUENCY, LD_SCORE, annotation_design, frequency_annotation, ld_score_annotation, smooth_shift_record, spline_basis
+from sv_pgs.annotation_design import FREQUENCY, annotation_design, frequency_annotation, smooth_shift_record, spline_basis
 from sv_pgs.scale_mixture_ep import (
     Cavity, FixedPoint, _sum_to_zero_basis, _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, fit_hyperparameters,
     hyper_step, initial_hyperparameters, scale_mixture_prior, tilted_moments, without_annotations,
@@ -614,18 +614,3 @@ def test_the_fit_log_records_each_class_length_curve_by_decade() -> None:
     rows = (classes == 1) & np.isfinite(unknown)
     parts = dict(part.split(" [") for part in smooth_shift_record(prior.scale_design, prior.annotation_groups, theta, "sv_length", classes, unknown, _LABELS).split("; "))
     assert parts["deletion"] == ", ".join(f"1e{value}: {shift[rows & (decade == value)].mean():+.3g}" for value in np.unique(decade[rows])) + "]"
-
-
-def test_the_ld_function_is_its_own_named_smooth_on_the_log_ld_score() -> None:
-    rng = np.random.default_rng(58)
-    classes = rng.choice(2, size=400).astype(np.int64)
-    scores = np.exp(rng.uniform(0.0, 5.0, 400))
-    scores[:3] = 0.0
-    (name, values), = ld_score_annotation(scores).items()
-    assert name == LD_SCORE
-    np.testing.assert_allclose(values[3:], np.log(scores[3:]))
-    result = annotation_design({LD_SCORE: values, **frequency_annotation(np.log(rng.uniform(0.02, 0.5, 400)))}, {}, class_index=classes)
-    assert [group.name for group in result.groups] == [FREQUENCY, LD_SCORE]
-    # a column with no LD at all (the covariates explain it) has no finite log: the smooth's missing state, not a value
-    assert f"{LD_SCORE}:linear" in result.names and f"{LD_SCORE}:missing" in result.names
-    np.testing.assert_array_equal(result.design[:3, result.names.index(f"{LD_SCORE}:missing")], 1.0)

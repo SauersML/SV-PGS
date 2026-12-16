@@ -523,7 +523,7 @@ def test_the_fixed_cavity_gradient_and_the_total_curvature_are_the_ep_evidence_d
 def test_the_ep_evidence_derivatives_on_public_1kgp_windows():
     """Real LD: windows of consecutive common biallelic SNVs from the public 1kGP high-coverage phased panel (EBI),
     as an .npz of dosage matrices named by ``SV_PGS_PUBLIC_WINDOWS``; skipped where no such file is given
-    (``scripts`` in the verify-engine lane builds it on MSI). The traits are simulated [semi-real]."""
+    (``scripts`` in the verify-engine lane builds it on the cluster). The traits are simulated [semi-real]."""
     import os
 
     path = os.environ.get("SV_PGS_PUBLIC_WINDOWS")

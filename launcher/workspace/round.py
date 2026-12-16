@@ -15,17 +15,13 @@ What a round uses:
 - One staged source, svpgs/_rounds/<round>/ in the ops bucket: the commit's tree (git archive), the digests of its
   files (source.sha256, which every job checks its own copy against before it runs anything, run_step.sh.template) and
   env.tar, copied from a run staged at the same uv.lock and pyproject.toml. Every job names it as STAGED_SOURCE, so no
-  run has a source of its own and a round stages once. Each run's STAGED_SOURCE object names it, for a later round
-  whose base the run is.
+  run has a source of its own and a round stages once. Each run's STAGED_SOURCE object names it.
 - The steps before the fit (samples .. direct_sv) from each trait's base run, where their keys hold, through BASE_RUN
   (run_mirror's bases: the job restores them from the base's mirror and its push names the base, so no copy is made and
-  the base must be kept as long as the run is). A step's key is its code, its upstream steps' keys and its inputs, the
-  run config's (``workspace_pipeline._run_step``). A run's config is its base run's, but for its marker directory and
-  the keys only the fit and later steps read (CONFIG_OVERRIDES), so the inputs hold; the code is compared between the
-  base's staged source and the commit, by file where the trees' sv_pgs are the same and otherwise by the commit's
-  launcher/workspace/step_codes.py; a step whose code differs, or that reads such a step, is the job's to make. The
-  config names the base's source (accept_steps_from), so a record made before the key's formula changed is still taken
-  where that source made it from these inputs with this code.
+  the base must be kept as long as the run is). A step's key is its version, its upstream steps' keys and its inputs, the run config's (``workspace_pipeline.step_key``).
+  A run's config is its base run's, but for its marker directory and the keys only the fit and later steps read
+  (CONFIG_OVERRIDES), so the inputs hold; a step whose record names another version than the commit's (STEP_VERSIONS), or that
+  reads such a step, is the job's to make.
 - Each arm's empirical Bayes started from its own arm's saved model of the trait in the trait's warm_from runs (by
   default its base run; warm_seeds): the config names run/fit*/models/{arm}/{trait} of each such run, the same patterns
   for both arms of a trait so their fit keys agree. The plan reads each model's model.json (names and digests, no
@@ -54,6 +50,10 @@ follow/STOP object or TERM stops it, and every action goes to its log (--state's
 follow/follow.log). A planned job's record is written only over the one that was read, so two followers of a round
 never submit for the same failure. launcher/workspace/follow.sh runs it detached on the workspace app, and starts it
 again when the app restarts.
+
+What a stopped fit loses: the mirror holds its Stage 0 and each finished model, nothing of an empirical Bayes under way.
+The next attempt starts that again from the beginning (1 to 5 hours on a whole genome), so a model whose
+empirical Bayes needs longer than one attempt's cap (max_run_hours) cannot finish by resubmission and ends as stuck.
 
 ROUND.json:
   {"round": "r7", "source_commit": "<sha>", "spend_cap_usd": 100,
@@ -113,11 +113,13 @@ ARM_DIGITS = {"snv_indel": "1", "with_sv": "2"}
 """A run's arm in its RUN_ID (aou-wl1, aou-wl2)."""
 UPSTREAM = {
     "samples": (), "store": (), "phenotypes": (), "cohort": ("samples", "phenotypes"), "measurement": ("samples", "cohort", "store"),
-    "direct_sv": ("samples", "cohort", "store", "measurement"),
+    "direct_sv": ("samples", "cohort", "store", "measurement"), "fit": ("cohort", "measurement", "direct_sv"), "score": ("cohort", "fit"),
+    "report": ("cohort", "score"), "effects": ("cohort", "fit", "score"), "export": ("report", "effects"),
 }
-"""The steps before the fit, each with the steps whose keys its key holds (workspace_pipeline._STEPS; tests/test_round.py
+"""The pipeline's steps in order, each with the steps whose keys its key holds (workspace_pipeline._STEPS; tests/test_round.py
 checks they agree)."""
-PREPARED = tuple(UPSTREAM)
+STEPS = tuple(UPSTREAM)
+PREPARED = STEPS[: STEPS.index("fit")]
 CONFIG_OVERRIDES = (
     "fit_minimum_minor_allele_frequency", "fit_minimum_r2", "fit_variant_sites", "disease_likelihood", "annotated_prior",
     "fit_region", "fit_regions", "export", "warm_start_models", "mode_seed_models", "mode_orders",
@@ -176,7 +178,6 @@ what finishing reads (the steps' records, the cohort and both arms' parts), so a
 is a choice, not a measurement."""
 FIT_SLOT, MERGE_SLOT = "train-1", "train-2"
 """The planned jobs' names in their runs (submit.sh's BUDGET_SLOT); --follow's take the next ones (``Follower.free_slot``)."""
-SHAPE_KEYS = ("machine_type", "gpu_type", "gpu_count", "run_disk_type", "run_disk_gb")
 
 
 class RoundError(ValueError):
@@ -195,120 +196,104 @@ class Contended(RoundError):
 # ---------------------------------------------------------------------------
 # The spec
 # ---------------------------------------------------------------------------
-def _match(pattern: str, value, what: str) -> str:
-    if not isinstance(value, str) or not re.fullmatch(pattern, value):
-        raise RoundError(f"{what} must match {pattern}; got {value!r}")
-    return value
+def _text(pattern: str):
+    return lambda value: isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
 
-def _shape(entry: dict, what: str) -> None:
-    for key in ("machine_type", "gpu_type"):
-        if key in entry:
-            _match(r"[a-z0-9-]+", entry[key], f"{what}'s {key}")
-    for key in ("gpu_count", "run_disk_gb"):
-        if key in entry and (not isinstance(entry[key], int) or isinstance(entry[key], bool) or entry[key] < 1):
-            raise RoundError(f"{what}'s {key} is a positive whole number")
-    if entry.get("run_disk_type", "local-ssd") not in ("local-ssd", "pd-balanced", "pd-ssd"):
-        raise RoundError(f"{what}'s run_disk_type is local-ssd, pd-balanced or pd-ssd")
-    if entry.get("run_disk_type") == "local-ssd" and entry.get("run_disk_gb", LOCAL_SSD_GB) % LOCAL_SSD_GB:
-        raise RoundError(f"{what}'s local-ssd run_disk_gb is a multiple of {LOCAL_SSD_GB}")
+def _whole(least: int, most: float):
+    return lambda value: type(value) is int and least <= value <= most
+
+
+def _listed(passes):
+    """A list, each entry once, that all pass."""
+    return lambda value: isinstance(value, list) and all(map(passes, value)) and len(set(value)) == len(value)
+
+
+_RUN = _text(r"[a-z][a-z0-9-]{0,25}")
+SHAPE_KEYS = {
+    "machine_type": ("a machine type's name", _text(r"[a-z0-9-]+")),
+    "gpu_type": ("a GPU type's name", _text(r"[a-z0-9-]+")),
+    "gpu_count": ("a positive whole number", _whole(1, math.inf)),
+    "run_disk_type": ("local-ssd, pd-balanced or pd-ssd", ("local-ssd", "pd-balanced", "pd-ssd").__contains__),
+    "run_disk_gb": ("a positive whole number", _whole(1, math.inf)),
+}
+"""Each key of a job's shape, what its value is and the test of it; TRAIT_KEYS and SPEC_KEYS likewise."""
+TRAIT_KEYS = {
+    "name": ("lower-case letters, digits and _, a letter first", _text(r"[a-z][a-z0-9_]*")),
+    "code": ("1 to 3 lower-case letters and digits, a letter first", _text(r"[a-z][a-z0-9]{0,2}")),
+    "base_run": ("a run's RUN_ID", _RUN),
+    "warm_from": ("a list of runs, each once", _listed(_RUN)),
+    **SHAPE_KEYS,
+}
+SPEC_KEYS = {
+    "round": ("1 to 8 lower-case letters and digits, a letter first", _text(r"[a-z][a-z0-9]{0,7}")),
+    "source_commit": ("a commit's 7 to 40 hexadecimal digits", _text(r"[0-9a-f]{7,40}")),
+    "spend_cap_usd": ("the round's cost in dollars at which --follow stops submitting jobs", lambda value: type(value) in (int, float) and 0 < value < math.inf),
+    "traits": ("a list of {name, code, base_run}", lambda value: isinstance(value, list) and value != [] and all(isinstance(trait, dict) for trait in value)),
+    "arms": (f"some of {ARMS}, each once", lambda value: value != [] and _listed(ARMS.__contains__)(value)),
+    "canaries": ("a list of TRAIT:ARM, each once", _listed(_text(r"[^:]+:[^:]+"))),
+    "run_prefix": ("up to 20 lower-case letters, digits and -, a letter first", _text(r"[a-z][a-z0-9-]{0,19}")),
+    "env_from": ("a run's RUN_ID", _RUN),
+    "config": (f"an object that sets only {CONFIG_OVERRIDES}: any other key moves a reused step's key", lambda value: isinstance(value, dict) and set(value) <= set(CONFIG_OVERRIDES)),
+    "warm_start": ("true (each arm from its own earlier model) or false", lambda value: type(value) is bool),
+    "provisioning_model": ("SPOT or STANDARD", ("SPOT", "STANDARD").__contains__),
+    "through": ("report or export: a round ends with every trait's report", ("report", "export").__contains__),
+    "max_retries": ("0 to 10 (Batch's limit)", _whole(0, 10)),
+    "max_resubmissions": ("0 to 8: the jobs --follow submits for one planned job after it", _whole(0, 8)),
+    "max_run_hours": ("1 to 72 whole hours, the cap of each job's attempt (submit.sh's MAX_RUN_HOURS)", _whole(1, 72)),
+    **SHAPE_KEYS,
+}
+
+
+def _checked(entry: dict, keys: dict, what: str) -> None:
+    unknown = sorted(set(entry) - set(keys))
+    if unknown:
+        raise RoundError(f"{what} has unknown keys {unknown}")
+    for key, value in entry.items():
+        meaning, passes = keys[key]
+        if not passes(value):
+            raise RoundError(f"{what}'s {key} is {meaning}; got {value!r}")
 
 
 def read_spec(raw: dict) -> dict:
     """The spec with its defaults, checked: a RoundError names the first key that is wrong."""
-    known = {
-        "round", "source_commit", "traits", "arms", "run_prefix", "provisioning_model", "max_retries", "through",
-        "env_from", "config", "canaries", "warm_start", "max_resubmissions", "spend_cap_usd", "max_run_hours", *SHAPE_KEYS,
+    spec = {
+        **dict.fromkeys(("round", "source_commit", "spend_cap_usd", "traits")), "arms": list(ARMS), "canaries": [], "config": {}, "warm_start": True,
+        "provisioning_model": "SPOT", "through": "report", "max_resubmissions": 4, "max_run_hours": 8, "machine_type": ONE_GPU["machine_type"], **raw,
     }
-    unknown = sorted(set(raw) - known)
-    if unknown:
-        raise RoundError(f"the spec has unknown keys {unknown}")
-    spec = dict(raw)
-    _match(r"[a-z][a-z0-9]{0,7}", spec.get("round"), "round")
-    _match(r"[0-9a-f]{7,40}", spec.get("source_commit"), "source_commit")
-    traits = spec.get("traits")
-    if not isinstance(traits, list) or not traits:
-        raise RoundError("traits lists each trait as {name, code, base_run}")
-    spec.setdefault("warm_start", True)
-    if not isinstance(spec["warm_start"], bool):
-        raise RoundError("warm_start is true (each arm from its own earlier model) or false")
-    explicit = isinstance(spec.get("config"), dict) and "warm_start_models" in spec["config"]
-    for trait in traits:
-        if not isinstance(trait, dict) or not {"name", "code", "base_run"} <= set(trait) or not set(trait) <= {"name", "code", "base_run", "warm_from", *SHAPE_KEYS}:
-            raise RoundError(f"each trait is {{name, code, base_run}} and optionally its warm_from and its own {SHAPE_KEYS}")
-        _match(r"[a-z][a-z0-9_]*", trait["name"], "a trait's name")
-        _match(r"[a-z][a-z0-9]{0,2}", trait["code"], "a trait's code")
-        _match(r"[a-z][a-z0-9-]{0,25}", trait["base_run"], "a trait's base_run")
-        _shape(trait, trait["name"])
-        if "warm_from" in trait and (not spec["warm_start"] or explicit):
-            raise RoundError(f"{trait['name']}'s warm_from names runs where " + ("config sets warm_start_models" if explicit else "warm_start is false"))
-        if not isinstance(trait.get("warm_from", []), list) or len(set(trait.get("warm_from", []))) != len(trait.get("warm_from", [])):
-            raise RoundError(f"{trait['name']}'s warm_from lists runs, each once")
-        for run in trait.get("warm_from", []):
-            _match(r"[a-z][a-z0-9-]{0,25}", run, f"a run of {trait['name']}'s warm_from")
-    spec["traits"] = traits = [dict(trait, warm_from=list(trait.get("warm_from", [trait["base_run"]] if spec["warm_start"] and not explicit else []))) for trait in traits]
+    _checked(spec, SPEC_KEYS, "the spec")
+    seeded = spec["warm_start"] and "warm_start_models" not in spec["config"]
+    for trait in spec["traits"]:
+        _checked({**dict.fromkeys(("name", "code", "base_run")), **trait}, TRAIT_KEYS, f"the trait {trait.get('name')!r}")
+        if "warm_from" in trait and not seeded:
+            raise RoundError(f"{trait['name']}'s warm_from names runs where " + ("config sets warm_start_models" if spec["warm_start"] else "warm_start is false"))
+    traits = spec["traits"] = [{"warm_from": [trait["base_run"]] if seeded else [], **trait} for trait in spec["traits"]]
     for key in ("name", "code"):
-        values = [trait[key] for trait in traits]
-        if len(set(values)) != len(values):
+        if len({trait[key] for trait in traits}) != len(traits):
             raise RoundError(f"each trait's {key} is its own")
-    spec.setdefault("arms", list(ARMS))
-    if not spec["arms"] or not set(spec["arms"]) <= set(ARMS) or len(set(spec["arms"])) != len(spec["arms"]):
-        raise RoundError(f"arms are some of {ARMS}")
     spec["arms"] = [arm for arm in ARMS if arm in spec["arms"]]
-    spec.setdefault("run_prefix", f"aou-{spec['round']}")
-    _match(r"[a-z][a-z0-9-]{0,19}", spec["run_prefix"], "run_prefix")
-    spec.setdefault("machine_type", ONE_GPU["machine_type"])
-    if isinstance(spec["machine_type"], str):
-        matched = re.fullmatch(r"a2-\w+-(\d+)g", spec["machine_type"])
-        spec.setdefault("gpu_count", int(matched.group(1)) if matched else ONE_GPU["gpu_count"])
-        spec.setdefault("gpu_type", GPU_TYPES.get(spec["machine_type"].rsplit("-", 1)[0], ONE_GPU["gpu_type"]))
-    for key in SHAPE_KEYS:
-        spec.setdefault(key, ONE_GPU[key])
-    _shape(spec, "the round")
-    spec.setdefault("canaries", [])
-    if not isinstance(spec["canaries"], list):
-        raise RoundError("canaries lists arms as TRAIT:ARM")
-    by_name = {**{trait["name"]: trait for trait in traits}, **{trait["code"]: trait for trait in traits}}
-    canaries = []
-    for entry in spec["canaries"]:
-        trait, _colon, arm = entry.partition(":") if isinstance(entry, str) else ("", "", "")
-        if trait not in by_name or arm not in spec["arms"]:
-            raise RoundError(f"a canary is TRAIT:ARM, a trait's code or name and one of the round's arms; got {entry!r}")
-        canaries.append(f"{by_name[trait]['code']}:{arm}")
-    if len(set(canaries)) != len(canaries):
+    codes = {**{trait["name"]: trait["code"] for trait in traits}, **{trait["code"]: trait["code"] for trait in traits}}
+    canaries = [entry.split(":") for entry in spec["canaries"]]
+    if not all(trait in codes and arm in spec["arms"] for trait, arm in canaries):
+        raise RoundError(f"a canary is TRAIT:ARM, a trait's code or name and one of the round's arms; got {spec['canaries']}")
+    spec["canaries"] = [f"{codes[trait]}:{arm}" for trait, arm in canaries]
+    if len(set(spec["canaries"])) != len(canaries):
         raise RoundError("each canary is named once")
-    spec["canaries"] = canaries
-    spec.setdefault("provisioning_model", "SPOT")
-    if spec["provisioning_model"] not in ("SPOT", "STANDARD"):
-        raise RoundError("provisioning_model is SPOT or STANDARD")
+    spec.setdefault("run_prefix", f"aou-{spec['round']}")
     spec.setdefault("max_retries", 1 if spec["provisioning_model"] == "SPOT" else 0)
-    if not isinstance(spec["max_retries"], int) or not 0 <= spec["max_retries"] <= 10:
-        raise RoundError("max_retries is 0 to 10 (Batch's limit)")
-    spec.setdefault("through", "report")
-    if spec["through"] not in ("report", "export"):
-        raise RoundError("through is report or export: a round ends with every trait's report")
     spec.setdefault("env_from", traits[0]["base_run"])
-    _match(r"[a-z][a-z0-9-]{0,25}", spec["env_from"], "env_from")
-    spec.setdefault("config", {})
-    if not isinstance(spec["config"], dict) or not set(spec["config"]) <= set(CONFIG_OVERRIDES):
-        raise RoundError(f"config sets only {CONFIG_OVERRIDES}: any other key moves a reused step's key")
-    spec.setdefault("max_resubmissions", 4)
-    if isinstance(spec["max_resubmissions"], bool) or not isinstance(spec["max_resubmissions"], int) or not 0 <= spec["max_resubmissions"] <= 8:
-        raise RoundError("max_resubmissions is 0 to 8: the jobs --follow submits for one planned job after it")
-    cap = spec.get("spend_cap_usd")
-    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 < cap < math.inf:
-        raise RoundError("spend_cap_usd is needed: the round's cost in dollars at which --follow stops submitting jobs")
-    spec.setdefault("max_run_hours", 8)
-    if isinstance(spec["max_run_hours"], bool) or not isinstance(spec["max_run_hours"], int) or not 1 <= spec["max_run_hours"] <= 72:
-        raise RoundError("max_run_hours is 1 to 72 whole hours, the cap of each job's attempt (submit.sh's MAX_RUN_HOURS)")
+    a2 = re.fullmatch(r"(a2-\w+)-(\d+)g", spec["machine_type"])
+    spec = {**ONE_GPU, **({"gpu_type": GPU_TYPES.get(a2[1], ONE_GPU["gpu_type"]), "gpu_count": int(a2[2])} if a2 else {}), **spec}
+    for run_id, trait, arm in runs_of(spec):
+        shape = shape_of(spec, trait, arm)
+        if shape["run_disk_type"] == "local-ssd" and shape["run_disk_gb"] % LOCAL_SSD_GB:
+            raise RoundError(f"{run_id}'s local-ssd run_disk_gb is a multiple of {LOCAL_SSD_GB}; got {shape['run_disk_gb']}")
     return spec
 
 
 def runs_of(spec: dict) -> list:
     """The round's runs, one per trait and arm: (RUN_ID, its trait, its arm)."""
     listed = [(f"{spec['run_prefix']}-{trait['code']}{ARM_DIGITS[arm]}", trait, arm) for trait in spec["traits"] for arm in spec["arms"]]
-    for run_id, _trait, _arm in listed:
-        _match(r"[a-z][a-z0-9-]{0,25}", run_id, "a RUN_ID (run_prefix and the trait codes)")
     return listed
 
 
@@ -317,16 +302,6 @@ def shape_of(spec: dict, trait: dict, arm: str) -> dict:
     the trait's own keys over either."""
     shape = TWO_GPU if spec["canaries"] and f"{trait['code']}:{arm}" not in spec["canaries"] else spec
     return {key: trait.get(key, shape[key]) for key in SHAPE_KEYS}
-
-
-# ---------------------------------------------------------------------------
-# Prices
-# ---------------------------------------------------------------------------
-def hourly(machine: str, model: str, disk_type: str, disk_gb: int) -> float:
-    rate, unpriced = spend.usd_per_hour(machine, model, [{"type": disk_type, "sizeGb": disk_gb}])
-    if rate is None or unpriced:
-        raise RoundError(f"no price for {machine} {model} with {disk_gb} GB {disk_type}: {unpriced} (launcher/workspace/spend.py)")
-    return rate
 
 
 # ---------------------------------------------------------------------------
@@ -366,34 +341,37 @@ class Gcloud:
             return None
         raise Unavailable(f"gcloud {' '.join(arguments[:3])} failed: {error.strip()[-300:]}")
 
-    def read(self, path: str):
-        """An object's text, or None where there is none."""
-        return self._read(["storage", "cat", self.url(path)])
+    def read(self, *paths: str):
+        """The objects' text, one after the other as named, or None where one is absent."""
+        return self._read(["storage", "cat", *map(self.url, paths)])
 
     def read_range(self, path: str, start: int, end: int):
         """An object's bytes ``start`` to ``end``, both included, or None where there is none."""
         return self._read(["storage", "cat", "-r", f"{start}-{end}", self.url(path)], text=False)
 
-    def generation(self, path: str):
-        """An object's generation, or None where there is none."""
-        shown = self._read(["storage", "objects", "describe", self.url(path), "--format=json"])
-        return None if shown is None else int(json.loads(shown)["generation"])
+    def _json(self, arguments: list):
+        """A read's JSON, or None where what it reads is absent."""
+        shown = self._read([*arguments, "--format=json"])
+        try:
+            return None if shown is None else json.loads(shown)
+        except ValueError:
+            raise Unavailable(f"gcloud {' '.join(arguments[:4])}: not JSON") from None
+
+    def number(self, path: str, field: str) -> int:
+        """An object's ``field`` (its size or its generation), or 0 where there is no object."""
+        shown = self._json(["storage", "objects", "describe", self.url(path)])
+        return int(shown[field]) if shown else 0
 
     def listing(self, path: str) -> dict:
-        """Every object under the directory ``path``: its name relative to it, and its size."""
+        """Every object under the directory ``path``: by its name relative to it, its size and when it was written
+        (seconds since the epoch)."""
         root = self.url(path.rstrip("/") + "/")
-        shown = self._read(["storage", "ls", "-l", "-r", root])
-        found = {}
-        for line in (shown or "").splitlines():
-            matched = re.match(r"^\s*(\d+)\s+\S+\s+(gs://\S+)$", line)
-            if matched and matched.group(2).startswith(root) and not matched.group(2).endswith("/"):
-                found[matched.group(2)[len(root):]] = int(matched.group(1))
-        return found
+        lines = (self._read(["storage", "ls", "-l", "-r", root]) or "").splitlines()
+        rows = [re.fullmatch(r"\s*(\d+)\s+(\S+)\s+" + re.escape(root) + "(.*[^/])", line) for line in lines]
+        return {row[3]: (int(row[1]), spend.moment(row[2]).timestamp()) for row in rows if row}
 
-    def size(self, path: str):
-        """One object's size, or None where there is none."""
-        matched = re.match(r"^\s*(\d+)\s", self._read(["storage", "ls", "-l", self.url(path)]) or "")
-        return int(matched.group(1)) if matched else None
+    def sizes(self, path: str) -> dict:
+        return {name: size for name, (size, _written) in self.listing(path).items()}
 
     def children(self, path: str) -> set:
         """The names directly under the directory ``path`` (one listing, not recursive)."""
@@ -401,30 +379,24 @@ class Gcloud:
         lines = (self._read(["storage", "ls", root]) or "").splitlines()
         return {line[len(root):].strip("/") for line in lines if line.startswith(root) and line[len(root):].strip("/")}
 
-    def completed(self, run: str) -> set:
-        """The steps a run's mirror holds completed: one listing of its run/*/_COMPLETE.json."""
-        lines = (self._read(["storage", "ls", self.url(f"{run}/run/*/{COMPLETE}")]) or "").splitlines()
-        return {matched.group(1) for line in lines for matched in [re.search(r"/run/([^/]+)/" + re.escape(COMPLETE) + "$", line.strip())] if matched}
+    def matching(self, pattern: str) -> list:
+        """The path under svpgs/ of every object that ``pattern`` names (a * is any one name), from one listing."""
+        root = self.url("")
+        return [line[len(root):].strip() for line in (self._read(["storage", "ls", self.url(pattern)]) or "").splitlines() if line.startswith(root)]
+
+    def completed(self, run: str, within: str = "") -> set:
+        """The steps a run's mirror holds completed, by their directory under its run/: its own, or those ``within`` its
+        regions (REGIONS/*/)."""
+        return {path.removeprefix(f"{run}/run/").removesuffix(f"/{COMPLETE}") for path in self.matching(f"{run}/run/{within}*/{COMPLETE}")}
 
     def models(self, run: str) -> dict:
         """The saved models a run's mirror holds where warm_start_models looks (WARM_PATTERN): each model's directory
         under svpgs/ by (arm, trait), from one listing of their model.json."""
-        shown = self._read(["storage", "ls", self.url(WARM_PATTERN.format(run=run).format(arm="*", trait="*") + "/model.json")])
         found: dict = {}
-        for line in (shown or "").splitlines():
-            matched = re.search(r"/svpgs/(" + re.escape(run) + r"/run/fit[^/]*/models/([^/]+)/([^/]+))/model\.json$", line.strip())
-            if matched:
-                found.setdefault((matched.group(2), matched.group(3)), []).append(matched.group(1))
+        for path in self.matching(WARM_PATTERN.format(run=run).format(arm="*", trait="*") + "/model.json"):
+            folder = path.removesuffix("/model.json")
+            found.setdefault(tuple(folder.split("/")[-2:]), []).append(folder)
         return found
-
-    def download(self, path: str, local: Path):
-        """A directory (code: a staged source tree) copied into ``local``, a read: the local tree where it came whole,
-        object by object at its size, else None."""
-        local.mkdir(parents=True)
-        done = self._run(["storage", "cp", "-r", self.url(path), f"{local}/"])
-        tree, held = local / Path(path).name, self.listing(path)
-        whole = done.returncode == 0 and bool(held) and all((tree / name).is_file() and (tree / name).stat().st_size == size for name, size in held.items())
-        return tree if whole else None
 
     def copy(self, source: str, target: str) -> None:
         """One object, server-side."""
@@ -449,23 +421,11 @@ class Gcloud:
 
     def job(self, name: str, project: str, region: str):
         """A job's record (gcloud batch jobs describe), or None where there is no such job."""
-        shown = self._read(["batch", "jobs", "describe", name, f"--project={project}", f"--location={region}", "--format=json"])
-        if shown is None:
-            return None
-        try:
-            return json.loads(shown)
-        except ValueError:
-            raise Unavailable(f"gcloud batch jobs describe {name}: not JSON") from None
+        return self._json(["batch", "jobs", "describe", name, f"--project={project}", f"--location={region}"])
 
     def exits(self, name: str, project: str, region: str) -> list:
         """Each task's exit codes, attempt by attempt (its status events'), or [] where the job has no tasks."""
-        shown = self._read(["batch", "tasks", "list", f"--job={name}", f"--project={project}", f"--location={region}", "--format=json"])
-        if shown is None:
-            return []
-        try:
-            tasks = json.loads(shown)
-        except ValueError:
-            raise Unavailable(f"gcloud batch tasks list {name}: not JSON") from None
+        tasks = self._json(["batch", "tasks", "list", f"--job={name}", f"--project={project}", f"--location={region}"]) or []
         return [[event["taskExecution"]["exitCode"] for event in task.get("status", {}).get("statusEvents", [])
                  if isinstance(event.get("taskExecution", {}).get("exitCode"), int)] for task in tasks]
 
@@ -475,21 +435,6 @@ class Gcloud:
         if text is None:
             raise Unavailable(f"the study has no ledger at {self.url(budget_guard.LEDGER)} (budget_guard.py)")
         return json.loads(text)["jobs"]
-
-    def stamped(self, path: str) -> dict:
-        """Every object under the directory ``path``: its name relative to it, and when it was written (seconds since
-        the epoch; a listing's time, which is UTC, is never shown)."""
-        root = self.url(path.rstrip("/") + "/")
-        shown = self._read(["storage", "ls", "-l", "-r", root])
-        found = {}
-        for line in (shown or "").splitlines():
-            matched = re.match(r"^\s*\d+\s+(\S+)\s+(gs://\S+)$", line)
-            if matched and matched.group(2).startswith(root) and not matched.group(2).endswith("/"):
-                try:
-                    found[matched.group(2)[len(root):]] = spend.moment(matched.group(1)).timestamp()
-                except ValueError:
-                    continue
-        return found
 
 
 # ---------------------------------------------------------------------------
@@ -549,54 +494,22 @@ def holders(cloud: Gcloud, base: str, steps: list) -> tuple:
     return held, elsewhere
 
 
-def source_of(cloud: Gcloud, run: str):
-    """The directory under svpgs/ of the source a run's jobs ran: its own staging, or the round's its STAGED_SOURCE
-    object names (written by ``execute``); None where neither is there."""
-    if cloud.read(f"{run}/source/pyproject.toml") is not None:
-        return f"{run}/source"
-    named = cloud.read(f"{run}/STAGED_SOURCE")
-    return f"{named.strip()}/source" if named else None
+def step_versions(source: str) -> dict:
+    """The version of what each step writes, from the text of sv_pgs/workspace_pipeline.py (its STEP_VERSIONS)."""
+    return ast.literal_eval(re.search(r"^STEP_VERSIONS = (\{.*?^\})", source, re.M | re.S)[1])
 
 
-def same_code(commit: Path, base: Path, lists=None) -> dict:
-    """Whether each step before the fit has the same code in the two trees: every step where their sv_pgs are the same
-    file for file; otherwise as the commit's launcher/workspace/step_codes.py --before-fit says (it reads the trees'
-    sources, imports nothing), given the run's lists of diseases and traits (``lists``) where they are known, so the
-    phenotype queries a run never runs do not count."""
-    if {name: entry for name, entry in tree_files(commit).items() if name.startswith("sv_pgs/")} == {
-        name: entry for name, entry in tree_files(base).items() if name.startswith("sv_pgs/")
-    }:
-        return {step: True for step in PREPARED}
-    tool = commit / "launcher/workspace/step_codes.py"
-    with tempfile.TemporaryDirectory() as temporary:
-        named = []
-        if lists is not None:
-            (Path(temporary) / "run_config.json").write_text(json.dumps(lists), encoding="utf-8")
-            named = ["--config", str(Path(temporary) / "run_config.json")]
-        shown = subprocess.run([sys.executable, "-B", str(tool), "--before-fit", *named, str(base), str(commit)], capture_output=True, text=True, check=False)
-    found = {}
-    for line in shown.stdout.splitlines():
-        matched = re.match(r"^(\w+)\s+(same|differs)\b", line)
-        if matched and matched.group(1) in PREPARED:
-            found[matched.group(1)] = matched.group(2) == "same"
-    if set(found) != set(PREPARED):
-        raise RoundError(f"the commit's step_codes.py did not compare every step before the fit: {shown.stderr.strip()[-300:]}")
-    return found
-
-
-def reusable(complete: set, code: dict) -> tuple:
-    """The steps before the fit a run takes from its base, and why each other one is its job's to make: a step's key
-    holds its code and its upstream steps' keys, so it is taken only where it is complete in the base, its code is the
-    same (``code``: step -> True or False; absent, unknown) and every step it reads is taken too."""
+def reusable(complete: set, same: dict, steps: tuple = PREPARED) -> tuple:
+    """Which of ``steps`` a run keeps, and why its job makes each other one: a step's key holds its version and its
+    upstream steps' keys, so it is kept only where it is finished, its version is the commit's (``same``: step -> True
+    or False) and every step it reads is kept too."""
     taken, made = [], {}
-    for step in PREPARED:
+    for step in steps:
         blocked = [up for up in UPSTREAM[step] if up not in taken]
         if step not in complete:
-            made[step] = "not complete in the base"
-        elif code.get(step) is None:
-            made[step] = "its code unchecked"
-        elif not code[step]:
-            made[step] = "its code differs from the base's"
+            made[step] = "not finished"
+        elif not same[step]:
+            made[step] = "finished by another version of the code"
         elif blocked:
             made[step] = f"reads {', '.join(blocked)}, made again"
         else:
@@ -604,13 +517,24 @@ def reusable(complete: set, code: dict) -> tuple:
     return taken, made
 
 
-def record_key(cloud: Gcloud, run, step: str = "store"):
-    """The key in ``run``'s mirror's record of ``step`` (its _COMPLETE.json), or None where there is none."""
-    text = cloud.read(f"{run}/run/{step}/{COMPLETE}") if run else None
-    try:
-        return json.loads(text)["key"] if text else None
-    except (ValueError, KeyError, TypeError):
-        return None
+def records(cloud: Gcloud, held: dict) -> dict:
+    """The record (_COMPLETE.json) of each step of ``held``, from the mirror of the run that holds it, all in one read."""
+    text = cloud.read(*(f"{run}/run/{step}/{COMPLETE}" for step, run in held.items())) if held else ""
+    found, decoder = [], json.JSONDecoder()
+    while text:
+        record, end = decoder.raw_decode(text)
+        found.append(record)
+        text = text[end:].lstrip()
+    if len(found) != len(held):
+        raise Unavailable(f"{len(found)} of the {len(held)} records of {', '.join(held)} were read")
+    return dict(zip(held, found))
+
+
+def same_versions(step: str, record: dict, wanted: dict, config: dict) -> bool:
+    """Whether a finished step's ``record`` is of the versions a commit writes (``wanted``, its ``step_versions``). One
+    finished before steps had versions is taken as version 1 of what the run's ``config`` lists."""
+    names = [name for name in wanted if name == step or (name.startswith(f"{step} of ") and config.get(name.rpartition(" ")[2]))]
+    return record.get("versions", dict.fromkeys(names, 1)) == {name: wanted[name] for name in names}
 
 
 class _Ranged(io.RawIOBase):
@@ -677,8 +601,8 @@ def effect_scale(cloud: Gcloud, folder: str) -> float:
     models), one aggregate of the model's parameters. Only those members are read (``_Ranged``), and zipfile checks
     each one's CRC. Unavailable or ValueError where it cannot be read."""
     path = f"{folder}/arrays.npz"
-    size = cloud.size(path)
-    if size is None:
+    size = cloud.number(path, "size")
+    if not size:
         raise ValueError(f"{path} is absent")
     try:
         with zipfile.ZipFile(_Ranged(cloud, path, size)) as archive:
@@ -711,7 +635,7 @@ def warm_start(cloud: Gcloud, trait: dict, arm: str, store, saved: dict, keys: d
             reasons.append(f"no saved model in {run}")
             continue
         if run not in keys:
-            keys[run] = record_key(cloud, holders(cloud, run, ["store"])[0].get("store"))
+            keys[run] = records(cloud, holders(cloud, run, ["store"])[0]).get("store", {}).get("key")
         if store is None or keys[run] != store:
             reasons.append(f"{run}'s store is not the one this run keeps")
             continue
@@ -755,18 +679,16 @@ def warm_patterns(trait: dict) -> list:
     return [f"{OPS_MOUNT}/" + WARM_PATTERN.format(run=run) for run in trait["warm_from"]]
 
 
-def run_config(base: dict, run_id: str, trait: dict, spec: dict, accept_from) -> dict:
-    """A run's config: its base run's, with its own marker directory, the round's fit-only keys, accept_steps_from where
-    the base's source is known, and warm_start_models of its trait's warm_from runs (none where the spec's config names
-    them)."""
+def run_config(base: dict, run_id: str, trait: dict, spec: dict) -> dict:
+    """A run's config: its base run's, with its own marker directory, the round's fit-only keys and warm_start_models of
+    its trait's warm_from runs (none where the spec's config names them)."""
     config = dict(base, marker_directory=f"{OPS_MOUNT}/{run_id}/markers")
-    # A base a round made carries that round's accept_steps_from and starts, neither of them this run's.
+    # A base a round made carries that round's starts, not this run's; one made before steps had versions names the
+    # source that accepted its steps, which no driver reads any more.
     config.pop("accept_steps_from", None)
     for key in STARTS:
         config.pop(key, None)
     config.update(spec["config"])
-    if accept_from is not None:
-        config["accept_steps_from"] = accept_from
     if trait["warm_from"]:
         config["warm_start_models"] = warm_patterns(trait)
     return config
@@ -815,7 +737,7 @@ def job_environment(spec: dict, run_id: str, slot: str, shape: dict, staging: st
 
 def _job(run_id: str, slot: str, command: str, environment: dict) -> dict:
     """One job: submit.sh's ``command`` (fit or merge) with ``environment``, its rate and the most it can cost."""
-    rate = hourly(environment["MACHINE_TYPE"], environment["PROVISIONING_MODEL"], environment["RUN_DISK_TYPE"], int(environment["RUN_DISK_GB"]))
+    rate = budget_guard.hourly(environment["MACHINE_TYPE"], environment["PROVISIONING_MODEL"], [{"type": environment["RUN_DISK_TYPE"], "sizeGb": environment["RUN_DISK_GB"]}])
     most = budget_guard.most_usd(rate, int(environment["MAX_RUN_HOURS"]), int(environment["MAX_RETRIES"]))
     return {"name": f"svpgs-{run_id}-{slot}", "run_id": run_id, "command": command, "environment": environment, "rate": rate, "most_usd": most}
 
@@ -840,14 +762,7 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
         plan.notes.append("warm starts: off (warm_start false), every arm starts cold")
     model_format = re.search(r'^MODEL_FORMAT = "([^"]+)"', (commit / "sv_pgs/artifact.py").read_text(encoding="utf-8"), re.M).group(1)
     # The bucket's reads that several arms and runs share.
-    saved, keys, metadata, scales, records = {}, {}, {}, {}, {}
-
-    def kept_store(holder):
-        """The key of the store record ``holder``'s mirror holds (the store a run keeps), read once a holder."""
-        if holder not in records:
-            records[holder] = record_key(cloud, holder)
-        return records[holder]
-
+    saved, keys, metadata, scales = {}, {}, {}, {}
     listed = runs_of(spec)
     if spec["canaries"]:
         plan.notes.append(f"canaries: {len(spec['canaries'])} of {len(listed)} arms on {spec['machine_type']} ({', '.join(spec['canaries'])}), the others on "
@@ -865,7 +780,7 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
         plan.env_home = (cloud.read(f"{spec['env_from']}/STAGED_SOURCE") or spec["env_from"]).strip()
         same = all(cloud.read(f"{plan.env_home}/source/{name}") == (commit / name).read_text(encoding="utf-8") for name in ("uv.lock", "pyproject.toml"))
         plan.check(same, f"env.tar: {spec['env_from']}'s staged uv.lock and pyproject.toml are the commit's" + ("" if same else ": stage.sh a run at this commit and name it env_from"))
-        staged = cloud.listing(f"{plan.staging}/source")
+        staged = cloud.sizes(f"{plan.staging}/source")
         recorded = cloud.read(f"{plan.staging}/source.sha256")
         expected = {name: size for name, (size, _digest) in plan.files.items()}
         fresh, ours = not staged and recorded is None, recorded == manifest(plan.files)
@@ -885,13 +800,12 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
             shown = [f"{key} {json.dumps(taken[key])}" for key in CONFIG_OVERRIDES if key in taken and key not in spec["config"] and key not in STARTS]
             if shown:
                 plan.notes.append(f"{trait['name']}'s fits take from {trait['base_run']}'s config, as the spec's names none: {', '.join(shown)}")
-    trees: dict = {}
-    downloaded: dict = {}
+    wanted = step_versions((commit / "sv_pgs/workspace_pipeline.py").read_text(encoding="utf-8"))
     found: dict = {}
     for run_id, trait, arm in listed:
         shape, base = shape_of(spec, trait, arm), trait["base_run"]
-        config = None if base not in bases else run_config(bases[base], run_id, trait, spec, None)
-        held, accept_from, start = {}, None, None
+        config = None if base not in bases else run_config(bases[base], run_id, trait, spec)
+        held, start = {}, None
         if cloud is None:
             made, taken = {"steps": "offline: the base was not read"}, []
         else:
@@ -899,36 +813,18 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
                 held, elsewhere = holders(cloud, base, PREPARED)
                 if elsewhere:
                     plan.notes.append(f"the base {base} names bases in other buckets, not followed: {', '.join(elsewhere)}")
-                found[base] = held, {holder: source_of(cloud, holder) for holder in sorted(set(held.values()))}
-            held, sources = found[base]
-            for holder, source in sources.items():
-                if source is None:
-                    plan.check(False, f"{run_id}: no staged source of {holder}, which holds {', '.join(step for step in PREPARED if held.get(step) == holder)}")
-                elif source not in downloaded:
-                    downloaded[source] = cloud.download(source, plan.work / "bases" / str(len(downloaded)))
-                    plan.check(downloaded[source] is not None, f"source: svpgs/{source}, {holder}'s, read whole")
-            # Which phenotype queries the run makes follows from which of its lists are empty (step_code.left_out).
-            lists = None if config is None else {key: config.get(key) or [] for key in ("diseases", "traits")}
-            listed_as = json.dumps(lists)
-            for source in set(sources.values()):
-                tree = downloaded.get(source)
-                if tree is not None and (source, listed_as) not in trees:
-                    trees[source, listed_as] = same_code(commit, tree, lists)
-            taken, made = reusable(set(held), {step: trees.get((sources[holder], listed_as), {}).get(step) for step, holder in held.items()})
-            if held.get("store") and sources[held["store"]]:
-                accept_from = f"{OPS_MOUNT}/{sources[held['store']]}"
-                other = [step for step in taken if sources[held[step]] != sources[held["store"]]]
-                if other:
-                    plan.check(False, f"{run_id}: accept_steps_from names the store's source, but {', '.join(other)} are held by a run staged "
-                               f"from {', '.join(sorted({str(sources[held[step]]) for step in other}))}: the job remakes any of them whose "
-                               "record holds a key of the earlier formula that the store's source does not give", failure="warn")
+                found[base] = held, records(cloud, held)
+            held, finished = found[base]
+            older = [step for step, record in finished.items() if "versions" not in record]
+            if older:
+                plan.check(False, f"{run_id}: {', '.join(older)} of {base} were finished before steps had versions and are taken as version 1: the job "
+                           "makes again each that is not (workspace_pipeline.FIRST_VERSIONS), and stops before it converts a store", failure="warn")
+            taken, made = reusable(set(held), {step: same_versions(step, record, wanted, bases.get(base, {})) for step, record in finished.items()})
             if "store" not in taken:
                 plan.check(False, f"{run_id}: its job would convert the store again ({made['store']}): name a base whose store this commit keeps")
             if spec["warm_start"] and "warm_start_models" not in spec["config"]:
-                kept = kept_store(held["store"]) if "store" in taken else None
+                kept = finished["store"].get("key") if "store" in taken else None
                 start = warm_start(cloud, trait, arm, kept, saved, keys, metadata, model_format, scales)
-        if config is not None and accept_from is not None:
-            config["accept_steps_from"] = accept_from
         plan.runs.append({"run_id": run_id, "trait": trait["name"], "arm": arm, "base": base, "reuse": taken,
                           "made": made, "config": config, "shape": shape, "start": start})
         plan.jobs.append(dict(_job(run_id, FIT_SLOT, "fit", job_environment(spec, run_id, FIT_SLOT, shape, plan.staging, base, FIT_ARMS=arm)), trait=trait["name"]))
@@ -951,11 +847,8 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
             plan.finishes.append(dict(_job(first["run_id"], MERGE_SLOT, "merge", environment), after=[first["name"], second["name"]],
                                       runs=[first["run_id"], second["run_id"]], trait=spec["traits"][len(plan.finishes)]["name"]))
     if cloud is not None:
-        try:
-            _generation, ledger = budget_guard.read()
-            budget_guard.bring_up_to_date(ledger)
-        except (budget_guard.BudgetError, budget_guard.GcloudError) as error:
-            raise RoundError(str(error)) from None
+        _generation, ledger = budget_guard.read()
+        budget_guard.bring_up_to_date(ledger)
         remaining, shown = budget_guard.left(ledger)
         by_trait = [math.fsum(entry["most_usd"] for entry in plan.jobs + plan.finishes if entry["trait"] == trait["name"] and entry["name"] not in ledger["jobs"])
                     for trait in spec["traits"]]
@@ -1003,8 +896,6 @@ def render(plan: Plan) -> str:
     for run in plan.runs:
         made = ", ".join(f"{step} ({why})" for step, why in run["made"].items()) or "-"
         lines.append(f"  {run['run_id']:<14} {run['arm']:<18} {run['base']:<12} kept: {' '.join(run['reuse']) or '-'}; remade: {made}")
-        if (run["config"] or {}).get("accept_steps_from"):
-            lines.append(f"  {'':<14} a record of the earlier key formula kept where {run['config']['accept_steps_from']} made it from these inputs")
         if (run["config"] or {}).get("warm_start_models"):
             lines.append(f"  {'':<14} warm_start_models: {' '.join(run['config']['warm_start_models'])}")
         patterns = next(warm_patterns(trait) for trait in spec["traits"] if trait["name"] == run["trait"])
@@ -1046,7 +937,7 @@ def stage(plan: Plan, cloud: Gcloud) -> None:
     The digests are written before the tree, so a staging is this commit's exactly when its source.sha256 is: names and
     sizes alone pass a same-length edit, and an interrupted copy of this commit's tree is completed rather than refused."""
     expected = {name: size for name, (size, _digest) in plan.files.items()}
-    held = cloud.listing(f"{plan.staging}/source")
+    held = cloud.sizes(f"{plan.staging}/source")
     recorded = cloud.read(f"{plan.staging}/source.sha256")
     if (held or recorded is not None) and recorded != manifest(plan.files):
         raise RoundError(f"svpgs/{plan.staging}/source holds another tree: name another round")
@@ -1054,14 +945,14 @@ def stage(plan: Plan, cloud: Gcloud) -> None:
         cloud.write(f"{plan.staging}/source.sha256", manifest(plan.files))
     if held != expected:
         cloud.upload(plan.work / "source", plan.staging)
-        if cloud.listing(f"{plan.staging}/source") != expected:
+        if cloud.sizes(f"{plan.staging}/source") != expected:
             raise RoundError(f"svpgs/{plan.staging}/source is not the commit's tree after the copy; nothing was submitted")
-    environment = cloud.size(f"{plan.env_home}/env.tar")
-    if environment is None:
+    environment = cloud.number(f"{plan.env_home}/env.tar", "size")
+    if not environment:
         raise RoundError(f"svpgs/{plan.env_home} has no env.tar")
-    if cloud.size(f"{plan.staging}/env.tar") != environment:
+    if cloud.number(f"{plan.staging}/env.tar", "size") != environment:
         cloud.copy(f"{plan.env_home}/env.tar", f"{plan.staging}/env.tar")
-        if cloud.size(f"{plan.staging}/env.tar") != environment:
+        if cloud.number(f"{plan.staging}/env.tar", "size") != environment:
             raise RoundError(f"svpgs/{plan.env_home}/env.tar did not copy whole")
 
 
@@ -1190,14 +1081,11 @@ class Follower:
     """--follow's view of the round's jobs: each planned job's chain (the job the plan names, then each job --follow
     submitted for it, recorded in FOLLOW/chains/<planned job>.json before it is submitted), the state of each chain's
     latest job and, for a failed one, why; the round's spend against its cap; the log of every action, kept in the
-    follower's log file and copied to FOLLOW/follow.log.
+    follower's log file and copied to FOLLOW/follow.log."""
 
-    ``resubmitting`` False is the plain follower of a pass without resubmissions (a failed chain counts as failed)."""
-
-    def __init__(self, plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, log=None, resubmitting: bool = True,
-                 clock=time.time) -> None:
+    def __init__(self, plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, log=None, clock=time.time) -> None:
         self.plan, self.cloud, self.launcher, self.project, self.region = plan, cloud, launcher, project, region
-        self.root, self.log, self.resubmitting, self.clock = f"{plan.staging}/{FOLLOW}", log, resubmitting, clock
+        self.root, self.log, self.clock = f"{plan.staging}/{FOLLOW}", log, clock
         self.records: dict = {}
         self.chains: dict = {}
         # The generation each chain's record was read at, 0 where there was none.
@@ -1242,7 +1130,7 @@ class Follower:
         on record, the one the plan names where Batch has it (for a CPU merge, either run's on the merge slot)."""
         if entry["name"] not in self.chains:
             path = self.path(entry)
-            self.generations[entry["name"]] = self.cloud.generation(path) or 0
+            self.generations[entry["name"]] = self.cloud.number(path, "generation")
             text = self.cloud.read(path)
             jobs = json.loads(text)["jobs"] if text is not None else []
             if not jobs:
@@ -1263,7 +1151,7 @@ class Follower:
         """The planned job's chain written over the record this pass read, else Contended."""
         path = self.path(entry)
         self.cloud.write(path, json.dumps({"jobs": jobs}, indent=2) + "\n", generation=self.generations[entry["name"]])
-        self.generations[entry["name"]] = self.cloud.generation(path)
+        self.generations[entry["name"]] = self.cloud.number(path, "generation")
         self.chains[entry["name"]] = jobs
 
     def state(self, entry: dict):
@@ -1282,23 +1170,17 @@ class Follower:
         return record.get("status", {}).get("state") or "QUEUED"
 
     def spent(self) -> float:
-        """The round's dollars so far: each job of every chain, its hours RUNNING at its machine's price (spend.py)."""
-        now = datetime.datetime.now(datetime.timezone.utc)
-        total = 0.0
-        for entry in self.entries():
-            for job in self.chain(entry):
-                record = self.record(job["name"])
-                if record is None:
-                    continue
-                try:
-                    hours, _note = spend.job_hours(record, now)
-                except (KeyError, ValueError):
-                    # A record without Batch's times (createTime, its events): its hours cannot be read.
-                    hours = 0.0
-                rate, _unpriced = spend.usd_per_hour(*spend.shape_of(record))
-                # Each task of a fan-out is its own VM for as long as the job, at most (spend.report).
-                tasks = int(record.get("taskGroups", [{}])[0].get("taskCount", 1))
-                total += hours * tasks * (rate if rate is not None else entry["rate"])
+        """The round's dollars so far, never less than was spent. Each job of every chain counts at what the study's ledger
+        says it cost; before that is known, at what it has cost by Batch's record (budget_guard.so_far; one that cannot
+        be read fails the pass); and where Batch has no such job any more, at the most it could cost. A job the ledger
+        never held was never submitted."""
+        ledger, total = self.cloud.reserved(), 0.0
+        for name in [job["name"] for entry in self.entries() for job in self.chain(entry)]:
+            entry, record = ledger.get(name, {}), self.record(name)
+            if record is not None and "cost_usd" not in entry:
+                total += budget_guard.so_far(record)
+            elif entry:
+                total += entry.get("cost_usd", entry["most_usd"])
         return total
 
     def free_slot(self, run: str) -> str:
@@ -1314,7 +1196,7 @@ class Follower:
         began = [spend.moment(event["eventTime"]).timestamp() for event in events if "to RUNNING" in event.get("description", "")]
         since = max(began) if began else spend.moment(record["createTime"]).timestamp()
         written = [stamp for path in ("run/restart", "run/fit.partial", "run/score.partial", "run/effects.partial", f"run/{REGIONS}")
-                   for stamp in self.cloud.stamped(f"{run}/{path}").values()]
+                   for _size, stamp in self.cloud.listing(f"{run}/{path}").values()]
         return any(stamp > since for stamp in written)
 
     def send(self, entry: dict, job: dict) -> bool:
@@ -1422,9 +1304,8 @@ class Follower:
                 continue
             state = self.state(entry)
             if state == "DELETED":
-                # A follower that stopped, or could not read the ledger, after it recorded the job and before it was reserved
-                # (an "id": earlier records may name jobs older than the ledger).
-                if "id" in jobs[-1] and jobs[-1]["name"] not in self.cloud.reserved():
+                # A follower that stopped, or could not read the ledger, after it recorded the job and before it was reserved.
+                if jobs[-1]["name"] not in self.cloud.reserved():
                     self.say("never submitted", job=jobs[-1]["name"], why="the study's ledger never held it: the next pass tries again")
                     if self.cloud.execute:
                         self.write_chain(entry, jobs[:-1])
@@ -1451,8 +1332,6 @@ class Follower:
                 why = f"{reason} ({detail}): the chain has used its {limit} resubmissions (max_resubmissions)"
             elif reason == "time-cap" and not self.progressed(latest["run_id"], record):
                 why = f"{reason} ({detail}) with nothing new on the mirror since the attempt began: stuck, not resubmitted"
-            elif not self.resubmitting:
-                why = f"{reason} ({detail}): resubmittable, but this pass does not resubmit"
             if why is not None:
                 self.ended[entry["name"]] = ("FAILED", why)
                 self.say("ended", job=latest["name"], reason=reason, why=why)
@@ -1475,7 +1354,7 @@ def follow(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str,
     (``Follower.signal``, with --execute). Then the fit jobs --execute did not reach. A job it waits for is its chain
     (``Follower``): ended where it SUCCEEDED, or FAILED with no resubmission left. Returns what still waits, with why; a
     merge that can no longer run is the follower's ``ended``, not waiting."""
-    follower = follower or Follower(plan, cloud, launcher, project, region, resubmitting=False)
+    follower = follower or Follower(plan, cloud, launcher, project, region)
     if cloud.execute:
         follower.signal()
     fits = {entry["name"]: entry for entry in plan.jobs}
@@ -1601,7 +1480,7 @@ def main(argv=None) -> int:
         print(render(plan), flush=True)
         if args.execute:
             execute(plan, cloud, HERE)
-    except RoundError as error:
+    except (RoundError, budget_guard.BudgetError, budget_guard.GcloudError) as error:
         print(f"round: {error}", file=sys.stderr)
         return 2
     finally:

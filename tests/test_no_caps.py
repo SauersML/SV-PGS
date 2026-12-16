@@ -6,15 +6,15 @@ from __future__ import annotations
 
 import dataclasses
 
-from sv_pgs.config import ModelConfig
+from sv_pgs.fit_model import FitRequest
 from tests.sources import SOURCES
 
 CAP_FIELDS = ("maximum_active_variants", "max_variants", "maximum_samples", "max_samples", "screen_max", "variant_budget")
 CAP_NAMES = ("maximum_active_variants", "maximum_samples", "max_samples", "screen_max", "variant_budget")
 
 
-def test_model_config_has_no_cap_field() -> None:
-    fields = [field.name for field in dataclasses.fields(ModelConfig)]
+def test_the_fit_s_request_has_no_cap_field() -> None:
+    fields = [field.name for field in dataclasses.fields(FitRequest)]
     assert [field for field in fields if any(cap in field for cap in CAP_FIELDS)] == []
 
 

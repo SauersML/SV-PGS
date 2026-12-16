@@ -9,7 +9,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.config import ModelConfig
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import block_grams, covariate_residual_variance, fit_full_data, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
@@ -95,7 +94,7 @@ def test_store_block_reads_are_the_mapped_blocks(tmp_path: Path) -> None:
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     ld = statistics.ld
     assert ld.block_count > 2
@@ -125,7 +124,7 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
     training = np.arange(_TRAINING)
     training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, training_covariates, targets[training, None], ModelConfig(), _budget(),
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, training_covariates, targets[training, None], _budget(),
         block_cap, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
@@ -267,7 +266,7 @@ def test_the_summary_band_is_stage0s_gram_on_the_pairs_its_parts_reach(tmp_path:
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     ld = statistics.ld
     band_store = summary_band(ld, statistics.sample_count, tmp_path / "band", 1.0 / 64)
@@ -333,3 +332,6 @@ def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
         for delta in (1e-3, 1e-2, 1e-1):
             assert best >= max(minorizer(shift + delta * abs(h), h, omega, kappa, target), minorizer(shift - delta * abs(h), h, omega, kappa, target))
         assert _proximal_shift(h, omega, 0.0, target, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional) == h
+    # From a field that is not finite the step ends, and not at a finite shift: the sweep's caller refuses it.
+    for h in (np.nan, np.inf):
+        assert not np.isfinite(_proximal_shift(h, 9.0, 2.0, 0.3, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional))

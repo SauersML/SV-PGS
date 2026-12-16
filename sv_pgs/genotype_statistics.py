@@ -44,10 +44,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
-from sv_pgs.config import ModelConfig
 from sv_pgs.data import TieMap
 from sv_pgs.genotype_buffers import (
-    SIGNED_CODE_OFFSET,
     CudaGenotypeBuffer,
     HostGenotypeBuffer,
     SampleLayout,
@@ -535,7 +533,6 @@ _LD_ARRAYS = {
     "score": ("ld_projected_scores.f64", np.float64),
     "cross": ("ld_covariate_cross.f64", np.float64),
     "diagonal": ("ld_diagonal.f64", np.float64),
-    "ld_score": ("ld_score.f64", np.float64),
     "adjacent": ("ld_adjacent.f32", np.float32),
     # The fit's sums over each block's Grams, taken while Stage 0 holds them (``_project_block``), so that no later step
     # reads the Grams for them: the block's lag profile (the LD extents of the summary band and of the EP windows) and
@@ -582,9 +579,9 @@ class LdGramStore:
     """The projected LD blocks of one fit on disk (memory-mapped, read by Stage 2).
 
     Block b's LD is ``block(b).projected_gram / n`` = X~_b^T X~_b / n, with
-    the per-column diagonal and within-block LD scores computed once in Stage 0, and the sums the fit would otherwise
-    read every Gram again for: each block's lag profile (``lag_excess``) and its squared Grams' sums (``square_columns``,
-    ``adjacent_square_rows``, ``adjacent_square_columns``, ``square_sum``, ``adjacent_square_sum``).
+    the per-column diagonal computed once in Stage 0, and the sums the fit would otherwise read every Gram again for: each
+    block's lag profile (``lag_excess``) and its squared Grams' sums (``square_columns``, ``adjacent_square_rows``,
+    ``adjacent_square_columns``, ``square_sum``, ``adjacent_square_sum``).
     """
 
     def __init__(self, directory: Path) -> None:
@@ -713,14 +710,7 @@ class LdGramStore:
 
     def ld_diagonal(self) -> NDArray[np.float64]:
         """``R_jj`` for every reduced column, in reduced order."""
-        return self._in_reduced_order("diagonal")
-
-    def ld_scores(self) -> NDArray[np.float64]:
-        """``sum_i R_ij^2`` within its block for every reduced column, in reduced order."""
-        return self._in_reduced_order("ld_score")
-
-    def _in_reduced_order(self, name: str) -> NDArray[np.float64]:
-        return np.concatenate([self._vector(name, block, self.block_width(block)) for block in range(self.block_count)])
+        return np.concatenate([self._vector("diagonal", block, self.block_width(block)) for block in range(self.block_count)])
 
 
 class _LdGramWriter:
@@ -809,8 +799,6 @@ class _Projection:
     column_sums: NDArray[np.float64]
     covariate_gram_pseudo_inverse: NDArray[np.float64]
     covariate_target: NDArray[np.float64]
-    minimum_minor_allele_frequency: float
-    minimum_scale: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -902,9 +890,7 @@ def _project_block(
     variance_numerator = count * diagonal - sums * sums
     means = sums / count
     scales = xp.sqrt(variance_numerator) / count
-    frequency = (means + SIGNED_CODE_OFFSET) / (2 * SIGNED_CODE_OFFSET)
-    active = (variance_numerator > 0) & (xp.minimum(frequency, 1.0 - frequency) >= projection.minimum_minor_allele_frequency)
-    active &= scales / SIGNED_CODE_OFFSET >= projection.minimum_scale
+    active = variance_numerator > 0
     active_host = buffer.to_host(active)
     active_index = np.flatnonzero(active_host)
     inverse_root = xp.where(active, 1.0 / xp.sqrt(xp.where(active, variance_numerator, 1.0)), 0.0)
@@ -952,7 +938,6 @@ def _project_block(
     buffer.parallel_rows(project, kept.shape[0])
     # nothing after this reads the correlation; its memory serves the squares below
     del correlation
-    ld_score = xp.empty(kept.shape[0], dtype=xp.float64)
 
     def mirror_lower(start: int, stop: int) -> None:
         """Copy the lower triangle over the upper one (panels write disjoint upper parts),
@@ -962,12 +947,7 @@ def _project_block(
         index = xp.arange(stop - start)
         square[...] = xp.where(index[:, None] <= index[None, :], square.T, square)
 
-    def score_rows(start: int, stop: int) -> None:
-        correlation_rows = gram[start:stop].astype(xp.float64) / count
-        ld_score[start:stop] = (correlation_rows * correlation_rows).sum(axis=1)
-
     buffer.parallel_rows(mirror_lower, kept.shape[0])
-    buffer.parallel_rows(score_rows, kept.shape[0])
     kept_count = int(kept.shape[0])
     stored_diagonal = xp.diagonal(gram).astype(xp.float64)
     # The block's lag profile from the Gram as stored, in the row chunks ``ld_lag_profiles`` takes
@@ -1032,7 +1012,6 @@ def _project_block(
         "score": projected_score,
         "cross": covariate_cross,
         "diagonal": stored_diagonal / count,
-        "ld_score": ld_score,
         "adjacent": adjacent,
         "lag_excess": lag_excess,
         "square_columns": square_columns,
@@ -1095,7 +1074,6 @@ def compute_genotype_statistics(
     sample_indices: NDArray[np.int64],
     covariates: NDArray[np.float64],
     targets: NDArray[np.float64],
-    config: ModelConfig,
     budget: ComputeBudget,
     block_cap: int,
     out_dir: Path,
@@ -1103,10 +1081,9 @@ def compute_genotype_statistics(
     """Stage 0 for one training set: one genotype pass, LD blocks, projected LD on disk.
 
     ``covariates`` ``[n, k]`` (intercept included) and ``targets`` ``[n, T]`` follow
-    ``sample_indices`` (sorted store columns). Variants whose training MAF is below
-    ``config.minimum_minor_allele_frequency`` or whose dosage SD is below
-    ``config.minimum_scale`` are inactive; exact duplicate or negated standardized columns
-    within a block collapse into tie groups.
+    ``sample_indices`` (sorted store columns). A variant with one code in every training sample is
+    inactive, an exact test on integer sums; exact duplicate or negated standardized columns within
+    a block collapse into tie groups.
     """
     started = time.perf_counter()
     indices = np.asarray(sample_indices, dtype=np.int64)
@@ -1133,8 +1110,6 @@ def compute_genotype_statistics(
         column_sums=sample_side.sum(axis=0),
         covariate_gram_pseudo_inverse=_covariate_gram_pseudo_inverse(covariate_matrix),
         covariate_target=covariate_target,
-        minimum_minor_allele_frequency=config.minimum_minor_allele_frequency,
-        minimum_scale=config.minimum_scale,
     )
     writer = _LdGramWriter(out_dir, indices.shape[0], target_matrix.shape[1], covariate_matrix.shape[1])
     summaries: dict[tuple[str, int], tuple[int, _BlockSummary]] = {}

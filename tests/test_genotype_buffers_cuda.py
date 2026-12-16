@@ -127,7 +127,6 @@ def test_cuda_rejects_missing_codes_only_for_included_samples() -> None:
 
 def test_cuda_projected_ld_equals_cpu(tmp_path) -> None:
     from sv_pgs.compute_budget import ComputeBudget, detect_compute_budget
-    from sv_pgs.config import ModelConfig
     from sv_pgs.genotype_statistics import compute_genotype_statistics
 
     source = _source(31, {"chr2": 500, "chr3": 300})
@@ -140,7 +139,7 @@ def test_cuda_projected_ld_equals_cpu(tmp_path) -> None:
     cpu_budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(),
                                device_compute_capabilities=(), host_bytes=8 * 10**9, cpu_threads=2)
     results = [
-        compute_genotype_statistics(source, training, covariates, targets, ModelConfig(), budget, BLOCK_CAP,
+        compute_genotype_statistics(source, training, covariates, targets, budget, BLOCK_CAP,
                                     tmp_path / name)
         for name, budget in (("cpu", cpu_budget), ("cuda", detect_compute_budget()))
     ]

@@ -247,7 +247,6 @@ def test_a_scope_shares_one_ledger_and_outside_it_each_caller_has_its_own():
 def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
     """The store reader's ring and the scorer's buffers are leases on the scope's ledger: a scope too small for both
     refuses before allocating, and one that holds them leaves the ledger empty afterwards."""
-    from sv_pgs.artifact import StoreCodeBlocks
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic
     from sv_pgs.config import TraitType
@@ -259,16 +258,16 @@ def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
         model = ScoringModel(
             store_rows=rows, signed_means=np.zeros(rows.shape[0]), signed_scales=np.ones(rows.shape[0]), coefficients=np.full(rows.shape[0], 0.01),
             posterior_draws=np.zeros((rows.shape[0], 2)), alpha=np.zeros(1), trait_type=TraitType.QUANTITATIVE, predictive_intercept_shift=0.0,
-            covariate_draws=np.zeros((1, 2)), covariate_covariance=np.zeros((1, 1)), gaussian_posterior=True,
+            covariate_draws=np.zeros((1, 2)), covariate_covariance=np.zeros((1, 1)),
         )
         plan = ScoringPlan.from_models([model])
         budget = _budget(1 << 24)
         with memory_scope(budget) as broker:
-            reference = score_genetic(StoreCodeBlocks(store, budget), plan, budget)
+            reference = score_genetic(store, plan, budget)
             assert broker.held(HOST) == 0 and broker.peak(HOST) > 0
             with pytest.raises(MemoryError):
                 broker.reserve(HOST, (1 << 24) - store.n_samples, "most of the budget")
-                score_genetic(StoreCodeBlocks(store, budget), plan, budget)
+                score_genetic(store, plan, budget)
         signed = store.read_codes(0, store.n_variants)[rows].astype(np.float64) - 127.0
         np.testing.assert_allclose(reference.means[:, 0], signed.T @ model.coefficients, rtol=1e-12, atol=1e-12)
 
@@ -280,7 +279,6 @@ import numpy as np
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.artifact import StoreCodeBlocks
 from sv_pgs.stage2_wiring import fit_models
 from tests.test_full_data_fit import _SAMPLES, _store
 
@@ -297,7 +295,7 @@ def run(work, budget):
         covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((_SAMPLES, 1), dtype=bool),
         trait_types=[TraitType.QUANTITATIVE], log_variance_offset=None, budget=budget, work_dir=work, seed=3, draw_count=8,
     )
-    return score_genetic(StoreCodeBlocks(store, budget), ScoringPlan.from_models(fitted.scoring), budget)
+    return score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget)
 
 
 run(root / "warm", warm)  # every kernel compiled and every library loaded before the cap

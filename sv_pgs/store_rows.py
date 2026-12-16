@@ -18,7 +18,7 @@ import numpy as np
 
 from sv_pgs._typing import I64Array, U8Array
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS
-from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.memory_broker import HOST, Lease, current_broker
 
 
 def row_chunks(chromosome_starts: I64Array, rows: I64Array) -> I64Array:
@@ -35,6 +35,12 @@ def finish(reads: list[Future[None]]) -> None:
         read.result()
 
 
+def _release(lease: weakref.ref[Lease]) -> None:
+    held = lease()
+    if held is not None:
+        held.release()
+
+
 class StoreRowReader:
     """Reads ascending rows of ``store`` over every sample, or over its ascending ``columns``."""
 
@@ -48,7 +54,9 @@ class StoreRowReader:
         broker = current_broker()
         if broker is not None:
             lease = broker.reserve(HOST, threads * DEFAULT_INNER_CHUNK_ROWS * self._width, "the store row reader's chunk buffers")
-            weakref.finalize(self, lease.release)
+            # By a weak reference: a lease holds its ledger, and the ledger a block source's codes on the device by the source's
+            # own eviction method. The source holds its reader, so a finalizer that held the lease would keep them all for good.
+            weakref.finalize(self, _release, weakref.ref(lease))
 
     def start(self, rows: I64Array, out: U8Array, shift: int = 0) -> list[Future[None]]:
         """Begin filling ``out[k]`` with the codes of row ``rows[k]`` less ``shift``, modulo 256; ``finish`` the reads
