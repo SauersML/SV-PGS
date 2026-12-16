@@ -2193,11 +2193,14 @@ def test_derivative_chunk_reclaims_idle_memory_or_refuses_a_tiny_chunk(monkeypat
 
 def test_the_device_kernels_set_their_error_flag_atomically():
     """Every thread that finds an improper cavity sets its launch's one error flag; plain stores of the same value from
-    many threads race in CUDA's memory model, so each is an atomic exchange. Read from the
-    kernels' source here: they run only on a device (``test_engine_kernels_cuda``)."""
-    source = engine.engine_kernels._SOURCE
-    assert "*improper = 1" not in source
-    assert source.count("atomicExch(improper, 1)") == 4
+    many threads race in CUDA's memory model, so each kernel's is an atomic exchange. ``node_terms`` marks its caller's
+    local variable, by a plain store: an atomic on a thread's own memory faults the device. Read from the kernels' source
+    here: they run only on a device (``test_engine_kernels_cuda``)."""
+    helpers, *kernels = engine.engine_kernels._SOURCE.split('extern "C" __global__ void ')
+    assert len(kernels) == 3 and "*improper = 1" in helpers and "atomicExch(" not in helpers
+    for kernel in kernels:
+        assert kernel.count("atomicExch(improper, 1)") == 1 and "*improper = 1" not in kernel
+        assert kernel.count("node_terms(") == kernel.count("&log_root, &bad)") > 0
 
 
 def test_derivative_chunk_floor_respects_small_classes_and_working_budgets(monkeypatch):
