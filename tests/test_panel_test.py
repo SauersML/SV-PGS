@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from all_of_us import report as report_step
+from all_of_us import report
 from all_of_us.config import PanelInputs, WorkspaceConfig
 from all_of_us.report import report_step
 from sv_pgs import held_out_comparison as comparison, output_tables
@@ -105,8 +105,8 @@ def _panel_run(tmp_path, monkeypatch, weights, primary_fold=1, asthma_cases=None
     scores = SimpleNamespace(
         held_out_linear_predictor=scores_by_arm, held_out_genetic=scores_by_arm, held_out_calibrated_logits=scores_by_arm - 1.0, held_out_structural=sv - snv,
     )
-    monkeypatch.setattr(report_step, "read_cohort", lambda run: cohort)
-    monkeypatch.setattr(report_step, "read_scores", lambda run: scores)
+    monkeypatch.setattr(report, "read_cohort", lambda run: cohort)
+    monkeypatch.setattr(report, "read_scores", lambda run: scores)
     panel = PanelInputs.from_mapping({"primary_fold": primary_fold, "weights": weights}, cohort.trait_names, 3)
     run = SimpleNamespace(
         summary=lambda step: {"quarantined": {}}, budget=SimpleNamespace(host_bytes=1 << 28),

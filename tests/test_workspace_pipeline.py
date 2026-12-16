@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from all_of_us import direct_sv as direct_sv_step, pipeline, report as report_step, store as store_step
+from all_of_us import direct_sv as direct_sv_step, pipeline, report, store as store_step
 from all_of_us.config import ARMS, BASELINE_DIRECTORY, PanelInputs, REGIONS_DIRECTORY, WorkspaceBindings, WorkspaceConfig
 from all_of_us.direct_sv import direct_sv_inputs, final_store
 from all_of_us.effects import (
@@ -2472,8 +2472,8 @@ def test_a_bad_arm_handoff_stops_before_any_fitter_is_called(fitting, tmp_path: 
     for message, damage in {
         "has no model directory": lambda: shutil.rmtree(folder),
         "missing traits": lambda: (shutil.rmtree(folder), record.unlink()),
-        "different fit key": lambda: recorded(fit_key="other run"),
-        "names different models from its directory": lambda: recorded(models=["other_trait/fold0"]),
+        "is not of this fit": lambda: recorded(fit_key="other run"),
+        "names different models from its trait's": lambda: recorded(models=["other_trait/fold0"]),
         "missing or truncated model.pickle": lambda: recorded(model_files={"model.pickle": 1}),
         "does not hold its trait's models": lambda: saved("model_names", lambda names: tuple("other/" + name for name in names)),
         "different covariate names or order": lambda: saved("covariate_names", lambda names: tuple(reversed(names))),
@@ -2527,7 +2527,7 @@ def test_empty_held_out_folds_keep_named_report_rows_and_do_not_enter_the_panel(
     directory.mkdir()
     panel = PanelInputs(0, tuple((name, 1.0) for name in cohort.trait_names))
     run.config = dataclasses.replace(config, panel=panel)
-    with patch.object(report_step, "read_cohort", return_value=cohort):
+    with patch.object(report, "read_cohort", return_value=cohort):
         summary = report_step(run, directory)
     assert summary["panel"]["left_out"] == list(cohort.trait_names)
     with (directory / "accuracy.tsv").open() as handle:
