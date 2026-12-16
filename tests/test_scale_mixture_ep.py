@@ -1352,6 +1352,45 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
     assert fit.prediction_move <= fit.prediction_tolerance
 
 
+@pytest.mark.parametrize("start_weights", [np.inf, 0.0], ids=["release", "edge"])
+def test_a_weights_move_that_no_fixed_point_judged_is_not_certified_away(start_weights):
+    """Normal means. The free fit moves a penalty weight away from its edge (from an edge start) or to it (from a finite
+    one). Where the oracle has no fixed point after such a move, its promised gain was never measured: the fit may end
+    where it stood, but not certified, and it says why."""
+    generator = np.random.default_rng(17)
+    count, nodes = 60, np.linspace(np.log(1e-5), 0.0, 12)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(count, np.int64), log_variance_offset=np.log(generator.uniform(0.2, 1.0, count)),
+        annotation_design=np.zeros((count, 0)), annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    precision = generator.uniform(100.0, 900.0, count)
+    effect = np.where(generator.random(count) < 0.2, generator.normal(0.0, 0.5, count), 0.0)
+    cavity = Cavity(precision=precision, shift=precision * (effect + generator.standard_normal(count) / np.sqrt(precision)))
+    weights = np.full(len(prior.smoothing_blocks), start_weights)
+    edges = frozenset(int(block) for block in np.flatnonzero(np.isinf(weights)))
+    allowed = _restricted_prior(prior, edges)[1]
+    start = MixtureHyperparameters(coefficients=allowed @ (allowed.T @ initial_hyperparameters(prior).coefficients), log_smoothing=weights)
+
+    def solve(model):
+        moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
+        return FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+            precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
+            effective_effects=float(np.sum(cavity.precision * moments.variance)),
+        )
+
+    def moved(model):
+        return not np.array_equal(np.isinf(model.log_smoothing), np.isinf(weights))
+
+    (free,) = fit_hyperparameters(prior, [start], lambda models: [solve(model) for model in models], _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert free.certified and moved(free.hyperparameters)
+    (held,) = fit_hyperparameters(
+        prior, [start], lambda models: [None if moved(model) else solve(model) for model in models], _WORKING_BYTES, _EVIDENCE_TOLERANCE
+    )
+    assert held.unresolved and not moved(held.hyperparameters)
+    assert not held.certified and held.remaining_gain > _EVIDENCE_TOLERANCE and held.refusal
+
+
 @pytest.mark.xfail(strict=True, reason=_FLAT_REASON)
 def test_the_prediction_check_holds_each_block_to_its_own_budget():
     # Two independently scored blocks share x: each is held to its own KL budget (fit-api P1). Normal means, as in the
