@@ -45,11 +45,11 @@ def _whole_genome_run() -> list[str]:
     for at in range(1025, 10000, 300):
         if not 4445 < at <= 5345:
             lines.append(_line(at, "stage 0: block done", 20480 if 1745 < at < 4445 else 1000))
-    lines.append((3000, f"{_clock(3000)},123 sv_pgs.workspace_pipeline INFO step stage0 running"))
+    lines.append((3000, f"{_clock(3000)},123 all_of_us.pipeline INFO step stage0 running"))
     for at in range(4565, 5346, 120):
         lines.append(_line(at, "quiet 120 s; main thread at gram_space.py:700 build_band_store < stage2_wiring.py:600 _band < fit_model.py:10 fit < cli.py:5 main < runpy.py:1 run"))
     for at in range(10120, 10801, 120):
-        lines.append(_line(at, "quiet 120 s; main thread at workspace_pipeline.py:3438 _score_step < workspace_pipeline.py:100 run < cli.py:5 main"))
+        lines.append(_line(at, "quiet 120 s; main thread at score.py:348 score_step < pipeline.py:100 run_pipeline < cli.py:5 main"))
     lines += [
         _line(1745, "timing: tree_digest 720.0 s files=500 gb=547 root=run/store"),
         _line(4445, "timing: stage0 2700.0 s blocks=55 ld_gb=150 genotype_pass=2400 samples=48123"),
@@ -122,7 +122,7 @@ def test_a_silent_stretch_with_idle_gpus_is_a_stall_with_its_quiet_frames() -> N
     # the innermost frames of the quiet stacks, by how often they were seen
     assert stalls[1] == "  quiet x7: gram_space.py:700 build_band_store < stage2_wiring.py:600 _band < fit_model.py:10 fit < cli.py:5 main"
     assert stalls[2].startswith("stall +2:46:40 for 800 s to the log end: gpu% max 0,")
-    assert stalls[3] == "  quiet x6: workspace_pipeline.py:3438 _score_step < workspace_pipeline.py:100 run < cli.py:5 main"
+    assert stalls[3] == "  quiet x6: score.py:348 score_step < pipeline.py:100 run_pipeline < cli.py:5 main"
     assert len(stalls) == 4
 
 

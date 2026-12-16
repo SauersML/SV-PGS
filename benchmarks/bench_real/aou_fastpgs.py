@@ -28,6 +28,12 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from scipy import stats
 
+from all_of_us.config import WorkspaceConfig, workspace_bindings
+from all_of_us.direct_sv import final_measurement_model as _final_measurement_model, final_store as _final_store
+from all_of_us.fit import arm_log_reliability, fit_filtered
+from all_of_us.held_out import partial_r2 as _partial_r2
+from all_of_us.people import read_cohort as _cohort_of
+from all_of_us.run import Run as _Run
 from benchmarks.bench_sim.submissions import ldpred2_auto, ldpred2_auto_allvar, sbayesrc
 from benchmarks.bench_sim.submissions.ldpred2_auto import WINDOW_CM
 from benchmarks.bench_sim.submissions.ldpred2_auto_allvar import Adjuster
@@ -38,15 +44,6 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.held_out_comparison import auc_components, residualized
 from sv_pgs.output_tables import cases_text, values_shown
-from sv_pgs.workspace_pipeline import (
-    WorkspaceConfig, _final_measurement_model, _final_store, _partial_r2, _Run, arm_log_reliability, fit_filtered,
-    workspace_bindings,
-)
-
-try:
-    from sv_pgs.workspace_pipeline import _fit_cohort as _cohort_of
-except ImportError:  # a tree from before validation splits: its fit reads the cohort step's own split
-    from sv_pgs.workspace_pipeline import _read_cohort as _cohort_of
 
 ARMS = ("snv_indel", "with_sv")
 METHODS = ("ldpred2_auto", "lassosum2", "ct")
@@ -271,7 +268,7 @@ class Units:
 
 def step_keys(run: _Run) -> dict[str, str]:
     """The keys of the run's finished steps through direct_sv, whose store is read (``aou_ldpred2.run_identity``)."""
-    from sv_pgs.workspace_pipeline import COMPLETE_FILE, STEP_NAMES
+    from all_of_us.run import COMPLETE_FILE, STEP_NAMES
 
     steps = STEP_NAMES[: STEP_NAMES.index("direct_sv") + 1]
     return {step: json.loads((run.output(step) / COMPLETE_FILE).read_text(encoding="utf-8"))["key"] for step in steps if (run.output(step) / COMPLETE_FILE).is_file()}

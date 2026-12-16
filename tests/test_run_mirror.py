@@ -14,11 +14,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import run_mirror
-from sv_pgs.content_identity import GCS_MOUNTS
-from sv_pgs.restart_store import MANIFEST, REQUEST, RestartStore, facts, unit_key
-from sv_pgs.run_mirror import Base, GcsRemote, bases_of, mounted, push, restore
-from sv_pgs.workspace_pipeline import COMPLETE_FILE, KEY_FILE
+from all_of_us import mirror as run_mirror
+from all_of_us.mirror import Base, GcsRemote, PushIncomplete, bases_of, push, restore
+from all_of_us.run import COMPLETE_FILE, KEY_FILE
+from sv_pgs.units import RECORD, Unit, discard, facts
 from tests.directory_remote import DirectoryRemote
 
 
@@ -31,26 +30,25 @@ def _write(path: Path, content: str | bytes) -> Path:
     return path
 
 
-_BOOKKEEPING = {f"restart/{run_mirror.RECEIPT}"}
-"""The mirror's own record of a disk's restart store, which no run pushes."""
+STAGE0, MODEL = "with_sv/model0/stage0", "with_sv/models/0"
+"""Two units of an arm's restart folder: Stage 0 of a group being fitted, and a finished model."""
 
 
 def _tree(root: Path) -> dict[str, bytes]:
-    """Every file under ``root`` but the mirror's own records (_BOOKKEEPING)."""
-    return {
-        path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*")
-        if path.is_file() and path.relative_to(root).as_posix() not in _BOOKKEEPING
-    } if root.is_dir() else {}
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()} if root.is_dir() else {}
 
 
-def _unit(run: Path, arm: str, inputs: str, payload: bytes = b"gram", group: str = "model0") -> Path:
-    """A sealed Stage 0 restart unit of ``arm`` (``restart_store``) made from ``inputs``: its LD file and statistics."""
-    store = RestartStore(run / "restart" / arm)
-    named = facts({"inputs": inputs})
-    with store.build("stage0", unit_key(named), group=group, named=named) as directory:
-        _write(directory / "ld" / "gram.f32", payload)
-        _write(directory / "statistics.npz", b"statistics")
-    return run / "restart" / arm / "stage0" / unit_key(named)
+def _unit(run: Path, name: str, inputs: str = "inputs", payload: bytes = b"gram") -> Unit:
+    """The unit restart/``name`` (``sv_pgs.units``) made from ``inputs``."""
+    unit = Unit(run / "restart" / name, facts({"inputs": inputs}))
+    with unit.make() as folder:
+        _write(folder / "ld" / "gram.f32", payload)
+        _write(folder / "statistics.npz", b"statistics")
+    return unit
+
+
+def _here(run: Path, name: str, inputs: str = "inputs") -> bool:
+    return Unit(run / "restart" / name, facts({"inputs": inputs})).record() is not None
 
 
 def _followed(root: Path) -> dict[str, bytes]:
@@ -62,9 +60,9 @@ def _followed(root: Path) -> dict[str, bytes]:
 
 
 def _run(root: Path) -> Path:
-    """A run directory with two completed steps, a superseded one, the fit step's partial (an engine checkpoint of the
-    old layout and one still being written, scratch, a saved model with its record and a saved model without one yet)
-    and the fit's restart store: a sealed unit, a completed model's mutable unit and a unit still being built."""
+    """A run directory with two completed steps, a superseded one, the fit step's partial (scratch, a saved model with
+    its record and a saved model without one yet)
+    and what a stopped fit goes on from: Stage 0, a finished model and a unit still being made."""
     _write(root / "samples" / "samples.json", "{}")
     _write(root / "samples" / COMPLETE_FILE, '{"key": "a"}')
     _write(root / "store" / "store" / "chunk" / "0", np.arange(64, dtype=np.uint8).tobytes())
@@ -73,16 +71,13 @@ def _run(root: Path) -> Path:
     _write(root / "store.superseded-0123" / COMPLETE_FILE, '{"key": "old"}')
     partial = root / "fit.partial"
     _write(partial / KEY_FILE, "fitkey")
-    _write(partial / "work" / "with_sv" / "checkpoints" / "k" / "model0.npz", b"checkpoint")
-    _write(partial / "work" / "with_sv" / "checkpoints" / "k" / ".model1.npz.tmp.npz", b"half")
     _write(partial / "work" / "with_sv" / "scratch" / "state.npz", b"scratch")
     _write(partial / "models" / "snv_indel" / "asthma" / "model.pickle", b"model")
-    _write(partial / "models" / "snv_indel" / "asthma.json", "{}")
+    _write(partial / "models" / "snv_indel" / "asthma.json", '{"fit_key": "fitkey"}')
     _write(partial / "models" / "snv_indel" / "gout" / "model.pickle", b"unrecorded")
-    _unit(root, "with_sv", "stage0")
-    kept = RestartStore(root / "restart" / "with_sv").mutable("checkpoints", "key", group=REQUEST, named=facts({"inputs": "checkpoint"}))
-    _write(kept / "model0.npz", b"completed model")
-    _write(root / "restart" / "with_sv" / "band" / ".unfinished" / "within.f32", b"half")
+    _unit(root, STAGE0)
+    _unit(root, MODEL)
+    _write(root / "restart" / "with_sv" / "model0" / ".band.unfinished" / "within.f32", b"half")
     return root
 
 
@@ -91,15 +86,14 @@ def test_a_restore_brings_back_completed_steps_and_the_fit_s_durable_progress_on
     push(run, remote)
     restored = tmp_path / "restored"
     restore(restored, remote)
-    # The old layout's engine checkpoints are keyed by the whole package's source, which no current fit matches.
     expected = {
         name: content for name, content in _tree(run).items()
         if not name.startswith("store.superseded")
-        and "scratch" not in name and "/." not in name and "/gout/" not in name and "/work/" not in name
+        and "/." not in name and "/gout/" not in name and "/work/" not in name
     }
     assert {name for name in expected if name.startswith("restart/")} == {
-        f"restart/with_sv/stage0/{_unit(tmp_path / 'other', 'with_sv', 'stage0').name}/{name}" for name in (MANIFEST, "ld/gram.f32", "statistics.npz")
-    } | {f"restart/with_sv/checkpoints/key/{name}" for name in (MANIFEST, "model0.npz")}
+        f"restart/{unit}/{name}" for unit in (STAGE0, MODEL) for name in (RECORD, "ld/gram.f32", "statistics.npz")
+    }
     record = "fit.partial/models/snv_indel/asthma.json"
     expected[record] = (json.dumps({"fit_key": "fitkey", "model_files": {"model.pickle": len(b"model")}}, indent=2, sort_keys=True) + "\n").encode()
     assert _tree(restored) == expected
@@ -237,12 +231,10 @@ def test_a_push_killed_in_the_middle_goes_on_where_it_stopped(tmp_path: Path, un
         for name, content in {**shards, KEY_FILE: b"b", "chromosomes/chr21.json": b"{}"}.items():
             _write(run / prefix / name, content)
     else:
-        store = RestartStore(run / "restart" / "with_sv")
-        named = facts({"inputs": "stage0"})
-        with store.build("stage0", unit_key(named), group="model0", named=named) as directory:
+        prefix = f"restart/{STAGE0}"
+        with Unit(run / prefix, facts({"inputs": "stage0"})).make() as folder:
             for name, content in shards.items():
-                _write(directory / name, content)
-        prefix = f"restart/with_sv/stage0/{unit_key(named)}"
+                _write(folder / name, content)
     spawning = multiprocessing.get_context("spawn")
     stalled = spawning.Event()
     pushing = spawning.Process(target=_push_until_it_hangs, args=(run, mirror, 4, stalled))
@@ -573,6 +565,12 @@ def test_a_piece_whose_bytes_differ_from_the_object_stops_the_restore_before_any
     with pytest.raises(OSError, match="CRC32C"):
         restore(tmp_path / "restored", Damaging(mirror))
     assert not (tmp_path / "restored" / "store").exists()
+    # A restart unit's files and an adopted model's are checked alike, without the SHA-256 that nothing reads.
+    (name, size), = [(name, size) for name, size in DirectoryRemote(mirror).sizes("store/").items() if "/chr1/" in name and size > 100]
+    with pytest.raises(OSError, match="CRC32C"):
+        run_mirror._download([(Damaging(mirror), name, tmp_path / "unit", size)], hashed=False)
+    assert run_mirror._download([(DirectoryRemote(mirror), name, tmp_path / "unit", size)], hashed=False) == [None]
+    assert (tmp_path / "unit").read_bytes() == (mirror / name).read_bytes()
 
 
 def test_a_gcs_range_is_read_from_its_listed_generation_at_its_own_offsets_and_must_fill_its_range(tmp_path: Path) -> None:
@@ -644,13 +642,6 @@ def test_the_first_failed_download_ends_the_others(tmp_path: Path, monkeypatch) 
     with pytest.raises(ConnectionError, match="preempted"):
         restore(tmp_path / "restored", Failing(mirror))
     assert len(read) < 12 and not (tmp_path / "restored" / "store").exists()
-
-
-def test_the_mirror_is_found_on_the_bucket_mount_that_shows_it(monkeypatch) -> None:
-    monkeypatch.setenv(GCS_MOUNTS, '{"/mnt/disks/ops": "gs://ops", "/mnt/disks/cdr": "gs://cdr/v8"}')
-    assert mounted("gs://ops/svpgs/run1/run") == Path("/mnt/disks/ops/svpgs/run1/run")
-    assert mounted("gs://cdr/v8/svpgs") == Path("/mnt/disks/cdr/svpgs")
-    assert mounted("gs://cdr/v7/svpgs") is None and mounted("gs://other/run") is None
 
 
 def test_a_gcs_download_retries_a_broken_read_without_a_deadline_and_hashes_the_bytes_it_writes(tmp_path: Path) -> None:
@@ -735,7 +726,7 @@ def test_a_replacement_model_loses_its_old_marker_until_its_upload_finishes(tmp_
                 raise ConnectionError("interrupted replacement")
             super().upload(path, name)
 
-    with pytest.raises(run_mirror.PushIncomplete, match="interrupted replacement"):
+    with pytest.raises(PushIncomplete, match="interrupted replacement"):
         push(run, InterruptedUpload(mirror))
     restored = tmp_path / "restored"
     restore(restored, remote)
@@ -748,7 +739,7 @@ def test_an_arm_record_from_another_fit_key_is_not_pushed(tmp_path: Path) -> Non
     run = _run(tmp_path / "run")
     record = run / "fit.partial" / "models" / "snv_indel" / "asthma.json"
     record.write_text(json.dumps({"fit_key": "another fit"}))
-    with pytest.raises(run_mirror.PushIncomplete, match="different fit key") as refused:
+    with pytest.raises(PushIncomplete, match="different fit key") as refused:
         push(run, DirectoryRemote(tmp_path / "mirror"))
     assert isinstance(refused.value.__cause__, ValueError)
 
@@ -868,27 +859,32 @@ def test_a_run_reads_the_bases_its_mirror_names_and_those_each_base_names(tmp_pa
     assert bases_of(opened["r"].url, opened["r"].remote, [], open_base) == [opened["a"], opened["s"]]
 
 
-def test_a_restart_unit_is_restored_whole_and_a_whole_mirrored_unit_is_never_replaced(tmp_path: Path) -> None:
-    remote = DirectoryRemote(tmp_path / "mirror")
-    unit = _unit(tmp_path / "first", "snv_indel", "stage0")
-    push(tmp_path / "first", remote)
-    manifest = tmp_path / "mirror" / "restart" / "snv_indel" / "stage0" / unit.name / MANIFEST
-    pushed = manifest.read_bytes()
-    # Another disk made the same unit again, its own build: the mirrored one stays as it is, never removed to be sent again.
-    _unit(tmp_path / "second", "snv_indel", "stage0", b"same key, another build")
-    push(tmp_path / "second", remote)
-    assert manifest.read_bytes() == pushed and (manifest.parent / "ld" / "gram.f32").read_bytes() == b"gram"
-    restore(tmp_path / "third", remote)
-    found = RestartStore(tmp_path / "third" / "restart" / "snv_indel").unit("stage0", unit.name)
-    assert found is not None and (found[0] / "ld" / "gram.f32").read_bytes() == b"gram" and found[1]["id"] == json.loads(pushed)["id"]
-    # A disk that holds the unit already keeps its own.
-    restore(tmp_path / "second", remote)
-    assert (tmp_path / "second" / "restart" / "snv_indel" / "stage0" / unit.name / "ld" / "gram.f32").read_bytes() == b"same key, another build"
+def test_a_unit_made_again_replaces_its_copy_and_an_unchanged_one_is_not_sent(tmp_path: Path) -> None:
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    first = _unit(run, MODEL).build
+    _unit(run, STAGE0)
+    push(run, DirectoryRemote(mirror))
+    restored = tmp_path / "restored"
+    restore(restored, DirectoryRemote(mirror))
+    assert _tree(restored) == _tree(run) and json.loads((restored / "restart" / MODEL / RECORD).read_text())["build"] == first
+    for disk in (run, restored):
+        remote = _Recording(mirror)
+        push(disk, remote)
+        assert remote.sent == []
+    # One of other inputs, as long as the first and with one file less: only what differs is sent, and nothing of the first is left.
+    with Unit(run / "restart" / MODEL, facts({"inputs": "later"})).make() as folder:
+        _write(folder / "ld" / "gram.f32", b"GRAM")
+    remote = _Recording(mirror)
+    push(run, remote)
+    assert remote.sent == [f"restart/{MODEL}/ld/gram.f32"] and _tree(mirror) == _tree(run)
+    # A disk that has the arm's folder goes on from its own.
+    restore(restored, DirectoryRemote(mirror))
+    assert _here(restored, MODEL) and not _here(restored, MODEL, "later")
 
 
 def test_an_interrupted_or_damaged_mirrored_unit_is_never_restored_and_the_next_push_completes_it(tmp_path: Path) -> None:
     run, mirror = tmp_path / "run", tmp_path / "mirror"
-    unit = _unit(run, "snv_indel", "stage0")
+    _unit(run, STAGE0)
 
     class Interrupted(DirectoryRemote):
         def upload_parts(self, path: Path, name: str) -> None:
@@ -896,179 +892,124 @@ def test_an_interrupted_or_damaged_mirrored_unit_is_never_restored_and_the_next_
                 raise ConnectionError("preempted")
             super().upload_parts(path, name)
 
-    with pytest.raises(run_mirror.PushIncomplete, match=f"restart/snv_indel/stage0/{unit.name}/"):
+    with pytest.raises(PushIncomplete, match=f"restart/{STAGE0}"):
         push(run, Interrupted(mirror))
-    assert (mirror / "restart" / "snv_indel" / "stage0" / unit.name / "ld" / "gram.f32").is_file()
+    assert (mirror / "restart" / STAGE0 / "ld" / "gram.f32").is_file()
     restore(tmp_path / "first", DirectoryRemote(mirror))
-    assert RestartStore(tmp_path / "first" / "restart" / "snv_indel").units("stage0") == []
-    assert not list((tmp_path / "first" / "restart").rglob("gram.f32"))
+    assert not _tree(tmp_path / "first" / "restart")
     push(run, DirectoryRemote(mirror))
-    # Damaged after its manifest: a file at another size is no unit, and the next push sends it again.
-    (mirror / "restart" / "snv_indel" / "stage0" / unit.name / "ld" / "gram.f32").write_bytes(b"short")
+    # Damaged after its record: a file at another size is no unit, and the next push sends it again.
+    (mirror / "restart" / STAGE0 / "ld" / "gram.f32").write_bytes(b"short")
     restore(tmp_path / "second", DirectoryRemote(mirror))
-    assert RestartStore(tmp_path / "second" / "restart" / "snv_indel").units("stage0") == []
+    assert not _tree(tmp_path / "second" / "restart")
     push(run, DirectoryRemote(mirror))
     restore(tmp_path / "third", DirectoryRemote(mirror))
-    assert RestartStore(tmp_path / "third" / "restart" / "snv_indel").unit("stage0", unit.name) is not None
+    assert _here(tmp_path / "third", STAGE0)
 
 
-def test_a_unit_whose_upload_is_refused_holds_back_neither_the_checkpoints_nor_the_steps(tmp_path: Path) -> None:
-    # Every sealed unit's upload is refused (403): the completed models still reach the mirror.
+def test_a_unit_whose_upload_is_refused_holds_back_neither_the_finished_models_nor_the_steps(tmp_path: Path) -> None:
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     sent: list[str] = []
 
     class Refusing(DirectoryRemote):
         def upload(self, path: Path, name: str) -> None:
             sent.append(name)
+            if "/stage0/" in name:
+                raise PermissionError("403 AccessDenied")
             super().upload(path, name)
 
-        def upload_parts(self, path: Path, name: str) -> None:
-            sent.append(name)
-            raise PermissionError("403 AccessDenied")
-
-    with pytest.raises(run_mirror.PushIncomplete, match="restart/with_sv/stage0/") as refused:
+    with pytest.raises(PushIncomplete) as refused:
         push(run, Refusing(mirror))
-    assert refused.value.names == [f"restart/with_sv/stage0/{unit_key(facts({'inputs': 'stage0'}))}/"]
-    # The mutable unit went first, before the sealed one was tried, and the steps and the fit's saved model after it.
-    assert sent.index("restart/with_sv/checkpoints/key/model0.npz") < next(index for index, name in enumerate(sent) if "/stage0/" in name)
-    assert (mirror / "restart" / "with_sv" / "checkpoints" / "key" / "model0.npz").read_bytes() == b"completed model"
+    assert refused.value.names == [f"restart/{STAGE0}"]
+    # The finished model went first, and the steps and the fit's saved model after the refusal.
+    assert sent.index(f"restart/{MODEL}/ld/gram.f32") < next(index for index, name in enumerate(sent) if "/stage0/" in name)
+    assert (mirror / "restart" / MODEL / RECORD).is_file() and not (mirror / "restart" / STAGE0 / RECORD).exists()
     assert (mirror / "store" / COMPLETE_FILE).is_file()
     assert (mirror / "fit.partial" / "models" / "snv_indel" / "asthma.json").is_file()
-    assert not list(mirror.glob(f"restart/with_sv/stage0/*/{MANIFEST}"))
-    # Once uploads are let through, the next push sends the refused unit, and a restore has all of it.
     push(run, DirectoryRemote(mirror))
     restore(tmp_path / "restored", DirectoryRemote(mirror))
-    assert RestartStore(tmp_path / "restored" / "restart" / "with_sv").unit("stage0", unit_key(facts({"inputs": "stage0"}))) is not None
-    assert (tmp_path / "restored" / "restart" / "with_sv" / "checkpoints" / "key" / "model0.npz").read_bytes() == b"completed model"
+    assert _here(tmp_path / "restored", STAGE0) and _here(tmp_path / "restored", MODEL)
 
 
-def test_a_released_unit_leaves_the_mirror_only_from_a_disk_that_held_it_whole_there(tmp_path: Path) -> None:
+def test_a_released_unit_leaves_the_mirror_and_never_another_arm_s(tmp_path: Path) -> None:
+    """Two jobs that fit an arm each push to one run. What a fit released leaves its arm's copy, leftovers of a push that was
+    cut off with it, and the other arm's stays, though this disk does not have it."""
     remote = DirectoryRemote(tmp_path / "mirror")
-    snv = _unit(tmp_path / "origin", "snv_indel", "a")
-    sv = _unit(tmp_path / "origin", "with_sv", "b")
-    push(tmp_path / "origin", remote)
-
-    def mirrored(arm: str) -> dict[str, int]:
-        return remote.sizes(f"restart/{arm}/")
-
-    # A job fitting snv_indel restores that arm alone, and its fit's release removes that arm's units alone.
+    snv, sv = tmp_path / "snv", tmp_path / "sv"
+    _unit(sv, STAGE0)
+    push(sv, remote, arms=["with_sv"])
+    _unit(snv, "snv_indel/model0/stage0")
+    push(snv, remote, arms=["snv_indel"])
+    _write(tmp_path / "mirror" / "restart" / "snv_indel" / "model0" / "band" / "within.f32", b"half")
     job = tmp_path / "job"
     restore(job, remote, arms=["snv_indel"])
-    assert RestartStore(job / "restart" / "snv_indel").unit("stage0", snv.name) is not None and not (job / "restart" / "with_sv").exists()
-    _unit(job, "with_sv", "c")
-    RestartStore(job / "restart" / "snv_indel").release()
+    assert _here(job, "snv_indel/model0/stage0") and not (job / "restart" / "with_sv").exists()
+    _unit(job, "snv_indel/models/0")
+    discard(job / "restart" / "snv_indel" / "model0")
     push(job, remote, arms=["snv_indel"])
-    assert mirrored("snv_indel") == {}
-    assert set(mirrored("with_sv")) == {f"restart/with_sv/stage0/{sv.name}/{name}" for name in (MANIFEST, "ld/gram.f32", "statistics.npz")}
-    # Another job's unit, which this disk never restored nor saw whole while it held it, stays; so does an interrupted
-    # upload's, which no disk saw whole.
-    stray = tmp_path / "stray"
-    restore(stray, remote, arms=["snv_indel"])
-    other = _unit(tmp_path / "other", "with_sv", "d")
-    push(tmp_path / "other", remote)
-    _write(tmp_path / "mirror" / "restart" / "with_sv" / "band" / "cut" / "within.f32", b"half")
-    own = _unit(stray, "with_sv", "e")
-    push(stray, remote)
-    RestartStore(stray / "restart" / "with_sv").release()
-    push(stray, remote)
-    names = set(mirrored("with_sv"))
-    assert not any(name.startswith(f"restart/with_sv/stage0/{own.name}/") for name in names)
-    assert {f"restart/with_sv/stage0/{unit}/{MANIFEST}" for unit in (sv.name, other.name)} | {"restart/with_sv/band/cut/within.f32"} <= names
-    # The disk that made and pushed a unit removes it once its fit releases it.
-    RestartStore(tmp_path / "origin" / "restart" / "with_sv").release()
-    push(tmp_path / "origin", remote)
-    assert not any(name.startswith(f"restart/with_sv/stage0/{sv.name}/") for name in mirrored("with_sv"))
+    assert {name.rsplit("/", 1)[0] for name in remote.sizes("") if name.endswith(RECORD)} == {"restart/snv_indel/models/0", f"restart/{STAGE0}"}
+    assert not remote.sizes("restart/snv_indel/model0/")
+    # A unit released before it was ever pushed leaves nothing to remove, and one of an emptied arm goes.
+    _unit(sv, "with_sv/model3/stage0")
+    discard(sv / "restart" / "with_sv" / "model3")
+    discard(sv / "restart" / "with_sv" / "model0")
+    push(sv, remote, arms=["with_sv"])
+    assert not remote.sizes("restart/with_sv/")
 
 
-def test_a_push_removes_only_the_build_of_a_unit_its_disk_held(tmp_path: Path) -> None:
-    remote = DirectoryRemote(tmp_path / "mirror")
-    unit = _unit(tmp_path / "origin", "with_sv", "u")
-    push(tmp_path / "origin", remote)
-    first, second = tmp_path / "first", tmp_path / "second"
-    restore(first, remote)
-    restore(second, remote)
-    manifest = f"restart/with_sv/stage0/{unit.name}/{MANIFEST}"
-    RestartStore(first / "restart" / "with_sv").release()
-    push(first, remote)
-    assert manifest not in remote.sizes("restart/")
-    # Another disk makes the key again and pushes its build: neither a disk that held the earlier build and releases
-    # it now, nor one that released it already and forgot it, removes this one.
-    _unit(tmp_path / "rebuilt", "with_sv", "u", b"another build")
-    push(tmp_path / "rebuilt", remote)
-    RestartStore(second / "restart" / "with_sv").release()
-    push(second, remote)
-    push(first, remote)
-    assert (tmp_path / "mirror" / "restart" / "with_sv" / "stage0" / unit.name / "ld" / "gram.f32").read_bytes() == b"another build"
+def test_a_disk_whose_restore_was_cut_off_removes_nothing_from_the_mirror(tmp_path: Path) -> None:
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    _unit(run, STAGE0)
+    _unit(run, MODEL)
+    push(run, DirectoryRemote(mirror))
+    pushed = _tree(mirror)
+
+    class CutOff(DirectoryRemote):
+        def download(self, name: str, path: Path) -> str | None:
+            if "/stage0/" in name:
+                raise ConnectionError("cut off")
+            return super().download(name, path)
+
+    disk = tmp_path / "disk"
+    with pytest.raises(ConnectionError, match="cut off"):
+        restore(disk, CutOff(mirror))
+    push(disk, DirectoryRemote(mirror))
+    push(tmp_path / "new", DirectoryRemote(mirror))
+    assert _tree(mirror) == pushed
+    restore(disk, DirectoryRemote(mirror))
+    assert _tree(disk) == _tree(run)
 
 
-def test_a_unit_changed_on_the_mirror_during_its_restore_is_left_behind_and_kept_there(tmp_path: Path, monkeypatch) -> None:
+def test_a_unit_changed_on_the_mirror_during_its_restore_is_left_behind(tmp_path: Path, monkeypatch) -> None:
     mirror = tmp_path / "mirror"
-    unit = _unit(tmp_path / "origin", "with_sv", "u")
+    _unit(tmp_path / "origin", STAGE0)
+    _unit(tmp_path / "origin", MODEL)
     push(tmp_path / "origin", DirectoryRemote(mirror))
-    _unit(tmp_path / "rebuilt", "with_sv", "u", b"another, longer build")
+    _unit(tmp_path / "origin", STAGE0, payload=b"GRAM")
 
     class Changing(DirectoryRemote):
         def download(self, name: str, path: Path) -> str | None:
-            if name.endswith("gram.f32"):
-                # Between the listing and this read, another job removed the unit and pushed its own build of the key.
-                shutil.rmtree(mirror / "restart" / "with_sv" / "stage0" / unit.name)
-                push(tmp_path / "rebuilt", DirectoryRemote(mirror))
+            if name == f"restart/{STAGE0}/ld/gram.f32":
+                push(tmp_path / "origin", DirectoryRemote(mirror))
             return super().download(name, path)
 
     # One worker: nothing else of the unit is read while it is replaced.
     monkeypatch.setattr(run_mirror.os, "sched_getaffinity", lambda _pid: {0})
-    job = tmp_path / "job"
-    restore(job, Changing(mirror))
-    assert RestartStore(job / "restart" / "with_sv").units("stage0") == [] and not list((job / "restart").rglob("gram.f32"))
-    push(job, DirectoryRemote(mirror))
-    assert (mirror / "restart" / "with_sv" / "stage0" / unit.name / "ld" / "gram.f32").read_bytes() == b"another, longer build"
+    restore(tmp_path / "job", Changing(mirror))
+    assert not (tmp_path / "job" / "restart" / STAGE0).exists() and _here(tmp_path / "job", MODEL)
 
 
-def test_a_region_s_restart_units_mirror_in_its_directory_and_leave_it_only_from_a_disk_that_held_them(tmp_path: Path) -> None:
+def test_a_region_s_restart_units_mirror_in_its_directory(tmp_path: Path) -> None:
     remote = DirectoryRemote(tmp_path / "mirror")
-    job = tmp_path / "job"
-    restore(job, remote)
-    unit = _unit(job / "regions" / "apoe", "with_sv", "window")
+    job, later = tmp_path / "job", tmp_path / "later"
+    _unit(job / "regions" / "apoe", STAGE0)
     push(job, remote)
-    mirrored = f"regions/apoe/restart/with_sv/stage0/{unit.name}/{MANIFEST}"
-    assert mirrored in remote.sizes("regions/apoe/restart/")
-    later = tmp_path / "later"
+    assert f"regions/apoe/restart/{STAGE0}/{RECORD}" in remote.sizes("")
     restore(later, remote)
-    assert RestartStore(later / "regions" / "apoe" / "restart" / "with_sv").unit("stage0", unit.name) is not None
-    # A disk whose restore found nothing of the region, pushing a unit of its own there, removes nothing it never held.
-    stray = tmp_path / "stray"
-    restore(stray, DirectoryRemote(tmp_path / "empty"))
-    _unit(stray / "regions" / "apoe", "with_sv", "other")
-    push(stray, remote)
-    assert mirrored in remote.sizes("regions/apoe/restart/")
-    # The disks that held it, the one that pushed it and the one that restored it, remove it once their fit releases it.
-    RestartStore(later / "regions" / "apoe" / "restart" / "with_sv").release()
+    assert _here(later / "regions" / "apoe", STAGE0)
+    discard(later / "regions" / "apoe" / "restart" / STAGE0)
     push(later, remote)
-    assert mirrored not in remote.sizes("regions/apoe/restart/")
-
-
-def test_a_changed_checkpoint_is_sent_again_and_an_unchanged_one_is_not(tmp_path: Path) -> None:
-    run, mirror = tmp_path / "run", tmp_path / "mirror"
-    kept = RestartStore(run / "restart" / "snv_indel").mutable("checkpoints", "key", group=REQUEST, named=facts({"inputs": "checkpoint"}))
-    _write(kept / "model0.npz", b"first model")
-    remote = DirectoryRemote(mirror)
-    push(run, remote)
-    copy = mirror / "restart" / "snv_indel" / "checkpoints" / "key" / "model0.npz"
-    sent = copy.stat().st_mtime_ns
-    push(run, remote)
-    assert copy.stat().st_mtime_ns == sent
-    # One of the same size, written later (``fit_checkpoint.save_checkpoint`` replaces the file whole).
-    _write(kept / "model0.npz", b"later model")
-    stat = (kept / "model0.npz").stat()
-    os.utime(kept / "model0.npz", ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
-    push(run, remote)
-    assert copy.read_bytes() == b"later model"
-    restore(tmp_path / "restored", remote)
-    assert (tmp_path / "restored" / "restart" / "snv_indel" / "checkpoints" / "key" / "model0.npz").read_bytes() == b"later model"
-    # The restored disk's receipt knows the one it holds: nothing is sent again.
-    sent = copy.stat().st_mtime_ns
-    push(tmp_path / "restored", remote)
-    assert copy.stat().st_mtime_ns == sent
+    assert not remote.sizes("regions/apoe/restart/")
 
 
 def test_a_direct_sv_chromosome_is_restored_only_with_its_rows(tmp_path: Path) -> None:
@@ -1085,6 +1026,26 @@ def test_a_direct_sv_chromosome_is_restored_only_with_its_rows(tmp_path: Path) -
     restored = tmp_path / "restored" / "direct_sv.partial"
     assert (restored / "rows" / "chr1.npz").read_bytes() == b"rows" and (restored / "chromosomes" / "chr1.json").is_file()
     assert not (restored / "chromosomes" / "chr2.json").exists() and not (restored / "store" / "dosage" / "half0" / "chr2").exists()
+
+
+def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: Path) -> None:
+    """The step is replaced, by one with a file more, while the push lists what the mirror holds. The new record must not
+    vouch there for the old step's files; the next push sends the new step whole."""
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    _write(run / "report" / "a.tsv", "old")
+    _write(run / "report" / COMPLETE_FILE, '{"key": "old"}')
+
+    class Replacing(DirectoryRemote):
+        def sizes(self, prefix: str) -> dict[str, int]:
+            if prefix == "report/":
+                _write(run / "report" / "b.tsv", "new")
+                _write(run / "report" / COMPLETE_FILE, '{"key": "new"}')
+            return super().sizes(prefix)
+
+    push(run, Replacing(mirror))
+    assert not (mirror / "report" / COMPLETE_FILE).exists()
+    push(run, DirectoryRemote(mirror))
+    assert _tree(mirror / "report") == _tree(run / "report")
 
 
 def test_a_step_made_again_under_its_own_key_keeps_its_mirrored_copy(tmp_path: Path) -> None:
@@ -1171,25 +1132,56 @@ def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(t
     assert sum(name.split("/")[-1].startswith("large.part") for name in deleted) == run_mirror.COMPOSE_SOURCES
 
 
-def test_a_released_unit_stays_on_the_mirror_while_another_unit_is_not_pushed(tmp_path: Path) -> None:
-    """A group's Stage 0 is released once its model's checkpoint is saved; while the checkpoint's upload is refused, the
-    mirror keeps Stage 0, and the push after the refusals end sends the checkpoint and removes Stage 0."""
+def test_a_released_unit_stays_on_the_mirror_while_what_replaced_it_moves_during_the_push(tmp_path: Path) -> None:
+    """The fit ends while its last push runs: its finished model leaves the restart folder and its step is renamed before either is
+    sent. That push removes nothing, and the next one sends the step and removes what was released."""
     run, mirror = tmp_path / "run", tmp_path / "mirror"
-    store = RestartStore(run / "restart" / "with_sv")
-    stage0 = mirror / "restart" / "with_sv" / "stage0" / _unit(run, "with_sv", "stage0").name
+    _unit(run, STAGE0)
     push(run, DirectoryRemote(mirror))
-    _write(store.mutable("checkpoints", "k", group=REQUEST, named=facts({"inputs": "checkpoint"})) / "model0.npz", b"checkpoint")
-    store.release("model0")
+    _unit(run, MODEL)
+    discard(run / "restart" / STAGE0)
+    _write(run / "fit.partial" / KEY_FILE, "fitkey")
+    _write(run / "fit.partial" / "models" / "with_sv" / "asthma" / "model.pickle", b"model")
+    _write(run / "fit.partial" / "models" / "with_sv" / "asthma.json", '{"fit_key": "fitkey"}')
+
+    class Ending(DirectoryRemote):
+        def upload(self, path: Path, name: str) -> None:
+            if name.startswith(f"restart/{MODEL}/"):
+                discard(run / "restart" / MODEL)
+            elif name.startswith("fit.partial/models/"):
+                _write(run / "fit.partial" / COMPLETE_FILE, '{"key": "fitkey"}')
+                (run / "fit.partial").rename(run / "fit")
+            super().upload(path, name)
+
+    push(run, Ending(mirror))
+    restore(tmp_path / "between", DirectoryRemote(mirror))
+    assert _here(tmp_path / "between", STAGE0) and not (tmp_path / "between" / "fit").exists()
+    push(run, DirectoryRemote(mirror))
+    assert (mirror / "fit" / COMPLETE_FILE).is_file() and not DirectoryRemote(mirror).sizes("restart/")
+
+
+@pytest.mark.parametrize("refused", [f"restart/{MODEL}/", "fit.partial/models/"])
+def test_a_released_unit_stays_on_the_mirror_while_anything_else_is_not_pushed(tmp_path: Path, refused: str) -> None:
+    """A group's Stage 0 is released once its models are kept, and an arm's models once each trait's is saved in the fit step: while
+    what replaced a unit is refused, the mirror keeps the unit."""
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    _unit(run, STAGE0)
+    push(run, DirectoryRemote(mirror))
+    _unit(run, MODEL)
+    _write(run / "fit.partial" / KEY_FILE, "fitkey")
+    _write(run / "fit.partial" / "models" / "with_sv" / "asthma" / "model.pickle", b"model")
+    _write(run / "fit.partial" / "models" / "with_sv" / "asthma.json", '{"fit_key": "fitkey"}')
+    discard(run / "restart" / STAGE0)
 
     class Refusing(DirectoryRemote):
         def upload(self, path: Path, name: str) -> None:
-            if "/checkpoints/" in name:
+            if name.startswith(refused):
                 raise PermissionError("403 Forbidden")
             super().upload(path, name)
 
-    with pytest.raises(run_mirror.PushIncomplete, match="checkpoints"):
+    with pytest.raises(PushIncomplete, match="403 Forbidden"):
         push(run, Refusing(mirror))
-    assert (stage0 / "ld" / "gram.f32").read_bytes() == b"gram" and (stage0 / MANIFEST).is_file()
+    restore(tmp_path / "between", DirectoryRemote(mirror))
+    assert _here(tmp_path / "between", STAGE0)
     push(run, DirectoryRemote(mirror))
-    assert not (stage0 / "ld" / "gram.f32").exists() and not (stage0 / MANIFEST).exists()
-    assert (mirror / "restart" / "with_sv" / "checkpoints" / "k" / "model0.npz").read_bytes() == b"checkpoint"
+    assert not (mirror / "restart" / STAGE0).exists() and (mirror / "restart" / MODEL / RECORD).is_file()

@@ -16,30 +16,24 @@ from typing import Callable
 import numpy as np
 import pytest
 
-from sv_pgs import workspace_pipeline
-from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore, encode_dosage_milli
+from all_of_us import direct_sv, store
+from all_of_us.config import ARMS, WorkspaceConfig
+from all_of_us.pipeline import run_pipeline
+from all_of_us.run import COMPLETE_FILE, STEP_NAMES, remove_own
+from all_of_us.sites import RecordSites, read_plain_sites, store_core_spans
+from sv_pgs.dosage_store import DosageStore, VARIANT_CLASS_LEGEND, encode_dosage_milli
 from sv_pgs.store_converter import plain_batch_fields
-from sv_pgs.workspace_pipeline import (
-    ARMS,
-    COMPLETE_FILE,
-    STEP_NAMES,
-    RecordSites,
-    WorkspaceConfig,
-    read_plain_sites,
-    run_pipeline,
-    store_core_spans,
-)
 from tests.test_workspace_pipeline import (
     BUDGET,
     CHROMOSOMES,
     HALVES,
     RECORDS,
-    _bindings,
     _Recorder,
+    _Synthetic,
+    _bindings,
     _reported_info,
     _research_of,
     _sequencing_names,
-    _Synthetic,
     workspace,
 )
 
@@ -179,7 +173,7 @@ def test_a_beagle_style_plain_run_builds_every_step(workspace) -> None:
     np.testing.assert_allclose(
         np.load(run / "store" / "reported" / "chr22.npy"), [round(_reported_info(record), 2) for record in range(len(RECORDS))], rtol=np.finfo(np.float32).eps
     )
-    # One fit request per arm, holding the run's one disease's and one trait's models (``fit_request``).
+    # One fit request per arm, holding the run's one disease's and one trait's models.
     assert summaries["measurement"]["recalibrated"] and len(recorder.fit_calls) == len(ARMS)
     assert all(len({name.split("/")[0] for name in request.model_names}) == 2 for request in recorder.fit_calls)
 
@@ -414,7 +408,7 @@ def _with_direct_calls(synthetic: _Synthetic) -> WorkspaceConfig:
 def test_what_a_stopped_run_left_behind_is_not_kept_in_the_finished_step(workspace, monkeypatch, step: str, left: str) -> None:
     synthetic, client = workspace
     config = _with_direct_calls(synthetic)
-    remove = workspace_pipeline._remove_own
+    remove = remove_own
 
     def stopped(path: Path, owner: Path) -> None:
         if path == owner / left / "chr21":
@@ -422,12 +416,21 @@ def test_what_a_stopped_run_left_behind_is_not_kept_in_the_finished_step(workspa
         remove(path, owner)
 
     with monkeypatch.context() as patch:
-        patch.setattr(workspace_pipeline, "_remove_own", stopped)
+        for module in (store, direct_sv):
+            patch.setattr(module, "remove_own", stopped)
         with pytest.raises(KeyboardInterrupt):
             run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through=step)
     assert list((config.run_directory / f"{step}.partial" / left / "chr21").iterdir())
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through=step)
     assert not list((config.run_directory / step).glob(f"{left}/*"))
+
+
+def test_a_chromosome_that_misses_one_of_its_files_is_not_recorded(tmp_path: Path) -> None:
+    for name in ("store/variants/chr21", "store/loci/chr21", "chromosomes"):
+        (tmp_path / name).mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="fill/chr21.npy"):
+        store.record_chromosome(tmp_path, "chr21", 0, {}, ["fill/chr21.npy"])
+    assert not (tmp_path / "chromosomes" / "chr21.json").exists()
 
 
 def test_a_record_is_written_after_the_files_it_calls_done_are_on_the_disk(workspace, monkeypatch) -> None:

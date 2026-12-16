@@ -14,17 +14,21 @@ from tests.test_study_budget import HOURLY, LAUNCHER, _fake_cloud, _ledger
 
 @pytest.fixture
 def cloud(tmp_path):
-    return tmp_path, _fake_cloud(tmp_path)[1]
+    environment = _fake_cloud(tmp_path)[1]
+    objects = json.loads((tmp_path / "objects.json").read_text())
+    objects["gs://workspace/svpgs/study/run_config.json"] = json.dumps({"diseases": ["gout"]})
+    (tmp_path / "objects.json").write_text(json.dumps(objects))
+    return tmp_path, environment
 
 
 def _finish(root: Path, run: str, steps, **versions) -> None:
     """``steps`` finished in ``run``'s mirror by this source's versions but for ``versions``."""
     objects = json.loads((root / "objects.json").read_text())
-    source = next(text for name, text in objects.items() if name.endswith("workspace_pipeline.py"))
+    source = next(text for name, text in objects.items() if name.endswith("all_of_us/run.py"))
     current = {**planner.step_versions(source), **versions}
     for step in steps:
         name = step.rpartition("/")[2]
-        record = {"key": f"{step}-key", "versions": {name: current[name]} if name in current else {}}
+        record = {"key": f"{step}-key", "versions": {part: current[part] for part in current if part in (name, f"{name} of diseases")}}
         objects[f"gs://workspace/svpgs/{run}/run/{step}/_COMPLETE.json"] = json.dumps(record)
     (root / "objects.json").write_text(json.dumps(objects))
 
@@ -95,7 +99,7 @@ def test_a_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
 def test_a_region_s_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
     root, environment = cloud
     objects = json.loads((root / "objects.json").read_text())
-    objects["gs://workspace/svpgs/study/run_config.json"] = json.dumps({"fit_regions": [{"name": "apoe"}, {"name": "hla"}, {"name": "lpa"}]})
+    objects["gs://workspace/svpgs/study/run_config.json"] = json.dumps({"diseases": ["gout"], "fit_regions": [{"name": "apoe"}, {"name": "hla"}, {"name": "lpa"}]})
     objects["gs://workspace/svpgs/study/run/regions/hla/fit.partial/models/with_sv/gout/model.json"] = "{}"
     (root / "objects.json").write_text(json.dumps(objects))
     _finish(root, "study", (*planner.PREPARED, "regions/apoe/fit"))

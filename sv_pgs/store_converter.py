@@ -39,7 +39,6 @@ import numba
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray, U8Array
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
     DEFAULT_INNER_CHUNK_ROWS,
@@ -844,7 +843,7 @@ def assemble_half(
     no_call_milli: NDArray,
     *,
     codec: Codec,
-    budget: ComputeBudget,
+    threads: int,
 ) -> tuple[I64Array, I64Array]:
     """Write one half of one chromosome from its batches' codes, columns in batch order.
 
@@ -854,7 +853,7 @@ def assemble_half(
     codes are then the background-corrected DS, and the MANIFEST says so). Writes the half's per-record ``no_calls``
     statistic beside its code sums and returns the sums.
 
-    Three blocks of one inner chunk a thread are held at once (one being prepared, one written, one encoded):
+    Three blocks of one inner chunk for each of ``threads`` are held at once (one being prepared, one written, one encoded):
     3 x 64 x threads x samples bytes, 9 GB at 96 threads and 500,000 people.
     """
     if not batch_codes:
@@ -880,7 +879,7 @@ def assemble_half(
         chromosome,
         record_count,
         sample_count,
-        _half_code_blocks(batch_codes, groups, scales, encode_dosage_milli(fill), no_calls, budget.cpu_threads),
+        _half_code_blocks(batch_codes, groups, scales, encode_dosage_milli(fill), no_calls, threads),
         codec=codec,
     )
     write_column(statistic_column_directory(Path(root), half_index, chromosome, "no_calls"), no_calls)

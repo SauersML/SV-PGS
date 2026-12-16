@@ -104,15 +104,18 @@ def _nearest(values, places):
 
 def _block(rng, variants, samples):
     """Rare and common variants of both orientations, and rows at the ends of int8: every code, constant rows of either
-    homozygote, one carrier among them, and codes alternating between the two ends."""
+    homozygote, one carrier among them, and codes alternating between the two ends. They lie scattered among other rows, in a
+    wider array whose rows start at no whole word."""
     frequency = np.exp(rng.uniform(np.log(0.002), np.log(0.998), size=(variants, 1)))
     alleles = (rng.random((variants, samples)) < frequency).astype(np.int16) + (rng.random((variants, samples)) < frequency)
     codes = (127 * alleles - 127).astype(np.int8)
     ends = [rng.integers(-127, 128, samples), np.full(samples, 127), np.full(samples, -127), np.where(np.arange(samples) == samples // 2, -127, 127), np.where(np.arange(samples) % 2, 127, -127)]
     for row, values in zip(range(variants), ends):
         codes[row] = values
-    scales = codes.std(axis=1)
-    return HostCodes(codes, samples, codes.mean(axis=1), np.where(scales > 0, scales, 1.0))
+    scales, place = codes.std(axis=1), rng.permutation(variants + 3)[:variants]
+    held = rng.integers(-127, 128, (variants + 3, samples + 5), dtype=np.int8)
+    held[place, :samples] = codes
+    return HostCodes(held, samples, codes.mean(axis=1), np.where(scales > 0, scales, 1.0), place)
 
 
 def _operand(rng, rows, columns):
@@ -120,7 +123,7 @@ def _operand(rng, rows, columns):
 
 
 @pytest.mark.parametrize("side", [8, None])
-@pytest.mark.parametrize("columns", [1, 2, 3, 4, 5, 8, 9, 40])
+@pytest.mark.parametrize("columns", [0, 1, 2, 3, 4, 5, 8, 9, 40])
 @pytest.mark.parametrize("shape", [(1, 1), (3, 31), (5, 32), (37, 1001)])
 def test_code_products_equal_exact_integer_arithmetic(monkeypatch, shape, columns, side):
     _assert_products_are_exact(monkeypatch, shape, columns, side)
@@ -138,10 +141,11 @@ def _assert_products_are_exact(monkeypatch, shape, columns, side):
     rng = np.random.default_rng([columns, *shape])
     variants, samples = shape
     block = _block(rng, variants, samples)
-    codes, means, scales = block.codes.astype(object), _exact(block.means), block.scales
+    held = block.codes[block.place, :samples]
+    codes, means, scales = held.astype(object), _exact(block.means), block.scales
     unit = np.finfo(np.float64).eps / 2
     # u and |mean| are at most 254 and 127 a sample; each sum rounds once a term, and a few operations surround it
-    size = (np.abs(block.codes.astype(np.float64)) + 127.0 + np.abs(block.means)[:, None]) / scales[:, None]
+    size = (np.abs(held.astype(np.float64)) + 127.0 + np.abs(block.means)[:, None]) / scales[:, None]
 
     left = _operand(rng, samples, columns)
     fixed = _exact(left)
@@ -201,3 +205,79 @@ def test_operands_of_the_wrong_length_are_refused():
     for variant in (-1, 6):
         with pytest.raises(IndexError):
             block.columns([variant])
+
+
+@pytest.mark.parametrize("side", [8, None])
+@pytest.mark.parametrize("workers", [1, None])
+@pytest.mark.parametrize("samples, first, second", [(0, 2, 3), (4, 0, 3), (4, 3, 0), (1, 1, 1), (7, 1, 5), (40, 90, 3), (401, 37, 64)])
+def test_block_products_round_no_more_than_a_sum_does(monkeypatch, side, workers, samples, first, second):
+    # The small side sends all but the least products to the kernels; with the machine's own they stay with BLAS.
+    if side is not None:
+        monkeypatch.setattr(host_kernels, "_block_side", lambda: side)
+    rng = np.random.default_rng(samples + first)
+
+    def block(rows, columns, order):
+        values = rng.standard_normal((rows, columns)) * 2.0 ** rng.integers(-40, 40, (rows, columns))
+        return {"C": values, "F": np.asfortranarray(values), "sliced": np.repeat(values, 2, axis=1)[:, ::2]}[order]
+
+    def close(found, left, right):
+        # n eps |A| |B|: what any order of summing n rounded products stays within
+        exact = np.asarray(left, np.longdouble) @ np.asarray(right, np.longdouble)
+        assert found.shape == exact.shape
+        assert np.all(np.abs(found - exact) <= left.shape[1] * np.finfo(float).eps * (np.abs(left) @ np.abs(right)))
+
+    all_workers = numba.get_num_threads()
+    numba.set_num_threads(workers or all_workers)
+    try:
+        for order in ("C", "F", "sliced"):
+            left, right, step = block(samples, first, order), block(samples, second, "C"), block(first, second, order)
+            close(host_kernels.cross(left, right), left.T, right)
+            out = np.zeros((samples, second + 2))
+            host_kernels.add_product(left, step, out, np.arange(second)[::-1] + 1)
+            close(out[:, 1 : second + 1][:, ::-1], left, step)
+            assert not out[:, [0, -1]].any()
+            host_kernels.add_product(left, -step, out, slice(second, 0, -1))
+            assert not out.any()
+    finally:
+        numba.set_num_threads(all_workers)
+
+
+@pytest.mark.parametrize("side", [8, None])
+@pytest.mark.parametrize("samples, columns, width", [(1, 1, 1), (40, 1, 3), (401, 37, 5), (40, 0, 2)])
+def test_the_projection_is_the_dense_projector_s_in_either_layout(monkeypatch, side, samples, columns, width):
+    if side is not None:
+        monkeypatch.setattr(host_kernels, "_block_side", lambda: side)
+    rng = np.random.default_rng(samples + columns)
+    root, covariates, values = rng.uniform(0.1, 2.0, (samples, 3)), rng.standard_normal((samples, width)), rng.standard_normal((samples, columns))
+    models, factors = rng.integers(0, 3, columns), rng.standard_normal((3, width, width))
+    for before in (False, True):
+        for after in (False, True):
+            expected = np.empty((samples, columns))
+            for k, model in enumerate(models):
+                weighted = root[:, model, None] * covariates @ factors[model]
+                start = values[:, k] * root[:, model] ** before
+                expected[:, k] = (start - weighted @ (weighted.T @ start)) * root[:, model] ** after
+            size = 1.0 + np.max(np.abs(expected), initial=0.0)
+            for order in "CF":
+                held = np.array(values, order=order)
+                found = host_kernels.complement(held, root, models, covariates, factors, before, after)
+                assert found.flags.c_contiguous == held.flags.c_contiguous and found.flags.f_contiguous == held.flags.f_contiguous
+                np.testing.assert_allclose(found, expected, rtol=0.0, atol=1e-11 * size)
+
+
+@pytest.mark.parametrize("side", [8, None])
+@pytest.mark.parametrize("transposed", [False, True])
+@pytest.mark.parametrize("rows, across, columns", [(1, 1, 1), (9, 40, 1), (301, 170, 6), (5, 7, 0)])
+def test_a_stored_matrix_multiplies_in_double_precision(monkeypatch, side, transposed, rows, across, columns):
+    if side is not None:
+        monkeypatch.setattr(host_kernels, "_block_side", lambda: side)
+    rng = np.random.default_rng(rows)
+    matrix = rng.standard_normal((rows, across)).astype(np.float32)
+    wide = (matrix.T if transposed else matrix).astype(np.longdouble)
+    values = rng.standard_normal((wide.shape[1], columns))
+    product, size = host_kernels.promoted_product(matrix, values, transposed, absolute=True)
+    np.testing.assert_array_equal(host_kernels.promoted_product(matrix, values, transposed), product)
+    # n eps |A| |B|: what any order of summing n rounded products stays within
+    bound = wide.shape[1] * np.finfo(float).eps * (np.abs(wide) @ np.abs(values))
+    assert product.shape == size.shape == bound.shape
+    assert np.all(np.abs(product - wide @ values) <= bound) and np.all(np.abs(size - np.abs(wide) @ np.abs(values)) <= bound)

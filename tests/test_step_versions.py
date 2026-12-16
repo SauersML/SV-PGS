@@ -1,4 +1,4 @@
-"""The keys of the pipeline's steps (``workspace_pipeline.step_key``): a finished step keeps its key until its version is
+"""The keys of the pipeline's steps (``all_of_us.run.step_key``): a finished step keeps its key until its version is
 raised, its inputs change or a step it reads is made again, and is made again on each of these."""
 from __future__ import annotations
 
@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from sv_pgs import workspace_pipeline
-from sv_pgs.workspace_pipeline import COMPLETE_FILE, STEP_NAMES, WorkspaceConfig, run_pipeline
+from all_of_us import direct_sv, pipeline, samples, store as store_step
+from all_of_us.config import WorkspaceConfig
+from all_of_us.pipeline import _STEPS, run_pipeline
+from all_of_us.run import COMPLETE_FILE, STEP_NAMES, STEP_VERSIONS, step_key, step_versions
 from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
 
 TRUTH: dict[str, object] = {"truth_calls": "/truth/{chromosome}.vcf.gz"}
@@ -17,9 +19,10 @@ TRUTH: dict[str, object] = {"truth_calls": "/truth/{chromosome}.vcf.gz"}
 
 def _config(monkeypatch: pytest.MonkeyPatch, lists: str, **changes) -> WorkspaceConfig:
     """A whole-genome run's config for the trait ``lists`` it names, its input files' digests replaced by their names."""
-    for name in ("_file_digest", "genotype_file_fingerprint"):
-        monkeypatch.setattr(workspace_pipeline, name, lambda path: Path(path).name)
-    monkeypatch.setattr(workspace_pipeline, "_store_sample_layout", lambda config: "layout")
+    for name in ("bytes_digest", "genotype_file_fingerprint"):
+        for module in (direct_sv, pipeline, samples, store_step):
+            monkeypatch.setattr(module, name, lambda path: Path(path).name, raising=False)
+    monkeypatch.setattr(store_step, "_store_sample_layout", lambda config: "layout")
     monkeypatch.setenv("WORKSPACE_CDR", "aou_workspace.cdr_dataset")
     return WorkspaceConfig.from_mapping({
         "run_directory": "/run", "marker_directory": "/markers", "chromosomes": ["chr21", "chr22"],
@@ -49,13 +52,13 @@ def _set_aside(config: WorkspaceConfig) -> set[str]:
 
 
 def _raise(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    monkeypatch.setitem(workspace_pipeline.STEP_VERSIONS, name, workspace_pipeline.STEP_VERSIONS[name] + 1)
+    monkeypatch.setitem(STEP_VERSIONS, name, STEP_VERSIONS[name] + 1)
 
 
 def _keys(config: WorkspaceConfig) -> dict[str, str]:
     keys: dict[str, str] = {}
-    for step in workspace_pipeline._STEPS:
-        keys[step.name] = workspace_pipeline.step_key(step, config, keys)
+    for step in _STEPS:
+        keys[step.name] = step_key(step, config, keys)
     return keys
 
 
@@ -64,7 +67,7 @@ def test_a_raised_version_moves_the_step_s_key_and_those_of_the_steps_that_read_
     before = _keys(config)
     for raised in STEP_NAMES:
         moved = {raised}
-        for step in workspace_pipeline._STEPS:
+        for step in _STEPS:
             if moved & set(step.upstream):
                 moved.add(step.name)
         with monkeypatch.context() as patch:
@@ -88,8 +91,8 @@ def test_a_change_to_what_a_step_makes_of_one_key_moves_only_the_runs_that_set_i
 
 @pytest.mark.parametrize("changes, conditions", [({}, ()), (TRUTH, ("truth_calls",))])
 def test_a_store_s_record_names_the_version_of_each_condition_its_run_meets(monkeypatch: pytest.MonkeyPatch, changes: dict, conditions: tuple[str, ...]) -> None:
-    store = next(step for step in workspace_pipeline._STEPS if step.name == "store")
-    versions = workspace_pipeline.step_versions(store, _config(monkeypatch, "diseases", **changes))
+    store = next(step for step in _STEPS if step.name == "store")
+    versions = step_versions(store, _config(monkeypatch, "diseases", **changes))
     assert tuple(versions) == ("store", *(f"store of {condition}" for condition in conditions))
 
 
@@ -103,7 +106,7 @@ def test_a_raised_version_makes_the_step_and_those_that_read_it_again(fitting, m
     _raise(monkeypatch, "cohort")
     second = _finish(config, client)
     assert {name for name in BEFORE_FIT if first[name] != second[name]} == _set_aside(config) == {"cohort", "measurement", "direct_sv"}
-    assert json.loads(second["cohort"])["versions"] == {"cohort": workspace_pipeline.STEP_VERSIONS["cohort"]}
+    assert json.loads(second["cohort"])["versions"] == {"cohort": STEP_VERSIONS["cohort"]}
     assert _finish(config, client) == second
     _raise(monkeypatch, "store")
     with pytest.raises(RuntimeError, match="store holds a finished store.*the store step.*move it away"):

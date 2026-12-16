@@ -14,7 +14,9 @@ import pytest
 
 from benchmarks.bench_real.aou_compare import COLUMNS as COMPARE_COLUMNS
 from docs.poster.ashg2026 import ancestry_app, aou_results, svpgs_vs_ldpred2_app
-from sv_pgs import output_tables, workspace_pipeline
+from sv_pgs import output_tables
+from all_of_us.effects import VariantEffects, effect_summaries, length_bins, locus_variance, prior_moments
+from all_of_us.held_out import HeldOutTrait, partial_r2_tables, stacked_scores
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.held_out_comparison import meta_analysis
 
@@ -36,8 +38,8 @@ def _traits(generator: np.random.Generator, names: tuple[str, ...], rows: int = 
         if baseline:
             scores["ldpred2_auto"] = small + 1.5 * generator.normal(size=rows)
         scores = {method: np.where(held, score, np.nan) for method, score in scores.items()}
-        scores |= workspace_pipeline.stacked_scores(target, covariates, scores, np.where(held, 0.6 * structural, np.nan), families, folds, (0,), 7)
-        traits.append(workspace_pipeline.HeldOutTrait(name, False, target, covariates, scores, (0,)))
+        scores |= stacked_scores(target, covariates, scores, np.where(held, 0.6 * structural, np.nan), families, folds, (0,), 7)
+        traits.append(HeldOutTrait(name, False, target, covariates, scores, (0,)))
     return traits, families, folds, ancestry
 
 
@@ -50,7 +52,7 @@ def _export(directory: Path, names: tuple[str, ...], seed: int, baseline: bool =
     """An export directory of the report's held-out tables for ``names``, each through the export check."""
     directory.mkdir(parents=True)
     traits, families, folds, ancestry = _traits(np.random.default_rng(seed), names, baseline=baseline)
-    tables, _incomplete = workspace_pipeline.partial_r2_tables(traits, families, folds, ancestry, seed, 60, 1 << 26)
+    tables, _incomplete = partial_r2_tables(traits, families, folds, ancestry, seed, 60, 1 << 26)
     assert not output_tables.write_tables(directory, tables)["not_exportable"]
     return traits
 
@@ -69,10 +71,10 @@ def _prior_tables(directory: Path, trait: str) -> dict:
         shift=np.zeros((1, count)), omega=np.zeros((1, count)), weights=np.ones(1), key=(1, 2), draw_count=4,
     )
     unit = np.ones(count)
-    prior = workspace_pipeline.prior_moments(SimpleNamespace(posterior_draws=law), unit)
-    effects = workspace_pipeline.VariantEffects(np.arange(count, dtype=np.int64), generator.normal(0.0, 0.01, count), np.full(count, 0.01), np.full(count, 0.5), np.full(count, 0.5))
+    prior = prior_moments(SimpleNamespace(posterior_draws=law), unit)
+    effects = VariantEffects(np.arange(count, dtype=np.int64), generator.normal(0.0, 0.01, count), np.full(count, 0.01), np.full(count, 0.5), np.full(count, 0.5), unit)
     frequency = np.linspace(0.01, 0.5, count)
-    lines = workspace_pipeline.effect_summaries(trait, "with_sv", classes, workspace_pipeline.length_bins(lengths), lengths, effects, unit, prior, frequency)
+    lines = effect_summaries(trait, "with_sv", classes, length_bins(lengths), lengths, effects, prior, frequency)
     assert not output_tables.write_tables(directory, {name: lines[name] for name in ("prior_by_length.tsv", "prior_enrichment.tsv")})["not_exportable"]
     return lines
 
@@ -168,6 +170,19 @@ def test_a_trait_in_two_runs_is_refused_and_a_figure_without_data_is_removed(tmp
     # One trait: no meta-analysis.
     assert _read(out / "aou_meta.tsv") == []
 
+
+
+def test_a_comparison_from_before_the_certified_column_is_read_with_the_mark_unknown(tmp_path: Path) -> None:
+    columns = output_tables.COMPARISON.columns
+    row = ("asthma", "all", "all", "600", "200", "delta_auc", "0.01", "0.004", "2.5", "0.012", "conditional_on_fitted_models", "yes")
+    path = tmp_path / "comparison.tsv"
+    _write(path, [columns, row])
+    assert aou_results.read_table(path) == [dict(zip(columns, row))]
+    _write(path, [columns[:-1], row[:-1]])
+    assert aou_results.read_table(path) == [{**dict(zip(columns, row)), "certified": ""}]
+    _write(path, [columns[:-2], row[:-2]])
+    with pytest.raises(ValueError, match="its columns are not"):
+        aou_results.read_table(path)
 
 
 def _compare(directory: Path, lines) -> None:
@@ -277,9 +292,9 @@ def test_the_locus_table_splits_a_window_between_snvs_short_indels_and_svs(tmp_p
     classes = np.array(["snv", "short_indel", "deletion", "deletion", "snv", "snv"], dtype=object)
     second = np.array([0.1, 0.05, 0.2, 0.3, 0.02, 0.5])
     carriers = np.array([100.0, 100.0, 100.0, 100.0, 5.0, 100.0])
-    lines = workspace_pipeline.locus_variance("hypertension", "with_sv", loci, np.full(6, 6), positions, classes, second, carriers)
+    lines = locus_variance("hypertension", "with_sv", loci, np.full(6, 6), positions, classes, second, carriers)
     small = classes != "deletion"
-    lines += workspace_pipeline.locus_variance("hypertension", "snv_indel", loci, np.full(4, 6), positions[small], classes[small], second[small], carriers[small])
+    lines += locus_variance("hypertension", "snv_indel", loci, np.full(4, 6), positions[small], classes[small], second[small], carriers[small])
     _write(run / "locus_variance.tsv", [output_tables.LOCUS_VARIANCE.columns, *lines])
     output_tables.check_exportable(run / "locus_variance.tsv")
     out = tmp_path / "out"

@@ -262,9 +262,10 @@ def difference(cohort: Path, trait: str, new: dict, old: dict) -> dict:
 
 
 def read_scores(file: Path, people: int) -> dict[str, np.ndarray]:
-    """One trait's scores of the test people. Anything but one finite number for each of them is an error."""
+    """One trait's scores of the test people. Anything but one finite number for each of them is an error, except the variances of
+    a fit that did not converge: they are NaN for everyone and left out, so its table has no density and no coverage."""
     with np.load(file) as arrays:
-        scores = {name: values for name, values in arrays.items() if values.ndim == 2}
+        scores = {name: values for name, values in arrays.items() if values.ndim == 2 and not (name.endswith("_variance") and values.size and np.isnan(values).all())}
     if "genetic_mean" not in scores:
         raise ValueError(f"{file.name} has no genetic_mean")
     for name, values in scores.items():
