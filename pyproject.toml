@@ -33,7 +33,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# CUDA 12 libraries used by CuPy; exercised by tests/test_gpu_extra_cuda.py.
+# CuPy and the CUDA 12 libraries it loads.
 gpu = [
     "cupy-cuda12x>=13.0",
     "nvidia-cuda-runtime-cu12",

@@ -12,6 +12,7 @@ from sv_pgs.measurement_model import (
     MeasurementModel,
     calibration_moments,
     concatenate_calibration_moments,
+    fit_calibration_curve,
     fit_leakage_map,
     fit_measurement_model,
     leakage_transform,
@@ -475,6 +476,14 @@ def test_the_pooled_model_pools_the_groups_and_fits_the_maps_once() -> None:
     assert mapped.log_reliability[1] == -np.inf and mapped.certificate["direct_calls_fused"] == 1
     assert mapped.leakage_maps[0].ridge_ratio > 0.0
     assert mapped.log_reliability[0] > unmapped.log_reliability[0]
+
+
+def test_the_calibration_curve_does_not_square_the_design_s_condition_number() -> None:
+    dosage = np.tile(np.array([0.0, 1.0, 2.0]), (4, 1))
+    design = np.column_stack([np.ones(4), 1e-9 * np.array([-1.0, 0.0, 1.0, 2.0])])
+    slope = np.array([1.0, 2.0, 3.0, 4.0])
+    curve = fit_calibration_curve(calibration_moments(dosage, slope[:, None] * dosage), np.zeros(4, dtype=int), design)
+    np.testing.assert_allclose(curve.predict(np.zeros(4, dtype=int), design)[0], slope, atol=1e-12)
 
 
 def test_records_without_pairs_take_the_calibration_curve_of_their_features() -> None:

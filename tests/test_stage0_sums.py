@@ -29,10 +29,11 @@ _LEVEL = 1.0 / 64
 
 def _statistics(directory: Path):
     """Two chromosomes of mosaic LD, the first wider than a projection panel's rows in some block, on the threaded host
-    buffer, with a second target so the scores are a matrix."""
+    buffer, with a second target so the scores are a matrix and a few records that repeat their neighbour (ties)."""
     rng = np.random.default_rng(31)
     counts = {"chr1": 1500, "chr2": 700}
     codes = {name: mosaic_codes(rng, _SAMPLES, count) for name, count in counts.items()}
+    codes["chr1"][20:60:10] = codes["chr1"][19:59:10]
     source = InMemoryTileSource(codes=codes, groups={name: np.arange(count, dtype=np.int64) for name, count in counts.items()})
     covariates = np.column_stack([np.ones(_SAMPLES), rng.normal(size=(_SAMPLES, 2))])
     budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(),
@@ -47,6 +48,7 @@ def test_stage0_keeps_the_sums_its_readers_take_from_the_stored_grams(tmp_path: 
     ld = statistics.ld
     widths = np.diff(ld.block_boundaries)
     assert widths.max() > LAG_PROFILE_ROWS and ld.block_count >= 3
+    assert len(statistics.tie_map.kept_indices) < len(statistics.active_rows)
     # The lag profiles, as the EP windows' extent sums them from the stored Grams.
     excess, pairs = ld_lag_profiles(block_grams(statistics), statistics.sample_count, 1 << 30)
     stored_excess, stored_pairs = ld.lag_profiles()

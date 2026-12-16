@@ -177,10 +177,13 @@ def test_incremental_r2_of_an_exact_prediction() -> None:
 def test_auc_matches_pairwise_counting() -> None:
     rng = np.random.default_rng(9)
     outcome = (rng.random(400) < 0.3).astype(float)
-    score = rng.standard_normal(400) + outcome
+    score = np.round(rng.standard_normal(400) + outcome, 1)
     positives, negatives = score[outcome > 0.5], score[outcome < 0.5]
-    expected = float((positives[:, None] > negatives[None, :]).mean())
+    # A tied pair counts one half.
+    expected = float(((positives[:, None] > negatives) + 0.5 * (positives[:, None] == negatives)).mean())
     assert abs(harness.auc(outcome, score) - expected) <= positives.size * negatives.size * EPSILON
+    with pytest.raises(ValueError, match="both"):
+        harness.auc(np.ones(4), np.arange(4))
 
 
 def test_beagle_alleles_are_unique_per_record() -> None:
