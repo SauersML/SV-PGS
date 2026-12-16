@@ -8,6 +8,7 @@ ids runs its blocks, hand-offs and per-device sums as on two GPUs; the CUDA kern
 reference in test_sweep_models_cuda."""
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 import types
 
@@ -249,16 +250,16 @@ def test_a_failed_sweep_leaves_the_oracle_where_the_host_last_had_it(tmp_path: P
 
 
 class _Faulty(HostPanelKernels):
-    """The numpy kernels with a ``fault`` of relative ``size`` in model 0's part of the third launch that projects a panel,
-    or of every one (``always``)."""
+    """The numpy kernels with a ``fault`` of relative ``size`` in model 0's part of the third launch that projects three
+    members or more, or of every one (``always``)."""
 
     def __init__(self, fault: str, size: float, always: bool = False) -> None:
         super().__init__(2 * PANEL)
         self.fault, self.size, self.always, self.launches = fault, size, always, 0
 
     def panel_step(self, device, state, codes, residuals, applied, projected, panel_first, grams, couplings) -> None:
-        self.launches += projected[1] > 0
-        faulty = projected[1] > 0 and (self.always or self.launches == 3)
+        self.launches += projected[1] > 2
+        faulty = projected[1] > 2 and (self.always or self.launches == 3)
         if faulty and self.fault == "residual":  # one training sample's residual
             residuals[0, np.flatnonzero(state.masks[0])[0]] += self.size * np.max(np.abs(residuals[0]))
         if faulty and self.fault == "gram":  # what one member's step takes from another's product
@@ -271,23 +272,29 @@ class _Faulty(HostPanelKernels):
             state.steps[0, 2] *= 1.0 + self.size
 
 
-@pytest.mark.parametrize("fault, size", [("residual", 1e-4), ("mean", 1e-3), ("step", 1e-3)])
-@pytest.mark.parametrize("models", [[0], [0, 1]])
-def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, models: list[int], fault: str, size: float) -> None:
+@pytest.mark.parametrize("fault, size", [("none", 0.0), ("residual", 1e-4), ("mean", 1e-3), ("step", 1e-3)])
+def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, size: float) -> None:
     """One launch of a whole fit moves a residual without the means, or a mean without the residual, by too little for a
-    sweep to lower the ELBO: the fit raises at that solve's end, no refused trial."""
+    sweep to lower the ELBO: the fit raises at that solve's end, no refused trial, and so does one model's solve. Without
+    a fault the same fit ends."""
     from sv_pgs.full_data_fit import _FullDataMeanField, fit_full_data
     from tests.test_full_data_fit import _DRAWS
+
+    def outcome():
+        return contextlib.nullcontext() if fault == "none" else pytest.raises(RuntimeError, match="model 0: the device sweeps' residual is not that of their means")
 
     kernels = _Faulty(fault, size)
     monkeypatch.setattr(_FullDataMeanField, "_sweeps", lambda self, requests: self._panel_sweeps(requests, kernels))
     monkeypatch.setattr(_FullDataMeanField, "_sweep", lambda self, model, prior: self._panel_sweeps({model: prior}, kernels)[model])
-    oracle_of, _starts, statistics, prior = _oracle(tmp_path)
-    with pytest.raises(RuntimeError, match="model 0: the device sweeps' residual is not that of their means"):
+    oracle_of, starts, statistics, prior = _oracle(tmp_path)
+    with outcome():
         fit_full_data(
-            gaussian=oracle_of(models).gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
+            gaussian=oracle_of([0, 1]).gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
             inference="mean_field",
         )
+    kernels.launches = 0
+    with outcome():
+        assert oracle_of([0])._solve_models([0], starts, [None]) == [None]
 
 
 def test_nearly_collinear_covariates_leave_the_carried_residual_that_of_the_means(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
