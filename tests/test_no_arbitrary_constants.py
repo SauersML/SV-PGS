@@ -387,12 +387,12 @@ def _scanned_modules() -> list[Path]:
 
 
 def _literals() -> list[tuple[str, int, str, object]]:
+    """Each literal under its module's file name: the tables above do not depend on the module's folder."""
     rows = []
     for path in _scanned_modules():
         finder = _LiteralFinder()
         finder.visit(ast.parse(path.read_text()))
-        relative = str(path.relative_to(PACKAGE))
-        rows.extend((relative, line, symbol, value) for line, symbol, value in finder.found)
+        rows.extend((path.name, line, symbol, value) for line, symbol, value in finder.found)
     return rows
 
 
