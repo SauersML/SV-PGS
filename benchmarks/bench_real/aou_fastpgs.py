@@ -27,7 +27,8 @@ held-out columns, are read from the store once (``read_codes``) and kept in memo
 
 Outputs, per trait:
 - ``--out``: one JSON line per arm and method, aggregates only (the chosen parameter, the tuning and held-out partial
-  r^2, a disease's held-out AUC, the variant counts, the held-out row count, never 1 to 20, and ``_cases_text``).
+  r^2, a disease's held-out AUC, the variant counts, the held-out row count, never 1 to 20, and ``_cases_text``). An
+  accuracy over 1 to 20 people, cases or controls is null (``_shown``).
 - ``--scores``: <trait>.npz, each held-out person's score by every method and arm, with the research ids, families,
   ancestry, target and covariates that fastpgs_meta.py's paired tests read. Participant-level: it stays in the
   workspace bucket beside the run's mirror.
@@ -66,7 +67,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.held_out_comparison import auc_components
 from sv_pgs.workspace_pipeline import (
-    WorkspaceConfig, _cases_text, _final_measurement_model, _final_store, _partial_r2, _Run, arm_log_reliability, fit_filtered,
+    WorkspaceConfig, _cases_text, _final_measurement_model, _final_store, _partial_r2, _Run, _shown, arm_log_reliability, fit_filtered,
     workspace_bindings,
 )
 
@@ -492,6 +493,8 @@ def _finish_trait(fitted: dict[str, np.ndarray], codes: np.ndarray, cohort, trai
     target, covariates = np.asarray(cohort.targets[held, trait], dtype=np.float64), np.asarray(cohort.covariates[np.ix_(held, own)], dtype=np.float64)
     scores = np.full((len(methods), len(ARMS), held.shape[0]), np.nan)
     cases = int(target.sum()) if binary else None
+    shown = _shown(held.shape[0], cases)
+    tuning_shown = _shown(tuning_rows.shape[0], int(cohort.targets[tuning_rows, trait].sum()) if binary else None)
     lines = []
     for (arm, method), index in sorted(chosen.items()):
         scores[methods.index(method), ARMS.index(arm)] = held_scores[:, index]
@@ -505,15 +508,14 @@ def _finish_trait(fitted: dict[str, np.ndarray], codes: np.ndarray, cohort, trai
                 "nonzero_effects": None if index is None else int(np.count_nonzero(fitted["effects"][:, index])),
                 # LDpred2-auto is fitted on the tuning rows too, so its tuning partial r^2 is in-sample and not shown
                 "tuning_rows": _count(tuning_rows.shape[0]),
-                "tuning_partial_r2": None if index is None or method == "ldpred2_auto" else float(tuning_r2[index]),
-                "held_out_partial_r2": None if index is None else _partial_r2(target, held_scores[:, index], covariates),
+                "tuning_partial_r2": None if index is None or method == "ldpred2_auto" or not tuning_shown else float(tuning_r2[index]),
+                "held_out_partial_r2": None if index is None or not shown else _partial_r2(target, held_scores[:, index], covariates),
                 # every held-out person, long-read panel members too: reports come from fastpgs_meta --exclude
                 "long_read_panel": "not excluded, preliminary",
             }
             if binary:
                 line["cases"] = _cases_text(held.shape[0], cases)
-                both = cases is not None and 0 < cases < held.shape[0]
-                line["held_out_auc"] = auc_components(target, held_scores[:, index]).auc if index is not None and both else None
+                line["held_out_auc"] = None if index is None or not shown else auc_components(target, held_scores[:, index]).auc
             lines.append(line)
     arrays = {
         "trait": np.array(name), "binary": np.array(binary), "methods": np.array(methods), "arms": np.array(ARMS),

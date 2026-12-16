@@ -1,5 +1,6 @@
 """Whether imputed SVs raise the held-out accuracy of standard PGS methods: the paired tests of aou_fastpgs.py's two arms, each method
-fitted on the snv_indel records and on every kept record. Aggregates only: every count of 1 to 39 is shown as <40.
+fitted on the snv_indel records and on every kept record. Aggregates only, every count of people as sv_gain_meta's ``shown``
+writes it.
 
 Per method, trait and ancestry group (``group_rows``): both arms' partial r^2, their paired difference with its family bootstrap interval,
 one-sided p and one-sided upper 95% bound, and for a disease the AUCs of the scores residualized on the covariates. Then sv_gain_meta's
