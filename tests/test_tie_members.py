@@ -58,17 +58,23 @@ def test_the_grouped_solve_and_conditioning_give_the_dense_member_posterior(site
     np.testing.assert_allclose(products, dense_covariance @ values, rtol=1e-9, atol=1e-11)
 
 
-def test_sites_with_no_proper_split_are_refused():
+def test_sites_of_any_sign_split_and_a_group_with_no_site_is_refused():
     reduced, _members, group, sign, precision, _shift, _target = _problem(3)
     ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])
-    # Two flat members, a flat one beside a negative one, two negative ones, and a negative one that is not the widest.
-    for changes in ({3: 0.0, 4: 0.0}, {3: 0.0, 4: -1.0}, {3: -1.0, 4: -1.0}, {3: -5.0}):
+
+    def split(changes):
         sites = precision.copy()
         sites[list(changes)] = list(changes.values())
+        return MemberSplit(ties, sites), sites
+
+    # A linear response's sites: 1 / t_g is the sum of the members' own, whatever their signs.
+    for changes in ({3: -1.0, 4: -1.0}, {3: -5.0}, {4: -0.05}):
+        made, sites = split(changes)
+        np.testing.assert_allclose(made.group_precision[2], 1.0 / np.sum(1.0 / sites[group == 2]), rtol=1e-12)
+    # Two flat members, and variances that sum to zero.
+    for changes in ({3: 0.0, 4: 0.0}, {3: 1.0, 4: -1.0, 5: np.inf}):
         with pytest.raises(np.linalg.LinAlgError):
-            MemberSplit(ties, sites)
-    # The mean-field route's block elimination takes any signs: 1 / t_g is the sum of the members' own.
-    np.testing.assert_allclose(MemberSplit(ties, sites, algebraic=True).group_precision[2], 1.0 / np.sum(1.0 / sites[group == 2]), rtol=1e-12)
+            split(changes)
 
 
 def test_from_tie_map_reads_groups_and_signs():

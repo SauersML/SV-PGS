@@ -33,7 +33,7 @@ from sv_pgs.content_identity import named_digest, tree_digest
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore, read_manifest
-from sv_pgs.draw_laws import law_from_arrays
+from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.feature_identity import layout_digest, portable
 from sv_pgs.fast_scoring import (
     BatchReducer,
@@ -43,22 +43,18 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import ENDING_TERMS, acceptance, ending_notes, require_scorable, subset_refusals
+from sv_pgs.model_acceptance import acceptance, ending_notes, require_scorable, subset_refusals
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v4"
+MODEL_FORMAT = "svpgs-model v5"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance")
 _DRAW_LAW_PREFIX = "draw_law"
-"""Each scoring model's draw law is saved as its parameters (``draw_laws.DrawLaw.arrays``) under this name, its kind in
-model.json: a product mixture's O(components x rows) parameters, never its rows x K draws."""
-CERTIFICATE_STATUS = "outer_criterion_met"
-"""The certificate term every fit records (``full_data_fit.FitCertificate``): per model, whether the outer loop's own
-stopping criterion was met. It is not certification (M04), and a model whose certificate lacks it says nothing at all
-about how its fit ended, so it is not a model this package wrote."""
+"""Each scoring model's draw law is saved as its parameters (``ProductMixtureDraws.arrays``) under this name: O(components
+x rows) numbers, never its rows x K draws."""
 
 
 @dataclass(frozen=True)
@@ -205,9 +201,6 @@ class FittedModel:
                 raise ValueError("each model's alpha must hold the intercept and one entry per covariate.")
             if np.any(model.alpha[1:][~adjusted] != 0.0):
                 raise ValueError("a model's alpha must be 0 on the covariates it did not adjust for.")
-        for name in (CERTIFICATE_STATUS, *ENDING_TERMS):
-            if name not in self.certificate:
-                raise ValueError(f"the certificate must carry {name!r}; a model that says nothing about its fit is not one.")
         for name, values in self.certificate.items():
             term = np.asarray(values)
             if term.shape[:1] != (model_count,):
@@ -224,7 +217,7 @@ class FittedModel:
     def converged(self) -> BoolArray:
         """Per model, whether its fit met its own stopping criterion. Where False, the fit stopped at a limit and the
         model is the best state it reached."""
-        return np.asarray(self.certificate[CERTIFICATE_STATUS], dtype=bool)
+        return np.asarray(self.certificate["outer_criterion_met"], dtype=bool)
 
     def warn_endings(self) -> None:
         """One warning for each model that did not converge, with the fit's own reasons, or that converged with something
@@ -268,7 +261,7 @@ def model_part(model: FittedModel, name: str, kept_records: BoolArray, part_name
     """Model ``name`` of ``model`` restricted to the store records ``kept_records`` marks (one entry per store record),
     as a fitted model of its own named ``part_name``.
 
-    The part keeps the model's posterior means, scales, coefficients and draw law (``DrawLaw.subset``, which draws for
+    The part keeps the model's posterior means, scales, coefficients and draw law (``ProductMixtureDraws.subset``, which draws for
     each kept record the numbers the whole law draws for it) on the kept records, and its covariates, noise variance,
     hyperparameters, certificate terms and refusals (``model_subset``) and the provenance unchanged. A genetic score is a
     sum over its records (``fast_scoring``), so the part's genetic score is exactly the share of ``name``'s that the kept
@@ -317,14 +310,12 @@ def save_model(path: str | Path, model: FittedModel) -> None:
     for name, values in model.certificate.items():
         arrays[f"certificate/{name}"] = np.asarray(values)
     metadata = {
-        "acceptance": acceptance(model),
+        "acceptance": acceptance(model.certificate, model.refusals),
         "format": MODEL_FORMAT,
         "model_names": list(model.model_names),
         "trait_types": [trait_type.value for trait_type in model.trait_types],
         "covariate_names": list(model.covariate_names),
         "predictive_intercept_shifts": [scoring.predictive_intercept_shift for scoring in model.scoring],
-        "draw_laws": [scoring.posterior_draws.kind for scoring in model.scoring],
-        "certificate_terms": sorted(model.certificate),
         "fit_counts": {name: int(count) for name, count in model.fit_counts.items()},
         "refusals": list(model.refusals),
         "provenance": asdict(model.provenance),
@@ -380,16 +371,14 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
     scoring = tuple(
         ScoringModel(
             **{field_name: arrays[f"scoring/{index}/{field_name}"] for field_name in _SCORING_FIELDS},
-            posterior_draws=law_from_arrays(law, {
+            posterior_draws=ProductMixtureDraws.from_arrays({
                 name[len(f"scoring/{index}/{_DRAW_LAW_PREFIX}/"):]: values for name, values in arrays.items()
                 if name.startswith(f"scoring/{index}/{_DRAW_LAW_PREFIX}/")
             }),
             trait_type=TraitType(trait_type),
             predictive_intercept_shift=float(shift),
         )
-        for index, (trait_type, shift, law) in enumerate(
-            zip(metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["draw_laws"], strict=True)
-        )
+        for index, (trait_type, shift) in enumerate(zip(metadata["trait_types"], metadata["predictive_intercept_shifts"], strict=True))
     )
     return FittedModel(
         model_names=tuple(metadata["model_names"]),
@@ -404,7 +393,7 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
             )
             for index in range(len(scoring))
         ),
-        certificate={name: arrays[f"certificate/{name}"] for name in metadata["certificate_terms"]},
+        certificate={name.removeprefix("certificate/"): values for name, values in arrays.items() if name.startswith("certificate/")},
         fit_counts=metadata["fit_counts"],
         refusals=tuple(metadata["refusals"]),
         provenance=Provenance(**metadata["provenance"]),
@@ -423,9 +412,8 @@ class MeanScores:
 class Prediction:
     """Predictions [samples, models] for the scored samples.
 
-    ``genetic`` holds the posterior-mean genetic scores and their K-draw variances under each model's drawing law
-    (``fast_scoring``: the posterior's on the full-data route, the fitted product approximation's on the mean-field
-    route, so a spread reported here is the posterior's only in the first case);
+    ``genetic`` holds the posterior-mean genetic scores and their K-draw variances under each model's draw law
+    (``fast_scoring``: the fitted approximation's spread, not the exact posterior's);
     ``linear_predictor`` adds the intercept and covariate effects. ``predictive_mean`` is the linear predictor for a
     quantitative trait and P(y = 1) for a binary one; ``predictive_variance`` is the joint linear-predictor variance plus the noise
     variance for a quantitative trait and p(1 - p) for a binary one.
