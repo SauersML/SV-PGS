@@ -3,7 +3,7 @@
 Each person is scored by the model that left their fold out: by both arms (the score step's ``held_out_genetic``) and by
 LDpred2 (aou_ldpred2.py's ``--scores``). Every value is made as the report makes it: partial r^2 given the trait's
 covariates, the AUC of the score alone, family-clustered standard errors for given fitted models, folds weighted by their
-people, and nothing shown for few people (``_shown``). The errors leave out that folds share training people, so across
+people, and nothing shown for few people (``values_shown``). The errors leave out that folds share training people, so across
 several folds they only describe. A difference is positive where the first-named score is the better.
 
 The three scores must cover the same people wherever values are shown, so no count follows from this table less the
@@ -21,12 +21,13 @@ from sv_pgs import held_out_comparison
 from sv_pgs.all_of_us import reportable_count
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
+from sv_pgs.output_tables import ARMS_AND_BASELINE, cases_text, values_shown
 from sv_pgs.workspace_pipeline import (
-    ARMS, COMPLETE_FILE, WorkspaceConfig, _cases_text, _evaluated_counts, _fold_combined, _HeldOutCell, _fit_cohort, _read_scores,
-    _Run, _scored_folds, _shown, workspace_bindings,
+    ARMS, COMPLETE_FILE, WorkspaceConfig, _evaluated_counts, _fold_combined, _HeldOutCell, _fit_cohort, _read_scores,
+    _Run, _scored_folds, workspace_bindings,
 )
 
-COLUMNS = ("region", "trait", "score", "n", "cases", "metric", "estimate", "standard_error", "ci_lower", "ci_upper")
+COLUMNS = ARMS_AND_BASELINE.columns
 SCORES = (*ARMS, "ldpred2")
 PAIRS = (("with_sv", "snv_indel"), ("snv_indel", "ldpred2"), ("with_sv", "ldpred2"))
 """The paired differences, each the first score's metric less the second's."""
@@ -55,8 +56,8 @@ def trait_rows(cohort, genetic: np.ndarray, trait: int) -> list[tuple[str, ...]]
     folds = _HeldOutCell(tuple(np.flatnonzero(observed & (cohort.folds == fold)) for fold in np.unique(cohort.folds[observed]).tolist()))
     selected = _scored_folds(folds, targets, binary)
     count, cases = _evaluated_counts(selected, targets, binary)
-    counts = (reportable_count(count), _cases_text(count, cases))
-    shown = _shown(count, cases)
+    counts = (reportable_count(count), cases_text(count, cases))
+    shown = values_shown(count, cases)
     if shown and not all(np.all(np.isfinite(genetic[:, rows])) for rows in selected):
         raise ValueError(f"the arms and LDpred2 scored different held-out people of {name}, so their counts would differ by a few.")
     table: list[tuple[str, ...]] = []
