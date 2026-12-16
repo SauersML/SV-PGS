@@ -13,11 +13,6 @@ E[y | D] carries b_j per unit of D_j, the coefficient on x_j is beta_j = sd(D_j)
 The reduced variance Var(D_j) already carries the lost information: a prior offset of log r^2 beside log Var(D) would
 shrink a poorly measured column twice (Var(beta) = r^4 Var(G) tau^2). The reliability enters through the true genotype's
 variance Var(G_j) = Var(D_j) / r_j^2, the frequency function's argument, and nowhere else.
-
-Measured on bench-real's Beagle-imputed SV overlay (chr16, 637 varying records, the panel's calls as truth [real
-genotypes]): the target log(Corr^2 Var G) regressed on log Var(D) and log DR2 has coefficients 0.97 and -1.55: the offset
-log Var(D) tracks it (RMS error 1.07 in log variance), the doubly counted log DR2 + log Var(D) does not (1.44).
-Var(D) / DR2 estimates Var(G) with median log error -0.03 (RMS 1.21).
 """
 
 from __future__ import annotations

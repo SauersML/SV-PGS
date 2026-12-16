@@ -4,6 +4,9 @@ band agrees with the fit on the samples where the band is the whole Gram."""
 
 from __future__ import annotations
 
+import gc
+import weakref
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +17,7 @@ from sv_pgs.full_data_fit import block_grams, covariate_residual_variance, fit_f
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.gram_space import GramBand, pass_costs
 from sv_pgs.mean_field import sweep as sample_sweep
+from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store
@@ -119,6 +123,47 @@ def test_store_block_reads_are_the_mapped_blocks(tmp_path: Path) -> None:
     np.testing.assert_array_equal(band.squares, np.concatenate([np.diagonal(ld.block(b).projected_gram).astype(np.float64) for b in range(ld.block_count)]))
 
 
+def test_a_band_that_a_failed_fit_never_released_goes_with_its_ledger(tmp_path: Path) -> None:
+    """Each Gram block is charged while it lives, and the band's cache of them is the ledger's to evict."""
+    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    training = np.arange(_TRAINING)
+    statistics = compute_genotype_statistics(
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
+        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
+    )
+    with memory_scope(_budget()) as broker:
+        band = GramBand(statistics, 1 << 20)
+        band.within(0)
+        assert any(lease.cache for lease in broker.leases)
+        gone = weakref.ref(band)
+        del band
+    del broker
+    gc.collect()
+    assert gone() is None
+
+
+def test_a_ledger_with_room_for_the_band_reads_it_once(tmp_path: Path) -> None:
+    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    training = np.arange(_TRAINING)
+    statistics = compute_genotype_statistics(
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
+        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
+    )
+    band = GramBand(statistics, 1 << 20)
+    values = np.ones((band.group_count, 1))
+    expected = band.product(values)
+    stored = band.read_bytes
+    assert band.block_count > 2
+    with memory_scope(replace(_budget(), host_bytes=stored)) as broker:
+        band = GramBand(statistics, 1 << 20)
+        for _pass in range(2):
+            np.testing.assert_array_equal(band.product(values), expected)
+            assert band.read_bytes == stored
+        assert broker.held(HOST) == broker.reclaimable(HOST) == stored
+        band.release()
+        assert broker.held(HOST) == 0
+
+
 def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
     store, covariate, targets, genetic = _store(tmp_path / "store", seed)
     training = np.arange(_TRAINING)
@@ -152,7 +197,7 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
     sample_seconds, gram_seconds = pass_costs(band, source, np)
     assert sample_seconds > 0.0 and gram_seconds > 0.0
     fits = [
-        fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field", band=route_band)
+        fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, band=route_band)
         for gaussian, route_band in ((sample_space, None), (exact_space, band))
     ]
     return fits, statistics, store, genetic

@@ -62,7 +62,7 @@ def test_indicator_columns_drop_exactly_one_level() -> None:
 
 
 def test_components_join_relatives_above_second_degree_and_ignore_outsiders() -> None:
-    samples = ["A", "B", "C", "D", "E"]
+    samples = ["D", "C", "A", "E", "B"]
     third_degree = SECOND_DEGREE_KINSHIP / 2
 
     components = kinship_components(
@@ -72,8 +72,7 @@ def test_components_join_relatives_above_second_degree_and_ignore_outsiders() ->
         kinship=[0.5, 0.25, third_degree, 0.5],
     )
 
-    assert components[0] == components[1] == components[2]
-    assert len({components[0], components[3], components[4]}) == 3
+    np.testing.assert_array_equal(components, [1, 0, 0, 2, 0])
 
 
 def test_folds_keep_components_whole_and_balance_each_stratum() -> None:
@@ -111,7 +110,7 @@ def test_folds_follow_sample_identities_not_the_order_they_are_listed_in() -> No
     for first, second in zip(first_ids, second_ids, strict=True):
         strata[second] = strata[first]
 
-    def folds_by_id(order: list[str]) -> dict[str, int]:
+    def folds_by_id(order: list[str], seed: int = 3) -> dict[str, int]:
         pair_order = rng.permutation(len(first_ids))
         components = kinship_components(
             order,
@@ -119,24 +118,15 @@ def test_folds_follow_sample_identities_not_the_order_they_are_listed_in() -> No
             [second_ids[index] for index in pair_order],
             [0.25] * len(first_ids),
         )
-        folds = kinship_folds(components, [strata[sample] for sample in order], fold_count=5, seed=3)
+        folds = kinship_folds(components, [strata[sample] for sample in order], fold_count=5, seed=seed)
         return dict(zip(order, folds.tolist(), strict=True))
 
     listed = folds_by_id(samples)
     for _ in range(3):
         assert folds_by_id(list(rng.permutation(samples))) == listed
-
-
-def test_fold_assignment_is_reproducible_from_its_seed() -> None:
-    components = np.arange(50, dtype=np.int64)
-    strata = ["one"] * 50
-
-    first = kinship_folds(components, strata, fold_count=5, seed=3)
-
-    np.testing.assert_array_equal(first, kinship_folds(components, strata, fold_count=5, seed=3))
-    assert not np.array_equal(first, kinship_folds(components, strata, fold_count=5, seed=4))
+    assert folds_by_id(samples, seed=4) != listed
     with pytest.raises(ValueError, match="at least two folds"):
-        kinship_folds(components, strata, fold_count=1, seed=3)
+        kinship_folds(np.arange(4), ["one"] * 4, fold_count=1, seed=3)
 
 
 def _ancestry(research_ids: list[ResearchId], rng: np.random.Generator) -> AncestryPcs:

@@ -130,30 +130,31 @@ def finished_scores(partial: np.ndarray, table: WeightTable, found: np.ndarray) 
 
 def load_run(name: str):
     from sv_pgs.compute_budget import detect_compute_budget
-    from sv_pgs.workspace_pipeline import WorkspaceConfig, _Run, workspace_bindings
+    from all_of_us.config import WorkspaceConfig, workspace_bindings
+    from all_of_us.run import Run
 
     config = json.load(open(f"{OPS}/{name}/run_config.json", encoding="utf-8"))
     config["run_directory"], config["marker_directory"] = f"{OPS}/{name}/run", f"/tmp/extra_test_markers_{name}"
     config.pop("accept_steps_from", None)
     path = f"/tmp/extra_test_{name}.json"
     json.dump(config, open(path, "w", encoding="utf-8"))
-    return _Run(WorkspaceConfig.read(path), workspace_bindings(), detect_compute_budget(), {})
+    return Run(WorkspaceConfig.read(path), workspace_bindings(), detect_compute_budget(), {})
 
 
 def check_layout(models: list[ModelWeights], run) -> None:
     """Every model's rows name records of ``run``'s own final store, by whose site keys the callset's are looked up."""
     from sv_pgs.artifact import sites_digest
-    from sv_pgs.workspace_pipeline import _final_store
+    from all_of_us.direct_sv import final_store
 
-    if {model.sites_digest for model in models} != {sites_digest(_final_store(run))}:
+    if {model.sites_digest for model in models} != {sites_digest(final_store(run))}:
         raise ValueError("a model indexes another store than this run's, whose rows are other records; score each store's models with a run on it.")
 
 
 def store_layout(run) -> tuple[tuple[str, ...], np.ndarray, dict[str, str]]:
     """The final store's chromosomes, chromosome starts and per-chromosome sites md5, from its MANIFEST."""
-    from sv_pgs.workspace_pipeline import _final_store
+    from all_of_us.direct_sv import final_store
 
-    manifest = json.loads((_final_store(run) / "MANIFEST.json").read_text(encoding="utf-8"))
+    manifest = json.loads((final_store(run) / "MANIFEST.json").read_text(encoding="utf-8"))
     chromosomes = tuple(manifest["chromosomes"])
     starts = np.concatenate([[0], np.cumsum(manifest["record_counts"])]).astype(np.int64)
     return chromosomes, starts, dict(manifest["sites_md5"])
@@ -161,7 +162,7 @@ def store_layout(run) -> tuple[tuple[str, ...], np.ndarray, dict[str, str]]:
 
 def chromosome_keys(task: tuple) -> dict[str, np.ndarray]:
     """The site keys and path counts of a chromosome's ``local`` records (strata order), checked against the store."""
-    from sv_pgs.workspace_pipeline import path_counts, read_bubble_paths, read_strata_sites
+    from all_of_us.sites import path_counts, read_bubble_paths, read_strata_sites
 
     popped, chromosome, legend, local, record_count, sites_md5 = task
     strata = read_strata_sites(popped.strata_directory, chromosome, legend)
@@ -220,7 +221,7 @@ def extract_task(task: tuple) -> tuple:
 
 def score_callset(pattern: str, batches: Sequence[str], run, table: WeightTable, workers: int, chromosomes: Sequence[str] | None = None, collect_info: bool = False):
     """Every batch's samples, each model's mean scores [models, samples] and found-record mask over ``table.rows``."""
-    from sv_pgs.workspace_pipeline import strata_complexity_legend
+    from all_of_us.sites import strata_complexity_legend
 
     store_chromosomes, starts, sites_md5 = store_layout(run)
     wanted = [chromosome for chromosome in store_chromosomes if chromosomes is None or chromosome in chromosomes]
@@ -308,13 +309,14 @@ def joined_families(old_ids: Sequence[str], old_families: np.ndarray, new_ids: S
 def new_people_rows(run, trait_index: int, new_ids: Sequence[str], exclude: frozenset[str] = frozenset()) -> dict[str, np.ndarray]:
     """One trait's new people (research ids) with an outcome and PCs, outside the cohort and unrelated to its fit rows."""
     from sv_pgs.cohort import AncestryPcs, ResearchId, build_cohort, kinship_components, read_kinship_pairs, read_predicted_ancestry
-    from sv_pgs.workspace_pipeline import _read_cohort, _read_table, trait_table
+    from sv_pgs.output_tables import read_table
+    from all_of_us.people import read_cohort, trait_table
 
-    cohort = _read_cohort(run)
+    cohort = read_cohort(run)
     name = cohort.trait_names[trait_index]
     phenotypes = run.output("phenotypes")
     metadata = json.loads((phenotypes / f"{name}.tsv.metadata.json").read_text(encoding="utf-8"))
-    table = trait_table(_read_table(phenotypes / f"{name}.tsv"), metadata["covariate_columns"])
+    table = trait_table(read_table(phenotypes / f"{name}.tsv"), metadata["covariate_columns"])
     ancestry = AncestryPcs.read(run.config.ancestry)
     labels = read_predicted_ancestry(run.config.ancestry)
     in_cohort = set(cohort.research_ids)
@@ -353,7 +355,7 @@ def read_crosswalk(path: str | Path) -> dict[str, str]:
 
 
 def score(args: argparse.Namespace) -> int:
-    from sv_pgs.workspace_pipeline import ARMS
+    from all_of_us.config import ARMS
 
     exclude = frozenset(Path(args.exclude).read_text().split())
     pairs = []
@@ -364,9 +366,9 @@ def score(args: argparse.Namespace) -> int:
     runs = {pair: load_run(pair) for pair, _arms in pairs}
     entries, models = [], []
     for pair, arms in pairs:
-        from sv_pgs.workspace_pipeline import _read_cohort
+        from all_of_us.people import read_cohort
 
-        for trait in _read_cohort(runs[pair]).trait_names:
+        for trait in read_cohort(runs[pair]).trait_names:
             for arm in ARMS:
                 entries.append((pair, trait, arm))
                 models.append(model_weights(model_folder(arms[arm], arm, trait)))
@@ -384,9 +386,9 @@ def score(args: argparse.Namespace) -> int:
     out = Path(args.out)
     for pair, _arms in pairs:
         run = runs[pair]
-        from sv_pgs.workspace_pipeline import _read_cohort
+        from all_of_us.people import read_cohort
 
-        for trait_index, trait in enumerate(_read_cohort(run).trait_names):
+        for trait_index, trait in enumerate(read_cohort(run).trait_names):
             rows = new_people_rows(run, trait_index, list(research[mapped]), exclude)
             place = {person: column for column, person in enumerate(research)}
             columns = np.array([place[person] for person in rows["ids"]], dtype=np.int64)
@@ -401,10 +403,12 @@ def score(args: argparse.Namespace) -> int:
 
 def check(args: argparse.Namespace) -> int:
     """One batch of a run's own imputed people scored here against the run's score step."""
-    from sv_pgs.workspace_pipeline import ARMS, _read_cohort, _read_scores
+    from all_of_us.config import ARMS
+    from all_of_us.people import read_cohort
+    from all_of_us.score import read_scores
 
     run = load_run(args.run)
-    cohort, stored = _read_cohort(run), _read_scores(run)
+    cohort, stored = read_cohort(run), read_scores(run)
     entries, models = [], []
     for trait_index, trait in enumerate(cohort.trait_names):
         for arm in ARMS:

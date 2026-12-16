@@ -4,6 +4,7 @@ import json
 import os
 import resource
 from pathlib import Path
+import shutil
 import signal
 import time
 
@@ -24,6 +25,7 @@ from sv_pgs.dosage_store import (
     VariantTable,
     create_code_array,
     dosage_array_directory,
+    code_sums,
     encode_dosage_milli,
     open_column,
     shard_rows_for,
@@ -118,7 +120,7 @@ def _two_half_dosage() -> list[dict[str, np.ndarray]]:
     ]
 
 
-@pytest.fixture(params=["raw", "zstd", "rowdict"])
+@pytest.fixture(params=["raw", "zstd"])
 def two_half_store(request: pytest.FixtureRequest, tmp_path: Path) -> tuple[Path, list[dict[str, np.ndarray]]]:
     milli_by_half = _two_half_dosage()
     _write_store(tmp_path / "store", milli_by_half, request.param)
@@ -230,7 +232,7 @@ def test_raw_single_half_ranges_inside_a_shard_are_zero_copy_views(tmp_path: Pat
 
 def test_corrupted_shards_and_missing_codes_fail_loudly(tmp_path: Path) -> None:
     milli_by_half = _two_half_dosage()
-    for codec, flipped_byte in (("raw", -6), ("zstd", 40), ("rowdict", 40)):
+    for codec, flipped_byte in (("raw", -6), ("zstd", 40)):
         root = tmp_path / codec
         _write_store(root, milli_by_half, codec)
         shard_path = dosage_array_directory(root, 0, "chr21") / "c" / "0" / "0"
@@ -244,7 +246,21 @@ def test_corrupted_shards_and_missing_codes_fail_loudly(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="never stored"):
         with CodeShardWriter(tmp_path / "bad", layout, 0) as writer:
             writer.write_rows(np.full((4, 3), 255, dtype=np.uint8))
-    assert not (tmp_path / "bad" / "c" / "0" / "0.partial").exists()
+    with pytest.raises(ValueError, match="received 3 of its 4 rows"):
+        with CodeShardWriter(tmp_path / "bad", layout, 0) as writer:
+            writer.write_rows(np.zeros((3, 3), dtype=np.uint8))
+    assert not list((tmp_path / "bad" / "c" / "0").iterdir())
+
+
+@pytest.mark.parametrize("codec", ["raw", "zstd"])
+@pytest.mark.parametrize("kept_bytes", [0, 7, -1])
+def test_a_shard_cut_short_is_refused_by_name(tmp_path: Path, codec: str, kept_bytes: int) -> None:
+    _write_store(tmp_path / "store", _two_half_dosage(), codec)
+    directory = dosage_array_directory(tmp_path / "store", 0, "chr21")
+    shard = directory / "c" / "0" / "0"
+    shard.write_bytes(shard.read_bytes()[:kept_bytes])
+    with pytest.raises(ValueError, match=str(shard)):
+        CodeArray(directory).read_rows_into(0, 4, np.empty((4, 37), dtype=np.uint8))
 
 
 def test_open_checks_the_sites_md5(tmp_path: Path) -> None:
@@ -274,7 +290,7 @@ def test_code_array_metadata_is_zarr_v3_sharded(two_half_store: tuple[Path, list
     assert sharding["name"] == "sharding_indexed"
     assert sharding["configuration"]["chunk_shape"] == [INNER_ROWS, 37]
     inner_codecs = [codec["name"] for codec in sharding["configuration"]["codecs"]]
-    assert inner_codecs in (["bytes"], ["bytes", "zstd", "crc32c"], ["bytes", "svpgs_rowdict", "crc32c"])
+    assert inner_codecs in (["bytes"], ["bytes", "zstd", "crc32c"])
     shard_bytes = (dosage_array_directory(root, 0, "chr22") / "c" / "1" / "0").read_bytes()
     index_entries = SHARD_ROWS // INNER_ROWS
     index = np.frombuffer(shard_bytes[-(16 * index_entries + 4) : -4], dtype="<u8").reshape(index_entries, 2)
@@ -283,7 +299,18 @@ def test_code_array_metadata_is_zarr_v3_sharded(two_half_store: tuple[Path, list
     assert np.all(index[written:] == np.uint64(2**64 - 1))
 
 
-@pytest.mark.parametrize("codec", ["raw", "zstd", "rowdict"])
+def test_code_sums_are_exact_past_the_samples_a_32_bit_sum_holds() -> None:
+    codes = np.random.default_rng(3).integers(0, 255, size=(3, 150_001), dtype=np.uint8)
+    codes[1] = 254
+    wide = codes.astype(np.int64)
+    for view in (codes, codes[:, ::2], codes[:, :0]):
+        sums, squares = code_sums(view)
+        expected = wide[:, ::2] if view.shape[1] == 75_001 else wide[:, : view.shape[1]]
+        np.testing.assert_array_equal(sums, expected.sum(axis=1))
+        np.testing.assert_array_equal(squares, (expected**2).sum(axis=1))
+
+
+@pytest.mark.parametrize("codec", ["raw", "zstd"])
 def test_write_dosage_store_round_trips_table_and_codes(tmp_path: Path, codec: str) -> None:
     rng = np.random.default_rng(7)
     counts = (90, 41)
@@ -465,24 +492,34 @@ def test_an_array_is_one_shard_by_default_and_round_trips(tmp_path: Path) -> Non
     np.testing.assert_array_equal(out, codes)
 
 
-def test_a_store_written_before_the_value_decode_reads_as_alt_counts_unless_it_holds_copy_numbers(tmp_path) -> None:
-    import shutil
+def _without_value_columns(root: Path) -> None:
+    for name in ("codes_per_unit", "value_origin"):
+        shutil.rmtree(variant_column_directory(root, "chr22", name))
 
-    milli_by_half = _two_half_dosage()
+
+def _at_another_compression_level(root: Path) -> None:
+    path = dosage_array_directory(root, 1, "chr22") / "zarr.json"
+    assert '"level": 3' in path.read_text()
+    path.write_text(path.read_text().replace('"level": 3', '"level": 4'))
+
+
+def _with_a_column_in_two_chunks(root: Path) -> None:
+    path = variant_column_directory(root, "chr22", "pos") / "zarr.json"
+    metadata = json.loads(path.read_text())
+    metadata["chunk_grid"]["configuration"]["chunk_shape"] = [1]
+    path.write_text(json.dumps(metadata))
+
+
+def _without_a_codec(root: Path) -> None:
+    path = dosage_array_directory(root, 0, "chr22") / "zarr.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "codecs": []}))
+
+
+@pytest.mark.parametrize("change", [_without_value_columns, _at_another_compression_level, _with_a_column_in_two_chunks, _without_a_codec])
+def test_a_store_in_another_form_than_this_version_writes_is_refused(tmp_path: Path, change) -> None:
     root = tmp_path / "store"
-    _write_store(root, milli_by_half, "raw")
-    chromosomes = list(milli_by_half[0])
-    for chromosome in chromosomes:
-        for name in ("codes_per_unit", "value_origin"):
-            shutil.rmtree(variant_column_directory(root, chromosome, name))
-    with DosageStore.open(root) as store:
-        table = store.variant_table
-        assert np.all(table.codes_per_unit == CODES_PER_DOSAGE) and np.all(table.value_origin == 0)
-    record_count = milli_by_half[0][chromosomes[0]].shape[0]
-    classes = np.zeros(record_count, dtype=np.uint8)
-    classes[0] = VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
-    shutil.rmtree(variant_column_directory(root, chromosomes[0], "variant_class"))
-    write_column(variant_column_directory(root, chromosomes[0], "variant_class"), classes, {"legend": VARIANT_CLASS_LEGEND})
-    with pytest.raises(ValueError, match="copy-number records without their value decode"):
-        with DosageStore.open(root) as store:
-            store.variant_table
+    _write_store(root, _two_half_dosage(), "zstd")
+    DosageStore.open(root).close()
+    change(root)
+    with pytest.raises(ValueError, match="convert the store again"):
+        DosageStore.open(root)
