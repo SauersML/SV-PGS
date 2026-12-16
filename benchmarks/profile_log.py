@@ -339,6 +339,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     with args.log.open(encoding="utf-8", errors="replace") as lines:
         profile = parse(lines)
+    if not profile.phases:
+        print("This log has no timing lines: its run ended before the first phase, or an older version wrote it. No phase can be shown.")
     print(report(profile, args.all, args.stall_minutes * 60.0, args.idle_util))
     return 0
 

@@ -147,4 +147,10 @@ def test_the_command_prints_a_log_file_s_report(capsys, tmp_path: Path) -> None:
     lines = [line.rstrip("\n") for line in _whole_genome_run()]
     (tmp_path / "progress-task0.log").write_text("\n".join(lines) + "\n")
     assert profile_log.main([str(tmp_path / "progress-task0.log")]) == 0
-    assert profile_log.report(profile_log.parse(lines)) in capsys.readouterr().out
+    assert profile_log.report(profile_log.parse(lines)) == capsys.readouterr().out.rstrip("\n")
+
+
+def test_a_log_without_timing_lines_is_named_as_one(capsys, tmp_path: Path) -> None:
+    (tmp_path / "progress-task0.log").write_text(_line(600, "mean-field solve: model 0 converged after 12 sweeps in 600.0 s, 30 passes")[1] + "\n")
+    assert profile_log.main([str(tmp_path / "progress-task0.log")]) == 0
+    assert capsys.readouterr().out.startswith("This log has no timing lines")
