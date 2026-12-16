@@ -95,26 +95,27 @@ def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_vari
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})
 def _gram_sweep(
     gram, field, groups, signs, squares, class_index, log_density, node_variance, log_node_variance, noise, mean, variance, shift, third, fourth,
-    moved, order, proximal, anchor,
+    moved, proximal, anchor,
 ):
-    """One block's coordinate ascent in Gram space, in place, the members in ``order``.
+    """One block's coordinate ascent in Gram space, in place, the members in the order given.
 
     ``gram`` is the block's Gram R_b (w x w, float32 as Stage 0 stores it, or float64), ``field`` c_b = x_g' r over the
     block's groups (w), ``groups[j]`` member j's group within the block and ``signs[j]`` its tie sign, ``squares`` the
-    groups' ||x_g||^2 (R_b's diagonal), the per-member arrays the class, node variances and moments, and
+    groups' ||x_g||^2 (R_b's diagonal), the per-member arrays (class, node variances and moments) in sweep order, and
     ``moved`` (w) receives each group's signed mean change. Member j's update is ``mean_field.sweep``'s, with its
     projection x_j'r = s_j c_g; after it, c -= R_b[g, :] s_j dm_j over the block (R_b symmetric, so its row g is its
     column g). With ``proximal`` lambda > 0 each update ascends the ELBO less (lambda / 2 sigma^2) ||mbar - a||^2 on the
     groups' signed mean sums, ``anchor`` a - mbar at the block's start per group (``_proximal_shift``). Returns
     (sum_j KL(q_j || p_j), sum_j ||x_j||^2 v_j, the KL terms' pieces' sizes)."""
     width = field.shape[0]
+    member_count = groups.shape[0]
     node_count = node_variance.shape[1]
     divergence = 0.0
     weighted_variance = 0.0
     sizes = 0.0
     log_weights = np.empty(node_count)
     conditional = np.empty(node_count)
-    for member in order:
+    for member in range(member_count):
         group = groups[member]
         sign = signs[member]
         omega = squares[group] / noise
@@ -147,25 +148,6 @@ def _gram_sweep(
         sizes += abs(pull) + shrink + abs(log_normalizer)
         weighted_variance += squares[group] * new_variance
     return divergence, weighted_variance, sizes
-
-
-@numba.njit(cache=True, parallel=True)
-def order_sweeps(
-    gram, fields, orders, laws, groups, signs, squares, class_index, log_density, node_variance, log_node_variance, noise, mean, shift, moved,
-    divergence, weighted_variance, sizes,
-):
-    """``_gram_sweep`` of one block for several columns side by side: column c in the member order ``orders[c]``, with the squares and
-    the prior of its model ``laws[c]``. The last three gain, at c, the sums that the sweep returns."""
-    for column in numba.prange(orders.shape[0]):
-        model = laws[column]
-        variance, third, fourth = np.empty(groups.shape[0]), np.empty(groups.shape[0]), np.empty(groups.shape[0])
-        block_divergence, block_variance, block_sizes = _gram_sweep(
-            gram, fields[column], groups, signs, squares[model], class_index, log_density[model], node_variance[model], log_node_variance[model],
-            noise[column], mean[column], variance, shift[column], third, fourth, moved[column], orders[column], 0.0, moved[column],
-        )
-        divergence[column] += block_divergence
-        weighted_variance[column] += block_variance
-        sizes[column] += block_sizes
 
 
 @dataclass
@@ -458,7 +440,7 @@ class GramBand:
             part = _gram_sweep(
                 within, field, np.ascontiguousarray(group[members] - own.start), np.ascontiguousarray(sign[members]),
                 np.ascontiguousarray(self.squares[own]), np.ascontiguousarray(class_index[members]), log_density, node_variance,
-                log_node_variance, float(noise), *state, moved, np.arange(members.shape[0], dtype=np.int32), float(proximal), np.ascontiguousarray(offsets[own]),
+                log_node_variance, float(noise), *state, moved, float(proximal), np.ascontiguousarray(offsets[own]),
             )
             for values, piece in zip((mean, variance, shift, third, fourth), state):
                 values[members] = piece
