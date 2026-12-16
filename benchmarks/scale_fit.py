@@ -1,7 +1,7 @@
 """How a fit's time, memory and empirical Bayes steps grow with people, on one simulated cohort (``simulate``).
 
     python -m benchmarks.scale_fit cohort DIR --people 6000 --test 2000 --records 20000 --megabases 6 --causal 300 --heritability 0.05
-    python -m benchmarks.scale_fit fit DIR OUT --people 5000 --route samples [--trait binary] [--start 10]
+    python -m benchmarks.scale_fit fit DIR OUT --people 5000 --route samples [--trait binary [--cases 0.01]] [--start 10]
     python -m benchmarks.scale_fit compare OUT_A OUT_B
 
 ``fit`` trains on the cohort's first ``--people`` training people through the command line's own entry and scores the test
@@ -12,7 +12,7 @@ the widest LD block, in variants, where the machine would allow a wider one. ``-
 large BLAS calls, the band's factor and its solves: the fit's many small ones are fastest on one. ``compare`` says how far
 two fits' scores and hyperparameters are apart. ``--dual`` leaves the curvature to the dual solver, as where the host has no room for
 the band's factor. ``--save-plans`` keeps every plan's inputs (``planned``), so that it can be made again without the
-genotypes. ``--rounds`` keeps each search's best place, prints V and the memory at every round, and goes on from the places it
+genotypes. PASSES lines count the passes over the genotypes (``count_passes``). ``--rounds`` keeps each search's best place, prints V and the memory at every round, and goes on from the places it
 finds in that folder, so that a time limit costs little (``keep_rounds``). ``--saddles`` starts again from both sides of every saddle (``watch_saddles``). ``--thin`` fits every so many
 stretches of records only, and ``--seed-model`` starts from a saved model (``warm_seeds``), such as a thinned fit's: the prior is learned on
 few records first. The progress log on stderr holds the times by phase; the band's factor and its solves are summed at the end.
@@ -46,6 +46,62 @@ def cohort(folder: Path, arguments) -> None:
 
 STRETCH = 2000
 """The neighbouring records ``--thin`` keeps or leaves out together: 2 Mb of this cohort's 100."""
+
+
+SEARCH = {"now": "before the searches"}
+"""The search that runs, for ``count_passes``; ``keep_rounds`` keeps it."""
+
+
+def count_passes() -> None:
+    """Prints, once a minute and at the end of the process, how often each search has gone through the people's genotypes so far, by the kind of
+    pass and its columns, with the seconds: "X v" and "X'u" are the products, "sweep" one sweep of the means over the genotypes (those over
+    the band are not passes), "X X'u" the dual solver's."""
+    import atexit
+
+    from sv_pgs import device_plan, dual_solve, full_data_fit
+
+    totals: dict[tuple, list] = {}
+    said = [time.time()]
+    kind_now = [""]
+
+    def say() -> None:
+        said[0] = time.time()
+        print("PASSES", json.dumps([[*key, count, round(seconds, 1)] for key, (count, seconds) in totals.items()]), flush=True)
+
+    def counted(work, kind, columns_of):
+        @functools.wraps(work)
+        def run(*given, **named):
+            key = (SEARCH["now"], kind_now[0] or kind, columns_of(*given, **named))
+            begun = time.perf_counter()
+            try:
+                return work(*given, **named)
+            finally:
+                entry = totals.setdefault(key, [0, 0.0])
+                entry[0] += 1
+                entry[1] += time.perf_counter() - begun
+                if time.time() - said[0] > 60.0:
+                    say()
+        return run
+
+    def called(name, kind):
+        work = getattr(full_data_fit, name)
+
+        @functools.wraps(work)
+        def run(*given, **named):
+            kind_now[0] = kind
+            try:
+                return work(*given, **named)
+            finally:
+                kind_now[0] = ""
+        setattr(full_data_fit, name, run)
+
+    called("_times", "X v")
+    called("_transposed_times", "X'u")
+    for source in (dual_solve.StreamedDualSource, device_plan.ShardedDualSource):
+        source.map_reduce = counted(source.map_reduce, "X X'u", lambda source, work, shared, rows, shape: int(shape[1] if len(shape) > 1 else shared["samples"].shape[1]))
+    oracle = full_data_fit._FullDataMeanField
+    oracle._sweeps = counted(oracle._sweeps, "sweep", lambda oracle, requests: len(requests))
+    atexit.register(say)
 
 
 def keep_rounds(folder: Path) -> None:
@@ -98,6 +154,7 @@ def keep_rounds(folder: Path) -> None:
         counts[kind] = counts.get(kind, 0) + 1
         current.clear()
         current.update(name=f"{kind}{counts[kind]}", oracle=oracle, height=-np.inf)
+        SEARCH["now"] = current["name"]
         file = folder / f"{current['name']}.pickle"
         if file.exists():
             place = pickle.loads(file.read_bytes())
@@ -111,6 +168,7 @@ def keep_rounds(folder: Path) -> None:
         try:
             return loop(prior, starts, oracle, *given)
         finally:
+            SEARCH["now"] = f"after {current['name']}"
             current.clear()
 
     scale_mixture_ep._outer_state = read
@@ -190,7 +248,7 @@ def watch_saddles() -> None:
 
 
 def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None, width: float | None = None,
-        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False, thin: int = 1, seed_model: Path | None = None, orders: int | None = None) -> None:
+        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False, thin: int = 1, seed_model: Path | None = None, orders: int | None = None, cases: float | None = None) -> None:
     from threadpoolctl import ThreadpoolController
 
     from sv_pgs import fit_model, full_data_fit, scale_mixture_ep, stage2_wiring, warm_seeds
@@ -211,6 +269,11 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
         genetic, simulated = traits["genetic"], json.loads((folder / "cohort" / "summary.json").read_text())["heritability"]
         liability = genetic * np.sqrt(heritability / simulated) + (traits["quantitative"] - genetic) * np.sqrt((1 - heritability) / (1 - simulated))
         targets = liability if trait == "quantitative" else (liability > np.quantile(liability, 1 - simulate.PREVALENCE)).astype(float)
+    if cases is not None:
+        # The disease of those whose quantitative trait is largest: the same causes as the quantitative fit's.
+        if trait != "binary" or heritability is not None:
+            raise ValueError("a share of cases needs --trait binary and the cohort's own heritability")
+        targets = (traits["quantitative"] > np.quantile(traits["quantitative"], 1 - cases)).astype(float)
     np.savez(
         out / "cohort.npz", research_ids=np.array([f"person{person}" for person in training]), store_columns=training, covariates=covariates[training],
         covariate_names=people["covariate_names"], covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool), targets=targets[training][:, None],
@@ -270,6 +333,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
             return plan(prior, hyperparameters, cavity, correction, working_bytes, tolerance, **named)
 
         scale_mixture_ep.hyper_step = kept
+    count_passes()
     if rounds is not None:
         keep_rounds(rounds)
     if saddles:
@@ -317,7 +381,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
     model = load_model(out / "model")
     report = {
-        "people": count, "trait": trait, "route": route, "start": start, "width": width, "cap": cap, "blas_threads": blas_threads, "heritability": heritability, "orders": orders, "fit_seconds": round(seconds), "peak_gib": round(peak, 2),
+        "people": count, "trait": trait, "route": route, "start": start, "width": width, "cap": cap, "blas_threads": blas_threads, "heritability": heritability, "orders": orders, "cases": int(targets[training].sum()) if trait == "binary" else None, "fit_seconds": round(seconds), "peak_gib": round(peak, 2),
         "noise": float(np.asarray(model.noise_variance)[0]), "refusals": list(model.refusals), "counts": dict(model.fit_counts),
         "certificate": {name: np.asarray(value)[0].tolist() for name, value in model.certificate.items() if np.asarray(value).ndim and np.asarray(value)[0].size <= 80 and "digest" not in name},
         "log_smoothing": np.asarray(model.hyperparameters[0].log_smoothing).tolist(),
@@ -383,6 +447,7 @@ if __name__ == "__main__":
     fitting.add_argument("--thin", type=int, default=1)
     fitting.add_argument("--seed-model", type=Path)
     fitting.add_argument("--orders", type=int, help="orders the search for other modes tries (all 64 where it is left out); the model then says that its search was short")
+    fitting.add_argument("--cases", type=float, help="the share of people with the disease, for --trait binary (0.15 where it is left out)")
     comparing = commands.add_parser("compare")
     comparing.add_argument("left", type=Path)
     comparing.add_argument("right", type=Path)
@@ -390,6 +455,6 @@ if __name__ == "__main__":
     if given.command == "cohort":
         cohort(given.folder, given)
     elif given.command == "fit":
-        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles, given.thin, given.seed_model, given.orders)
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles, given.thin, given.seed_model, given.orders, given.cases)
     else:
         compare(given.left, given.right)
