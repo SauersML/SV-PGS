@@ -87,13 +87,13 @@ def drawn(design: str, heritability: float, causal: float, seed: int, pool) -> t
 
 
 def one(job) -> dict:
-    design, heritability, causal, seed, threads, sweeps, steps, learn_noise, arms = job
+    design, heritability, causal, seed, threads, sweeps, steps, learn_noise, arms, earlier = job
     started = time.time()
     with threadpool_limits(1), ThreadPoolExecutor(threads) as pool:
         problem, data = drawn(design, heritability, causal, seed, pool)
         if not learn_noise:
             problem.square = problem.degrees = 0.0
-        rows = learned_prior(problem, sweeps, steps, None, "two", arms, max(20, sweeps // 20), learn_noise)
+        rows = learned_prior(problem, sweeps, steps, earlier, "two", arms, max(20, sweeps // 20), learn_noise)
     return {"setting": (design, heritability, causal, seed), "records": data["regions"].size, "people": problem.people, "effective_over_people": data["effective"] / problem.people, "distant_r2_times_people": data["distant"],
             "column_variance": data["column_variance"], "seconds": time.time() - started, **rows}
 
@@ -139,7 +139,7 @@ def line(rows: dict) -> str:
         row, (h2, accuracy, slope, own, own_slope, error, own_error) = rows[arm], values_of(rows, arm)
         refused = sum(note["priors_without_a_solution"] for note in row.get("from_two_starts", []))
         unsettled = sum(note.get("of_them_unsettled_sweeps", 0) for note in row.get("from_two_starts", []))
-        notes = (f", {refused} trial priors without a solution, {unsettled} of them for sweeps that did not settle" if refused else "") + (f", R NOT POSITIVE DEFINITE in {row['indefinite_pieces']}" if row.get("indefinite_pieces") else "")
+        notes = (f", climbed again by {sum(row['climbed_again_by']):.3f} nats" if "climbed_again_by" in row else "") + (f", {refused} trial priors without a solution, {unsettled} of them for sweeps that did not settle" if refused else "") + (f", R NOT POSITIVE DEFINITE in {row['indefinite_pieces']}" if row.get("indefinite_pieces") else "")
         if np.isnan(h2):
             text.append(f"  {arm}: NO SOLUTION{notes}")
             continue
@@ -190,13 +190,20 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=40)
     parser.add_argument("--arms", nargs="+", default=list(ARMS), choices=ARMS, help="bound, corrected and by_part are always needed")
     parser.add_argument("--learn-noise", action="store_true")
+    parser.add_argument("--results", nargs="+", help="logs of earlier runs: only their traits, from the priors and the exact optimum they found")
     parser.add_argument("--package", action="store_true", help="only the package's own fit of each trait, one after the other")
     parser.add_argument("--threads", type=int, default=4, help="of each data set; the data sets run side by side")
     parser.add_argument("--workers", type=int, default=8)
     arguments = parser.parse_args()
     # Seed by seed, so that a run that ends early holds whole seeds.
-    jobs = [(design, heritability, causal, seed, arguments.threads, arguments.sweeps, arguments.steps, arguments.learn_noise, arguments.arms)
+    jobs = [(design, heritability, causal, seed, arguments.threads, arguments.sweeps, arguments.steps, arguments.learn_noise, arguments.arms, None)
             for seed in arguments.seeds for design in arguments.designs for heritability in arguments.heritability for causal in arguments.causal]
+    if arguments.results:
+        earlier = {}
+        for path in arguments.results:
+            with open(path, encoding="utf-8") as log:
+                earlier |= {tuple(row["setting"]): row for row in (json.loads(line[len("PEOPLE "):]) for line in log if line.startswith("PEOPLE ") and line.endswith("\n"))}
+        jobs = [(*job[:-1], earlier[job[:4]]) for job in jobs if job[:4] in earlier]
     if arguments.package:
         for job in jobs:
             print("PACKAGE", json.dumps(by_the_package(*job[:4]), default=float), flush=True)
@@ -208,7 +215,7 @@ def main() -> None:
             found.append(rows)
             print("PEOPLE", json.dumps(rows, default=float), flush=True)
             print(line(rows), flush=True)
-            if len(found) % (len(jobs) // len(arguments.seeds)) == 0 and len(found) > len(jobs) // len(arguments.seeds):
+            if len(found) % 4 == 0 or len(found) == len(jobs):
                 print(table([rows for rows in found]), flush=True)
 
 

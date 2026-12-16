@@ -9,7 +9,7 @@ import pytest
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 
-from benchmarks.exact_prior import NATS_LEFT, Evidence, LogNormalFamily, Problem, TwoLogNormalFamily, bent_metric, climb, curvature, finite_response, free_response, linear_response, ridge
+from benchmarks.exact_prior import NATS_LEFT, Evidence, LogNormalFamily, Problem, TwoLogNormalFamily, bent_metric, climb, climbed_again, curvature, finite_response, free_response, learn, linear_response, ridge
 from sv_pgs.scale_mixture_ep import class_log_density
 
 
@@ -175,6 +175,31 @@ def test_the_corrected_evidences_gradient(name):
         plain = Evidence(problem, family, "bound").with_gradient(at)[1]
         assert np.abs(gradient - plain).max() > 0.5
         np.testing.assert_allclose(gradient, differences, atol=2e-3 * np.abs(differences).max())
+
+
+def test_an_arm_that_stopped_below_its_highest_optimum_climbs_again():
+    """The corrected evidence's row is put at a prior far below its optimum: from the bound's prior it must reach what the
+    ordinary search finds, and an arm that already stands highest must stay as it is."""
+    rng, people, noise = np.random.default_rng(3), 1_000, 0.6
+    design = rng.normal(size=(people, 60))
+    for index in range(1, 60):
+        design[:, index] = 0.8 * design[:, index - 1] + 0.6 * design[:, index]
+    target = design @ np.where(rng.random(60) < 0.2, np.sqrt(0.4 / 12) * rng.normal(size=60), 0.0) + np.sqrt(noise) * rng.normal(size=people)
+    with ThreadPoolExecutor(1) as pool:
+        problem = Problem.given([design.T @ design], [design.T @ target], [np.zeros(60, dtype=np.int64)], noise, people, pool, [design.T @ design / people], np.zeros(60))
+        family = LogNormalFamily(problem)
+        starts = family.starts(np.log(0.4 / 60))
+        found = {name: learn(problem, family, name, starts) for name in ("bound", "corrected")}
+        rows, optima = {name: row for name, (row, _optimum) in found.items()}, {name: optimum for name, (_row, optimum) in found.items()}
+        highest, poor = rows["corrected"]["own_evidence"], optima["corrected"] - 3.0 * (np.arange(optima["corrected"].size) == 0)
+        rows["corrected"] = rows["corrected"] | {"own_evidence": Evidence(problem, family, "corrected").value(poor)}
+        assert rows["corrected"]["own_evidence"] < highest - 0.5
+        optima["corrected"], kept = poor, dict(rows["bound"])
+        climbed_again(problem, family, rows, optima)
+        assert rows["corrected"]["own_evidence"] == pytest.approx(highest, abs=2e-3)
+        assert rows["corrected"]["climbed_again_by"][0] > 0.5
+        assert Evidence(problem, family, "corrected").value(optima["corrected"]) == pytest.approx(highest, abs=2e-3)
+        assert rows["bound"] == kept
 
 
 def test_the_chance_ld_leaves_out_ld_across_a_block_border_and_refuses_an_indefinite_response():
