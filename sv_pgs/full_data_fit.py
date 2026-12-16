@@ -396,6 +396,16 @@ class FullDataFit:
     component_noises: tuple[F64Array, ...] = ()
     mixture_settled: BoolArray | None = None
 
+    def continuation(self) -> dict[str, Any]:
+        """``fit_full_data``'s keywords for a fit that goes on from this one: its hyperparameters, the main fixed point
+        they were certified at (the first component's own mean and noise; the mixture's average is no fixed point) and
+        its mode mixture."""
+        mean_field = bool(self.component_means)
+        return {
+            "starts": self.hyperparameters, "start_mean": self.component_means[0] if mean_field else None,
+            "start_noise": self.component_noises[0] if mean_field else self.noise_variance, "mixture_start": self.mixture_start(),
+        }
+
     def mixture_start(self) -> MixtureStart | None:
         """This fit's mode mixture as the start of a continuation's (``MixtureStart``: the band fit's continuation on the
         samples, a lattice check's refit), or None where it has none: the EP route, and a binary model, whose components
@@ -3386,7 +3396,7 @@ def fit_full_data(
     noise_gains = np.array(fixed_points.noise_gain, dtype=np.float64)
     component_count = np.ones(model_count, dtype=np.int64)
     budget_unresolved = np.zeros(model_count, dtype=np.int64)
-    if starts is None and prior.annotation_groups and mean_field is not None:
+    if base is not None and mean_field is not None:
         budget_unresolved += np.asarray(base_points.unresolved, dtype=np.int64)
     refusals = list(fixed_points.refusals)
     # An outer loop that ended a model by its no-progress budget says so (``scale_mixture_ep.EB_STALL_TRIALS``).
@@ -3398,6 +3408,7 @@ def fit_full_data(
         )
     components: tuple[tuple[F64Array, F64Array], ...] = ()
     member_mean = component_weights = None
+    returned_noise = np.asarray(fixed_points.noise, dtype=np.float64)
     binary_parts: tuple = ()
     if mean_field is not None:
         hyperparameters, restored = mean_field.restore_best(hyperparameters, 0.5 / draw_count)
@@ -3411,6 +3422,8 @@ def fit_full_data(
             orders=mode_orders, progress=None if prior_key is None else (kept[prior_key][0], prior_key),
         )
         member_mean, components, component_weights, binary_parts = mixture.mean, mixture.components, mixture.weights, mixture.binaries
+        # The residual variance of the mixture: each component's own at its weight, as its mean and draws are.
+        returned_noise = np.sum(mixture.weights * np.array(mixture.component_noises), axis=0)
         mean_move, noise_gains = mixture.mean_move, mixture.noise_gain
         component_count = mixture.counts
         budget_unresolved += np.asarray(mean_field.unresolved, dtype=np.int64) + mixture.unresolved
@@ -3430,7 +3443,7 @@ def fit_full_data(
     digests = np.stack([
         state_digest(
             [returned_mean[:, model], hyperparameters[model].coefficients, np.atleast_1d(hyperparameters[model].log_smoothing),
-             np.array([float(fixed_points.noise[model])])]
+             returned_noise[model:model + 1]]
             + [part[:, model] for shift, omega in components for part in (shift, omega)]
             + ([] if component_weights is None else [component_weights[:, model]])
             + ([] if covariate_coefficients is None else [covariate_coefficients[:, model]])
@@ -3456,7 +3469,7 @@ def fit_full_data(
         covariate_coefficients=covariate_coefficients,
         working_bytes=int(working_bytes),
         hyperparameters=hyperparameters,
-        noise_variance=fixed_points.noise,
+        noise_variance=returned_noise,
         certificate=FitCertificate(
             remaining_gain=np.array([fit.remaining_gain for fit in fits]) * withheld,
             newton_decrement=np.array([fit.newton_decrement for fit in fits]) * withheld,

@@ -188,11 +188,10 @@ def test_the_seed_s_means_are_the_main_fixed_point_s_of_the_saved_mixture() -> N
     np.testing.assert_allclose(warm_seeds.main_means(law, _WORKING_BYTES), expected, rtol=1e-12, atol=1e-15)
     # Five rows a tile: the same means.
     np.testing.assert_allclose(warm_seeds.main_means(law, 5 * (law.tile_row_bytes() + 8 * law.shape[1])), expected, rtol=1e-12, atol=1e-15)
-    # A component's noise variance from the first's: omega_c is the members' squares over sigma_c^2, so a component
-    # whose omega is half the first's at every member has twice its noise; the first's is its own.
-    halved = dataclasses.replace(law, omega=np.stack([omega[0], 0.5 * omega[0]]))
-    assert warm_seeds.component_noise(halved, 1, 0.7) == pytest.approx(1.4, rel=1e-12)
-    assert warm_seeds.component_noise(halved, 0, 0.7) == 0.7
+    # The components' noise variances from their average: omega_c is the members' squares over sigma_c^2, so a component
+    # whose omega is half the first's at every member has twice its noise, and 0.25 x 0.4 + 0.75 x 0.8 = 0.7.
+    halved = dataclasses.replace(law, omega=np.stack([omega[0], 0.5 * omega[0]]), weights=np.array([0.25, 0.75]))
+    np.testing.assert_allclose(warm_seeds.component_noises(halved, 0.7), [0.4, 0.8], rtol=1e-12)
 
 
 def test_components_read_on_threads_are_the_bits_read_one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
