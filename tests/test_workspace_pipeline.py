@@ -65,7 +65,7 @@ from all_of_us.held_out import (
     write_baseline_scores,
 )
 from all_of_us.measurement import _group_code_moments, group_moments
-from all_of_us.mirror import push, restore
+from all_of_us.mirror import adopt, push, restore
 from all_of_us.people import Cohort, development_calibration, read_cohort
 from all_of_us.pipeline import FINISH_INPUTS, _STEPS, _export_step, _steps, _stop_before_repeating, completed_through, run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, Run, STEP_NAMES, STEP_VERSIONS, StepPart
@@ -2296,8 +2296,6 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
     steps from the fit on with no store, no fitter, no prediction and no measurement model, on a disk restored without
     the store or any restart unit. Every report, effects, score and export file is bitwise the one a run holding both arms' models makes
     today (both arms scored in one job), and the arms' parts survive a new disk without being made again."""
-    from all_of_us.mirror import adopt, push, restore
-
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "disease_likelihood": likelihood, "cross_fit": cross_fit,
                                            "calibration_fraction": 0.25 if likelihood == "bernoulli" else 0.0})
