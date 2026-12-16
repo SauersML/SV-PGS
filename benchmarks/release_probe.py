@@ -157,6 +157,14 @@ def examine(oracle, call, start, band) -> None:
         at = trial
 
 
+def widths(prior, coefficients) -> dict:
+    """Each class density's standard deviation and centre in lattice spacings (the centre counted from the first node)."""
+    nodes = prior.log_variance_grid
+    places, masses = (nodes - nodes[0]) / np.diff(nodes).mean(), np.exp(ep.class_log_density(prior, coefficients))
+    centres = masses @ places
+    return {"spacings": np.round(np.sqrt(np.maximum(masses @ places**2 - centres**2, 0.0)), 3).tolist(), "centres": np.round(centres, 1).tolist()}
+
+
 def refused_steps(oracle_call, count):
     """The oracle's call and ``_predicted_gain`` and ``_penalized_gradient`` as the outer loop calls them, watched for refused steps."""
     promised, slopes, solved, trial, seen = ep._predicted_gain, ep._penalized_gradient, [], {}, [0]
@@ -164,7 +172,7 @@ def refused_steps(oracle_call, count):
     def call(oracle, hyperparameters):
         points = oracle_call(oracle, hyperparameters)
         if points[0] is not None:
-            solved.append((oracle, hyperparameters[0], points[0]))
+            solved.append((oracle, hyperparameters[0], points[0], float(oracle.elbo[0])))
             del solved[:-12]
         return points
 
@@ -177,18 +185,25 @@ def refused_steps(oracle_call, count):
         if end is None:
             return gain
         test, length = 0.5 * float((newton.gradient + end) @ proposal), np.linalg.norm(proposal)
-        say("trial", length=length, promised=gain, test=test, start=newton.gradient @ proposal, end=end @ proposal)
-        if test > 0.0:
-            return gain
         oracle, there = solved[-1][:2]
         origin = newton.allowed @ newton.origin
-        left = [point for _oracle, at, point in solved if np.linalg.norm(at.coefficients - origin) <= 1e-9 * (1.0 + np.linalg.norm(origin))]
+        weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
+        penalty, base = ep._penalty_matrix(newton.view, weights), None
+
+        def evidence_of(entry):
+            place = newton.allowed.T @ entry[1].coefficients
+            return entry[3] - 0.5 * float(place @ penalty @ place)
+
+        left = [entry for entry in solved if np.linalg.norm(entry[1].coefficients - origin) <= 1e-9 * (1.0 + np.linalg.norm(origin))]
+        # A step the test accepts while the evidence falls has crossed a cliff the slopes at its two ends do not show.
+        say("trial", length=length, promised=gain, test=test, start=newton.gradient @ proposal, end=end @ proposal,
+            rise=evidence_of(solved[-1]) - evidence_of(left[-1]) if left else np.nan, **widths(oracle.prior, there.coefficients))
+        if test > 0.0:
+            return gain
         if not left:
             say("refused", origin="not found")
             return gain
-        start = left[-1]
-        weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
-        penalty, base = ep._penalty_matrix(newton.view, weights), None
+        start = left[-1][2]
         for order, fractions in (("again", (0.0, 1.0)), ("out", (0.0, 0.25, 0.5, 0.75, 0.9, 0.97, 1.0)), ("beyond", (1.03, 1.1, 1.25)), ("back", (1.0, 0.97, 0.9, 0.75, 0.5, 0.0))):
             if order != "back":
                 start.restore()
@@ -204,7 +219,7 @@ def refused_steps(oracle_call, count):
                 slope = float(slopes(newton.view, weights, place, point.cavity, oracle.working_bytes) @ proposal)
                 say("refused", order=order, fraction=fraction, evidence=evidence - base, model=float(newton.gradient @ proposal) * fraction - 0.5 * fraction**2 * float(proposal @ newton.total @ proposal),
                     test=0.5 * fraction * (float(newton.gradient @ proposal) + slope), slope=slope, sweeps=int(oracle.model_passes[0]) - passes,
-                    moved=float(np.asarray(start.precision_norm(point.mean - start.mean)).sum()))
+                    moved=float(np.asarray(start.precision_norm(point.mean - start.mean)).sum()), **widths(oracle.prior, newton.allowed @ place))
         start.restore()
         seen[0] += 1
         if seen[0] == count:
@@ -230,7 +245,7 @@ def verdict(prior, hyperparameters, point, correction, bytes_, tolerance) -> dic
         "weights": [str(w) for w in weights], "free": int(allowed.shape[1]), "size": np.linalg.norm(x), "x": np.round(place[:8], 4).tolist(),
         "evidence": data.value + float(point.evidence_offset) - 0.5 * float(place @ penalty @ place), "effective": float(point.effective_effects),
         "B_plus_S": values[:4].tolist(), "A_plus_S": np.linalg.eigvalsh(penalty - view.coefficient_map.T @ data.hessian @ view.coefficient_map)[:4].tolist(),
-        "gradient_along": (vectors.T @ gradient)[:4].tolist(), "anchor_term": abs(ep._anchor_value(view, place)[0]), "ceiling_left": ep._data_ceiling(point.cavity) - data.value,
+        "gradient_along": (vectors.T @ gradient)[:4].tolist(), "anchor_term": abs(ep._anchor_value(view, place)[0]), "ceiling_left": ep._data_ceiling(point.cavity) - data.value, **widths(prior, x),
     }
     try:
         rounding = 0.5 * ep._profiled_factor(-hessian, view.null_basis, ep._null_complement(view.null_basis)).rounding
