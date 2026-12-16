@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 import numpy as np
+import pytest
 from scipy.stats import norm
 
 from benchmarks.bench_sim import cohort, harness, measurement, measurement_beagle, records, truth
