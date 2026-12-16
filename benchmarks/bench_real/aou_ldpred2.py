@@ -29,7 +29,7 @@ from all_of_us.held_out import partial_r2, write_baseline_scores
 from all_of_us.people import read_cohort
 from all_of_us.report import fold_weighted
 from all_of_us.run import COMPLETE_FILE, Run, STEP_NAMES
-from benchmarks.bench_sim.submissions import ldpred2_auto, ldpred2_auto_allvar, sbayesrc
+from benchmarks.bench_sim.submissions import ldpred2_auto, ldpred2_auto_allvar
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
@@ -128,12 +128,12 @@ def _digest(values: np.ndarray) -> str:
 
 def run_identity(run: Run) -> dict[str, object]:
     """What every fold's fit of this run reads beyond its own rows: the keys of the run's finished steps through the one
-    whose store it reads (direct_sv's), and the code: this module, the bench-sim LDpred2 arm, its R script and the two
-    arms it borrows from (the band window and covariate basis, the row and GEMM helpers)."""
+    whose store it reads (direct_sv's), and the code: this module, the bench-sim LDpred2 arm, its R script and the arm
+    it borrows the band window and the covariate basis from."""
     steps = STEP_NAMES[: STEP_NAMES.index("direct_sv") + 1]
     keys = {step: json.loads((run.output(step) / COMPLETE_FILE).read_text(encoding="utf-8"))["key"] for step in steps if (run.output(step) / COMPLETE_FILE).is_file()}
     code = hashlib.sha256()
-    for source in (pathlib.Path(__file__), *(pathlib.Path(module.__file__) for module in (ldpred2_auto_allvar, ldpred2_auto, sbayesrc)), ldpred2_auto_allvar._SCRIPT):
+    for source in (pathlib.Path(__file__), *(pathlib.Path(module.__file__) for module in (ldpred2_auto_allvar, ldpred2_auto)), ldpred2_auto_allvar._SCRIPT):
         code.update(source.read_bytes())
     return {"format": "aou-ldpred2-fold-v1", "steps": keys, "code": code.hexdigest()}
 
