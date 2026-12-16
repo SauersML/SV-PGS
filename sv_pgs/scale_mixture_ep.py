@@ -1992,6 +1992,11 @@ class NoCertifiedProgress(FloatingPointError):
     returned honestly (the weights have no evaluated step, or B + S is indefinite there)."""
 
 
+class NoResponse(np.linalg.LinAlgError):
+    """A fixed point whose responses cannot be solved: their linear system has no factor, or no room for one. The outer loop
+    refuses a trial there; asked for at the place a model stands, it ends that model's walk."""
+
+
 class LinearResponseError(RuntimeError):
     """B's linear response could not be solved to its tolerance. Not a FloatingPointError: the outer loop reads those
     as "no certified maximum here" and steps on; without B the fit cannot be certified at all."""
@@ -5293,15 +5298,16 @@ class _Search:
         if self.place.state is None or np.isfinite(ending.prediction_move) or self.stalled >= EB_STALL_TRIALS:
             return False
         point = yield from self._solve(self.place.hyperparameters)
-        if point is None:
+        again = self._reached(self.place.hyperparameters, point)
+        if again is None:
             return False
         self.displaced = False
-        return self._solved_further(self._placed(self.place.hyperparameters, point))
+        return self._solved_further(again)
 
     def _enter(self, trial: MixtureHyperparameters) -> _Trials[None]:
         """From a place without a certified value: the hyper step is taken where it leads to one, whatever it gains."""
-        point = yield from self._solve(trial)
-        if point is not None and self._takes(self._placed(trial, point)):
+        reached = self._reached(trial, (yield from self._solve(trial)))
+        if reached is not None and self._takes(reached):
             return
         self.halvings += 1
         yield from self._polish(np.inf, to_maximum=False)
@@ -5311,12 +5317,12 @@ class _Search:
         integral and with nothing to halve toward, so it is taken without a test, x is polished there, and
         ``_settle_release`` judges the two polished places."""
         left, gains = self.place, self.gains
-        point = yield from self._solve(plan.step.hyperparameters)
-        if point is None:
+        reached = self._reached(plan.step.hyperparameters, (yield from self._solve(plan.step.hyperparameters)))
+        if reached is None:
             self._refuse_release(plan.step.hyperparameters, left, gains, unjudged=plan.predicted)
             return
         self.anchor = left, gains, plan.predicted
-        self._arrive(self._placed(plan.step.hyperparameters, point))
+        self._arrive(reached)
         yield from self._polish(plan.remaining)
 
     def _joint(self, plan: _Plan) -> _Trials[None]:
@@ -5386,7 +5392,7 @@ class _Search:
         state, whole, certifying = self._state(), fraction == 1.0, plan.remaining <= self.tolerance
         if point is not None and whole and certifying:
             self._certify(plan.remaining, point, trial)
-        reached = None if point is None else self._placed(trial, point)
+        reached = self._reached(trial, point)
         end = None if reached is None else reached.state
         if whole and reached is not None and _same_point(trial, self.place.hyperparameters) and self._solved_further(reached):
             return None
@@ -5398,7 +5404,7 @@ class _Search:
             if whole:
                 self.remainder = abs(gain - plan.predicted)
             accepted = _rises(gain, resolution, end, self.tolerance)
-        outcome = "no fixed point" if point is None else "no certified value" if end is None else "accepted" if accepted else "refused"
+        outcome = "no fixed point" if reached is None else "no certified value" if end is None else "accepted" if accepted else "refused"
         log(
             f"eb outer: model {self.model} joint trial at fraction {fraction:.4g} of a step{' (x and weights)' if blended else ''} "
             f"predicted {plan.predicted:.4g}: realized {gain:.4g} (resolution {resolution:.3g}), trial state error "
@@ -5418,7 +5424,7 @@ class _Search:
                 if left <= self.tolerance:
                     self._certify(left, point)
         self.halvings += 1
-        return gain, point is not None and end is None
+        return gain, reached is not None and end is None
 
     def _solved_further(self, again: _Place) -> bool:
         """Whether the search goes on from ``again``, a second solve of its place, which starts from the first. It does where
@@ -5518,7 +5524,9 @@ class _Search:
         gain, rounding = _inner_step_agreement(newton.gradient, gradient, proposal)
         if not _ratio_defined(gain, _predicted_gain(newton, proposal)):
             return "no ascent"
-        reached, start = self._placed(trial, point), self.place.state
+        reached, start = self._reached(trial, point), self.place.state
+        if reached is None:
+            return "unresolved trial"
         end, rise = reached.state, np.nan
         if start is not None and end is not None:
             rise, _resolution = _path_gain(self.prior, start, end, trial.coefficients - self.place.hyperparameters.coefficients)
@@ -5600,6 +5608,16 @@ class _Search:
         state = _outer_state(self.prior, trial, point, correction, self.working_bytes, self.tolerance)
         certified = state is not None and np.isfinite(state.value) and np.isfinite(state.error)
         return _Place(trial, point, correction, state if certified else None)
+
+    def _reached(self, trial: MixtureHyperparameters, point: FixedPoint | None) -> _Place | None:
+        """A trial's place; None where it has no fixed point, or one without responses, from which no step could be planned."""
+        if point is None:
+            return None
+        try:
+            return self._placed(trial, point)
+        except NoResponse:
+            self.unresolved += 1
+            return None
 
     def _arrive(self, reached: _Place) -> None:
         """An accepted trial is the search's place, where a polish starts afresh."""
@@ -5754,7 +5772,10 @@ def fit_hyperparameters(
     points = list(fixed_points(list(starts)))
     if any(point is None for point in points):
         raise FloatingPointError("a starting point has no certified EP fixed point")
-    searches = [_Search(model, prior, start, point, working_bytes, tolerance) for model, (start, point) in enumerate(zip(starts, points)) if point is not None]
+    try:
+        searches = [_Search(model, prior, start, point, working_bytes, tolerance) for model, (start, point) in enumerate(zip(starts, points)) if point is not None]
+    except NoResponse as error:
+        raise FloatingPointError(f"a starting point's fixed point has no response: {error}") from error
     runs = [search.run() for search in searches]
     trials = [next(run) for run in runs]
 
