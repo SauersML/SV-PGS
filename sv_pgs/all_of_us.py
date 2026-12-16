@@ -1078,8 +1078,8 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_name="triglycerides",
         aliases=("tg", "triglyceride"),
         description="Triglycerides, fasting or not (mg/dL); no treatment correction, as in the lipid consortia.",
-        # 12951-0 is fasting; the rows of 14927-8 carry mg/dL labels and values, the "milligram per milliliter" rows
-        # mg/dL values (median 112).
+        # 12951-0 is a calculated value; the rows of 14927-8 carry mg/dL labels and values, the "milligram per
+        # milliliter" rows mg/dL values (median 112).
         loinc_codes=("2571-8", "3043-7", "12951-0", "14927-8"),
         canonical_unit="milligram per deciliter",
         unit_conversions=_MILLIGRAMS_PER_DECILITER + _units("milligram per milliliter"),
