@@ -638,6 +638,34 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
         assert fitted.scoring[model].store_rows.shape[0] > 0
 
 
+@pytest.mark.parametrize("route", ["samples", "gram"])
+def test_a_model_with_no_fit_on_any_route_costs_the_group_no_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, one_fixed_point) -> None:
+    """A stub refuses the joint fit's start and every start of the second model alone: the first model of the group is
+    fitted, and only the second is its covariates alone, quarantined with both failures among its refusals."""
+    from sv_pgs import stage2_wiring
+
+    store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0) if route == "gram" else (0.0, np.inf))
+    engine = stage2_wiring.fit_empirical_bayes
+    joint: list[np.ndarray] = []
+
+    def refusing(**arguments):
+        targets = np.asarray(arguments["gaussian"].targets)
+        if targets.shape[1] > 1:
+            joint.append(targets.copy())
+        if targets.shape[1] > 1 or np.array_equal(targets[:, 0], joint[0][:, 1]):
+            raise FloatingPointError("a starting point has no certified fixed point (stub)")
+        return engine(**arguments)
+
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
+    fitted = _fitted_group(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
+    assert [scoring.store_rows.shape[0] > 0 for scoring in fitted.scoring] == [True, False]
+    assert not fitted.certificate.outer_criterion_met[1]
+    reasons = [reason for reason in fitted.certificate.refusals if reason.startswith("model 1: ")]
+    assert any("joint fit of models 0, 1 had no certified start" in reason for reason in reasons)
+    assert any("alone on the sample route it had no certified start" in reason for reason in reasons)
+
+
 def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
     """A band-route fit the gate would quarantine whose sample-route refit has no certified start either stands, its
     fatal terms quarantining that model alone and its refusals saying why, and the group's other models keep their fits:
