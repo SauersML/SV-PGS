@@ -5531,7 +5531,8 @@ class _Search:
     def _out_of_sight(self, newton: _NewtonB, trial: MixtureHyperparameters, point: FixedPoint, reason: str) -> _Finished | _Lost:
         """The data no longer see x move: its walk ends, at the certified place it left or, without one, at the trial."""
         if self.departure is None and not self.visiting:
-            self.place, self.displaced = replace(self.place, hyperparameters=trial, point=point), False
+            # Without the value of the place it left, which is not the trial's.
+            self.place, self.displaced = replace(self.place, hyperparameters=trial, point=point, state=None), False
             self.accepted += 1
         return self._ends(np.inf, newton.decrement, reason)
 
