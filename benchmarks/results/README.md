@@ -36,7 +36,7 @@ columns under "Where the time went, and is it right?".
 | `scored` | The held-out people it was scored in: `all` or an ancestry group. |
 | `r2` | The squared correlation of the score with the true genetic value, or with what the README names. |
 | `slope` | The slope of that value on the score, for a yes/no trait the slope of its log odds on the genetic score beside the covariates; 1 is right. |
-| `converged` | `yes` or `no`; empty if the method doesn't say. |
+| `converged` | `yes`, `no`, or `failed` for a fit without a solution, whose model has no genetic effects; empty if the method doesn't say. |
 | `seconds`, `peak_gb`, `cores` | The fit's time, peak memory and cores. |
 | `commit` | The commit of SV-PGS that made the fit. One that isn't in main has a tag: `git fetch origin tag experiment/FOLDER/COMMIT`, with its first eight digits. |
 | `tool` | The version of another method's program. |
@@ -60,7 +60,7 @@ These come from the fit's own log and its saved model. `benchmarks.profile_log.r
 | `seconds_unnamed` | The rest, for which no line speaks. In a fit that was stopped, this includes all the time since its last finished round. |
 | `rounds`, `sweeps`, `products` | How often the objective was evaluated, the sweeps over the records in all solves for the means, and the products with the genotypes. `products` is empty before 62c9cb66. |
 | `open_gain` | What the last check still saw to gain, in nats. |
-| `best_other` | How far the best other solution that the search found lies above the fit's own, in nats. Above 0 the fit had stopped at a worse one. Empty if it found no other. |
+| `best_other` | How far the best other solution that the search found lies above the fit's own, in nats. Above 0 the prior was learned at a solution that isn't the best one found. That doesn't have to mean a worse score. Empty if it found no other. |
 | `residual_off` | How far the carried residual is from one formed anew, relative to the trait. Empty before 62c9cb66. |
 
 Traits fitted together share one log, so their rows show the time of all of them.

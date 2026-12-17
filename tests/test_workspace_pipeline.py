@@ -2218,7 +2218,7 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
     restore(finishing.run_directory, mirror_a, finishing=True)
     for step in STEP_NAMES[: STEP_NAMES.index("fit")]:
         restored = sorted(path.name for path in (finishing.run_directory / step).iterdir())
-        assert restored == [COMPLETE_FILE, KEY_FILE] or step in FINISH_INPUTS
+        assert restored == [COMPLETE_FILE] or step in FINISH_INPUTS
     assert not (finishing.run_directory / RESTART_DIRECTORY).exists()
     assert adopt(finishing.run_directory, DirectoryRemote(root / "empty-mirror")) is False
     push(second.run_directory, mirror_b)
