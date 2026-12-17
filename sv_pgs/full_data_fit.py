@@ -57,7 +57,7 @@ from sv_pgs.phase_timer import TimedOracle, part, timing
 from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, swept_bytes
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
-from sv_pgs.prior_average import VALUE_SPACINGS, expected_heritability, heritability_prior, variance_walk
+from sv_pgs.prior_average import ACTING_SHARES, VALUE_SPACINGS, acting_law, expected_heritability, heritability_prior, variance_walk
 from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
@@ -2202,6 +2202,28 @@ def fit_empirical_bayes(
 
     fixed_points._check_residuals(range(gaussian.model_count), returned=True)
 
+    kept_peaks: dict[str, tuple[_Peak, list[str]]] = {}
+
+    def acting_peak(acting: float, averaged: Sequence[int]) -> tuple[_Peak, list[str]]:
+        allowance[:], allowance_spent[:] = EB_PASSES, False
+        log_noise = float(np.log(LOGISTIC_VARIANCE if binary.any() else fixed_points.noise[averaged[0]]))
+        law, oracle = acting_law(prior, acting, log_noise), oracle_on(prior, noise, None, model_sites)
+        solved = oracle._solved([replace(law) for _model in range(gaussian.model_count)], averaged)
+        oracle._panel_grams.clear()
+        return _Peak(
+            f"{acting:.3g} acting", [law] * gaussian.model_count,
+            [_Held(_Component.of(oracle, fixed_points, model), 1, folder) if model in solved else None for model in range(gaussian.model_count)], oracle.sites, highest=False,
+        ), [f"model {model}: no fixed point with {acting:.3g} of its effects acting, and the average over its priors is without that" for model in averaged if model not in solved]
+
+    def variance_peak(averaged: Sequence[int]) -> tuple[_Peak | None, list[str]]:
+        # The place of one variance has the sweeps of a fit of its own.
+        allowance[:], allowance_spent[:] = EB_PASSES, False
+        try:
+            place, places = one_variance(prior)
+        except FloatingPointError as error:
+            return None, [f"model {model}: the average over its priors is without one variance for every effect: {error}" for model in averaged]
+        return _Peak("one variance", places, [_Held(_Component.of(place, fixed_points, model), 1, folder) for model in range(gaussian.model_count)], place.sites), []
+
     def search(models: Sequence[int]) -> FullDataFit:
         started, read = time.perf_counter(), gaussian.count.passes
         mixture = _mode_mixture(
@@ -2210,18 +2232,21 @@ def fit_empirical_bayes(
         )
         searched, before, read = time.perf_counter(), read, gaussian.count.passes
         timing("mode_search", searched - started, models=len(models), reads=read - before, reads_before=before)
-        averaged, without = [model for model in models if binary[model]], []
+        averaged, without = list(models) if ARM.laws else [], []
         if averaged:
-            # The place of one variance has the sweeps of a fit of its own.
-            allowance[:], allowance_spent[:] = EB_PASSES, False
             peaks = [_Peak("fitted", hyperparameters, [average.priors[0].held for average in mixture.averages], fixed_points.sites)]
-            try:
-                place, places = one_variance(prior)
-            except FloatingPointError as error:
-                without = [f"model {model}: the average over its priors is without one variance for every effect: {error}" for model in averaged]
-            else:
-                peaks.append(_Peak("one variance", places, [_Held(_Component.of(place, fixed_points, model), 1, folder) for model in range(gaussian.model_count)], place.sites))
-                del place
+            # A share of less than one effect is a law of no effect, which every other one's average holds already.
+            wanted = {"one variance": lambda: variance_peak(averaged)}
+            if ARM.laws > 2:
+                wanted |= {f"{acting:.3g} acting": lambda acting=acting: acting_peak(acting, averaged) for acting in ACTING_SHARES if acting * prior.variant_count >= 1.0}
+            for name, make in wanted.items():
+                if name not in kept_peaks:
+                    began = time.perf_counter()
+                    kept_peaks[name] = make()
+                    PEAK_SECONDS[name] = time.perf_counter() - began
+                peak, lost = kept_peaks[name]
+                peaks += [] if peak is None else [peak]
+                without += lost
             mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks, own_prior)
             timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
         return _searched_fit(
@@ -2331,6 +2356,19 @@ def _ridge_mean(
     mean, _variance = member_moments(ties, precision, shift, group_mean, np.zeros_like(group_mean))
     return mean
 
+
+class Arm(NamedTuple):
+    """One way to average a fit over priors: its orders dealt out over the ``LEVELS``; its number of ``laws``, each averaged over a factor on its variances (none, the fitted
+    one and one variance for every effect, or five more under which a share acts); whether the ``fitted`` one is among them; and whether they are weighed with T."""
+
+    levels: bool = False
+    laws: int = 0
+    fitted: bool = True
+    linked: bool = False
+
+
+ARM = Arm(levels=True)
+PEAK_SECONDS: dict[str, float] = {}
 
 MODE_ORDERS = 16
 """The random member orders a mode search tries beside the main fixed point and the ridge start. With weights per place, the r2 of 240 small simulated
@@ -2479,7 +2517,7 @@ def _mode_mixture(
     searching = np.flatnonzero(chosen).tolist()
     most = 1 + (0 if start is None else len(start.means)) + bool(moments) + orders
     held, resolution = [{0.0: _Held(_Component.of(main, main, model), most if chosen[model] else 1, folder)} for model in range(count)], 4.0 / draw_count
-    levels = LEVELS if all(model_sites is None for model_sites in main.sites) else LEVELS[:1]
+    levels = LEVELS if ARM.levels else LEVELS[:1]
     unresolved = np.zeros(count, dtype=np.int64)
 
     def solved(oracle: "_FullDataMeanField", models: Sequence[int]) -> tuple[dict[int, _Component], I64Array]:
@@ -2590,20 +2628,29 @@ def _over_levels(main: "_FullDataMeanField", model: int, coefficients: F64Array,
     if len(held) == 1:
         return [_Prior(coefficients, level, 1.0, own) for level, own in held.items()]
     source, tolerance, masses = main.gaussian.source, 0.5 / main.draw_count, []
-    links = cohort_links(source, main.pieces, main.ties.group, main.group_squares[:, model], main.sample_count - int(main.covariate_rank[model]))
-    weights = np.asarray(main.weights[:, model])
+    left_out = _left_out(main, model, coefficients)
     with source.apart():
         for level, own in held.items():
             evidence = np.full(len(own.components), -np.inf)
             for index in set(own.ended):
-                shift, omega = own.shift[index], own.omega[index]
-                variance, = main._law_moments(coefficients, omega, shift, ("variance",), _at_level(main.prior, level))
-                linked = linked_effects(links, variance * omega, weights, tolerance)
-                evidence[index] = own.components[index].elbo + (0.0 if linked.negative else linked.term)
+                evidence[index] = own.components[index].elbo + left_out(own.components[index], level)
             masses.append(float(np.logaddexp.reduce(evidence[own.ended]) - np.log(len(own.ended))) if own.ended else -np.inf)
     chosen, shares = _held_shares(np.array(masses), tolerance)
     levels = list(held)
     return [_Prior(coefficients, levels[index], float(share), held[levels[index]]) for index, share in zip(chosen, shares)]
+
+
+def _left_out(main: "_FullDataMeanField", model: int, coefficients: F64Array) -> Callable[[_Component, float], float]:
+    """T of a solution at a level of the prior with these ``coefficients``, zero at a saddle (``_over_levels``)."""
+    links = cohort_links(main.gaussian.source, main.pieces, main.ties.group, main.group_squares[:, model], main.sample_count - int(main.covariate_rank[model]))
+    weights = np.asarray(main.weights[:, model])
+
+    def term(point: _Component, level: float) -> float:
+        variance, = main._law_moments(coefficients, point.omega, point.shift, ("variance",), _at_level(main.prior, level))
+        linked = linked_effects(links, variance * point.omega, weights, 0.5 / main.draw_count)
+        return 0.0 if linked.negative else linked.term
+
+    return term
 
 
 def _held_shares(masses: F64Array, tolerance: float) -> tuple[I64Array, F64Array]:
@@ -2743,13 +2790,21 @@ def _over_variances(
     lattice = np.asarray(prior.log_variance_grid, dtype=np.float64)
     step = VALUE_SPACINGS * float(lattice[1] - lattice[0])
     refused: list[str] = []
-    ranked = sorted(held.components, key=lambda point: -point.elbo)
+    left_out, known = _left_out(main, model, given.coefficients) if ARM.linked else (lambda _point, _at: 0.0), {}
+
+    def evidence(point: _Component, at: float) -> float:
+        if (id(point), at) not in known:
+            with main.gaussian.source.apart():
+                known[id(point), at] = point, point.elbo + left_out(point, at)
+        return known[id(point), at][1]
+
+    ranked = sorted(held.components, key=lambda point: -evidence(point, 0.0))
     penalty = -main._less_penalty(0.0, given.log_smoothing, given.coefficients)
     own = prior if own_prior is None else on_records(prior, records_of(own_prior), own_prior.log_variance_offset)
     expected = expected_heritability(own, given.coefficients)
 
     def odds(at: float) -> float:
-        return expected(at - float(np.log(LOGISTIC_VARIANCE)))
+        return expected(at - float(np.log(main.noise[model] if main.sites[model] is None else LOGISTIC_VARIANCE)))
 
     def oracle_at(point: _Component) -> "_FullDataMeanField":
         start = np.zeros((prior.variant_count, main.model_count))
@@ -2780,7 +2835,7 @@ def _over_variances(
     while heritability_prior(odds(first)) <= tolerance:
         first += step
     highest = float(np.max(_log_sum_exp(class_log_density(prior, given.coefficients) + lattice, axis=1)))
-    walk = variance_walk((ranked[0].elbo - penalty, odds(0.0)), min(float(lattice[0]) - highest, -step), first, step, tolerance)
+    walk = variance_walk((evidence(ranked[0], 0.0) - penalty, odds(0.0)), min(float(lattice[0]) - highest, -step), first, step, tolerance)
     solved: dict[float, _Held] = {0.0: held}
     oracle, at = oracle_at(ranked[0]), next(walk)
     while True:
@@ -2788,7 +2843,7 @@ def _over_variances(
         if point is not None:
             solved[at] = _Held(point, len(ranked), held.folder)
         try:
-            at = walk.send(None if point is None else (point.elbo - penalty, odds(at)))
+            at = walk.send(None if point is None else (evidence(point, at) - penalty, odds(at)))
         except StopIteration as ended:
             masses = ended.value
             break
@@ -2797,10 +2852,10 @@ def _over_variances(
     del oracle
     total = np.logaddexp.reduce(list(masses.values()))
     kept = sorted((at for at in masses if at != 0.0 and masses[at] - total > np.log(tolerance)), key=lambda at: (at > 0.0, abs(at)))
-    best = {0.0: ranked[0].elbo} | {at: solved[at].components[0].elbo for at in kept}
+    best = {0.0: evidence(ranked[0], 0.0)} | {at: evidence(solved[at].components[0], at) for at in kept}
     # The other modes at the same variances: an average with one mode there would lean on it.
     for other in ranked[1:]:
-        if other.elbo - best[0.0] <= np.log(tolerance) or not kept:
+        if evidence(other, 0.0) - best[0.0] <= np.log(tolerance) or not kept:
             continue
         oracle = oracle_at(other)
         for at in kept:
@@ -2810,7 +2865,7 @@ def _over_variances(
         oracle._panel_grams.clear()
         del oracle
     return [
-        _Prior(given.coefficients, at, masses[at] + float(np.logaddexp.reduce([point.elbo - best[at] for point in solved[at].components])), solved[at])
+        _Prior(given.coefficients, at, masses[at] + float(np.logaddexp.reduce([evidence(point, at) - best[at] for point in solved[at].components])), solved[at])
         for at in (0.0, *kept)
     ], refused
 
@@ -2820,8 +2875,9 @@ class _Peak(NamedTuple):
 
     name: str
     given: Sequence[MixtureHyperparameters]
-    held: Sequence[_Held]
+    held: Sequence[_Held | None]
     sites: Sequence[BernoulliSites | None]
+    highest: bool = True
 
 
 def _average_priors(
@@ -2843,8 +2899,10 @@ def _average_priors(
         owner: list[int] = []
         for index, peak in enumerate(peaks):
             # A peak's average can't be above its highest value: one far below what is there already isn't asked for.
+            if peak.held[model] is None or (index == 0 and not ARM.fitted):
+                continue
             best = max(point.elbo for point in peak.held[model].components)
-            if parts and best - np.logaddexp.reduce([part.share for part in parts]) <= np.log(tolerance):
+            if peak.highest and not ARM.linked and parts and best - np.logaddexp.reduce([part.share for part in parts]) <= np.log(tolerance):
                 continue
             averaged, refused = _over_variances(main, statistics, seed, model, peak.given[model], peak.held[model], peak.sites, own_prior)
             unresolved[model] += len(refused)

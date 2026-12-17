@@ -19,7 +19,9 @@ from sv_pgs.full_data_fit import (
     moment_starts, stage0_lattice,
 )
 from sv_pgs.model_acceptance import SIZE_OPEN
-from sv_pgs.prior_average import VALUE_SPACINGS, _prior_masses, expected_heritability, heritability_prior, variance_walk
+from sv_pgs.prior_average import (
+    ACTING_SHARES, HERITABILITY_MEDIAN_ODDS, VALUE_SPACINGS, _prior_masses, acting_law, expected_heritability, heritability_prior, variance_walk,
+)
 from sv_pgs.prior_search import fit_place
 from sv_pgs.scale_mixture import class_log_density, initial_hyperparameters, log_normal_hyperparameters, log_scale, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -359,6 +361,20 @@ def test_a_whole_yes_no_fit_averages_both_peaks_and_names_one_without_a_fixed_po
     oracle_of, statistics, prior = _yes_no_traits(tmp_path)
     main = oracle_of([0, 1])
     fit = fit_empirical_bayes(gaussian=main.gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=main.sites, mode_orders=1)
+    peaks: list[_Peak] = []
+
+    def kept(*given):
+        peaks[:] = given[-1]
+        return _average_priors(*given)
+
+    monkeypatch.setattr(full_data_fit, "_average_priors", kept)
+    monkeypatch.setattr(full_data_fit, "ACTING_SHARES", (0.2,))
+    more = fit.search([0, 1])
+    assert [peak.name for peak in peaks] == ["fitted", "one variance", "0.2 acting"]
+    assert all(held is not None and np.isfinite(held.components[0].elbo) for held in peaks[-1].held)
+    assert np.all(np.isfinite(more.member_mean))
+    # The two that every average has, by themselves.
+    monkeypatch.setattr(full_data_fit, "ACTING_SHARES", ())
     whole = fit.search([0, 1])
 
     def without(*_arguments):
@@ -373,3 +389,19 @@ def test_a_whole_yes_no_fit_averages_both_peaks_and_names_one_without_a_fixed_po
         note = f"model {model}: the average over its priors is without one variance for every effect"
         assert not any(line.startswith(note) for line in whole.certificate.refusals)
         assert any(line.startswith(note) for line in alone.certificate.refusals)
+
+
+def test_a_law_with_a_share_acting_expects_the_median_heritability() -> None:
+    prior = scale_mixture_prior(
+        class_index=np.zeros(4000, dtype=np.int64), log_variance_offset=np.zeros(4000), annotation_design=np.zeros((4000, 0)), annotation_groups=(),
+        nodes=np.arange(-20.0, 4.0, 0.5), floor=-20.0, top=4.0,
+    )
+    for acting in ACTING_SHARES:
+        if acting * prior.variant_count < 1.0:
+            continue
+        law = acting_law(prior, acting, float(np.log(LOGISTIC_VARIANCE)))
+        density = np.exp(class_log_density(prior, law.coefficients))[0]
+        # Their variance lies far above the lattice's lower end, so the two parts don't overlap.
+        np.testing.assert_allclose([density[0], density[1:].sum()], [1.0 - acting, acting], rtol=1e-9)
+        found = expected_heritability(prior, law.coefficients)(-float(np.log(LOGISTIC_VARIANCE)))
+        assert abs(found - np.log(HERITABILITY_MEDIAN_ODDS)) < 0.5, (acting, found)
