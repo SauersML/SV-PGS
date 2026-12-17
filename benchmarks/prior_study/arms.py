@@ -162,10 +162,7 @@ def given_prior(prior, starts, oracle, _working_bytes, tolerance, _courses) -> l
 def best_gaussian(moments, prior, starts, oracle, working_bytes, tolerance, _courses) -> list[OuterFit]:
     """Each model's one Gaussian variance at the ELBO's maximum over the lattice, by golden sections, all models at once.
     The search begins below ``moments``, the log variances of the engine's moment estimates, and goes above only where the
-    ELBO still rises: at a variance far too large one mean-field solve takes hundreds of sweeps.
-    A start that is a density already is kept."""
-    if any(np.any(start.coefficients) for start in starts):
-        return given_prior(prior, starts, oracle, working_bytes, tolerance, _courses)
+    ELBO still rises: at a variance far too large one mean-field solve takes hundreds of sweeps."""
     nodes = np.asarray(prior.log_variance_grid)
 
     def at(level: np.ndarray) -> list[MixtureHyperparameters]:
@@ -296,7 +293,7 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
 
 
 @contextlib.contextmanager
-def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, near: float | None = None) -> Iterator[None]:
+def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | None = None) -> Iterator[None]:
     """The engine with ``arm``'s prior in place of the production one. ``near``: the summed prior variance of ``full_near_start``."""
     if arm == "full":
         yield
@@ -311,7 +308,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, ne
             yield
         return
     members: dict[str, np.ndarray] = {}
-    production_fit, production_moments = stage2_wiring.fit_empirical_bayes, full_data_fit.moment_starts
+    production_moments = full_data_fit.moment_starts
 
     def keep_variance(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
         members["log_variance"] = log_genotype_variance
@@ -352,13 +349,10 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, ne
             annotation_groups=(), nodes=nodes, floor=floor, top=top,
         )
 
-    def fit_given(**arguments):
-        prior = arguments["prior"]
+    def given(prior: ScaleMixturePrior, _mean_variance: float) -> MixtureHyperparameters:
         if arm == "oracle":
-            start = density_hyperparameters(prior, members["weights"])
-        else:
-            start = MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
-        return production_fit(**{"starts": [start] * models, **arguments})
+            return density_hyperparameters(prior, members["weights"])
+        return MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
 
     def keep_moments(*arguments):
         found = production_moments(*arguments)
@@ -369,7 +363,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, ne
         return given_prior(*arguments) if arm == "oracle" else best_gaussian(members["moments"], *arguments)
 
     with (
-        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_empirical_bayes=fit_given),
+        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior), begun_at(given),
         replaced(full_data_fit, moment_starts=keep_moments, _timed_hyperparameters=learn),
     ):
         yield
@@ -548,7 +542,7 @@ def learning_watched() -> Iterator[list[Stage]]:
     stages: list[Stage] = []
     tried: dict[int, set[str]] = {}
     learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_empirical_bayes
-    keep_start, take_better = full_data_fit._FullDataMeanField.keep_start, full_data_fit._FullDataMeanField.take_better
+    restore_best, take_better = full_data_fit._FullDataMeanField.restore_best, full_data_fit._FullDataMeanField.take_better
 
     def searched(prior, *arguments, held_edges=frozenset(), **options) -> HyperStep:
         caller = sys._getframe(2).f_locals  # the outer loop's ``plan(model)`` or its search of one model, past the wrapper of ``replaced``
@@ -566,10 +560,10 @@ def learning_watched() -> Iterator[list[Stage]]:
         stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried, [float(bound) for bound in oracle.elbo], evidence))
         return fits
 
-    def started_better(oracle, fits, tolerance) -> list[OuterFit]:
-        kept = keep_start(oracle, fits, tolerance)
-        for model in np.flatnonzero(oracle.kept_start) if stages else ():
-            stages[-1].evidence[model] = float(oracle.best[model][0].elbo)
+    def back_at_best(oracle, fits, tolerance) -> list[OuterFit]:
+        kept = restore_best(oracle, fits, tolerance)
+        for model in np.flatnonzero(oracle.restored) if stages else ():
+            stages[-1].evidence[model] = float(oracle.ended_at(model, kept[model], tolerance))
         return kept
 
     def one_of_two(oracle, other, fits, others, tolerance):
@@ -588,7 +582,7 @@ def learning_watched() -> Iterator[list[Stage]]:
 
     with (
         replaced(full_data_fit, required=False, _timed_hyperparameters=watched), replaced(scale_mixture_ep, required=False, hyper_step=searched),
-        replaced(stage2_wiring, required=False, fit_empirical_bayes=begun), replaced(full_data_fit._FullDataMeanField, required=False, keep_start=started_better),
+        replaced(stage2_wiring, required=False, fit_empirical_bayes=begun), replaced(full_data_fit._FullDataMeanField, required=False, restore_best=back_at_best),
         replaced(full_data_fit._FullDataMeanField, required=False, take_better=one_of_two),
     ):
         yield stages
@@ -628,7 +622,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
         store = write_store(work / "store", cohort, classes, annotations)
         (work / "fit").mkdir()
         started = time.time()
-        with store, arm_prior(arm, truth, cohort.quality, len(folders), near), learning_watched() as stages, replaced(stage2_wiring, required=False, scoring_models=capture):
+        with store, arm_prior(arm, truth, cohort.quality, near), learning_watched() as stages, replaced(stage2_wiring, required=False, scoring_models=capture):
             fitted = stage2_wiring.fit_models(
                 store=store, store_columns=np.arange(cohort.training.size), covariates=covariates,
                 covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,

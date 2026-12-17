@@ -346,7 +346,7 @@ def true_relation(weights: np.ndarray, group: np.ndarray, variances: np.ndarray)
     """The package with this prior given and nothing learned (``prior_study.arms``' arm ``oracle``)."""
     from benchmarks.prior_study.arms import arm_prior
 
-    with arm_prior("oracle", as_truth(weights, group, variances), np.ones(group.size), 1):
+    with arm_prior("oracle", as_truth(weights, group, variances), np.ones(group.size)):
         yield
 
 

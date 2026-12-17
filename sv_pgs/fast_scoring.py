@@ -37,7 +37,7 @@ from sv_pgs.compute_budget import ComputeBudget, _cupy_device_context, _try_impo
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS
 from sv_pgs.draw_laws import ProductMixtureDraws
-from sv_pgs.memory_broker import HOST, broker_for, device_pool
+from sv_pgs.memory_broker import HOST, begin, broker_for, device_pool
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader, finish
 
@@ -305,7 +305,7 @@ def _add_on_host(blocks: Iterator[tuple[F64Array, U8Array]], sums: F64Array, poo
     samples = sums.shape[1]
     panels = [(low * _TILE_SAMPLES, min(high * _TILE_SAMPLES, samples)) for low, high in _parts(0, -(-samples // _TILE_SAMPLES), workers)]
     for weights, codes in blocks:
-        for panel in [pool.submit(_add_products, codes, weights, sums, start, stop) for start, stop in panels]:
+        for panel in [begin(pool, _add_products, codes, weights, sums, start, stop) for start, stop in panels]:
             panel.result()
 
 

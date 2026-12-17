@@ -70,7 +70,7 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     assert point is not None
     assert oracle.noise[0] == 1.0 and oracle.reweights >= 1
     final = oracle.sites[0]
-    _updated, _correction, gain = final.updated(*oracle._predictor_moments(0))
+    _updated, _correction, gain = final.updated(*oracle._predictor_moments(0)[:2])
     # The certificate counts at least the next update's gain, and more where the objective bends less than its sites.
     assert gain - 1e-12 <= oracle.noise_gain[0] <= 0.5 / DRAWS
     rows = final.training
@@ -81,7 +81,7 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     effects = oracle.mean[:, 0]
     alpha = np.linalg.solve(gram, c.T @ (weights * (final.response[rows] - x @ effects)))
     oblique = x - c @ np.linalg.solve(gram, c.T @ (weights[:, None] * x))
-    mean, variance = oracle._predictor_moments(0)
+    mean, variance, _fitted = oracle._predictor_moments(0)
     assert np.allclose(mean[rows], c @ alpha + x @ effects, atol=1e-8)
     expected = (oblique**2) @ oracle.variance[:, 0] + np.einsum("ij,jk,ik->i", c, np.linalg.inv(gram), c)
     assert np.allclose(variance[rows], expected, rtol=1e-8, atol=1e-12)
@@ -111,6 +111,27 @@ def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: P
     apart = main._move_square(move, main._predictor(main.residual[0], 0) - other._predictor(other.residual[0], 0), 0)
     assert gaussian.count.passes == before
     np.testing.assert_allclose(apart, dense, rtol=1e-8)
+
+
+@pytest.mark.parametrize("size", [2.0, 30.0])
+def test_new_sites_give_the_residual_of_the_means_without_a_read(tmp_path: Path, size: float) -> None:
+    """Also from sites whose predictors are so far on the wrong side that the residual at them holds no digits of X m."""
+    *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
+    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    generator, rows = np.random.default_rng(7), sites.training
+    oracle.mean[:, 0] = generator.normal(scale=0.1, size=oracle.mean.shape[0])
+    far = BernoulliSites.at(sites.labels, rows, generator.normal(scale=size, size=SAMPLES), generator.random(SAMPLES))
+    oracle._move_sites(0, far)
+    oracle.residual[0] = oracle._sample_residuals([0])[0]
+    mean, _variance, fitted = oracle._predictor_moments(0)
+    plain, own = standardized[rows] @ oracle.mean[:, 0], covariates[rows]
+    alpha = np.linalg.solve(own.T @ (far.weights[rows, None] * own), own.T @ (far.pull[rows] - far.weights[rows] * plain))
+    np.testing.assert_allclose(mean[rows], plain + own @ alpha, rtol=0.0, atol=1e-9 * np.max(np.abs(mean)))
+    before = [label for label, _columns in gaussian.count.records].count("residual")
+    oracle._reweight(0, sites, fitted)
+    assert [label for label, _columns in gaussian.count.records].count("residual") == before
+    residual = oracle._sample_residuals([0])[0]
+    np.testing.assert_allclose(oracle.residual[0], residual, rtol=0.0, atol=1e-13 * np.linalg.norm(residual))
 
 
 @pytest.mark.parametrize("apart", [1e-2, 1e-5])

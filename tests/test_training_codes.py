@@ -237,7 +237,7 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
         return read_codes(self, *arguments, **keywords)
 
     monkeypatch.setattr(dosage_store.DosageStore, "read_codes", counted)
-    statistics_of = stage2_wiring.compute_genotype_statistics
+    statistics_of = stage2_wiring.compute_product_statistics
     group_fit = stage2_wiring._fit_group
 
     def stage0(*arguments, **keywords):
@@ -252,7 +252,7 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
         finally:
             phase[0] = "after"
 
-    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", stage0)
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", stage0)
     monkeypatch.setattr(stage2_wiring, "_fit_group", fit_group)
 
     def no_room(*_arguments: object) -> TrainingCodes:

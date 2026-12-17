@@ -124,7 +124,7 @@ from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.condensed_records import condense
 from sv_pgs.host_kernels import _block_side, product as dense_product, row_kernel
-from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool, grantable, to_host
+from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, HOST_PIECE_BYTES, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.progress import log
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -849,10 +849,9 @@ def prior_second_moment(prior: ScaleMixturePrior, hyperparameters: MixtureHyperp
 
 
 def _row_chunks(rows: I64Array, grid_size: int, working_bytes: int) -> Iterator[I64Array]:
-    """Pieces of ``rows`` whose (rows x K) float64 intermediates (``_ROW_INTERMEDIATES`` of them) fit ``working_bytes``."""
-    if working_bytes <= 0:
-        raise ValueError("working_bytes must be positive")
-    chunk = max(1, int(working_bytes) // (_ROW_INTERMEDIATES * np.dtype(np.float64).itemsize * max(grid_size, 1)))
+    """Pieces of ``rows`` whose (rows x K) float64 intermediates (``_ROW_INTERMEDIATES`` of them) are one piece of a sum
+    (``memory_broker.piece_rows``)."""
+    chunk = piece_rows(_DEVICE.get(), _ROW_INTERMEDIATES * np.dtype(np.float64).itemsize * max(grid_size, 1), rows.shape[0], working_bytes)
     for start in range(0, rows.shape[0], chunk):
         yield rows[start : start + chunk]
 
@@ -1030,35 +1029,8 @@ _PASSES_LEFT: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
 
 
 def _device_room(working_bytes: int) -> int:
-    """The bytes a pass may allocate on the fit's device without evicting a cache (``grantable``). Each pass asks again;
-    a refused piece halves."""
-    return max(1, grantable(_DEVICE.get(), working_bytes, evicting=False))
-
-
-def _kernel_pieces() -> Callable:
-    """One pass's kernel chunks, halved after a refusal down to one row, with that limit on every later chunk.
-    A failed formation's arrays leave with its frame before another piece is formed."""
-    limit = None
-
-    def pieces(class_position, rows, form):
-        nonlocal limit
-        start = 0
-        while start < rows.shape[0]:
-            size = rows.shape[0] - start if limit is None else min(limit, rows.shape[0] - start)
-            piece = rows[start:start + size]
-            try:
-                formed = form(piece)
-            except MemoryError:
-                if size == 1:
-                    raise
-                limit = (size + 1) // 2
-                log(f"a kernel chunk of {size} rows was refused; chunks of {limit} rows from here in this pass")
-                continue
-            yield class_position, piece, formed
-            del formed
-            start += size
-
-    return pieces
+    """The bytes that may be held on the fit's device beside a pass's own without evicting a cache (``grantable``)."""
+    return grantable(_DEVICE.get(), working_bytes, evicting=False)
 
 
 @contextlib.contextmanager
@@ -1123,8 +1095,8 @@ def _kernel_chunks(
 ) -> Iterator[tuple[int, I64Array, _KernelRows]]:
     """(class, rows, kernel rows) over every chunk of every class. Within a hyper step, while the cavity, the log scales,
     the lattice and the chunks are the ones they were formed for (a hyper step holds its cavity, and without an
-    annotation design the log scales too), later passes reuse the rows: held only where each class is one chunk and the
-    held rows fit in ``working_bytes`` beside a pass's own (twice their size), so holding them stays inside the budget."""
+    annotation design the log scales too), later passes reuse the rows: held only where they fit in ``working_bytes``
+    beside a pass's own (twice their size), so holding them stays inside the budget. Held or not, the chunks are the same."""
     cache = _STEP_CACHE.get()
     held = None if cache is None else cache.get("rows")
     if (
@@ -1138,7 +1110,7 @@ def _kernel_chunks(
     held = None
     # Without a scale design the records are few (``_condensed``), and every reader of their rows works on the host.
     budget, xp = (_device_room(working_bytes), _DEVICE.get()) if prior.scale_size else (working_bytes, np)
-    chunks = [list(_row_chunks(class_rows, prior.grid_size, budget)) for class_rows in prior.class_rows]
+    chunks = [list(_row_chunks(class_rows, prior.grid_size, grantable(xp, working_bytes))) for class_rows in prior.class_rows]
 
     def form(rows: I64Array) -> _KernelRows:
         # On the fit's device (``device_scope``): the rows' kernel and every per-node quantity live there, and each
@@ -1147,11 +1119,10 @@ def _kernel_chunks(
             xp.asarray(scales[rows]), xp.asarray(prior.log_variance_grid), xp.asarray(cavity.precision[rows]), xp.asarray(cavity.shift[rows])
         )
 
-    # Decide before allocating: even one chunk per class can exceed the budget when several classes are live together.
-    # Reserve a second copy for the pass.
+    # Decided before allocating, with a second copy for the pass.
     held_bytes = _HELD_ARRAYS_PER_ROW_SET * prior.grid_size * scales.dtype.itemsize * sum(rows.size for rows in prior.class_rows)
     key_bytes = scales.nbytes + cavity.precision.nbytes + cavity.shift.nbytes
-    if cache is not None and all(len(pieces) <= 1 for pieces in chunks) and 2 * held_bytes + key_bytes <= budget:
+    if cache is not None and 2 * held_bytes + key_bytes <= budget:
         try:
             formed = [(class_position, rows, form(rows)) for class_position, pieces in enumerate(chunks) for rows in pieces]
         except MemoryError:
@@ -1164,10 +1135,9 @@ def _kernel_chunks(
             )
             yield from formed
             return
-    pieces_of = _kernel_pieces()
     for class_position, pieces in enumerate(chunks):
         for rows in pieces:
-            yield from pieces_of(class_position, rows, form)
+            yield class_position, rows, form(rows)
 
 
 def _condensed(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity) -> tuple[ScaleMixturePrior, Cavity, F64Array]:
@@ -1405,7 +1375,7 @@ def _host_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Ca
     """``_data_objective`` on the host by one fused pass per row (``_objective_rows``) where the log scales move with
     x (an annotation scale design): the held kernel rows (``_kernel_chunks``) are keyed by the scales, so every
     evaluation inside a maximization formed them afresh, 13.5% of an annotated fit plus the derivatives' 14%
-    [real, ENSG00000105612.9]. Chunks' D and G are (rows x (K + 1)), sized by ``working_bytes``, and the Grams are
+    [real, ENSG00000105612.9]. Chunks' D and G are (rows x (K + 1)), one piece each (``memory_broker.piece_rows``), and the Grams are
     BLAS products, as the device kernel's (``engine_kernels.objective_statistics``); so is the rounding bound."""
     grid_size = prior.grid_size
     scale_size = prior.scale_size
@@ -1419,7 +1389,7 @@ def _host_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Ca
     value = magnitude = 0.0
     # Per row: D and G (K + 1 each), the design row and its curvature-scaled copy, and the two outputs.
     row_bytes = np.dtype(np.float64).itemsize * (2 * (grid_size + 1) + 2 * scale_size + 2)
-    chunk = max(1, int(working_bytes) // row_bytes)
+    chunk = piece_rows(np, row_bytes, max(rows.shape[0] for rows in prior.class_rows), working_bytes)
     for class_position, class_rows in enumerate(prior.class_rows):
         mass = density[class_position]
         summed = np.zeros(grid_size)
@@ -1470,6 +1440,8 @@ def _spend_pass() -> None:
         left[0] -= 1
         if left[0] < 0:
             raise PlanTooLong(f"its plan took {PLAN_PASSES} passes over the records (``scale_mixture_ep.PLAN_PASSES``)")
+        if left[0] % (PLAN_PASSES // 10) == 0:
+            log(f"eb plan: {PLAN_PASSES - left[0]:,} of at most {PLAN_PASSES:,} passes over the records")
 
 
 def _data_objective(
@@ -1489,7 +1461,7 @@ def _data_objective(
         class_rows, scales, precision, shift, scale_design = _device_inputs(prior, log_scale(prior, coefficients), cavity)
         value, gradient, hessian, magnitude = engine_kernels.objective_statistics(
             array_module, class_rows, class_log_density(prior, coefficients), scales, prior.log_variance_grid, precision, shift,
-            scale_design, working_bytes,
+            scale_design,
         )
         # The device kernel returns the terms' sizes, not their pieces: the bound is the summation lemma's on K-term
         # log-sum-exps and p terms, (K + 1 + p) eps of the sizes.
@@ -2542,15 +2514,15 @@ def _moving_line_sum(
 ) -> F64Array:
     """sum_j log Z_j(t_s) over rows whose log scale moves along the line, per step (``_lines``): on the fit's device
     the fused tilted kernel (``engine_kernels.tilted_moments``) over (row, step) pairs, each step its own class
-    density row; on the host ``_moving_line_rows``. Rows go in chunks whose rows x steps outputs fit
-    ``working_bytes``."""
+    density row; on the host ``_moving_line_rows``. Rows go in chunks whose rows x steps outputs are one piece
+    (``memory_broker.piece_rows``)."""
     count = steps.shape[0]
     rows = log_scale_rows.shape[0]
     xp = _DEVICE.get() if array_module is None else array_module
     budget = grantable(xp, working_bytes)
     # Per row and step: the device's inputs, its copies of them (``engine_kernels.tilted_moments``) and three outputs
     # (the host's one output is less).
-    chunk = max(1, budget // (max(count, 1) * (2 * engine_kernels._tilted_row_bytes() + 3 * np.dtype(np.float64).itemsize)))
+    chunk = piece_rows(xp, max(count, 1) * (2 * engine_kernels._tilted_row_bytes() + 3 * np.dtype(np.float64).itemsize), rows, budget)
     total = np.zeros(count)
     for start in range(0, rows, chunk):
         stop = min(start + chunk, rows)
@@ -2761,21 +2733,18 @@ def _lines(
     held: dict[bytes, list] = {}
 
     def fixed_chunks(key: bytes, fixed: list[I64Array], class_position: int):
-        # Held where two row sets (the held one and a pass's own) fit the device's budget; otherwise each pass forms
-        # them chunk by chunk.
+        # Held where two row sets (the held one and a pass's own) fit the device's room when the lines were made; otherwise each pass
+        # forms them chunk by chunk.
         if key not in held:
             held_bytes = 2 * prior.grid_size * np.dtype(np.float64).itemsize * sum(int(rows.shape[0]) for rows in fixed)
-            held[key] = [[form(rows) for rows in _row_chunks(still, prior.grid_size, budget)] for still in fixed] if 2 * held_bytes <= budget else None
+            held[key] = [[form(rows) for rows in _row_chunks(still, prior.grid_size, grantable(xp, working_bytes))] for still in fixed] if 2 * held_bytes <= budget else None
         if held[key] is not None:
             yield from held[key][class_position]
             return
-        for rows in _row_chunks(fixed[class_position], prior.grid_size, budget):
+        for rows in _row_chunks(fixed[class_position], prior.grid_size, grantable(xp, working_bytes)):
             yield form(rows)
 
     def values(requests: dict[int, F64Array]) -> dict[int, F64Array]:
-        # Each pass sized to the device's room as it is now, not as it was when the lines were made.
-        nonlocal budget
-        budget = _device_room(working_bytes)
         steps_of = {column: np.asarray(steps, dtype=np.float64) for column, steps in requests.items()}
         log_density_of = {}
         totals = {}
@@ -2822,23 +2791,11 @@ def _lines(
                 device_density = xp.asarray(class_density)
                 summed = np.zeros(class_density.shape[0])
                 for rows, peak, exponentials, kernel_rows in fixed_chunks(key, fixed, class_position):
-                    # The rows x steps products and their logs, in pieces of rows that fit the budget.
-                    piece = max(1, budget // (3 * np.dtype(np.float64).itemsize * max(class_density.shape[0], 1)))
-                    start = 0
-                    while start < rows.shape[0]:
-                        stop = min(start + piece, rows.shape[0])
-                        try:
-                            addends = piece_sums(exponentials, peak, kernel_rows, scaled, device_density, density_peak, start, stop)
-                        except MemoryError:
-                            # Refused though sized to the room (the room fell since): halved, down to one row.
-                            if stop - start == 1:
-                                raise
-                            piece = max(1, (stop - start) // 2)
-                            log(f"a line piece of {stop - start} rows was refused; pieces of {piece} rows from here")
-                            continue
-                        for addend in addends:
+                    # The rows x steps products and their logs.
+                    piece = piece_rows(xp, 3 * np.dtype(np.float64).itemsize * max(class_density.shape[0], 1), rows.shape[0], grantable(xp, working_bytes))
+                    for start in range(0, rows.shape[0], piece):
+                        for addend in piece_sums(exponentials, peak, kernel_rows, scaled, device_density, density_peak, start, min(start + piece, rows.shape[0])):
                             summed += addend
-                        start = stop
                     summed += rows.shape[0] * density_peak
                 for position, column in enumerate(columns):
                     totals[column] += summed[bounds[position] : bounds[position + 1]]
@@ -2987,16 +2944,11 @@ def _line_log_integrals(
                 pieces_high.append(cuts[1:])
                 pieces_sign.append(np.full(cuts.shape[0] - 1, signs[index]))
             intervals[column] = (np.concatenate(pieces_low), np.concatenate(pieces_high), np.concatenate(pieces_sign))
-            if 2 * intervals[column][0].shape[0] * nodes.shape[0] * prior.density_size * np.dtype(np.float64).itemsize > working_bytes:
-                # The next round's pass would not fit the working budget: ``_lines`` holds every step's class log
-                # densities at once (C x K each, the raw and the normalized), its variants in pieces that fit the
-                # budget, so the integrand is not resolved to the share within what the budget can evaluate, and
-                # subdivision alone would grow the open intervals without end. Charged per variant and step (the
-                # normalizers a pass held whole before ``_lines`` took its rows in pieces), the bound refused every
-                # integral that needed a second interval at 1,206 variants and 1 MiB, and so every correction a
-                # released annotation group needed on draw 2 of the class-length simulation, and it allowed a
-                # whole-genome direction (~1e6 variants) about two intervals per GB of the budget.
-                raise FloatingPointError("the exact integral along a direction did not converge within the working budget")
+            if 2 * intervals[column][0].shape[0] * nodes.shape[0] * prior.density_size * np.dtype(np.float64).itemsize > HOST_PIECE_BYTES:
+                # ``_lines`` holds every step's class log densities at once (C x K each, the raw and the normalized). The
+                # next round's would be more than one piece, thousands of open intervals: subdivision alone would grow
+                # them without end.
+                raise FloatingPointError("the exact integral along a direction did not converge within the steps that one piece holds")
             still_open.append(column)
         open_, first_round = still_open, False
     return logs, reached, [(np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1)) for rule in settled_rules]

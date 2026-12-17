@@ -119,7 +119,7 @@ class ProductMixtureDraws:
         if density.ndim != 2 or density.shape[1] != np.shape(self.log_variance_grid)[0] or int(np.max(self.class_index, initial=-1)) >= density.shape[0]:
             raise ValueError("log_density must be classes x nodes on log_variance_grid, with a row for every member's class.")
         if not (np.all(np.isfinite(self.shift)) and np.all(np.isfinite(self.omega)) and np.all(np.asarray(self.omega) >= 0.0)):
-            raise ValueError("component shifts must be finite and precisions non-negative.")
+            raise FloatingPointError("component shifts must be finite and precisions non-negative.")
         if int(self.draw_count) < 0:
             raise ValueError("draw_count must be non-negative.")
 
