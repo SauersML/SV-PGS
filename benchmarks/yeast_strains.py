@@ -1,0 +1,137 @@
+"""The growth of about 910 wild yeast strains as cohorts of the contest, with and without their structural variants.
+
+    python -m benchmarks.yeast_strains DATA COHORTS
+    python -m benchmarks.contest fit --cohort COHORTS/fifth_* --methods svpgs ridge --traits '*' --commit COMMIT --limit SECONDS --out FITS
+
+The structural variants, the genes' copy numbers and the growth are those of Loegler et al., Nature 2025 (doi
+10.1038/s41586-025-09637-0), the SNPs and short indels those of Peter et al., Nature 2018 (doi 10.1038/s41586-018-0030-5),
+who sequenced the same strains. All are fetched into DATA, 6.2 GB. ``fifth_0`` to ``fifth_4`` each hold out a fifth of the
+strains, near copies of each other always together, and beside each lies the same cohort without structural variants.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import tarfile
+from collections.abc import Iterator
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.spatial.distance import squareform
+from scipy.stats import norm, rankdata
+
+from benchmarks import yeast_crosses
+from benchmarks.contest import records_of, write_cohort
+from benchmarks.fetch import File, fetched
+from benchmarks.prior_study.cohort import annotate
+from benchmarks.prior_study.traits import study_table
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
+
+DEPOSIT, GENOMES = "https://zenodo.org/records/15698884/files", "http://1002genomes.u-strasbg.fr/files"
+SOURCES = {
+    "small": File(f"{GENOMES}/1011Matrix.gvcf.gz", "2025-03-31", 5_831_975_825, "037773254154e74c36f9cd19d4fee0e413cd371f699b80b234cca59690f3a37e"),
+    "distances": File(f"{GENOMES}/1011DistanceMatrixBasedOnSNPs.tab.gz", "2025-03-31", 5_092_773, "140da4e5193584c01e60c554a2ba5075a542d925be540afe7c7a92b7377af928"),
+    "structural": File(f"{DEPOSIT}/SVcalls.tar.gz", "2025-06-19", 30_773_357, "799b2259f22b7273114d7417949528d8e87c426a75ed5704deb209349c778488"),
+    "traits": File(f"{DEPOSIT}/Phenotypes_8391Traits.tar.gz", "2025-06-19", 79_610_736, "c11089ce87dec5262f149be56df3bad2a2c075efab514607a46fd9d8bbd0077d"),
+    "genes": File(f"{DEPOSIT}/GeneBasedPangenome.tar.gz", "2025-06-19", 203_407_270, "29eb47f5869ec39e02235c482e7c626627c00e53429c3b76b2cfd04c10996877"),
+}
+DEPTH, QUALITY, MISSING = 10, 20, 0.01  # the authors' filter of the SNPs and short indels
+FREQUENCY, COMMON = 0.01, 0.05
+CENTIMORGANS = 4_500 / 12_071_326  # a base's share of the genetic map, taken as even: the crosses' map over the reference's length
+RELATED = 0.1  # percent of the bases that differ between two strains that must not be split
+FIFTHS, COMPONENTS, SEED = 5, 10, 1086
+KINDS = {"CONTR": "DEL", "TRA": "BND"}  # a contraction of a repeat is a deletion
+FIELDS = ("chromosome", "pos", "end", "ref_len", "alt_len", "len_change", "symbolic", "svtype")
+
+
+def coded(dosage: np.ndarray, known: np.ndarray | None = None) -> np.ndarray | None:
+    """A record's dosages as a cohort stores them, the mean where one is not known; nothing if it is too rare."""
+    mean = dosage.mean() if known is None else dosage[known].mean()
+    if min(mean, 2 - mean) < 2 * FREQUENCY:
+        return None
+    return np.rint(CODES_PER_DOSAGE * (dosage if known is None else np.where(known, dosage, mean))).astype(np.uint8)
+
+
+def small_variants(path: Path, strains: list[str]) -> Iterator[tuple[tuple, np.ndarray]]:
+    """The fields and codes of each SNP and short indel, one record for each alternative allele."""
+    from cyvcf2 import VCF
+
+    vcf = VCF(str(path), samples=strains, threads=2)
+    order = [vcf.samples.index(strain) for strain in strains]
+    for record in vcf:
+        alleles = record.genotype.array()[:, :2]
+        known = (alleles >= 0).all(axis=1) & (record.gt_depths >= DEPTH) & (record.gt_quals >= QUALITY)
+        if 1 - known.mean() >= MISSING:
+            continue
+        for number, alternative in enumerate(record.ALT, 1):
+            if alternative != "*" and (codes := coded((alleles == number).sum(axis=1), known)) is not None:
+                change = len(alternative) - len(record.REF)
+                yield (int(record.CHROM.removeprefix("chromosome")), record.POS, record.POS + len(record.REF) - 1, len(record.REF), len(alternative), change, False, ""), codes[order]
+
+
+def structural_variants(path: Path, strains: list[str]) -> Iterator[tuple[tuple, np.ndarray]]:
+    """The fields and codes of each structural variant. The length of a translocation's arm is none of the variant's."""
+    with tarfile.open(path) as archive, gzip.open(archive.extractfile("SVcalls/SV.1087Samples.vcf.gz"), "rt") as handle:
+        for line in handle:
+            if line.startswith("##"):
+                continue
+            cells = line.rstrip("\n").split("\t")
+            if line.startswith("#"):
+                order = [cells.index(strain) for strain in strains]
+                continue
+            codes = coded(np.array([cells[column].count("1") for column in order]))
+            if codes is None:
+                continue
+            fields, position = dict(field.partition("=")[::2] for field in cells[7].split(";")), int(cells[1])
+            length = 1 if fields["SVTYPE"] == "TRA" else abs(int(fields["SVLEN"]))
+            kind = KINDS.get(fields["SVTYPE"], fields["SVTYPE"])
+            yield (int(cells[0].removeprefix("chromosome")), position, int(fields.get("END", position)), 1, length, -length if kind == "DEL" else length, True, kind), codes
+
+
+def ploidies(path: Path) -> dict[str, int]:
+    """Each strain's sets of chromosomes, from the table of its genes' copies."""
+    with tarfile.open(path) as archive, gzip.open(archive.extractfile("GeneBasedPangenome/full3048Sace_MatrixCNV.tsv.gz"), "rt") as handle:
+        return dict(pd.read_csv(handle, sep="\t", usecols=["Strain", "Ploidy"]).drop_duplicates().itertuples(index=False))
+
+
+def growth(path: Path) -> pd.DataFrame:
+    """The strains' growth, [strains, traits]."""
+    with tarfile.open(path) as archive:
+        files = {Path(entry.name).stem: archive.extractfile(entry).read().decode() for entry in archive.getmembers() if "/GrowthTraits/" in entry.name and entry.name.endswith(".phen")}
+    return pd.DataFrame({name: pd.Series({strain: value for strain, value in (line.split("\t") for line in text.splitlines())}) for name, text in sorted(files.items())}).apply(pd.to_numeric, errors="coerce")
+
+
+def related(path: Path, strains: list[str]) -> np.ndarray:
+    """The number of each strain's group: strains joined by a chain of pairs that differ in less than ``RELATED``."""
+    distances = pd.read_csv(path, sep="\t", index_col=0).loc[strains, strains].to_numpy(dtype=np.float64)
+    distances = (distances + distances.T) / 2
+    np.fill_diagonal(distances, 0.0)
+    return fcluster(linkage(squareform(distances, checks=False), "single"), RELATED, "distance")
+
+
+def fifths(group: np.ndarray) -> np.ndarray:
+    """The fifth each strain is held out in: groups in random order, each to the fifth that is smallest so far."""
+    held_out, sizes = np.empty(group.size, dtype=np.int64), np.zeros(FIFTHS, dtype=np.int64)
+    for number in np.random.default_rng(SEED).permutation(np.unique(group)):
+        members = group == number
+        held_out[members] = sizes.argmin()
+        sizes[sizes.argmin()] += members.sum()
+    return held_out
+
+
+def normal_scores(values: np.ndarray) -> np.ndarray:
+    return norm.ppf((rankdata(values) - 0.5) / values.size)
+
+
+def components(codes: np.ndarray) -> np.ndarray:
+    """The strains' scores on the first principal components of the common SNPs and indels, at variance one."""
+    kernel = np.zeros((codes.shape[1], codes.shape[1]))
+    for start in range(0, codes.shape[0], 4096):
+        dosages = codes[start : start + 4096].astype(np.float64)
+        dosages = dosages[np.minimum(dosages.mean(axis=1), 2 * CODES_PER_DOSAGE - dosages.mean(axis=1)) >= 2 * CODES_PER_DOSAGE * COMMON]
+        dosages -= dosages.mean(axis=1, keepdims=True)
+        dosages /= dosages.std(axis=1, keepdims=True)
+        kernel += dosages.T @ dosages
+    return np.linalg.eigh(kernel)[1][:, -COMPONENTS:] * np.sqrt(codes.shape[1])
