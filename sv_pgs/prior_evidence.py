@@ -30,7 +30,7 @@ from typing import Callable
 import numpy as np
 from scipy.linalg import qr, solve_triangular
 
-from sv_pgs._typing import F64Array
+from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.fit_journal import recorded
 from sv_pgs.line_integrals import _GAUSSIAN_INTEGRAL, _QUADPACK_RELATIVE_FLOOR, _data_value, _line_log_integrals, _lines
 from sv_pgs.phase_timer import timing
@@ -52,6 +52,63 @@ def _penalized(
     if prior.anchor is not None:
         hessian = hessian - response.curvature
     return objective.value - penalty_value - response.value, mapping.T @ objective.gradient - penalty_gradient - response.gradient, hessian, response
+
+
+def _determined(hessian: F64Array, response: _Response) -> F64Array:
+    """The curvature in V's determinant, which also scales the lines: ``_penalized``'s -H with C's share alone of the response's. The rest of that, the
+    metric of the moves, changes with x in a way no closed form here gives, so with it V's slope would be another function's. The lines are integrated over
+    the whole response all the same."""
+    return -hessian - (response.curvature - response.shared)
+
+
+def _pulls(prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array) -> F64Array:
+    """lambda_i S_i x, a column per weight: what a weight's rise pulls x by."""
+    pulls = np.zeros((coefficients.shape[0], len(prior.smoothing_blocks)))
+    for position, (block, log_weight) in enumerate(zip(prior.smoothing_blocks, log_smoothing)):
+        pulls[block.coordinates, position] = float(np.exp(log_weight)) * (block.factor.T @ (block.factor @ coefficients[block.coordinates]))
+    return pulls
+
+
+def _answer(
+    prior: ScaleMixturePrior, coefficients: F64Array, hessian: F64Array, inverse: F64Array, response: _Response, right: F64Array,
+    cavity: Cavity, working_bytes: int, error: float,
+) -> F64Array:
+    """(-H)^-1 ``right`` at a maximum x, H the objective's whole second derivative. ``_penalized``'s ``hessian``, with minus its ``inverse``, holds the
+    response's moves first order; what that leaves out along a direction comes from the response's gradients on both sides of x. Conjugate
+    gradients in the known curvature's metric, from its own answer: at x_k nothing is left out, and one product shows it. It ends within ``error`` in
+    that metric, or at half of double precision, or where the objective has no maximum along a direction."""
+    answer = inverse @ right
+    if prior.anchor is None:
+        return answer
+    length = float(np.cbrt(_EPSILON)) * (1.0 + float(np.linalg.norm(coefficients)))
+    enough = max(error, _HALF_PRECISION * float(np.sqrt(max(right @ answer, 0.0))))
+
+    def curved(direction: F64Array) -> F64Array:
+        size = float(np.linalg.norm(direction))
+        if not size > 0.0:
+            return np.zeros_like(direction)
+        ends = []
+        for side in (1.0, -1.0):
+            _spend_pass()
+            ends.append(_response(prior, coefficients + side * length / size * direction, cavity, working_bytes).gradient)
+        return -(hessian + response.curvature) @ direction + size * (ends[0] - ends[1]) / (2.0 * length)
+
+    left = right - curved(answer)
+    ahead = inverse @ left
+    along, squared = ahead, float(left @ ahead)
+    for _ in range(right.shape[0]):
+        if not squared > enough**2:
+            break
+        image = curved(along)
+        bend = float(along @ image)
+        if not bend > 0.0:
+            break
+        answer = answer + squared / bend * along
+        left = left - squared / bend * image
+        ahead = inverse @ left
+        squared, before = float(left @ ahead), squared
+        along = ahead + squared / before * along
+    return answer
 
 
 def _resolved_spectrum(spectrum: tuple[F64Array, F64Array]) -> tuple[F64Array, F64Array]:
@@ -489,21 +546,21 @@ def _gain_beyond(
 def _standardized(
     prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int
 ) -> tuple[float, F64Array] | None:
-    """(penalized value, standardized directions) at x: the eigenvectors of -H's Schur complement on the complement of
+    """(penalized value, standardized directions) at x: the eigenvectors of the Schur complement of ``_determined`` on the complement of
     the profiled null space, each moved with the null coordinates' first-order response and scaled to unit curvature.
     None where the Schur complement is not positive definite (x is not inside a basin)."""
     penalty = _penalty_matrix(prior, log_smoothing)
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
-    value, _gradient, hessian, _term = _penalized(prior, objective, log_smoothing, penalty, cavity, working_bytes, coefficients)
-    negative = -hessian
+    value, _gradient, hessian, response = _penalized(prior, objective, log_smoothing, penalty, cavity, working_bytes, coefficients)
+    negative = _determined(hessian, response)
     null_basis = prior.null_basis
     complement = np.linalg.svd(np.eye(negative.shape[0]) - null_basis @ null_basis.T)[0][:, : negative.shape[0] - null_basis.shape[1]]
-    response = np.eye(negative.shape[0])
+    answered = np.eye(negative.shape[0])
     # A direction on which the objective is at its limit does not respond.
     moving = _split_null(prior, coefficients, negative)[0]
     if moving.shape[1]:
-        response = response - moving @ np.linalg.solve(moving.T @ negative @ moving, moving.T @ negative)
-    moved = response @ complement
+        answered = answered - moving @ np.linalg.solve(moving.T @ negative @ moving, moving.T @ negative)
+    moved = answered @ complement
     schur = moved.T @ negative @ moved
     eigenvalues, eigenvectors = np.linalg.eigh(0.5 * (schur + schur.T))
     if eigenvalues.size and eigenvalues[0] <= 0.0:
@@ -521,6 +578,20 @@ def _coarse_targets(evidence: _Evidence, interior: F64Array, tolerance: float) -
     count = max(int(np.count_nonzero(interior)), 1)
     scale = np.maximum(0.5 * (evidence.effective_degrees + evidence.penalty_sizes), _EPSILON * evidence.magnitude)
     return np.sqrt(0.5 * tolerance * scale / count)
+
+
+def _path(
+    view: ScaleMixturePrior, weights: F64Array, evidence: _Evidence, inside: I64Array, cavity: Cavity, working_bytes: int, error: float
+) -> dict[int, F64Array]:
+    """dx/drho of these weights at an evidence's place, with the objective's whole second derivative (``_answer``)."""
+    if view.anchor is None:
+        return {int(position): evidence.responses[:, position] for position in inside}
+    x = evidence.coefficients
+    _value, _gradient, hessian, response = _penalized(
+        view, _data_objective(view, x, cavity, working_bytes), weights, _penalty_matrix(view, weights), cavity, working_bytes, x,
+    )
+    pulls, inverse = _pulls(view, weights, x), np.linalg.inv(evidence.precision)
+    return {int(position): -_answer(view, x, hessian, inverse, response, pulls[:, position], cavity, working_bytes, error) for position in inside}
 
 
 def _correction_slopes(
@@ -563,10 +634,11 @@ def _correction_slopes(
     base = _standardized(view, weights, evidence.coefficients, cavity, working_bytes)
     if base is None:
         return slopes, errors
+    responses = _path(view, weights, evidence, inside, cavity, working_bytes, float(np.min(targets[inside])))
 
     def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
         """The corrections' sum a step ``length`` along one weight, by the base's nodes: Kronrod's, then Gauss's."""
-        at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
+        at, coefficients = weights.copy(), evidence.coefficients + length * responses[position]
         at[position] += length
         try:
             moved = _standardized(view, at, coefficients, cavity, working_bytes)
@@ -754,7 +826,7 @@ def _evidence_once(
     the null space N is profiled. The gradient is V's own (C held, as V holds it): its determinant terms move with
     rho through S and through x_rho, dx/drho_i = -(-H)^-1 lambda_i S_i x, by the third derivatives of log Z
     contracted with W_B (``_curvature_trace_gradient``) and s's; x_rho itself maximizes F - P (less the response's term
-    where the prior has an anchor, ``_response``, which makes -H = B + S), so F moves only through the penalty (the
+    where the prior has an anchor, ``_response``), so F moves only through the penalty (the
     envelope). Every step is still accepted on V itself.
     """
     penalty = _penalty_matrix(prior, log_smoothing)
@@ -785,19 +857,21 @@ def _evidence_once(
         # Towards the limit a direction leaves V's determinants: its row of B + S falls as its own curvature does, so its part of the
         # Schur complement, the row's square over that curvature, goes to zero. V is taken without it, and what is left along it
         # is charged.
-        null_basis, narrowing = _split_null(prior, coefficients, -hessian)
+        determined = _determined(hessian, response)
+        null_basis, narrowing = _split_null(prior, coefficients, determined)
         beyond = _gain_beyond(prior, log_smoothing, coefficients, narrowing, value, rounding, refused, cavity, working_bytes)
         if not np.isfinite(beyond):
             return None
         try:
-            fixed = _profiled_factor(-hessian, null_basis, complement)
+            fixed = _profiled_factor(determined, null_basis, complement)
+            covariance = fixed.inverse if prior.anchor is None else _profiled_factor(-hessian, null_basis, complement).inverse
         except np.linalg.LinAlgError:
-            narrowed = _narrowed(prior, log_smoothing, coefficients, -hessian, value, rounding, reached, cavity, working_bytes) if maximize else None
+            narrowed = _narrowed(prior, log_smoothing, coefficients, determined, value, rounding, reached, cavity, working_bytes) if maximize else None
             if narrowed is None:
                 return None
             (coefficients, reached), previous = narrowed, None
             continue
-        covariance, weight = fixed.inverse, fixed.weight
+        weight = fixed.weight
         newton_decrement = 0.5 * float(gradient @ covariance @ gradient)
         curvature_gradient = _trace_gradient(prior, coefficients, cavity, weight, response, working_bytes)
         sensitivity = max(float(curvature_gradient @ covariance @ curvature_gradient), np.finfo(np.float64).tiny)
@@ -823,8 +897,7 @@ def _evidence_once(
     # more than D e / 2 for the same residual (a whitened bound, d (-log(1 - eta)) for eta the whitened
     # perturbation's norm, is not formed here).
     if prior.anchor is not None:
-        # With the local model's anchor, -H is already A + s C + S (``_response``): C enters once, and x_rho's own factor
-        # is the determinant's.
+        # With the local model's anchor, C's share is in x_rho's own factor already (``_determined``).
         profiled_total = fixed
     else:
         try:
@@ -840,33 +913,33 @@ def _evidence_once(
     if screen is not None and evidence_value <= screen:
         return float(evidence_value)
     # V's own rho-gradient: W_B = (B + S)^-1 - N (N'(B + S)N)^-1 N' carries both determinants' dependence on rho,
-    # through S directly and through x_rho in A(x_rho) (C is held), with dx/drho_i = -(-H)^-1 lambda_i S_i x.
+    # through S directly and through x_rho in A(x_rho) (C is held), with dx/drho_i = -(-H)^-1 lambda_i S_i x: H is the objective's whole
+    # second derivative there, and one answer to the determinants' x-gradient serves every weight (``_answer``).
     total_weight = profiled_total.weight
     # The gradient's trace term is one pass over the sites' third derivatives; a view with no finite weight (every
     # block at its edge) has no rho-gradient to take.
     total_curvature_gradient = (
         _trace_gradient(prior, coefficients, cavity, total_weight, response, working_bytes) if prior.smoothing_blocks else np.zeros(coefficients.shape[0])
     )
+    pulls = _pulls(prior, log_smoothing, coefficients)
+    pulled = covariance @ pulls
+    reach = float(np.sqrt(max(np.max(np.sum(pulls * pulled, axis=0), initial=0.0), np.finfo(np.float64).tiny)))
+    followed = _answer(prior, coefficients, hessian, covariance, response, total_curvature_gradient, cavity, working_bytes, tolerance / reach)
     evidence_gradient = np.empty(len(prior.smoothing_blocks))
     effective_degrees = np.empty(len(prior.smoothing_blocks))
     penalty_sizes = np.empty(len(prior.smoothing_blocks))
-    responses = np.empty((coefficients.shape[0], len(prior.smoothing_blocks)))
     for position, (block, log_weight) in enumerate(zip(prior.smoothing_blocks, log_smoothing)):
         lambda_weight = float(np.exp(log_weight))
         coordinates = block.coordinates
         residual = block.factor @ coefficients[coordinates]
-        pull = np.zeros_like(coefficients)
-        pull[coordinates] = lambda_weight * (block.factor.T @ residual)
-        # dx/drho_i = -(-H)^-1 pull, so -1/2 d tr through x is +1/2 grad . (-H)^-1 pull; N' S_i N = 0.
-        responses[:, position] = -(covariance @ pull)
-        # N' S_i = 0, so tr((B + S)^-1 S_i) = tr(W_B S_i), which the profiled factor resolves.
+        # -1/2 d tr through x is +1/2 grad . (-H)^-1 pull; N' S_i N = 0. N' S_i = 0, so tr((B + S)^-1 S_i) = tr(W_B S_i), which the profiled factor resolves.
         effective_degrees[position] = lambda_weight * float(np.sum(profiled_total.weight[np.ix_(coordinates, coordinates)] * block.matrix))
         penalty_sizes[position] = lambda_weight * float(residual @ residual)
         evidence_gradient[position] = (
             -0.5 * lambda_weight * float(residual @ residual)
             + 0.5 * penalty_shares[position]
             - 0.5 * lambda_weight * float(np.sum(total_weight[np.ix_(coordinates, coordinates)] * block.matrix))
-            + 0.5 * float(total_curvature_gradient @ (covariance @ pull))
+            + 0.5 * float(followed @ pulls[:, position])
         )
     return _Evidence(
         value=evidence_value,
@@ -875,7 +948,7 @@ def _evidence_once(
         error=inner_error + objective.looked_up + 0.5 * profiled_total.rounding + 0.5 * coefficients.shape[0] * correction.resolution,
         gradient=evidence_gradient,
         coefficients=coefficients,
-        responses=responses,
+        responses=-pulled,
         effective_degrees=effective_degrees,
         penalty_sizes=penalty_sizes,
         penalized_value=value,

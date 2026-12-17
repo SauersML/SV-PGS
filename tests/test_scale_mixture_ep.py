@@ -3544,6 +3544,30 @@ def test_the_response_s_gradient_and_its_share_s_are_their_differences(annotated
                 np.testing.assert_allclose(gradient, numerical, rtol=1e-5, atol=1e-6 * (1.0 + np.max(np.abs(numerical))))
 
 
+@pytest.mark.parametrize("annotated", [False, True])
+def test_evidence_gradient_away_from_the_fixed_point_matches_finite_differences(annotated):
+    # A plan takes x away from the fixed point its response was measured at. The response's curvature changes on the way, in V's determinant and in
+    # what x_rho follows: a slope without that promised steps that V didn't give, and the weights' search went on for hundreds of them.
+    prior, hyperparameters, cavity = _line_problem(annotated)
+    x, weights = hyperparameters.coefficients, hyperparameters.log_smoothing
+    left = []
+    for center, matrix in _responses_to_try(prior, x, cavity)[1]:
+        anchored = _with_response(prior, matrix, center, cavity, 4.0)
+        correction = CurvatureCorrection(coefficient_map=prior.coefficient_map, matrix=matrix)
+        evidence = _evidence(anchored, weights, x, cavity, correction, _WORKING_BYTES, 0.0)
+        if evidence is None:
+            continue
+        there = prior_curvature._response(anchored, evidence.coefficients, cavity, _WORKING_BYTES)
+        left.append(float(prior_curvature._loss(there.moves, 4.0, there.rounding).share))
+        step, numerical = 1e-3, []
+        for unit in np.eye(weights.shape[0]):
+            ends = [_evidence(anchored, weights + side * step * unit, evidence.coefficients, cavity, correction, _WORKING_BYTES, 0.0) for side in (1.0, -1.0)]
+            numerical.append((ends[0].value - ends[1].value) / (2.0 * step))
+        np.testing.assert_allclose(evidence.gradient, np.array(numerical), rtol=1e-4, atol=1e-5)
+    # The share of the measured response is 1 at its fixed point.
+    assert len(left) > 1 and min(left) < 0.9, left
+
+
 def test_the_response_s_term_has_no_jump_where_it_turns_from_a_gain_into_a_loss():
     generator = np.random.default_rng(3)
     for _ in range(50):
