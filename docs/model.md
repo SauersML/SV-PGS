@@ -46,42 +46,23 @@ $$Z_j(P,h)=\sum_k\frac{\pi_{ck}}{\sqrt{1+v_{jk}P}}\exp\frac{h^2v_{jk}}{2(1+v_{jk
 
 $m_j,v_j,\mu_{3j},\mu_{4j}$ are the mixture's mean and central moments.
 
-**Mean field** (`mean_field`, `full_data_fit`; every production fit). $q=\prod_jq_j$, with $q_j$ the mixture above at
+**Mean field** (`mean_field`, `full_data_fit`). $q=\prod_jq_j$, with $q_j$ the mixture above at
 $P_j=s_j/\sigma^2$, $h_j=x_{Pj}'(r+x_{Pj}m_j)/\sigma^2$, $r=y_P-X_Pm$. Each update raises
 
 $$\mathrm{ELBO}=-\tfrac{n-k}2\log2\pi\sigma^2-\frac{\lVert r\rVert^2+\sum_js_jv_j}{2\sigma^2}-\sum_j\Big[h_jm_j-\tfrac12P_j(m_j^2+v_j)-\log Z_j\Big].$$
 
 **Noise.** $\sigma^2=\big(\lVert r\rVert^2+\sum_js_jv_j\big)/(n-k)$. A mixture's noise is $\sum_cw_c\sigma_c^2$.
 
-**What the bound misses.** With $O=X_P'X_P/\sigma^2-\mathrm{diag}\,P$ (its diagonal is 0), exactly
-$\log p(y)=\mathrm{ELBO}+\log E_q\exp[-\tfrac12(\beta-m)'O(\beta-m)]$. The variance of $q_j$ has a part within its nodes,
-$w_j=E\,c_{jk}=m_j/h_j$, and a part between their means, $b_j=v_j-w_j$. The first answers other effects as a Gaussian does,
-the second keeps its size:
-
-$$C=\min_{\ell>0}\tfrac12\Big[\sum_j(\ell_j-1-\log\ell_j)-\log|I+TO|\Big],\qquad T=\mathrm{diag}(w_j+b_j/\ell_j).$$
-
-$\mathrm{ELBO}+C$ is exact for a Gaussian prior and to second order in $O$ for every prior, and $C$ is finite at every state, since
-$w_j<1/P_j$. Where $I+\mathrm{diag}(v)\,O$ is not positive definite, $q$ lies between two solutions and the sum is no evidence, though
-a search may pass through. The ELBO alone is too low by an amount that grows with the prior's variance under LD, so a prior learned on it is
-too small or too sparse. `evidence` computes $C$ and its slope from the LD blocks' Grams, the chance LD between all blocks
-included. It cuts the blocks into parts, since the work is cubic in their width: a share $s$ of the LD left out loses the learned prior
-at most $s^2C$ nats. The parts leave out at most $1/2K$ where that costs no more than a round of the solve for the $K$ draws, and
-more in a cohort of several ancestries, where every pair has some LD. The means respond to a change through $R^{-1}$,
-$R=\mathrm{diag}(1/v_j-P_j)+X_P'X_P/\sigma^2$, which for a Gaussian prior is the exact posterior covariance.
-
-A quantitative trait's prior and noise are learned on $\mathrm{ELBO}+C$; the noise's divisor is then
-$n-k-2\,\partial C/\partial\log\sigma^2$ in place of $n-k$. A binary trait's prior is learned on the ELBO alone. In the prior, $C$ acts as a change of the cavities:
-$v_j+2v_j^2\,\partial C/\partial v_j$ is the marginal variance that the sum stands for, $(R^{-1})_{jj}$ for a Gaussian prior, and the
-cavity $(P_j,h_j)$ below is the one $q_j$'s site leaves of a Gaussian that wide and moved by $\partial C/\partial m_j$. A line in $x$ in its
-place would carry $C$ on where $q_j$'s moments no longer move.
+**Linear response.** Around the mean-field point the means respond through $R^{-1}$, $R=\mathrm{diag}(1/v_j-P_j)+X_P'X_P/\sigma^2$.
+For a Gaussian prior $R^{-1}$ is the exact posterior covariance and
+$\log p(y)=\mathrm{ELBO}+\tfrac12\big(\sum_j\log(1/v_j)-\log|R|\big)$.
 
 **Several modes.** Near-duplicate columns make several fixed points. Distinct ones $c$ are mixed with
-$w_c\propto e^{\mathrm{ELBO}_c+C_c}$, without $C_c$ for a binary trait.
+$w_c\propto e^{\mathrm{ELBO}_c}$, without the correction above.
 
 ## Empirical Bayes
 
-With $q$ re-solved at each $x$, the gradient in $x$ is that of $F=\sum_j\log Z_j$ at fixed $(P_j,h_j)$ (envelope); with $C$, at the
-cavities above, and what they leave of $C$'s slope is added. The
+With $q$ re-solved at each $x$, the gradient in $x$ is that of $F=\sum_j\log Z_j$ at fixed $(P_j,h_j)$ (envelope). The
 curvature $B$ is not: it includes the response of $(P,h,\sigma^2)$ to $x$. $x_\rho$ maximizes $F-\tfrac12x'S_\rho x$, and $\rho$ maximizes
 
 $$V(\rho)=F(x_\rho)-\tfrac12x_\rho'S_\rho x_\rho+\tfrac12\log|S_\rho|_+-\tfrac12\log|B+S_\rho|+\tfrac12\log|N'(B+S_\rho)N|,$$
@@ -110,8 +91,7 @@ $c'\hat\alpha+x'E\beta$ with $\hat\alpha=(C'C)^+C'(y-XE\beta)$. Over draws $b_d$
 $$\mathrm{Var}(\eta)=\tfrac1K\sum_d\big(c'(\alpha_d-\hat\alpha)+x'(b_d-E\beta)\big)^2+\sigma^2c'(C'C)^+c .$$
 
 A quantitative trait's predictive variance adds $\sigma^2$. A binary trait's risk is
-$E\,\mathrm{logit}^{-1}(\eta+a)$, $\eta$ Gaussian with those moments; $a$ matches the training prevalence and, for case-control
-data, adds $\mathrm{logit}\,K_{\rm pop}-\mathrm{logit}\,K_{\rm sample}$ (`fast_scoring`, `artifact`).
+$E\,\mathrm{logit}^{-1}(\eta+a)$, $\eta$ Gaussian with those moments; $a$ matches the training prevalence (`fast_scoring`, `artifact`).
 
 **Draws of all effects together** (`posterior_sweeps`, `sv-pgs draws`). The mixture $q$ is a product over the records and takes the
 prior and the noise as known, so its $\mathrm{Var}(\eta)$ misses what LD and those two add. On a saved model the $b_d$ can come from the

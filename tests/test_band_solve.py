@@ -12,10 +12,11 @@ from sv_pgs import full_data_fit
 from sv_pgs.band_solve import BandFactor, inverse_form
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.gram_space import GramBand
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, _data_objective, curvature_correction, initial_hyperparameters
+from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse, _data_objective, curvature_correction, initial_hyperparameters
 from tests.stores import DRAWS, trait_problem
 from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _two_trait_oracle
+from tests.test_gram_space import _band
 
 
 @pytest.mark.parametrize("wider", [0, 6], ids=["definite", "indefinite"])
@@ -30,12 +31,7 @@ def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: 
     for column in range(1, count):
         design[:, column] = 0.95 * design[:, column - 1] + np.sqrt(1.0 - 0.95**2) * design[:, column]
     gram, noise = design.T @ design, 1.0 - share
-    spans = [slice(block * width, (block + 1) * width) for block in range(blocks)]
-    band = GramBand.from_arrays(
-        within=[gram[span, span].astype(np.float32) for span in spans],
-        cross=[gram[left, right].astype(np.float32) for left, right in zip(spans[:-1], spans[1:])],
-        scores=np.zeros(count), target_square=1.0, sample_count=samples, residual_dimension=float(samples), working_bytes=1 << 20,
-    )
+    band = _band(design, np.zeros(samples), [width] * blocks, 1 << 20)
     precision = count / share * np.exp(generator.normal(size=count))
     omega = np.diagonal(gram) / noise
     pairs = (np.arange(wider) * 7 * width // 4)[:, None] + np.arange(2)
@@ -48,7 +44,7 @@ def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: 
     dense = right.T @ np.linalg.solve(total, right)
     factor = BandFactor(band, diagonal, omega)
     for tolerance in (1e-2, 1e-6):
-        form, _rank, _products, columns = inverse_form(lambda values: total @ values, factor.solve, right, tolerance, columns_too=True)
+        form, _rank, _products = inverse_form(lambda values: total @ values, factor.solve, right, tolerance)
         assert np.linalg.norm(form - dense) <= tolerance * np.linalg.norm(dense)
 
 
@@ -78,17 +74,12 @@ def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.nda
     right = lower @ right
     dense = right.T @ np.linalg.solve(total, right)
     stored = lower.astype(np.float32).astype(np.float64)
-    form, _rank, products, columns = inverse_form(
-        lambda values: total @ values, lambda values: np.linalg.solve(stored.T, np.linalg.solve(stored, values)), right, tolerance, columns_too=True,
-    )
+    form, _rank, products = inverse_form(lambda values: total @ values, lambda values: np.linalg.solve(stored.T, np.linalg.solve(stored, values)), right, tolerance)
     # T'|R|^-1 T, |R| in the preconditioner's metric; T'R^-1 T itself where R is positive definite.
     size = np.linalg.solve(lower, right).T @ (basis / np.abs(spectrum)) @ basis.T @ np.linalg.solve(lower, right)
     whitened = np.linalg.inv(np.linalg.cholesky(size))
     resolved = np.finfo(np.float64).eps * count * np.max(np.abs(spectrum)) / np.min(np.abs(spectrum))
     assert np.max(np.abs(np.linalg.eigvalsh(whitened @ (form - dense) @ whitened.T))) <= max(tolerance, resolved)
-    norm = lower @ (basis * np.abs(spectrum)) @ basis.T @ lower.T
-    error = columns - np.linalg.solve(total, right)
-    assert np.max(np.linalg.eigvalsh(whitened @ (error.T @ norm @ error) @ whitened.T)) <= max(tolerance, resolved)
     assert products < count
 
 
@@ -99,16 +90,14 @@ def test_a_singular_precision_has_no_form() -> None:
 
 def test_the_factor_solves_a_block_without_columns() -> None:
     """The second pass over a new block has none left where the columns add no direction to the blocks before."""
-    eye = np.eye(3, dtype=np.float32)
-    band = GramBand.from_arrays(
-        within=[eye, eye], cross=[np.full((3, 3), 0.2, dtype=np.float32)], scores=np.zeros(6), target_square=1.0, sample_count=9, residual_dimension=9.0,
-        working_bytes=1 << 20,
-    )
+    design = np.eye(9, 6)
+    design[:3, 3:] = 0.2
+    band = _band(design, np.zeros(9), [3, 3], 1 << 20)
     assert BandFactor(band, np.full(6, 2.0), np.full(6, 0.5)).solve(np.zeros((6, 0))).shape == (6, 0)
 
 
 def test_a_diagonal_that_is_not_positive_has_no_factor() -> None:
-    band = GramBand.from_arrays(within=[np.eye(3, dtype=np.float32)], cross=[], scores=np.zeros(3), target_square=1.0, sample_count=9, residual_dimension=9.0, working_bytes=1 << 20)
+    band = _band(np.eye(9, 3), np.zeros(9), [3], 1 << 20)
     for bad in (np.nan, -1.0):
         with pytest.raises(np.linalg.LinAlgError):
             BandFactor(band, np.array([1.0, bad, 1.0]), np.full(3, 0.5))
@@ -117,11 +106,9 @@ def test_a_diagonal_that_is_not_positive_has_no_factor() -> None:
 def _curvature(oracle: _FullDataMeanField, hyperparameters, prior) -> np.ndarray:
     (point,) = oracle([hyperparameters])
     coefficients = hyperparameters.coefficients
-    correction = curvature_correction(
-        prior, coefficients, point.cavity, point.posterior, 1 << 22, 1e-14 * coefficients.shape[0], point.evidence_term,
-    )
+    correction = curvature_correction(prior, coefficients, point.cavity, point.posterior, 1 << 22, 1e-9 * coefficients.shape[0])
     mapping = prior.coefficient_map
-    return correction.on(mapping) - mapping.T @ _data_objective(prior, coefficients, point.followed, 1 << 22).hessian @ mapping
+    return correction.on(mapping) - mapping.T @ _data_objective(prior, coefficients, point.cavity, 1 << 22).hessian @ mapping
 
 
 def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path) -> None:
@@ -130,7 +117,7 @@ def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path
     banded = oracle([0])
     banded.solver_band = GramBand(statistics, 1 << 22)
     (point,) = banded([starts[0]])
-    correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.posterior, 1 << 22, 1e-12, point.evidence_term)
+    correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.posterior, 1 << 22, 1e-9)
     form, asked = correction._form, []
     correction._form = lambda directions, error: asked.append((directions.shape[1], error)) or form(directions, error)
     few, more, whole = (correction.on(prior.coefficient_map[:, :count]) for count in (2, 4, None))
@@ -139,14 +126,14 @@ def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path
     every, request = prior.coefficient_map.shape[1], correction.resolution
     assert asked == [(2, request), (every, request)]
     # Asked for less error it is solved once more, on what it had; asked for no less, not at all.
-    finer = correction.tightened(0.1 * request)
-    assert asked[2:] == [(every, 0.1 * request)] and finer.resolution == 0.1 * request and correction.tightened(request) is correction
+    finer = correction.tightened(0.01 * request)
+    assert asked[2:] == [(every, 0.01 * request)] and finer.resolution == 0.01 * request and correction.tightened(request) is correction
     np.testing.assert_allclose(finer.on(prior.coefficient_map), whole, atol=1e-6 * np.linalg.norm(whole))
 
 
 def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Path) -> None:
-    """At a fixed point the evidence's gradient is the fixed-cavity one and C's slope, so B is minus its derivative with the fixed
-    point, its noise included, solved again at each moved prior. Both routes are held to the same differences (two steps,
+    """At a fixed point the evidence's gradient is the fixed-cavity one, so B is minus its derivative with the fixed point, its
+    noise included, solved again at each moved prior. Both routes are held to the same differences (two steps,
     Richardson's extrapolation), with the solves run to the ELBO's rounding."""
     oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
     start = starts[0]
@@ -162,8 +149,7 @@ def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Pa
         held.restore()
         (point,) = dual([MixtureHyperparameters(coefficients=coefficients, log_smoothing=start.log_smoothing)])
         assert point is not None, dual.refusals
-        fixed = _data_objective(prior, coefficients, point.cavity, 1 << 22).gradient
-        return directions.T @ (prior.coefficient_map.T @ (fixed + point.evidence_term.slope()))
+        return directions.T @ (prior.coefficient_map.T @ _data_objective(prior, coefficients, point.cavity, 1 << 22).gradient)
 
     def difference(step: float) -> np.ndarray:
         return np.column_stack([
@@ -205,8 +191,8 @@ def test_a_factor_the_host_cannot_hold_leaves_the_curvature_to_the_dual_solver(t
 
 
 def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The solve keeps its blocks, more with every step, so a hard trial can outgrow the host. That ends the trial and not the fit,
-    already at its fixed point, whose value needs C's slope; the first points, with nothing to fall back to, raise."""
+    """The solve keeps its blocks, more with every step, so a hard trial can outgrow the host. That ends the trial and not the fit;
+    the first points, with nothing to fall back to, raise."""
     oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
     banded = oracle([0])
     banded.solver_band = GramBand(statistics, 1 << 22)
@@ -217,8 +203,9 @@ def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypa
     monkeypatch.setattr(banded, "_inverse_form", full)
     with pytest.raises(MemoryError):
         _curvature(banded, starts[0], prior)
-    assert list(banded([starts[0]])) == [None]
-    assert len(banded.refusals) == 1 and "no room" in banded.refusals[0]
+    with pytest.raises(NoResponse, match="no room"):
+        _curvature(banded, starts[0], prior)
+    assert len(banded.refusals) == 1
 
 
 def test_the_factor_s_memory_is_free_when_the_modes_are_searched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -227,8 +214,7 @@ def test_the_factor_s_memory_is_free_when_the_modes_are_searched(tmp_path: Path,
     monkeypatch.setattr(_FullDataMeanField, "factor_band", lambda self, band: SimpleNamespace(release=lambda: events.append("released")))
     monkeypatch.setattr(full_data_fit, "_mode_mixture", lambda *arguments, **options: events.append("search") or search(*arguments, **options))
     trait_problem(tmp_path, 7).fit(solver_band=object(), mode_orders=1)
-    # The stage of one variance has a factor of its own, for the slope of ELBO + C, and gives it back before the search takes the next.
-    assert events == ["released", "released", "search"]
+    assert events == ["released", "search"]
 
 
 def test_a_binary_model_s_curvature_is_the_dual_route_s(tmp_path: Path) -> None:
@@ -236,7 +222,7 @@ def test_a_binary_model_s_curvature_is_the_dual_route_s(tmp_path: Path) -> None:
     for name in ("dual", "banded"):
         (tmp_path / name).mkdir()
         _store, _covariate, _labels, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path / name, 5)
-        oracle = _FullDataMeanField(gaussian, statistics, [prior], DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
         if name == "banded":
             oracle.solver_band = GramBand(statistics, 1 << 22)
         curvatures.append(_curvature(oracle, initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance), prior))

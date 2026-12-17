@@ -1,6 +1,6 @@
 # Do variants that break the same gene in the same way help each other in a polygenic score?
 
-*Nothing has been simulated or fitted. The question, the design and the rule were written down first.*
+*The question, the design and the rule were written down before anything was simulated. A later change says when it was made, and why.*
 
 **Question.** Most structural variants (SVs) are too rare to be measured one by one, and one that nobody in training carries gets no
 effect at all. But several of them may take away a working copy of the same gene. Can a score learn what they share and still give each
@@ -56,9 +56,55 @@ From searches on 16 December 2026, abstracts and excerpts only:
 - **Scored** in all held-out people, by ancestry group, and in those who carry a variant that breaks one of the genes, apart for variants
   without a carrier in training.
 
+**A second set of genes.** All traits of a design share one draw of 100 genes. Its few common genes weigh in every one of them, and more
+traits don't average that out. For the main case, realistic strength and rho 0.7, a second set of genes is therefore drawn, with as many
+traits as the first. Both are shown side by side. If the differences between the scores agree within two standard errors they are pooled.
+If not, the spread between the two sets is the uncertainty that is given, not the one over traits. This was written on 16 December 2026
+while the first fits were running, before anybody had read a gain.
+
+## What the best scores can reach, calculated before the first trait
+
+`predicted_law.tsv` holds the r2 that own effects only, genes only and both reach under the true prior, for the design above. `gene_prediction.py`
+calculates them without a fit: rare variants of different genes are unlinked, so each posterior mean is an integral over one gene. The numbers were known
+before a trait was drawn; ten times as many simulated traits have since made them more precise. `predicted.tsv` holds the same for the genes and traits that were drawn. Own / genes / both, in everybody:
+
+| Strength, people in training | rho 0 | rho 0.3 | rho 0.7 | rho 1 |
+|---|---|---|---|---|
+| 1, 10,000 of all groups | .093 / .039 / .093 | .084 / .077 / .100 | .081 / .163 / .167 | .085 / .241 / .241 |
+| 10, 10,000 of all groups | .323 / .096 / .323 | .294 / .245 / .368 | .283 / .466 / .506 | .291 / .691 / .691 |
+| 1, 10,000 Europeans, scored in Africans | 0 / .011 / 0 | 0 / .036 / .039 | 0 / .105 / .108 | 0 / .179 / .179 |
+
+- **At realistic strength nearly all of the gain is the gene's.** At rho 0.7 a variant's own part adds .004 to genes only. What it does is protect the score where
+  nothing is shared: at rho 0 genes only get .039 and own effects .093.
+- **Whom no one in training resembles gains most.** Every variant belongs to one ancestry group, so a score from Europeans has nothing to say
+  about the others' variants unless genes are in it.
+- **Own effects only don't notice sharing.** Their r2 is nearly the same at every rho.
+- **The first 32 traits at strength 1 are unlucky for sharing.** With 10,000 people of all groups and rho 0.7, `predicted.tsv` has .103 / .135 / .142 for them where new traits
+  would give .085 / .162 / .164 on average. So their gain over own effects only should come out near .04, not .08. It says so before the fits, and it is the traits' luck, not the method's.
+- **Learning two densities from 100 genes** costs about 0.01 of the genes' part at rho 0, which is why the limit was changed.
+
+**In closed form**, for unlinked variants with normal effects: let a gene have m equally frequent variants, l = people x variance one of them explains,
+L(x) = x / (1 + x) and k = rho + (1 - rho) / m. Own effects only reach the share L(l) of these variants' variance, genes only k L(k m l), and both reach
+k L(k m l) + (1 - 1/m) (1 - rho) L((1 - rho) l). So for weak genes, genes only beat own effects only once rho is above 1 / (1 + sqrt m), .17 for 23 variants.
+Both are never worse than either. The proof is the module `SharedGeneEffect` of [Descent](https://github.com/SauersML/Descent).
+That a sum over a gene and single variants are two ends of one model is known ([SKAT-O](https://doi.org/10.1093/biostatistics/kxs014)); this only says how much a score gains.
+
+## Which traits decide
+
+At the realistic strength, trained on 10,000 people of all groups, rho 0 and rho 0.7 are decided by new traits only: **seeds 1000 to 1127 for the
+first set of genes, seeds 2000 to 2127 for the second.** The limit and the four points of the rule below stay as they were, and so does the way the two
+sets of genes are read together. The other cases keep their 32 or 16 traits, and point 3 looks at them too.
+
+This was changed on 16 December 2026, after the calculation above had shown that the first 32 traits are unlucky for sharing, and before anybody
+had read the gain of a fit or started one with a learned prior. Had those 32 looked good, nobody would have asked for more. Adding traits to them
+would therefore tilt the answer. So the first 32 are fitted as planned and shown on their own, beside what was calculated for them, but they don't
+count. What the best scores should reach on the new traits is calculated from the traits as drawn, and stands here before one of their fits is
+read. The new traits decide whatever that calculation says, and their number doesn't change again.
+
 ## The rule, fixed before the first trait
 
-Differences are paired by trait, in r2 with the true genetic value, or with the liability for yes/no traits, over at least 16 traits per case.
+Differences are paired by trait, in r2 with the true genetic value, or with the liability for yes/no traits, over 32 traits per case at the
+realistic strength and 16 at the strong one, and over the new traits where they decide.
 Gene columns come into the package if all of this holds with the *learned* prior:
 
 1. At rho = 0, both is not worse than own effects only by more than the limit below.

@@ -90,22 +90,19 @@ class BandFactor:
         return self.scale[:, None] * values
 
 
-def inverse_form(
-    product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float, columns_too: bool = False,
-) -> tuple[F64Array, int, int, F64Array | None]:
-    """T'R^-1 T for ``right`` = T (groups x k) and a symmetric nonsingular R, T's rank, the products it took and, if asked,
-    X = R^-1 T. ``product`` is P -> R P and ``solve`` a positive definite preconditioner M^-1.
-    It stops where the error is estimated at ``tolerance`` relative to T'|R|^-1 T (|R| in M's metric: the form itself where R
-    is positive definite) in every direction, or where a step changes less than float64 resolves: its rounding times the
-    spread of M^-1 R's eigenvalues, which over five orders of magnitude can be all there is to have.
+def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float) -> tuple[F64Array, int, int]:
+    """T'R^-1 T for ``right`` = T (groups x k) and a symmetric nonsingular R, T's rank and the products it took: ``product`` is P -> R P
+    and ``solve`` a positive definite preconditioner M^-1. It stops where the error is estimated at ``tolerance`` relative to
+    T'|R|^-1 T (|R| in M's metric: the form itself where R is positive definite) in every direction, or where a step changes
+    less than float64 resolves: its rounding times the spread of M^-1 R's eigenvalues, which over five orders of magnitude can
+    be all there is to have.
 
     Block Lanczos: blocks Q_i with Q_i'M^-1 Q_j = I or 0, T = Q_1 C, on which M^-1 R is the block tridiagonal H, so the form
-    is C'(H^-1)_11 C and X is sum_i M^-1 Q_i (H^-1)_i1 C. The form's error is the square of X's in |R|'s norm, so X has the
-    root of ``tolerance``. It divides by no pivot, as conjugate gradients do, so a negative direction of R is no breakdown. A
-    column that has converged leaves a small row in the next link and not a nearly dependent block, which would turn rounding
-    into errors of order one. What is left is r'R^-1 r with r = Q (link) (H^-1)_last,1 C, at most the square of that over the
-    least |eigenvalue| of M^-1 R. H's least stands for it: an estimate and not a bound, since a direction the columns hardly
-    touch can hide a smaller one.
+    is C'(H^-1)_11 C. It divides by no pivot, as conjugate gradients do, so a negative direction of R is no breakdown. A column
+    that has converged leaves a small row in the next link and not a nearly dependent block, which would turn rounding into
+    errors of order one. What is left is r'R^-1 r with r = Q (link) (H^-1)_last,1 C, at most the square of that over the least
+    |eigenvalue| of M^-1 R. H's least stands for it: an estimate and not a bound, since a direction the columns hardly touch
+    can hide a smaller one.
 
     The recurrence makes a block orthogonal to the two before it, and to the rest only in exact arithmetic: over six orders of
     magnitude rounding brought converged directions back, and blocks of four took 250 steps in a space of 200. So the blocks
@@ -134,7 +131,7 @@ def inverse_form(
     block, direction, scale = orthonormal(right)
     rank = scale.shape[0]
     if not rank:
-        return np.zeros((right.shape[1], right.shape[1])), 0, 0, np.zeros(right.shape) if columns_too else None
+        return np.zeros((right.shape[1], right.shape[1])), 0, 0
     ritz, form = np.zeros((0, 0)), np.zeros((rank, rank))
     link, products = np.zeros((rank, 0)), 0
     while True:
@@ -157,11 +154,7 @@ def inverse_form(
             size = np.linalg.cholesky((first / sizes) @ first.T)
             error, change = (np.linalg.solve(size, np.linalg.solve(size, part).T) for part in (left.T @ left, form - earlier))
             if np.linalg.norm(error, 2) <= tolerance * np.min(sizes) or np.linalg.norm(change, 2) <= _EPSILON * rank * np.max(sizes) / np.min(sizes):
-                columns = None
-                if columns_too:
-                    along = np.split((vectors / values) @ first.T @ scale, np.cumsum([held.shape[1] for held, _solved in blocks])[:-1])
-                    columns = sum(solved @ part for (_held, solved), part in zip(blocks, along))
-                return scale.T @ form @ scale, rank, products, columns
+                return scale.T @ form @ scale, rank, products
         elif not link.shape[0] or ritz.shape[0] >= right.shape[0]:
             raise np.linalg.LinAlgError("the mean-field posterior's precision is singular: its linear response has no solution")
 

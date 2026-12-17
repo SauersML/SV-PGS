@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
 from sv_pgs.artifact import load_model
 from sv_pgs.cli import main
 from sv_pgs.data import InputError
@@ -136,7 +137,8 @@ def test_a_host_without_room_is_told_so() -> None:
 
 def test_a_saved_model_gets_draws_and_keeps_its_scores(tmp_path: Path) -> None:
     """``fit``, ``draws`` and ``score`` on one quantitative and one yes/no trait. The draws' variance of a person's score is the exact
-    one, with the fitted prior's level and the noise free, only in distribution; here it is held to the draws' own effects."""
+    one, with the fitted prior's level and the noise free, only in distribution; here it is held to the draws' own effects. A fit
+    without a certificate has no variance, and draws give it none."""
     store, covariate, target, _genetic = trait_store(tmp_path / "store", 7)
     people, training = store.n_samples, np.arange(store.n_samples) < TRAINING
     np.savez(
@@ -156,12 +158,17 @@ def test_a_saved_model_gets_draws_and_keeps_its_scores(tmp_path: Path) -> None:
         np.testing.assert_array_equal(before["genetic_mean"], after["genetic_mean"])
         variances = before["genetic_variance"], after["genetic_variance"]
     signed = store.read_codes(0, store.n_variants).astype(float) - 127.0
-    for index, scoring in enumerate(load_model(places["drawn"]).scoring):
+    fitted, drawn = load_model(places["model"]), load_model(places["drawn"])
+    np.testing.assert_array_equal(fitted.converged, drawn.converged)
+    assert fitted.converged[0]
+    for index, scoring in enumerate(drawn.scoring):
         law = scoring.posterior_draws
         assert isinstance(law, SweptDraws)
         columns = ((signed[scoring.store_rows] - scoring.signed_means[:, None]) / scoring.signed_scales[:, None]).T
         wanted = np.mean((columns @ (law.effects - scoring.coefficients[:, None])) ** 2, axis=1)
-        np.testing.assert_allclose(variances[1][:, index], wanted, rtol=1e-5)
+        np.testing.assert_allclose(variances[1][:, index], wanted if drawn.converged[index] else np.nan, rtol=1e-5)
         half = np.arange(scoring.store_rows.size) % 2 == 0
         np.testing.assert_array_equal(law.subset(half).tile(0, int(half.sum())), law.tile(0, half.size)[half])
+        # The records' random weights (``effects_by_type``) are the fit's own, whatever the effects.
+        np.testing.assert_array_equal(law.random_weights(0, half.size), fitted.scoring[index].posterior_draws.random_weights(0, half.size))
         print("mean variance of a person's score, the fit's own law and the draws", [float(np.mean(own[:, index])) for own in variances])

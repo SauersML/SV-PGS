@@ -25,14 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fit every (trait, training set) model of a cohort file on a dosage store and save the fitted model.",
     )
     fit_parser.add_argument("store", help="Dosage store directory.")
-    fit_parser.add_argument(
-        "cohort",
-        help=(
-            "NPZ with research_ids [n], store_columns [n], covariates [n, k] without the intercept, covariate_names [k], "
-            "covariate_columns [m, k] (bool: each model's own covariates), targets [n, m], training [n, m] (bool), "
-            "model_names [m] and trait_types [m]."
-        ),
-    )
+    fit_parser.add_argument("cohort", help="NPZ of the people, their covariates and targets, and the models (docs/formats.md).")
     fit_parser.add_argument("model", help="New fitted model directory; never overwritten.")
 
     draws_parser = subparsers.add_parser(
@@ -50,11 +43,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     score_parser.add_argument("model", help="Fitted model directory.")
     score_parser.add_argument("store", help="Dosage store directory with the model's variant layout.")
-    score_parser.add_argument(
-        "people",
-        help="NPZ with sample_indices [n] (store columns), covariates [n, k] without the intercept and, if there are any, their covariate_names [k].",
-    )
-    score_parser.add_argument("output", help="Output NPZ of model_names, sample_indices and the prediction arrays [n, models]; never overwritten.")
+    score_parser.add_argument("people", help="NPZ of the people to score and their covariates (docs/formats.md).")
+    score_parser.add_argument("output", help="New NPZ of the scores; never overwritten.")
 
     subparsers.add_parser("version", help="Print sv-pgs package version and git commit sha.")
     return parser
@@ -80,6 +70,10 @@ def _resolve_version_info() -> tuple[str, str]:
     return pkg_ver, git_sha
 
 
+FAILED_FITS = 3
+"""``sv-pgs fit``'s exit status where the model is saved but some of its traits have no fit."""
+
+
 def _main_impl(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
@@ -91,9 +85,12 @@ def _main_impl(argv: list[str] | None = None) -> int:
     if args.command in ("fit", "draws", "score"):
         try:
             if args.command == "fit":
-                write_model(args.store, args.cohort, args.model, detect_compute_budget())
+                failed = write_model(args.store, args.cohort, args.model, detect_compute_budget())
                 print("model\t" + str(args.model))
-            elif args.command == "draws":
+                for name, reason in failed.items():
+                    sys.stderr.write(f"sv-pgs fit: {name} FAILED, its model has no genetic effects: {reason}\n")
+                return FAILED_FITS if failed else 0
+            if args.command == "draws":
                 write_draws(args.store, args.cohort, args.model, args.output, detect_compute_budget())
                 print("model\t" + str(args.output))
             else:

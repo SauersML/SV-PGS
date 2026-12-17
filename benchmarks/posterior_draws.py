@@ -31,7 +31,15 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks import correctness
-from benchmarks.correctness import SETTINGS, TRAINED, Draw, by_the_package, drawn, inside, judged
+from benchmarks.correctness import (
+    SETTINGS,
+    TRAINED,
+    Draw,
+    by_the_package,
+    drawn,
+    inside,
+    judged,
+)
 from benchmarks.summarize import FITS, mean_error, read_table, table_text
 
 LAWS = {"draws": (1.0, True, 1.0), "one_level": (1.0, False, 1.0), "wide": (2.0, True, 1.0), "short": (1.0, True, 0.5), "long": (1.0, True, 5.0), "true_shape": (1.0, True, 1.0)}

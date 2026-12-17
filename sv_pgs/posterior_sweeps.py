@@ -39,10 +39,11 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.artifact import cohort_digest, load_model, save_model, store_digest
 from sv_pgs.binary_likelihood import BernoulliSites, predictive_intercept_shift
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import TraitType, VariantClass
+from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
-from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore, VariantTable
+from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore
 from sv_pgs.draw_laws import SweptDraws, tile_rows
+from sv_pgs.effects_by_type import record_lengths, variant_types
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import COHORT_ARRAYS, cohort_seed
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
@@ -50,7 +51,6 @@ from sv_pgs.host_kernels import HostCodes, _launch_blas, launch
 from sv_pgs.phase_timer import GB
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader, finish
-from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 CHAINS = 16
 """The chains of a trait. They share every product with the genotypes, whose cost for each more falls with their number."""
@@ -513,16 +513,6 @@ def swept_scoring(
     return swept, drawn
 
 
-def record_kinds(table: VariantTable) -> I64Array:
-    """Each record's type, by number: its class, and one more for what is shorter than an SV and neither an SNV, a repeat nor a copy number."""
-    classes, shortest = np.asarray(table.variant_class).astype(np.int64), np.full(len(table.variant_class), np.nan)
-    lengths = np.asarray(table.annotations.get("sv_length", shortest), dtype=np.float64)
-    changes = np.abs(np.asarray(table.ref_length, dtype=np.float64) - np.asarray(table.alt_length, dtype=np.float64))
-    lengths = np.where(np.isfinite(lengths), lengths, np.where(changes > 0.0, changes, np.nan))
-    whole = [VARIANT_CLASS_LEGEND.index(name.value) for name in (VariantClass.SNV, VariantClass.STR_VNTR_REPEAT, VariantClass.COPY_NUMBER)]
-    return np.where(~np.isin(classes, whole) & (lengths < COMMUNITY_SV_MINIMUM_LENGTH), len(VARIANT_CLASS_LEGEND), classes)
-
-
 def _traits_at_once(records: int, people: int, kinds: int, nodes: int, host_bytes: int) -> int:
     """How many traits the host has room for beside every person's code of every record: each has the predictors of its chains by type, their
     residual and the products' own two, its pieces' matrices, and each record's prior, effects and nodes."""
@@ -550,7 +540,8 @@ def write_draws(store_path: str | Path, cohort_path: str | Path, model_path: str
         raise InputError(f"{model_path} was not fitted on {store_path} and the training people of {cohort_path}.")
     order = np.flatnonzero(trained)[np.argsort(arrays["store_columns"][trained])]
     covariates = np.column_stack([np.ones(order.size), np.asarray(arrays["covariates"], dtype=np.float64)[order]])
-    kinds, reader = record_kinds(store.variant_table), StoreRowReader(store, np.asarray(arrays["store_columns"], dtype=np.int64)[order])
+    kinds = variant_types(np.array(VARIANT_CLASS_LEGEND)[store.variant_table.variant_class], record_lengths(store.variant_table))
+    reader = StoreRowReader(store, np.asarray(arrays["store_columns"], dtype=np.int64)[order])
     seed, swept = cohort_seed(store_path, [str(name) for name in arrays["research_ids"]]), list(model.scoring)
     groups: dict[tuple[bytes, ...], list[int]] = {}
     for index, scoring in enumerate(model.scoring):
