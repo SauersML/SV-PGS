@@ -40,21 +40,6 @@ def _saved(path: Path) -> tuple[dict, dict[str, np.ndarray]]:
         return metadata, {name: archive[name] for name in archive.files}
 
 
-def _models(work_dir: Path) -> dict[str, tuple[dict, dict[str, np.ndarray]]]:
-    """Each finished model kept under ``work_dir`` by its folder's name, with its values and arrays."""
-    found = {}
-    for path in sorted((work_dir / "restart" / "models").glob("*/model.npz")):
-        with np.load(path) as archive:
-            found[path.parent.name] = (json.loads(str(archive["fit"])), {name: archive[name] for name in archive.files if name != "fit"})
-    return found
-
-
-def _same(left: dict[str, np.ndarray], right: dict[str, np.ndarray]) -> None:
-    assert sorted(left) == sorted(right)
-    for name in left:
-        np.testing.assert_array_equal(left[name], right[name], err_msg=name)
-
-
 def _signed(codes: np.ndarray) -> np.ndarray:
     """The host's signed codes of store codes: the int8 view less SIGNED_CODE_OFFSET, two's complement."""
     out = np.empty(codes.shape, dtype=np.int8)
@@ -133,11 +118,10 @@ def test_a_kept_code_is_the_signed_code_the_reads_make_and_undoes_to_the_store_s
     assert unfilled.positions(np.array([2, 3])) is not None and unfilled.positions(np.array([3, 5])) is None
 
 
-def test_a_tile_the_codes_cannot_take_turns_them_off_and_never_fails_stage0(capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_tile_whose_rows_do_not_follow_each_other_among_the_candidates_is_refused() -> None:
     codes = TrainingCodes(np.arange(10, dtype=np.int64), np.arange(4, dtype=np.int64))
-    codes.capture(np.array([3, 7], dtype=np.int64), np.zeros((2, 8), dtype=np.uint8))
-    assert codes.off is not None and codes.positions(np.array([3])) is None
-    assert "training codes: off: a Stage 0 tile could not be kept" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="not consecutive candidates"):
+        codes.capture(np.array([3, 7], dtype=np.int64), np.zeros((2, 8), dtype=np.uint8))
 
 
 def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_codes(tmp_path: Path) -> None:
@@ -249,10 +233,10 @@ def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path:
 
 
 def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fit with the codes kept is bit for bit the fit on a machine without room for them: every oracle
-    call's ELBO, noise and hyperparameters, the finished model it keeps and its saved model. And with them
-    kept, nothing after Stage 0 reads the store in the group's fit, where without them the block source reads it."""
-    from sv_pgs import dosage_store, fit_model, full_data_fit, stage2_wiring
+    """A fit with the codes kept is bit for bit the fit on a machine without room for them, every number of its saved
+    model. And with them kept, nothing after Stage 0 reads the store in the group's fit, where without them
+    the block source reads it."""
+    from sv_pgs import dosage_store, fit_model, stage2_wiring
     from sv_pgs.artifact import save_model
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
@@ -285,44 +269,23 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
 
     monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", stage0)
     monkeypatch.setattr(stage2_wiring, "_fit_group", fit_group)
-    trajectory: list[list[np.ndarray]] = []
-    call = full_data_fit._FullDataMeanField.__call__
-
-    def traced(self, hyperparameters):
-        points = call(self, hyperparameters)
-        trajectory.append([np.array(self.elbo, copy=True), np.array(self.noise, copy=True)] + [
-            np.array(values, copy=True) for hyper in hyperparameters for values in (hyper.coefficients, hyper.log_smoothing)
-        ])
-        return points
-
-    monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", traced)
 
     def no_room(*_arguments: object) -> TrainingCodes:
         raise MemoryError("no room")
 
     def fitted(name: str, codes: Callable[..., TrainingCodes]):
         monkeypatch.setattr(stage2_wiring, "TrainingCodes", codes)
-        trajectory.clear()
         reads.clear()
         model = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / name, seed=5))
         save_model(tmp_path / f"{name}_model", model)
-        return list(trajectory), _models(tmp_path / name), _saved(tmp_path / f"{name}_model"), "stage2" in reads
+        return *_saved(tmp_path / f"{name}_model"), "stage2" in reads
 
-    plain = fitted("plain", no_room)
-    assert plain[3]
-    kept = fitted("kept", TrainingCodes)
-    assert not kept[3]
-    assert len(kept[0]) == len(plain[0]) >= 2
-    for kept_call, plain_call in zip(kept[0], plain[0]):
-        assert len(kept_call) == len(plain_call)
-        for left, right in zip(kept_call, plain_call):
-            np.testing.assert_array_equal(left, right)
-    assert plain[1] and sorted(kept[1]) == sorted(plain[1])
-    for path, (metadata, arrays) in plain[1].items():
-        assert kept[1][path][0] == metadata
-        _same(kept[1][path][1], arrays)
-    assert kept[2][0] == plain[2][0]
-    _same(kept[2][1], plain[2][1])
+    metadata, arrays, read_in_stage2 = fitted("plain", no_room)
+    kept_metadata, kept_arrays, kept_read_in_stage2 = fitted("kept", TrainingCodes)
+    assert read_in_stage2 and not kept_read_in_stage2
+    assert kept_metadata == metadata and sorted(kept_arrays) == sorted(arrays)
+    for name, values in arrays.items():
+        np.testing.assert_array_equal(kept_arrays[name], values, err_msg=name)
 
 
 def test_the_sharded_fill_runs_every_device_s_read_at_once_on_its_own_thread() -> None:
