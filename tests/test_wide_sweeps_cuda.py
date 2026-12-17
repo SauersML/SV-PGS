@@ -2,6 +2,7 @@
 joins nor on where the genotypes wait."""
 from __future__ import annotations
 
+from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,15 +11,15 @@ import pytest
 
 from sv_pgs import full_data_fit, wide_sweeps
 from sv_pgs.card_genotypes import CardGenotypes
-from sv_pgs.card_solves import Precision
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.device_sweep import MOMENTS, CudaPanelKernels
 from sv_pgs.dual_solve import DualModels, column_squares, one_read
 from sv_pgs.memory_broker import device_pool, memory_scope
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.piece_sweeps import Pieces
+from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit
-from sv_pgs.wide_sweeps import CardCodes, WideSweeps, card_forms, card_spreads, card_squares, entering
+from sv_pgs.wide_sweeps import CardCodes, WideSweeps, card_back_and_there, card_columns, card_spreads, card_squares, entering
 from tests.packed import packed_genotypes
 from tests.stores import DRAWS, TRAINING
 from tests.test_piece_sweeps import EFFECT, two_copies
@@ -129,34 +130,79 @@ def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_pat
 
 
 def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: Path) -> None:
+    """Of two traits, beside two requests without a solution: a record's negative precision undoes what the data say of it, or the columns aren't finite."""
     budget = _cuda_budget(1)
     with memory_scope(budget):
         oracle_of, starts = _store_oracles(tmp_path, budget)
         host, device = oracle_of("host"), oracle_of("cuda")
         assert all(point is not None for point in host(list(starts)))
-        source = device.gaussian.source
-        host.directions = device.directions = full_data_fit.fitted_directions(host.gaussian.source, host.gaussian.covariates, host.statistics, 3)
-        wanted, exact, forms = [], [], []
+        given = []
+        assert device.card_codes(device.gaussian.source) is not None  # held before the fits share the source, as a fit's sweeps leave them
         for model in (0, 1):
             omega, tau, _live = host._sites(model)
-            split = MemberSplit(host.ties, tau)
             right = np.random.default_rng(model).standard_normal((omega.size, 6)) / np.sqrt(host.variance[:, [model]])
-            given = right, split, omega, float(host.noise[model]), model
-            exact.append(host._inverse_form(*given, (host.models, host.root), 1e-12)[0] - split.conditional_form(right))
-            form, error = device._inverse_form(*given, (device.models, device.root), 1e-4)
-            forms.append((form - split.conditional_form(right), error))
-            of_groups = np.zeros(host.ties.group_count)
-            of_groups[host.ties.group] = omega
-            wanted.append(Precision(np.square(device.root[:, model]), given[3], split.group_precision, of_groups, host.ties.sums(split.weight, right), 1e-4))
-        nothing = wanted[0]._replace(t=np.zeros_like(wanted[0].t), diagonal=np.zeros_like(wanted[0].diagonal))
-        codes = device.card_codes(source)
-        first, refused, second = one_read(source, [(card_forms, [(codes, device.directions, own) for own in (wanted[0], nothing, wanted[1])])])[0]
-        assert isinstance(refused, np.linalg.LinAlgError)
-        for beside, (form, error), expected in zip((first, second), forms, exact, strict=True):
+            given.append((right, MemberSplit(host.ties, tau), omega, float(host.noise[model]), model))
+        right, split, omega, noise, _model = given[0]
+        tau, record = host._sites(0)[1].copy(), int(np.flatnonzero(~host.ties.tied & np.isfinite(host._sites(0)[1]))[0])
+        alone = host._inverse_form(np.eye(omega.size)[:, [record]], split, omega, noise, 0, (host.models, host.root), 1e-12)[0]
+        tau[record] -= 1.0 / float(alone[0, 0])
+        given += [(right, MemberSplit(host.ties, tau), omega, noise, 0), (np.where(np.arange(omega.size)[:, None] == record, np.nan, right), split, omega, noise, 0)]
+
+        def forms(oracle, tolerance: float, requests: int) -> list[tuple[np.ndarray, float] | np.linalg.LinAlgError]:
+            """Of the first ``requests`` side by side, each less what its members have by themselves."""
+            found = {}
+
+            def solve(number: int, seat) -> None:
+                right, split, *rest = given[number]
+                beside, beside.gaussian = copy(oracle), copy(oracle.gaussian)
+                beside.gaussian.source = seat
+                try:
+                    form, error = beside._inverse_form(right.copy(), split, *rest, (oracle.models, oracle.root), tolerance)
+                except np.linalg.LinAlgError as refused:
+                    found[number] = refused
+                else:
+                    found[number] = form - split.conditional_form(right.copy()), error
+
+            side_by_side(oracle.gaussian.source, range(requests), requests, solve, requests)
+            return [found[number] for number in range(requests)]
+
+        *solved, undone, wrong = forms(device, 1e-4, 4)
+        for (form, claimed), (expected, _error) in zip(solved, forms(host, 1e-12, 2), strict=True):
             size = np.linalg.cholesky(expected)
-            for found, claimed in ((form, error), (beside.form, beside.error)):
-                off = np.linalg.norm(np.linalg.solve(size, np.linalg.solve(size, found - expected).T), 2)
-                assert 0.0 < claimed <= 1e-3 and off <= 1e-3, (off, claimed)
+            off = np.linalg.norm(np.linalg.solve(size, np.linalg.solve(size, form - expected).T), 2)
+            print("off", off, "claimed", claimed)
+            assert 0.0 < claimed <= 1e-3 and off <= 1e-3, (off, claimed)
+        assert isinstance(undone, np.linalg.LinAlgError) and "singular" in str(undone), undone
+        assert isinstance(wrong, np.linalg.LinAlgError) and "not finite" in str(wrong), wrong
+
+
+def test_the_card_s_products_over_the_people_are_the_dense_ones(tmp_path: Path) -> None:
+    """Two requests in one pass, of different widths and metrics, one without strong records."""
+    import cupy
+
+    budget, rng = _cuda_budget(1), np.random.default_rng(5)
+    with memory_scope(budget):
+        oracle_of, _starts = _store_oracles(tmp_path, budget)
+        host, device = oracle_of("host").gaussian, oracle_of("cuda")
+        source, codes = device.gaussian.source, device.card_codes(device.gaussian.source)
+        dense = host.source.together(full_data_fit._weighed_columns, (np.eye(source.variant_count), np.ones(source.variant_count), np.eye(source.variant_count), np.zeros(0, dtype=np.int64), np.zeros(0)))
+        columns, passes, expected = [], [], ([], [])
+        for width, strong, noise in ((5, np.array([3, 40]), 0.7), (2, np.zeros(0, dtype=np.int64), 1.0)):
+            weights = device.training[:, 0] * rng.uniform(0.02, 0.25, codes.people)
+            root = np.sqrt(weights)[:, None]
+            basis = np.linalg.qr(root * host.covariates)[0]
+            design = root * dense
+            design = (design - basis @ (basis.T @ design)) / np.sqrt(noise)
+            right, turn, sizes = rng.standard_normal((source.variant_count, 7)), rng.standard_normal((7, width)), rng.uniform(1.0, 2.0, strong.size)
+            levels, people = rng.gamma(0.3, 1.0, source.variant_count), rng.standard_normal((codes.people, width))
+            people = np.where(root > 0.0, people - basis @ (basis.T @ people), 0.0)
+            columns.append((codes, weights, noise, right, levels, turn, strong, sizes))
+            passes.append((codes, weights, noise, levels, cupy.asarray(people)))
+            expected[0].append(np.hstack([design @ (levels[:, None] * right @ turn), design[:, strong] * sizes]))
+            expected[1].append(design @ (levels[:, None] * (design.T @ people)))
+        for work, requests, wanted in ((card_columns, columns, expected[0]), (card_back_and_there, passes, expected[1])):
+            for found, own in zip(one_read(source, [(work, requests)])[0], wanted, strict=True):
+                assert np.all(np.linalg.norm(found.get() - own, axis=0) <= 1e-5 * np.linalg.norm(own, axis=0))
 
 
 def test_a_model_s_sweeps_are_the_same_whoever_joins_or_leaves(tmp_path: Path) -> None:

@@ -49,11 +49,11 @@ def test_traits_side_by_side_with_just_their_room_on_a_card_are_each_the_trait_t
     alone = [_scores(store, covariates, traits[:, [trait]], budget, tmp_path / f"alone{trait}", (TraitType.BINARY,), 16) for trait in range(3)]
     _host, card = counted[-1]
     # A piece more, since what is there before the count isn't the same to the byte in every fit.
-    tight = replace(budget, device_bytes=(budget.device_bytes[0] - card.share + 3 * 2 * max(card.piece, card.model) + card.piece,))
+    tight = replace(budget, device_bytes=(budget.device_bytes[0] - card.share + 3 * (card.turn + 2 * max(card.piece, card.model)) + card.piece,))
     capsys.readouterr()
     together = _scores(store, covariates, traits, tight, tmp_path / "together", (TraitType.BINARY,) * 3, 16)
     log = capsys.readouterr().err
-    assert "3 models to fit, 3 side by side, 1 orders" in log and "out of memory" not in log and "no room" not in log
+    assert "3 models to fit, 3 side by side, 1 orders of a mode search and 3 curvatures at a time" in log and "out of memory" not in log and "no room" not in log
     # Rounding alone moved the scores of such fits by up to 1.6e-4 posterior standard deviations.
     for trait, own in enumerate(alone):
         assert np.max(np.abs(together.means[:, trait] - own.means[:, 0]) / np.sqrt(own.variances[:, 0])) < 1e-3

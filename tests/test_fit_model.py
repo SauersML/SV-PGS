@@ -70,6 +70,8 @@ class _StubFit:
     hyperparameters: tuple[MixtureHyperparameters, ...]
     certificate: FitCertificate
     prior_digests: tuple[str, ...]
+    people: tuple[None, ...]
+    groups: tuple[tuple[np.ndarray, np.ndarray], ...] = ()
 
 
 class _StubDriver:
@@ -124,6 +126,7 @@ class _StubDriver:
             ),
             certificate=_certificate(len(scoring), generator),
             prior_digests=tuple(f"prior-schema-of-model-{index}" for index in range(len(scoring))),
+            people=(None,) * len(scoring),
         )
         self.results.append(result)
         return result
@@ -436,6 +439,33 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     monkeypatch.setattr(_StubDriver, "__call__", resumed)
     assert main(command) == 0
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
+
+
+def test_a_failure_after_the_fits_loses_none_of_them(tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Learning between traits comes after all fits: if it stops, their units are there, and the same command goes on from them."""
+    _save_cohort(tmp_path / "cohort.npz", _cohort(np.random.default_rng(5)))
+    command = ["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]
+    completed, joined, found = _StubDriver.__call__, fit_model.with_relatives, []
+
+    def kept(self: _StubDriver, **arguments: Any) -> _StubFit:
+        unit = Unit(arguments["work_dir"] / "restart" / "models" / "0", arguments["identity"])
+        found.append(unit.record() is not None)
+        if not found[-1]:
+            with unit.make():
+                pass
+        return completed(self, **arguments)
+
+    def stopped(*_arguments: Any) -> None:
+        raise FloatingPointError("stopped")
+
+    monkeypatch.setattr(_StubDriver, "__call__", kept)
+    monkeypatch.setattr(fit_model, "with_relatives", stopped)
+    with pytest.raises(FloatingPointError, match="stopped"):
+        main(command)
+    assert not (tmp_path / "model").exists()
+    monkeypatch.setattr(fit_model, "with_relatives", joined)
+    assert main(command) == 0
+    assert found == [False, True]
 
 
 def test_a_work_folder_that_cannot_be_removed_does_not_cost_the_finished_model(

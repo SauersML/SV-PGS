@@ -67,6 +67,17 @@ preemption counts only its own hours; `spend.py` counts all of them. The same co
 the first, a rough guess until more diseases have been measured. Don't stage another commit in between: a finished model is kept only by
 the code that made it, and other code fits it again.
 
+## Many diseases on several machines
+
+Give each machine's job its own diseases, with `FIT_FIRST="asthma gout ..."` and its own `BUDGET_SLOT`. Such jobs can run at the same time as long as
+no two name the same disease in the same arm. Once all of them have ended, the same command without `FIT_FIRST` brings their models together, fits
+whatever is still missing, lets the diseases learn from each other and makes the scores and the tables.
+
+- Every job knows all of the run's diseases, so on machines of one type a disease gets the same model whichever job fits it.
+- Each job reads the genotypes itself. That is what dividing costs, so use no more jobs than you need, and deal the diseases out evenly.
+- If a job dies, start it again with the same `FIT_FIRST`: it goes on from its own finished models, and the others notice nothing.
+- Start the last job only when the others have ended. It would fit again what they are still at.
+
 ## A round
 
     python3 launcher/workspace/round.py ROUND.json [--offline]

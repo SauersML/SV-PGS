@@ -509,8 +509,8 @@ def training_prevalence(labels: F64Array) -> float:
 class BinaryComponent:
     """A binary model's covariates and predictor under its posterior, in the metric W of its sites, the ``weights`` of the people. Given effects b
     the covariates' mean is ``anchor`` - (C'WC)^+ C'W X b, with ``anchor`` (C'WC)^+ C'W z and ``covariance`` (C'WC)^+; ``alpha`` is
-    that mean at the posterior's mean effects, and the predictor moments are on the training rows, with their labels. Nothing here is as
-    long as the records."""
+    that mean at the posterior's mean effects, and the predictor moments are on the training rows, with their labels; ``everyone`` is the predictor's mean on all
+    rows of the group. Nothing here is as long as the records."""
 
     alpha: F64Array
     anchor: F64Array
@@ -519,3 +519,4 @@ class BinaryComponent:
     predictor_mean: F64Array
     predictor_variance: F64Array
     labels: F64Array
+    everyone: F64Array

@@ -14,14 +14,26 @@ from sv_pgs.scale_mixture import MixtureHyperparameters
 
 
 @dataclass(frozen=True)
+class FittedPeople:
+    """What a yes/no trait's fit says about the people of its group, for ``related_traits``: the mean of each one's ``genetic`` score, and for those who count for the trait that of
+    the whole ``predictor``, its ``variance`` and the likelihood's ``weights``, the last two 0 for the others."""
+
+    genetic: F64Array
+    predictor: F64Array
+    variance: F64Array
+    weights: F64Array
+
+
+@dataclass(frozen=True)
 class ModelFit:
-    """One model's finished fit, as ``stage2_wiring.fit_models`` collects them."""
+    """One model's finished fit, as ``stage2_wiring.fit_models`` collects them. ``people``: of a yes/no trait with a genetic column."""
 
     scoring: ScoringModel
     noise: float
     hyperparameters: MixtureHyperparameters
     certificate: FitCertificate
     prior_digest: str
+    people: FittedPeople | None = None
 
 
 def prior_schema_digest(

@@ -5,7 +5,7 @@
 //
 // A block of 256 threads takes 512 people, COLUMNS columns and one packed piece's records, an eighth for each warp; a thread has 16 people in registers. A
 // value x is a quarter of the tile's, with the usual genotype 0 as there: a code's two bits in places 21 and 22 of 1.0f make 1, 1.25 or 1.5, less the usual
-// one's. Codes that are no whole genotype come from their list. ``times`` makes x the tile's: 4 or, where a record has such codes, 4 x 127 / 128, and the sign.
+// one's. Codes that are no whole genotype come from their list. ``times_of`` makes x the tile's: 4 or, where a record has such codes, 4 x 127 / 128, and the sign.
 //
 // Bytes for a block of B records, N people, D columns: N B / 4 and the listed codes for every COLUMNS columns each way; back 4 N D more and N B D / 128 of partial
 // sums, there 16 N D and more for each further piece. Operations: N B (3 + D) each way.
@@ -18,34 +18,60 @@
 
 #define GROUP 512
 #define WARPS 8
-#define AT_ONCE (32 / COLUMNS)  // the records whose words a thread fetches together: with all columns 32 sums, one for each lane in the end
+#define AT_ONCE (32 / COLUMNS)  // the records that ``back`` sums up together: with all columns 32 sums, one for each lane in the end
+#define FETCHED (AT_ONCE < 8 ? AT_ONCE : 8)  // those whose people a thread fetches together
 
-// A thread's 16 people of one record: ``codes``, with the usual genotype wherever ``left`` marks a listed code, and the next one of those.
-struct Sixteen { unsigned codes, left; float base, times; int moved; const signed char* other; };
+// A thread's 16 people of one record, in its ``way`` (genotypes.cu): ``codes``, with the usual genotype wherever ``left`` marks a listed code, and the next one of those,
+// which ``other`` points to.
+struct Sixteen { unsigned codes, left; int way, next; const signed char* other; };
 
-__device__ __forceinline__ Sixteen sixteen(
-    const unsigned word, const int way, const long long record, const int group, const int groups, const unsigned* const ahead, const long long* const first,
-    const signed char* const others)
+__device__ __forceinline__ int usual_of(const int way) { return way & 2 ? way >> 2 : 2 - (way >> 2); }
+
+__device__ __forceinline__ float times_of(const int way) { return (way & 2 ? -4.0f : 4.0f) * (way & 1 ? 0.9921875f : 1.0f); }
+
+// The first ``many`` of FETCHED records, for all of which a warp waits twice: for their words and places in the list, and for the first listed codes. Record after record
+// it would do little else, since a dosage's warp nearly always has a listed code.
+__device__ __forceinline__ void fetch(
+    Sixteen* const of, const unsigned* const words, const unsigned* const ahead, const long long* const first, const signed char* const others, const int* const records,
+    const int* const ways, const int many, const int group, const int groups)
 {
-    const int sign = way & 2 ? -1 : 1, usual = 1 - sign * ((way >> 2) - 1);
-    Sixteen found = {word, 0u, 1.0f + 0.25f * (float)usual, 4.0f * (float)sign, 127 * (1 - usual), others};
-    if (way & 1) {
-        found.left = others_in(word);
-        found.codes = word ^ found.left * (3u ^ (unsigned)usual);
-        found.times *= 0.9921875f;
-        unsigned held = __popc(found.left);
-        found.other += first[record] + ahead[record * groups + group] + held_before(threadIdx.x & 31, &held);
+    const int lane = threadIdx.x & 31;
+    #pragma unroll
+    for (int b = 0; b < FETCHED; ++b) {
+        const int here = b < many ? b : 0;
+        const long long record = records[here], at = record * groups + group;
+        of[b].way = ways[here];
+        of[b].codes = words[at * 32 + lane];
+        of[b].other = others + first[record] + ahead[at];
     }
-    return found;
+    #pragma unroll
+    for (int b = 0; b < FETCHED; ++b) {
+        of[b].left = 0u;
+        if (!(of[b].way & 1)) continue;
+        of[b].left = others_in(of[b].codes);
+        of[b].codes ^= of[b].left * (3u ^ (unsigned)usual_of(of[b].way));
+        unsigned held = __popc(of[b].left);
+        of[b].other += held_before(lane, &held);
+    }
+    #pragma unroll
+    for (int b = 0; b < FETCHED; ++b) of[b].next = of[b].left ? *of[b].other : 0;
 }
 
 __device__ __forceinline__ float value_of(const Sixteen& of, const int i)
 {
     const unsigned bits = i <= 10 ? of.codes << (21 - 2 * i) : of.codes >> (2 * i - 21);
-    return __uint_as_float((bits & 0x00600000u) | 0x3F800000u) - of.base;
+    return __uint_as_float((bits & 0x00600000u) | 0x3F800000u) - (1.0f + 0.25f * (float)usual_of(of.way));
 }
 
-__device__ __forceinline__ float next_listed(Sixteen& of) { return (float)((int)*of.other++ + of.moved) * (1.0f / 508.0f); }
+// The next listed code's person, and its ``value``.
+__device__ __forceinline__ int next_listed(Sixteen& of, float* const value)
+{
+    const int i = (__ffs((int)of.left) - 1) / 2;
+    *value = (float)(of.next + 127 * (1 - usual_of(of.way))) * (1.0f / 508.0f);
+    of.left &= of.left - 1;
+    if (of.left) of.next = *++of.other;
+    return i;
+}
 
 // Each record's x'r over every 512 people by themselves. ``records`` of the piece go to ``rows`` of the block, in their ``ways`` (genotypes.cu).
 extern "C" __global__ void back(
@@ -65,31 +91,34 @@ extern "C" __global__ void back(
         #pragma unroll
         for (int i = 0; i < 16; ++i) r[k][i] = held[k][16 * lane + i];
     for (int start = (threadIdx.x >> 5) * AT_ONCE; start < count; start += WARPS * AT_ONCE) {
-        unsigned word[AT_ONCE];
         float sum[32];
         #pragma unroll
-        for (int b = 0; b < AT_ONCE; ++b) word[b] = start + b < count ? words[((long long)records[start + b] * groups + group) * 32 + lane] : 0u;
+        for (int j = 0; j < 32; ++j) sum[j] = 0.0f;
         #pragma unroll
-        for (int b = 0; b < AT_ONCE; ++b) {
-            float* const own = sum + b * COLUMNS;
+        for (int from = 0; from < AT_ONCE; from += FETCHED) {
+            const int many = count - start - from;
+            if (many <= 0) continue;
+            Sixteen of[FETCHED];
+            fetch(of, words, ahead, first, others, records + start + from, ways + start + from, many, group, groups);
             #pragma unroll
-            for (int k = 0; k < COLUMNS; ++k) own[k] = 0.0f;
-            if (start + b >= count) continue;
-            Sixteen of = sixteen(word[b], ways[start + b], records[start + b], group, groups, ahead, first, others);
-            #pragma unroll
-            for (int i = 0; i < 16; ++i) {
-                const float x = value_of(of, i);
+            for (int b = 0; b < FETCHED; ++b) {
+                if (b >= many) continue;
+                float* const own = sum + (from + b) * COLUMNS;
                 #pragma unroll
-                for (int k = 0; k < COLUMNS; ++k) own[k] = fmaf(x, r[k][i], own[k]);
-            }
-            for (unsigned left = of.left; left; left &= left - 1) {
-                const int i = (__ffs((int)left) - 1) / 2;
-                const float x = next_listed(of);
+                for (int i = 0; i < 16; ++i) {
+                    const float x = value_of(of[b], i);
+                    #pragma unroll
+                    for (int k = 0; k < COLUMNS; ++k) own[k] = fmaf(x, r[k][i], own[k]);
+                }
+                while (of[b].left) {
+                    float x;
+                    const int i = next_listed(of[b], &x);
+                    #pragma unroll
+                    for (int k = 0; k < COLUMNS; ++k) own[k] = fmaf(x, held[k][16 * lane + i], own[k]);
+                }
                 #pragma unroll
-                for (int k = 0; k < COLUMNS; ++k) own[k] = fmaf(x, held[k][16 * lane + i], own[k]);
+                for (int k = 0; k < COLUMNS; ++k) own[k] *= times_of(of[b].way);
             }
-            #pragma unroll
-            for (int k = 0; k < COLUMNS; ++k) own[k] *= of.times;
         }
         // Each step halves the sums a lane has and doubles the lanes they are of: in the end a lane has the one of its own number, over all 32.
         #pragma unroll
@@ -167,32 +196,31 @@ extern "C" __global__ void there(
         #pragma unroll
         for (int i = 0; i < 16; ++i) line[k][i] = 0.0f;
     // A warp takes 32 records in a row whatever COLUMNS is, so that a column's bits don't depend on its company.
-    for (int start = threadIdx.x >> 5 << 5; start < count; start += (start + AT_ONCE) % 32 ? AT_ONCE : 32 * (WARPS - 1) + AT_ONCE) {
-        unsigned word[AT_ONCE];
+    for (int start = threadIdx.x >> 5 << 5; start < count; start += (start + FETCHED) % 32 ? FETCHED : 32 * (WARPS - 1) + FETCHED) {
+        float pull[FETCHED][COLUMNS];
         #pragma unroll
-        for (int b = 0; b < AT_ONCE; ++b) word[b] = start + b < count ? words[((long long)records[start + b] * groups + group) * 32 + lane] : 0u;
+        for (int b = 0; b < FETCHED; ++b)
+            #pragma unroll
+            for (int k = 0; k < COLUMNS; ++k) pull[b][k] = start + b < count && moves[k] ? pulls[(long long)(chunk + k) * lead + rows[start + b]] : 0.0f;
+        Sixteen of[FETCHED];
+        fetch(of, words, ahead, first, others, records + start, ways + start, count - start, group, groups);
         #pragma unroll
-        for (int b = 0; b < AT_ONCE; ++b) {
-            if (start + b >= count) continue;
-            float pull[COLUMNS];
+        for (int b = 0; b < FETCHED; ++b) {
             bool pulled = false;
             #pragma unroll
-            for (int k = 0; k < COLUMNS; ++k) { pull[k] = moves[k] ? pulls[(long long)(chunk + k) * lead + rows[start + b]] : 0.0f; pulled |= pull[k] != 0.0f; }
+            for (int k = 0; k < COLUMNS; ++k) { pulled |= pull[b][k] != 0.0f; pull[b][k] *= times_of(of[b].way); }
             if (!pulled) continue;
-            Sixteen of = sixteen(word[b], ways[start + b], records[start + b], group, groups, ahead, first, others);
-            #pragma unroll
-            for (int k = 0; k < COLUMNS; ++k) pull[k] *= of.times;
             #pragma unroll
             for (int i = 0; i < 16; ++i) {
-                const float x = value_of(of, i);
+                const float x = value_of(of[b], i);
                 #pragma unroll
-                for (int k = 0; k < COLUMNS; ++k) line[k][i] = fmaf(x, pull[k], line[k][i]);
+                for (int k = 0; k < COLUMNS; ++k) line[k][i] = fmaf(x, pull[b][k], line[k][i]);
             }
-            for (unsigned left = of.left; left; left &= left - 1) {
-                const int i = (__ffs((int)left) - 1) / 2;
-                const float x = next_listed(of);
+            while (of[b].left) {
+                float x;
+                const int i = next_listed(of[b], &x);
                 #pragma unroll
-                for (int k = 0; k < COLUMNS; ++k) meet(&line_of[k][PLACE(lane, i)], x * pull[k]);
+                for (int k = 0; k < COLUMNS; ++k) meet(&line_of[k][PLACE(lane, i)], x * pull[b][k]);
             }
         }
     }

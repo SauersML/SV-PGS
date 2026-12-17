@@ -26,7 +26,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 2, "store": 3, "store of truth_calls": 2, "store of called_genotypes": 1, "phenotypes of diseases": 3, "phenotypes of traits": 5,
-    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 109, "score": 2, "report": 5, "effects": 6, "export": 2,
+    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 121, "score": 2, "report": 5, "effects": 6, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
@@ -210,7 +210,8 @@ class Run:
     arms: tuple[str, ...] = ARMS
     """The arms this driver makes. With only some of them it makes their parts of the steps of ARM_PARTS and finishes none."""
     first_traits: tuple[str, ...] = ()
-    """The diseases and traits whose models the fit step makes before it ends, the others' left to a later run; empty: every one's."""
+    """The diseases and traits whose models the fit step makes before it ends, the others' left to a later run; empty: every one's. Runs of other ones can be
+    under way at the same time, each on a disk of its own."""
     repeats: frozenset[str] = frozenset()
     """The finished steps a person lets this run set aside and make again (``run_pipeline``'s ``refit``: the fit)."""
     store: DosageStore | None = None
@@ -223,6 +224,11 @@ class Run:
     """For a region's run, the run whose steps before the fit it reads."""
     elsewhere: dict[str, Finished] = field(default_factory=dict)
     """The finished steps that are not on this disk (``find``), until one is opened (``output``)."""
+
+    def restart(self, arm: str) -> str:
+        """The name of the folder in RESTART_DIRECTORY that this driver's fit of ``arm`` goes on from. A run of some traits has one of its own, so that no two
+        jobs write to one place, and the run that makes the others brings their finished models together (``mirror.fetch_models``)."""
+        return f"{arm}.{json_digest(sorted(self.first_traits))[:16]}" if self.first_traits else arm
 
     def places(self, step: str) -> list[Disk | Remote]:
         """Where ``step`` of this run can lie, in the order they are looked through."""

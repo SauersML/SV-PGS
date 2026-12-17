@@ -18,7 +18,7 @@ import pandas as pd
 
 from all_of_us.config import ARMS, ARM_KEEPS_STRUCTURAL, KEY_HINTS, WorkspaceConfig
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES, final_measurement_model, final_store
-from all_of_us.mirror import fetch_restart
+from all_of_us.mirror import fetch_models, fetch_restart, restart_folders
 from all_of_us.people import Cohort, read_cohort
 from all_of_us.run import OFFSETS, RESTART_DIRECTORY, Run, json_digest, remove_own
 from sv_pgs import fit_model
@@ -158,17 +158,26 @@ def _likelihood(config: WorkspaceConfig, trait_type: TraitType) -> TraitType:
 def _fit_problem(config: WorkspaceConfig, cohort: Cohort) -> dict[str, Any]:
     """The training problem that both arms fit, as ``FitRequest``'s fields: every trait's models, in the cohort's order, on the rows
     any of them trains on. A model adjusts for its own trait's covariates and the structure columns, and is given a row's target only
-    where it trains on it. Elsewhere it learns whether the row is held out, 0, or has no target, NaN (``stage2_wiring.model_groups``)."""
+    where it trains on it. Elsewhere it learns whether the row is held out, 0, or has no target, NaN (``stage2_wiring.model_groups``).
+    The people of a fold are held out from every trait's model of it, and those whom a disease reserves for its calibration from every
+    disease's, also where the trait has no target: the models of a fold then have the same people's genotypes, whichever are fitted.
+    Only diseases reserve people, and the measured traits train on them."""
     rows, traits = cohort.fit_rows, cohort.model_traits
-    targets = cohort.targets[rows][:, traits]
+    targets, training = cohort.targets[rows][:, traits], cohort.training[rows]
+    diseases = np.array([cohort.trait_types[trait] == TraitType.BINARY for trait in traits.tolist()])
+    held_out = np.zeros_like(training)
+    for fold in np.unique(cohort.model_folds):
+        models = cohort.model_folds == fold
+        held_out[:, models] = cohort.held_out[rows][:, models].any(axis=1, keepdims=True)
+        held_out[:, models & diseases] |= cohort.calibration[rows][:, models & diseases].any(axis=1, keepdims=True)
     return {
         "research_ids": tuple(np.asarray(cohort.research_ids)[rows].tolist()),
         "store_columns": cohort.store_columns[rows],
         "covariates": cohort.covariates[rows][:, 1:],
         "covariate_names": cohort.covariate_names[1:],
         "covariate_columns": cohort.covariate_columns[traits][:, 1:],
-        "targets": np.where(cohort.training[rows], targets, np.where(np.isfinite(targets), 0.0, np.nan)),
-        "training": cohort.training[rows],
+        "targets": np.where(training, targets, np.where(held_out, 0.0, np.nan)),
+        "training": training,
         "model_names": tuple(cohort.model_names),
         "trait_types": tuple(_likelihood(config, cohort.trait_types[trait]) for trait in traits.tolist()),
         "seed": config.seed,
@@ -313,7 +322,7 @@ def _unseeded_request(run: Run, cohort: Cohort, store: DosageStore, reliability:
     config = run.config
     return FitRequest(
         **_fit_problem(config, cohort), store=store, log_variance_offset=arm_log_reliability(store.variant_table, reliability, arm),
-        budget=budget, work_dir=work, restart_dir=config.run_directory / RESTART_DIRECTORY / arm,
+        budget=budget, work_dir=work, restart_dir=config.run_directory / RESTART_DIRECTORY / run.restart(arm),
         annotated_prior=config.annotated_prior, mode_orders=config.mode_orders,
     )
 
@@ -359,8 +368,8 @@ def _agree_with_the_other_job(run: Run, offsets: Mapping[str, str]) -> None:
 
 def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict[str, dict[str, Any]]], arms: Sequence[str]) -> None:
     """Fit each of ``arms`` and keep every trait's models that ``saved`` lacks, adding their values there. An arm is one request, so
-    that models with the same training rows and covariates share their store passes; each trait's models are then a unit of their
-    own (``saved_model``). A stopped fit goes on from restart/<arm>, outside this step's directory; work/<arm> is only its scratch."""
+    that the models of a fold share their store passes; each trait's models are then a unit of their
+    own (``saved_model``). A stopped fit goes on from its restart folder (``Run.restart``), outside this step's directory; work/<arm> is only its scratch."""
     # Before the store, which can take an hour to come here: a machine with too little memory is told so at once.
     budget = fit_budget(run.config, run.budget)
     names, opened = cohort.trait_names, time.perf_counter()
@@ -407,18 +416,20 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
 
 def fit_step(run: Run, directory: Path) -> dict[str, Any] | None:
     """Every trait's models of each arm, in models/<arm>/<trait> (``saved_model``); of a run of some arms, theirs. A run of some traits
-    (``Run.first_traits``) ends with their models in restart/<arm>, where the run that makes the others finds them."""
+    (``Run.first_traits``) ends with their models in its restart folder, where the run that makes the others finds them."""
     clean(directory / "models")
     cohort = read_cohort(run)
     saved = _saved_values(run, cohort)
     missing = [arm for arm in run.arms if len(saved[arm]) < len(cohort.trait_names)]
     for arm in missing:
         if run.mirror is not None:
-            fetch_restart(run.mirror, run.config.run_directory, arm)
-        if saved[arm] and not places(run.config.run_directory / RESTART_DIRECTORY / arm):
+            fetch_restart(run.mirror, run.config.run_directory, run.restart(arm))
+        asked = [cohort.trait_models(cohort.trait_names.index(name)) for name in run.first_traits or cohort.trait_names]
+        fetch_models(run.mirror, run.config.run_directory, arm, run.restart(arm), np.concatenate(asked).tolist())
+        if saved[arm] and not places(run.config.run_directory / RESTART_DIRECTORY / run.restart(arm)):
             lacking = [name for name in cohort.trait_names if name not in saved[arm]]
             raise ValueError(
-                f"the fit holds {len(saved[arm])} of the {arm} arm's {len(cohort.trait_names)} models, and {RESTART_DIRECTORY}/{arm} nothing to make "
+                f"the fit holds {len(saved[arm])} of the {arm} arm's {len(cohort.trait_names)} models, and {RESTART_DIRECTORY}/{run.restart(arm)} nothing to make "
                 f"{lacking} from. An arm is fitted as a whole, for hours: bring those back, or move fit/models/{arm} away to fit it again."
             )
     if missing:
@@ -426,9 +437,10 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any] | None:
     if any(len(saved[arm]) < len(cohort.trait_names) for arm in run.arms):
         return None
     for arm in run.arms:
-        # There, and empty: the next push removes from the mirror what this arm's fit no longer needs.
-        (run.config.run_directory / RESTART_DIRECTORY / arm).mkdir(parents=True, exist_ok=True)
-        empty(run.config.run_directory / RESTART_DIRECTORY / arm)
+        # There, and empty: the next push removes from the mirror what this arm's fits no longer need, those of some traits too.
+        for name in {arm, *restart_folders(run.mirror, run.config.run_directory, arm)}:
+            (run.config.run_directory / RESTART_DIRECTORY / name).mkdir(parents=True, exist_ok=True)
+            empty(run.config.run_directory / RESTART_DIRECTORY / name)
     if run.arms != ARMS:
         return None
     remove_own(directory / "work", directory)

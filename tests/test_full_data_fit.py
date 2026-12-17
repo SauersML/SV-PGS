@@ -331,7 +331,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None, missing: int = 
     """Two traits on the same training rows (a group's models, ``stage2_wiring.model_groups``), Stage 0 over both: a
     function building the mean-field oracle of any of them in order, the moment starts of each, Stage 0's statistics and
     the prior. With ``twin``, one more covariate: the first moved by ``twin`` times noise. The second trait lacks the first ``missing`` people."""
-    from sv_pgs.full_data_fit import _FullDataMeanField, fitted_directions
+    from sv_pgs.full_data_fit import _FullDataMeanField
     from sv_pgs.scale_mixture import initial_hyperparameters
 
     store, covariate, targets, genetic = trait_store(tmp_path / "store", 7)
@@ -352,16 +352,13 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None, missing: int = 
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
-    directions = fitted_directions(source, store_covariates, statistics, 1)
     starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
 
     def oracle(columns: list[int]) -> _FullDataMeanField:
         gaussian = DualGaussian(
             source=source, training=mask[:, columns], targets=traits[:, columns], covariates=store_covariates,
         )
-        field = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise[columns])
-        field.directions = directions
-        return field
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise[columns])
 
     return oracle, starts, statistics, prior
 
@@ -613,14 +610,14 @@ def test_a_number_of_the_start_is_learned_at_the_top_of_its_evidence(tmp_path: P
     """``learned_shift`` of two traits, against shifts of up to three times its prior's spread, each with the best one variance there from an oracle
     of its own: no shift has more evidence with its own prior than the one returned, though the place was not searched again for it."""
     from sv_pgs.full_data_fit import _FullDataMeanField, learned_shift
-    from sv_pgs.prior_search import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, fit_place
+    from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE, STRUCTURAL_SPREAD, fit_place
     from sv_pgs.stage2_wiring import _target_view
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
     log_variance = 2.0 * np.log(statistics.scales)
     assert np.ptp(log_variance) > 1.0, "every record varies alike, which shows nothing here"
     column, centre, spread = (
-        (log_variance, *FREQUENCY_SLOPE) if number == "slope" else ((np.arange(log_variance.shape[0]) % 5 == 0).astype(np.float64), 0.0, STRUCTURAL_SPREAD)
+        (np.logaddexp(log_variance, np.log(RARE_VARIANCE)), *FREQUENCY_SLOPE) if number == "slope" else ((np.arange(log_variance.shape[0]) % 5 == 0).astype(np.float64), 0.0, STRUCTURAL_SPREAD)
     )
     offsets = log_variance + centre * column
     for trait in range(2):

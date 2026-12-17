@@ -17,9 +17,9 @@ permissions:
   contents: read
   actions: read
 
-# A pull request's newer push cancels its older run. A run on main always finishes.
+# A pull request's newer push cancels its older run. A run on main always finishes. One started by hand stands by itself, so no push drops it.
 concurrency:
-  group: cpu-tests-${{ github.ref }}
+  group: cpu-tests-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

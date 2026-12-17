@@ -6,8 +6,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
-from sv_pgs.fit_memory import PROCESS_BYTES
+from sv_pgs.fit_memory import FitSize, peak_bytes
+from sv_pgs.full_data_fit import MODE_ORDERS
 from tests.budgets import cpu_budget
 from tests.stores import trait_store
 from tests.test_stage2_wiring import _fit
@@ -16,24 +18,27 @@ from tests.test_stage2_wiring import _fit
 @pytest.mark.parametrize(
     ("kind", "traits", "amounts"),
     [
-        pytest.param(TraitType.QUANTITATIVE, 1, (1024, 512, 64), id="quantitative"),
-        pytest.param(TraitType.BINARY, 1, (1024, 512, 64), id="yes/no"),
-        pytest.param(TraitType.QUANTITATIVE, 3, (1024, 64), id="three quantitative, side by side where they fit"),
-        pytest.param(TraitType.QUANTITATIVE, 9, (4096, 64), id="more quantitative than sweep straight from the codes"),
-        pytest.param(TraitType.BINARY, 5, (1024, 64), id="five yes/no, side by side where they fit"),
+        pytest.param(TraitType.QUANTITATIVE, 1, (1024, 512, 0), id="quantitative"),
+        pytest.param(TraitType.BINARY, 1, (1024, 512, 0), id="yes/no"),
+        pytest.param(TraitType.QUANTITATIVE, 3, (1024, 0), id="three quantitative, side by side where they fit"),
+        pytest.param(TraitType.QUANTITATIVE, 9, (4096, 0), id="more quantitative than sweep straight from the codes"),
+        pytest.param(TraitType.BINARY, 5, (1024, 0), id="five yes/no, side by side where they fit"),
     ],
 )
-def test_a_fit_is_the_same_with_less_memory(tmp_path: Path, kind: TraitType, traits: int, amounts: tuple[int, ...], capfd: pytest.CaptureFixture[str]) -> None:
-    """To the bit, whatever number of ``amounts`` megabytes it is given beside what the process takes."""
+def test_a_fit_is_the_same_with_less_memory(tmp_path: Path, kind: TraitType, traits: int, amounts: tuple[int, ...], capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """To the bit, whatever number of ``amounts`` megabytes it is given beside the least that it asks for."""
+    sizes: list[FitSize] = []
+    monkeypatch.setattr(stage2_wiring, "request_size", lambda *request, sized=stage2_wiring.request_size: sizes.append(sized(*request)) or sizes[-1])
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7, counts=(1_100, 300))
     noise = np.random.default_rng(8).normal(0.0, 0.3 * np.std(trait), (store.n_samples, traits)) * np.arange(traits)
     targets = trait[:, None] + noise
     if kind == TraitType.BINARY:
         targets = (targets > np.quantile(targets, 0.7 - 0.1 * np.arange(traits), axis=0).diagonal()).astype(float)
     training = np.repeat((np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None], traits, axis=1)
-    fits, seats = [], []
+    fits, seats, least = [], [], 1 << 31
     for megabytes in amounts:
-        fits.append(_fit(store, covariate, targets, training, tmp_path / f"{megabytes}", 3, trait_types=(kind,) * traits, budget=cpu_budget(PROCESS_BYTES + (megabytes << 20))))
+        fits.append(_fit(store, covariate, targets, training, tmp_path / f"{megabytes}", 3, trait_types=(kind,) * traits, budget=cpu_budget(least + (megabytes << 20))))
+        least = peak_bytes(sizes[0], stage2_wiring.kept_orders(MODE_ORDERS, kind == TraitType.BINARY))
         seats += [int(line.split(" models to fit, ")[1].split()[0]) for line in "".join(capfd.readouterr()).splitlines() if " models to fit, " in line]
     assert seats[0] == traits and (traits == 1 or seats[-1] < traits)
     roomy, *tighter = fits

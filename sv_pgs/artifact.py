@@ -49,7 +49,7 @@ from sv_pgs.scale_mixture import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v7"
+MODEL_FORMAT = "svpgs-model v8"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
@@ -300,6 +300,7 @@ def save_model(path: str | Path, model: FittedModel) -> None:
         "trait_types": [trait_type.value for trait_type in model.trait_types],
         "covariate_names": list(model.covariate_names),
         "predictive_intercept_shifts": [scoring.predictive_intercept_shift for scoring in model.scoring],
+        "draw_spreads": [scoring.draw_spread for scoring in model.scoring],
         "fit_counts": {name: int(count) for name, count in model.fit_counts.items()},
         "refusals": list(model.refusals),
         "provenance": asdict(model.provenance),
@@ -360,8 +361,9 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
             }),
             trait_type=TraitType(trait_type),
             predictive_intercept_shift=float(shift),
+            draw_spread=None if spread is None else float(spread),
         )
-        for index, (trait_type, shift) in enumerate(zip(metadata["trait_types"], metadata["predictive_intercept_shifts"], strict=True))
+        for index, (trait_type, shift, spread) in enumerate(zip(metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["draw_spreads"], strict=True))
     )
     return FittedModel(
         model_names=tuple(metadata["model_names"]),

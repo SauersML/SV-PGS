@@ -116,10 +116,8 @@ def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
             with pytest.raises(InterruptedError):
                 fit(request)
     return {
-        f"{kind} of a {trait_type.value} trait": {
-            name: _described(array) for name, array in _arrays(directory / trait_type.value / "model0" / kind, ()) if name != RECORD
-        }
-        for trait_type in requests for kind in UNIT_VERSIONS
+        f"{unit.name} of a {trait_type.value} trait": {name: _described(array) for name, array in _arrays(unit, ()) if name != RECORD}
+        for trait_type in requests for kind in UNIT_VERSIONS for unit in sorted((directory / trait_type.value / "model0").glob(f"{kind}*"))
     }
 
 
