@@ -407,18 +407,6 @@ _ORACLE_MEMBER_ARRAYS = ("member_squares", "group_squares", "training_squares")
 _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
 
 
-@dataclass
-class _Middles:
-    """A model's small matrix over the cohort's directions (``CohortDirections.middles``), the metric it was made in, and the
-    products its first form and its last one took. A binary model's metric moves at every step, mostly by little, and the
-    matrix only prepares a solve: it is made again where the metric moved and the last form took more products than the first."""
-
-    models: DualModels
-    groups: list[tuple[tuple[int, ...], F64Array]]
-    first: int = 0
-    last: int = 0
-
-
 class _FullDataMeanField:
     # The keyword arguments a sibling oracle (the mode mixture's components, ``_mode_mixture``) is built with beside the
     # common ones: a subclass's own (``_GramMeanField``'s band).
@@ -544,8 +532,6 @@ class _FullDataMeanField:
         self._layout: SweepLayout | None = None
         self._swept: tuple[dict[int, MixtureHyperparameters], PanelSweeps] | None = None
         self.version = 0
-        # Each model's small matrix over the cohort's directions.
-        self._middles: dict[int, _Middles] = {}
         # Per model, 1 once its allowance is spent, and the band route's solves whose far field did not settle (reasons in refusals).
         self.unresolved = np.zeros(model_count, dtype=np.int64)
         # Whether a model's empirical Bayes has spent its ``pass_allowance`` (``__call__``).
@@ -878,10 +864,8 @@ class _FullDataMeanField:
         precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
         models, root = metric
         assert self.directions is not None
-        kept = self._middles.get(model)
-        if kept is None or (kept.models is not models and kept.last > kept.first):
-            kept = self._middles[model] = _Middles(models, self.directions.middles(models, model))
-        middles = [(blocks, middle / noise) for blocks, middle in kept.groups]
+        # The model's mean weight: of a mask, the share of the people it trains on.
+        middles = [(blocks, middle * float(np.mean(np.square(root[:, model]))) / noise) for blocks, middle in self.directions.middles]
         prepared = ThinPreparation(self.directions.loadings, middles, split.group_precision, group_omega)
         factored = time.perf_counter()
         source, xp = self.gaussian.source, self.gaussian.array_module
@@ -906,12 +890,11 @@ class _FullDataMeanField:
 
         try:
             form, rank, products = inverse_form(timed(0, product), timed(1, prepared.solve), grouped, tolerance)
-            kept.first, kept.last = kept.first or products, products
         finally:
             for lease in leases:
                 lease.release()
         timing(
-            "curvature_form", time.perf_counter() - started, factor=factored - started, directions=self.directions.people.shape[1],
+            "curvature_form", time.perf_counter() - started, factor=factored - started, directions=self.directions.count,
             columns=right.shape[1], rank=rank, products=products, products_s=spent[0], solves_s=spent[1], wider=int(np.count_nonzero(split.group_precision < 0.0)),
         )
         return split.conditional_form(right) + form
@@ -1660,7 +1643,7 @@ def fitted_directions(source: Any, covariates: Any, statistics: GenotypeSufficie
     broker = current_broker()
     if broker is not None:
         broker.reserve(HOST, directions.nbytes, "the cohort's directions").release_with(directions)
-    timing("directions", time.perf_counter() - started, directions=directions.people.shape[1], blocks=len(directions.loadings), groups=len(directions.groups))
+    timing("directions", time.perf_counter() - started, directions=directions.count, blocks=len(directions.loadings), groups=len(directions.middles))
     return directions
 
 

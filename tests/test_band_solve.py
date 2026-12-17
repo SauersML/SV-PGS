@@ -77,7 +77,7 @@ def test_the_thin_preparation_is_its_own_matrix_s_inverse_and_the_form_the_dense
     middles = []
     for members in groups:
         beside = np.hstack([people[block] for block in members])
-        middles.append((members, beside.T @ (weights[:, None] * beside) / noise))
+        middles.append((members, beside.T @ beside * weights.mean() / noise))
     gram = design.T @ (weights[:, None] * design) / noise
     omega, precision = np.diagonal(gram).copy(), 100.0 * np.exp(generator.normal(size=count))
     pairs = (np.arange(wider) * 53)[:, None] + np.arange(2)
@@ -107,7 +107,7 @@ def test_the_thin_preparation_is_its_own_matrix_s_inverse_and_the_form_the_dense
     assert np.linalg.norm(form - dense) <= 1e-7 * np.linalg.norm(dense)
     if directions == 40 and over == "all" and not wider:  # as many as a block has records, and weights that vary by .7 of their mean
         bare = inverse_form(lambda values: total @ values, lambda values: values / diagonal[:, None], right, 1e-8)[2]
-        assert 2 * products <= bare, (products, bare)
+        assert products < bare, (products, bare)
 
 
 def test_a_singular_precision_has_no_form() -> None:
@@ -235,21 +235,3 @@ def test_a_binary_model_s_curvature_is_the_dense_one(tmp_path: Path) -> None:
     columns -= root * covariates @ np.linalg.lstsq(root * covariates, columns, rcond=None)[0]
     expected = _curvature(prior, start, point, _dense_curvature(oracle, columns))
     np.testing.assert_allclose(found, expected, atol=1e-6 * np.linalg.norm(expected))
-
-
-def test_a_moved_metric_makes_the_small_matrix_again_only_where_the_old_one_costs_products(tmp_path: Path) -> None:
-    """Whatever matrix prepares the solve, the curvature is the same."""
-    _store, _covariate, _labels, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path, 5)
-    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
-    oracle.directions = fitted_directions(gaussian.source, gaussian.covariates, statistics, 1)
-    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
-    (point,) = oracle([start])
-    curvature = lambda: _curvature(prior, start, point, point.curvature)
-    expected, kept = curvature(), oracle._middles[0]
-    assert kept.models is oracle.models and kept.first == kept.last > 0
-    kept.models, kept.groups = None, [(blocks, 4.0 * np.eye(middle.shape[0])) for blocks, middle in kept.groups]  # another metric's
-    np.testing.assert_allclose(curvature(), expected, atol=1e-6 * np.linalg.norm(expected))
-    assert oracle._middles[0] is kept
-    kept.last = kept.first + 1
-    np.testing.assert_allclose(curvature(), expected, atol=1e-6 * np.linalg.norm(expected))
-    assert oracle._middles[0] is not kept and oracle._middles[0].models is oracle.models

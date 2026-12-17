@@ -25,8 +25,8 @@ _EPSILON = float(np.finfo(np.float64).eps)
 
 class ThinPreparation:
     """M^-1 for M = diag(d) + N K N', close to R = diag(t) + Xp'Xp / sigma^2 for a trait whose metric may weigh each person: N [records, r]
-    are the records' loadings on a few directions Z of the people (``thin_factors``), made once for a cohort, and K = Z'Z / sigma^2 in
-    the trait's metric. ``middles`` holds each K with the LD blocks it goes over: beyond one block it carries LD that no band
+    are the records' loadings on a few directions Z of the people (``thin_factors``), made once for a cohort, and K stands for Z'Z / sigma^2
+    in the trait's metric. ``middles`` holds each K with the LD blocks it goes over: beyond one block it carries LD that no band
     reaches. d is R's own diagonal, |t| in t's place (the module's docstring), less what the directions hold of it: a record
     that goes with no other loses nothing, however few the directions.
 
