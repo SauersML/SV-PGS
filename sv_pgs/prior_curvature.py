@@ -457,8 +457,8 @@ class _DensityMoves:
         square, pull = np.zeros((count, count)), np.zeros(count)
         design, span = np.ascontiguousarray(self._prior.scale_design), _block_side()
         for rows, fields, means, seconds, density, scale in self._parts(self._along):
-            # Each task has a sum of its own: no more of them than are together as large as the derivatives.
-            tasks = min(max(rows.size * density.shape[0] // max(count * count, 1), 1), -(-rows.size // span))
+            # Each task has a sum of its own: no more of them than are together as large as Y.
+            tasks = -(-rows.size // max(span, count))
             squares, pulls = np.empty((tasks, count, count)), np.empty((tasks, count))
             with workers_for(rows.size * count * (density.shape[0] + count)):
                 _launch_blas(_moved_sums, rows, fields, means, seconds, design, density, scale, weight, by_mean, by_variance, span, squares, pulls)
