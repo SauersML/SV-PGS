@@ -347,13 +347,15 @@ def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> Genot
     )
 
 
-def stage2_source(codes: TrainingCodes, statistics: GenotypeSufficientStatistics, budget: ComputeBudget, workspace_bytes: int) -> StreamedDualSource | ShardedDualSource:
+def stage2_source(
+    codes: TrainingCodes, statistics: GenotypeSufficientStatistics, budget: ComputeBudget, workspace_bytes: int, fits: int = 1,
+) -> StreamedDualSource | ShardedDualSource:
     """The blocks of Stage 0's ``statistics`` on the fit's ``codes``: sharded by LD block over every CUDA device of the budget where it
     has several (``device_plan.ShardedDualSource``: each block's products on its own device, a read's images summed on the first), else
-    on the one device or the host."""
+    on the one device or the host. ``fits`` read it (``DualTileSource.fits``)."""
     if budget.device_kind == "cuda" and len(budget.device_ids) > 1:
         return ShardedDualSource.from_statistics(codes, statistics, budget, workspace_bytes)
-    return StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, budget, workspace_bytes))
+    return StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, budget, workspace_bytes), fits)
 
 
 def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
@@ -540,7 +542,7 @@ def _fit_group(
     tolerance = 0.5 / draw_count
     highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
     share = _share(budget, codes)
-    source = stage2_source(codes, statistics, budget, share)
+    source = stage2_source(codes, statistics, budget, share, fits=count)
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
     # One for all fits of these training rows, whatever their models and lattices.
