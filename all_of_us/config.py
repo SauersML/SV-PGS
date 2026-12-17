@@ -286,8 +286,8 @@ class WorkspaceConfig:
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> WorkspaceConfig:
         """The config ``raw`` holds: every field without a default is required, a popped batch's two files as
-        ``strata_directory`` and ``bubble_split``, a disease's definition in ``diseases``. A value that is not what its key takes (``CONFIG_VALUES``) is refused,
-        never converted into one that is."""
+        ``strata_directory`` and ``bubble_split``, a disease's definition in ``diseases``. A value that is not what its key takes
+        (``CONFIG_VALUES``) is refused, never converted into one that is."""
         optional = {field.name: field.default for field in dataclasses.fields(cls) if field.default is not dataclasses.MISSING}
         required = {field.name for field in dataclasses.fields(cls)} - set(optional) - {"popped", "disease_definitions"} | {"strata_directory", "bubble_split"}
         missing, unknown = sorted(required - set(raw)), sorted(set(raw) - required - set(optional))
