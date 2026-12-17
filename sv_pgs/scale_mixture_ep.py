@@ -137,6 +137,10 @@ from sv_pgs.progress import log
 _EPSILON = float(np.finfo(np.float64).eps)
 # Half of double precision: the resolution of a quantity whose square is compared at eps.
 _HALF_PRECISION = _EPSILON**0.5
+# A weight at infinity is tried where the model there promises V a rise of more than this many nats (``_promised_gains``), and no fit is
+# certified while a weight that was held there promises more. With 1/128 instead, 144 fits without LD took 1.3 times as long without an annotation
+# and 1.8 times with one; r2 was the same without and .0008 higher with one [sim-only].
+_WORTH_TRYING = 2.0
 # The mixing density's roughness penalty: the integral of its squared derivative of this order, with a learned
 # weight. Third order is derived: its null space, the quadratics (a normal density in log s), is the only lambda =
 # infinity limit that is proper on the real line and does not move with the range (<= 1e-4 nats when the range
@@ -4289,17 +4293,18 @@ def _promised_gains(
     weights in 144 problems of 600 records, V at 17 places over each range [sim-only]) V rose by more than 1/128 nat somewhere for 239
     weights. The model promised no more than that for 16 of them, whose V rose by .016 at most, and for 123 of the 173 others."""
     finite = [position for position in range(weights.shape[0]) if position not in infinite]
-    free = replace(prior, smoothing_blocks=tuple(prior.smoothing_blocks[position] for position in finite))
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
-    _value, gradient, hessian = _penalized(free, objective, weights[finite], _penalty_matrix(free, weights[finite]), coefficients)
     # The entries of the data's curvature are differences of sums as large as a class, and a unit direction adds up at most
     # one per node of them. Where the density stands on one node, nothing but their rounding is left.
     rounding = _EPSILON * prior.variant_count * prior.grid_size
     promises = []
     for position in asked:
+        # In the weight's own view, so that the cavities' response is solved for its directions alone.
         view, allowed = _restricted_prior(prior, infinite - {position})
-        block = view.smoothing_blocks[sum(other < position for other in finite)]
-        curvature, slope = -(allowed.T @ hessian @ allowed), allowed.T @ gradient
+        own = sum(other < position for other in finite)
+        block, free = view.smoothing_blocks[own], replace(view, smoothing_blocks=view.smoothing_blocks[:own] + view.smoothing_blocks[own + 1 :])
+        _value, slope, hessian = _penalized(free, objective, weights[finite], _penalty_matrix(free, weights[finite]), allowed.T @ coefficients)
+        curvature = -hessian
         _left, sizes, right = np.linalg.svd(block.factor)
         rank = int(np.sum(sizes > _EPSILON * max(block.factor.shape) * sizes[0]))
         penalized, kept = right[:rank].T / sizes[:rank], right[rank:].T
@@ -4425,7 +4430,7 @@ def _maximize_evidence(
     range, and the lambda = infinity edge evaluated exactly (x confined to the block's null space), never by fitting
     at an extreme weight. Once the interior ascent converges, every finite weight is compared with its infinity edge,
     and the best edge that raises V past the tolerance is taken. A weight at its edge is tried where the quadratic model at the edge
-    promises more than the tolerance (``_promised_gains``), the highest promise first, and released where the certified V on its range is
+    promises more than ``_WORTH_TRYING`` (``_promised_gains``), the highest promise first, and released where the certified V on its range is
     higher (``_release``). That follows V uphill from one place, not a proof over the range: another hill keeps the block at its
     edge, and what the fit then certifies is the stationarity it reached, as
     ``OuterFit`` says. There is no lambda = 0 edge (see the module
@@ -4505,7 +4510,7 @@ def _maximize_evidence(
             asked = sorted(edges - released_once)
             promises = _promised_gains(prior, weights, infinite, asked, coefficients, cavity, working_bytes, lower, upper) if asked else []
             for promised, position, place in promises:
-                if promised <= tolerance:
+                if promised <= _WORTH_TRYING:
                     break
                 release = _release(
                     prior, weights, infinite, position, place, coefficients, current_value, cavity, correction, working_bytes, tolerance,
@@ -4996,11 +5001,11 @@ where the points offer ``restore``); None for a model where none is reached."""
 @dataclass
 class Course:
     """What one model's fit has been through, over every stage and every fit it was continued from: ``open``, which stages
-    ended without meeting their criterion, and why; by their names, the penalty weights a plan was free to move
-    (``tried``) and those whose planned release was taken back (``refused``), which the outer loop writes as it goes, so
-    a loop that raises leaves them; and ``fell``, the most a stage ended below an earlier place of its own
-    (``OuterFit.fell``). A plan tries a weight at infinity at the middle of its range only (``_maximize_evidence``), so a
-    weight tried in vain can still have an optimum. On another lattice a weight is another weight, not tried yet."""
+    ended without meeting their criterion, and why; by their names, the penalty weights a plan was free to move or that
+    promised too little (``tried``) and those whose planned release was taken back (``refused``), which the outer loop writes
+    as it goes, so a loop that raises leaves them; and ``fell``, the most a stage ended below an earlier place of its own
+    (``OuterFit.fell``). A plan follows V uphill from one place of a weight's range (``_release``), so a weight tried in vain
+    can still have an optimum. On another lattice a weight is another weight, not tried yet."""
 
     open: list[str] = field(default_factory=list)
     tried: set[str] = field(default_factory=set)
@@ -5605,7 +5610,8 @@ def fit_hyperparameters(
       After a refused joint trial they polish x at rho_k until a step halves to double precision, and the state is
       planned once more; where ``hyper_step`` finds no certified maximum (a saddle), one accepted inner step leads to
       a new plan.
-    A model is certified when its state is inside a basin, the predicted gain plus the weights' remaining stationarity
+    A model is certified when its state is inside a basin, no weight that its plan held at infinity promises more than
+    ``_WORTH_TRYING`` (else x is polished, and the plan from there tries it), the predicted gain plus the weights' remaining stationarity
     gain and the prediction's measured error (the model's realized remainder at its last whole joint trial and both
     values' own errors) is at most ``tolerance``, and the joint trial then moves q's mean by at most 1 / K in q's
     posterior metric, KL(q || q') <= 1 / (2K) nats (the certificate includes the prediction change; in
@@ -5916,6 +5922,25 @@ def fit_hyperparameters(
         predicted = step.evidence - state.value
         return state, step, predicted, _remaining_gain(predicted, fixed, state, step, tolerance)
 
+    def promising(model: int) -> bool:
+        """Whether a weight that this state's plan held at infinity is worth trying. A polished state's plan held none but those whose
+        release was taken back."""
+        current, cavity = hyperparameters[model], points[model].cavity
+        infinite = frozenset(int(position) for position in np.flatnonzero(current.log_smoothing == np.inf))
+        asked = sorted(infinite - frozenset().union(*refused_releases[model]))
+        if states[model].polished or not asked:
+            return False
+        view = _anchored(priors[model], corrections[model], priors[model].coefficient_map @ current.coefficients)
+        try:
+            lower, upper = np.array(_smoothing_bounds(view, _data_objective(view, current.coefficients, cavity, working_bytes))).T
+            promises = _promised_gains(view, current.log_smoothing, infinite, asked, current.coefficients, cavity, working_bytes, lower, upper)
+        except np.linalg.LinAlgError as error:
+            log(f"eb outer: model {model} cannot say what {len(asked)} weights at infinity promise: {error}")
+            return False
+        courses[model].tried.update(names[position] for promised, position, _place in promises if promised <= _WORTH_TRYING)
+        log(f"eb outer: model {model} would end with {len(asked)} weights held at infinity; {names[promises[0][1]]} promises the most, {promises[0][0]:.3g}")
+        return promises[0][0] > _WORTH_TRYING
+
     def plan(model: int) -> _OuterTrial | None:
         state = states[model]
         planned = weight_tolerances[model]
@@ -6041,6 +6066,8 @@ def fit_hyperparameters(
             # at 1/128) 51 of 60 such trials were refused, against 6 of 64 from unpolished states whose prediction
             # cleared the state's error. A state whose polish already ended below x's resolution is not asked again.
             log(f"eb outer: model {model} polishes before its trial: predicted {predicted:.4g} + remainder {remainders[model]:.3g} within the state's error {state.error:.3g}")
+            return inner(model, step, remaining, True)
+        if remaining <= tolerance and promising(model):
             return inner(model, step, remaining, True)
         entry = _OuterTrial(step.hyperparameters, step, remaining, remaining <= tolerance, predicted=predicted, weights_tolerance=planned)
         if not released or entry.certifying:
@@ -6270,6 +6297,9 @@ def fit_hyperparameters(
                             progressed(model)
                             continue
                         measured = _remaining_gain(entry.predicted, remainders[model] + unjudged[model], state, entry.step, tolerance)
+                        if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance and promising(model):
+                            pending[model] = inner(model, entry.step, float(measured), True)
+                            continue
                         if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance:
                             # The plan could not certify only because the model's remainder was unmeasured, and this whole
                             # trial measured it: with it the certificate holds at the state (the predicted gain, the
