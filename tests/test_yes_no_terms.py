@@ -5,11 +5,11 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from sv_pgs import single_precision, yes_no_terms
+from sv_pgs import piece_chains, single_precision, yes_no_terms
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
-from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
+from sv_pgs.piece_chains import SUMS, Law, PieceChains, _Laws, chains_of, laid, shared_by_chains
 from sv_pgs.piece_sweeps import Pieces, entering
 from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
@@ -105,7 +105,7 @@ def test_a_sum_over_the_points_is_the_integral(cases: int, carriers: int, chance
     spread = variance * square / curve[3, 0]
     assert spread > yes_no_terms.NARROW
     peak = yes_no_terms._peak(*curve[:, 0])
-    far, apart = yes_no_terms._points(abs(peak) + yes_no_terms.BEYOND, yes_no_terms._end(0.0, peak, *curve[:, 0], spread))
+    far, apart = yes_no_terms._points(abs(peak) + yes_no_terms.BEYOND, yes_no_terms._end(yes_no_terms._gain(0.0, peak, *curve[:, 0]), spread))
     line = np.concatenate([-far[:0:-1], far]).astype(np.float32)
     heights, lines, powers, mass = (np.empty(line.size, dtype=np.float32) for _ in range(4))
     yes_no_terms._wide_masses(far, apart, far.size - 1, np.zeros(1), np.array([spread]), np.zeros((0, 1)), np.zeros((0, 1)), mass, np.empty((0, line.size), dtype=np.float32))
@@ -115,6 +115,53 @@ def test_a_sum_over_the_points_is_the_integral(cases: int, carriers: int, chance
     exact = cases * effect - carriers * np.log1p(chance * np.expm1(effect)) - 0.5 * np.square(effect) / variance
     exact = np.logaddexp.reduce(exact) + np.log((effect[1] - effect[0]) / np.sqrt(2.0 * np.pi * variance))
     assert abs(np.logaddexp.reduce(heights.astype(np.float64) + mass) - exact) < 0.05
+
+
+def test_a_visit_goes_over_all_effects_that_count() -> None:
+    """The evidence, the mean and the variance of an effect given the others, with narrow and wide nodes, against sums over a fine line: records with many carriers and few, with far more cases than expected and none,
+    in chains of three overall sizes, which share the points and the masses of the largest."""
+    square, chance, cases = np.array([400.0, 40.0, 9.9, 9.9, 0.05]), np.array([0.05, 0.01, 0.01, 0.01, 0.001]), np.array([3.0, -2.0, 60.0, -3.1, 5.0])
+    members, sizes = square.size, np.array([0.0, -0.7, -0.2])
+    root = np.sqrt(square)
+    terms = np.stack([cases, 1.0 / root, chance]).astype(np.float32)
+    weights, variances = np.array([0.9, 0.06, 0.03, 0.01]), np.array([1e-7, 1e-3, 0.1, 4.0])
+    law = Law(np.log(weights)[None], np.log(variances)[None], np.zeros(members))
+    laws = _Laws(*laid([law], 0), np.zeros((1, members), dtype=np.int64), np.zeros((1, members)), np.ones((1, members)))
+    products, squares = np.repeat((cases * root)[:, None], sizes.size, axis=1).astype(np.float32), np.tile(square, (sizes.size, 1))
+    own = shared_by_chains({0: terms}, squares, laws, np.zeros(sizes.size, dtype=np.int64), sizes, products, np.arange(members), np.ones(members), np.zeros((sizes.size, members), dtype=np.float32))
+    nodes, points = own.close.shape[3], own.line.shape[1]
+    effect = np.linspace(-1.0, 1.0, 2_000_001) * 16.0
+    for size in sizes:
+        less = np.exp(0.5 * size)
+        for j in range(members):
+            curve, (unit, _per, peak) = own.curve[0, :, j] * np.array([less, less, 1.0, less * less]), own.units[0, :, j] / less
+            for shift in (0.0, 0.4 * peak, -2.0, 3.0):
+                tight, centre, narrow, wide, lines, powers = (np.empty(max(nodes, points), dtype=np.float32) for _ in range(6))
+                of_narrow, of_wide, first, last, mean, spread, _steep = piece_chains._weigh_own(
+                    own.line[0], own.mass[0, j], own.whole[0, j], own.blocks[0, j], own.close[0, j], curve, peak, shift, tight[:nodes], centre[:nodes], narrow[:nodes], wide, lines, powers,
+                    np.empty(points, dtype=np.int32),
+                )
+                far = effect * unit
+                height = curve[0] * far - _lost_at(far + shift, *curve[1:]) + yes_no_terms._lost(shift, *curve[1:])
+                density = sum(weight * np.exp(height - 0.5 * effect**2 / (variance * less**2)) / np.sqrt(2.0 * np.pi * variance * less**2) for weight, variance in zip(weights[1:], variances[1:]))
+                density *= effect[1] - effect[0]
+                slope, curvature = yes_no_terms._leaning(shift, *curve[1:])
+                tiny = variances[0] * less**2 * unit**2
+                there, by = tiny / (1.0 + tiny * curvature) * (curve[0] - slope), weights[0] / np.sqrt(1.0 + tiny * curvature)
+                by *= np.exp(0.5 * (curve[0] - slope) * there)
+                total = by + density.sum()
+                middle = (by * there + (density * far).sum()) / total
+                moment = (by * ((there - middle) ** 2 + tiny / (1.0 + tiny * curvature)) + (density * (far - middle) ** 2).sum()) / total
+                assert 0 <= first <= last <= points and (of_wide > 0.0) == (last > first)
+                np.testing.assert_allclose([mean, spread], [middle, moment], rtol=0.02, atol=0.02, err_msg=str((size, j, shift)))
+
+
+@compiled(error_model="numpy")
+def _lost_at(far, bend, share, square):
+    found = np.empty(far.shape[0])
+    for p in range(far.shape[0]):
+        found[p] = yes_no_terms._lost(far[p], bend, share, square)
+    return found
 
 
 def test_growths_and_logarithms_are_right_to_the_last_digits() -> None:
