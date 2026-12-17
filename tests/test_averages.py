@@ -50,3 +50,15 @@ def test_a_prior_learned_again_finds_how_many_records_act():
     found = np.exp(solvers.relearned(problem, np.array([0, 200, 400]), 40, 1).log_density[0, 1])
     acting = np.count_nonzero(effects) / 400
     assert abs(found - acting) < 0.06
+
+
+def test_the_sampler_inside_the_package_gives_the_posteriors_mean():
+    from benchmarks import correctness
+    from benchmarks.averages import problems
+
+    setting = correctness.SETTINGS["strong_ld_0.05_causal_h0.2"]
+    problem, rest = problems.of_correctness(setting, 2, sample=True)
+    exact, chains, _last = solvers.sampler(problem, solvers.cuts(problem, 256), 8, 10, 60, 600, 1)
+    score, found, search = (mean @ rest["scored"] for mean in (exact, rest["inside"]["mean"], rest["package"]))
+    assert np.std(found - score) < 0.05 * np.std(score)
+    assert np.std(found - score) < 0.5 * np.std(search - score)

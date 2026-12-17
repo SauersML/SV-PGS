@@ -81,19 +81,31 @@ def ways(problem: solvers.Problem, seed: int, widths: tuple[int, int]):
 
 
 def one(task: tuple) -> list[dict]:
-    out, name, seed, cohort, people = task
-    rows: list[dict] = []
+    out, name, seed, cohort, people, label = task
+    rows, means = [], {}
     try:
         began = time.time()
         path = out / "problems" / f"{name}.{seed}.pickle"
-        if cohort is None:
-            problem, rest = problems.saved(path, problems.of_correctness, correctness.SETTINGS[name], seed)
-        else:
-            problem, rest = problems.saved(path, problems.of_cohort, cohort, f"{name}_s{seed}", people)
+        make = (problems.of_correctness, correctness.SETTINGS[name], seed) if cohort is None else (problems.of_cohort, cohort, f"{name}_s{seed}", people, "full")
+        problem, rest = make[0](*make[1:], False) if label else problems.saved(path, *make, True)
         widths = (64, 256) if cohort is None else (512, 1024)
         shared = {"setting": name, "seed": seed, "converged": rest["converged"]}
-        scored, genetic = rest["scored"], rest["genetic"]
+        scored, genetic, svs, genetic_svs = (rest[part] for part in ("scored", "genetic", "svs", "genetic_svs"))
         fitted = time.time() - began
+
+        def accuracy(mean: np.ndarray) -> dict:
+            """The score's r2 with the genetic value, the slope, the same r2 for the SVs' parts of both, and the SVs' share of the score's variance."""
+            score, part = mean @ scored, mean[svs] @ scored[svs]
+            if np.std(score) == 0.0:
+                return {"r2": 0.0, "slope": None, "sv_r2": 0.0 if np.std(genetic_svs) > 0.0 else None, "sv_share": None}
+            joint = np.cov(np.stack([genetic, score, part, genetic_svs]))
+            sv_r2 = None if joint[3, 3] == 0.0 else 0.0 if joint[2, 2] == 0.0 else float(joint[2, 3] ** 2 / joint[2, 2] / joint[3, 3])
+            return {"r2": float(joint[0, 1] ** 2 / joint[0, 0] / joint[1, 1]), "slope": float(joint[0, 1] / joint[1, 1]), "sv_r2": sv_r2, "sv_share": float(joint[1, 2] / joint[1, 1])}
+
+        true_share = float(np.cov(genetic_svs, genetic)[0, 1] / np.var(genetic, ddof=1))
+        if label:  # another version of the package, by its own fit: its rows go beside the others'
+            rows.append({**shared, "way": label, **accuracy(rest["package"]), "off": None, "seconds": round(fitted, 3), "search": rest["search"], "solutions": rest["solutions"]})
+            return _kept(out / f"rows {label}" / f"{name}.{seed}.jsonl", rows)
         began = time.time()
         narrow, wide = (solvers.cuts(problem, width) for width in widths)
         reads = (60, 600) if cohort is None else (40, 240)
@@ -105,16 +117,14 @@ def one(task: tuple) -> list[dict]:
         unit = float(np.sqrt(np.mean((single @ scored - best) ** 2)))
 
         def judged(way: str, mean: np.ndarray, seconds: float, more: dict) -> None:
-            score = mean @ scored
-            flat = np.std(score) == 0.0
-            joint = np.cov(genetic, score)
-            rows.append({
-                **shared, "way": way, "r2": 0.0 if flat else float(joint[0, 1] ** 2 / joint[0, 0] / joint[1, 1]), "slope": None if flat else float(joint[0, 1] / joint[1, 1]),
-                "off": float(np.sqrt(np.mean((score - best) ** 2))) / unit, "seconds": round(seconds, 3), **more,
-            })
+            means[way] = mean.astype(np.float32)
+            off = float(np.sqrt(np.mean((mean @ scored - best) ** 2))) / unit
+            rows.append({**shared, "way": way, **accuracy(mean), "off": off, "seconds": round(seconds, 3), "true_sv_share": true_share, **more})
 
         judged("exact", exact, time.time() - began, {"halves": float(np.sqrt(np.mean((half[0] - half[1]) ** 2)) / 2.0) / unit})
-        judged("package", rest["package"], fitted, {"solutions": rest["solutions"], "package_r2": rest["package_r2"], "squares": rest["squares"], "shifts": rest["shifts"]})
+        judged("package", rest["package"], fitted, {"solutions": rest["solutions"], "package_r2": rest["package_r2"], "squares": rest["squares"], "shifts": rest["shifts"], "search": rest["search"]})
+        if (inside := rest["inside"]) is not None:
+            judged("sampler in the package", inside["mean"], inside["seconds"], {"search": inside["seconds"], "correction": inside["correction"]})
         if cohort is None:
             began = time.time()
             variance = np.exp(problem.log_scale[:, None] + problem.nodes[None, :])
@@ -142,8 +152,13 @@ def one(task: tuple) -> list[dict]:
             judged("exact, true prior", solvers.sampler(true, wide, 8, 10, *reads, seed + 60_000)[0], time.time() - began, {})
     except Exception:  # noqa: BLE001 - whatever ends a trait is its row, and the next ones go on
         rows.append({"setting": name, "seed": seed, "way": "failed", "why": traceback.format_exc()[-1500:]})
-    with (out / "rows" / f"{name}.{seed}.jsonl").open("w") as file:
-        file.writelines(json.dumps(row) + "\n" for row in rows)
+    if means:
+        np.savez(out / "means" / f"{name}.{seed}.npz", **means)
+    return _kept(out / (f"rows {label}" if label else "rows") / f"{name}.{seed}.jsonl", rows)
+
+
+def _kept(path: Path, rows: list[dict]) -> list[dict]:
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
     return rows
 
 
@@ -191,8 +206,16 @@ def printed(rows: list[dict], against: str = "package") -> None:
             slopes = [row["slope"] for row in by.values() if row["slope"] is not None]
             worst = min(by[key]["r2"] - reference[key]["r2"] for key in by)
             print(f"{way:56}{np.mean([row['r2'] for row in by.values()]):8.4f}{less.mean():+14.4f}{error:8.4f}{less.mean() - 2.09 * error:+8.4f}{worst:+8.3f}"
-                  f"{np.median(slopes):7.3f}{np.mean([row['off'] for row in by.values()]):7.3f}{np.mean([row['seconds'] for row in by.values()]):9.2f}")
-        for part in ("sweeps", "rounds", "solutions", "moved"):
+                  f"{np.median(slopes):7.3f}{np.mean([np.nan if row['off'] is None else row['off'] for row in by.values()]):7.3f}{np.mean([row['seconds'] for row in by.values()]):9.2f}")
+        told = [key for key, row in reference.items() if row.get("sv_r2") is not None]
+        if told:
+            print(f"   the SVs' part alone, {len(told)} traits with SVs that act; their share of the genetic variance {np.mean([row.get('true_sv_share', np.nan) for row in table['exact'].values()]):.3f}")
+            for way, by in table.items():
+                keys = [key for key in told if key in by and by[key].get("sv_r2") is not None]
+                if len(keys) > 1:
+                    gain = np.array([by[key]["sv_r2"] - reference[key]["sv_r2"] for key in keys])
+                    print(f"      {way:53}{np.mean([by[key]['sv_r2'] for key in keys]):8.4f}{gain.mean():+14.4f}{gain.std(ddof=1) / np.sqrt(gain.size):8.4f}   share {np.mean([by[key]['sv_share'] or 0.0 for key in keys]):.3f}")
+        for part in ("search", "correction", "sweeps", "rounds", "solutions", "moved"):
             shown = {way: round(float(np.mean([row[part] for row in by.values()])), 2) for way, by in table.items() if all(row.get(part) is not None for row in by.values())}
             print(f"   {part}: {shown}")
         found = [row["repaired"] for row in table["exact"].values()]
@@ -212,11 +235,12 @@ def main() -> None:
     parser.add_argument("--cohort", type=Path, help="a cohort of prior_study.cohort with its traits; --settings then names them without the seed")
     parser.add_argument("--people", type=int, default=5000)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--package", help="only the fit of the package that is here, its rows under this name beside the others in OUT")
     parser.add_argument("--read", action="store_true", help="fit nothing: the tables of the rows that OUT holds")
     parser.add_argument("--against", default="package", help="the way that the others are compared with")
     given = parser.parse_args()
     if given.read:
-        rows = [json.loads(line) for path in sorted((given.out / "rows").glob("*.jsonl")) for line in path.read_text().splitlines()]
+        rows = [json.loads(line) for path in sorted(given.out.glob("rows*/*.jsonl")) for line in path.read_text().splitlines()]
         printed(rows, given.against)
         by = {(row["way"], row["setting"], row["seed"]): row for row in rows}
         for (way, name, seed), row in by.items():
@@ -224,16 +248,20 @@ def main() -> None:
                 print(f"package {own['r2']:.4f} with {own['solutions']} solutions, its search repeated here {row['r2']:.4f}, exact {by['exact', name, seed]['r2']:.4f}, "
                       f"squares {own['squares']:.1e}, shifts {own['shifts']:.1e}, converged {own['converged']}: {name} {seed}")
         return
-    for folder in ("problems", "problems_true", "rows"):
+    for folder in ("problems", "problems_true", "rows", "means", *([f"rows {given.package}"] if given.package else [])):
         (given.out / folder).mkdir(parents=True, exist_ok=True)
-    tasks = [(given.out, name, seed, given.cohort, given.people) for seed in range(*given.seeds) for name in given.settings]
+    tasks = [(given.out, name, seed, given.cohort, given.people, given.package) for seed in range(*given.seeds) for name in given.settings]
     rows: list[dict] = []
     with multiprocessing.get_context("spawn").Pool(given.workers) as pool:
         for count, more in enumerate(pool.imap_unordered(one, tasks), 1):
             rows += more
             if count % 24 == 0:
                 print(f"{count} of {len(tasks)} traits", flush=True)
-    printed(rows, given.against)
+    if given.package:
+        print(f"{given.package}: {len(rows)} fits, {sum(row['way'] == 'failed' for row in rows)} failed")
+    else:
+        rows = [json.loads(line) for task in tasks for path in given.out.glob(f"rows*/{task[1]}.{task[2]}.jsonl") for line in path.read_text().splitlines()]
+        printed(rows, given.against)
     if failed := sum(row["way"] == "failed" for row in rows):
         sys.exit(f"{failed} of {len(tasks)} traits failed")
 
