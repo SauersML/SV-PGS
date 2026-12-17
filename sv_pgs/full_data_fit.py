@@ -592,8 +592,8 @@ def _begun_in_pieces(source: Any, asked: list[tuple["_FullDataMeanField", dict[i
     goes_on = all(swept is not None and swept.sweeps is held[0].sweeps and swept.goes_on(requests) for swept, (_oracle, requests) in zip(held, asked))
     if not goes_on or held[0].sweeps.model_count != ends[-1]:
         parts = [oracle._part(requests) for oracle, requests in asked]
-        adjusted = oracles[0].gaussian.adjusted  # among those of every fit on these genotypes
-        sweeps = PieceSweeps(source, oracles[0].ties.group, oracles[0].sign, adjusted.values, adjusted.common, parts)
+        # The covariates of every fit on these genotypes, of which each part names its own.
+        sweeps = PieceSweeps(source, oracles[0].ties.group, oracles[0].sign, oracles[0].gaussian.adjusted.values, parts)
         held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
     # As in ``_begun_together``: a sweep that fails leaves the oracles as they were.
     for oracle in oracles:
@@ -1390,7 +1390,8 @@ class _FullDataMeanField:
         if held:
             log(f"mean-field oracle: models {', '.join(str(model) for model in held)} keep their fixed points; solving {', '.join(str(model) for model in solving)}")
         first = self.refreshes == 0
-        solved = self._solved(hyperparameters, solving) if solving else []
+        with self.gaussian.source.in_step():
+            solved = self._solved(hyperparameters, solving) if solving else []
         self.refreshes += bool(solved)
         for model in solved:
             self._fixed_point(model, hyperparameters[model])
@@ -1565,10 +1566,12 @@ class _FullDataMeanField:
 
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
-                answer = mean_field_curvature(
-                    moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
-                    lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
-                )
+                # Its solve keeps two dense blocks for every product, in all more than anything else in the fit.
+                with self.gaussian.source.turn():
+                    answer = mean_field_curvature(
+                        moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
+                        lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
+                    )
             except (np.linalg.LinAlgError, MemoryError) as error:
                 # What has no room is a trial refused, but for the first points, which have nothing to fall back to.
                 if isinstance(error, MemoryError) and self.refreshes == 1:
@@ -1763,7 +1766,7 @@ def fit_empirical_bayes(
         oracle = oracle_on(model_prior, noise, None, model_sites)
         timed = TimedOracle(oracle)
         try:
-            with device_scope(device):
+            with device_scope(device), gaussian.source.apart():
                 return oracle, fit_place(model_prior, [moment.mean_variance for moment in moments], timed, working_bytes, 0.5 / draw_count)
         finally:
             timed.close()
@@ -1778,7 +1781,7 @@ def fit_empirical_bayes(
         oracle = oracle_on(model_prior, noise, start_mean, start_sites)
         oracle.directions = directions
         try:
-            with device_scope(device):
+            with device_scope(device), gaussian.source.apart():
                 fits = _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count, courses)
                 return oracle, ended(model_prior, oracle.restore_best(fits, 0.5 / draw_count))
         except (FloatingPointError, np.linalg.LinAlgError) as error:

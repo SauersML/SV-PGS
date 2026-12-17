@@ -103,7 +103,7 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
         covariates, chosen = own_columns(covariates, counted, first)
         names = tuple(f"trait{first + number}:{name}" for number in range(count) for name in (*names, "own"))
     model = fit(FitRequest(
-        store=store, store_columns=np.arange(training.size), covariates=covariates, covariate_names=names, covariate_columns=chosen, targets=np.where(counted, labels, np.nan), training=counted,
+        store=store, store_columns=np.arange(training.size), covariates=covariates, covariate_names=names, covariate_columns=chosen, targets=np.where(counted, labels, np.where(training[:, None], np.nan, 0.0)), training=counted,
         model_names=tuple(f"trait{first + number}" for number in range(count)), trait_types=(TraitType.QUANTITATIVE if quantitative else TraitType.BINARY,) * count,
         research_ids=tuple(f"person{row}" for row in range(training.size)), log_variance_offset=None, budget=budget, work_dir=folder / "work", restart_dir=folder / "restart", seed=1, mode_orders=ORDERS,
     ))

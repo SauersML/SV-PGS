@@ -18,7 +18,7 @@ def test_each_model_reads_its_own_covariates_and_a_column_that_several_have_is_t
     for model, own in enumerate(found):
         counts = training[:, model]
         np.testing.assert_array_equal(own.own[counts], covariates[counts][:, chosen[model]])
-        np.testing.assert_array_equal(own.common, [0, 1])
+        np.testing.assert_array_equal(own.columns[:2], [0, 1])
         np.testing.assert_array_equal(own.own[training.any(axis=1), 1], age[training.any(axis=1)])
 
 
@@ -27,7 +27,6 @@ def test_a_model_alone_has_its_covariates_as_they_are() -> None:
     chosen = np.array([[True, False, True, True]])
     found, = shared_covariates(covariates, chosen, np.ones((20, 1), dtype=bool))
     np.testing.assert_array_equal(found.own, covariates[:, [0, 2, 3]])
-    np.testing.assert_array_equal(found.common, np.arange(3))
     alone = Adjusted.alone(covariates)
     np.testing.assert_array_equal(alone.own, covariates)
-    np.testing.assert_array_equal(alone.common, np.arange(4))
+    np.testing.assert_array_equal(alone.columns, np.arange(4))

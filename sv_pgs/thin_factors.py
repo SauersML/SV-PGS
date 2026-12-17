@@ -39,8 +39,7 @@ _TOGETHER = 8
 class CohortDirections:
     """``loadings`` N_b [p_b, r_b], float32, by the source's blocks; ``middles``: the consecutive blocks between which there is LD to
     carry, a chromosome's, each time with Z'Z over their directions. ``remainders``: for each record that was strong in some solve
-    X_b'x_j - N_b N_b[j]', what its block's directions leave of its products there, float32: made once, for every trait. ``covariates``: those of all the
-    traits, whose part is out of the products, so that what is left is never more than a trait's own."""
+    X_b'x_j - N_b N_b[j]', what its block's directions leave of its products there, float32: made once, for every trait. ``covariates``: whose part is out of the products."""
 
     loadings: tuple[np.ndarray, ...]
     middles: tuple[tuple[tuple[int, ...], F64Array], ...]

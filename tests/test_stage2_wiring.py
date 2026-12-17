@@ -342,8 +342,8 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point,
 ) -> None:
     """Five diseases of the same people. One has no case and one no certified start: both are failed, by name, and cost no other.
-    Fitted one at a time, the job stops in the last one's fit, and the next goes on there, on the same Stage 0. Side by side, each is
-    the model it is alone."""
+    Fitted one at a time, the job stops in the last one's fit, and the next goes on there, on the same Stage 0: the people's and that of the
+    traits with these people and covariates. Side by side, each is the model it is alone."""
     store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
     noise = np.random.default_rng(3).standard_normal((store.n_samples, 2))
     liabilities = np.column_stack([trait, trait, genetic + noise[:, 0], trait, genetic + noise[:, 1]])
@@ -383,15 +383,15 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     monkeypatch.setattr(stage2_wiring, "side_by_side", seats_of)
     with pytest.raises(KeyboardInterrupt):
         fit([0, 1, 2, 3, 4], "together")
-    assert list(dict.fromkeys(fitted)) == [0, 2, 3, 4] and len(passes) == 1
+    assert list(dict.fromkeys(fitted)) == [0, 2, 3, 4] and len(passes) == 2
     fitted.clear()
     stopping[0] = False
     in_turn = fit([0, 1, 2, 3, 4], "together")
-    assert set(fitted) == {4} and len(passes) == 1
+    assert set(fitted) == {4} and len(passes) == 2
     fitted.clear()
     most[0] = 4
     side_by_side = fit([0, 1, 2, 3, 4], "side by side")
-    assert set(fitted) == {0, 2, 3, 4} and len(passes) == 2 and seated == [1, 1, 4]
+    assert set(fitted) == {0, 2, 3, 4} and len(passes) == 4 and seated == [1, 1, 4]
     alone = {disease: fit([disease], f"alone{disease}").scoring[0] for disease in (0, 2, 4)}
     for together in (in_turn, side_by_side):
         assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, True, False]
@@ -407,8 +407,8 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, trait_type: TraitType,
 ) -> None:
     """Three traits that leave out different people, two of them with a covariate that nobody else has and each with its own copy of the common one, 0 where the
-    trait has no target. They read the genotypes together, and each one's scores are those of its fit alone. Nobody who counts for the second carries one of
-    the records, which so has no part in it."""
+    trait has no target. They read the genotypes together, and each one is to the bit what it is alone, also in another order. Nobody who counts for the second
+    carries one of the records, which so has no part in it."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     generator = np.random.default_rng(4)
     shifted = trait + generator.standard_normal((3, store.n_samples)) * np.std(trait) / 4
@@ -434,20 +434,15 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
             covariate_columns=chosen[models],
         ).scoring
 
-    together = fit("together", [0, 1, 2])
-    assert groups == [[0, 1, 2]]
+    together, turned = fit("together", [0, 1, 2]), fit("turned", [2, 1, 0])[::-1]
+    assert groups == [[0, 1, 2]] * 2
     alone = [fit(f"alone{model}", [model])[0] for model in range(3)]
     assert [rare in scoring.store_rows for scoring in (*together, *alone)] == [True, False, True] * 2
-    for found, expected in zip(together, alone):
-        np.testing.assert_array_equal(found.store_rows, expected.store_rows)
-        assert np.count_nonzero(found.alpha) == np.count_nonzero(expected.alpha) and np.array_equal(found.alpha != 0.0, expected.alpha != 0.0)
-    shared, own = (score_genetic(store, ScoringPlan.from_models(scorings), cpu_budget(), variances=False).means for scorings in (together, alone))
-    # The scores of a model that has the group's means instead of its own differ by a constant, which its intercept takes.
-    shared, own = (
-        scores + covariates @ np.column_stack([scoring.alpha for scoring in scorings]) for scores, scorings in ((shared, together), (own, alone))
-    )
-    apart = np.array([np.std((shared - own)[training[:, model], model]) / np.std(own[training[:, model], model]) for model in range(3)])
-    assert np.all(apart < 1e-3), apart
+    for found in (together, turned):
+        for model, expected in enumerate(alone):
+            for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
+                np.testing.assert_array_equal(getattr(found[model], name), getattr(expected, name), err_msg=f"{model}: {name}")
+            np.testing.assert_array_equal(expected.alpha != 0.0, chosen[model])
 
 
 def test_the_hosts_genotypes_take_nothing_of_a_cards_memory() -> None:

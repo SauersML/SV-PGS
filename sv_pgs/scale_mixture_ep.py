@@ -2110,20 +2110,19 @@ def curvature_correction(
     B + S), never past what double precision resolves."""
     relative_tolerance = max(tolerance / coefficients.shape[0], _EPSILON)
     fixed = -_data_objective(prior, coefficients, cavity, working_bytes).hessian
-    # The variants' derivatives at this fixed point serve every direction the correction is asked for.
-    formed: list[_VariantDerivatives] = []
 
     def form(directions: F64Array, relative_tolerance: float) -> tuple[F64Array, float]:
         started = time.perf_counter()
-        if not formed:
-            formed.append(_variant_derivatives(prior, coefficients, cavity, working_bytes))
-        formed_at = time.perf_counter()
-        moves = functools.partial(formed[0].moves, prior, directions, working_bytes)
-        part, reached = curvature(moves, directions.shape[1], relative_tolerance)
+        # Two numbers per variant and node, formed when the solve first asks and gone with it: they take a hundredth of its time, and kept
+        # with every correction that a fit holds they were most of its memory.
+        derivatives = functools.cache(lambda: _variant_derivatives(prior, coefficients, cavity, working_bytes))
+        part, reached = curvature(
+            lambda combinations: derivatives().moves(prior, directions, working_bytes, combinations), directions.shape[1], relative_tolerance,
+        )
         total = directions.T @ fixed @ directions + part
         log(
             f"eb curvature: {directions.shape[1]} directions over {prior.variant_count} variants, {prior.class_count} classes x "
-            f"{prior.grid_size} nodes; derivatives {formed_at - started:.1f} s, form {time.perf_counter() - formed_at:.1f} s to {reached:.2g} of {relative_tolerance:.2g} asked"
+            f"{prior.grid_size} nodes; {time.perf_counter() - started:.1f} s to {reached:.2g} of {relative_tolerance:.2g} asked"
         )
         return 0.5 * (total + total.T), reached
 

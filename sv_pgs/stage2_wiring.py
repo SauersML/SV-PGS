@@ -3,8 +3,9 @@
 Models of one trait type are one group (``model_groups``), each with its own people and its own covariates, if none holds out a row that another
 trains on. A person counts for a model with weight 1 or 0, and the model's covariates are taken out of the genotypes at its own people. Stage 0's sums and the
 prior's schema depend on rows, covariates and records, never on a target: they are made for each different set of rows and covariates, and are those the model
-has alone. The group has the genotypes, the records' places and their scale in the products in common. Each model has a fit of its own, with its lattice,
-hyperparameters, noise and certificate. They run side by side (``side_by_side``) and share every pass over the genotypes, and one that fails costs no other.
+has alone. The genotypes are those of everybody whom the group doesn't hold out, also of people who count for none of its models, and of every record that varies
+among them. So the sums of a model run over the same people and records whichever models are beside it, and it is the same to the bit alone. Each model has a
+fit of its own, with its lattice, hyperparameters, noise and certificate. They run side by side (``side_by_side``) and share every pass over the genotypes, and one that fails costs no other.
 
 A group's genotypes are read from the store once and stay in memory for its whole fit (``training_codes``). A group for
 which the host has no room has no fit, and says how much it needs. A binary model is fitted on its quadratic sites
@@ -506,7 +507,7 @@ def _fit_group(
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
 ) -> list[_ModelFit]:
-    """One group (``model_groups``) of the request's ``models``, on the sorted store columns ``training_columns``, which its
+    """One group (``model_groups``) of the request's ``models``, on the sorted store columns ``training_columns``, everybody it doesn't hold out, which its
     covariates, targets and ``training`` [n, models] follow: who counts for which model. ``covariate_columns`` [models, k]: the covariates of each,
     an intercept among them. A model with no genetic column to fit is the null genetic model.
 
@@ -586,19 +587,19 @@ def _fit_group(
     kinds: dict[tuple[bytes, bytes], list[int]] = {}
     for column, model in enumerate(genetic):
         kinds.setdefault((training[:, model].tobytes(), covariate_columns[model].tobytes()), []).append(column)
+    # Which records the group has, with their means, scales and copies: a matter of its people alone.
+    group_stage0 = _stage0(
+        store, codes, np.ones((training.shape[0], 1)), np.zeros((training.shape[0], 0)), np.ones(training.shape[0], dtype=bool), units / "stage0", store_key,
+        _seed(seed, _STAGE0_KEY),
+    )
     kind_of = {column: (kind, columns.index(column)) for kind, columns in enumerate(kinds.values()) for column in columns}
-    stage0_seed, everybody = _seed(seed, _STAGE0_KEY), np.ones(training.shape[0], dtype=bool)
     own_stage0 = [
         _stage0(
             store, codes, adjusted[genetic[columns[0]]].own, store_targets[:, columns], training[:, genetic[columns[0]]],
-            units / f"stage0-{int(models[genetic[columns[0]]])}", store_key, stage0_seed,
+            units / f"stage0-{int(models[genetic[columns[0]]])}", store_key, _seed(seed, _STAGE0_KEY),
         )
         for columns in kinds.values()
     ]
-    # Where all models have the same of both, the group's records are theirs.
-    group_stage0 = own_stage0[0] if len(own_stage0) == 1 else _stage0(
-        store, codes, np.ones((training.shape[0], 1)), np.zeros((training.shape[0], 0)), everybody, units / "stage0", store_key, stage0_seed,
-    )
     statistics = load_statistics(group_stage0.place)
     if np.asarray(statistics.active_rows).shape[0] == 0:
         return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
@@ -610,8 +611,7 @@ def _fit_group(
     def own_records(kind: int) -> _OwnRecords:
         with reading:
             if kind not in records:
-                own = statistics if own_stage0[kind] is group_stage0 else load_statistics(own_stage0[kind].place)
-                records[kind] = _OwnRecords.of(store, own, member_rows, log_reliability, annotated_prior)
+                records[kind] = _OwnRecords.of(store, load_statistics(own_stage0[kind].place), member_rows, log_reliability, annotated_prior)
             return records[kind]
 
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
@@ -628,8 +628,8 @@ def _fit_group(
     source = stage2_source(codes, statistics, budget, share)
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
-    # One for all fits of these training rows, whatever their models and lattices.
-    directions = fitted_directions(source, adjusted[0].values, statistics, _seed(seed, 0))
+    # One for all fits on these genotypes, whatever their models, covariates and lattices: only the intercept's part, which everybody has, is out of it.
+    directions = fitted_directions(source, np.ones((training.shape[0], 1)), statistics, _seed(seed, 0))
     missing = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
     # On a device one at a time: its memory isn't in ``fit_bytes``.
     seats, room, orders_beside = 1, share, 1
@@ -643,7 +643,9 @@ def _fit_group(
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
         no room."""
         kind, target = kind_of[column]
-        own, own_sites, label = own_records(kind), model_sites[column], f"model {int(models[genetic[column]])}"
+        own_sites, label = model_sites[column], f"model {int(models[genetic[column]])}"
+        with source.apart():
+            own = own_records(kind)
         if own.rows.shape[0] == 0:
             return null_model(genetic[column], "no candidate record varies on its training rows other than as its covariates do")
         view = _target_view(own.statistics, target)
@@ -700,8 +702,9 @@ def _fit_group(
                 sites=[own_sites], directions=directions, mode_orders=mode_orders, orders_beside=orders_beside, own=(view, own_prior), **start,
             )
 
-        own_prior = own.prior(*stage0_lattice(own.statistics, target, float(start_noise[column]), own.offsets, tolerance, highest))
-        prior = own.in_group(own_prior, store, statistics)
+        with source.apart():
+            own_prior = own.prior(*stage0_lattice(own.statistics, target, float(start_noise[column]), own.offsets, tolerance, highest))
+            prior = own.in_group(own_prior, store, statistics)
         fit = solve(prior, **modes)
         # The quadrature at the fitted state (``scale_mixture_ep.lattice_check``): the start lattice is derived from the start's
         # single-variant likelihoods only. Where the fitted normalizers or moments move on the refined or the extended lattice, the
@@ -710,9 +713,10 @@ def _fit_group(
             # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
             # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
             gc.collect()
-            check = lattice_check(
-                prior, fit.hyperparameters[0], Cavity(precision=fit.cavity_precision[:, 0], shift=fit.cavity_shift[:, 0]), room, draw_count, highest,
-            )
+            with source.apart():
+                check = lattice_check(
+                    prior, fit.hyperparameters[0], Cavity(precision=fit.cavity_precision[:, 0], shift=fit.cavity_shift[:, 0]), room, draw_count, highest,
+                )
             log(f"stage2 wiring: lattice check of {label} on {prior.grid_size} nodes: {check.record()}")
             if not check.refine and not check.extend:
                 return finish(fit, prior)
@@ -773,6 +777,11 @@ def _keep(unit: Unit, fit: _ModelFit) -> None:
         save_fit(folder, fit)
 
 
+def held_out(targets: F64Array, training: BoolArray) -> BoolArray:
+    """Who is held out from each model: whoever has a target that the model doesn't train on."""
+    return np.isfinite(targets) & ~training
+
+
 def model_groups(targets: F64Array, training: BoolArray, trait_types: Sequence[TraitType]) -> list[I64Array]:
     """The request's models as the groups that read the genotypes together (``_fit_group``), each in model order and the groups in the
     order of their first models: the models of one trait type, whatever their people and covariates.
@@ -782,16 +791,16 @@ def model_groups(targets: F64Array, training: BoolArray, trait_types: Sequence[T
     kinds: dict[TraitType, list[tuple[list[int], BoolArray, BoolArray]]] = {}
     for model, trait_type in enumerate(trait_types):
         trained = np.array(training[:, model], dtype=bool)
-        held_out = np.isfinite(targets[:, model]) & ~trained
+        held = held_out(targets[:, model], trained)
         kind = kinds.setdefault(trait_type, [])
         for models, group_trained, group_held_out in kind:
-            if not (np.any(trained & group_held_out) or np.any(held_out & group_trained)):
+            if not (np.any(trained & group_held_out) or np.any(held & group_trained)):
                 models.append(model)
                 group_trained |= trained
-                group_held_out |= held_out
+                group_held_out |= held
                 break
         else:
-            kind.append(([model], trained, held_out))
+            kind.append(([model], trained, held))
     return sorted((np.array(models, dtype=np.int64) for kind in kinds.values() for models, _trained, _held_out in kind), key=lambda group: int(group[0]))
 
 
@@ -843,7 +852,7 @@ def fit_models(
     fits: list[_ModelFit | None] = [None] * training.shape[1]
     for index, group in enumerate(groups):
         first = int(group[0])
-        rows = np.flatnonzero(training[:, group].any(axis=1))
+        rows = np.flatnonzero(~held_out(targets[:, group], training[:, group]).any(axis=1))
         order = np.argsort(store_columns[rows], kind="stable")
         rows = rows[order]
         group_columns = np.asarray(covariate_columns, dtype=bool)[group]
@@ -860,7 +869,7 @@ def fit_models(
             if group_dir.exists():
                 discard(group_dir)
             group_dir.mkdir(parents=True)
-            log(f"stage2 wiring: group {index + 1} of {len(groups)}: models {label} on {rows.shape[0]:,} training rows")
+            log(f"stage2 wiring: group {index + 1} of {len(groups)}: models {label} on the genotypes of {rows.shape[0]:,} people")
             if missing:
                 log(f"stage2 wiring: fitting model {missing[0].place.name}: {missing[0].changed()}")
             started = time.perf_counter()

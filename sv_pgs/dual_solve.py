@@ -123,6 +123,18 @@ class DualTileSource(Protocol):
         """What its readers keep for as long as it lives."""
         return vars(self).setdefault("_kept", {})
 
+    def apart(self) -> contextlib.AbstractContextManager[None]:
+        """Within it a fit may work for long between two reads, and fits beside it don't wait for it (``side_by_side``). Here nobody waits."""
+        return contextlib.nullcontext()
+
+    def in_step(self) -> contextlib.AbstractContextManager[None]:
+        """The opposite within ``apart``: it reads again and again, with little between, so the others do wait for it."""
+        return contextlib.nullcontext()
+
+    def turn(self) -> contextlib.AbstractContextManager[None]:
+        """Within it a fit does, ``apart``, what takes more memory than several can have at once: of fits side by side one at a time."""
+        return contextlib.nullcontext()
+
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""
         ...

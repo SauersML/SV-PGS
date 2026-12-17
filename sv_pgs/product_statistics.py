@@ -105,7 +105,7 @@ def compute_product_statistics(
     """Stage 0 for one training set whose fit reads the samples: the people of ``codes`` who are ``counted`` (None: all) and its records, whose sites
     ``store`` has. ``covariates`` [n, k], intercept included, and ``targets`` [n, T] follow the people of ``codes``; nobody else's are read. So the
     statistics are those of the counted people alone, whoever else the codes hold. The files in ``out_dir`` hold no Gram. The random columns are those
-    of ``seed``."""
+    of ``seed``. Without targets there is no fit to start and nobody asks for the sizes of the Gram's columns: they are 0, and the second pass is left out."""
     started = time.perf_counter()
     covariates, targets = np.asarray(covariates, dtype=np.float64), np.asarray(targets, dtype=np.float64)
     counted = np.ones(codes.people, dtype=bool) if counted is None else np.asarray(counted, dtype=bool)
@@ -155,7 +155,7 @@ def compute_product_statistics(
         representative, sign = _copies(codes, first + active, sums[active], variances[active], products[:, -1], rounding[-1] / scales[active], counted)
         own = np.flatnonzero(representative == np.arange(active.shape[0]))
         chosen, loading, score = active[own], products[own, :rank], products[own, rank:-1]
-        if chosen.size:
+        if chosen.size and target_count:
             CodeBlockTile.from_rows(codes, first + chosen, means[chosen], scales[chosen]).accumulate_matmat(
                 rng.standard_normal((chosen.size, PROBES)), image, 0.5 * np.finfo(np.float64).eps)
         held.append((chosen, {
@@ -169,8 +169,8 @@ def compute_product_statistics(
     image[~counted] = 0.0
     image[counted] = own_image - host_kernels.product(basis, host_kernels.cross(basis, own_image))
     for (name, start), (first, _last), (chosen, arrays) in zip(keys, spans, held):
-        summary, sizes = summaries[name, start][1], np.zeros(0)
-        if chosen.size:
+        summary, sizes = summaries[name, start][1], np.zeros(chosen.size)
+        if chosen.size and target_count:
             sizes = np.mean(np.square(CodeBlockTile.from_rows(codes, first + chosen, summary.means[chosen], summary.scales[chosen]).rmatmat(image)), axis=1)
         writer.append(name, start, {**arrays, "square_columns": sizes}, {"square_sum": float(sizes.sum())})
     seconds = time.perf_counter() - started

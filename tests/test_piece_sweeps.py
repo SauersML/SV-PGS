@@ -46,7 +46,7 @@ def part_of(problem, model: int, pieces: Pieces, mean=None, residual=None, nodes
 
 
 def sweeps_of(problem, parts, source=None) -> PieceSweeps:
-    return PieceSweeps(source or Source(), problem["group"], problem["sign"], problem["covariates"], np.arange(problem["covariates"].shape[1]), parts)
+    return PieceSweeps(source or Source(), problem["group"], problem["sign"], problem["covariates"], parts)
 
 
 def swept(sweeps, problem, models):
@@ -293,10 +293,10 @@ def test_models_with_their_own_covariates_and_classes_sweep_side_by_side_as_they
         parts.append(dataclasses.replace(
             part_of(problem, model, pieces, residual=residual), columns=(own,), factors=(factor,), classes=classes[model][pieces.members][None].astype(np.uint8),
         ))
-    common, source = np.arange(1, count - 1), Source()
+    source = Source()
 
     def swept_twice(chosen):
-        sweeps = PieceSweeps(source, problem["group"], problem["sign"], covariates, common, [parts[model] for model in chosen])
+        sweeps = PieceSweeps(source, problem["group"], problem["sign"], covariates, [parts[model] for model in chosen])
         for _sweep in range(2):
             residuals, totals = swept(sweeps, problem, chosen)
         return [(residuals[row], totals[row], sweeps.moments(slice(row, row + 1))) for row in range(len(chosen))]
@@ -379,19 +379,15 @@ def test_a_model_that_is_not_finite_leaves_the_others_alone() -> None:
     assert not np.isfinite(found[0][1][0]).all()
 
 
-def test_the_table_has_every_record_s_correlation_without_the_covariates() -> None:
-    problem = made(11, samples=2_500, collinear=1e-9)
-    tile, basis = problem["tiles"][0], np.linalg.qr(problem["covariates"])[0]
-    columns = tile.host_codes.columns(np.arange(70))
-    columns = columns - basis @ (basis.T @ columns)
-    expected = np.corrcoef(columns, rowvar=False)
-    expected[0], expected[:, 0], expected[0, 0] = 0.0, 0.0, 1.0  # the covariates span the first record
-    table = piece_sweeps.correlations(tile.host_codes, basis)
+def test_the_table_has_every_record_s_correlation() -> None:
+    tile = made(11, samples=2_500)["tiles"][0]
+    expected = np.corrcoef(tile.host_codes.columns(np.arange(70)), rowvar=False)
+    table = piece_sweeps.correlations(tile.host_codes)
     np.testing.assert_allclose(table * piece_sweeps._UNIT, expected, atol=0.5 * piece_sweeps._UNIT + 1e-7)
     workers = numba.get_num_threads()
     try:
         numba.set_num_threads(1)
-        np.testing.assert_array_equal(piece_sweeps.correlations(tile.host_codes, basis), table)
+        np.testing.assert_array_equal(piece_sweeps.correlations(tile.host_codes), table)
     finally:
         numba.set_num_threads(workers)
 

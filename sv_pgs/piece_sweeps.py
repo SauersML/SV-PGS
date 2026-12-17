@@ -28,7 +28,6 @@ from typing import Any, NamedTuple, Sequence
 import numba
 import numpy as np
 
-from sv_pgs.column_space import column_space
 from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.host_kernels import _launch_blas, launch, row_sums
@@ -116,39 +115,30 @@ def _cross_codes(codes, samples, place, parts, cross):
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _correlate(cross, samples, means, scales, sums, across, table):
-    """``correlations`` from the codes' products ``cross``, their means and scales, ``sums`` = X' 1, which is 0 where the means are the codes' own, and
-    ``across`` = X' basis."""
+def _correlate(cross, samples, sums, table):
+    """``correlations`` from the codes' products ``cross`` and their ``sums``."""
     count = cross.shape[0]
     root = np.empty(count)
     for j in range(count):
-        inside = 0.0
-        for c in range(across.shape[1]):
-            inside += across[j, c] * across[j, c]
-        own = (cross[j, j] - samples * means[j] * means[j]) / (scales[j] * scales[j]) - 2.0 * means[j] / scales[j] * sums[j] - inside
-        root[j] = 1.0 / np.sqrt(own) if own > np.sqrt(_SINGLE) * (own + inside) else 0.0
+        own, whole = samples * cross[j, j] - sums[j] * sums[j], samples * cross[j, j]
+        root[j] = 1.0 / np.sqrt(own) if own > _DOUBLE * whole else 0.0
     for row in numba.prange(count):
-        j, line = np.int64(row), np.empty(count)
+        j = np.int64(row)
         for k in range(count):
-            line[k] = (cross[j, k] - samples * means[j] * means[k]) / (scales[j] * scales[k]) - means[j] / scales[j] * sums[k] - means[k] / scales[k] * sums[j]
-        for c in range(across.shape[1]):
-            for k in range(count):
-                line[k] -= across[j, c] * across[k, c]
-        for k in range(count):
-            table[j, k] = np.int16(np.rint(min(max(line[k] * root[j] * root[k], -1.0), 1.0) / _UNIT))
+            covariance = samples * cross[j, k] - sums[j] * sums[k]
+            table[j, k] = np.int16(np.rint(min(max(covariance * root[j] * root[k], -1.0), 1.0) / _UNIT))
         table[j, j] = np.int16(np.rint(1.0 / _UNIT))
 
 
-def correlations(codes: SharedRows, basis: np.ndarray) -> np.ndarray:
-    """The correlations of the columns of ``codes``, in ``_UNIT``, without their part in the span of the orthonormal ``basis`` [samples, k]. A column that the basis
-    spans to half of single precision's digits has none."""
+def correlations(codes: SharedRows) -> np.ndarray:
+    """The correlations of the columns of ``codes``, in ``_UNIT``, over all their people: they follow from the genotypes alone, whoever counts for a model and
+    whatever it adjusts for. A column that doesn't vary has none."""
     count, largest = codes.place.shape[0], int(np.iinfo(np.int8).max) ** 2 * codes.samples
     tasks = min(numba.get_num_threads(), -(-codes.samples // _SAMPLES))
     parts = np.empty((tasks, count, count), dtype=np.int32 if largest <= np.iinfo(np.int32).max else np.int64)
     cross, table = np.empty((count, count)), np.empty((count, count), dtype=np.int16)
     _launch_blas(_cross_codes, codes.packed.arrays, codes.samples, codes.place, parts, cross)
-    across = codes.back(np.column_stack([np.ones(codes.samples), basis]))
-    launch(_correlate, cross, codes.samples, codes.means, codes.scales, across[:, 0], across[:, 1:], table)
+    launch(_correlate, cross, codes.samples, codes.packed.sums[codes.place].astype(np.float64), table)
     return table
 
 
@@ -176,13 +166,13 @@ class _Tables:
             broker.reserve(HOST, np.dtype(np.int16).itemsize * count, "the correlations within pieces of records").release_with(self)
         self._entries, self._made = np.empty(count, dtype=np.int16), dict[int, _Genotypes]()
 
-    def of(self, piece: int, codes: SharedRows, rows: np.ndarray, basis: np.ndarray) -> _Genotypes:
+    def of(self, piece: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
         """``piece``, whose members have the ``rows`` of ``codes``."""
         if piece not in self._made:
             own, record = np.unique(rows, return_inverse=True)
             part = SharedRows(codes.packed, codes.place[own], codes.means[own], codes.scales[own])
             table = self._entries[self._starts[piece] : self._starts[piece + 1]].reshape(rows.shape[0], rows.shape[0])
-            table[:] = correlations(part, basis)[np.ix_(record, record)]
+            table[:] = correlations(part)[np.ix_(record, record)]
             self._made[piece] = _Genotypes(part, record, table)
         return self._made[piece]
 
@@ -369,12 +359,12 @@ def _settle(which, turns, begins, ends, models, laws, held):
 
 
 @compiled(parallel=True, nogil=True, fastmath={"contract"})
-def _move(image, carried, weights, covariates, everybody_s, begins, readers, owns, counts, factors, across, parts, curvature, sums):
+def _move(image, carried, weights, covariates, shared, owns, counts, factors, across, parts, curvature, sums):
     """carried -= W (image - C a) with a = F F' C'W image, and per column d'X'W X d without the covariates' part (``curvature``) and the new column ``sums``.
-    The image is left 0. ``across`` [task, covariate, column] and ``parts`` [task, 2, column] are the tasks' sums, added in their order. A column's C are the
-    first ``counts`` of its ``owns`` among the ``covariates``. One that is ``everybody_s`` is read for all columns, another c for ``readers[begins[c] : begins[c + 1]]``."""
+    The image is left 0. ``across`` [task, place, column] and ``parts`` [task, 2, column] are the tasks' sums, added in their order. A column's C are the
+    ``covariates`` that the first ``counts`` places of its ``owns`` name, taken in their order. ``shared``: the covariate that all columns have at a place, or -1."""
     samples, columns = image.shape
-    count = covariates.shape[1]
+    count = owns.shape[1]
     for task in numba.prange(parts.shape[0]):
         first, part, scaled = np.int64(task) * _SAMPLES, across[task], np.empty(columns)
         part[:] = 0.0
@@ -382,13 +372,14 @@ def _move(image, carried, weights, covariates, everybody_s, begins, readers, own
             for k in range(columns):
                 scaled[k] = weights[i, k] * image[i, k]
             for c in range(count):
-                value = covariates[i, c]
-                if everybody_s[c]:
+                if shared[c] >= 0:
+                    value = covariates[i, shared[c]]
                     for k in range(columns):
                         part[c, k] += value * scaled[k]
                 else:
-                    for reader in range(begins[c], begins[c + 1]):
-                        part[c, readers[reader]] += value * scaled[readers[reader]]
+                    for k in range(columns):
+                        if c < counts[k]:
+                            part[c, k] += covariates[i, owns[k, c]] * scaled[k]
     steps = np.zeros((count, columns))
     for k in range(columns):
         for direction in range(counts[k]):
@@ -396,10 +387,10 @@ def _move(image, carried, weights, covariates, everybody_s, begins, readers, own
             for c in range(counts[k]):
                 total = 0.0
                 for task in range(parts.shape[0]):
-                    total += across[task, owns[k, c], k]
+                    total += across[task, c, k]
                 along += factors[k, c, direction] * total
             for c in range(counts[k]):
-                steps[owns[k, c], k] += factors[k, c, direction] * along
+                steps[c, k] += factors[k, c, direction] * along
     for task in numba.prange(parts.shape[0]):
         first, part, line = np.int64(task) * _SAMPLES, parts[task], np.empty(columns)
         part[:] = 0.0
@@ -408,13 +399,14 @@ def _move(image, carried, weights, covariates, everybody_s, begins, readers, own
                 line[k] = image[i, k]
                 image[i, k] = 0.0
             for c in range(count):
-                value = covariates[i, c]
-                if everybody_s[c]:
+                if shared[c] >= 0:
+                    value = covariates[i, shared[c]]
                     for k in range(columns):
                         line[k] -= value * steps[c, k]
                 else:
-                    for reader in range(begins[c], begins[c + 1]):
-                        line[readers[reader]] -= value * steps[c, readers[reader]]
+                    for k in range(columns):
+                        if c < counts[k]:
+                            line[k] -= covariates[i, owns[k, c]] * steps[c, k]
             for k in range(columns):
                 step = weights[i, k] * line[k]
                 carried[i, k] -= step
@@ -497,9 +489,9 @@ def _joined(parts: Sequence[Part]) -> Part:
 class PieceSweeps:
     """Sweeps of the models of ``parts`` over ``source``'s genotypes, their laws and residuals kept from one to the next, with
     ``device_sweep.PanelSweeps``' calls. ``group``, ``sign``: each member's column and its sign there. ``covariates`` [n, columns]: those of all models that
-    ever share these genotypes, and ``common`` the columns that each of them has, whose part the tables leave out."""
+    ever share these genotypes."""
 
-    def __init__(self, source: Any, group: np.ndarray, sign: np.ndarray, covariates: np.ndarray, common: np.ndarray, parts: Sequence[Part]) -> None:
+    def __init__(self, source: Any, group: np.ndarray, sign: np.ndarray, covariates: np.ndarray, parts: Sequence[Part]) -> None:
         self._pieces = parts[0].pieces[0]
         if any(own.key != self._pieces.key for part in parts for own in part.pieces):
             raise ValueError("models that share a sweep need the same pieces")
@@ -511,12 +503,11 @@ class PieceSweeps:
         self._tables: _Tables = kept[name]
         self._rows, self._signs = np.asarray(group, dtype=np.int64)[members], np.asarray(sign, dtype=np.float64)[members]
         self._covariates = np.ascontiguousarray(covariates, dtype=np.float64)
-        self._basis = np.ascontiguousarray(column_space(self._covariates[:, common])[0])
         self._counts = np.array([own.shape[0] for own in self._models.columns], dtype=np.int64)
         shape = self.model_count, int(self._counts.max())
-        self._owns, self._factors, self._reads = np.zeros(shape, dtype=np.int64), np.zeros((*shape, shape[1])), np.zeros((shape[0], self._covariates.shape[1]), dtype=bool)
+        self._owns, self._factors = np.full(shape, -1, dtype=np.int64), np.zeros((*shape, shape[1]))
         for model, (own, factor) in enumerate(zip(self._models.columns, self._models.factors)):
-            self._owns[model, : own.shape[0]], self._factors[model, : own.shape[0], : own.shape[0]], self._reads[model, own] = own, factor, True
+            self._owns[model, : own.shape[0]], self._factors[model, : own.shape[0], : own.shape[0]] = own, factor
         self._weights = np.ascontiguousarray(np.square(self._models.masks).T)
         self._image = np.zeros(self._weights.shape)
 
@@ -551,7 +542,7 @@ class PieceSweeps:
             rows = self._rows[here] - start
             if rows.min() < 0 or rows.max() >= tile.host_codes.place.shape[0]:
                 raise ValueError("a block's tile is not where the sweep's pieces place it")
-            self._sweep_piece(number, here, self._tables.of(number, tile.host_codes, rows, self._basis))
+            self._sweep_piece(number, here, self._tables.of(number, tile.host_codes, rows))
         self._next += count
 
     def end(self) -> tuple[np.ndarray, np.ndarray]:
@@ -616,15 +607,10 @@ class PieceSweeps:
         )
         genotypes.codes.accumulate(row_sums(genotypes.record, self._signs[here], np.ascontiguousarray(steps.T), genotypes.codes.place.shape[0]), image)
         tasks, sums, curvature = -(-image.shape[0] // _SAMPLES), np.empty(models.size), np.empty(models.size)
-        across, parts = np.empty((tasks, self._covariates.shape[1], models.size)), np.empty((tasks, 2, models.size))
-        reads = self._reads[models]
-        everybody_s = reads.all(axis=0)
-        covariate, readers = np.nonzero(reads.T & ~everybody_s[:, None])
-        begins = np.searchsorted(covariate, np.arange(reads.shape[1] + 1))
-        launch(
-            _move, image, carried, weights, self._covariates, everybody_s, begins, readers, self._owns[models], self._counts[models], self._factors[models], across, parts,
-            curvature, sums,
-        )
+        owns = self._owns[models]
+        across, parts = np.empty((tasks, owns.shape[1], models.size)), np.empty((tasks, 2, models.size))
+        shared = np.where((owns == owns[0]).all(axis=0), owns[0], -1)
+        launch(_move, image, carried, weights, self._covariates, shared, owns, self._counts[models], self._factors[models], across, parts, curvature, sums)
         self._sums[models] = sums
         if not whole:
             self._carried[:, models] = carried
