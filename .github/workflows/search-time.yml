@@ -1,0 +1,78 @@
+name: search-time
+run-name: "Where a small yes/no fit spends its time, version by version"
+
+on:
+  push:
+    branches: [time-of-the-search]
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: "3.12"
+  UV_PYTHON_PREFERENCE: only-managed
+
+jobs:
+  fit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        version: [ddc6839d52aeba5f0b220012915e8030d7a8cd2b, c97383204f882ade177d643c54f753698db7d017, fac006de96e1fa84ba0d1d556b97870a44fb1dce, 06a86966c3da726dfebd5085deecad138ed55d78, 79f935d0c2c21c04e7dc7122393e05d7edfb661e, d5dec3e5eff4451e8a7d1074cab6d1f3a3df99b9, 156b84880ba0aa906ab0798539bf8f874e0aa59f, b247a2f9d62fd9311a55d2ba2fca23aa92c3d6d8, 5599dd32ed3efda52e72d9b9e9f5dbe2722840fe, 89e3b86cf20eecf57511140c744b2afac61cabc1]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.version }}
+
+      - uses: astral-sh/setup-uv@v3
+
+      - run: uv sync --locked
+
+      - name: Fit
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/fit.py" <<'THE_FIT'
+          """A complete small fit as main has it: one measured and one yes/no trait of 800 made-up people with 300 records, then the scores of the people it didn't train on. sys.argv[1]: an empty folder; [2]: both, measured or yesno."""
+          import os, sys
+          from pathlib import Path
+          import numpy as np
+          repo = Path.cwd(); sys.path.insert(0, str(repo))
+          text = (repo / "examples/simulate.py").read_text(); small = text.replace("people, records = 2000, 500", "people, records = 800, 300")
+          if small == text: sys.exit("CHECK: examples/simulate.py has a new form, so the small check needs one too")
+          os.chdir(sys.argv[1]); made = {"__name__": "simulate"}; exec(compile(small, "simulate.py", "exec"), made)
+          genetic, held = made["genetic"], ~made["training"]
+          with np.load("cohort.npz") as f: cohort = {name: f[name] for name in f.files}
+          liability = genetic / genetic.std() + np.random.default_rng(2).normal(size=genetic.size)
+          cohort["targets"] = np.column_stack([cohort["targets"][:, 0], (liability > np.quantile(liability, 0.6)).astype(np.float64)])
+          cohort["training"] = np.repeat(cohort["training"], 2, axis=1); cohort["covariate_columns"] = np.repeat(cohort["covariate_columns"], 2, axis=0)
+          cohort["model_names"], cohort["trait_types"] = np.array(["measured", "yesno"]), np.array(["quantitative", "binary"])
+          chosen = {"both": [0, 1], "measured": [0], "yesno": [1]}[sys.argv[2]]  # alone only where the two together have failed
+          for name in ("targets", "training"): cohort[name] = cohort[name][:, chosen]
+          for name in ("covariate_columns", "model_names", "trait_types"): cohort[name] = cohort[name][chosen]
+          np.savez("cohort.npz", **cohort)
+          from sv_pgs.cli import main
+          for part in (["fit", "store", "cohort.npz", "model"], ["score", "model", "store", "people.npz", "scores.npz"]):
+              if code := main(part): sys.exit(f"sv-pgs {part[0]} ended with {code}")
+          with np.load("scores.npz") as scores:
+              if scores["sample_indices"].tolist() != np.flatnonzero(held).tolist(): sys.exit("the scores are for other people")
+              said, chance = scores["genetic_mean"], scores["predictive_mean"][:, [k for k, trait in enumerate(chosen) if trait]]
+              if not (np.isfinite(said).all() and np.isfinite(scores["predictive_mean"]).all() and (chance >= 0).all() and (chance <= 1).all()): sys.exit("a score isn't a number, or a probability isn't one")
+          r2 = {trait: float(np.corrcoef(said[:, k], genetic[held])[0, 1] ** 2) if said[:, k].std() > 0 else 0.0 for k, trait in enumerate(chosen)}
+          print("\nR2", *(f"{r2[trait]:.4f}" if trait in r2 else "-" for trait in (0, 1)), flush=True)
+          low = [f"{r2[trait]:.3f} ({name})" for trait, name, least in ((0, "measured", 0.3), (1, "yes/no", 0.1)) if trait in r2 and r2[trait] < least]
+          if low: sys.exit("r2 with the true genetic part only " + " and ".join(low))
+          THE_FIT
+          mkdir -p "$RUNNER_TEMP/made" out
+          export PYTHONPATH=$PWD OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+          began=$SECONDS code=0
+          timeout 1200 uv run --no-sync python "$RUNNER_TEMP/fit.py" "$RUNNER_TEMP/made" yesno > out/said.txt 2> out/log.txt || code=$?
+          echo "VERSION ${{ matrix.version }} code $code seconds $((SECONDS - began)) $(grep -h '^R2' out/said.txt)" | tee out/end.txt
+          tail -n 12 out/log.txt | cut -c1-240
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: log-${{ matrix.version }}
+          path: out
