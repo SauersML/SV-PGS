@@ -3,8 +3,8 @@
 ``fit_empirical_bayes`` learns each model's prior (``scale_mixture_ep.fit_hyperparameters``: its evidence, gradient and
 curvature, and the outer steps) from the mean-field fixed points of ``_FullDataMeanField``: the product
 q = prod_j q_j of ``mean_field`` by coordinate ascent on the ELBO, one pass over the genotypes per sweep, with the
-noise variance at its stationary value. The priors are nested: one log-normal for every effect first, its place and width where the evidence
-is highest (``fit_place``), then the class densities from there, then the annotation groups. The first starts from each trait's residual variance split into a genetic and a noise part by
+noise variance at its stationary value. The priors are nested: one variance for every effect first (``fit_place``; not for yes/no traits), then the class
+densities from there, then the annotation groups. The first starts from each trait's residual variance split into a genetic and a noise part by
 Haseman-Elston moments (``moment_starts``), so the genetic variance never starts above the phenotypic. A stage that ends with
 less evidence than a start without penalty is taken back to that start (``restore_best``): between no effect and a weak signal the evidence has
 a valley, which a richer prior's steps can cross downwards but not back. Its ``search`` then averages over the fixed points that coordinate
@@ -38,7 +38,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
+from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
@@ -68,6 +68,7 @@ from sv_pgs.scale_mixture_ep import (
     derived_lattice,
     fit_hyperparameters,
     fit_place,
+    initial_hyperparameters,
     embed_hyperparameters,
     without_annotations,
     log_scale,
@@ -85,22 +86,13 @@ SOLVE_PASSES = EB_PASSES
 """The most sweeps of a solve that no allowance ends: a stage's first one, and the one that puts the oracle back at the state a fit returns."""
 
 
-def lattice_end(variance: float, log_variance_offset: F64Array, sites: BernoulliSites | None = None) -> float:
-    """The log variance past which a trait's prior holds no effect. On the log odds none is past ``LARGEST_LOG_ODDS``. Else it is where the
-    records, each there, would carry the trait's ``variance`` on average: records there then add at most their expected number times that
-    variance to the prior's total, and one record with a wide genotype doesn't lower the end for the others."""
-    if sites is not None:
-        return 2.0 * float(np.log(LARGEST_LOG_ODDS))
-    return float(np.log(variance) - np.log(np.mean(np.exp(log_variance_offset))))
-
-
 def stage0_lattice(
     statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float,
     highest: float = np.inf, rows: int | None = None,
 ) -> tuple[F64Array, float, float]:
     """The start lattice for one trait from Stage 0's single-variant likelihoods: precision n R_jj / sigma^2 and shift
     X~_j' y / sigma^2, which bound every cavity's; one per tie member (its group's column, signed), with
-    ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: ``lattice_end``.
+    ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: the log variance past which one effect is as good as another.
     ``rows``: how many of Stage 0's count for the trait, all where None."""
     ld = statistics.ld
     ties = TieGroups.from_tie_map(statistics.tie_map)
@@ -277,19 +269,15 @@ class FitCertificate:
     state_digest: np.ndarray
     # What a met criterion does not say, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
     # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
-    # of those, how many stand at infinity (their part of the prior is off) without one trial that gave a value, so
-    # that nothing says what they would gain, and their names; how many stand there after their release was taken back; and how far, in
-    # nats, a stage ended below an earlier place of its own, 0 where none did. Then for each of the prior's weights, in its order, what
-    # stands behind it where it is at infinity: at how many places of its range a trial gave a value (-1 for a weight that is not at
-    # infinity), and the most V gained at them, in nats.
+    # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
+    # that nothing says what they would gain, and their names; how many stand there after their release was taken back;
+    # and how far, in nats, a stage ended below an earlier place of its own, 0 where none did.
     open_stages: I64Array
     penalty_weights: I64Array
     never_tried: I64Array
     untried_weights: np.ndarray
     refused_releases: I64Array
     fell: F64Array
-    closed_places: tuple[tuple[int, ...], ...]
-    closed_gains: tuple[tuple[float, ...], ...]
 
 
 @dataclass(frozen=True)
@@ -1385,6 +1373,34 @@ class _FullDataMeanField:
         ended = self._less_penalty(float(self.elbo[model]), fit.hyperparameters.log_smoothing, fit.hyperparameters.coefficients)
         return min(ended, fit.evidence + fit.evidence_error) if fit.certified and fit.evidence_error <= tolerance else ended
 
+    def take_better(self, other: "_FullDataMeanField", fits: Sequence[OuterFit], others: Sequence[OuterFit], tolerance: float) -> tuple[list[OuterFit], BoolArray]:
+        """Each model whose own search missed its criterion with sweeps left where ``other``'s ended, if that met the criterion and has as much evidence
+        (``ended_at``), or missed it too and has a nat more: less is "not worth more than a bare mention" (Kass and Raftery 1995). Returns the fits and which models
+        came from ``other``."""
+        kept, taken = list(fits), np.zeros(self.model_count, dtype=bool)
+
+        def own(state: _ModelState) -> _ModelState:
+            # Under a number of this oracle's: the other counts its states by itself.
+            self.version += 1
+            return self._charged(replace(state, version=self.version))
+
+        for model, (fit, another) in enumerate(zip(fits, others)):
+            if fit.certified or self.allowance_spent[model]:
+                continue
+            there, here = other.ended_at(model, another, tolerance), self.ended_at(model, fit, tolerance)
+            taken[model] = there - here > (-tolerance if another.certified else 1.0)
+            log(
+                f"eb starts: model {model}: evidence {there:.6f} from the densities' own start, {here:.6f} from one variance ({there - here:+.4g} nats), certified "
+                f"{another.certified} against False: {'taken' if taken[model] else 'left'}"
+            )
+            if not taken[model]:
+                continue
+            self._restore_state(own(other._state(model)), model)
+            self.restored[model] = other.restored[model]
+            self.refusals.extend(refusal for refusal in other.refusals if refusal.startswith(f"model {model}:"))
+            kept[model] = another
+        return kept, taken
+
     def restore_best(self, fits: Sequence[OuterFit], tolerance: float) -> list[OuterFit]:
         """``fits`` with each model at the best place its search knows: one whose search ended more than ``tolerance`` nats below it is put
         back there, uncertified, and its refusal says so.
@@ -1634,7 +1650,7 @@ def fit_empirical_bayes(
         allowance[:] = np.maximum(allowance - np.asarray(getattr(oracle, "model_passes", 0), dtype=np.int64), 0)
         allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
 
-    def one_log_normal(model_prior: ScaleMixturePrior) -> tuple[Any, list[MixtureHyperparameters]]:
+    def one_variance(model_prior: ScaleMixturePrior) -> tuple[Any, list[MixtureHyperparameters]]:
         """The first stage: the oracle at each model's one log-normal, and that (``fit_place``). It asks for no response, so nothing is factored."""
         oracle = oracle_on(model_prior, noise, None, model_sites)
         timed = TimedOracle(oracle)
@@ -1690,11 +1706,40 @@ def fit_empirical_bayes(
         fixed_points, fits = solve(prior, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(),
                                    model_sites)
     else:
-        # Nested empirical Bayes: one log-normal first, then the class densities from there. The solves from the start stay from
-        # zero: a narrow one has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
+        # Nested empirical Bayes: one variance first, then the class densities from there. The solves from the start stay from
+        # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
         base = without_annotations(prior) if prior.annotation_groups else prior
-        fixed_points, starts = one_log_normal(base)
-        fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
+        own = [initial_hyperparameters(base, moment.mean_variance) for moment in moments]
+        if binary.any():
+            # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
+            fixed_points, fits = solve(base, own, noise, None, model_sites)
+        else:
+            fixed_points, starts = one_variance(base)
+            before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
+            fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
+            if any(not fit.certified and not spent for fit, spent in zip(fits, allowance_spent)):
+                # One variance is an edge of the densities, and their search can be refused its first step there. They are then learned from a start of
+                # their own as well, and a model whose first search missed its criterion keeps the end with more evidence.
+                fixed_points._panel_grams.clear()
+                from_edge = list(courses), allowance.copy(), allowance_spent.copy()
+                # Each search has the sweeps and the notes of its own.
+                courses[:], allowance[:], allowance_spent[:] = before
+                failed = ""
+                try:
+                    others, other_fits = solve(base, own, noise, None, model_sites)
+                except (FloatingPointError, np.linalg.LinAlgError) as error:
+                    taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
+                    log(f"eb starts: the one from one variance stands alone{failed}")
+                    # What it held can be in cycles, and the annotated stage needs the room.
+                    gc.collect()
+                else:
+                    fits, taken = fixed_points.take_better(others, fits, other_fits, 0.5 / draw_count)
+                    others._panel_grams.clear()
+                courses[:] = [second if one else edge for second, edge, one in zip(courses, from_edge[0], taken)]
+                allowance[:], allowance_spent[:] = np.where(taken, allowance, from_edge[1]), np.where(taken, allowance_spent, from_edge[2])
+                for course, fit in zip(courses, fits):
+                    if failed and not fit.certified:
+                        course.open[-1] += failed
         if prior.annotation_groups:
             # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
             # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
@@ -1747,7 +1792,6 @@ def _searched_fit(
     """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its mode ``mixture``."""
     blocks = fixed_points.prior.smoothing_blocks
     infinite = [{block.name for block, weight in zip(blocks, fitted.log_smoothing) if weight == np.inf} for fitted in hyperparameters]
-    untried = [sorted(name for name in names if not course.tried.get(name, (0,))[0]) for names, course in zip(infinite, courses)]
     model_count = gaussian.model_count
     unresolved = unresolved + mixture.unresolved
     # The residual variance of the mixture: each component's own at its weight, as its mean and draws are.
@@ -1803,10 +1847,8 @@ def _searched_fit(
             state_digest=digests,
             open_stages=np.array([len(course.open) for course in courses], dtype=np.int64),
             penalty_weights=np.full(model_count, len(blocks), dtype=np.int64),
-            never_tried=np.array([len(names) for names in untried], dtype=np.int64),
-            untried_weights=np.array([", ".join(names) for names in untried]),
-            closed_places=tuple(tuple(course.tried.get(block.name, (0,))[0] if block.name in names else -1 for block in blocks) for names, course in zip(infinite, courses)),
-            closed_gains=tuple(tuple(course.tried.get(block.name, (0, np.nan))[1] if block.name in names else np.nan for block in blocks) for names, course in zip(infinite, courses)),
+            never_tried=np.array([len(names - course.tried) for names, course in zip(infinite, courses)], dtype=np.int64),
+            untried_weights=np.array([", ".join(sorted(names - course.tried)) for names, course in zip(infinite, courses)]),
             refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),
             fell=np.array([course.fell for course in courses], dtype=np.float64),
         ),

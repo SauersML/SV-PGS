@@ -583,9 +583,6 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
             kind, value = found.group(1), float(error.group(1))
             if kind == "inner step accepted":
                 assert not (np.isfinite(last) and value == np.inf), line
-            # The error a plan names is the certified state's. The polish of a release starts at other weights, where V may have no value yet.
-            if "a release of blocks" in line:
-                value = np.inf
             if kind != "joint trial" or line.endswith(": accepted"):
                 last = value
 
@@ -800,19 +797,21 @@ def test_a_refit_without_room_fails_the_trait(tmp_path: Path, monkeypatch: pytes
 @pytest.mark.parametrize("gives_up", [None, 0, 1])
 def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gives_up: int | None) -> None:
     """The prior without annotations, then with them, then that one on a finer lattice. Whichever stage gives up, the next
-    ones certify and the model is converged; its certificate counts the stage and its reasons name it."""
+    ones certify and the model is converged; its certificate counts the stage and its reasons name it. The densities alone are
+    searched again, from a start of their own, and where that gives up too it is one stage that did."""
     store, covariate, targets, training = _one_trait(tmp_path / "store")
     stages: list[tuple[bool, int]] = []
     tried: list[int] = []
+    again = int(gives_up == 0)
 
     def stage(prior, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
         densities = not prior.annotation_groups
-        met = len(stages) != gives_up
+        met = not densities if gives_up == 0 else len(stages) != gives_up
         # Only the densities' searches try a weight, and only they end below a place they had.
         fell = 2.5 if densities else 0.0
         if densities:
-            courses[0].tried[prior.smoothing_blocks[0].name] = 1, 0.0
+            courses[0].tried.add(prior.smoothing_blocks[0].name)
         tried.append(len(courses[0].tried))
         stages.append((bool(prior.annotation_groups), prior.grid_size))
         return [
@@ -821,13 +820,13 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         ]
 
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.5))
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3 + again), 0.0, 0.0, 0.5))
     fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
-    assert stages == [(False, stages[0][1]), (True, stages[0][1]), (True, 2 * stages[0][1])]
+    assert stages == [(False, stages[0][1])] * (1 + again) + [(True, stages[0][1]), (True, 2 * stages[0][1])]
     certificate = fitted.certificate
     assert certificate.outer_criterion_met[0] and certificate.open_stages[0] == (gives_up is not None)
     # The stage with annotations keeps what the densities' search tried, once; on another lattice every weight is a new one.
-    assert tried == [1, 1, 0] and certificate.never_tried[0] == certificate.penalty_weights[0] > 0 and certificate.fell[0] == 2.5
+    assert tried == [1] * (1 + again) + [1, 0] and certificate.never_tried[0] == certificate.penalty_weights[0] > 0 and certificate.fell[0] == 2.5
     # The verdict on the saved model names them, though it converged.
     assert "pooled roughness" in certificate.untried_weights[0].split(", ") and len(certificate.untried_weights[0].split(", ")) == certificate.never_tried[0]
     parts = fit_model.certificate_parts(certificate, 1)

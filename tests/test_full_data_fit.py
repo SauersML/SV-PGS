@@ -15,7 +15,7 @@ import pytest
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, lattice_end, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
@@ -132,13 +132,13 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     unbounded = fit()
     spent = sum(int(oracle.model_passes[0]) for oracle in oracles)
     assert not any(oracle.allowance_spent[0] for oracle in oracles)
-    # An allowance that the stage of one log-normal leaves room in, and the next one's first solve and one more trial spend.
+    # An allowance that the stage of one variance leaves room in, and the next one's first solve and one more trial spend.
     one_variance, densities = (int(oracle.model_passes[0]) for oracle in oracles)
     oracles.clear()
     allowance = one_variance + densities // 3
     monkeypatch.setattr(full_data_fit, "EB_PASSES", allowance)
     ended = fit()
-    # The stage of one log-normal came first, within the allowance.
+    # The stage of one variance came first, within the allowance.
     first, oracle = oracles
     assert not first.allowance_spent[0]
     assert oracle.allowance_spent[0] and refused_calls[0] > 0
@@ -365,15 +365,14 @@ def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> N
 
 
 def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``fit_place`` searches by a value and a slope at each place, then at each width. Over one lattice spacing the values differ by the slopes'
-    integral, to a hundredth of it (Simpson's rule), for both traits, below the best place, near it and above it, and so do those over half a
-    doubling of the width in the middle of its range: a slope of anything but that value climbs another function."""
+    """``fit_place`` searches by a value and a slope at each place. Over one lattice spacing the values differ by the slopes' integral, to a
+    hundredth of it (Simpson's rule), for both traits, below the best place, near it and above it: a slope of anything but that value climbs another function."""
     from sv_pgs import scale_mixture_ep as engine
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
-    tolerance, places, widths = 0.5 / DRAWS, [], []
+    tolerance, searches = 0.5 / DRAWS, []
 
-    def three(searches, place, lowest, highest, step):
+    def three_places(place, lowest, highest, step, _tolerance):
         # Both traits' searches run side by side.
         asked = []
         searches.append(asked)
@@ -381,16 +380,41 @@ def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path,
             assert lowest <= at <= highest
             asked.append((at, *(yield at)))
 
-    monkeypatch.setattr(engine, "_uphill", lambda place, lowest, highest, step, _tolerance: three(places, place, lowest, highest, step))
-    monkeypatch.setattr(engine, "_over_range", lambda lowest, highest, step, _tolerance: three(widths, 0.5 * (lowest + highest), lowest, highest, 0.5 * step))
+    monkeypatch.setattr(engine, "_uphill", three_places)
     moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
     for factor in np.exp([-4.0, 0.0, 4.0]):
         engine.fit_place(prior, factor * moments, oracle_of([0, 1]), 1 << 22, tolerance)
     rises = []
-    for (low, before, left), (_place, _value, middle), (high, after, right) in places + widths:
+    for (low, before, left), (_place, _value, middle), (high, after, right) in searches:
         rises.append(after - before)
         assert rises[-1] == pytest.approx((high - low) / 6.0 * (left + 4.0 * middle + right), rel=0.01, abs=2.0 * tolerance)
-    assert len(places) == len(widths) == 6 and min(rises[:2]) > 20.0 * tolerance and max(rises[4:6]) < -20.0 * tolerance
+    assert len(rises) == 6 and min(rises[:2]) > 20.0 * tolerance and max(rises[-2:]) < -20.0 * tolerance
+
+
+def test_each_model_keeps_the_start_whose_search_ended_with_more_evidence(tmp_path: Path) -> None:
+    """Two oracles, each with one trait at its good prior and the other at hardly any variance: the first takes the other's trait where that one
+    stands higher, state, noise and hyperparameters, and keeps its own beside it."""
+    from sv_pgs.full_data_fit import _ended_fits, _FullDataMeanField
+    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
+
+    oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
+    lattice, tolerance = prior.log_variance_grid, 0.5 / DRAWS
+    poor = log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0]))
+    first, second = oracle_of([0, 1]), oracle_of([0, 1])
+    assert all(point is not None for point in first([starts[0], poor])) and all(point is not None for point in second([poor, starts[1]]))
+    own, other = (_ended_fits(oracle, tolerance) for oracle in (first, second))
+    assert isinstance(first, _FullDataMeanField) and first.elbo[0] > second.elbo[0] + 1.0 and second.elbo[1] > first.elbo[1] + 1.0
+    means = np.column_stack([first.mean[:, 0], second.mean[:, 1]])
+    kept, taken = first.take_better(second, own, other, tolerance)
+    assert taken.tolist() == [False, True] and kept[0] is own[0] and kept[1] is other[1]
+    np.testing.assert_array_equal(first.mean, means)
+    np.testing.assert_array_equal(first.residual[1], second.residual[1])
+    assert first.elbo[1] == second.elbo[1] and first.noise[1] == second.noise[1]
+    # What it took is where it stays, and it answers there as the other one does.
+    ended = first.restore_best(kept, tolerance)
+    np.testing.assert_array_equal(ended[1].hyperparameters.coefficients, starts[1].coefficients)
+    np.testing.assert_array_equal(first.mean, means)
+    assert not first.restored.any()
 
 
 @pytest.mark.parametrize(("ended", "taken"), [(np.inf, False), (20.0, False), (0.0, True)], ids=["ended without it", "ended stiffer", "ended as free"])
@@ -413,8 +437,9 @@ def test_a_freer_prior_s_higher_elbo_takes_no_model_from_where_its_search_ended(
     assert oracle.restored.tolist() == [taken] and kept.certified is not taken and kept.hyperparameters is (tried[1] if taken else settled)
 
 
-def test_a_search_that_ends_below_its_best_place_returns_that(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A trait's search finds the maximum but ends below it, at its start: the fit is the search's best place."""
+def test_two_searches_are_compared_by_what_each_returns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A trait's first search finds the maximum but ends far below it, at its start. A second one, from the densities' own start, ends in
+    between. The fit is the first one's best place: that is what the first search returns, and the second has less."""
     from sv_pgs import full_data_fit
 
     search, visited, ends = full_data_fit.fit_hyperparameters, [], []
@@ -430,24 +455,40 @@ def test_a_search_that_ends_below_its_best_place_returns_that(tmp_path: Path, mo
 
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", back_at_its_start)
     passed = trait_problem(tmp_path, 7).fit()
-    assert len(ends) == 1 and visited[0][0].elbo > ends[0]
+    assert len(ends) == 2 and visited[0][0].elbo > ends[1] + 1.0 > ends[0] + 2.0
     np.testing.assert_array_equal(passed.hyperparameters[0].coefficients, visited[0][1].coefficients)
     certificate = passed.certificate
     assert certificate.restored_best.tolist() == [True] and not certificate.outer_criterion_met[0] and np.isnan(certificate.remaining_gain[0])
     assert any("nats below a state it had visited, and it is back there" in refusal for refusal in certificate.refusals)
 
 
-def test_a_lattice_ends_where_its_records_carry_the_trait() -> None:
-    """Each record at the end: together they carry as many times the trait's variance as there are records. One record more with a genotype
-    a hundred times as wide leaves the end where it was for an allele of the others, within a unit; by the widest record alone it would fall by 4.6."""
-    trait, genotype = 1.7, np.random.default_rng(3).uniform(0.02, 0.5, 600)
-    log_variance = np.log(genotype)
-    offsets = log_variance - log_variance.max()
-    end = lattice_end(trait, offsets)
-    assert np.sum(np.exp(end + offsets)) == pytest.approx(600 * trait)
-    wide = np.append(log_variance, np.log(50.0))
-    allele, beside = end - log_variance.max(), lattice_end(trait, wide - wide.max()) - wide.max()
-    assert 0.0 < allele - beside < 1.0
+def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The densities' search from their own start raises before any fixed point: the fit is the one from one variance, and its note of that stage names the failure."""
+    from sv_pgs import full_data_fit
+
+    search, calls = full_data_fit._timed_hyperparameters, []
+
+    def failing(*arguments):
+        calls.append(arguments)
+        if len(calls) == 2:
+            raise FloatingPointError("no fixed point at the start")
+        # The first search misses its criterion, or there would be no second one.
+        return [replace(fit, certified=fit.certified and len(calls) > 1) for fit in search(*arguments)]
+
+    ended = {}
+    restore_best = full_data_fit._FullDataMeanField.restore_best
+
+    def recording(self, fits, tolerance):
+        ended.update(elbo=self.elbo.copy())
+        return restore_best(self, fits, tolerance)
+
+    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", failing)
+    monkeypatch.setattr(full_data_fit._FullDataMeanField, "restore_best", recording)
+    fit = trait_problem(tmp_path, 7).fit()
+    assert len(calls) >= 2 and np.all(np.isfinite(ended["elbo"]))
+    named = [refusal for refusal in fit.certificate.refusals if "no fixed point at the start" in refusal]
+    assert len(named) == fit.member_mean.shape[1] and all("ended uncertified" in refusal for refusal in named)
+    assert np.all(np.isfinite(fit.member_mean)) and fit.member_mean.any()
 
 
 def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
