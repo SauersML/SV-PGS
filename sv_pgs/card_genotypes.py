@@ -10,7 +10,7 @@ import numpy as np
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.cuda import kernel
 from sv_pgs.device_plan import _current_device
-from sv_pgs.memory_broker import PINNED, current_broker, device_pool, to_host
+from sv_pgs.memory_broker import HOST, current_broker, device_pool, to_host
 
 GROUP = 512
 """The people who share a row of words: every array of people is padded to whole groups."""
@@ -61,7 +61,7 @@ class CardBlock:
 
     def leave(self) -> None:
         broker, size = current_broker(), int(self.packed.nbytes)
-        lease = None if broker is None else broker.reserve(PINNED, size, "a block of genotypes that waits for the card")
+        lease = None if broker is None else broker.reserve(HOST, size, "a block of genotypes that waits for the card")
         packed = np.frombuffer(_try_import_cupy().cuda.alloc_pinned_memory(size), dtype=np.uint8, count=size)
         self.packed.get(out=packed)
         self.packed, self.lease = packed, lease
