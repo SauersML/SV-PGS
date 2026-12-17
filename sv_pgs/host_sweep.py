@@ -18,16 +18,26 @@ from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST
 
 
+@numba.njit(nogil=True, cache=True)
+def _read4(codes, place, rows, first, low, four):
+    """The codes of the variants rows[first : first + 4] at the samples from ``low`` on, as float64; past the end the last one's again."""
+    for k in range(four.shape[0]):
+        row, out = codes[place[rows[min(first + k, rows.shape[0] - 1)]]], four[k]
+        for i in range(four.shape[1]):
+            out[i] = row[low + i]
+
+
 @numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
-def _project4(p, q, r, s, values):
+def _project4(four, values):
     """Four variants' codes' products with ``values``."""
+    p, q, r, s = four[0], four[1], four[2], four[3]
     a = b = c = d = 0.0
     for i in range(values.shape[0]):
         value = values[i]
-        a += np.float64(p[i]) * value
-        b += np.float64(q[i]) * value
-        c += np.float64(r[i]) * value
-        d += np.float64(s[i]) * value
+        a += p[i] * value
+        b += q[i] * value
+        c += r[i] * value
+        d += s[i] * value
     return a, b, c, d
 
 
@@ -86,8 +96,6 @@ def _panel_step(
     ``projected`` updated in order (``_update``) from their products with M r; each of the two is (its first position, its width)."""
     models, samples = residuals.shape
     moving, coming = rows[applied[0] : applied[0] + applied[1]], rows[projected[0] : projected[0] + projected[1]]
-    # Four members at a time: past the end the last one's codes again, with a step of 0 or their products unread.
-    last_moving, last_coming = moving.shape[0] - 1, coming.shape[0] - 1
     scaled, centre = np.zeros((models, PANEL)), np.zeros(models)
     for model in range(models):
         for member in range(moving.shape[0]):
@@ -97,30 +105,35 @@ def _panel_step(
         block = np.int64(task)
         low = block * size
         high = min(low + size, samples)
-        line = np.empty(high - low)
-        for model in range(models):
-            mask, residual, step = masks[model, low:high], residuals[model, low:high], scaled[model]
-            if moving.shape[0]:
-                line[:] = -centre[model]
-                for four in range(0, moving.shape[0], _FEW):
-                    p, q = codes[place[moving[four]], low:high], codes[place[moving[min(four + 1, last_moving)]], low:high]
-                    r, s = codes[place[moving[min(four + 2, last_moving)]], low:high], codes[place[moving[min(four + 3, last_moving)]], low:high]
-                    _add4(line, p, q, r, s, step[four], step[four + 1], step[four + 2], step[four + 3], 0.0)
+        # Four members at a time, whose codes are converted once for all models; past the panel's end a step is 0 and a product unread.
+        four, lines = np.empty((_FEW, high - low)), np.empty((models, high - low))
+        if moving.shape[0]:
+            for model in range(models):
+                lines[model, :] = -centre[model]
+            for first in range(0, moving.shape[0], _FEW):
+                _read4(codes, place, moving, first, low, four)
+                for model in range(models):
+                    step = scaled[model]
+                    _add4(lines[model], four[0], four[1], four[2], four[3], step[first], step[first + 1], step[first + 2], step[first + 3], 0.0)
+            for model in range(models):
+                line, mask, residual = lines[model], masks[model, low:high], residuals[model, low:high]
                 for index in range(covariates.shape[0]):
                     _add(-covariate_steps[model, index], covariates[index, low:high], line)
                 for i in range(high - low):
                     residual[i] -= mask[i] * line[i]
-            if coming.shape[0]:
-                totals[model, block] = _weigh(mask, residual, line)
-                for four in range(0, coming.shape[0], _FEW):
-                    p, q = codes[place[coming[four]], low:high], codes[place[coming[min(four + 1, last_coming)]], low:high]
-                    r, s = codes[place[coming[min(four + 2, last_coming)]], low:high], codes[place[coming[min(four + 3, last_coming)]], low:high]
-                    products = _project4(p, q, r, s, line)
-                    for member in range(four, min(four + _FEW, coming.shape[0])):
-                        partials[model, block, member] = products[member - four]
+        if coming.shape[0]:
+            for model in range(models):
+                totals[model, block] = _weigh(masks[model, low:high], residuals[model, low:high], lines[model])
+            for first in range(0, coming.shape[0], _FEW):
+                _read4(codes, place, coming, first, low, four)
+                for model in range(models):
+                    products = _project4(four, lines[model])
+                    for member in range(first, min(first + _FEW, coming.shape[0])):
+                        partials[model, block, member] = products[member - first]
     if coming.shape[0]:
         panel, last = panel_first // PANEL, projected[0] + projected[1]
-        for model in range(models):
+        for one in numba.prange(models):
+            model = np.int64(one)
             _update(
                 means, scales, coming, signs[projected[0] : last], projected[0], model, panel_first, partials[model], totals[model], grams[panel, model],
                 couplings[panel, model], noise[model], squares[:, model], base, conditional, steps[model], covariate_steps[model],
