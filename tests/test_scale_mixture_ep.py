@@ -965,23 +965,26 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
     base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
                       cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert base is not None
-    slopes, errors, _second = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
+    slopes, errors, second = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
     step = 0.02
     for position in np.flatnonzero(interior):
         unit = np.zeros(weights.shape[0])
         unit[position] = step
-        sides = []
-        for sign in (1.0, -1.0):
+        sides, reached = [], []
+        for sign in (1.0, 0.0, -1.0):
             moved = _corrected(
                 prior, weights + sign * unit,
                 _evidence(prior, weights + sign * unit, base.coefficients + sign * step * base.responses[:, position], cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
-                cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE,
+                cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1e-3 * step**2,
             )
             assert moved is not None
             sides.append(moved.value - moved.laplace_value)
-        reference = (sides[0] - sides[1]) / (2.0 * step)
-        # The reference's own error: each side's quadratures (half the tolerance) over 2 h, and its truncation.
-        assert abs(slopes[position] - reference) <= errors[position] + 0.5 * _EVIDENCE_TOLERANCE / step + 1e-3
+            reached.append(moved.error)
+        # The reference's own error: each side's, and its truncation.
+        reference = (sides[0] - sides[2]) / (2.0 * step)
+        assert abs(slopes[position] - reference) <= errors[position] + max(reached) / step + 1e-3
+        bend = (sides[0] - 2.0 * sides[1] + sides[2]) / step**2
+        assert abs(second[position] - bend) <= 4.0 * max(reached) / step**2 + 0.05 * (1.0 + abs(bend)), (second[position], bend)
 
 
 def _ascended(prior, cavity):
