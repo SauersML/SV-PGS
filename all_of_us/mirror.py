@@ -8,9 +8,10 @@ begun step has finished (``units``, ``_chromosomes``), what a stopped fit goes o
 is sent after its files and removed before one of them is replaced, so a unit without a record is never brought back; everything
 else is made again.
 
-A restart folder is one with its copy: it comes to a disk only as a whole, and a push removes from the copy what the
-folder no longer holds. A disk without the folder removes nothing, and a job pushes only the folders of the arms it fits. An arm has one,
-and one more for each job that fits some of its traits (``Run.restart``), which nobody else writes to while that job runs."""
+A restart folder, an arm's or the sample tables', is one with its copy: it comes to a disk only as a whole, and a push removes
+from the copy what the folder no longer holds. A disk without the folder removes nothing, and a job pushes only the tables' and
+those of the arms it fits. An arm has one, and one more for each job that fits some of its traits (``Run.restart``), which nobody
+else writes to while that job runs."""
 from __future__ import annotations
 
 import json
@@ -35,6 +36,7 @@ from all_of_us.run import (
     RESTART_DIRECTORY,
     RESTORING,
     STEP_NAMES,
+    TABLES,
     key_at,
     superseded,
 )
@@ -251,7 +253,7 @@ class PushIncomplete(RuntimeError):
 
 def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms: Sequence[str] | None = None) -> None:
     """Send the run's durable state that the mirror lacks: the restart units first (a finished model is the newest
-    progress), of ``arms`` only where given (a job that fits those arms), then the steps, but those of ``bases``. A
+    progress), of the fit's those of ``arms`` only where given (a job that fits those arms), then the steps, but those of ``bases``. A
     file the driver moves away during the push (a step set aside, a released unit) ends that directory's push for this time. A
     unit or step whose push fails does not stop the others': the push sends the rest and then raises ``PushIncomplete``.
 
@@ -281,7 +283,7 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
             except Exception as error:  # noqa: BLE001 - one unit's refused or broken upload must not stop the others'
                 failing(name, error)
 
-    folders = {f"{RESTART_DIRECTORY}/{name}": run_directory / RESTART_DIRECTORY / name for arm in arms or ARMS for name in restart_folders(None, run_directory, arm)}
+    folders = {f"{RESTART_DIRECTORY}/{name}": run_directory / RESTART_DIRECTORY / name for arm in (*(arms or ARMS), TABLES) for name in restart_folders(None, run_directory, arm)}
     names = {prefix: remote.objects(f"{prefix}/") for prefix in folders}
     left = _left(run_directory, [name for held in names.values() for name in held])
     for prefix, folder in folders.items():
@@ -380,7 +382,7 @@ def _push_unit(remote: Remote, place: Path, name: str, held: Mapping[str, Object
 
 
 def restart_folders(remote: Remote | None, run_directory: Path, arm: str) -> list[str]:
-    """The names of ``arm``'s restart folders on this disk and, where given, on the mirror (``Run.restart``)."""
+    """The names of ``arm``'s (or TABLES') restart folders on this disk and, where given, on the mirror (``Run.restart``)."""
     root = run_directory / RESTART_DIRECTORY
     here = [folder.name for folder in root.iterdir() if folder.is_dir()] if root.is_dir() else []
     there = [] if remote is None else [name.split("/")[1] for name in remote.objects(f"{RESTART_DIRECTORY}/{arm}")]

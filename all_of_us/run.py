@@ -25,8 +25,8 @@ LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
-    "samples": 2, "store": 3, "store of truth_calls": 2, "store of called_genotypes": 1, "phenotypes of diseases": 3, "phenotypes of traits": 5,
-    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 123, "score": 2, "report": 5, "effects": 6, "export": 2,
+    "samples": 2, "store": 3, "store of truth_calls": 2, "store of called_genotypes": 1, "phenotypes of diseases": 3, "phenotypes of traits": 6,
+    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 124, "score": 2, "report": 5, "effects": 6, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
@@ -50,7 +50,9 @@ FINISHERS = ".finishers"
 OFFSETS = ".offsets"
 """In a run's mirror, for each key of its fit step, the digest of the record offsets that the first job to fit has (``fit._fit_models``)."""
 RESTART_DIRECTORY = "restart"
-"""In a run directory, a folder for each arm of what a stopped fit goes on from (``sv_pgs.units``)."""
+"""In a run directory, a folder for each arm of what a stopped fit goes on from (``sv_pgs.units``), and TABLES."""
+TABLES = "tables"
+"""The folder in RESTART_DIRECTORY of the sample tables that a phenotypes step has finished, until all are (``traits``)."""
 BATCHES = "batches"
 """The folder of a score or effects step's units, a folder for each arm (``score.batch_unit``)."""
 ARM_DONE = "done"
