@@ -28,7 +28,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 2, "store": 3, "store of truth_calls": 2, "phenotypes of diseases": 2, "phenotypes of traits": 3, "cohort": 1,
-    "measurement": 3, "direct_sv": 4, "fit": 35, "score": 2, "report": 4, "effects": 5, "export": 2,
+    "measurement": 3, "direct_sv": 4, "fit": 36, "score": 2, "report": 4, "effects": 5, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
@@ -36,7 +36,6 @@ makes of that key of the config, in the key of the runs that set it: a change to
 again, and one to how truth calls are stored no run without them."""
 COMPLETE_FILE = "_COMPLETE.json"
 KEY_FILE = "_KEY"
-PARTIAL = ".partial"
 RESTORING = ".restoring"
 DIRECTORIES = ".directories.json"
 """Beside a mirrored step, its directories, which Cloud Storage keeps only as the prefixes of objects: an empty one is
@@ -149,6 +148,15 @@ class Disk:
         return path.read_bytes() if path.is_file() else None
 
 
+def key_at(place: Disk | Remote, step: str) -> str | None:
+    """The key of what ``place`` holds of ``step``: a finished one's is in its COMPLETE_FILE, a begun one's in its KEY_FILE."""
+    record = place.read(f"{step}/{COMPLETE_FILE}")
+    if record is not None:
+        return str(json.loads(record)["key"])
+    begun = place.read(f"{step}/{KEY_FILE}")
+    return None if begun is None else begun.decode()
+
+
 @dataclass(frozen=True)
 class Finished:
     """A finished step where it was found, with its COMPLETE_FILE there."""
@@ -191,6 +199,7 @@ class Run:
     bindings: WorkspaceBindings
     budget: ComputeBudget
     keys: dict[str, str]
+    """The key of each step this driver has come to, the one under way included."""
     store_chromosomes: tuple[str, ...] | None = None
     """The chromosomes this run's store step converts, or None for every one (``run_pipeline``'s ``store_shard``)."""
     fit_arms: tuple[str, ...] | None = None
@@ -257,7 +266,7 @@ class Run:
 
 
 class StepPart(Exception):
-    """A step body did the part of its work its run was given, and the step is not complete: its partial directory holds
+    """A step body did the part of its work its run was given, and the step is not complete: its directory holds
     that part for another run (or a later one) to finish."""
 
 

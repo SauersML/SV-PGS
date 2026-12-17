@@ -83,14 +83,13 @@ def test_a_finished_step_is_found_wherever_it_lies(finished, first_made, tmp_pat
         assert disk == set(STEP_NAMES)
         return
     # Only what was read came here: the samples step's files, which the store's key reads.
-    assert disk == ({"samples", "fit.partial"} if where == "base" else {"samples"})
+    assert disk == ({"samples", "fit"} if where == "base" else {"samples"})
     assert bool(list((tmp_path / "own" / BASES).rglob("base"))) == (where == "base")
     if where == "base":
         # Half of the steps in this run's own mirror, and the others where they were.
         shutil.rmtree(tmp_path / "run")
         for step in STEP_NAMES[::2]:
             shutil.copytree(finished.mirror / step, tmp_path / "own" / step)
-        shutil.rmtree(tmp_path / "own" / "fit.partial", ignore_errors=True)
         assert first_made(**places) == "score"
 
 
@@ -101,15 +100,17 @@ def test_a_step_that_is_cut_short_is_not_finished(finished, first_made, tmp_path
         record = held / step / COMPLETE_FILE
         content = record.read_bytes()
         record.unlink()
-        if where == "disk":
-            # The driver renames a step into place with its record, so it did not leave this one.
-            with pytest.raises(RuntimeError, match=f"{step} exists without {COMPLETE_FILE}"):
-                first_made(**places)
-        else:
-            assert first_made(**places) == step
+        assert first_made(**places) == step
+        if where != "disk":
             shutil.rmtree(tmp_path / "run")
         record.write_bytes(content)
-    if where != "disk":
+    if where == "disk":
+        # The driver begins a step with its key, so it did not leave this one.
+        for name in (COMPLETE_FILE, KEY_FILE):
+            (held / "cohort" / name).unlink()
+        with pytest.raises(RuntimeError, match=f"cohort exists without {KEY_FILE}"):
+            first_made(**places)
+    else:
         # Nor is what a stopped driver was still bringing here.
         (tmp_path / "run").mkdir()
         shutil.copytree(finished.disk / "cohort", tmp_path / "run" / "cohort.restoring")
@@ -140,7 +141,6 @@ def test_a_step_of_another_key_is_not_this_run_s_and_a_finished_store_or_fit_is_
         assert first_made(**places, refit=stops) == step
         if where == "disk":
             assert (held / f"{step}.superseded-of other inputs" / COMPLETE_FILE).is_file()
-            shutil.rmtree(held / f"{step}.partial")
             shutil.rmtree(held / f"{step}.superseded-of other inputs")
         else:
             # What this run makes again leaves its own mirror, and never that of the run it is based on.
@@ -150,16 +150,32 @@ def test_a_step_of_another_key_is_not_this_run_s_and_a_finished_store_or_fit_is_
         shutil.copytree((finished.disk if where == "disk" else finished.mirror) / step, held / step)
 
 
+@pytest.mark.parametrize("where", ["disk", "mirror", "base"])
+def test_the_key_of_a_finished_step_is_its_record_s(finished, first_made, tmp_path: Path, where: str) -> None:
+    """A person who checked that a new version changes nothing in a finished step gives its record the new key. The step then stays, with
+    the file it was begun under as it was, and a push leaves its copy alone."""
+    held, places = _lying(finished, tmp_path, where)
+    for step in STEP_NAMES:
+        (held / step / KEY_FILE).write_text("an older version's")
+    assert first_made(**places) == ("fit" if where == "base" else None)
+    if where == "disk":
+        copy = DirectoryRemote(tmp_path / "own")
+        for _time in range(2):
+            push(held, copy)
+            assert {name.split("/")[0] for name in copy.sizes("") if name.endswith(f"/{COMPLETE_FILE}") and name.count("/") == 1} == set(STEP_NAMES)
+            shutil.rmtree(tmp_path / "own" / "store" / "store", ignore_errors=True)
+        assert first_made(mirror=copy) is None
+
+
 def test_an_unfinished_fit_of_another_key_in_the_mirror_stops_the_run_too(finished, first_made, tmp_path: Path) -> None:
     held, places = _lying(finished, tmp_path, "mirror")
-    (held / "fit").rename(held / "fit.partial")
-    (held / "fit.partial" / COMPLETE_FILE).unlink()
-    (held / "fit.partial" / KEY_FILE).write_text("of other inputs")
+    (held / "fit" / COMPLETE_FILE).unlink()
+    (held / "fit" / KEY_FILE).write_text("of other inputs")
     saved = len(ARMS) * len(finished.config.diseases + finished.config.traits)
-    with pytest.raises(RuntimeError, match=f"own/fit.partial holds an unfinished fit with {saved} saved models"):
+    with pytest.raises(RuntimeError, match=f"own/fit holds an unfinished fit with {saved} saved models"):
         first_made(**places)
-    assert (held / "fit.partial" / KEY_FILE).read_text() == "of other inputs"
-    assert first_made(**places, refit=True) == "fit" and not (held / "fit.partial").exists()
+    assert (held / "fit" / KEY_FILE).read_text() == "of other inputs"
+    assert first_made(**places, refit=True) == "fit" and not (held / "fit").exists()
 
 
 def test_what_a_step_reads_comes_here_and_the_run_ends_as_on_one_disk(finished, tmp_path: Path) -> None:
@@ -200,41 +216,66 @@ def test_a_step_that_changes_while_it_is_brought_here_is_not_taken(tmp_path: Pat
     assert (run.file("cohort/table.tsv")).read_text() == "rows" and run.elsewhere == {}
 
 
-def _model(partial: Path, arm: str, content: str) -> None:
-    _write(partial / "models" / arm / "gout" / "model.npz", content)
-    _write(partial / "models" / arm / "gout.json", json.dumps({"fit_key": "fitkey"}))
+def _model(fit: Path, arm: str, content: str) -> None:
+    with Unit(fit / "models" / arm / "gout", facts({"arm": arm})).make() as folder:
+        _write(folder / "model.npz", content)
 
 
 def test_what_two_jobs_finished_of_a_step_meets_on_the_disk_of_either(tmp_path: Path) -> None:
     mirror = DirectoryRemote(tmp_path / "mirror")
     for arm in ARMS:
-        _write(tmp_path / arm / "fit.partial" / KEY_FILE, "fitkey")
-        _model(tmp_path / arm / "fit.partial", arm, arm)
+        _write(tmp_path / arm / "fit" / KEY_FILE, "fitkey")
+        _model(tmp_path / arm / "fit", arm, arm)
         push(tmp_path / arm, mirror, arms=[arm])
     # A model whose push was cut off before its record, and one of another key, stay behind.
-    _write(tmp_path / "mirror" / "fit.partial" / "models" / ARMS[0] / "asthma" / "model.npz", "cut off")
-    partial = tmp_path / ARMS[0] / "fit.partial"
-    fetch_units(mirror, partial, "another key")
-    assert not (partial / "models" / ARMS[1]).exists()
-    fetch_units(mirror, partial, "fitkey")
-    assert {path.relative_to(partial / "models").as_posix() for path in (partial / "models").rglob("*") if path.is_file()} == {
-        f"{arm}/{name}" for arm in ARMS for name in ("gout.json", "gout/model.npz")
+    _write(tmp_path / "mirror" / "fit" / "models" / ARMS[0] / "asthma" / "model.npz", "cut off")
+    fit = tmp_path / ARMS[0] / "fit"
+    fetch_units(mirror, fit, "another key")
+    assert not (fit / "models" / ARMS[1]).exists()
+    fetch_units(mirror, fit, "fitkey")
+    assert {path.relative_to(fit / "models").as_posix() for path in (fit / "models").rglob("*") if path.is_file()} == {
+        f"{arm}/gout/{name}" for arm in ARMS for name in (RECORD, "model.npz")
     }
-    assert (partial / "models" / ARMS[1] / "gout" / "model.npz").read_text() == ARMS[1]
-    assert not list((tmp_path / ARMS[0]).glob("*.restoring"))
+    assert (fit / "models" / ARMS[1] / "gout" / "model.npz").read_text() == ARMS[1]
+
+
+def test_a_chromosome_that_another_job_converted_comes_with_its_record_last(tmp_path: Path) -> None:
+    mirror = DirectoryRemote(tmp_path / "mirror")
+    for chromosome in ("chr1", "chr10"):
+        store = tmp_path / chromosome / "store"
+        _write(store / KEY_FILE, "storekey")
+        _write(store / "store" / "variants" / chromosome / "values", chromosome)
+        _write(store / "fill" / f"{chromosome}.npy", chromosome)
+        _write(store / "chromosomes" / f"{chromosome}.json", "{}")
+        push(tmp_path / chromosome, mirror)
+    store = tmp_path / "chr1" / "store"
+
+    class Cut(DirectoryRemote):
+        def download(self, name: str, path: Path) -> str | None:
+            if name.endswith("chr10.npy"):
+                raise ConnectionError("cut off")
+            return super().download(name, path)
+
+    with pytest.raises(ConnectionError):
+        fetch_units(Cut(tmp_path / "mirror"), store, "storekey")
+    assert not (store / "chromosomes" / "chr10.json").exists()
+    fetch_units(mirror, store, "storekey")
+    assert {path.relative_to(store).as_posix() for path in store.rglob("*") if path.is_file()} == {KEY_FILE} | {
+        f"{folder}/{chromosome}{end}" for chromosome in ("chr1", "chr10")
+        for folder, end in (("store/variants", "/values"), ("fill", ".npy"), ("chromosomes", ".json"))
+    }
 
 
 def test_a_job_of_other_code_or_config_writes_nothing_into_a_run_that_another_makes(tmp_path: Path) -> None:
     """Two jobs of one run under two keys: the second to push is refused, and neither removes what the other finished."""
     mirror = DirectoryRemote(tmp_path / "mirror")
     for job, key in (("first", "fitkey"), ("second", "another key")):
-        _write(tmp_path / job / "fit.partial" / KEY_FILE, key)
-    _model(tmp_path / "first" / "fit.partial", ARMS[0], "the first job's")
+        _write(tmp_path / job / "fit" / KEY_FILE, key)
+    _model(tmp_path / "first" / "fit", ARMS[0], "the first job's")
     push(tmp_path / "first", mirror)
     held = {name: mirror.read(name) for name in mirror.sizes("")}
     with pytest.raises(PushIncomplete, match="another job makes this run"):
         push(tmp_path / "second", mirror)
-    (tmp_path / "second" / "fit.partial").rename(tmp_path / "second" / "fit")
     _write(tmp_path / "second" / "fit" / COMPLETE_FILE, '{"key": "another key"}')
     with pytest.raises(PushIncomplete, match="another job makes this run"):
         push(tmp_path / "second", mirror)

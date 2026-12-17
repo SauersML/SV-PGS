@@ -1,8 +1,8 @@
 """The pipeline that runs inside the All of Us workspace: imputed batches to held-out scores, one step after another (``_STEPS``).
 
-A step writes into ``<run>/<step>.partial`` and is complete once that directory, holding COMPLETE_FILE with the step's key, is
-renamed to ``<run>/<step>``. The key is a digest of the config and files the step reads, the keys of the steps before it and its
-version (STEP_VERSIONS).
+A step is made in ``<run>/<step>``, which holds the step's key from its start (KEY_FILE) and is complete once it holds COMPLETE_FILE,
+written last. The key is a digest of the config and files the step reads, the keys of the steps before it and its version
+(STEP_VERSIONS).
 
 Before it makes a step, a run looks for one with that key: on this disk, in the run's mirror in the workspace bucket, and in the
 mirrors of the runs it is based on (``Run.find``). It brings a finished step to this disk only when something reads its files, and
@@ -39,11 +39,11 @@ from all_of_us.run import (
     COMPLETE_FILE,
     Disk,
     KEY_FILE,
-    PARTIAL,
     Run,
     STEP_NAMES,
     Step,
     StepPart,
+    key_at,
     set_aside,
     step_key,
     step_versions,
@@ -59,7 +59,7 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import bytes_digest
 from sv_pgs.output_tables import EXPORTABLE_FILE, exportable_tables
 from sv_pgs.phase_timer import timing
-from sv_pgs.units import sync
+from sv_pgs.units import RECORD, sync
 
 LOGGER = logging.getLogger(__name__)
 
@@ -109,12 +109,11 @@ def _stop_before_repeating(run: Run, step: Step) -> None:
             regions = sorted({name.split("/")[1] for name in place.sizes(f"{REGIONS_DIRECTORY}/")})
             for held in (place, *(place.within(f"{REGIONS_DIRECTORY}/{region}/") for region in regions)):
                 here, record = f"{held.url.rstrip('/')}/{kept.name}", held.read(f"{kept.name}/{COMPLETE_FILE}")
-                models = held.sizes(f"{kept.name}{PARTIAL}/models/") if record is None else {}
+                models = [name for name in held.sizes(f"{kept.name}/models/") if name.endswith(f"/{RECORD}")]
                 if record is not None:
                     found = f"{here} holds a finished {kept.name} ({_finished_as(json.loads(record).get('versions'))})"
                 elif models:
-                    saved = len({"/".join(name.split("/")[:4]).removesuffix(".json") for name in models})
-                    found = f"{here}{PARTIAL} holds an unfinished {kept.name} with {saved} saved models (one an arm and trait)"
+                    found = f"{here} holds an unfinished {kept.name} with {len(models)} saved models (one an arm and trait)"
                 else:
                     continue
                 raise RuntimeError(f"{found}, which this run would make again: {_why_again(run, step)}. {kept.if_finished(run.config)}")
@@ -124,21 +123,16 @@ def _give_up_others(run: Run, step: Step, key: str) -> None:
     """Make way for ``step`` under ``key``: what is there of it under another key is set aside on this disk and removed from the
     mirror, unless that would repeat finished work (``_stop_before_repeating``). Only the driver removes it: a push that finds
     another key in the mirror refuses to write there."""
-    others = []
-    for place in run.places(step.name):
-        record, begun = place.read(f"{step.name}/{COMPLETE_FILE}"), place.read(f"{step.name}{PARTIAL}/{KEY_FILE}")
-        if record is not None and json.loads(record)["key"] != key:
-            others.append((place, step.name, json.loads(record)["key"]))
-        if begun is not None and begun.decode() != key and place not in run.bases:
-            others.append((place, f"{step.name}{PARTIAL}", begun.decode()))
+    others = [(place, held) for place in run.places(step.name) if (held := key_at(place, step.name)) not in (None, key)]
     if others:
         _stop_before_repeating(run, step)
-    for place, name, other in others:
+    for place, held in others:
         if isinstance(place, Disk):
-            set_aside(place.root / name, other)
+            set_aside(place.root / step.name, held)
         elif place is run.mirror:
-            # Its record or key first: cut off here, what is left of it is not taken for a step.
-            place.delete(sorted(place.sizes(f"{name}/"), key=lambda entry: entry not in (f"{name}/{COMPLETE_FILE}", f"{name}/{KEY_FILE}")))
+            # Its record goes first, then its key: cut off here, what is left of it is not taken for a step.
+            first = [f"{step.name}/{COMPLETE_FILE}", f"{step.name}/{KEY_FILE}"]
+            place.delete(sorted(place.sizes(f"{step.name}/"), key=lambda name: first.index(name) if name in first else len(first)))
 
 
 def _run_step(run: Run, step: Step) -> dict[str, Any]:
@@ -153,40 +147,38 @@ def _run_step(run: Run, step: Step) -> dict[str, Any]:
         run.output(name)
     key = step_key(step, run.config, run.keys)
     timing(f"{step.name}_key", time.perf_counter() - started)
-    root = run.config.run_directory
-    final, partial = root / step.name, root / f"{step.name}{PARTIAL}"
-    if final.exists() and not (final / COMPLETE_FILE).is_file():
-        raise RuntimeError(f"{final} exists without {COMPLETE_FILE}, so this driver did not write it; move it away first.")
+    place = run.config.run_directory / step.name
     found = run.find(step.name, key)
     if found is not None:
-        # A finished fit was checked when its partial was finalized (below); checking it again here would load
-        # every saved model on each later pass, which a resumed score or effects step must not do.
-        if final.exists() and not isinstance(found.place, Disk):
-            set_aside(final, json.loads((final / COMPLETE_FILE).read_text(encoding="utf-8"))["key"])
+        if place.exists() and not isinstance(found.place, Disk):
+            set_aside(place, key_at(Disk(run.config.run_directory), step.name) or "unkeyed")
         run.keys[step.name] = key
         write_marker(run.config, step.name, "skipped")
         timing(f"step_{step.name}", time.perf_counter() - started, state="reused")
         return dict(json.loads(found.record)["summary"])
     if run.finish and step.name in CARRIED:
-        raise ValueError(f"{step.name} is not complete here under this run's key, and a finishing run makes no step before the fit.")
-    if run.finish and step.name in ("fit", *ARM_PARTS) and (partial / KEY_FILE).is_file() and (partial / KEY_FILE).read_text(encoding="utf-8") != key:
         raise ValueError(
-            f"the {step.name} parts here are keyed {(partial / KEY_FILE).read_text(encoding='utf-8')[:16]}, not {key[:16]}: the arms' runs "
-            "ran other code or config than this finishing run, which makes none of them."
+            f"{step.name} is not complete here under this run's key, and a finishing run makes no step before the fit: restore it first "
+            "(run-mirror restore --finishing)."
+        )
+    held = key_at(Disk(run.config.run_directory), step.name)
+    if held is None and place.exists() and any(place.iterdir()):
+        raise RuntimeError(f"{place} exists without {KEY_FILE}, so this driver did not write it; move it away first.")
+    if run.finish and held not in (None, key) and not (place / COMPLETE_FILE).is_file() and step.name in ("fit", *ARM_PARTS):
+        raise ValueError(
+            f"the {step.name} parts here are keyed {held[:16]}, not {key[:16]}: the arms' runs ran other code "
+            "or config than this finishing run, which makes none of them."
         )
     _give_up_others(run, step, key)
-    if partial.exists() and not (partial / KEY_FILE).is_file():
-        set_aside(partial, "unkeyed")
-    partial.mkdir(parents=True, exist_ok=True)
-    (partial / KEY_FILE).write_text(key, encoding="utf-8")
+    run.keys[step.name] = key
+    place.mkdir(parents=True, exist_ok=True)
+    (place / KEY_FILE).write_text(key, encoding="utf-8")
     write_marker(run.config, step.name, "started")
     try:
         if run.mirror is not None:
-            fetch_units(run.mirror, partial, key)
-        summary = step.body(run, partial)
+            fetch_units(run.mirror, place, key)
+        summary = step.body(run, place)
     except StepPart:
-        # The steps after this one key their parts by it (ARM_PARTS), as they would key their whole steps.
-        run.keys[step.name] = key
         run.parts.add(step.name)
         write_marker(run.config, step.name, "part-done")
         timing(f"step_{step.name}", time.perf_counter() - started, state="part")
@@ -195,10 +187,8 @@ def _run_step(run: Run, step: Step) -> dict[str, Any]:
         write_marker(run.config, step.name, f"failed-{type(error).__name__}")
         timing(f"step_{step.name}", time.perf_counter() - started, state="failed")
         raise
-    sync(partial)
-    write_json(partial / COMPLETE_FILE, {"key": key, "versions": step_versions(step, run.config), "summary": summary, "finished": utc()})
-    os.rename(partial, final)
-    run.keys[step.name] = key
+    sync(place)
+    write_json(place / COMPLETE_FILE, {"key": key, "versions": step_versions(step, run.config), "summary": summary, "finished": utc()})
     write_marker(run.config, step.name, "completed")
     timing(f"step_{step.name}", time.perf_counter() - started, state="computed")
     return summary
@@ -261,7 +251,7 @@ _STEPS = (
 
 def _steps(run: Run, steps: Sequence[Step], through: str | None, label: str) -> dict[str, dict[str, Any]]:
     """Run ``steps`` in order for ``run``, through ``through`` when given. A step stopped after its part (StepPart) ends the
-    run there, except that after a partial fit the steps of ARM_PARTS do their own parts, skipping the report even
+    run there, except that after a part of the fit the steps of ARM_PARTS do their own parts, skipping the report even
     when it is ``through`` so each arm leaves its effects and handoff. The run's opened store is closed at the end,
     however it ends."""
     summaries = {}
