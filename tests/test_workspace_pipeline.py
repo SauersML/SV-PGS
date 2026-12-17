@@ -22,9 +22,9 @@ from all_of_us.held_out import evaluation_cells, write_baseline_scores
 from all_of_us.mirror import push
 from all_of_us.output_tables import check_exportable, read_table
 from all_of_us.people import Cohort, development_calibration, read_cohort
-from all_of_us.phenotypes import disease_named, phenotype_fingerprint
+from all_of_us.phenotypes import disease_named, phenotype_fingerprint, prepare_sample_table, trait_named
 from all_of_us.pipeline import _STEPS, _stop_before_repeating, memory_report, run_pipeline
-from all_of_us.run import COMPLETE_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS
+from all_of_us.run import COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, TABLES, read_config
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
 from all_of_us.traits import phenotype_inputs, phenotypes_step
 from benchmarks.bench_real import aou_compare, aou_rivals
@@ -474,6 +474,23 @@ def test_the_config_names_every_key_and_canonical_phenotypes(workspace) -> None:
         WorkspaceConfig.from_mapping({**synthetic.raw, "diseases": ["afib"]})
 
 
+def test_a_new_run_names_its_likelihood_and_one_begun_without_it_goes_on(workspace, tmp_path) -> None:
+    synthetic, _client = workspace
+    path, run_directory, mirror = tmp_path / "run_config.json", tmp_path / "run", DirectoryRemote(tmp_path / "mirror")
+    raw = {**synthetic.raw, "run_directory": str(run_directory)}
+    del raw["disease_likelihood"]
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="disease_likelihood is bernoulli, which .* or gaussian_working, which .* known so far are for gaussian_working"):
+        read_config(path, mirror)
+    mirror.write("samples/_KEY", b"a-key")
+    assert read_config(path, mirror).disease_likelihood == "gaussian_working"
+    with pytest.raises(ValueError, match="disease_likelihood is bernoulli"):
+        read_config(path)
+    (run_directory / "regions/hla/fit").mkdir(parents=True)
+    (run_directory / "regions/hla/fit/_KEY").write_text("a-key")
+    assert read_config(path).disease_likelihood == "gaussian_working"
+
+
 OWN = {"name": "tension_headache", "snomed_codes": ["398057008"]}
 """A disease the package does not define, as a run config defines it."""
 
@@ -495,16 +512,65 @@ def test_a_run_config_defines_a_disease_the_package_has_not(workspace, tmp_path)
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "run_directory": str(tmp_path / "run"), "diseases": ["atrial_fibrillation", OWN]})
     assert config.diseases == ("atrial_fibrillation", "tension_headache")
     made = tmp_path / "phenotypes"
-    run = SimpleNamespace(config=config, bindings=SimpleNamespace(bigquery_client=lambda: client))
+    made.mkdir()
+    run = SimpleNamespace(config=config, bindings=SimpleNamespace(bigquery_client=lambda: client), mirror=None)
     assert phenotypes_step(run, made)["diseases"] == ["atrial_fibrillation", "tension_headache"]
     assert (made / "tension_headache.tsv").read_bytes() == (made / "atrial_fibrillation.tsv").read_bytes()
     assert json.loads((made / "tension_headache.tsv.metadata.json").read_text())["definition"]["case_snomed_codes"] == OWN["snomed_codes"]
 
-    unknown = WorkspaceConfig.from_mapping({**synthetic.raw, "diseases": [{**OWN, "snomed_codes": [UNKNOWN_CODE, "398057008"]}, "atrial_fibrillation"]})
-    again = tmp_path / "again"
+    unknown = dataclasses.replace(
+        WorkspaceConfig.from_mapping({**synthetic.raw, "diseases": [{**OWN, "snomed_codes": [UNKNOWN_CODE, "398057008"]}, "atrial_fibrillation"]}),
+        run_directory=tmp_path / "other",
+    )
+    (again := tmp_path / "again").mkdir()
     with pytest.raises(ValueError, match=f"^1 of the run config's .*tension_headache: .* with the code {UNKNOWN_CODE}$"):
-        phenotypes_step(SimpleNamespace(config=unknown, bindings=run.bindings), again)
+        phenotypes_step(SimpleNamespace(config=unknown, bindings=run.bindings, mirror=None), again)
     assert (again / "atrial_fibrillation.tsv").exists() and not (again / "tension_headache.tsv").exists()
+
+
+@pytest.mark.parametrize("new_disk", [False, True])
+def test_a_start_after_one_trait_failed_makes_no_finished_table_again(workspace, tmp_path, monkeypatch, new_disk: bool) -> None:
+    """The failed trait leaves the config, which gives the step another key. The tables that were finished come from the disk or, on a
+    new one, from the mirror; the step then holds, byte for byte, what one start without the trait makes, and nothing is kept."""
+    synthetic, client = workspace
+    asked = []
+
+    def prepared(definition, table, client):
+        asked.append(definition.canonical_name)
+        if definition.canonical_name == "ldl_cholesterol":
+            raise ValueError("no fit")
+        prepare_sample_table(definition, table, client)
+
+    monkeypatch.setattr("all_of_us.traits.prepare_sample_table", prepared)
+
+    def start(folder: Path, names: list[str], mirror: DirectoryRemote | None = None) -> Path:
+        config = WorkspaceConfig.from_mapping({**synthetic.raw, "run_directory": str(folder), "marker_directory": None, "traits": names, "panel": None})
+        run_pipeline(config, _bindings(_Recorder(), client), BUDGET, mirror=mirror, through="phenotypes")
+        return folder / "phenotypes"
+
+    mirror, first = DirectoryRemote(tmp_path / "mirror"), tmp_path / "first"
+    with pytest.raises(ValueError, match="The other tables are kept. ldl_cholesterol: no fit$"):
+        start(first, ["ldl_cholesterol", "total_bilirubin"], mirror)
+    assert sorted(asked) == ["atrial_fibrillation", "ldl_cholesterol", "total_bilirubin"]
+    push(first, mirror)
+    asked.clear()
+    second = tmp_path / "second" if new_disk else first
+    made = start(second, ["total_bilirubin"], mirror)
+    assert asked == []
+    push(second, mirror)
+    kept = f"{RESTART_DIRECTORY}/{TABLES}"
+    assert not list((second / kept).iterdir()) and not mirror.objects(f"{kept}/")
+
+    whole = start(tmp_path / "whole", ["total_bilirubin"])
+    assert sorted(asked) == ["atrial_fibrillation", "total_bilirubin"]
+    held = {path.name for path in whole.iterdir()}
+    assert held == {path.name for path in made.iterdir()} and len(held) == 8
+    assert all((made / name).read_bytes() == (whole / name).read_bytes() for name in held - {COMPLETE_FILE})
+    # Each table as it is made, by itself, with nothing kept in between.
+    for definition in (disease_named("atrial_fibrillation"), trait_named("total_bilirubin")):
+        prepare_sample_table(definition, tmp_path / "alone" / f"{definition.canonical_name}.tsv", client)
+    alone = {path.name: path.read_bytes() for path in (tmp_path / "alone").iterdir()}
+    assert alone == {name: (whole / name).read_bytes() for name in held - {COMPLETE_FILE, KEY_FILE}} and len(alone) == 6
 
 
 @pytest.mark.parametrize("entry, said", [
@@ -812,7 +878,7 @@ def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_
     }
     config_path = tmp_path / "run_config.json"
     config_path.write_text(json.dumps(raw))
-    config = WorkspaceConfig.read(config_path)
+    config = read_config(config_path)
     recorder = _Recorder()
     # Saved models with their provenance, so the driver's handoff check recomputes the window's arm offsets.
     bindings = _artifact_bindings(recorder, client)
@@ -896,7 +962,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
     raw = {**synthetic.raw, "fit_regions": [{"name": name, **dict(zip(("chromosome", "start", "end"), window))} for name, window in windows.items()]}
     config_path = tmp_path / "run_config.json"
     config_path.write_text(json.dumps(raw))
-    config = WorkspaceConfig.read(config_path)
+    config = read_config(config_path)
     recorder = _Recorder()
     bindings = _artifact_bindings(recorder, client)
     summaries = run_pipeline(config, bindings, BUDGET)

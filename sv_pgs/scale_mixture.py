@@ -66,6 +66,7 @@ from scipy.interpolate import make_interp_spline
 from scipy.optimize import brentq
 
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.shared_arrays import in_shared, shared
 
 if TYPE_CHECKING:
     from sv_pgs.looked_up_moves import LookedUpMoves
@@ -277,16 +278,19 @@ def _legendre_functionals(nodes: F64Array, floor: float, top: float, degree_coun
 
 
 class PriorRecords(NamedTuple):
-    """The records' classes, the rows of each, and their annotation design less its class's mean: every prior over the same records shares them."""
+    """The records' classes, the rows of each, and their annotation design less its class's mean: every prior over the same records shares them, also with the
+    process that searches it (``shared_arrays``)."""
 
     class_index: I64Array
     class_rows: tuple[I64Array, ...]
     design: F64Array
 
 
-def records_of(prior: ScaleMixturePrior) -> PriorRecords:
-    """The records that ``prior``, which has no offset groups, is over."""
-    return PriorRecords(prior.class_index, prior.class_rows, prior.scale_design)
+class OwnPlaces(NamedTuple):
+    """A trait's own records among those of a group of traits: their ``places`` there, and the ``offsets`` of its prior at them in its own scale."""
+
+    places: I64Array
+    offsets: F64Array
 
 
 def prior_records(class_index: I64Array, annotation_design: F64Array) -> PriorRecords:
@@ -295,10 +299,10 @@ def prior_records(class_index: I64Array, annotation_design: F64Array) -> PriorRe
     class_sizes = np.bincount(classes)
     if np.any(class_sizes == 0):
         raise ValueError("every class index below the largest must have a member")
-    design = np.array(annotation_design, dtype=np.float64, copy=True)
+    design = in_shared(np.asarray(annotation_design, dtype=np.float64))
     if design.shape[0] != classes.shape[0]:
         raise ValueError("the annotation design needs one row per variant")
-    order = np.argsort(classes, kind="stable")
+    order = in_shared(np.argsort(classes, kind="stable"))
     class_rows = tuple(np.split(order, np.cumsum(class_sizes)[:-1]))
     for rows in class_rows:
         design[rows] -= design[rows].mean(axis=0)
@@ -309,7 +313,7 @@ def prior_records(class_index: I64Array, annotation_design: F64Array) -> PriorRe
                 "the class-centred annotation design must have full column rank: a smooth basis must "
                 "drop its constant (the class densities carry it)"
             )
-    return PriorRecords(classes, class_rows, design)
+    return PriorRecords(in_shared(classes), class_rows, design)
 
 
 def scale_mixture_prior(*, class_index: I64Array, annotation_design: F64Array, **given: Any) -> ScaleMixturePrior:
@@ -603,15 +607,10 @@ def over_more_records(records: PriorRecords, places: I64Array, kinds: I64Array) 
         return records
     class_of = np.zeros(int(kinds.max()) + 1, dtype=np.int64)
     class_of[kinds[places]] = records.class_index
-    class_index, design = class_of[kinds], np.zeros((kinds.shape[0], records.design.shape[1]))
+    class_index, design = in_shared(class_of[kinds]), shared((kinds.shape[0], records.design.shape[1]))
     design[places] = records.design
     ends = np.cumsum(np.bincount(class_index, minlength=len(records.class_rows)))[:-1]
-    return PriorRecords(class_index, tuple(np.split(np.argsort(class_index, kind="stable"), ends)), design)
-
-
-def on_records(prior: ScaleMixturePrior, records: PriorRecords, log_variance_offset: F64Array) -> ScaleMixturePrior:
-    """``prior``, whatever its lattice, over other ``records`` of the same classes and annotations."""
-    return replace(prior, class_index=records.class_index, class_rows=records.class_rows, scale_design=records.design, log_variance_offset=log_variance_offset)
+    return PriorRecords(class_index, tuple(np.split(in_shared(np.argsort(class_index, kind="stable")), ends)), design)
 
 
 def embed_hyperparameters(base: ScaleMixturePrior, prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> MixtureHyperparameters:

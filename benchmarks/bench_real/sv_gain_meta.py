@@ -471,10 +471,10 @@ def read_run(name: str, contrast: str = "arms", partners: Sequence[str] | None =
     the research id, family, ancestry, outcome, covariates and the two scores compared (both arms, or for the ablation
     the with_sv model's score and the same score less its SV terms), with its validity (``validity``; ``partners`` are
     the runs that fitted its arms, by default ``partners_of``)."""
-    from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
+    from all_of_us.config import ARMS, workspace_bindings
     from all_of_us.held_out import held_out_rows
     from all_of_us.people import read_cohort
-    from all_of_us.run import Run
+    from all_of_us.run import Run, read_config
     from all_of_us.score import read_scores
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
@@ -506,7 +506,7 @@ def read_run(name: str, contrast: str = "arms", partners: Sequence[str] | None =
     config["run_directory"], config["marker_directory"] = str(run_directory), f"/tmp/sv_gain_meta_markers_{name}"
     path = f"/tmp/sv_gain_meta_{name}.json"
     json.dump(config, open(path, "w", encoding="utf-8"))
-    run = Run(WorkspaceConfig.read(path), workspace_bindings(), detect_compute_budget(), {})
+    run = Run(read_config(path), workspace_bindings(), detect_compute_budget(), {})
     cohort, scores = read_cohort(run), read_scores(run)
     if scores.held_out_genetic.shape[1] != len(cohort.research_ids):
         raise ValueError(f"{name}: its scores hold {scores.held_out_genetic.shape[1]} people and its cohort {len(cohort.research_ids)}")

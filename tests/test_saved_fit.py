@@ -8,7 +8,8 @@ import pytest
 from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.saved_fit import ModelFit, load_fit, save_fit
+from sv_pgs.saved_fit import ModelFit
+from sv_pgs.saved_values import read, write
 from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.test_draw_laws import _law
@@ -44,8 +45,8 @@ def _equal(left, right):
 
 def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path):
     fit = _fit(42)
-    save_fit(tmp_path, fit)
-    loaded = load_fit(tmp_path)
+    write(tmp_path, fit)
+    loaded = read(tmp_path)
     _equal(fit, loaded)
     # Held in its file, not in memory, and nobody can write there.
     law = loaded.scoring.posterior_draws
