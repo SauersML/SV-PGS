@@ -4,7 +4,7 @@ A key holds a version and no source (``all_of_us.run.STEP_VERSIONS``, ``stage2_w
 unit that came out otherwise under the same version would have an earlier run's read as its own. ``python -m
 tests.test_step_outputs`` records them again; its difference then shows which arrays the raised versions changed. The
 measurement model is the real one; the fit step's is the tests' stand-in, whose models the later steps read. The run is of
-popped batches, and the store of plain ones is held beside it. The units are those of a fit up to its engine, on
+popped batches, and the store of plain ones is held beside it. The units are a fit's up to its engine on the band route, on
 the CPU: a block's prepared codes, which only a device's fit keeps, are not among them."""
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from sv_pgs.dosage_store import CodeArray, open_column
 from sv_pgs.fit_model import fit
 from sv_pgs.stage2_wiring import UNIT_VERSIONS
 from sv_pgs.units import RECORD
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, pin_route
 from tests.stores import trait_request, trait_store
 from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, make_workspace
 from tests.test_workspace_plain_vcf import split_glimpse2
@@ -106,6 +106,7 @@ def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
         store, covariate, targets, training, directory / "work", model_names=("trait",), budget=cpu_budget(8 * 10**9), restart_dir=directory / "restart",
     )
     with store, pytest.MonkeyPatch.context() as patch:
+        pin_route(patch, "gram")
         patch.setattr(stage2_wiring, "fit_empirical_bayes", lambda *arguments, **options: (_ for _ in ()).throw(InterruptedError))
         with pytest.raises(InterruptedError):
             fit(request)

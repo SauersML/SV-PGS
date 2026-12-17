@@ -102,17 +102,6 @@ def test_the_operator_runs_through_the_sources_map_reduce() -> None:
     assert np.all(np.linalg.norm(split - single, axis=0) <= 2.0 * _solve_bound(right) * (1.0 + genotypes.shape[0] * EPS))
 
 
-def test_a_column_that_the_covariates_span_has_no_square() -> None:
-    """Columns that are constant on a model's rows, or a covariate there, and vary elsewhere. Rounding would leave some below 0."""
-    genotypes, bounds, covariates, weights, *_ = _problem(3)
-    counted = weights[:, 1] > 0.0
-    spanned = np.arange(0, genotypes.shape[1], 2)
-    genotypes[np.ix_(counted, spanned)] = np.where(spanned % 4 == 0, 0.3 + spanned, covariates[counted, 1:2] * (1.0 + spanned))
-    models = dual_solve.DualModels(weights, np.ones((genotypes.shape[1], MODEL_COUNT)), covariates)
-    squares = dual_solve.column_squares(DenseDualSource(genotypes, bounds), models, dual_solve.PassCount())
-    assert np.all(squares[spanned, 1] == 0.0) and np.all(squares[1::2] > 0.0) and np.all(squares[:, 0] > 0.0)
-
-
 def budgeted_solve(genotypes, bounds, weights, variances, covariates, right, column_models, bound):
     """A certified solve, built and run inside the budget."""
     source, count = DenseDualSource(genotypes, bounds), dual_solve.PassCount()

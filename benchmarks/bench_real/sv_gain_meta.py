@@ -457,10 +457,10 @@ def validity(name: str, partners: Sequence[str], cohort_trait: str, variances: d
 
 
 def base_run_of(name: str) -> str | None:
-    """The run whose steps before the fit a pairing run's launcher took (the BASE_RUN of its task script, or an older one's --base),
+    """The run whose steps before the fit a pairing run's launcher took (run_step.sh's --base gs://.../svpgs/<run>/run),
     if any: such a run holds only its fit and later steps, so its cohort is the base's."""
     for script in sorted(Path(f"{OPS}/{name}/launcher").glob("*/run_step.sh"), reverse=True):
-        found = re.search(r'(?:--base "gs://[^"$]*/svpgs/|^BASE_RUN=)([a-z][a-z0-9-]*)(?:/run"|$)', script.read_text(encoding="utf-8"), re.M)
+        found = re.search(r'--base "gs://[^"]*/svpgs/([^/"]+)/run"', script.read_text(encoding="utf-8"))
         if found:
             return found[1]
     return None

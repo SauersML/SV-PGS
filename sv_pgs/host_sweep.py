@@ -178,8 +178,9 @@ def _panel_step(
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _panel_grams(codes, place, means, scales, rows, signs, mask, covariates, factor, size, grams):
-    """Z'Z - W W' per panel of the members ``rows``, with Z = M X and W = Z'(M C) F for the masked ``covariates`` M C."""
+def _panel_grams(codes, place, means, scales, rows, signs, mask, covariates, factor, size, grams, couplings):
+    """Per panel of the members ``rows``, with Z = M X and W = Z'(M C) F for the masked ``covariates`` M C: Z'Z - W W' in ``grams``
+    and F W' in ``couplings``."""
     samples = mask.shape[0]
     for task in numba.prange(grams.shape[0]):
         panel = np.int64(task)
@@ -198,6 +199,7 @@ def _panel_grams(codes, place, means, scales, rows, signs, mask, covariates, fac
             cross += np.dot(block, covariates[low:high])
         whitened = np.dot(cross, factor)
         grams[panel, :width, :width] = gram - np.dot(whitened, whitened.T)
+        couplings[panel, :, :width] = np.dot(factor, whitened.T)
 
 
 class CpuPanelKernels:
@@ -220,12 +222,12 @@ class CpuPanelKernels:
 
     def node_terms(self, *, log_scale, squares, classes, log_density, grid, noise, first, width, conditional, base) -> None:
         """As ``CudaPanelKernels.node_terms``: each (member, model) is a row of ``mean_field.node_terms``, each (model, class) one of its densities."""
-        members, nodes = slice(first, first + width), grid.shape[-1]
+        members, nodes = slice(first, first + width), grid.shape[0]
         densities = classes[members, None] + log_density.shape[1] * np.arange(noise.shape[0])
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             omega = squares[members] / noise
         launch(
-            node_terms, log_scale[members].ravel(), grid.reshape(-1, nodes), omega.ravel(), densities.ravel(), log_density.reshape(-1, nodes),
+            node_terms, log_scale[members].ravel(), grid, omega.ravel(), densities.ravel(), log_density.reshape(-1, nodes),
             base[:width].reshape(-1, nodes), conditional[:width].reshape(-1, nodes),
         )
 
@@ -240,16 +242,14 @@ class CpuPanelKernels:
     def node_moments(self, **_arrays: Any) -> None:
         """Nothing: ``panel_step`` leaves the moments."""
 
-    def piece_grams(
-        self, tile: Any, rows: np.ndarray, signs: np.ndarray, covariates: np.ndarray, metrics: Sequence[tuple], _columns: int,
-    ) -> list[np.ndarray]:
+    def piece_grams(self, tile: Any, rows: np.ndarray, signs: np.ndarray, metrics: Sequence[tuple], _columns: int) -> list[tuple[np.ndarray, np.ndarray]]:
         """As ``device_sweep._piece_grams``, the codes read a block of samples at a time instead of some members."""
-        codes, built = tile.host_codes, []
-        for mask, factor in metrics:
-            grams = np.zeros((-(-rows.shape[0] // PANEL), PANEL, PANEL))
+        codes, panels, built = tile.host_codes, -(-rows.shape[0] // PANEL), []
+        for mask, covariates, factor in metrics:
+            grams, couplings = np.zeros((panels, PANEL, PANEL)), np.zeros((panels, factor.shape[0], PANEL))
             _launch_blas(
-                _panel_grams, codes.codes, codes.place, codes.means, codes.scales, rows, signs, mask, covariates * mask[:, None],
-                np.ascontiguousarray(factor), self.threads(mask.shape[0]), grams,
+                _panel_grams, codes.codes, codes.place, codes.means, codes.scales, rows, signs, mask, np.ascontiguousarray(covariates),
+                np.ascontiguousarray(factor), self.threads(mask.shape[0]), grams, couplings,
             )
-            built.append(grams)
+            built.append((grams, couplings))
         return built

@@ -240,7 +240,7 @@ def fit(request: FitRequest) -> FittedModel:
         store_columns=request.store_columns,
         covariates=np.column_stack([np.ones(row_count), request.covariates]),
         covariate_columns=np.column_stack([np.ones(model_count, dtype=bool), request.covariate_columns]),
-        targets=request.targets,
+        targets=np.where(request.training, request.targets, 0.0),
         training=request.training,
         trait_types=request.trait_types,
         log_variance_offset=request.log_variance_offset,

@@ -1,84 +1,434 @@
 """The run directory's copy in the workspace bucket, which carries a run from one Google Batch job to the next. Each job works on
-a new disk (https://docs.cloud.google.com/batch/docs/create-run-job-storage): ``push`` copies the run's durable state to the mirror
-while the driver runs and once more after it, and the driver brings back what it reads (``run.Run.find``, ``fetch_units``,
-``fetch_restart``).
+a new disk (https://docs.cloud.google.com/batch/docs/create-run-job-storage): ``restore`` fills it before the driver starts, and
+``push`` copies the run's durable state back while the driver runs and once more after it.
 
 That state is made of units, each a set of files and the record that marks them whole: a completed step's directory, what a
 begun step has finished (``units``, ``_chromosomes``), what a stopped fit goes on from (``units``), and the same of each region's run. A record
-is sent after its files and removed before one of them is replaced, so a unit without a record is never brought back; everything
-else is made again.
+is sent after its files and removed before one of them is replaced, so a unit without a record is never restored; everything else
+is made again.
 
-An arm's restart folder is one with its copy: it comes to a disk only as a whole, and a push removes from the copy what the
-folder no longer holds. A disk without the folder removes nothing, and a job pushes only the folders of the arms it fits."""
+An arm's restart folder is one with its copy: a restore puts it in place only when all of it is here, and a push removes from
+the copy what the folder no longer holds. A disk without the folder, new or after a restore that was cut off, removes nothing,
+and a job pushes only the folders of the arms it fits.
+
+What a disk lacks of a finished step is no reason to remove it from the bucket. A finished step there is replaced only by a whole one,
+or by the parts of one that the driver makes again after it set that very copy aside; otherwise the push stops.
+
+Of a step's store that a later completed step's replaces, a restore makes only a link, where the bucket is mounted. Base mirrors
+(``Base``) of other runs, only ever read, may carry a run's steps before the fit. ``adopt`` brings in the parts of the run that
+fitted the other arm."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import io
 import json
 import logging
+import multiprocessing
 import os
 import shutil
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, Executor, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from dataclasses import dataclass
+from functools import lru_cache
+from itertools import repeat
 from pathlib import Path
+from typing import Protocol
 
-from sv_pgs.units import RECORD, discard, places, read_record, sync, write_record
-from all_of_us.bucket import GcsRemote, Object, Remote, cpus, crc32c, download
+import google_crc32c
+
+from sv_pgs.content_identity import record_restored
+from sv_pgs.units import RECORD, discard, places, read_record, write_record
 from all_of_us.config import ARMS, REGIONS_DIRECTORY
-from all_of_us.run import (
-    ARM_DONE,
-    BASES,
-    BATCHES,
-    CARRIED,
-    COMPLETE_FILE,
-    DIRECTORIES,
-    KEY_FILE,
-    RESTART_DIRECTORY,
-    RESTORING,
-    STEP_NAMES,
-    key_at,
-    superseded,
-)
+from all_of_us.effects import HANDOFF, arm_handoff
+from all_of_us.fit import RESTART_DIRECTORY
+from all_of_us.pipeline import FINISH_INPUTS
+from all_of_us.run import ARM_PARTS, COMPLETE_FILE, KEY_FILE, STEP_NAMES, held_key, was_set_aside
+from all_of_us.score import BATCHES
 
 LOGGER = logging.getLogger(__name__)
+RESTORING = ".restoring"
+COMPOSE_SOURCES = 32
+"""Cloud Storage's compose: at most 32 source objects into one (cloud.google.com/storage/docs/composite-objects)."""
+COMPOSING = ".composing"
+"""Where a parallel composite upload's parts wait for their compose, outside every step's and restart
+folder's names, so a part that a killed push leaves behind is never read as a file of either."""
+DIRECTORIES = ".directories.json"
+"""Beside a mirrored step, its directories, which Cloud Storage keeps only as the prefixes of objects: an empty one is
+restored from this list."""
 STORE = "store"
 """A step's store payload, <step>/store: a full copy of the genotype codes."""
 STORE_CHROMOSOME_FILES = ("fill", "reported", "rows")
 """The store and direct_sv steps' per-chromosome files beside their store, <directory>/<chromosome>.<suffix>. Inside
 store/, a chromosome's files are those under a directory named for it."""
+CARRIED = STEP_NAMES[: STEP_NAMES.index("fit")]
+"""The steps a base mirror can carry for a run: those before the fit, which runs of other traits share by key."""
+BASES = ".bases"
+"""In a run's mirror, an empty object .bases/<bucket>/<prefix> for each base that carries one of its completed steps, so that a
+listing of the bucket shows which runs a base must outlive."""
 
 
-def _is_there(held: Mapping[str, Object], name: str, size: int) -> bool:
-    return name in held and held[name].size == size
+# ---------------------------------------------------------------------------
+# The bucket
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Version:
+    """An object as a ranged read takes it: its size, the generation every range is read from (None where the mirror
+    keeps none) and its CRC32C, big-endian."""
+
+    size: int
+    generation: int | None
+    crc32c: bytes
+
+
+class Remote(Protocol):
+    """A mirror: objects named by their path relative to the run directory, '/'-separated, each whole or absent."""
+
+    def within(self, prefix: str) -> Remote:
+        """The mirror of the objects under ``prefix`` ('/'-ended), named relative to it."""
+
+    def pool(self) -> Executor:
+        """Workers, one per CPU this process may use, that call this mirror's methods at once."""
+
+    def sizes(self, prefix: str) -> dict[str, int]: ...
+
+    def read(self, name: str) -> bytes | None: ...
+
+    def version(self, name: str) -> Version: ...
+
+    def write(self, name: str, content: bytes) -> None: ...
+
+    def upload(self, path: Path, name: str) -> None: ...
+
+    def upload_parts(self, path: Path, name: str) -> None:
+        """``upload`` of one large file in parts sent at once."""
+
+    def download(self, name: str, path: Path) -> str | None:
+        """The object in one stream; the SHA-256 of the bytes written, or None where it cannot say."""
+
+    def download_range(self, name: str, path: Path, start: int, stop: int, generation: int | None) -> None:
+        """Bytes ``start`` to ``stop`` of the object, at the same offsets of the file at ``path``, which is there already."""
+
+    def delete(self, names: Iterable[str]) -> None:
+        """Remove the objects one after another, in the order given: a record named first is gone before the files it lists."""
+
+
+class GcsRemote:
+    """A ``gs://bucket/prefix`` mirror, billed to GOOGLE_PROJECT when it is set (as in the workspace's jobs). Sent to a
+    worker process, it is that process's own (``_process_remote``)."""
+
+    def __init__(self, url: str) -> None:
+        from google.cloud import storage
+
+        if not url.startswith("gs://"):
+            raise ValueError(f"the mirror is a gs:// URL, not {url!r}.")
+        bucket, _, prefix = url.removeprefix("gs://").partition("/")
+        project = os.environ.get("GOOGLE_PROJECT")
+        self._client = storage.Client(project=project)
+        self._bucket = self._client.bucket(bucket, user_project=project)
+        self._root = prefix.strip("/") + "/" if prefix.strip("/") else ""
+        self._url = url
+
+    def __reduce__(self) -> tuple:
+        return _process_remote, (self._url,)
+
+    def within(self, prefix: str) -> GcsRemote:
+        return _process_remote(f"{self._url.rstrip('/')}/{prefix}")
+
+    def pool(self) -> Executor:
+        # Processes, not threads: the client's Python work on each chunk would share one interpreter lock. Spawned, not forked:
+        # a forked child would share this client's connections.
+        return ProcessPoolExecutor(max_workers=_cpus(), mp_context=multiprocessing.get_context("spawn"))
+
+    def sizes(self, prefix: str) -> dict[str, int]:
+        return {
+            blob.name.removeprefix(self._root): int(blob.size)
+            for blob in self._client.list_blobs(self._bucket, prefix=self._root + prefix)
+        }
+
+    def read(self, name: str) -> bytes | None:
+        from google.api_core.exceptions import NotFound
+
+        try:
+            return self._bucket.blob(self._root + name).download_as_bytes()
+        except NotFound:
+            return None
+
+    def version(self, name: str) -> Version:
+        blob = self._bucket.get_blob(self._root + name)
+        if blob is None:
+            raise FileNotFoundError(f"{self._url}/{name} left the mirror after it was listed; restore again.")
+        return Version(int(blob.size), int(blob.generation), base64.b64decode(blob.crc32c))
+
+    def write(self, name: str, content: bytes) -> None:
+        self._bucket.blob(self._root + name).upload_from_string(content)
+
+    def upload(self, path: Path, name: str) -> None:
+        self._bucket.blob(self._root + name).upload_from_filename(str(path))
+
+    def upload_parts(self, path: Path, name: str) -> None:
+        """A parallel composite upload: up to COMPOSE_SOURCES ranges of at least the client library's chunk, each its own
+        object under COMPOSING, which compose joins into one object and which are then deleted. It needs only the object
+        permissions every other push uses; an XML multipart upload needs storage.multipartUploads.create, which the
+        workspace's service account does not have. A composed object has a CRC32C and no MD5."""
+        from google.cloud.storage import transfer_manager
+
+        size = path.stat().st_size
+        if size <= transfer_manager.TM_DEFAULT_CHUNK_SIZE:
+            self.upload(path, name)
+            return
+        count = min(COMPOSE_SOURCES, -(-size // transfer_manager.TM_DEFAULT_CHUNK_SIZE))
+        edges = [size * index // count for index in range(count + 1)]
+        parts = [f"{COMPOSING}/{name}.part{index}" for index in range(count)]
+        with self.pool() as pool:
+            list(pool.map(self.upload_range, repeat(path), edges[:-1], edges[1:], parts))
+        sources = [self._bucket.blob(self._root + part) for part in parts]
+        self._bucket.blob(self._root + name).compose(sources)
+        self._bucket.delete_blobs(sources)
+
+    def upload_range(self, path: Path, start: int, stop: int, name: str) -> None:
+        """Bytes ``start`` to ``stop`` of the file at ``path`` as the object ``name``."""
+        from google.cloud.storage.retry import DEFAULT_RETRY
+
+        with path.open("rb") as handle:
+            self._bucket.blob(self._root + name).upload_from_file(_FileRange(handle, start, stop), size=stop - start, retry=DEFAULT_RETRY)
+
+    def download(self, name: str, path: Path) -> str | None:
+        from google.cloud.storage.retry import DEFAULT_RETRY
+
+        # A broken read resumes from its last byte for as long as it keeps failing transiently: the client's default
+        # deadline of 120 s would end a whole restore for one stalled stream.
+        with open(path, "wb") as handle:
+            written = _HashingFile(handle)
+            self._bucket.blob(self._root + name).download_to_file(written, retry=DEFAULT_RETRY.with_timeout(None))
+        return written.hexdigest()
+
+    def download_range(self, name: str, path: Path, start: int, stop: int, generation: int | None) -> None:
+        """A broken read resumes as ``download``'s does. No checksum covers a range, so the caller checks the whole
+        file's (``_check_pieces``)."""
+        from google.cloud.storage.retry import DEFAULT_RETRY
+
+        with open(path, "r+b") as handle:
+            written = _RangeWriter(handle, start, stop)
+            self._bucket.blob(self._root + name, generation=generation).download_to_file(
+                written, start=start, end=stop - 1, checksum=None, retry=DEFAULT_RETRY.with_timeout(None),
+            )
+            written.close()
+
+    def delete(self, names: Iterable[str]) -> None:
+        blobs = [self._bucket.blob(self._root + name) for name in names]
+        if blobs:
+            self._bucket.delete_blobs(blobs)
+
+
+@lru_cache(maxsize=None)
+def _process_remote(url: str) -> GcsRemote:
+    """This process's own mirror at ``url``, with its own client."""
+    return GcsRemote(url)
+
+
+def _cpus() -> int:
+    return len(os.sched_getaffinity(0))
+
+
+class _FileRange:
+    """Bytes ``start`` to ``stop`` of an open file as a stream of their own, its positions from 0: a resumable upload
+    starts only from a stream's beginning ("Stream must be at beginning.") and seeks back within it to send a chunk
+    again."""
+
+    def __init__(self, handle, start: int, stop: int) -> None:
+        self._handle, self._start, self._stop = handle, start, stop
+        handle.seek(start)
+
+    def read(self, size: int | None = -1) -> bytes:
+        left = self._stop - self._handle.tell()
+        return self._handle.read(max(0, left if size is None or size < 0 else min(size, left)))
+
+    def tell(self) -> int:
+        return self._handle.tell() - self._start
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        base = {os.SEEK_SET: self._start, os.SEEK_CUR: self._handle.tell(), os.SEEK_END: self._stop}[whence]
+        self._handle.seek(base + offset)
+        return self.tell()
+
+
+class _RangeWriter:
+    """Bytes ``start`` to ``stop`` of an open file, written front to back by one ranged read (``download_range``). The
+    client seeks only to start a transcoded object again from its first byte (``_HashingFile``), which is the range's
+    here. ``close`` checks that the range was filled exactly."""
+
+    def __init__(self, handle, start: int, stop: int) -> None:
+        self._handle, self._start, self._stop = handle, start, stop
+        handle.seek(start)
+
+    def write(self, data) -> int:
+        if self._handle.tell() + len(data) > self._stop:
+            raise OSError(f"a ranged read returned bytes past {self._stop}; restore again.")
+        return self._handle.write(data)
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        if offset != 0 or whence != os.SEEK_SET:
+            raise io.UnsupportedOperation("a ranged read starts again only from its first byte")
+        self._handle.seek(self._start)
+        return 0
+
+    def tell(self) -> int:
+        return self._handle.tell() - self._start
+
+    def flush(self) -> None:
+        self._handle.flush()
+
+    def close(self) -> None:
+        self._handle.flush()
+        if self._handle.tell() != self._stop:
+            raise OSError(f"a ranged read wrote {self._handle.tell() - self._start} of {self._stop - self._start} bytes; restore again.")
+
+
+class _HashingFile:
+    """A file a download writes front to back, hashed as it is written: the SHA-256 of the bytes on the disk, with no
+    second read (``content_identity.RESTORED_DIGESTS``). The client seeks only to start a transcoded object again from
+    its first byte, which starts the digest again; after any other seek the digest is unknown (None)."""
+
+    def __init__(self, handle) -> None:
+        self._handle = handle
+        self._digest = hashlib.sha256()
+
+    def write(self, data) -> int:
+        written = self._handle.write(data)
+        if self._digest is not None:
+            self._digest.update(data)
+        return written
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        position = self._handle.seek(offset, whence)
+        if position == 0:
+            self._handle.truncate()
+            self._digest = hashlib.sha256()
+        else:
+            self._digest = None
+        return position
+
+    def tell(self) -> int:
+        return self._handle.tell()
+
+    def flush(self) -> None:
+        self._handle.flush()
+
+    def hexdigest(self) -> str | None:
+        return None if self._digest is None else self._digest.hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Many files at once
+# ---------------------------------------------------------------------------
+
+
+def _piece_bytes(total: int, workers: int) -> int:
+    """The range a restore's large files are read in: its ``total`` bytes over ``workers`` squared, so each worker reads
+    about ``workers`` pieces and the last ones end within 1/``workers`` of the restore's time after its last byte could;
+    at least the client library's chunk for ranged reads at once (``transfer_manager.TM_DEFAULT_CHUNK_SIZE``)."""
+    from google.cloud.storage import transfer_manager
+
+    return max(transfer_manager.TM_DEFAULT_CHUNK_SIZE, total // max(workers, 1) ** 2)
+
+
+def _check_pieces(path: Path, version: Version, pieces: Sequence[tuple[int, int, Future]], hashed: bool) -> str | None:
+    """The file at ``path`` read back a piece at a time as each piece's download ends, in file order, and its CRC32C checked
+    against ``version``'s; its SHA-256 where ``hashed``."""
+    digest, checksum = hashlib.sha256() if hashed else None, google_crc32c.Checksum()
+    with open(path, "rb", buffering=0) as handle:
+        for start, stop, written in pieces:
+            written.result()
+            handle.seek(start)
+            while start < stop:
+                chunk = handle.read(min(stop - start, shutil.COPY_BUFSIZE))
+                if not chunk:
+                    raise OSError(f"{path} ended at {start} of its {version.size} bytes; restore again.")
+                checksum.update(chunk)
+                if digest is not None:
+                    digest.update(chunk)
+                start += len(chunk)
+    if checksum.digest() != version.crc32c:
+        raise OSError(f"{path}'s restored bytes do not match its object's CRC32C; restore again.")
+    return None if digest is None else digest.hexdigest()
+
+
+def _download(objects: Sequence[tuple[Remote, str, Path, int]], hashed: bool) -> list[str | None]:
+    """Write each (mirror, object name, local path, listed size) object, all in one pool, and return each file's SHA-256 in the
+    same order, None for a file read in ranges where not ``hashed``. A file over one piece (``_piece_bytes``) is read in
+    ranges of one generation, largest file first. The first failure ends the rest."""
+    if not objects:
+        return []
+    piece = _piece_bytes(sum(size for *_object, size in objects), _cpus())
+    queue: list[tuple[float, int, int, int]] = []
+    versions: dict[int, Version] = {}
+    for index, (remote, name, path, size) in enumerate(objects):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if size <= piece:
+            queue.append((0.0, -size, index, 0))
+            continue
+        versions[index] = remote.version(name)
+        size = versions[index].size
+        with open(path, "wb") as handle:
+            handle.truncate(size)
+        queue.extend((start / size, -size, index, start) for start in range(0, size, piece))
+    pieces: dict[int, list[tuple[int, int, Future]]] = {index: [] for index in versions}
+    digests: dict[int, Future] = {}
+    with objects[0][0].pool() as pool, ThreadPoolExecutor(max_workers=max(1, len(versions))) as hashers:
+        try:
+            for _place, _size, index, start in sorted(queue):
+                remote, name, path, _listed = objects[index]
+                if index not in versions:
+                    digests[index] = pool.submit(remote.download, name, path)
+                    continue
+                stop = min(start + piece, versions[index].size)
+                pieces[index].append((start, stop, pool.submit(remote.download_range, name, path, start, stop, versions[index].generation)))
+            for index, version in versions.items():
+                digests[index] = hashers.submit(_check_pieces, objects[index][2], version, pieces[index], hashed)
+            for ended in wait(digests.values(), return_when=FIRST_EXCEPTION).done:
+                ended.result()
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+    return [digests[index].result() for index in range(len(objects))]
+
+
+def _crc32c(path: Path) -> bytes:
+    checksum = google_crc32c.Checksum()
+    with path.open("rb", buffering=0) as handle:
+        while chunk := handle.read(shutil.COPY_BUFSIZE):
+            checksum.update(chunk)
+    return checksum.digest()
 
 
 def _send(
-    remote: Remote, held: Mapping[str, Object], name: str, directory: Path, files: Collection[str], record: str, content: bytes, parts: bool = False,
-    key: str | None = None,
+    remote: Remote, held: Mapping[str, int], name: str, directory: Path, files: Collection[str], record: str, content: bytes, parts: bool = False,
 ) -> int:
     """Send the unit of ``files`` under ``directory`` to ``name``/ on the mirror, which lists ``held``, unless it is whole there;
     the number of files sent. A file there with this one's size and CRC32C stays, so a push that was cut off goes on where it
     stopped. The ``record`` there is removed first and written last, with the ``content`` it had here beside ``files``, unless
-    another took its place meanwhile, on this disk or, of a step made under ``key``, on the mirror. With ``parts``, files go one after
-    another, each in parts."""
-    alike = {file for file in files if _is_there(held, f"{name}/{file}", (directory / file).stat().st_size)}
+    another took its place meanwhile. With ``parts``, files go one after another, each in parts."""
+    alike = {file for file in files if held.get(f"{name}/{file}") == (directory / file).stat().st_size}
     if f"{name}/{record}" in held:
         if len(alike) == len(files) and remote.read(f"{name}/{record}") == content:
             return 0
         remote.delete([f"{name}/{record}"])
 
     def there(file: str) -> bool:
-        return file in alike and held[f"{name}/{file}"].crc32c == crc32c(directory / file)
+        return file in alike and remote.version(f"{name}/{file}").crc32c == _crc32c(directory / file)
 
-    with ThreadPoolExecutor(max_workers=cpus()) as pool:
+    with ThreadPoolExecutor(max_workers=_cpus()) as pool:
         sent = [file for file, found in zip(files, pool.map(there, files)) if not found]
         if not parts:
             list(pool.map(lambda file: remote.upload(directory / file, f"{name}/{file}"), sent))
     if parts:
         for file in sent:
             remote.upload_parts(directory / file, f"{name}/{file}")
-    if (directory / record).read_bytes() != content:
+    if (directory / record).is_file() and (directory / record).read_bytes() != content:
         raise FileNotFoundError(f"{directory / record} was replaced while its files were sent.")
-    if key is not None:
-        _refuse_other(remote, name, key, begun=True)
     remote.write(f"{name}/{record}", content)
     return len(sent) + 1
 
@@ -96,27 +446,37 @@ def _gigabytes(sizes: Iterable[int]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def mirrors(url: str, bases: Iterable[str] = ()) -> tuple[Remote, list[Remote]]:
-    """The mirror at ``url`` of a run, and those of the runs it is based on (``bases_of``)."""
-    remote = GcsRemote(url)
-    return remote, bases_of(remote, bases, GcsRemote)
+@dataclass(frozen=True)
+class Base:
+    """Another run's mirror at ``url`` that carries completed steps (CARRIED) for this run, which only reads it;
+    ``mount`` is where it shows on this machine (``mounted``)."""
+
+    remote: Remote
+    url: str
+    mount: Path | None = None
+
+    @property
+    def reference(self) -> str:
+        """Its name in a mirror it carries steps for (BASES)."""
+        return f"{BASES}/{self.url.split('://', 1)[-1].strip('/')}"
+
+    @property
+    def place(self) -> str:
+        return f"the base {self.url}" if self.url else "this run's mirror"
 
 
-def bases_of(remote: Remote, urls: Iterable[str], opened: Callable[[str], Remote]) -> list[Remote]:
-    """The mirrors of the runs that the run of ``remote`` is based on, each once: ``urls`` first, then those its mirror names (BASES),
-    then those each of them names in turn, whose steps that one does not hold itself. So a run need be given its base only until
-    it has found a step there, and a run based on another based run reads both."""
-    def named(mirror: Remote) -> list[str]:
-        return ["gs://" + name.removeprefix(f"{BASES}/") for name in sorted(mirror.objects(f"{BASES}/"))]
-
-    found: dict[str, Remote] = {}
-    pending = [*urls, *named(remote)]
+def bases_of(url: str, remote: Remote, urls: Sequence[str], opened: Callable[[str], Base]) -> list[Base]:
+    """The bases the run whose mirror is ``remote`` at ``url`` reads, each once: ``urls`` first, then those its mirror
+    names (BASES), then those each base names in turn, whose steps that base does not hold itself. So a run need be
+    given its base only until its first push names it, and a run based on another based run reads both."""
+    found: dict[str, Base | None] = {url: None}
+    pending = [*urls, *("gs://" + name.removeprefix(f"{BASES}/") for name in sorted(remote.sizes(f"{BASES}/")))]
     while pending:
-        url = pending.pop(0)
-        if url not in found and url != remote.url:
-            found[url] = opened(url)
-            pending.extend(named(found[url]))
-    return list(found.values())
+        named = pending.pop(0)
+        if named not in found:
+            base = found[named] = opened(named)
+            pending.extend("gs://" + name.removeprefix(f"{BASES}/") for name in sorted(base.remote.sizes(f"{BASES}/")))
+    return [base for base in found.values() if base is not None]
 
 
 def _of_chromosome(name: str, chromosome: str) -> bool:
@@ -138,108 +498,99 @@ def _chromosomes(step: str, names: Collection[str]) -> dict[str, list[str]]:
     }
 
 
-def supersede(remote: Remote, step: str, key: str) -> None:
-    """Rename ``step``, which the mirror holds under ``key``, as ``run.set_aside`` does on the disk: all of it is copied, its record last,
-    and then removed, its record first, then those of its parts, and its key last. Cut off anywhere, it is whole under one of the two
-    names, and what is left under its own is neither finished nor another key's, so the next driver removes the rest.
+def _mirrored_key(remote: Remote, step: str) -> str | None:
+    """``held_key`` of the mirror's copy of ``step``."""
+    if (record := remote.read(f"{step}/{COMPLETE_FILE}")) is not None:
+        return str(json.loads(record)["key"])
+    return None if (key := remote.read(f"{step}/{KEY_FILE}")) is None else key.decode()
 
-    Each object is copied and removed only at the generation listed here, so what the run's other job, which may do the same at the same
-    time, has since made there stays. A whole copy that is there already is this very step, set aside before, and is kept."""
-    aside, record, own_key = superseded(step, key), f"{step}/{COMPLETE_FILE}", f"{step}/{KEY_FILE}"
-    listed = {**remote.objects(f"{step}/"), **remote.objects(f"{step}{DIRECTORIES}")}
-    if key_at(remote, step) != key:  # after the listing: the other job has already made way, and what is listed may be its own
+
+def _refuse_to_replace(remote: Remote, place: Path) -> None:
+    """Stop where the mirror holds a finished step of another key than the one at ``place``, which the driver did not set aside here."""
+    if (record := remote.read(f"{place.name}/{COMPLETE_FILE}")) is None:
         return
-
-    def copy(name: str) -> None:
-        if name in listed:
-            remote.copy(name, listed[name].generation, aside + name.removeprefix(step))
-
-    def remove(name: str) -> None:
-        if name in listed:
-            remote.remove(name, listed[name].generation)
-
-    others = [name for name in listed if name not in (record, own_key)]
-    marks = [name for name in others if name.endswith(f"/{RECORD}") or name.startswith(f"{step}/chromosomes/")]
-    with ThreadPoolExecutor(max_workers=cpus()) as pool:
-        if remote.read(f"{aside}/{COMPLETE_FILE}") is None:
-            list(pool.map(copy, (*others, own_key)))
-            copy(record)
-        remove(record)
-        list(pool.map(remove, marks))
-        list(pool.map(remove, set(others).difference(marks)))
-        remove(own_key)
-    LOGGER.info("run mirror: %s was made from other inputs; kept as %s", step, aside)
+    there, here = str(json.loads(record)["key"]), str(held_key(place))
+    if there != here and not was_set_aside(place, there):
+        raise RuntimeError(
+            f"the mirror holds a finished {place.name} of key {there[:16]}, which this disk never held; the one here is of key {here[:16]}. Nothing there "
+            "is removed, and the one here is not saved. To make the step again, move the finished one on the mirror away."
+        )
 
 
-def _refuse_other(remote: Remote, step: str, key: str, begun: bool = False) -> None:
-    """Raise where the mirror holds ``step`` under another key, or, once this push has ``begun`` to send it, no longer under this one.
-    This run's driver set aside what it replaces before it began the step (``pipeline._give_up_others``), so another job makes this run
-    from other code or another config, and one of the two has to stop: writing over each other's work, neither would keep any."""
-    other = key_at(remote, step)
-    if other != key and (begun or other is not None):
-        shown = "no key" if other is None else f"the key {other[:16]}"
-        raise ValueError(f"the mirror holds {step} under {shown}, not this job's {key[:16]}: another job makes this run from other code or config.")
+def _under_key(remote: Remote, place: Path, held: dict[str, int]) -> dict[str, int]:
+    """``held``, what the mirror lists of the step at ``place``, where it is of this step's key. What was made under another goes
+    (``_refuse_to_replace``), first what says it is complete and then its key, and the mirror's copy begins again under this one."""
+    complete, key_file, key = f"{place.name}/{COMPLETE_FILE}", f"{place.name}/{KEY_FILE}", held_key(place)
+    if key is None:
+        raise FileNotFoundError(f"{place} was set aside.")
+    if _mirrored_key(remote, place.name) == key:
+        return held
+    _refuse_to_replace(remote, place)
+    remote.delete(sorted(held, key=lambda name: (name != complete, name != key_file)))
+    remote.write(key_file, key.encode())
+    return {key_file: len(key)}
 
 
-def _take(remote: Remote, step: str, key: str) -> None:
-    """Put ``step``'s key on the mirror. Of two jobs that do so at once the first has the step, and the other raises unless its key is the
-    same. A finished step's KEY_FILE there may be an older one: its record says whose it is."""
-    if remote.claim(f"{step}/{KEY_FILE}", key.encode()) != key.encode():
-        _refuse_other(remote, step, key, begun=True)
-        remote.write(f"{step}/{KEY_FILE}", key.encode())
-
-
-def _push_step(remote: Remote, place: Path, bases: Sequence[Remote]) -> None:
-    """Send a completed step, and then remove what it no longer needs, unless it was brought from a base, which has the same
-    COMPLETE_FILE. A finished copy there under the same key is the same step, made from the same inputs: it stays with its record, only
-    its batches go, and it gets the files that it lacks. So the mirror always holds one, and what this disk has lost of it stays there.
-    A record with no file of the step beside it is no step, and is not sent."""
+def _push_step(remote: Remote, place: Path, bases: Sequence[Base]) -> Base | None:
+    """Send a completed step, and then remove what it no longer needs; or, where a base holds it whole under the same COMPLETE_FILE,
+    remove this mirror's own copy and return that base. A whole mirrored copy under the same key is the same step, made again from
+    the same inputs: it is kept, never removed to be sent again, so the mirror always holds one. A disk to which a restore brought only
+    the step's record, or a link to its store, has nothing to send."""
     name, content = place.name, (place / COMPLETE_FILE).read_bytes()  # before its files are listed: a step made again meanwhile is seen by its record
     entries = [path for path in sorted(place.rglob("*")) if path.relative_to(place).parts[0] != BATCHES]
     sizes = {path.relative_to(place).as_posix(): path.stat().st_size for path in entries if path.is_file() and path != place / COMPLETE_FILE}
-    if name in CARRIED and any(base.read(f"{name}/{COMPLETE_FILE}") == content for base in bases):
-        return
-    key = json.loads(content)["key"]
-    _refuse_other(remote, name, key)
-    if sizes.keys() <= {KEY_FILE}:
-        return
 
-    held = remote.objects(f"{name}/")
-    batches = [file for file in sorted(held) if file.startswith(f"{name}/{BATCHES}/")]
-    if f"{name}/{COMPLETE_FILE}" in held:
-        for file in sizes:
-            if f"{name}/{file}" not in held:
-                remote.upload(place / file, f"{name}/{file}")
-        remote.delete(batches)
-        return
-    _take(remote, name, key)
+    def whole(record: bytes | None, held: Mapping[str, int]) -> bool:
+        return record == content and all(held.get(f"{name}/{file}") == size for file, size in sizes.items())
+
+    def released(held: Mapping[str, int]) -> list[str]:
+        """What the mirror's copy no longer needs: of a finished one only the batches, since the files here may be fewer than its own."""
+        if f"{name}/{COMPLETE_FILE}" in held:
+            return [file for file in held if file.startswith(f"{name}/{BATCHES}/")]
+        return sorted(held.keys() - {f"{name}/{file}" for file in sizes})
+
+    held = remote.sizes(f"{name}/")
+    if whole(remote.read(f"{name}/{COMPLETE_FILE}"), held):
+        remote.delete(released(held))
+        return None
+    for base in bases if name in CARRIED else ():
+        if whole(base.remote.read(f"{name}/{COMPLETE_FILE}"), base.remote.sizes(f"{name}/")):
+            if held:
+                _refuse_to_replace(remote, place)
+                LOGGER.info("run mirror: %s is carried by the base %s; this mirror's own copy is removed", name, base.url)
+            remote.delete(sorted(held, key=lambda other: other != f"{name}/{COMPLETE_FILE}"))
+            return base
+    if not sizes or (place / STORE).is_symlink():
+        return None
+    held = _under_key(remote, place, held)
+    if f"{name}/{COMPLETE_FILE}" in held and all(f"{name}/{file}" in held for file in sizes):
+        return None
     remote.write(f"{name}{DIRECTORIES}", json.dumps(_relative((path for path in entries if path.is_dir()), place)).encode())
-    # What is no file of the step goes before its record comes, so that nothing is removed under a standing record; but the batches, from
-    # which the step could be made again, only after it. Who fetches a finished step leaves them (``run.fetch_step``).
-    remote.delete(sorted(held.keys() - {f"{name}/{file}" for file in (*sizes, KEY_FILE)} - set(batches)))
-    sent = _send(remote, held, name, place, [file for file in sizes if file != KEY_FILE], COMPLETE_FILE, content, key=key)
-    remote.delete(batches)
+    sent = _send(remote, held, name, place, sizes, COMPLETE_FILE, content)
+    remote.delete(released(held))
     LOGGER.info("run mirror: pushed %s, %d files of %s", name, sent, _gigabytes(sizes.values()))
+    return None
 
 
-def _push_begun(remote: Remote, place: Path, push_units: Callable[[Path, str, Mapping[str, Object]], None]) -> None:
-    """Send what a step that is not complete has finished, unless the mirror holds the step complete under the same key."""
-    key = (place / KEY_FILE).read_text()
-    _refuse_other(remote, place.name, key)
-    held = remote.objects(f"{place.name}/")
-    if f"{place.name}/{COMPLETE_FILE}" in held:
-        return
-    if f"{place.name}/{KEY_FILE}" not in held:
-        _take(remote, place.name, key)
+def _push_begun(remote: Remote, place: Path, push_units: Callable[[Path, str, Mapping[str, int]], None]) -> None:
+    """Send what a step that is not complete has finished, unless the mirror holds the step complete under the same key. One complete
+    there under another key stays at least until something here is finished."""
+    complete, held = f"{place.name}/{COMPLETE_FILE}", remote.sizes(f"{place.name}/")
     names = _relative((path for path in place.rglob("*") if path.is_file()), place) if place.name in CARRIED else ()
-    for record, files in _chromosomes(place.name, names).items():
-        _send(remote, held, place.name, place, files, record, (place / record).read_bytes(), key=key)
+    chromosomes = _chromosomes(place.name, names)
+    if complete in held and not chromosomes and not places(place):
+        return
+    held = _under_key(remote, place, held)
+    if complete in held:
+        return
+    for record, files in chromosomes.items():
+        _send(remote, held, place.name, place, files, record, (place / record).read_bytes())
     push_units(place, place.name, held)
 
 
 class PushIncomplete(RuntimeError):
     """A push that sent all it could but ``failures``' (each restart unit's prefix or step, with its error): the job's
-    pusher (launcher/workspace/run_step.sh) counts it a failed push, and the next push sends them again."""
+    pusher (launcher/workspace/run_step.sh.template) counts it a failed push, and the next push sends them again."""
 
     def __init__(self, failures: list[tuple[str, BaseException]]) -> None:
         shown = "; ".join(f"{name} ({type(error).__name__}: {error})" for name, error in failures[:3])
@@ -248,16 +599,12 @@ class PushIncomplete(RuntimeError):
         self.names = [name for name, _error in failures]
 
 
-def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms: Sequence[str] | None = None) -> None:
+def push(run_directory: Path, remote: Remote, bases: Sequence[Base] = (), arms: Sequence[str] | None = None) -> None:
     """Send the run's durable state that the mirror lacks: the restart units first (a finished model is the newest
-    progress), of ``arms`` only where given (a job that fits those arms), then the steps, but those of ``bases``. A
-    file the driver moves away during the push (a step set aside, a released unit) ends that directory's push for this time. A
-    unit or step whose push fails does not stop the others': the push sends the rest and then raises ``PushIncomplete``.
-
-    Only a push that sent everything removes what the restart folders no longer hold (``_left``), found before anything is sent:
-    what took its place is then on the mirror. And only after everything else goes an arm's ARM_DONE, with which another arm's job
-    takes this one's parts for whole. A push during which something moved leaves it to the next one, and there is a next one: only a
-    driver moves anything, and the job pushes once more after its driver has ended."""
+    progress), of ``arms`` only where given (a job that fits those arms), then the steps, but those a base carries. A
+    file the driver moves away during the push (a step set aside, a released unit) ends that directory's push for this time. A unit or step whose push fails does not stop the others': the push sends the
+    rest and then raises ``PushIncomplete``. Only a push that sent everything removes what the restart folders no longer
+    hold (``_left``), found before anything is sent: what took its place is then on the mirror."""
     failed: list[tuple[str, BaseException]] = []
     moved: list[str] = []
 
@@ -265,12 +612,10 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
         LOGGER.warning("run mirror: %s was not pushed (%s: %s); the push goes on", name, type(error).__name__, error)
         failed.append((name, error))
 
-    def push_units(folder: Path, prefix: str, held: Mapping[str, Object]) -> None:
+    def push_units(folder: Path, prefix: str, held: Mapping[str, int]) -> None:
         mirrored = _records(remote, _named(held), held)
         # A finished model first: it is the fit's newest state, and Stage 0's LD store takes minutes to send.
-        for place in sorted(places(folder), key=lambda place: (place.name == ARM_DONE, place.parent.name != "models", place)):
-            if place.name == ARM_DONE and (failed or moved):
-                continue
+        for place in sorted(places(folder), key=lambda place: (place.parent.name != "models", place)):
             name = f"{prefix}/{place.relative_to(folder).as_posix()}"
             try:
                 _push_unit(remote, place, name, held, mirrored.get(name))
@@ -281,25 +626,31 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
                 failing(name, error)
 
     folders = {f"{RESTART_DIRECTORY}/{arm}": folder for arm in arms or ARMS if (folder := run_directory / RESTART_DIRECTORY / arm).is_dir()}
-    names = {prefix: remote.objects(f"{prefix}/") for prefix in folders}
+    names = {prefix: remote.sizes(f"{prefix}/") for prefix in folders}
     left = _left(run_directory, [name for held in names.values() for name in held])
     for prefix, folder in folders.items():
         push_units(folder, prefix, names[prefix])
+    references: set[str] = set()
     for step in STEP_NAMES:
         place = run_directory / step
         # A region's link to its run's step is sent by the run's own push.
         if place.is_symlink() or not any((place / file).is_file() for file in (KEY_FILE, COMPLETE_FILE)):
             continue
         try:
-            if (place / COMPLETE_FILE).is_file():
-                _push_step(remote, place, bases)
-            else:
+            if not (place / COMPLETE_FILE).is_file():
                 _push_begun(remote, place, push_units)
+            elif (carrier := _push_step(remote, place, bases)) is not None:
+                references.add(carrier.reference)
         except FileNotFoundError as error:
             LOGGER.info("run mirror: %s moved during the push (%s); it is pushed next time", step, error)
             moved.append(step)
         except Exception as error:  # noqa: BLE001 - one step's failed upload must not stop the others'
             failing(step, error)
+    try:
+        for reference in sorted(references - remote.sizes(f"{BASES}/").keys()) if references else ():
+            remote.write(reference, b"")
+    except Exception as error:  # noqa: BLE001 - the regions' pushes go on
+        failing(BASES, error)
     if left and not failed and not moved:
         remote.delete(_left(run_directory, left))
         LOGGER.info("run mirror: removed %d restart files the fit released", len(left))
@@ -314,6 +665,83 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
         raise PushIncomplete(failed) from failed[0][1]
 
 
+def _replaced_stores(names: Iterable[str]) -> set[str]:
+    """The completed steps whose mirrored store payload a later completed step's replaces: each but the last."""
+    complete = {name.split("/")[0] for name in names if name.split("/")[1:] == [COMPLETE_FILE]}
+    holding = {name.split("/")[0] for name in names if name.split("/")[1:2] == [STORE]}
+    return set([step for step in STEP_NAMES if step in complete & holding][:-1])
+
+
+def restore(
+    run_directory: Path, remote: Remote, mount: Path | None = None, bases: Sequence[Base] = (), arms: Sequence[str] | None = None,
+    finishing: bool = False,
+) -> None:
+    """Fill a run directory from the mirror: every step it does not hold, complete or what is finished of it, and the restart
+    units of ``arms`` (every arm's where None). A step of CARRIED that the mirror lacks comes from the first of ``bases`` that
+    holds it, and a store that a later completed step's replaces is linked to the ``mount``. Steps are downloaded aside and
+    renamed into place; one whose COMPLETE_FILE changes meanwhile stops the restore. ``finishing``: for a run that only finishes,
+    no store and no restart unit, and of the steps before the fit only their records and the files of FINISH_INPUTS."""
+    names = remote.sizes("")
+    run_directory.mkdir(parents=True, exist_ok=True)
+    here = Base(remote, "", mount)
+    listings = [(here, names), *((base, base.remote.sizes("")) for base in bases)]
+    sources: dict[str, tuple[Base, dict[str, int]]] = {}
+    for step in STEP_NAMES:
+        for source, listed in listings if step in CARRIED and f"{step}/{KEY_FILE}" not in names else listings[:1]:
+            if f"{step}/{COMPLETE_FILE}" in listed:
+                sources[step] = source, {name: size for name, size in listed.items() if name.startswith(f"{step}/")}
+                break
+    replaced = _replaced_stores([name for _source, held in sources.values() for name in held])
+    planned, objects = [], []
+    for step in STEP_NAMES:
+        if (run_directory / step).exists() or (step not in sources and f"{step}/{KEY_FILE}" not in names):
+            continue
+        aside = run_directory / f"{step}{RESTORING}"
+        if aside.exists():
+            shutil.rmtree(aside)
+        aside.mkdir()
+        source, marker = here, None
+        if step in sources:
+            source, held = sources[step]
+            marker = source.remote.read(f"{step}/{COMPLETE_FILE}")
+            if marker is None:
+                raise RuntimeError(f"{step}'s {COMPLETE_FILE} left {source.place} after it was listed; restore again.")
+            if finishing and step in CARRIED and step not in FINISH_INPUTS:
+                held, directories = {f"{step}/{COMPLETE_FILE}": held[f"{step}/{COMPLETE_FILE}"]}, []
+            else:
+                directories = json.loads(source.remote.read(f"{step}{DIRECTORIES}") or "[]")
+                payload = source.mount / step / STORE if source.mount is not None and step in replaced else None
+                if payload is not None and payload.is_dir():
+                    held = {entry: size for entry, size in held.items() if not entry.startswith(f"{step}/{STORE}/")}
+                    directories = [directory for directory in directories if Path(directory).parts[0] != STORE]
+                    (aside / STORE).symlink_to(payload, target_is_directory=True)
+                    LOGGER.info("run mirror: %s/%s, which a later step's store replaces, is read from %s", step, STORE, payload)
+            for directory in directories:
+                (aside / directory).mkdir(parents=True, exist_ok=True)
+        else:
+            chromosomes = _chromosomes(step, [entry.removeprefix(f"{step}/") for entry in names if entry.startswith(f"{step}/")])
+            chosen = [KEY_FILE, *chromosomes, *(file for files in chromosomes.values() for file in files)]
+            held = {f"{step}/{file}": names[f"{step}/{file}"] for file in chosen}
+        planned.append((step, aside, source, marker, held))
+        objects.extend((source.remote, entry, aside / entry.removeprefix(f"{step}/"), size) for entry, size in held.items())
+    digests = dict(zip((path for _remote, _name, path, _size in objects), _download(objects, hashed=True)))
+    for name, aside, source, marker, held in planned:
+        if marker is None:
+            begun = {entry: size for entry, size in names.items() if entry.startswith(f"{name}/")}
+            _fetch(remote, begun, {unit: aside / unit.removeprefix(f"{name}/") for unit in _named(begun)})
+        elif source.remote.read(f"{name}/{COMPLETE_FILE}") != marker:
+            raise RuntimeError(f"{name} changed on {source.place} while it was restored; restore again.")
+        # Each file's digest as its bytes were written, so a digest of this step's store reads none of them again.
+        record_restored((path, digest) for path, digest in digests.items() if digest is not None and path.is_relative_to(aside))
+        os.rename(aside, run_directory / name)
+        LOGGER.info("run mirror: restored %s from %s, %d files of %s", name, source.place, len(held), _gigabytes(held.values()))
+    if not finishing:
+        _restore_restart(run_directory, remote, names, arms)
+    # Each region's own steps; the driver links the run's steps before the fit into its directory again.
+    for region in sorted({entry.split("/")[1] for entry in names if entry.startswith(f"{REGIONS_DIRECTORY}/")}):
+        restore(run_directory / REGIONS_DIRECTORY / region, remote.within(f"{REGIONS_DIRECTORY}/{region}/"), arms=arms, finishing=finishing)
+
+
 # ---------------------------------------------------------------------------
 # What a stopped fit goes on from
 # ---------------------------------------------------------------------------
@@ -324,29 +752,30 @@ def _named(held: Iterable[str]) -> list[str]:
     return [name.removesuffix(f"/{RECORD}") for name in held if name.endswith(f"/{RECORD}")]
 
 
-def _records(remote: Remote, units: Iterable[str], held: Mapping[str, Object]) -> dict[str, bytes]:
+def _records(remote: Remote, units: Iterable[str], held: Mapping[str, int]) -> dict[str, bytes]:
     """The record of each of ``units`` that is whole on the mirror, which lists ``held``."""
     named = [name for name in units if f"{name}/{RECORD}" in held]
-    with ThreadPoolExecutor(max_workers=cpus()) as pool:
+    with ThreadPoolExecutor(max_workers=_cpus()) as pool:
         found = zip(named, pool.map(lambda name: remote.read(f"{name}/{RECORD}"), named))
         return {
             name: raw for name, raw in found
-            if raw is not None and all(_is_there(held, f"{name}/{file}", size) for file, size in json.loads(raw)["files"].items())
+            if raw is not None and all(held.get(f"{name}/{file}") == size for file, size in json.loads(raw)["files"].items())
         }
 
 
-def _fetch(remote: Remote, held: Mapping[str, Object], wanted: Mapping[str, Path]) -> None:
-    """Bring the units ``wanted`` names on the mirror, which lists ``held``, each to its place.
-    Each is downloaded aside and renamed into place. One that is not whole there, or changed since it was listed, does not come."""
+def _fetch(remote: Remote, held: Mapping[str, int], wanted: Mapping[str, Path]) -> set[str]:
+    """Bring the units ``wanted`` names on the mirror, which lists ``held``, each to its place, and return the names of those that came.
+    Each is downloaded aside and renamed into place. One that is not whole there, or changed meanwhile, does not come."""
     before = _records(remote, wanted, held)
     asides = {name: wanted[name].with_name(f".{wanted[name].name}{RESTORING}") for name in before}
     for aside in asides.values():
         if aside.exists():
             shutil.rmtree(aside)
         aside.mkdir(parents=True)
-    files = [(name, file) for name, raw in before.items() for file in json.loads(raw)["files"]]
-    digests = download([(remote, f"{name}/{file}", asides[name] / file, held[f"{name}/{file}"]) for name, file in files])
-    came = before.keys() - {name for (name, _file), digest in zip(files, digests) if digest is None}
+    files = {name: json.loads(raw)["files"] for name, raw in before.items()}
+    _download([(remote, f"{name}/{file}", asides[name] / file, size) for name in before for file, size in files[name].items()], hashed=False)
+    after = _records(remote, before, held)
+    came = {name for name, raw in before.items() if after.get(name) == raw}
     for name, aside in asides.items():
         if name not in came:
             LOGGER.info("run mirror: %s changed on the mirror while it was brought here", name)
@@ -357,7 +786,8 @@ def _fetch(remote: Remote, held: Mapping[str, Object], wanted: Mapping[str, Path
             discard(wanted[name])
         os.rename(aside, wanted[name])
     if came:
-        LOGGER.info("run mirror: brought %d units of %s", len(came), _gigabytes(held[f"{name}/{file}"].size for name, file in files if name in came))
+        LOGGER.info("run mirror: brought %d units of %s", len(came), _gigabytes(size for name in came for size in files[name].values()))
+    return came
 
 
 def _left(run_directory: Path, names: Iterable[str]) -> list[str]:
@@ -365,7 +795,7 @@ def _left(run_directory: Path, names: Iterable[str]) -> list[str]:
     return sorted((name for name in names if not (run_directory / name).parent.is_dir()), key=lambda name: not name.endswith(f"/{RECORD}"))
 
 
-def _push_unit(remote: Remote, place: Path, name: str, held: Mapping[str, Object], mirrored: bytes | None) -> None:
+def _push_unit(remote: Remote, place: Path, name: str, held: Mapping[str, int], mirrored: bytes | None) -> None:
     """Send the unit at ``place`` to ``name`` on the mirror, whose whole unit there has the record ``mirrored``, unless it is the same."""
     raw = (place / RECORD).read_bytes()
     record = read_record(place)
@@ -378,43 +808,85 @@ def _push_unit(remote: Remote, place: Path, name: str, held: Mapping[str, Object
     LOGGER.info("run mirror: pushed %s, %d files of %s", name, sent, _gigabytes(record["files"].values()))
 
 
-def fetch_restart(remote: Remote, run_directory: Path, arm: str) -> None:
-    """The restart folder of ``arm``, with the mirror's whole units, where this disk does not have it. It is made aside and renamed
-    into place at the end, so the folder is here only when all of it is. A unit that changed meanwhile is made again."""
-    prefix, folder = f"{RESTART_DIRECTORY}/{arm}/", run_directory / RESTART_DIRECTORY / arm
-    held = {} if folder.exists() else remote.objects(prefix)
-    if not held:
-        return
-    aside = folder.with_name(f".{arm}{RESTORING}")
-    if aside.exists():
-        shutil.rmtree(aside)
-    aside.mkdir(parents=True)
-    _fetch(remote, held, {name: aside / name.removeprefix(prefix) for name in _named(held)})
-    os.rename(aside, folder)
-
-
-def fetch_units(remote: Remote, place: Path, key: str, arms: Sequence[str]) -> None:
-    """Bring to ``place``, a step begun on this disk under ``key``, what the mirror holds finished of it under the same key and this
-    disk lacks: the units of ``arms``, and a store or direct_sv step's chromosomes, each one's record last, so that a chromosome cut
-    off here is made again as after any stop."""
-    step = place.name
-    if key_at(remote, step) != key:
-        return
-    held = remote.objects(f"{step}/")
-    units = {unit: place / unit.removeprefix(f"{step}/") for unit in _named(held) if unit != step and unit.split("/")[2] in arms}
-    _fetch(remote, held, {unit: here for unit, here in units.items() if read_record(here) is None})
-    chromosomes = _chromosomes(step, [name.removeprefix(f"{step}/") for name in held])
-    lacking = {record: files for record, files in chromosomes.items() if not (place / record).is_file()}
-    before = {record: remote.read(f"{step}/{record}") for record in lacking}
-    names = [file for files in lacking.values() for file in files]
-    came = dict(zip(names, download([(remote, f"{step}/{file}", place / file, held[f"{step}/{file}"]) for file in names])))
-    for record, files in lacking.items():
-        raw = before[record]
-        if raw is None or any(came[file] is None for file in files):
-            LOGGER.info("run mirror: %s/%s changed on the mirror while it was brought here; it is made again", step, record)
+def _restore_restart(run_directory: Path, remote: Remote, names: Mapping[str, int], arms: Sequence[str] | None) -> None:
+    """The restart folder of each of ``arms`` (every arm's where None) that this disk does not have, with the mirror's whole
+    units. It is made aside and renamed into place at the end, so the folder is here only when all of it is. A unit that changed
+    meanwhile is made again."""
+    for arm in arms or ARMS:
+        prefix, folder = f"{RESTART_DIRECTORY}/{arm}/", run_directory / RESTART_DIRECTORY / arm
+        held = {name: size for name, size in names.items() if name.startswith(prefix)}
+        if folder.exists() or not held:
             continue
-        sync(*(place / file for file in files))
-        (place / record).parent.mkdir(exist_ok=True)
-        (aside := place / f".{Path(record).name}").write_bytes(raw)
-        os.replace(aside, place / record)
-        LOGGER.info("run mirror: brought %s/%s here, %d files of %s", step, record, len(files), _gigabytes(held[f"{step}/{file}"].size for file in files))
+        aside = folder.with_name(f".{arm}{RESTORING}")
+        if aside.exists():
+            shutil.rmtree(aside)
+        aside.mkdir(parents=True)
+        _fetch(remote, held, {name: aside / name.removeprefix(prefix) for name in _named(held)})
+        os.rename(aside, folder)
+
+
+# ---------------------------------------------------------------------------
+# The other arm's parts
+# ---------------------------------------------------------------------------
+
+
+def _adopt_arm(run_directory: Path, partner: Remote, arm: str, listed: dict, handoff: str) -> bool:
+    """The units the partner's ``handoff`` of ``arm`` lists (``adopt``) and this run lacks, then the handoff itself; False where one is
+    not whole in the partner's mirror."""
+    held = {name: size for step in ("fit", *ARM_PARTS) for name, size in partner.sizes(f"{step}/").items()}
+    parts = {"fit": [f"models/{arm}/{trait}" for trait in listed["models"]], **{step: [f"{BATCHES}/{name}" for name in listed[step]] for step in ARM_PARTS}}
+    units = [f"{step}/{part}" for step, names in parts.items() if not (run_directory / step / COMPLETE_FILE).is_file() for part in names]
+    lacking = {unit: run_directory / unit for unit in units if read_record(run_directory / unit) is None}
+    return _fetch(partner, held, lacking) == lacking.keys() and bool(_fetch(partner, held, {handoff: run_directory / handoff}))
+
+
+def adopt(run_directory: Path, partner: Remote) -> bool:
+    """Bring the other arm's parts from ``partner``, the mirror of the run that fitted it, into this run's steps, so that this
+    run can finish with no store; whether every arm's parts are then here. The partner's handoff
+    (``all_of_us.effects.arm_handoff``) names them, and each is renamed into place, the handoff last. False where the partner has
+    no handoff: its job is not done, or has finished the run itself. Parts made under other step keys than this run's are an
+    error."""
+    regions = run_directory / REGIONS_DIRECTORY
+    if regions.is_dir():
+        return all([adopt(region, partner.within(f"{REGIONS_DIRECTORY}/{region.name}/")) for region in sorted(regions.iterdir()) if region.is_dir()])
+    if (run_directory / "effects" / COMPLETE_FILE).is_file():
+        return True
+    keys = {step: held_key(run_directory / step) for step in ("fit", *ARM_PARTS)}
+    for step, key in keys.items():
+        if (run_directory / step / COMPLETE_FILE).is_file():
+            continue
+        if key is None:
+            raise ValueError(f"{run_directory} holds no {step} part to finish from: its own arm's job has not done its parts.")
+        mirrored = _mirrored_key(partner, step)
+        if mirrored is None:
+            LOGGER.info("run mirror: the partner holds no %s part: its job has not done its parts", step)
+            return False
+        if mirrored != key:
+            raise ValueError(f"the partner's {step} part is keyed {mirrored[:16]}, not {key[:16]} as this run's: the runs differ in config or code.")
+    effects = run_directory / "effects"
+    for arm in ARMS:
+        handoff = arm_handoff(effects, str(keys["effects"]), arm)
+        if handoff.record() is not None:
+            continue
+        unit = handoff.place.relative_to(run_directory).as_posix()
+        record, content = partner.read(f"{unit}/{RECORD}"), partner.read(f"{unit}/{HANDOFF}")
+        if record is None or content is None:
+            LOGGER.info("run mirror: the partner's mirror holds no %s handoff yet", arm)
+            return False
+        if json.loads(record)["facts"] != handoff.facts:
+            raise ValueError(f"the partner's {arm} handoff is of another effects key than this run's.")
+        listed = json.loads(content)
+        if listed.get("arm") != arm:
+            raise ValueError(f"the partner's {arm} handoff names the arm {listed.get('arm')!r}.")
+        try:
+            whole = _adopt_arm(run_directory, partner, arm, listed, unit)
+        except Exception:
+            # Objects that vanish with the handoff were the partner's parts of a run it has since finished.
+            if partner.read(f"{unit}/{RECORD}") is not None:
+                raise
+            whole = False
+        if not whole or handoff.record() is None:
+            LOGGER.info("run mirror: the partner's %s parts are not all mirrored; nothing is finished from them yet", arm)
+            return False
+        LOGGER.info("run mirror: adopted the %s parts: %d models, %d score and %d effects batches", arm, len(listed["models"]), len(listed["score"]), len(listed["effects"]))
+    return True

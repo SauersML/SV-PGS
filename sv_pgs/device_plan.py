@@ -22,7 +22,6 @@ from numpy.typing import NDArray
 
 from sv_pgs import gpu_guard
 from sv_pgs.compute_budget import ComputeBudget, _cupy_device_context
-from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.progress import log
 
 
@@ -207,7 +206,7 @@ prepared operand), ``rows`` the block's ``[start:stop]`` slices of the variant-s
 ``image`` the device's sample-side accumulator."""
 
 
-class ShardedDualSource(DualTileSource):
+class ShardedDualSource:
     """A ``dual_solve.DualTileSource`` whose LD blocks are spread over several CUDA devices by a
     :class:`DevicePlan`. ``shards[position]`` (a ``store_block_source.StoreGenotypeBlockSource`` on
     that device) streams the blocks of ``plan.device_ids[position]`` in ascending order; the home device, where callers

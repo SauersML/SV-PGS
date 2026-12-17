@@ -53,13 +53,6 @@ Quantitative traits can be fitted over the genotypes or over a band of their Gra
 quantitative ones over the band, each trait in the same way by every version. This was written before any fit over the genotypes had been read. The rules above hold for all traits
 together. The 26 over the genotypes are also counted by themselves, and there the mean r2 must not be lower either.
 
-*Written shortly before midnight on 16 December 2026; no r2 of the slope on any of the 82 traits had been read.* Quantitative traits are about to have one way to fit, over the
-genotypes. So the 82 are fitted once more on the version with that one way, without and with the slope: exactly the two versions between which the choice is. This comparison
-decides if enough of its traits finish; the one described above, on an older version and partly over the band, is shown beside it and decides only if they don't. The rules stay as they are.
-
-A fit's prior also has weights that let effects change with allele frequency, and `base` often ends without having tried them. So for each trait it is said whether those weights were never
-tried, tried or in use at the end, in both versions, and the gain is given for each of these groups: neither version gets what an opened weight has won.
-
 ## What is expected
 
 `predicted.tsv`, and: slopes from -1.1 to -.75 where the true one is -1; most of the 82 between -.6 and -.2; seven to ten solves more in the first stage, which takes three

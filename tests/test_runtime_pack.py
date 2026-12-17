@@ -72,7 +72,7 @@ def test_a_packed_environment_unpacks_whole_with_run_step_s_unpack(tmp_path: Pat
         assert all(str(Path(name).parent) + "/" in names[:index] for index, name in enumerate(names) if "/" in name.rstrip("/"))
     assert sum("libcublas.so.12" in text for text in listed) == 1 and sum("libcusparse.so.12" in text for text in listed) == 1
     assert not any("libcublas.so.12" in text and "libcusparse.so.12" in text for text in listed)
-    template = (LAUNCHER / "run_step.sh").read_text()
+    template = (LAUNCHER / "run_step.sh.template").read_text()
     (unpack,) = re.findall(r"^unpack\(\) \{\n.*?^\}\n", template, re.MULTILINE | re.DOTALL)
     fresh.mkdir()
     # The task runs as root, whose tar keeps every mode; another user's takes the umask's bits off them.

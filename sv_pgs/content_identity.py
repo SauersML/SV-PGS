@@ -25,7 +25,7 @@ the ``gs://bucket[/prefix]`` it shows. A file under one is identified by its obj
 to every write of an object and never reuses."""
 RESTORED_DIGESTS = "SVPGS_RESTORED_DIGESTS"
 """The environment variable naming a directory on this machine's own disk for restored digests: the SHA-256 of every
-file a run brought from its mirror, hashed as the bytes reached the disk (``all_of_us.run.fetch_step``), beside the file's
+file the run mirror's restore wrote, hashed as the bytes reached the disk (``all_of_us.mirror.restore``), beside the file's
 stamp (``_stamp``) when its download closed it. It saves the second read of a whole store at a job's start. Unset, every
 digest reads every byte."""
 DIGESTS_FORMAT = "svpgs-restored-digests-v1"
@@ -45,7 +45,7 @@ def _hashed(path: str, stamp: tuple[int, ...]) -> str:
 
 
 def record_restored(digests: Iterable[tuple[Path, str]]) -> None:
-    """Keep each (file, SHA-256 of the bytes its download wrote) in RESTORED_DIGESTS, beside the file's stamp now,
+    """Keep each (file, SHA-256 of the bytes the restore wrote to it) in RESTORED_DIGESTS, beside the file's stamp now,
     as its download has just closed it; nothing where RESTORED_DIGESTS is unset. Each call writes its own record, aside
     and then renamed, so a reader sees a whole one or none."""
     directory = os.environ.get(RESTORED_DIGESTS)
@@ -63,7 +63,7 @@ def record_restored(digests: Iterable[tuple[Path, str]]) -> None:
 
 
 def _restored_digests() -> dict[tuple[int, ...], str]:
-    """Every restored digest by the stamp its file had when its download closed it. A stamp two records give different
+    """Every restored digest by the stamp its file had when the restore closed it. A stamp two records give different
     digests is in neither: such a file is hashed."""
     directory = os.environ.get(RESTORED_DIGESTS)
     if not directory or not Path(directory).is_dir():
@@ -87,9 +87,9 @@ def _restored_digests() -> dict[tuple[int, ...], str]:
 
 
 def _content(path: Path, stamp: tuple[int, ...], restored: dict[tuple[int, ...], str]) -> str:
-    """The SHA-256 of a local file: its restored digest while the file keeps the stamp its download left, else every byte
+    """The SHA-256 of a local file: its restored digest while the file keeps the stamp the restore left, else every byte
     read now. The stamp ties the digest to this file: the device and inode name it, and the kernel moves its change time,
-    which no call can set back, on any write after its download closed it."""
+    which no call can set back, on any write after the restore closed it."""
     known = restored.get(stamp)
     return known if known is not None else _hashed(str(path), stamp)
 
@@ -127,6 +127,15 @@ def _bucket_and_name(url: str) -> tuple[str, str]:
 def _mounts() -> list[tuple[Path, str, str]]:
     """Each of GCS_MOUNTS: its path, the bucket and the prefix it shows."""
     return [(Path(mount), *_bucket_and_name(url)) for mount, url in json.loads(os.environ.get(GCS_MOUNTS) or "{}").items()]
+
+
+def mounted(url: str) -> Path | None:
+    """Where ``url`` (gs://bucket/prefix) shows on this machine's bucket mounts (GCS_MOUNTS), or None."""
+    bucket, name = _bucket_and_name(url)
+    for mount, shown, prefix in _mounts():
+        if shown == bucket and Path(name).is_relative_to(prefix):
+            return mount / Path(name).relative_to(prefix)
+    return None
 
 
 @functools.cache
