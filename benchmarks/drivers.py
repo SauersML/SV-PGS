@@ -28,6 +28,7 @@ import time
 import traceback
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from queue import Queue
 
@@ -37,6 +38,7 @@ from scipy.special import ndtr, ndtri
 from scipy.stats import qmc
 
 from benchmarks import profile_log
+from benchmarks.drivers_map import APART
 from benchmarks.polygenic_binary import Stopped
 from benchmarks.prior_study.arms import accuracy, provenance
 from benchmarks.prior_study.ceiling import ALL_GIVEN, conditional_terms, linked, posterior_mean, sweep_once
@@ -73,6 +75,8 @@ SVS = 4
 """The first class of ``simulate.CLASSES`` that is structural."""
 COMPONENTS = 5
 BURN, SWEEPS, CHAINS = 400, 1_600, 2
+LONGER = 1, 4, 16
+"""The sampler runs again with so many times the sweeps where the r2 of its chains still differ by more than ``APART``."""
 RIDGE_DRAWS = 20
 MEMORY = 3_000_000_000
 TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
@@ -187,7 +191,8 @@ def _next(seed: int, *state) -> None:
 
 def probit_mean(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.ndarray, causal: np.ndarray, variance: np.ndarray, near: tuple, burn: int, sweeps: int, seed: int) -> np.ndarray:
     """Each effect's posterior mean where ``outcome`` says whether covariates + ``design``' effects + N(0, 1) is above zero
-    (Albert and Chib 1993). ``design`` [records, people] is free of the covariates, whose orthonormal ``basis`` has flat effects."""
+    (Albert and Chib 1993). ``design`` [records, people] is free of the covariates, whose orthonormal ``basis`` has flat effects.
+    ``variance`` and the result are on the scale where the noise has variance 1."""
     rng = np.random.default_rng(seed)
     records, starts = gram.shape[0], near[0]
     beta, total, present, linear = np.zeros(records), np.zeros(records), np.zeros(records), np.zeros(outcome.size)
@@ -224,7 +229,7 @@ def risks(study: Study, trait: int, score: np.ndarray, predicted: np.ndarray) ->
 
 def references(study: Study) -> dict[str, list[dict[str, float]]]:
     """The best possible score and ridge regression, for each trait. ``apart`` is how far the r2 of the sampler's two chains
-    are from each other."""
+    are from each other after ``sweeps`` each."""
     started, training = time.perf_counter(), study.training
     dosages = study.codes.astype(np.float32) / 127
     dosages -= dosages[:, :training].mean(axis=1, keepdims=True)
@@ -237,19 +242,21 @@ def references(study: Study) -> dict[str, list[dict[str, float]]]:
     gram = design @ design.T
     near = linked(gram)
 
-    def chain(task: tuple[int, int]) -> np.ndarray:
-        trait, seed = task
+    def chain(trait: int, times: int, seed: int) -> np.ndarray:
         outcome = study.traits[:training, trait]
         if np.unique(outcome).size == 2:
-            return probit_mean(design, basis, outcome, gram, study.causal, study.variance / study.noise, near, BURN, SWEEPS, seed)
-        return posterior_mean(gram, (design @ outcome.astype(np.float32)).astype(np.float64), study.noise, study.causal, study.variance, *near, BURN, SWEEPS, seed, ALL_GIVEN)[0]
+            return np.sqrt(study.noise) * probit_mean(design, basis, outcome, gram, study.causal, study.variance / study.noise, near, times * BURN, times * SWEEPS, seed)
+        return posterior_mean(gram, (design @ outcome.astype(np.float32)).astype(np.float64), study.noise, study.causal, study.variance, *near, times * BURN, times * SWEEPS, seed, ALL_GIVEN)[0]
 
     traits = range(study.traits.shape[1])
     with ThreadPoolExecutor(CHAINS) as pool:
-        means = np.array(list(pool.map(chain, [(trait, seed) for trait in traits for seed in range(CHAINS)]))).reshape(len(traits), CHAINS, -1)
-    for trait in traits:
-        alone = [judged(study, trait, mean.astype(np.float32) @ dosages[:, -TEST:])["r2"] for mean in means[trait]]
-        found["best"].append(judged(study, trait, means[trait].mean(axis=0).astype(np.float32) @ dosages[:, -TEST:]) | {"apart": float(np.ptp(alone))})
+        for trait in traits:
+            for times in LONGER:
+                means = np.array(list(pool.map(partial(chain, trait, times), range(CHAINS)))).astype(np.float32)
+                apart = float(np.ptp([judged(study, trait, mean @ dosages[:, -TEST:])["r2"] for mean in means]))
+                if apart <= APART:
+                    break
+            found["best"].append(judged(study, trait, means.mean(axis=0) @ dosages[:, -TEST:]) | {"apart": apart, "sweeps": times * SWEEPS})
     seconds = {"ridge": ridged - started, "best": time.perf_counter() - ridged}
     return {method: [row | {"seconds": seconds[method] / len(traits)} for row in rows] for method, rows in found.items()}
 
@@ -292,6 +299,19 @@ def peak_gb(start: bool = False) -> float:
     return int(re.search(r"VmHWM:\s+(\d+)", Path("/proc/self/status").read_text())[1]) / 1e6
 
 
+@contextlib.contextmanager
+def logged(log: io.StringIO, keep: Path | None) -> Iterator[None]:
+    """Puts the ``log`` of what runs inside beside ``keep``, and its last lines into the error of a fit that fails."""
+    try:
+        yield
+    except (Exception, Stopped) as error:
+        error.add_note("\n".join(log.getvalue().splitlines()[-3:]))
+        raise
+    finally:
+        if keep is not None:
+            keep.with_suffix(".log.gz").write_bytes(gzip.compress(log.getvalue().encode()))
+
+
 def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[str, object]]:
     """The package's fit of all traits together, for each trait; ``hidden``: every SV has one value in everybody. Its seconds are those of
     all traits together. The posterior goes to the file ``keep``, the log beside it."""
@@ -315,7 +335,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
         (root / "work").mkdir()
         peak_gb(start=True)
         started = time.perf_counter()
-        with DosageStore.open(root / "store") as store, contextlib.redirect_stderr(log):
+        with DosageStore.open(root / "store") as store, logged(log, keep), contextlib.redirect_stderr(log):
             model = fit(FitRequest(
                 store=store, store_columns=np.arange(people), covariates=study.covariates, covariate_names=names, covariate_columns=np.ones((count, len(names)), dtype=bool),
                 targets=np.where(training[:, None], study.traits, np.nan), training=np.repeat(training[:, None], count, axis=1), model_names=tuple(f"trait{trait}" for trait in range(count)),
@@ -329,7 +349,6 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
     terms, means = model.certificate, predicted.genetic.means
     if keep is not None:
         keep_posterior(keep, study, model.scoring)
-        keep.with_suffix(".log.gz").write_bytes(gzip.compress(log.getvalue().encode()))
     return [{
         **judged(study, trait, means[:, trait]), **(risks(study, trait, means[:, trait], predicted.predictive_mean[:, trait]) if binary else {}),
         **verdicts[trait], "seconds": seconds, "peak_gb": peak,
@@ -375,7 +394,7 @@ def point(number: int, seed: int, moved: Mapping[str, float | None], methods: Se
             with at_most(limit):
                 row |= METHODS[name](study, keep and keep / f"{number}_{seed}_{'_'.join([name, *sorted(moved)])}.npz")
         except (Exception, Stopped) as error:  # a fit that fails is a result
-            row["failed"][name] = {"why": f"{type(error).__name__}: {error}"[:300], "where": traceback.format_exc().splitlines()[-3:-1], "seconds": time.perf_counter() - began}
+            row["failed"][name] = {"why": f"{type(error).__name__}: {error}"[:300], "where": traceback.format_exc().splitlines()[-3:-1], "log": getattr(error, "__notes__", []), "seconds": time.perf_counter() - began}
     return row
 
 

@@ -125,7 +125,7 @@ def fit(task: tuple[str, float, int, int, Path | None]) -> dict[str, object]:
                 predicted = predict(model, store, people, covariate[:, None], _budget())
                 draws = model.scoring[0].posterior_draws
                 row["learned_variance"] = float(np.mean(np.sum(np.square(np.asarray(draws.tile(0, draws.shape[0]))), axis=0)))
-            row["converged"] = "no" if "DID NOT CONVERGE" in log.getvalue() else "yes"
+            row["converged"] = "failed" if " FAILED: " in log.getvalue() else "no" if "DID NOT CONVERGE" in log.getvalue() else "yes"
             row["note"] = "; ".join(dict.fromkeys(re.findall(r"lattice check unresolved \(\{.*?\}\): ([^\n]*)", log.getvalue())))
             score, chance = predicted.genetic.means[:, 0], predicted.predictive_mean[:, 0]
             if method == "quantitative":
