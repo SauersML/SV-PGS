@@ -145,11 +145,9 @@ def test_the_later_job_finishes_the_run_with_one_job_s_tables(fitting, tmp_path:
     assert study.fits == {"": 2, SNV: 1, SV: 1}
 
 
-def test_the_first_disease_is_fitted_alone_and_a_later_job_keeps_it_and_fits_the_rest(study: _Study) -> None:
-    """The stand-in for the engine keeps each model where ``stage2_wiring.fit_models`` does, and counts the arms' models that it makes."""
-    assert study.job(mirror=DirectoryRemote(study.root / "other-mirror")).run()
-    expected, made = _finished_outputs(study.root / "disk1"), Counter()
-
+def _keeping(made: Counter, killed_after: int | None = None):
+    """What makes a job's stand-in for the engine keep each model where ``stage2_wiring.fit_models`` does and count it in ``made``; the job is killed once it has
+    made ``killed_after``."""
     def keeping(job: _Job) -> _Job:
         whole = job.bindings.fit
 
@@ -157,7 +155,9 @@ def test_the_first_disease_is_fitted_alone_and_a_later_job_keeps_it_and_fits_the
             units = {name: Unit(request.restart_dir / "models" / str(model), {"problem": request_problem(request)}) for model, name in enumerate(request.model_names)}
             for name, unit in units.items():
                 if unit.record() is None and name in (request.first_models or request.model_names):
-                    made[request.restart_dir.name, name] += 1
+                    if sum(made.values()) == killed_after:
+                        raise _Killed(name)
+                    made[request.restart_dir.name.partition(".")[0], name] += 1
                     with unit.make() as folder:
                         (folder / "model").write_text(name)
             return whole(request) if all(unit.record() is not None for unit in units.values()) else None
@@ -165,6 +165,13 @@ def test_the_first_disease_is_fitted_alone_and_a_later_job_keeps_it_and_fits_the
         job.bindings = dataclasses.replace(job.bindings, fit=fit)
         return job
 
+    return keeping
+
+
+def test_the_first_disease_is_fitted_alone_and_a_later_job_keeps_it_and_fits_the_rest(study: _Study) -> None:
+    assert study.job(mirror=DirectoryRemote(study.root / "other-mirror")).run()
+    expected, made = _finished_outputs(study.root / "disk1"), Counter()
+    keeping = _keeping(made)
     unknown = study.job(SV)
     unknown.first = ("gallstones",)
     with pytest.raises(ValueError, match="gallstones.* are none of them"):
@@ -181,6 +188,37 @@ def test_the_first_disease_is_fitted_alone_and_a_later_job_keeps_it_and_fits_the
     assert rest.run()
     assert set(made.values()) == {1} and len(made) == 2 * len(first)
     _assert_finished_outputs(rest.config.run_directory, expected)
+    assert not study.mirror.objects("restart/")
+
+
+def test_jobs_of_other_traits_go_side_by_side_and_one_that_is_killed_goes_on_alone(study: _Study) -> None:
+    """Each on a disk of its own, with one mirror between them: every model is made once, the later job makes none, and its tables are those of one job."""
+    assert study.job(mirror=DirectoryRemote(study.root / "other-mirror")).run()
+    expected, names = _finished_outputs(study.root / "disk1"), (*study.config.diseases, *study.config.traits)
+    made = {name: Counter() for name in names}
+    jobs = {name: _keeping(made[name], killed_after=1 if name == names[0] else None)(study.job()) for name in names}
+    for name, job in jobs.items():
+        job.first = (name,)
+    with pytest.raises(_Killed):
+        jobs[names[0]].drive()
+    jobs[names[0]].push()
+    kept = {name for name in study.mirror.objects("restart/") if "/models/" in name}
+    assert len(names) > 1 and kept
+    for name in names[1:]:
+        assert not jobs[name].drive()
+        jobs[name].push()
+        jobs[name].push()  # nothing of the others' is this one's to remove
+    assert kept <= set(study.mirror.objects("restart/"))
+
+    again = _keeping(made[names[0]])(study.job())
+    again.first = (names[0],)
+    assert not again.drive()
+    again.push()
+    assert len({name.split("/")[1] for name in study.mirror.objects("restart/")}) == len(names) * len(ARMS)
+    last = _keeping(rest := Counter())(study.job())
+    assert last.run() and not rest
+    assert all(set(own.values()) == {1} and {model.split("/")[0] for _arm, model in own} == {name} for name, own in made.items())
+    _assert_finished_outputs(last.config.run_directory, expected)
     assert not study.mirror.objects("restart/")
 
 
