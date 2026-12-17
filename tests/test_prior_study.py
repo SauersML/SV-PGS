@@ -3,6 +3,7 @@
 import itertools
 import json
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -889,6 +890,23 @@ def test_two_searches_of_one_stage_are_one_entry_with_the_ends_that_are_kept(mon
     assert kept == [second[0], first[1]] and len(stages) == 1
     assert stages[0].outcomes == ["certified", "uncertified"] and stages[0].unresolved == [0, 2]
     assert stages[0].bounds == [-7.5, -10.5] and stages[0].evidence == [-7.0, -10.0]
+
+
+def test_traits_fitted_side_by_side_begin_at_their_own_moments(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(arms.full_data_fit, "moment_starts", lambda variance: [SimpleNamespace(mean_variance=variance)])
+    monkeypatch.setattr(arms, "best_gaussian", lambda moments: float(moments[0]))
+    both = threading.Barrier(2)
+
+    def fit(variance: float) -> float:
+        arms.full_data_fit.moment_starts(variance)
+        both.wait(60)
+        return arms.full_data_fit._timed_hyperparameters()
+
+    # The arm also asks at its end for the parts of the engine that this test leaves out.
+    with pytest.raises(RuntimeError, match="never called"), arms.arm_prior("one_gaussian", None, np.zeros(0)), ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(fit, (1.0, np.e))) == [0.0, 1.0]
 
 
 def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_the_first_stage():

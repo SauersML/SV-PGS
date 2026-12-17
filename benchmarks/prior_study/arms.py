@@ -314,6 +314,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
             yield
         return
     members: dict[str, np.ndarray] = {}
+    own = threading.local()  # of the trait whose fit this thread is in; ``members`` is the same for every trait
     production_fit, production_moments = stage2_wiring.fit_empirical_bayes, full_data_fit.moment_starts
 
     def keep_variance(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
@@ -365,11 +366,11 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
 
     def keep_moments(*arguments):
         found = production_moments(*arguments)
-        members["moments"] = np.log([moment.mean_variance for moment in found])
+        own.moments = np.log([moment.mean_variance for moment in found])
         return found
 
     def learn(*arguments) -> list[OuterFit]:
-        return given_prior(*arguments) if arm == "oracle" else best_gaussian(members["moments"], *arguments)
+        return given_prior(*arguments) if arm == "oracle" else best_gaussian(own.moments, *arguments)
 
     unmoved = SimpleNamespace(refine=False, extend=False, record=lambda: "the prior is given")
     with (
