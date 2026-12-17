@@ -43,7 +43,7 @@ def exact(columns: np.ndarray, trait: Trait, points: int) -> dict[str, np.ndarra
     along = trait.covariates.T @ (trait.weights * trait.response)
     score = held @ trait.response - cross @ trait.inverse @ along
     whole = float(trait.weights @ trait.response**2 - along @ trait.inverse @ along)
-    centre = np.log(TOTAL_RATIO * trait.noise / np.sum(np.exp(trait.log_density) * trait.variance))
+    centre = np.log(TOTAL_RATIO * (trait.noise if trait.degrees else np.pi**2 / 3.0) / np.sum(np.exp(trait.log_density) * trait.variance))
     prior = np.linalg.inv(TOTAL_SPREAD**2 * np.ones((2, 2)) + TYPE_SPREAD**2 * np.eye(2))
     levels = np.linspace(centre - 9.0, centre + 9.0, points)
     noises = np.log(trait.noise) + np.linspace(-0.5, 0.5, points) if trait.degrees else np.zeros(1)

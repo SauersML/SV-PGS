@@ -119,7 +119,7 @@ posterior itself. The prior keeps its fitted shape, and each type $c$ of variant
 
 $$\beta_j\mid k\sim N(0,e^{d_c}V_{jk}),\qquad d\sim N(m\mathbf 1,\,4\cdot\mathbf 1\mathbf 1'+I),\qquad p(\sigma^2)\propto1/\sigma^2,$$
 
-with $m$ where the genetic variance is a tenth of the noise. The levels' prior is wide, so that the data that learned $V$ hardly count
+with $m$ where the genetic variance is a tenth of the noise, or of $\pi^2/3$ for a binary trait. The levels' prior is wide, so that the data that learned $V$ hardly count
 twice, and proper, so that a type about which they say nothing keeps the prior's width. Gibbs sampling draws, with
 $P$ the projection off the covariates (weighted for a binary trait), $g_c=X_c\beta_c$, $r=y-X\beta$ and $n_c$ records of type $c$:
 

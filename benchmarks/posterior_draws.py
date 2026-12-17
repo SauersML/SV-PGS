@@ -9,8 +9,9 @@ they differ in nothing else.
 ``package``         The fit's own law, where the records are independent and the prior and the noise are known.
 ``draws``           ``sv-pgs draws``: all effects together, with a level for each type of variants, and the noise, that move.
 ``one_level``       The same with one level for all variants.
-``narrow``, ``wide``  ``draws`` with half and with twice the prior spread between the types' levels.
-``long``            ``draws`` with five times the reads: what the reads of ``draws`` leave out.
+``wide``            ``draws`` with twice the prior spread between the types' levels.
+``short``, ``long`` ``draws`` with half and with five times the reads: what the reads of ``draws`` leave out.
+``true_shape``      ``draws`` with the prior the effects came from in the place of the learned one: what a wrong shape costs.
 
 ``python -m benchmarks.summarize posterior_draws`` makes the tables; fits without a certificate are counted apart."""
 from __future__ import annotations
@@ -24,6 +25,7 @@ import resource
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -32,7 +34,7 @@ from benchmarks import correctness
 from benchmarks.correctness import SETTINGS, TRAINED, Draw, by_the_package, drawn, inside, judged
 from benchmarks.summarize import FITS, mean_error, read_table, table_text
 
-LAWS = {"draws": (1.0, True, 1), "one_level": (1.0, False, 1), "narrow": (0.5, True, 1), "wide": (2.0, True, 1), "long": (1.0, True, 5)}
+LAWS = {"draws": (1.0, True, 1.0), "one_level": (1.0, False, 1.0), "wide": (2.0, True, 1.0), "short": (1.0, True, 0.5), "long": (1.0, True, 5.0), "true_shape": (1.0, True, 1.0)}
 """Law -> the types' prior spread, whether each type has a level, and how many times the usual reads it takes."""
 MEASURES = ("people_variance", "people_interval", "people_error", "error_ratio", "sv", "rare", "common", "strongest")
 OWN = ("sv_variance", "sv_variance_width", "level_snv", "level_sv", "level_snv_width", "level_sv_width", "mixing", "records_kept")
@@ -95,13 +97,19 @@ def laws(draw: Draw) -> list[dict]:
     row |= of_the_svs(draw, per_record(scoring.posterior_draws.tile(0, rows.size))) | {"records_kept": rows.size}
     found = [row]
     codes = (seen["codes"][rows, :TRAINED].astype(np.int16) - CODES_PER_DOSAGE).astype(np.int8)
+    law = scoring.posterior_draws
+    # The true prior in the same terms: an effect per allele is ``per_allele`` times the standardized one.
+    true = replace(
+        law, class_index=draw.is_sv[rows].astype(np.int64), log_scale=draw.log_scale[rows] - 2.0 * np.log(np.abs(per_allele)), log_variance_grid=draw.nodes,
+        log_density=np.log(np.maximum(draw.weights, np.finfo(np.float64).tiny)),
+    )
     for name, (spread, by_type, times) in LAWS.items():
         posterior_sweeps.TYPE_SPREAD = spread
         kind = draw.is_sv[rows].astype(np.int64) if by_type else np.zeros(rows.size, dtype=np.int64)
         began = time.perf_counter()
         (swept,), (course,) = posterior_sweeps.swept_scoring(
-            [scoring], np.array([seen["noise"]]), codes, draw.covariates[:TRAINED], draw.trait[:TRAINED, None], np.ones((TRAINED, 1), dtype=bool), kind, draw.seed, 1 << 28,
-            times * posterior_sweeps.SETTLING, times * posterior_sweeps.APART,
+            [replace(scoring, posterior_draws=true) if name == "true_shape" else scoring], np.array([seen["noise"]]), codes, draw.covariates[:TRAINED], draw.trait[:TRAINED, None], np.ones((TRAINED, 1), dtype=bool), kind, draw.seed, 1 << 28,
+            round(times * posterior_sweeps.SETTLING), round(times * posterior_sweeps.APART),
         )
         seconds, effects, levels = time.perf_counter() - began, per_record(swept.posterior_draws.effects), course.levels[course.settled :]
         found.append({

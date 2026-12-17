@@ -60,14 +60,17 @@ WIDTH = 512
 WIDTH / 2 / (2 CHAINS) reads do."""
 ALIKE = 0.5
 """The squared correlation from which two records propose to trade places."""
-TOTAL_RATIO, TOTAL_SPREAD = 0.1, 2.0
-"""The prior of the ratio of the genetic variance to the noise: its median, and the standard deviation of its logarithm, so that
-95% of it lies between .002 and 5."""
+TOTAL_RATIO = 0.1
+TOTAL_SPREAD = 2.0
+"""The prior of the ratio of the genetic variance to the noise, or to the logistic's variance where the trait is yes or no: its median, and
+the standard deviation of its logarithm, so that 95% of it lies between .002 and 5."""
 TYPE_SPREAD = 1.0
 """The prior standard deviation of a type's log level about the common one: a type's variances are within e^2 = 7 times the others', as
 the fit has them, with 95%."""
-SETTLING, APART = 20, 5
+SETTLING = 20
+APART = 5
 """The reads before a chain's first draw and between two of its draws."""
+_LOGISTIC_VARIANCE = np.pi**2 / 3.0
 ROUNDS = 4
 """The rounds of moves between two reads. They cost next to nothing."""
 _PEOPLE_AT_ONCE = 2048
@@ -331,7 +334,7 @@ class Sweeps:
         self.count = np.bincount(self.kind, minlength=self.kinds).astype(np.float64)
         # At d = 0 the fitted prior expects this genetic variance.
         self.centre = [
-            float(np.log(TOTAL_RATIO * trait.noise / np.sum(np.exp(trait.log_density) * trait.variance))) for trait in self.traits
+            float(np.log(TOTAL_RATIO * (trait.noise if trait.degrees else _LOGISTIC_VARIANCE) / np.sum(np.exp(trait.log_density) * trait.variance))) for trait in self.traits
         ]
 
     def _seeds(self, *place: int) -> NDArray[np.uint32]:
