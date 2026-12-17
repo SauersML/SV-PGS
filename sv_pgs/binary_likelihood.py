@@ -8,7 +8,7 @@ prior, the effects beta under the learned prior), P(y_i = 1 | eta_i) = sigmoid(e
     L(q) = sum_i l_i(m_i, s_i) - KL(q(beta) || p(beta)) + H(q(alpha | beta)),
     l_i(m, s) = E log p(y_i | eta) = y_i m - E log(1 + e^eta),   eta ~ N(m, s),
 
-by the trapezoid rule of ``normal_expectation``. It is the evidence lower bound where eta_i is Gaussian
+by the trapezoid rules of ``logistic_expectations``. It is the evidence lower bound where eta_i is Gaussian
 under q, as it is for a Gaussian q and, by the central limit theorem, for a product over many small effects; one
 dominant non-Gaussian effect makes it an approximation. The predictive P(y_i = 1) = E sigmoid(eta_i) uses the same law.
 
@@ -24,7 +24,8 @@ metric W = diag(omega).
 
 **Ascent** (``SiteAscent``). Solving at the current sites and rebuilding them there is a natural-gradient step on L of
 length one. The quadratic is not a bound, so the step can overshoot: L is evaluated at every solve, and a step that
-lowers it is retaken, shorter, from where it began. Fixed points are L's own whatever the lengths taken.
+lowers it is retaken, shorter, from where it began. Fixed points are L's own whatever the lengths taken. The first solve has nothing
+before it to be compared with, so its sites are a bound (``BernoulliSites.start``).
 
 **The covariates.** Given beta, q(alpha | beta) = N((C'WC)^+ C'W (z - X beta), (C'WC)^+), which profiling alpha by the
 projector H of W^1/2 C does, and the covariates add k/2 log(2 pi) - 1/2 log pdet(C'WC) (``covariate_evidence``, k the
@@ -42,7 +43,7 @@ from typing import Any, Callable, NamedTuple, Sequence
 import numpy as np
 from scipy import stats
 from scipy.optimize import brentq, linprog
-from scipy.special import expit, logit
+from scipy.special import expit, logit, ndtr
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.column_space import column_space
@@ -132,19 +133,62 @@ def normal_expectation(function: Callable[[F64Array], F64Array], mean: F64Array,
     return result
 
 
+_WIDE = 3.0
+"""The predictor's standard deviation from which ``logistic_expectations`` sums over the logistic law and not over the normal one."""
+_FARTHEST_NORMAL = 38.0
+"""The standard deviation past which it always does: the normal rule's nodes grow with it."""
+_LOGISTIC_STRIP = 0.75 * np.pi
+_LOGISTIC_STEP = 2.0 * np.pi * _LOGISTIC_STRIP / math.log1p(2.0 * 10.0 / _EPSILON)
+_LOGISTIC_NODES = _LOGISTIC_STEP * np.arange(-math.ceil(2.0 * math.log(2.0 / _EPSILON) / _LOGISTIC_STEP), math.ceil(2.0 * math.log(2.0 / _EPSILON) / _LOGISTIC_STEP) + 1)
+
+
+def _wide_expectations(mean: F64Array, spread: F64Array) -> F64Array:
+    """``logistic_expectations`` at standard deviations ``spread`` of at least ``_WIDE``, by as many nodes whatever they are.
+
+    Sigmoid is the distribution function of a logistic U, so with t = (m - U) / s, over U's law,
+
+        E sigmoid(eta) = E Phi(t),   E sigmoid'(eta) = E phi(t) / s,   E log(1 + e^eta) = s E [t Phi(t) + phi(t)].
+
+    The trapezoid rule runs over U. Its density sigmoid'(u) has its poles at +-i pi; on |Im u| <= a = 3 pi / 4 it is at most 6.9
+    times itself on the real line, and the normal factors grow by at most e^(a^2 / (2 s^2)) < 1.4, so the step
+    2 pi a / ln(1 + 20 / eps) errs by eps relative to E sigmoid' (``_trapezoid_rule``'s theorem). The mass past u is 2 e^-u. In E sigmoid' it
+    counts up to e^(u |m| / s^2) times as much as at zero, so twice the range that leaves eps is enough for |m| <= s^2 / 2; farther out
+    E sigmoid' is below e^(-s^2 / 8) and comes out too small."""
+    density = _LOGISTIC_STEP * _logistic_terms(_LOGISTIC_NODES)[1]
+    total = np.zeros((3, mean.shape[0]))
+    for node, share in zip(_LOGISTIC_NODES, density):
+        t = (mean - node) / spread
+        below, at = ndtr(t), _INVERSE_ROOT_TWO_PI * np.exp(-0.5 * t * t)
+        total += share * np.stack([below, at / spread, spread * (t * below + at)])
+    return total
+
+
+def logistic_expectations(mean: F64Array, variance: F64Array) -> F64Array:
+    """E sigmoid, E sigmoid' and E log(1 + e^eta) for eta ~ N(``mean``, ``variance``) [3, entries]. No entry takes more than about
+    2,300 values of the integrand, whatever its variance: ``normal_expectation`` where the predictor is narrow or its mean far out
+    in units of its variance, else ``_wide_expectations``."""
+    center, square = np.asarray(mean, dtype=np.float64), np.asarray(variance, dtype=np.float64)
+    spread = np.sqrt(square)
+    wide = (spread >= _WIDE) & ((np.abs(center) <= 0.5 * square) | (spread > _FARTHEST_NORMAL))
+    values = np.empty((3, center.shape[0]))
+    values[:, ~wide] = normal_expectation(_logistic_terms, center[~wide], square[~wide])
+    values[:, wide] = _wide_expectations(center[wide], spread[wide])
+    return values
+
+
 def posterior_predictive_probability(
     linear_predictor: F64Array,
     predictor_variance: F64Array,
     intercept_shift: float,
 ) -> F64Array:
-    """P(y = 1) = E[sigmoid(eta + c + sqrt(v) Z)] (``normal_expectation``)."""
+    """P(y = 1) = E[sigmoid(eta + c + sqrt(v) Z)] (``logistic_expectations``)."""
     eta = np.asarray(linear_predictor, dtype=np.float64) + float(intercept_shift)
     variance = np.asarray(predictor_variance, dtype=np.float64)
     if eta.shape != variance.shape:
         raise ValueError("linear_predictor and predictor_variance must have the same shape.")
     if not np.all(np.isfinite(variance)) or np.any(variance < 0.0):
         raise ValueError("predictor_variance must be finite and non-negative.")
-    probability = normal_expectation(lambda values: expit(values)[None], eta.ravel(), variance.ravel())[0]
+    probability = logistic_expectations(eta.ravel(), variance.ravel())[0]
     if not np.all(np.isfinite(probability)):
         raise ValueError("the posterior predictive is not finite: the linear predictor holds NaN.")
     return probability.reshape(eta.shape)
@@ -221,21 +265,34 @@ class BernoulliSites:
     def at(cls, labels: F64Array, training: BoolArray, mean: F64Array, variance: F64Array) -> "BernoulliSites":
         """The sites at the predictor moments ``mean`` and ``variance`` (n,)."""
         outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, variance))
-        chance, weights, softplus = np.where(training, normal_expectation(_logistic_terms, center, spread), 0.0)
+        if not (np.all(np.isfinite(center)) and np.all(np.isfinite(spread))):
+            raise FloatingPointError("a binary model's linear predictor is not finite.")
+        chance, weights, softplus = np.where(training, logistic_expectations(center, spread), 0.0)
         pull = outcome - chance + weights * center
         intercept = outcome * center - softplus - pull * center + 0.5 * weights * (center * center + spread)
         return cls(outcome, training, weights, pull, intercept)
 
     @classmethod
     def start(cls, labels: F64Array, training: BoolArray | None = None) -> "BernoulliSites":
-        """The sites at the training prevalence p: every weight p (1 - p), so the start is the unweighted Gaussian problem
-        with response logit(p) + (y - p) / (p (1 - p)), where Stage 0's unweighted statistics are exact."""
+        """A bound on the log likelihood that touches it, with its slope, where everybody's risk is the training prevalence p
+        (Jaakkola and Jordan 2000): with xi = logit p,
+
+            log p(y | eta) >= (y - 1/2) eta - omega eta^2 / 2 + a,   omega = tanh(xi / 2) / (2 xi) = (p - 1/2) / logit p.
+
+        Every weight is the same, so the start is the unweighted Gaussian problem with response (y - 1/2) / omega, where Stage 0's
+        unweighted statistics are exact. The likelihood's own curvature there, p (1 - p), bounds nothing: with few cases it is
+        far smaller, a variant that one case alone carries has a z of 1 / sqrt(p) under it, and 1 / (2 p) nats where one yes is
+        worth at most log(1 / p). The first solve, which no earlier one checks, then went to effects without limit."""
         values = np.asarray(labels, dtype=np.float64)
         mask = np.ones(values.shape[0], dtype=bool) if training is None else np.asarray(training, dtype=bool)
         if not np.all((values[mask] == 0.0) | (values[mask] == 1.0)):
             raise ValueError("a binary model's training labels must be 0 or 1.")
-        null = np.full(values.shape[0], float(logit(training_prevalence(values[mask]))))
-        return cls.at(values, mask, null, np.zeros(values.shape[0]))
+        null = float(logit(training_prevalence(values[mask])))
+        # tanh(x) / x at x = xi / 2, from its series where the quotient would lose digits.
+        half = 0.5 * null
+        weight = 0.25 * (math.tanh(half) / half if abs(half) > 1e-4 else 1.0 - half * half / 3.0)
+        level = 0.5 * weight * null * null - float(np.logaddexp(half, -half))
+        return cls(np.where(mask, values, 0.0), mask, np.where(mask, weight, 0.0), np.where(mask, values - 0.5, 0.0), np.where(mask, level, 0.0))
 
     @property
     def response(self) -> F64Array:
@@ -373,6 +430,10 @@ def fit_binary_covariates(covariates: F64Array, labels: F64Array, tolerance: flo
 
     _sites, state, ascent = bernoulli_ascent(step, BernoulliSites.start(labels), tolerance)
     return state, ascent
+
+
+LARGEST_LOG_ODDS = 40.0
+"""An effect on the log odds that decides an outcome as surely as any larger one: 1 - sigmoid(40) is below float64's resolution of 1."""
 
 
 def training_prevalence(labels: F64Array) -> float:
