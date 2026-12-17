@@ -31,6 +31,7 @@ from unittest.mock import patch
 
 import numpy as np
 from scipy.optimize import brentq
+from scipy.stats import norm
 
 from benchmarks import compare_commits, simulate
 from benchmarks.contest import processor, put
@@ -56,12 +57,25 @@ def prepare(cohort: Path, people: int, cases: float, traits: int, seed: int, out
             values = {f"rare_h{heritability}_s{index}": (drawn[name], drawn[f"genetic_{name}"]) for index, name in enumerate(names)}
     own = np.load(cohort / "traits.npz")
     values[f"own_h{heritability}_s0"] = simulate.with_cases(own["quantitative"], cases), own["genetic"]
-    np.savez(out / "traits.npz", **{name: ill[kept] for name, (ill, _) in values.items()}, **{f"genetic_{name}": genetic[kept] for name, (_, genetic) in values.items()})
     np.savez(out / "people.npz", covariates=given["covariates"][kept], covariate_names=given["covariate_names"], training=np.arange(kept.size) < people)
     np.save(out / "codes.npy", np.load(cohort / "codes.npy", mmap_mode="r")[:, kept])
     for name in ("records.npz", "summary.json"):
         shutil.copy(cohort / name, out / name)
+    drawn = {name: ill[kept] for name, (ill, _) in values.items()} | {f"genetic_{name}": genetic[kept] for name, (_, genetic) in values.items()}
+    known, spread = {name: liability(drawn[f"genetic_{name}"], given["covariates"][kept]) for name in values}, np.sqrt(true_prior(out)[2])
+    np.savez(out / "traits.npz", **drawn, **{f"genetic_risk_{name}": risk(known[name], spread, float(drawn[name].mean())) for name in values})
     print({name: int(ill[training[:people]].sum()) for name, (ill, _) in values.items()}, f"cases among {people}, {kept.size - people} people held out", flush=True)
+
+
+def liability(genetic: np.ndarray, covariates: np.ndarray) -> np.ndarray:
+    """What is known of each person's liability: genetics, age and sex by the effects that ``benchmarks/simulate.py`` gives them."""
+    return genetic - genetic.mean() + 0.2 * covariates[:, 0] + 0.2 * (covariates[:, 1] - 0.5)
+
+
+def risk(known: np.ndarray, spread: float, share: float) -> np.ndarray:
+    """Each person's true risk: normal noise of standard deviation ``spread`` takes the liability above the threshold at which ``share`` of all are ill."""
+    threshold = brentq(lambda at: norm.sf(at, known, spread).mean() - share, known.min() - 40 * spread, known.max() + 40 * spread)
+    return norm.sf(threshold, known, spread)
 
 
 def true_prior(cohort: Path) -> tuple[np.ndarray, np.ndarray, float]:
@@ -121,8 +135,7 @@ def study_cohort(cohort: Path, name: str, root: Path) -> arms.Cohort:
     causal, variance, noise = true_prior(cohort)
     if simulate.CODES_PER_ALLELE != arms.CODES_PER_DOSAGE or list(people["covariate_names"][:2]) != ["age", "sex"]:
         raise SystemExit("the cohort is not one of benchmarks/simulate.py")
-    known = genetic - genetic.mean() + 0.2 * covariates[:, 0] + 0.2 * (covariates[:, 1] - 0.5)
-    unit = arms.log_odds_per_liability(known, np.sqrt(noise), float(ill.mean()))
+    unit = arms.log_odds_per_liability(liability(genetic, covariates), np.sqrt(noise), float(ill.mean()))
     shares, group = np.unique(causal, return_inverse=True)
     nodes = np.arange(study.ZERO_NODE, 5.0, -study.ZERO_NODE / 4.0)
     weights = np.zeros((shares.size, nodes.size))
