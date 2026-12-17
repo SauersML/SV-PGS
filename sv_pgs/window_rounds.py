@@ -545,12 +545,13 @@ def laws_at(problem: Problem, members: Members, mean: F64Array, guess: F64Array)
 
 class Climb(NamedTuple):
     """Where a round ended, and what the next one builds on: the direction it went by member, what that takes from the residual and from the records' products, the
-    ELBO's slope by member where it began, and how fast the round's own move rose there. ``anchor`` is for the next round's visits: 0 after a round that rose.
+    ELBO's slope by member where it began, and how fast the round's own move rose there. ``anchor`` is for the next round's visits: 0 after a round that
+    went more than ``_SETTLED`` of its way.
 
     The visits only ever raise the bound of the windows' form, but its end can lie behind a valley, as where one of two near copies takes over from the other, and the exact
-    bound be lower there. Such a round ends where it began, and the same visits would lead there again. With s the move, C the links in the windows' form and D its diagonal,
+    bound be lower there. Such a round ends where it began or next to it, and the same visits would lead there again. With s the move, C the links in the windows' form and D its diagonal,
     visits that take a D s's / 2 off the bound for an ``anchor`` a end with slope's >= s'(C + a D)s / 2 at the start, which is positive from a = 1 on where the form is
-    positive definite, and from some a on in any case: so the anchor doubles until a round rises."""
+    positive definite, and from some a on in any case: so the anchor doubles until a round gets on."""
 
     share: float
     kept: float
@@ -585,7 +586,7 @@ def climbed(
             step, image, fall = step + kept * last.step, image + kept * last.image, fall + kept * last.fall
             end = laws_at(problem, members, begin.mean + step, end.shift)
     share, laws = _top_along(problem, members, begin, end, step, before, fall, float(residual @ image), float(image @ image), tolerance)
-    anchor = 0.0 if share > 0.0 else max(2.0 * last.anchor, 1.0) if last is not None else 1.0
+    anchor = 0.0 if share > _SETTLED else max(2.0 * last.anchor, 1.0) if last is not None else 1.0
     return Climb(share, kept, laws, residual - share * image, before - share * fall, step, image, fall, slope, rise, anchor)
 
 
