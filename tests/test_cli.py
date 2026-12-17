@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import pytest
 
 from sv_pgs import cli
@@ -19,18 +22,43 @@ def test_main_reports_keyboard_interrupt_without_traceback(monkeypatch, capsys):
     assert "Traceback" not in captured.err
 
 
-def test_a_failed_card_or_too_little_memory_ends_with_one_sentence(monkeypatch, capsys):
-    class CUDARuntimeError(RuntimeError):
-        """CuPy's, by name."""
+_LOST_CARD = """
+import sys
+from sv_pgs import cli
+
+class CUDARuntimeError(RuntimeError):
+    pass  # CuPy's, by name
+
+class OnTheCard:
+    def __del__(self):
+        print("could not be freed", file=sys.stderr)
+
+held = OnTheCard()
+
+def fail(*_arguments):
+    print("a finished trait")
+    raise CUDARuntimeError("cudaErrorECCUncorrectable")
+
+cli.detect_compute_budget, cli.write_model = lambda: None, fail
+sys.exit(cli.main(["fit", "store", "cohort.npz", "model"]))
+"""
+
+
+def test_a_failed_card_ends_with_one_sentence_and_nothing_after_it():
+    ended = subprocess.run([sys.executable, "-c", _LOST_CARD], capture_output=True, text=True, check=False)
+    assert ended.returncode == 1 and ended.stdout == "a finished trait\n"
+    assert "the graphics card failed. Run the same command again" in ended.stderr.splitlines()[-1]
+    assert "cudaErrorECCUncorrectable" in ended.stderr and "could not be freed" not in ended.stderr
+
+
+def test_too_little_memory_ends_with_one_sentence(monkeypatch, capsys):
+    def fail(*_arguments):
+        raise MemoryError("needs 9 GB")
 
     monkeypatch.setattr(cli, "detect_compute_budget", lambda: None)
-    for error, sentence in ((CUDARuntimeError("cudaErrorECCUncorrectable"), "the graphics card failed. Run the same command again"), (MemoryError("needs 9 GB"), "needs 9 GB")):
-        def fail(*_arguments, error=error):
-            raise error
-
-        monkeypatch.setattr(cli, "write_model", fail)
-        assert cli.main(["fit", "store", "cohort.npz", "model"]) == 1
-        assert sentence in capsys.readouterr().err.splitlines()[-1]
+    monkeypatch.setattr(cli, "write_model", fail)
+    assert cli.main(["fit", "store", "cohort.npz", "model"]) == 1
+    assert "needs 9 GB" in capsys.readouterr().err.splitlines()[-1]
     monkeypatch.setattr(cli, "write_model", lambda *_arguments: 1 // 0)
     with pytest.raises(ZeroDivisionError):
         cli.main(["fit", "store", "cohort.npz", "model"])
