@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-import contextlib
 import sys
 import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Iterator
 
-QUIET_SECONDS = 120.0
-"""After this long without a progress line a fit or a run says where it is (``quiet_stacks``)."""
+_QUIET_SECONDS = 60.0
+"""A step that runs longer than this without a progress line is named in one (``_name_long_steps``)."""
 _PACKAGE = Path(__file__).resolve().parent
 _start_time: float = time.monotonic()
 _last_line: float = _start_time
+_watch: threading.Thread | None = None
 
 
 def mem() -> str:
@@ -42,33 +41,30 @@ def elapsed() -> str:
 
 
 def log(message: str) -> None:
-    """Print a timestamped progress line to stderr."""
-    global _last_line
+    """Print a timestamped progress line to stderr. The first one starts the watch over long steps (``_name_long_steps``)."""
+    global _last_line, _watch
     timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
     print(f"[{timestamp} | {elapsed()} | {mem()}] {message}", file=sys.stderr, flush=True)
     _last_line = time.monotonic()
+    if _watch is None or not _watch.is_alive():
+        _watch = threading.Thread(target=_name_long_steps, name="long-steps", daemon=True)
+        _watch.start()
 
 
-@contextlib.contextmanager
-def quiet_stacks(seconds: float = QUIET_SECONDS) -> Iterator[None]:
-    """Inside, whenever ``seconds`` pass with no progress line, log where the caller's thread is (its frames in this package,
-    innermost first, and the innermost frame wherever it is), so a silent stretch shows what ran."""
-    caller, stop = threading.get_ident(), threading.Event()
-
-    def watch() -> None:
-        while not stop.wait(seconds):
-            quiet = time.monotonic() - _last_line
-            frame = sys._current_frames().get(caller)
-            if quiet < seconds or frame is None:
-                continue
+def _name_long_steps() -> None:
+    """After every ``_QUIET_SECONDS`` without a progress line, log where each thread at work in this package is: its frames
+    here, innermost first, and the innermost frame wherever it is. A process that is not in the package writes nothing."""
+    global _last_line
+    while True:
+        time.sleep(max(_last_line + _QUIET_SECONDS - time.monotonic(), 0.0))
+        if time.monotonic() - _last_line < _QUIET_SECONDS:
+            continue
+        _last_line = time.monotonic()
+        for thread, frame in sys._current_frames().items():
             stack = traceback.extract_stack(frame)
             shown = [entry for entry in stack if Path(entry.filename).resolve().is_relative_to(_PACKAGE)]
-            if not shown or shown[-1] is not stack[-1]:
+            if thread == threading.get_ident() or not shown:
+                continue
+            if shown[-1] is not stack[-1]:
                 shown.append(stack[-1])
-            log(f"quiet {quiet:.0f} s; main thread at " + " < ".join(f"{Path(entry.filename).name}:{entry.lineno} {entry.name}" for entry in reversed(shown)))
-
-    threading.Thread(target=watch, name="quiet-stacks", daemon=True).start()
-    try:
-        yield
-    finally:
-        stop.set()
+            log("still at " + " < ".join(f"{Path(entry.filename).name}:{entry.lineno} {entry.name}" for entry in reversed(shown)))

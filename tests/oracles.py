@@ -12,10 +12,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from all_of_us.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
 from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, sequential_map_reduce
-from sv_pgs.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
 from sv_pgs.scale_mixture_ep import (
     AnnotationGroup,
     Cavity,
@@ -37,6 +37,18 @@ from sv_pgs.scale_mixture_ep import (
     scale_mixture_prior,
     tilted_moments,
 )
+from sv_pgs.store_converter import IMPUTATION_ERROR_RATE
+
+
+def without_background(dosage_milli: NDArray, kept_paths: Sequence[int], carrying_paths: Sequence[int]) -> NDArray:
+    """Imputed dosages in thousandths [records, samples] with each record's background set to 0: a haplotype that the imputation leaves
+    at its error rate eps on each of ``kept_paths`` paths carries q = m w / (1 + K w), w = eps / (1 - eps), of a record on m of them,
+    and a sample q or 2 q, rounded half up to a thousandth."""
+    odds, corrected = IMPUTATION_ERROR_RATE / (1.0 - IMPUTATION_ERROR_RATE), np.array(dosage_milli)
+    for row, kept, carrying in zip(corrected, kept_paths, carrying_paths, strict=True):
+        background = float(carrying * odds / (1.0 + kept * odds))
+        row[np.isin(row, [int(1000.0 * background + 0.5), int(2000.0 * background + 0.5)])] = 0
+    return corrected
 
 
 def reassociation_bound(block_images: Sequence[Any], array_module: Any) -> Any:
@@ -272,7 +284,7 @@ class DenseDualTile:
         return self.values[:, local]
 
 
-class DenseDualSource:
+class DenseDualSource(DualTileSource):
     """Dense standardized genotypes (n x p) cut into contiguous blocks."""
 
     def __init__(self, genotypes: Any, block_bounds: list[tuple[int, int]], array_module: Any = np) -> None:

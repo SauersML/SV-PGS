@@ -41,7 +41,7 @@ def test_kernel_rows_refused_together_are_formed_a_piece_at_a_time(monkeypatch):
 
 def test_kernel_rows_too_large_to_hold_together_are_formed_one_class_at_a_time(monkeypatch):
     classes = tuple(np.arange(group * 100, (group + 1) * 100) for group in range(10))
-    prior = SimpleNamespace(class_rows=classes, grid_size=4, log_variance_grid=np.linspace(-2, 2, 4))
+    prior = SimpleNamespace(class_rows=classes, scale_size=1, grid_size=4, log_variance_grid=np.linspace(-2, 2, 4))
     original = engine._KernelRows
     references = []
 
