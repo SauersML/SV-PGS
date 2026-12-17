@@ -19,9 +19,11 @@ from scipy import stats
 
 from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
 from all_of_us.held_out import HeldOutCell, evaluated_counts, scored_folds
+from all_of_us.mirror import mirrors
 from all_of_us.people import read_cohort
+from all_of_us.pipeline import region_run
 from all_of_us.report import fold_combined
-from all_of_us.run import COMPLETE_FILE, Run
+from all_of_us.run import Run
 from all_of_us.score import read_scores
 from sv_pgs import held_out_comparison
 from sv_pgs.all_of_us import reportable_count
@@ -100,16 +102,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", required=True, help="The run config the driver ran (its run directory holds the finished steps).")
     parser.add_argument("--scores", required=True, help="aou_rivals.py's ldpred2_held_out.npz of the same run.")
     parser.add_argument("--out", required=True, help="The aggregate table to write (COLUMNS, tab-separated).")
+    parser.add_argument("--mirror", help="The run's mirror, gs://<bucket>/<prefix>, from which its finished steps come here where they are read.")
     args = parser.parse_args(argv)
     config = WorkspaceConfig.read(args.config)
     budget, bindings = detect_compute_budget(), workspace_bindings()
     regions = config.region_runs() or (("", config),)
-    scored = [(index, name, Run(region, bindings, budget, {})) for index, (name, region) in enumerate(regions)]
-    scored = [(index, name, run) for index, name, run in scored if (run.output("score") / COMPLETE_FILE).is_file()]
+    remote, bases = (None, []) if args.mirror is None else mirrors(args.mirror)
+    whole = Run(config, bindings, budget, {}, mirror=remote, bases=tuple(bases))
+    scored = [(index, name, region_run(whole, region) if name else whole) for index, (name, region) in enumerate(regions)]
+    scored = [(index, name, run) for index, name, run in scored if run.record("score") is not None]
     if not scored:
         print(f"{config.run_directory} holds no scored arms (its driver stopped before the score step): nothing to compare", flush=True)
         return 0
-    cohort = read_cohort(Run(config, bindings, budget, {}))
+    cohort = read_cohort(whole)
     with np.load(args.scores, allow_pickle=False) as ldpred2:
         if (
             tuple(ldpred2["regions"].tolist()) != tuple(name for name, _region in regions)

@@ -103,7 +103,9 @@ variants and alleles in the same order and dosage units. Anything else is refuse
 `scores.npz` holds `model_names`, `sample_indices` as they were given, and one value per person and model of:
 
 - `genetic_mean`, `genetic_variance`: the score. The variance is an estimate from 64 random draws of the effects, which
-  alone leaves it uncertain by about 18%, and by more where a few large effects make up the score.
+  alone leaves it uncertain by about 18%, and by more where a few large effects make up the score. It is usually too small:
+  in simulated traits of 1,000 people and 600 records, the score plus or minus 1.64 standard deviations held the true
+  genetic value of 66 to 85% of the people, not of 90% ([the runs](../benchmarks/results/correctness/README.md)).
 - `linear_predictor`: the score with the intercept and the covariates.
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 
