@@ -19,6 +19,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from contextlib import nullcontext
 from typing import Any
 
 from sv_pgs.compiled import LAUNCH
@@ -211,8 +212,11 @@ def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[An
         source = source.shared()
     seats = min(seats, len(left))
     if seats <= 1:
-        for job in left:
-            run(job, source)
+        # A product's last digits go by the threads. So one of several jobs has as many alone as beside others: how many go at a time follows from the free
+        # memory, and how many are left from where an earlier run stopped.
+        with one_processor_free() if source.share else nullcontext():
+            for job in left:
+                run(job, source)
         return
     meeting, place = (source.meeting, source.seat) if isinstance(source, _Seat) else (_Meeting(source), ())
 
