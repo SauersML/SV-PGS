@@ -34,7 +34,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import CovariateBasis, column_space, covariance_root, covariate_basis
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
@@ -45,13 +45,13 @@ from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_memory import FitSize, once_bytes, peak_bytes, places_within, require, table_size, unasked_bytes
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, frequency_slope, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
 from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
-    LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, most_columns, smooth_shift_record,
+    FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, most_columns, smooth_shift_record,
 )
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.piece_sweeps import PIECE
@@ -390,7 +390,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 6}
+UNIT_VERSIONS = {"stage0": 7}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -496,7 +496,7 @@ def _fit_group(
     over them. A model whose fit has no certified start or no room has none, and its refusal says why; the others keep theirs. Each is
     saved in its unit of ``kept`` (one per model, or none) as soon as it is done, and one that is there already is not fitted again.
 
-    A binary model whose labels the covariates separate has no fit. Stage 0 runs on the sites at the training prevalence p (every
+    A binary model without both cases and controls has no fit. Stage 0 runs on the sites at the training prevalence p (every
     weight the same). Its target for a row
     that doesn't count for a model is what the covariates predict there, so that row's residual is zero and the model's scores
     X'(I - H) y are those of its own rows; the records' means, scales and LD are the group's.
@@ -521,11 +521,10 @@ def _fit_group(
         targets = np.zeros(labels.shape)
         for model in range(models.shape[0]):
             try:
-                assert_no_separation(covariates[training[:, model]], labels[training[:, model], model])
-            except (SeparatedLabels, ArithmeticError) as error:
+                sites[model] = BernoulliSites.start(labels[:, model], training[:, model])
+            except OneLabel as error:
                 results[model] = _failed_model(trait_type, covariate_count, draw_count, error)
             else:
-                sites[model] = BernoulliSites.start(labels[:, model], training[:, model])
                 targets[:, model] = sites[model].response
     # Before the store is read: what the covariates alone leave, which decides whether there is anything to fit.
     covariate_fits = [_covariate_least_squares(covariates[own], targets[own, model]) for model, own in enumerate(training.T)]
@@ -547,8 +546,6 @@ def _fit_group(
             null = _null_genetic_model(covariate_fits[model], draw_count, reason)
         return dataclasses.replace(null, scoring=_for_covariates(basis, null.scoring))
 
-    # (Never for a binary model: labels the covariates span exactly would separate, which the check refused, as it did where
-    # the rows are no more than the covariates.)
     for model, covariate_fit in enumerate(covariate_fits):
         if results[model] is None and covariate_fit.explained:
             results[model] = null_model(model, "the covariates explain every training target to working precision")
@@ -649,7 +646,7 @@ def _fit_group(
             scoring, = scoring_models(searched, prior, view, [trait_type], draw_count, seed=_seed(seed, 2))
             digest = _prior_schema_digest(
                 nodes=prior.log_variance_grid, floor=np.array([prior.kernel_floor]), top=np.array([prior.kernel_top]),
-                class_index=class_index.astype(np.int64), offsets=offsets, rows=member_rows, annotations=annotations.design,
+                class_index=class_index.astype(np.int64), offsets=prior.log_variance_offset, rows=member_rows, annotations=annotations.design,
                 annotation_names=annotations.names, codes_per_unit=codes_per_unit, log_reliability=member_reliability,
             )
             certificate = searched.certificate
@@ -676,10 +673,18 @@ def _fit_group(
                 sites=[own_sites], directions=directions, mode_orders=mode_orders, orders_beside=orders_beside, **start,
             )
 
+        # The log variance per allele starts with a slope over log Var(genotype), its offsets still at most 0. A prior without a frequency
+        # function (one record, or a study's arm) has no slope over it either.
+        slope = 0.0 if all(group.name != FREQUENCY for group in annotations.groups) else frequency_slope(
+            gaussian=gaussian, statistics=view, offsets=offsets, log_genotype_variance=log_genotype_variance, start_noise=float(start_noise[column]),
+            highest=highest, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=own_sites,
+        )
+        shift = slope * log_genotype_variance
+        measure = offsets + (shift - shift.max())
         with source.apart():
-            nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), offsets, tolerance, highest, int(mask[:, column].sum()))
+            nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), measure, tolerance, highest, int(mask[:, column].sum()))
         prior = scale_mixture_prior(
-            class_index=class_index.astype(np.int64), log_variance_offset=offsets, annotation_design=annotations.design, annotation_groups=annotations.groups,
+            class_index=class_index.astype(np.int64), log_variance_offset=measure, annotation_design=annotations.design, annotation_groups=annotations.groups,
             nodes=nodes, floor=floor, top=top,
         )
         fit = solve(prior, **modes)

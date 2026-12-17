@@ -71,7 +71,7 @@ Written on 16 December 2026, when the working table was complete, and before any
 
 - **What:** 24 traits for each of the ten scenarios, at heritability 5% with 10,000 training people, true genotypes, every method. They are seeds 40 to 63. All fits of one trait run on the same type of machine.
 - **Why:** with five seeds the interval against the best other method included zero in eight scenarios. The rule before gave such scenarios ten new traits, with SV-PGS and two other methods. Now all scenarios get the new traits, so none is chosen by its result, and every method is fitted, so none is chosen either.
-- **One commit of SV-PGS** for a scenario's 24 traits, written here before its first fit on them. Whatever it gives is the result; a later commit needs seeds that have never been fitted. It is the same for all ten scenarios: `main` as it stands at noon (US Central) on 17 December 2026, whatever is in it by then. Its hash follows here before the first fit.
+- **One commit of SV-PGS** for a scenario's 24 traits, written here before its first fit on them. Whatever it gives is the result; a later commit needs seeds that have never been fitted. It is the same for all ten scenarios: `main` as it stands at noon (US Central) on 17 December 2026, meaning its newest commit that has passed the engine's tests (changes now reach `main` before they are tested; this was made precise that morning, before any fit), whatever is in it by then. Its hash follows here before the first fit.
 - **A second set** is kept for the version that repairs a known fault: SV-PGS learns too little variance where the signal is weak, which is why it loses `infinitesimal`. When that repair is in `main`, 24 more traits for each scenario, seeds 64 to 87, are drawn, its commit is written here before the first fit, and every method is fitted to them. The first set is then used up for SV-PGS and stays in the table as it came out.
 - **A scenario's verdict:** each method's `genetic_r2` less SV-PGS's on the same trait, averaged, with a 95% t interval. SV-PGS is ahead if every method that ran properly in this scenario (below) lies below zero with its whole interval, behind if one lies above zero with its whole interval, and level otherwise. A fit of SV-PGS that fails or does not finish loses the scenario. With thirteen methods, one of them can look better by chance, and that counts against SV-PGS. `verdicts.tsv` applies this rule.
 - **Over all ten scenarios** the words of the final comparison hold (below). The final comparison keeps its own seeds.
@@ -101,6 +101,11 @@ Written on 17 December 2026, before any of these traits was drawn. On three seed
 - **Methods:** `ridge`, `logistic_ridge` and one version of SV-PGS. That version is chosen on other traits, its commit is written here before anybody reads a result of these seeds, and it is fitted once.
 - **Verdict:** by the rules above, for each heritability over the four case shares together, with one value for each seed, against both ridges, in `r2`, log loss and slope. The eight cells are shown below it and decide nothing.
 - **Expected:** in `r2` over the four case shares ridge regression is ahead by 0.003 at heritability 0.05 (0 to 0.01) and by 0.008 at 0.008 (0 to 0.02).
+
+## Traits like people's own
+
+SV-PGS and the strongest other tools on four traits with published numbers of acting variants and published signal, 100,000 people and all of chromosome 22: design, bar and expectation are in
+`results/contest_realistic/README.md`, written before a trait was fitted.
 
 ## Three sizes
 

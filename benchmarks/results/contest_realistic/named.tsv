@@ -1,0 +1,5 @@
+scenario	heritability	method
+real_disease_binary_10	1.0	megaprs
+real_few_cases_binary_1	1.0	logistic_ridge
+real_measured	1.0	ldpred2
+real_most_polygenic	1.0	elastic
