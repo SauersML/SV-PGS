@@ -39,6 +39,22 @@ is computed from. If only 3 fails at some size, the tables aren't kept for that 
 r2 and the scores are the same, since both versions run the same updates from starts that differ by a few percent. About 480 s at 78,984 records and 2,050 s at
 400,000, which is today's time less the tables', and a peak under 40 GB at 400,000.
 
+**Corrected before any fit was read: the two starts can differ by much more than a few percent.** The start's heritability comes from the sum of the squared correlations of
+each record with all others. The tables hold neighbours only. For p records, n unrelated people and a mean LD score l of the neighbours, chance adds about p / n to
+each record's score from far away, and the formula subtracts exactly that part. With the tables it is subtracted although it was never added, so the estimate is too
+high by the factor 1 / (1 - p / (n l)), and it falls back to one half once p > n l. The products estimate the whole sum. In these fits p / n is 1.6 at 20,000
+records, 6 at 78,984 and 30 at 400,000, so there the start from the tables is the wrong one of the two.
+
+What this changes in the reading:
+
+- If the fits differ at 400,000 records, the start is the first suspect, and the version without tables has the better one.
+- Seconds at 400,000 then compare two searches from different places, not only the time for the tables. The parts of each fit are reported separately.
+- Three traits at 20,000 records are fitted six times each to see how far the start alone moves a fit: with the tables as they are, with their sums times 1.01 and .9, and
+  without tables from three seeds.
+
+A second difference: without tables, exact copies of a record are only looked for within 8,192 neighbours, with them within up to 79,104. The number of different records in each
+fit is reported.
+
 ## What this can't show
 
 - More than one trait and one draw of effects at these sizes, so r2 can only show a large fault here.
