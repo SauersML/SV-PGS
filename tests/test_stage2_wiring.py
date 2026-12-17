@@ -12,6 +12,7 @@ import errno
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -35,7 +36,7 @@ from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
 from sv_pgs.units import discard
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import trait_request, trait_store, write_store
 
 
@@ -414,6 +415,12 @@ def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Pat
     assert np.all(np.std(shared - own, axis=0) <= np.std(own, axis=0) / 8)
 
 
+def test_the_hosts_genotypes_take_nothing_of_a_cards_memory() -> None:
+    codes = SimpleNamespace(nbytes=3 << 30)
+    assert stage2_wiring._share(cpu_budget(4 << 30), codes) == 1 << 29
+    assert stage2_wiring._share(cuda_budget(1 << 30, host_bytes=4 << 30), codes) == 1 << 29
+
+
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
     """Three traits on three training sets. The search of the first has no room (a stub), and the second has no more people than covariates: both are
     failed, each with its reason, and the third is fitted."""
@@ -583,6 +590,9 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
             kind, value = found.group(1), float(error.group(1))
             if kind == "inner step accepted":
                 assert not (np.isfinite(last) and value == np.inf), line
+            # The error a plan names is the certified state's. The polish of a release starts at other weights, where V may have no value yet.
+            if "a release of blocks" in line:
+                value = np.inf
             if kind != "joint trial" or line.endswith(": accepted"):
                 last = value
 
@@ -812,10 +822,10 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         # Only the densities' searches try a weight, and only they end below a place they had.
         fell = 2.5 if densities else 0.0
         if densities:
-            courses[0].tried.add(prior.smoothing_blocks[0].name)
+            courses[0].tried[prior.smoothing_blocks[0].name] = 1, 0.0
         tried.append(len(courses[0].tried))
         if tries:
-            courses[0].tried.update(block.name for block in prior.smoothing_blocks)
+            courses[0].tried.update({block.name: (1, 0.0) for block in prior.smoothing_blocks})
         stages.append((bool(prior.annotation_groups), prior.grid_size))
         return [
             dataclasses.replace(fit, certified=met, remaining_gain=0.0, prediction_move=0.0, fell=fell, refusal="" if met else f"model {model}: it stood still")
