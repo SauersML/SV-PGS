@@ -12,6 +12,7 @@ from sv_pgs.card_genotypes import CardGenotypes
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import one_read
 from sv_pgs.memory_broker import device_pool, memory_scope
+from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.wide_sweeps import WideSweeps
 from tests.stores import TRAINING
 from tests.test_sweep_models_cuda import _cuda_budget, _store_oracles
@@ -86,29 +87,29 @@ def test_models_in_different_orders_share_the_genotypes_and_a_sweep(tmp_path: Pa
         assert alone[0][0] != alone[1][0] != alone[2][0]
 
 
-def test_sweeps_are_the_same_with_genotypes_that_the_ledger_sent_to_the_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sweeps_are_the_same_with_genotypes_that_the_ledger_sends_away(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     budget = _cuda_budget(1)
     with memory_scope(budget) as broker:
         oracle_of, starts = _store_oracles(tmp_path, budget)
         oracle, requests = oracle_of("cuda"), {0: starts[0], 1: starts[1]}
         source = oracle.gaussian.source
         here = [source.together(full_data_fit._sweep_each, (oracle, requests)) for _sweep in range(2)]
-        blocks = oracle._codes._sweeps.genotypes.blocks
-        assert not any(block.away for block in blocks)
+        packed = source.source.packed
+        assert packed.held == packed.nbytes
         oracle._fetch_moments()
         other = oracle_of("cuda")
         assert other.card_codes(source) is oracle.card_codes(source)
         with monkeypatch.context() as patched:
-            patched.setattr(CardGenotypes, "recall", lambda _genotypes: None)
+            patched.setattr(PackedGenotypes, "_stays", lambda _packed, _piece: False)
             broker.evict_idle(device_pool(budget.device_ids[0]))
-            assert all(block.away for block in blocks)
+            assert packed.held == 0
             there = [source.together(full_data_fit._sweep_each, (other, requests)) for _sweep in range(2)]
-            assert all(block.away for block in blocks)
+            assert packed.held == 0
         for wanted, got in zip(here, there, strict=True):
             for values, others in zip(wanted, got, strict=True):
                 np.testing.assert_array_equal(others, values)
         source.together(full_data_fit._sweep_each, (other, requests))
-        assert not any(block.away for block in blocks)
+        assert packed.held > 0  # what comes again stays again
 
 
 @pytest.mark.parametrize("fault", ["products", "laws", "residual"])
@@ -121,8 +122,8 @@ def test_a_wrong_card_is_noticed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         if fault == "products":
             back = CardGenotypes.back
 
-            def wrong(self, block, state, products):
-                back(self, block, state, products)
+            def wrong(self, block, state, products, parts=2):
+                back(self, block, state, products, parts)
                 products *= 1.01
 
             monkeypatch.setattr(CardGenotypes, "back", wrong)

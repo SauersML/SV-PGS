@@ -52,7 +52,7 @@ from sv_pgs.imputation_reliability import checked_log_reliability, standardized_
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
-from sv_pgs.packed_genotypes import PIECE
+from sv_pgs.pieces import PIECE
 from sv_pgs.phase_timer import timing
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log

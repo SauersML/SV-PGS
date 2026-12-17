@@ -14,14 +14,15 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from sv_pgs.card_genotypes import GROUP, CardGenotypes, People, far_apart
+from sv_pgs.card_genotypes import CardGenotypes, People, far_apart
 from sv_pgs.card_solves import CardSolves, Precision
 from sv_pgs.card_sweep import CardSweeps, Laws
 from sv_pgs.column_space import column_space
-from sv_pgs.device_plan import block_devices
+from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
+from sv_pgs.packed_codes import GROUP
 from sv_pgs.pieces import PIECE, Pieces
 from sv_pgs.thin_factors import CohortDirections
 
@@ -35,7 +36,7 @@ SINGLE = float(np.finfo(np.float32).eps)
 
 class CardCodes:
     """The members' genotypes in blocks, their ``pieces``, and the blocks' correlations, for the current card: the same for every order of the visits inside
-    the pieces. Blocks that the ledger finds no room for wait in the host's memory and pass over the card in every sweep."""
+    the pieces. The genotypes themselves are the source's packed ones."""
 
     def __init__(self, cupy: Any, pieces: Pieces, group: np.ndarray, sign: np.ndarray, covariates: Any) -> None:
         """``group`` and ``sign`` as ``device_sweep.SweepLayout`` takes them; ``covariates`` [person][covariate]."""
@@ -66,30 +67,25 @@ class CardCodes:
     def _held(self, source: Any) -> CardSweeps:
         if self._sweeps is None:
             self._sweeps = self._loaded(source)
-        self._sweeps.genotypes.recall()
         return self._sweeps
 
     def _loaded(self, source: Any) -> CardSweeps:
         cupy, people = self.cupy, self.people
         basis = column_space(self._covariates)[0].T * np.sqrt(people)
-        genotypes = CardGenotypes(cupy, people, PIECE * max(map(len, self._groups)), 1 + basis.shape[0])
+        store, pieces, lengths = source.source, self._pieces, np.diff(self._pieces.bounds)
+        genotypes = CardGenotypes(cupy, people, store.packed, store.means, store.scales, PIECE * max(map(len, self._groups)), 1 + basis.shape[0])
+        genotypes.arrange([lengths[list(numbers)] for numbers in self._groups], self._group[self.members], self._sign[self.members])
         covariates = cupy.zeros((basis.shape[0], genotypes.people), dtype=np.float32)
         exact = cupy.asarray(basis)
         covariates[:, :people] = exact
-        pieces, firsts = self._pieces, np.empty(len(self._order), dtype=np.int64)
-        firsts[self._order] = np.cumsum([0, *np.diff(pieces.bounds)[self._order]])[:-1]
         expected: list[Any] = []
         with contextlib.closing(source.blocks()) as tiles:
             for count, (start, _stop, tile) in zip(pieces.of_block, tiles, strict=True):
                 for _piece in range(count):
-                    own = pieces.members[slice(*pieces.bounds[len(expected) : len(expected) + 2])]
-                    rows, sign = cupy.asarray(self._group[own] - start), self._sign[own]
-                    codes = tile.codes_of(rows) * cupy.asarray(sign, dtype=np.int8)[:, None]
-                    means, scales = sign * to_host(tile.means[rows]), to_host(tile.scales[rows])
-                    genotypes.load(int(firsts[len(expected)]), codes, means, scales)
-                    few = (codes[:PANEL].astype(np.float64) - cupy.asarray(means[:PANEL])[:, None]) / cupy.asarray(scales[:PANEL])[:, None]
+                    own = pieces.members[slice(*pieces.bounds[len(expected) : len(expected) + 2])][:PANEL]
+                    rows = cupy.asarray(self._group[own] - start)
+                    few = (tile.codes_of(rows).astype(np.float64) - tile.means[rows][:, None]) * (cupy.asarray(self._sign[own]) / tile.scales[rows])[:, None]
                     expected.append(exact @ few.T)
-        genotypes.arrange([len(blocks) for blocks in self._groups], self._group[self.members], self._sign[self.members])
         return CardSweeps(cupy, genotypes, covariates, PIECE, 1, [expected[number] for number in self._order])
 
 
@@ -102,7 +98,7 @@ def card_codes(
 ) -> CardCodes | None:
     """The codes in ``pieces`` for the card that ``source`` is on, or None on the host and for a source on several cards."""
     cupy = source.array_module
-    if cupy is np or len(set(block_devices(source, cupy))) != 1:
+    if cupy is np or isinstance(source, ShardedDualSource):
         return None
     held = _CODES.setdefault(source, weakref.WeakValueDictionary())
     codes = held.get(pieces.key)

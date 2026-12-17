@@ -6,6 +6,7 @@ import pytest
 
 from sv_pgs.card_genotypes import CardGenotypes, People
 from sv_pgs.compute_budget import _try_import_cupy
+from tests.packed import packed_genotypes
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
@@ -27,13 +28,16 @@ def _problem():
     return codes, covariates, weights, residuals, rng.standard_normal((2, 5, WIDTH)) * 0.01
 
 
-def _run(codes, covariates, weights, residuals, steps, owner, away=()):
-    card = CardGenotypes(cupy, PEOPLE, WIDTH, len(owner))
-    moments = [(part[:, :PEOPLE].mean(axis=1), part[:, :PEOPLE].std(axis=1)) for part in codes]
-    for number, part in enumerate(codes):
-        card.load(number * WIDTH, part[:, :PEOPLE], *moments[number])
-    for number in away:
-        card.blocks[number].leave()
+def _card(codes, groups, columns, borders=(), stays=True):
+    """The parts of ``codes`` one after the other, in ``groups`` of blocks of WIDTH records."""
+    own = np.concatenate(codes)[:, :PEOPLE]
+    card = CardGenotypes(cupy, PEOPLE, packed_genotypes(cupy, own, borders, stays), own.mean(axis=1), own.std(axis=1), max(groups) * WIDTH, columns)
+    card.arrange([[WIDTH] * count for count in groups], np.arange(len(own)), np.ones(len(own)))
+    return card
+
+
+def _run(codes, covariates, weights, residuals, steps, owner, borders=(), stays=True):
+    card = _card(codes, (1,) * len(codes), len(owner), borders, stays)
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.asarray(residuals), owner)
     card.begin(state)
     products, curvatures = [], []
@@ -45,13 +49,13 @@ def _run(codes, covariates, weights, residuals, steps, owner, away=()):
         card.there(block, cupy.asarray(step), state)
         curvatures.append(state.curvatures.get())
     card.back(card.blocks[-1], state, out)
-    return [block.code_rows.size for block in card.blocks], products, curvatures, out.get(), state.residuals.get()
+    return [block.dosages for block in card.blocks], products, curvatures, out.get(), state.residuals.get()
 
 
 def test_the_products_are_the_dense_ones() -> None:
     codes, covariates, weights, residuals, steps = _problem()
     kept, products, curvatures, after, left = _run(codes, covariates, weights, residuals, steps, OWNER)
-    assert kept == [0, WIDTH - WIDTH // 3]
+    assert kept == [False, True]
     designs = [(part - part[:, :PEOPLE].mean(axis=1, keepdims=True)) / part[:, :PEOPLE].std(axis=1, keepdims=True) for part in codes]
     for column, disease in enumerate(OWNER):
         weight, own = weights[disease].astype(float), covariates.astype(float)
@@ -71,10 +75,10 @@ def test_the_products_are_the_dense_ones() -> None:
         np.testing.assert_allclose(left[column], residual, atol=1e-5 * np.abs(residual).max())
 
 
-@pytest.mark.parametrize("away", [(0, 1), (0,), (1,)])
-def test_blocks_that_wait_in_the_host_s_memory_give_the_same_bits(away) -> None:
+@pytest.mark.parametrize("stays", (True, False))
+def test_genotypes_in_other_pieces_or_sent_anew_each_time_give_the_same_bits(stays: bool) -> None:
     problem = _problem()
-    here, there = (_run(*problem, OWNER, places) for places in ((), away))
+    here, there = _run(*problem, OWNER), _run(*problem, OWNER, (5, WIDTH - 1, WIDTH + 40), stays)
     for one, other in zip((*here[1], *here[2], here[3], here[4]), (*there[1], *there[2], there[3], there[4]), strict=True):
         np.testing.assert_array_equal(other, one)
 
@@ -86,6 +90,33 @@ def test_a_column_alone_has_the_same_bits() -> None:
     alone = _run(codes, covariates, weights, residuals[2:3], steps[:, 2:3], OWNER[2:3])
     for one, other in zip((*together[1], *together[2], together[3], together[4]), (*alone[1], *alone[2], alone[3], alone[4])):
         np.testing.assert_array_equal(one[2], other[0])
+
+
+def test_the_tile_holds_every_record_s_values_and_squares() -> None:
+    """Records of several pieces, some twice, some negated: a code c is (c + 127 s) / 127, or by 128 where one of the record's isn't whole, with the shift s
+    that makes the usual genotype 0, and people past the last have 0. The two parts of the squares add up to them."""
+    codes = np.concatenate(_problem()[0])[:, :PEOPLE]
+    codes[3], codes[100] = -127, np.resize(np.arange(-127, 128), PEOPLE)
+    rng = np.random.default_rng(8)
+    variants, signs = np.concatenate([rng.permutation(2 * WIDTH), np.arange(WIDTH)]), np.where(rng.random(3 * WIDTH) < 0.5, -1, 1)
+    card = CardGenotypes(cupy, PEOPLE, packed_genotypes(cupy, codes, (50, 120)), codes.mean(axis=1), codes.std(axis=1), 2 * WIDTH, 1)
+    card.arrange([[WIDTH, WIDTH - 7], [WIDTH + 7]], variants, signs)
+    own = signs[:, None] * codes[variants].astype(int)
+    moved = own - 127 * np.rint(own.mean(axis=1, keepdims=True) / 127.0).astype(int)
+    unit = np.where(np.any(own % 127, axis=1), 128.0, 127.0)
+    for group in card.groups:
+        here = slice(group.first, group.last)
+        found = []
+        for what in (0, 1, 2):
+            card.tile[...] = np.nan
+            card.open_group(group, what)
+            found.append(card.tile[: group.last - group.first].get().astype(float))
+            assert not found[-1][:, PEOPLE:].any() and np.isnan(card.tile[group.last - group.first :].get()).all()
+        wanted = moved[here] / unit[here, None]
+        np.testing.assert_array_equal(found[0][:, :PEOPLE], wanted)
+        np.testing.assert_array_equal((found[1] + found[2])[:, :PEOPLE], wanted**2)
+        np.testing.assert_allclose(group.means.get(), wanted.mean(axis=1), atol=1e-7)
+        np.testing.assert_allclose(group.scales.get(), wanted.std(axis=1), rtol=1e-6)
 
 
 @pytest.mark.parametrize("beside", ((1, 1), (2,)))
@@ -102,10 +133,7 @@ def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too
     codes[0][9] = np.where(covariates[1] > 0.0, 127, 0)
     covariates[2] = covariates[1] > 0.0
     assert PADDED == -(-PEOPLE // 512) * 512
-    card = CardGenotypes(cupy, PEOPLE, max(beside) * WIDTH, 11)
-    for number, part in enumerate(codes):
-        card.load(number * WIDTH, part[:, :PEOPLE], part[:, :PEOPLE].mean(axis=1), part[:, :PEOPLE].std(axis=1))
-    card.arrange(beside, np.arange(2 * WIDTH), np.ones(2 * WIDTH))
+    card = _card(codes, beside, 11)
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.zeros((3, PADDED), dtype=np.float32), np.arange(3))
     out, regressions = cupy.full((2 * WIDTH, 3), np.nan), cupy.empty((2 * WIDTH, 3, 4), dtype=np.float32)
     card.squares(state, out, regressions)

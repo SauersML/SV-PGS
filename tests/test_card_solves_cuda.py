@@ -9,6 +9,7 @@ from sv_pgs import card_solves
 from sv_pgs.card_genotypes import CardGenotypes, People
 from sv_pgs.card_solves import CardSolves, Precision
 from sv_pgs.compute_budget import _try_import_cupy
+from tests.packed import packed_genotypes
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
@@ -50,11 +51,8 @@ def _problem():
     count = BLOCKS * WIDTH
     variants = np.concatenate([rng.permutation(count), rng.permutation(count)[:WIDTH]])
     signs = np.where(rng.random(variants.size) < 0.5, -1, 1)
-    card = CardGenotypes(cupy, PEOPLE, 2 * WIDTH, 4)
-    for first in range(0, variants.size, WIDTH):
-        own, sign = variants[first : first + WIDTH], signs[first : first + WIDTH]
-        card.load(first, (codes[own] * sign[:, None]).astype(np.int8), means[own] * sign, scales[own])
-    card.arrange((2, 2, 1), variants, signs)
+    card = CardGenotypes(cupy, PEOPLE, packed_genotypes(cupy, codes, (100,)), means, scales, 2 * WIDTH, 4)
+    card.arrange([[WIDTH] * blocks for blocks in (2, 2, 1)], variants, signs)
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.zeros((DISEASES, PADDED), dtype=np.float32), np.arange(DISEASES))
     squares = np.stack([np.diagonal(gram) * level for gram, level in zip(grams, noise)], axis=1)
     return CardSolves(cupy, card, cupy.asarray(covariates), loadings, middles), state, grams, precision, squares, noise, loadings, middles, weights

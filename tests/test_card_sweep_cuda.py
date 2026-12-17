@@ -8,6 +8,7 @@ from sv_pgs.card_genotypes import CardGenotypes, People
 from sv_pgs.card_sweep import CardSweeps, Laws
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.mean_field import law_moments, node_terms
+from tests.packed import packed_genotypes
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
@@ -87,12 +88,11 @@ def _swept(problem, stretches, passes, beside=(1, 1, 1), turns=None):
     grid = np.linspace(-14.0, -1.0, NODES)
     density = np.exp(-0.5 * (grid + 11.0) ** 2) + 0.03 * np.exp(-0.5 * (grid + 2.4) ** 2)
     density /= density.sum()
-    genotypes = CardGenotypes(cupy, PEOPLE, WIDTH * max(beside), DISEASES)
-    for first in range(0, RECORDS, WIDTH):
-        genotypes.load(first, codes[first : first + WIDTH, :PEOPLE], means[first : first + WIDTH], scales[first : first + WIDTH])
-    assert sum(block.code_rows.size for block in genotypes.blocks) == RECORDS // 5
+    packed = packed_genotypes(cupy, codes[:, :PEOPLE])
+    assert np.count_nonzero(packed.fractions) == RECORDS // 5
+    genotypes, blocks = CardGenotypes(cupy, PEOPLE, packed, means, scales, WIDTH * max(beside), DISEASES), iter(np.diff([*range(0, RECORDS, WIDTH), RECORDS]))
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.asarray(residuals.astype(np.float32)), np.arange(DISEASES))
-    genotypes.arrange(beside, np.arange(RECORDS), np.ones(RECORDS))
+    genotypes.arrange([[next(blocks) for _block in range(count)] for count in beside], np.arange(RECORDS), np.ones(RECORDS))
     sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), WIDTH, stretches)
     sweeps.seat(DISEASES)
     shape = (RECORDS, DISEASES)

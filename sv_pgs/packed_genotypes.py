@@ -15,9 +15,7 @@ from numpy.typing import NDArray
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import HOST, MemoryBroker, device_pool
 from sv_pgs.packed_codes import GROUP, WARP, PackedCodes, Places
-
-PIECE = 1_024
-"""The most records of a piece, as many as a block of the card's sweeps has."""
+from sv_pgs.pieces import PIECE
 
 _THREADS = 256
 

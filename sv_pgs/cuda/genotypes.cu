@@ -1,7 +1,6 @@
 // The genotypes of one block of records times many columns, there (X d) and back (X' r), with every column's own weights of the people.
 //
-// The codes stay on the card, each record at 2 bits (whole genotypes) or 8 (dosages, copy numbers). A block is decoded once a pass into ``tile``
-// [record][person], float16, and multiplied both ways by cuBLAS: CUDA C has no instruction for the tensor cores. A code is exact in float16, and the
+// The genotypes come packed (packed.h). A block is decoded once a pass into ``tile`` [record][person], float16, and multiplied both ways by cuBLAS: CUDA C has no instruction for the tensor cores. A code is exact in float16, and the
 // other factor goes in two whole numbers of 11 bits: value = peak 2^-10 (high + 2^-11 low). The sums of whole genotypes are whole numbers too, exact
 // in float32 below 2^24, so there a column's result doesn't depend on the columns beside it. Where 11 bits are enough, one piece halves the work.
 //
@@ -10,12 +9,13 @@
 // dosage, with the shift, -1, 0 or 1, that makes a rare allele's usual genotype 0: its few carriers are then summed by themselves, where a sum of
 // everybody's -1 would leave its variance as a small difference of large numbers.
 //
-// Bytes for a block of B records and D columns: decode N B / 4 to N B in, 2 N B out; ``move`` 20 N D in, 4 N D out; ``cut_people`` 8 N D in, 8 N D
+// Bytes for a block of B records with F codes that are no whole genotype, and D columns: decode N B / 4 + F in, 2 N B out; ``move`` 20 N D in, 4 N D out; ``cut_people`` 8 N D in, 8 N D
 // out. The products read 2 N B each. At 128 columns the 1,024 multiply-adds of two pieces both ways stand against 6 bytes a genotype.
 //
 // COVARIATES is a constant of the caller, the only one.
 
-#define GROUP 512
+#include "packed.h"
+
 #define WHOLE 2097152.0f  // 2^21: a column's peak in low's unit
 
 __device__ __forceinline__ unsigned short half_of(const int value)  // exact for |value| <= 2048
@@ -49,50 +49,14 @@ __device__ __forceinline__ void cut_finely(const float value, const float per_pe
     first_digits((scaled - high) * 2048.0f, low_place);
 }
 
-// Person 512 g + 32 i + l is in word 32 g + l at bit 2 i, so a warp reads neighbouring words and writes neighbouring people.
-// ``dosage[record]`` becomes 1 where a code is not a whole genotype: such a record keeps its 8 bits.
-extern "C" __global__ void pack(const signed char* const codes, unsigned* const words, int* const dosage, const long long count, const int row_words)
-{
-    const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
-    if (at >= count) return;
-    const signed char* const people = codes + (at >> 5) * GROUP + (at & 31);
-    unsigned word = 0;
-    bool whole = true;
-    #pragma unroll
-    for (int i = 0; i < 16; ++i) {
-        const int code = people[32 * i];
-        word |= (code == 0 ? 1u : code > 0 ? 2u : 0u) << (2 * i);
-        whole &= code == 0 || code == 127 || code == -127;
-    }
-    words[at] = word;
-    if (!whole) dosage[at / row_words] = 1;
-}
-
-// What a decoder writes: the values, or their squares as the sum of two numbers that float16 holds exactly (of a whole genotype the first is all).
+// What ``decode`` writes: the values, or their squares as the sum of two numbers that float16 holds exactly (of a whole genotype the first is all).
 #define VALUES 0
 #define SQUARES 1
 #define SQUARES_LOW 2
 
-// The records of ``words`` into the tile's ``rows``.
-extern "C" __global__ void decode_whole(
-    const unsigned* const words, const int* const rows, const int* const shifts, unsigned short* const tile, const long long count, const int row_words, const int what)
+__device__ __forceinline__ unsigned short whole_of(const int value, const int what)
 {
-    const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
-    if (at >= count) return;
-    const unsigned word = words[at];
-    const int record = (int)(at / row_words), place = (int)(at % row_words);
-    unsigned short* const people = tile + (long long)rows[record] * row_words * 16 + (place >> 5) * GROUP + (place & 31);
-    unsigned short held[3];
-    #pragma unroll
-    for (int code = 0; code < 3; ++code) {
-        const int value = code - 1 + shifts[record];
-        held[code] = half_of(what == VALUES ? value : what == SQUARES ? value * value : 0);
-    }
-    #pragma unroll
-    for (int i = 0; i < 16; ++i) {
-        const unsigned code = (word >> (2 * i)) & 3u;
-        people[32 * i] = code == 0u ? held[0] : code == 1u ? held[1] : held[2];
-    }
+    return half_of(what == VALUES ? value : what == SQUARES ? value * value : 0);
 }
 
 __device__ __forceinline__ unsigned short dosage_of(const int code, const int what)
@@ -101,16 +65,35 @@ __device__ __forceinline__ unsigned short dosage_of(const int code, const int wh
     return whole == 0 ? 0 : half_of(whole) - ((what == VALUES ? 7u : what == SQUARES ? 6u : 14u) << 10);
 }
 
-// The same for records of bytes, four people a thread.
-extern "C" __global__ void decode_bytes(
-    const char4* const codes, const int* const rows, const int* const shifts, ushort4* const tile, const long long count, const int row_fours, const int what)
+// Records of a packed piece into the tile: ``records[i]`` into row ``rows[i]``. ``ways[i]`` is 4 (shift + 1), 2 more where the record is negated and 1 more where
+// one of its codes is no whole genotype. The people past the ``counted`` ones get 0.
+extern "C" __global__ void decode(
+    const unsigned* const words, const unsigned* const ahead, const long long* const first, const signed char* const others, const int* const records,
+    const int* const rows, const int* const ways, ushort4* const tile, const long long count, const int row_words, const int counted, const int what)
 {
     const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (at >= count) return;
-    const char4 four = codes[at];
-    const int shift = 127 * shifts[at / row_fours];
-    tile[(long long)rows[at / row_fours] * row_fours + at % row_fours] = make_ushort4(
-        dosage_of(four.x + shift, what), dosage_of(four.y + shift, what), dosage_of(four.z + shift, what), dosage_of(four.w + shift, what));
+    const int number = (int)(at / row_words), place = (int)(at % row_words), record = records[number], way = ways[number];
+    const long long from = (long long)record * row_words + place;
+    const unsigned word = words[from];
+    unsigned held = __popc(others_in(word));
+    const signed char* other = others + first[record] + ahead[from / 32] + held_before(threadIdx.x & 31, &held);
+    const int sign = way & 2 ? -1 : 1, shift = (way >> 2) - 1, real = counted - 16 * place;
+    unsigned short usual[3], values[16];
+    #pragma unroll
+    for (int copies = 0; copies < 3; ++copies) {
+        const int value = sign * (copies - 1) + shift;
+        usual[copies] = way & 1 ? dosage_of(127 * value, what) : whole_of(value, what);
+    }
+    #pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        const unsigned copies = (word >> (2 * i)) & 3u;
+        values[i] = copies == 0u ? usual[0] : copies == 1u ? usual[1] : copies == 2u ? usual[2] : dosage_of(sign * (int)*other++ + 127 * shift, what);
+        if (i >= real) values[i] = 0;
+    }
+    ushort4* const people = tile + ((long long)rows[number] * row_words + place) * 4;
+    #pragma unroll
+    for (int k = 0; k < 4; ++k) people[k] = make_ushort4(values[4 * k], values[4 * k + 1], values[4 * k + 2], values[4 * k + 3]);
 }
 
 // One piece alone: a value's own first 11 digits.

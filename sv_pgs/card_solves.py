@@ -24,6 +24,8 @@ _HELD = 3
 """The arrays that last from a request's first solve to its form: T, Y and T - R Y; t, x'Wx and their quotient; the weights, a residual and its pieces."""
 _ROUND = 2.0**-10
 """How far a round brings a residual down: its products, in one part, are good to eleven binary digits."""
+_ROUNDED = 2.0**-21
+"""What a product in two parts rounds, of its size."""
 _CLOSER = 0.25
 """The share of its error that a round may leave at most for another one to follow: half the residual."""
 _LEFT = 5
@@ -144,7 +146,8 @@ class CardSolves:
 
     def forms(self, right: Any, owner: np.ndarray, tolerance: F64Array) -> list[InverseForm]:
         """T'R^-1 T of every disease of ``prepare``, whose columns T ``right`` [column][record] holds one after the other, by ``owner`` [column]. The form is
-        T'Y + Y'(T - R Y), whose error is E'R E for solutions Y with error E, and T - R Y comes from a product of its own in two parts. A column
+        T'Y + Y'(T - R Y), whose error is E'R E for solutions Y with error E and, since T - R Y comes from a product of its own in two parts, what that one
+        rounds of Y'X'WX Y: r and d are whole numbers of 2^-21 of their largest there. A column
         ends where that is below its disease's ``tolerance`` of the column's own entry, or where another round brings it no closer.
 
         As many columns are solved at a time as the ledger has room for beside the genotypes. That moves a column's result by rounding alone, within its error."""
@@ -173,7 +176,9 @@ class CardSolves:
             scale = np.divide(1.0, starts, out=np.zeros(count), where=starts > 0.0)
             values, axes = np.linalg.eigh(scale[:, None] * form * scale)
             turned = (scale[:, None] * axes) / np.sqrt(np.maximum(np.abs(values), 1.0 / most.max()))
-            error = float(np.linalg.norm(turned.T @ remains @ turned, 2) / least[starts > 0.0].min())
+            left[...] = right[part] - residual[part] - self.precision[:, disease] * solution[part]
+            rounded = _ROUNDED * (solution[part] @ left.T).get()
+            error = float(np.linalg.norm(turned.T @ remains @ turned, 2) / least[starts > 0.0].min() + np.linalg.norm(turned.T @ rounded @ turned, 2))
             seen = np.abs(values) > np.finfo(np.float32).eps * np.abs(values).max()
             found.append(InverseForm(form, error, int(np.count_nonzero(seen)), int(products.max()), int(np.count_nonzero(values[seen] < 0.0))))
         return found

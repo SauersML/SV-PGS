@@ -1,20 +1,18 @@
 """Genotypes that stay on one card, multiplied there and back with many columns at once (``cuda/genotypes.cu``)."""
 from __future__ import annotations
 
-import weakref
+import math
 from copy import copy
 from dataclasses import dataclass
 from typing import Any, Sequence
 
 import numpy as np
 
-from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.cuda import kernel
-from sv_pgs.device_plan import _current_device
-from sv_pgs.memory_broker import HOST, current_broker, device_pool, to_host
+from sv_pgs.memory_broker import to_host
+from sv_pgs.packed_codes import GROUP
+from sv_pgs.packed_genotypes import PackedGenotypes
 
-GROUP = 512
-"""The people who share a row of words: every array of people is padded to whole groups."""
 _CHUNK = 8_192
 _THREADS = 256
 _HALF, _SINGLE = 2, 0
@@ -22,90 +20,44 @@ _HALF, _SINGLE = 2, 0
 _SINGLE_SUMS = 74
 """``cublasComputeType_t`` of float32 sums: of float16 factors, on the tensor cores."""
 _VALUES, _SQUARES, _SQUARES_LOW = 0, 1, 2
-"""What a decoder writes into the tile (``genotypes.cu``)."""
+"""What ``decode`` writes into the tile (``genotypes.cu``)."""
 _COARSELY, _FINELY, _BRIEFLY = 0, 1, 2
 """How a product's other factor is cut there: in two pieces of 11 bits, whole numbers or each value's own digits, or in one piece."""
 _OF_SQUARES, _OF_MEANS, _OF_COVARIATES = 0, 1, 2
 """The parts of a predictor's variance (``spread.cu``)."""
 
 
-@dataclass(eq=False)
+@dataclass(frozen=True, eq=False)
 class CardBlock:
-    """Records ``first`` to ``last``, block ``number``. ``packed`` holds the whole genotypes' words at 2 bits and then the others' codes at 8, as
-    bytes: on the card, or ``away`` in the host's page-locked memory. Beside them the rows of either in the tile and their shifts, and every
-    record's mean and scale in the tile's units."""
+    """Records ``first`` to ``last``, block ``number``, in the ``parts`` of ``CardGenotypes``' list that lie in one packed piece each. ``dosages``: one of them has a
+    code that is no whole genotype. ``means`` and ``scales`` are the records', in the tile's units."""
 
     number: int
     first: int
     last: int
-    packed: Any
-    word_rows: Any
-    word_shifts: Any
-    code_rows: Any
-    code_shifts: Any
+    parts: range
+    dosages: bool
     means: Any
     scales: Any
-    lease: Any = None
-
-    @property
-    def away(self) -> bool:
-        return isinstance(self.packed, np.ndarray)
-
-    def stay(self) -> None:
-        """The ledger may send the block to the host's memory from now on, and does so at once if it finds no room."""
-        broker, pool = current_broker(), device_pool(self.packed.device.id)
-        if broker is None or pool not in broker.capacities:
-            return
-        # The ledger must not keep a block that nobody else holds.
-        held = weakref.ref(self)
-        self.lease = broker.admit(pool, self.packed.nbytes, "a block of genotypes", lambda: held().leave(), allocated=True)
-        if self.lease is None:
-            self.leave()
-        else:
-            self.lease.release_with(self)
-
-    def leave(self) -> None:
-        broker, size = current_broker(), int(self.packed.nbytes)
-        lease = None if broker is None else broker.reserve(HOST, size, "a block of genotypes that waits for the card")
-        packed = np.frombuffer(_try_import_cupy().cuda.alloc_pinned_memory(size), dtype=np.uint8, count=size)
-        self.packed.get(out=packed)
-        self.packed, self.lease = packed, lease
-        if lease is not None:
-            lease.release_with(self)
-
-    def come_back(self) -> None:
-        self.packed, lease = _try_import_cupy().asarray(self.packed), self.lease
-        if lease is not None:
-            lease.release()
-        self.stay()
 
 
 class Group:
     """Blocks that follow each other and are multiplied as one: each begins in the tile at its place of ``starts``, on the card ``places``. Its records
     ``own`` stand for the ``variants``, as they are or negated (``signs``); the rest repeat a variant that another record stands for."""
 
-    def __init__(self, cupy: Any, blocks: Sequence[CardBlock], own: np.ndarray, variants: np.ndarray, signs: np.ndarray) -> None:
+    def __init__(self, cupy: Any, blocks: Sequence[CardBlock], means: Any, scales: Any, own: np.ndarray, variants: np.ndarray, signs: np.ndarray) -> None:
         self.blocks, self.first, self.last = blocks, blocks[0].first, blocks[-1].last
         self.starts = [block.first - self.first for block in blocks] + [self.last - self.first]
         self.places = cupy.asarray(self.starts, dtype=np.int32)
-        self.means, self.scales = (cupy.concatenate([getattr(block, name) for block in blocks]) for name in ("means", "scales"))
+        self.means, self.scales = means, scales
         self.own, self.variants, self.signs = cupy.asarray(own), cupy.asarray(variants), cupy.asarray(signs, dtype=np.float64)
-        self.dosages = any(block.code_rows.size for block in blocks)
+        self.dosages = any(block.dosages for block in blocks)
 
 
 def far_apart(blocks: int, beside: int) -> list[range]:
     """The blocks of each group, at most ``beside``, as far from each other as they can be."""
     apart = -(-blocks // beside)
     return [range(group, blocks, apart) for group in range(apart)]
-
-
-@dataclass(eq=False)
-class _Berth:
-    """Room on the card for one block that is away: which one is in it, or on its way, and the event of its arrival."""
-
-    room: Any
-    block: CardBlock | None = None
-    arrived: Any = None
 
 
 class People:
@@ -140,13 +92,15 @@ class People:
 class CardGenotypes:
     """The blocks of one card and the arrays every product shares, laid out once: ``tile``, of ``width`` records, holds the block or group that is open.
 
-    Of ``people``, the ``counted`` in whole groups, those past the last weigh nothing: every array of people has 0 for them."""
+    The genotypes are the ``packed`` ones, whose records have the ``means`` and ``scales``, in codes. Of ``people``, the ``counted`` in whole groups, those past
+    the last weigh nothing: every array of people has 0 for them."""
 
-    def __init__(self, cupy: Any, counted: int, width: int, columns: int) -> None:
-        self.cupy, self.counted, self.people, self.blocks = cupy, counted, -(-counted // GROUP) * GROUP, []
+    def __init__(self, cupy: Any, counted: int, packed: PackedGenotypes, means: Any, scales: Any, width: int, columns: int) -> None:
+        self.cupy, self.counted, self.people = cupy, counted, -(-counted // GROUP) * GROUP
+        self.packed, self._means, self._scales = packed, to_host(means), to_host(scales)
         self.tile, self.columns = cupy.empty((width, self.people), dtype=np.float16), 0
+        self.blocks: list[CardBlock] = []
         self.groups: list[Group] = []
-        self._berths: list[_Berth] = []
         self.widen(columns)
 
     def widen(self, columns: int) -> None:
@@ -160,72 +114,36 @@ class CardGenotypes:
         self.sums = cupy.zeros(max(2 * columns * longest, width * width), dtype=np.float32)
         self.moved_peaks, self.centres = cupy.empty(2 * columns, dtype=np.float32), cupy.empty(2 * columns)
 
-    def load(self, first: int, codes: Any, means: Any, scales: Any) -> None:
-        """The next block: the counted people's int8 codes [record][person], and the records' means and scales in codes, on the host."""
-        cupy, records, row_words = self.cupy, codes.shape[0], self.people // 16
-        # The usual genotype is 0: of three equally spaced ones, the one nearest to the mean. The people past the last have it, too.
-        shifts = -np.rint(means / 127.0).astype(np.int32)
-        placed = cupy.asarray(shifts)
-        padded = cupy.empty((records, self.people), dtype=np.int8)
-        padded[:, : self.counted] = cupy.asarray(codes)
-        padded[:, self.counted :] = -127 * placed[:, None]
-        words, dosage = cupy.empty((records, row_words), dtype=np.uint32), cupy.zeros(records, dtype=np.int32)
-        kernel("genotypes", "pack", COVARIATES=1)((-(-words.size // _THREADS),), (_THREADS,), (padded, words, dosage, np.int64(words.size), np.int32(row_words)))
-        kept = dosage.get() != 0
-        whole, others = (cupy.asarray(np.flatnonzero(rows), dtype=np.int32) for rows in (~kept, kept))
-        unit = np.where(kept, 128.0, 127.0)
-        packed = cupy.concatenate([words[whole].ravel().view(np.uint8), padded[others].ravel().view(np.uint8)])
-        self.blocks.append(CardBlock(
-            len(self.blocks), first, first + records, packed, whole, placed[whole], others, placed[others], cupy.asarray((means + 127.0 * shifts) / unit, dtype=np.float32),
-            cupy.asarray(scales / unit, dtype=np.float32),
-        ))
-        self.blocks[-1].stay()
-
-    def arrange(self, beside: Sequence[int], variants: np.ndarray, signs: np.ndarray) -> None:
-        """The blocks in the order of their records, in whichever they were loaded, and in groups of ``beside`` blocks. Record i is number ``variants`` [i]
-        of the variants that ``images`` goes over, or its negation where ``signs`` [i] is -1."""
-        self.blocks.sort(key=lambda block: block.first)
-        for number, block in enumerate(self.blocks):
-            block.number = number
+    def arrange(self, groups: Sequence[Sequence[int]], variants: np.ndarray, signs: np.ndarray) -> None:
+        """Lay out the records in blocks of so many each, by the ``groups`` that are multiplied as one. Record i is number ``variants`` [i] of the packed ones,
+        or its negation where ``signs`` [i] is -1."""
+        cupy, packed = self.cupy, self.packed
+        ends = np.cumsum([0, *(count for group in groups for count in group)])
+        block, piece = np.repeat(np.arange(ends.size - 1), np.diff(ends)), np.searchsorted(packed.starts, variants, side="right") - 1
+        means, dosage = signs * self._means[variants], packed.fractions[variants] > 0
+        # The usual genotype is 0 in the tile: of three equally spaced ones, the one nearest to the mean.
+        shifts, unit = -np.rint(means / 127.0), np.where(dosage, 128.0, 127.0)
+        order = np.lexsort((variants, piece, block))
+        self._records, self._rows, self._ways = (
+            cupy.asarray(values[order], dtype=np.int32)
+            for values in (variants - packed.starts[piece], np.arange(variants.size) - ends[block], 4 * (shifts + 1) + 2 * (signs < 0) + dosage)
+        )
+        begins = np.flatnonzero((np.diff(block, prepend=-1) != 0) | (np.diff(piece[order], prepend=-1) != 0))
+        self._parts = [(int(piece[order[start]]), slice(start, stop)) for start, stop in zip(begins.tolist(), [*begins[1:].tolist(), variants.size])]
+        parts = np.searchsorted(begins, ends).tolist()
+        in_tile = [cupy.asarray(values, dtype=np.float32) for values in ((means + 127.0 * shifts) / unit, self._scales[variants] / unit)]
+        self.blocks = [
+            CardBlock(number, first, last, range(*parts[number : number + 2]), bool(dosage[first:last].any()), *(values[first:last] for values in in_tile))
+            for number, (first, last) in enumerate(zip(ends[:-1].tolist(), ends[1:].tolist()))
+        ]
         stands = np.zeros(variants.size, dtype=bool)
         stands[np.unique(variants, return_index=True)[1]] = True
-        ends = np.cumsum([0, *beside])
-        self.groups = []
-        for start, stop in zip(ends[:-1], ends[1:]):
-            blocks = self.blocks[start:stop]
-            own = blocks[0].first + np.flatnonzero(stands[blocks[0].first : blocks[-1].last])
-            self.groups.append(Group(self.cupy, blocks, own - blocks[0].first, variants[own], signs[own]))
-
-    def recall(self) -> None:
-        """The blocks that are away come back where the card has room again without sending another one off."""
-        broker, pool = current_broker(), device_pool(_current_device(self.cupy))
-        for block in self.blocks:
-            if block.away and broker is not None and pool in broker.capacities:
-                if not broker.admits(pool, block.packed.nbytes):
-                    return
-                if self._berths:
-                    self._sender.synchronize()
-                block.come_back()
-
-    def _brought(self, block: CardBlock) -> Any:
-        """The packed genotypes of a block that is away, on the card. They were sent while the block before was worked on, and the next one's set off."""
-        cupy = self.cupy
-        if not self._berths:
-            self._sender = cupy.cuda.Stream(non_blocking=True)
-            self._berths = [_Berth(cupy.empty(max(other.packed.nbytes for other in self.blocks), dtype=np.uint8)) for _berth in range(2)]
-        berth = next((berth for berth in self._berths if berth.block is block), None) or self._send(block, self._berths[0])
-        cupy.cuda.get_current_stream().wait_event(berth.arrived)
-        following = self.blocks[(block.number + 1) % len(self.blocks)]
-        if following.away and all(other.block is not following for other in self._berths):
-            self._send(following, next(other for other in self._berths if other is not berth))
-        return berth.room[: block.packed.nbytes]
-
-    def _send(self, block: CardBlock, berth: _Berth) -> _Berth:
-        # What still reads the block that was there goes first.
-        self._sender.wait_event(self.cupy.cuda.get_current_stream().record())
-        berth.room.data.copy_from_host_async(block.packed.ctypes.data, block.packed.nbytes, self._sender)
-        berth.block, berth.arrived = block, self._sender.record()
-        return berth
+        self.groups, count = [], 0
+        for group in groups:
+            blocks, count = self.blocks[count : count + len(group)], count + len(group)
+            here = slice(blocks[0].first, blocks[-1].last)
+            own = np.flatnonzero(stands[here])
+            self.groups.append(Group(cupy, blocks, *(values[here] for values in in_tile), own, variants[here][own], signs[here][own]))
 
     def open_group(self, group: Group, what: int = _VALUES) -> None:
         for block, start in zip(group.blocks, group.starts):
@@ -233,13 +151,15 @@ class CardGenotypes:
 
     def open(self, block: CardBlock, what: int = _VALUES, start: int = 0) -> None:
         """``block`` into the tile from row ``start`` on: its values, or a part of their squares."""
-        packed, whole = self._brought(block) if block.away else block.packed, block.word_rows.size * (self.people // 4)
-        for name, codes, rows, shifts, wide in (
-            ("decode_whole", packed[:whole], block.word_rows, block.word_shifts, 16), ("decode_bytes", packed[whole:], block.code_rows, block.code_shifts, 4),
-        ):
-            count, row = rows.size * (self.people // wide), self.people // wide
-            if count:
-                kernel("genotypes", name, COVARIATES=1)((-(-count // _THREADS),), (_THREADS,), (codes, rows, shifts, self.tile[start:], np.int64(count), np.int32(row), np.int32(what)))
+        for part in block.parts:
+            piece, here = self._parts[part]
+            places = self.packed.brought(piece, self._parts[(part + 1) % len(self._parts)][0])
+            words = math.prod(places.words.shape[1:])
+            count = (here.stop - here.start) * words
+            kernel("genotypes", "decode", COVARIATES=1)((-(-count // _THREADS),), (_THREADS,), (
+                places.words, places.ahead, places.first, places.others, self._records[here], self._rows[here], self._ways[here], self.tile[start:],
+                np.int64(count), np.int32(words), np.int32(self.counted), np.int32(what),
+            ))
 
     def _product(self, right: Any, columns: int, records: int, back: bool) -> None:
         """sums [column][.] = right [column][.] times the open block, over the people (``back``) or over the records, both in float16."""
