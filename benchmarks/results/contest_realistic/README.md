@@ -21,7 +21,7 @@ traits have both numbers as published, on a whole chromosome, so that every tool
 | `real_disease_binary_10` | 0.05 | 0.061 | 151 | a common disease, 10% cases in 100,000 people |
 | `real_few_cases_binary_1` | 0.013 | 0.034 | 39 | a disease with 1% cases in 500,000 people |
 
-  For a yes/no trait the heritability is that of the zeros and ones. The numbers come from Zeng et al. (2021), Zhang et al. (2018, 2020), O'Connor et al. (2019) and Prive et al. (2023). The last
+  All records together explain 0.70%, 1.91%, 0.69% and 1.84% of the trait's variance, or of the liability's. For a yes/no trait the signal in the table is that of the zeros and ones. The numbers come from Zeng et al. (2021), Zhang et al. (2018, 2020), O'Connor et al. (2019) and Prive et al. (2023). The last
   trait has 1,000 cases in training and the signal that five times as many would give.
 - **Effects:** every record acts with the same chance, SVs and rare ones included. A record's variance per allele goes with [2p(1 - p)]^-0.5. No annotation says anything about the effects, so SV-PGS
   can't gain from the ones it reads.
@@ -38,13 +38,13 @@ traits have both numbers as published, on a whole chromosome, so that every tool
 ## Named beforehand
 
 For each kind of trait one tool: the highest mean `r2` in the kinds of `contest_sizes` with 10,000 people that lie nearest by both numbers. That stretch has 519 independent pieces, so its trait with few
-acting variants has 0.04 acting records a piece, and the one with many has 8. Fixed before a fit of these seeds was read, and for the two rows at heritability 0.008 before that table was read:
+acting variants has 0.04 acting records a piece, and the one with many has 8. The rule was written before the table at heritability 0.008 was read, and the tools before a fit of these seeds was:
 
 | Trait | Nearest in `contest_sizes` | Their acting and signal a piece | Tool |
 |---|---|---|---|
-| `real_measured` | `sparse`, 0.008 | 0.04 and 0.12 | open until that table is read |
+| `real_measured` | `sparse`, 0.008 | 0.04 and 0.12 | LDpred2 |
 | `real_most_polygenic` | mean of `sparse` and `infinitesimal`, 0.05 | 0.04 and 8; 0.76 | elastic net |
-| `real_disease_binary_10` | `sparse_binary_50`, 0.008 | 0.04 and 0.08 | open until that table is read |
+| `real_disease_binary_10` | `sparse_binary_50`, 0.008 | 0.04 and 0.08 | MegaPRS |
 | `real_few_cases_binary_1` | `sparse_binary_1`, 0.05 | 0.04 and 0.05 | logistic ridge regression |
 
 `named.tsv` holds the four. The best run per trait picked afterwards is shown too; that favours the tools. The bar uses neither.
