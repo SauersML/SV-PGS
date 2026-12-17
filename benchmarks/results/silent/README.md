@@ -1,6 +1,6 @@
 # Does SV-PGS return nothing where ridge regression finds something?
 
-A small fixed test of one fault. It takes a few minutes and says whether a change repairs it, and what the repair costs.
+A small fixed test of one fault. It says whether a change repairs it, and what the repair costs.
 
 ## The traits
 
@@ -40,4 +40,4 @@ uv run python -m benchmarks.contest prepare --source FOLDER/wide --training 1000
 uv run --with h5py --with msprime python -m benchmarks.silent --cohort FOLDER/size10000 --out FOLDER/silent --commit COMMIT --workers 8
 ```
 
-The last line alone is the test once the cohort is there. Use a new `--out` for each commit: what is done there is skipped.
+The last line alone is the test once the cohort is there. It took 64 minutes on 16 cores for a version of 17 December 2026; with `--short` it fits only the 8 silent traits that count and 8 beside them. Use a new `--out` for each commit: what is done there is skipped.
