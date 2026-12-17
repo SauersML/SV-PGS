@@ -370,7 +370,7 @@ def rows(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) 
             row = run | {"scenario": scenario, "heritability": heritability, "seed": seed, "trained": "all", "people": int(training.sum()), "records": records, "variants": variants,
                          "method": path.stem, "scored": "all", "r2": run.get("genetic_r2"), "slope": run.get("calibration_slope"), "tested": int((~training).sum()), "trait_r2": run.get("r2"),
                          "cases": int(outcome.sum()) if compare_commits.kind_of(outcome) == "binary" else None, "log_loss": -run["log_density"] if "log_density" in run and "auc" in run else None,
-                         "tool": TOOLS[path.stem], "note": None if not reason else "stopped at the time limit" if "did not finish in" in reason else f"failed: {reason.splitlines()[-1]}"}
+                         "tool": TOOLS.get(path.stem, "this repository"), "note": None if not reason else "stopped at the time limit" if "did not finish in" in reason else f"failed: {reason.splitlines()[-1]}"}
             lines.append("\t".join(cell(row.get(column)) for column in COLUMNS))
     return "\n".join(lines)
 
