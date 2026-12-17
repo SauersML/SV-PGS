@@ -28,7 +28,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET, int8_products
 from sv_pgs.shared_codes import SharedCodes
 from sv_pgs.shared_rows import SharedRows
-from sv_pgs.memory_broker import grantable
+from sv_pgs.memory_broker import grantable, to_host
 
 DIGIT_BITS = 7
 """Each operand digit covers 7 bits: balanced digits lie in [-64, 63], safely inside int8."""
@@ -280,6 +280,13 @@ class SampleOperand:
         self.nbytes = int(column_sums.nbytes) + sum(int(digits.nbytes) + int(scale.nbytes) for _, _, digits, scale in chunks)
 
 
+def random_rows(generator: np.random.Generator, tile: Any, columns: int) -> np.ndarray:
+    """Standard normal numbers for each of a tile's records [records, columns]. They change their sign with the allele a record
+    counts, as its codes do about their mean, so that a fit is the same whichever allele that is."""
+    means = to_host(tile.means)
+    return np.where(means > 0.0, -1.0, 1.0)[:, None] * generator.standard_normal((means.shape[0], columns))
+
+
 class CodeBlockTile:
     """``X_b = (S - mean) / scale`` of one LD block from its int8 codes [p_b, n] on ``array_module``'s device; ``means`` and
     ``scales`` are per variant in signed-code units. The codes are held zero-padded to ``INT8_GEMM_ALIGNMENT`` on both axes; every
@@ -341,6 +348,19 @@ class CodeBlockTile:
         if array_module is np:
             shared = SharedCodes.of(aligned_codes[:variant_count, :sample_count])
             self._host = SharedRows(shared, np.arange(variant_count), self._means, self._scales)
+
+    def part(self, start: int, stop: int) -> CodeBlockTile:
+        """The tile of the variants ``start`` to ``stop``, on the same codes: both are multiples of ``INT8_GEMM_ALIGNMENT``, or ``stop`` the last."""
+        if self._host is not None:
+            return self.from_rows(self._host.packed, self._host.place[start:stop], self._means[start:stop], self._scales[start:stop])
+        if start % INT8_GEMM_ALIGNMENT or stop % INT8_GEMM_ALIGNMENT and stop != self._variant_count:
+            raise ValueError(f"a part of a tile begins and ends at a multiple of {INT8_GEMM_ALIGNMENT} variants")
+        tile = type(self).__new__(type(self))
+        tile._hold(
+            self._codes[start : start + _aligned(stop - start)], stop - start, self._sample_count, self._means[start:stop], self._scales[start:stop],
+            self._scale_spread, self._array_module, self._workspace_bytes,
+        )
+        return tile
 
     @property
     def variant_count(self) -> int:

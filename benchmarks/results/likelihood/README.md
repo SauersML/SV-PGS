@@ -1,8 +1,17 @@
 # Should a disease be fitted with the yes/no likelihood, or as if 0 and 1 were measurements?
 
-**No result yet. This page fixes the question, the rule and the expectation before the first fit.**
+**The yes/no likelihood, so far. The biobank template uses it. This is the first run, before the repair of V, with 5, 10 and 20 % cases; 1 and 2 % are still running, and the second run checks it.**
 
-The biobank template fits diseases with `disease_likelihood = gaussian_working`, a linear model of zeros and ones. `bernoulli` is the yes/no likelihood.
+| Cases | r2 yes/no | r2 numbers | difference [95 %] | log loss saved, difference in millionths [95 %] | AUC over the covariates, yes/no | numbers | seconds, yes/no | numbers |
+|---|---|---|---|---|---|---|---|---|
+| 5 % | .210 | .158 | +.051 [+.018, +.085] | +3,899 [+3,064, +4,735] | +.0117 | +.0040 | 91 | 60 |
+| 10 % | .305 | .291 | +.015 [-.001, +.030] | +2,699 [+2,140, +3,259] | +.0148 | +.0115 | 49 | 40 |
+| 20 % | .427 | .432 | -.005 [-.013, +.002] | +715 [+505, +924] | +.0178 | +.0174 | 98 | 72 |
+
+48 traits a row, each fitted both ways. All 288 fits end with a score, and none of them converged. Most of the difference in log loss comes from the traits whose covariates predict the disease; with
+covariates that say nothing it is +300 at 5 %, +206 at 10 % and -24 at 20 %. The rule, the expectation and the reasons below were written before the first fit.
+
+`disease_likelihood = gaussian_working` fits a disease with a linear model of zeros and ones, `bernoulli` with the yes/no likelihood.
 One of them becomes the setting for every disease, and the other goes away.
 
 ## The traits
@@ -43,7 +52,7 @@ The decision is made on the second run. The first is marked "before the repair o
   are exactly the same.
 - **The coefficients mean different things:** a log odds ratio with the yes/no likelihood, a change in the share of cases otherwise. Each row of the effects table names its scale (`effect_scale`).
 
-## Why the template has its present setting
+## Why the template had the linear model before
 
 It was chosen for cost in October, against an older form of the yes/no likelihood that no longer exists. The commit says itself that its scores still had to be checked.
 

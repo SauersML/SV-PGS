@@ -5,6 +5,7 @@ import warnings
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from benchmarks import failures
@@ -30,6 +31,34 @@ def _check(seeds: range, workers: int, tmp_path: Path) -> None:
 
 def test_a_few_strange_data_sets_end_well(tmp_path: Path) -> None:
     _check(range(8), 1, tmp_path)
+
+
+def test_a_score_does_not_depend_on_the_outcomes_unit_or_a_constant_covariate(tmp_path: Path) -> None:
+    """One record explains a fifth of the trait of 140 people. The search starts without effects, where only rounding tells one place from
+    another, so whatever changes the last digits there decides which way it goes. It has to find the record every time."""
+    from sv_pgs.dosage_store import DosageStore
+    from tests.budgets import cpu_budget
+    from tests.stores import write_store
+
+    found = {}
+    for constant in (False, True):
+        for unit in (1e-9, 1.0, 1e9):
+            rng = np.random.default_rng(309)
+            data = failures.Data(
+                rng=rng, people=140, dosage=failures.linked_dosages(rng, 140 + failures.SCORED, 300), covariates=rng.normal(size=(140 + failures.SCORED, 1)),
+                genetic=np.empty(0), targets=np.empty(0), kinds=["quantitative"], training=(np.arange(140 + failures.SCORED) < 140)[:, None], heritability=0.2, causal=1,
+            )
+            genetic, value = failures.trait(data, "quantitative")
+            data.genetic, data.targets = genetic[:, None], unit * value[:, None]
+            if constant:
+                data.covariates = np.column_stack([data.covariates, np.ones(data.covariates.shape[0])])
+            folder = tmp_path / f"{constant}{unit}"
+            folder.mkdir()
+            write_store(folder / "store", [{"chr22": data.dosage.T}])
+            (row,) = failures.attempt(data, DosageStore.open(folder / "store"), cpu_budget(data.memory, 1), folder / "fit")
+            assert row["outcome"] == "score", row
+            found[constant, unit] = row["r2"]
+    assert min(found.values()) > 0.9 and max(found.values()) - min(found.values()) < 0.01, found
 
 
 @pytest.mark.slow

@@ -23,8 +23,12 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+from numba import njit, prange
 import pandas as pd
+from scipy import optimize
+from scipy.special import logsumexp
 
+from benchmarks import gibbs
 from benchmarks.prior_study.arms import Cohort, accuracy, assess, fit_arm, provenance, replaced
 from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
 from benchmarks.prior_study.cohort import MINIMUM_DONOR_COUNT, draw_donors, read_founders, record_fields, table_rows
@@ -45,6 +49,11 @@ LAWS = {"share": 1.0, "share, SVs tenfold": 10.0, "size": 1.0}
 """Whether function raises the share of variants with an effect or the size of their effects, and the variance that an SV has for
 each element, over that of a small variant."""
 PRIORS = ("true", "annotations", "classes", "one", "size, true", "size, annotations", "size in classes, true", "size in classes, annotations")
+DENSITIES = ("density, none", "density, true", "density, annotations")
+"""Priors in the package's own form: each of the two classes has a density of the log variance, which annotations shift."""
+LATTICE = np.arange(-12.0, 6.5, 0.5)
+POINTS = 48
+"""The nodes of such a density, in log variance from that of a small variant with an effect. At the lowest one an effect moves no score."""
 CASES = {"quantitative": None, "cases_2": 0.02, "cases_10": 0.1, "cases_50": 0.5}
 """The share of cases of each kind of trait: 200, 1,000 and 5,000 of 10,000 people."""
 FEW = ("gene_change", "conservation", "promoters")
@@ -152,8 +161,8 @@ def fitted_mean(design: np.ndarray, values: np.ndarray) -> np.ndarray:
 def priors(share: np.ndarray, size: np.ndarray, structural: np.ndarray, annotations: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Each prior's probability of an effect and its variance: the truth, its best approximation by a function of the annotations,
     and what the SVs and the small variants have on average; then ``one`` for all records. ``size`` takes only the variances
-    from the truth or from the annotations, which is all that an annotation can say in the package. The probability is then that
-    of ``one``, or, ``in classes``, the averages of the SVs and of the small variants, which a class of their own can learn."""
+    from the truth or from the annotations. The probability is then that of ``one``, or, ``in classes``, the averages of the SVs
+    and of the small variants."""
     classes = structural.astype(np.int64)
     of_class = np.eye(2)[classes]
     design = np.column_stack([of_class, annotation_design(annotations, LEGENDS, class_index=classes).design])
@@ -166,6 +175,71 @@ def priors(share: np.ndarray, size: np.ndarray, structural: np.ndarray, annotati
     for name in ("true", "annotations"):
         result[f"size in classes, {name}"] = averages, result[name][0] * result[name][1] / averages
     return result
+
+
+@njit(parallel=True, cache=True)
+def _likelihood(log_density: np.ndarray, shift: np.ndarray, square: np.ndarray, weight: np.ndarray, error: np.ndarray, nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """For every record: the expected log likelihood of its estimate, the expected weight of every node, and the slope in its own log variance.
+    ``log_density``: a record's line for its class. ``square``, ``weight``: the estimate's squares and their chance under the truth."""
+    records, count = square.shape[0], nodes.size
+    value, by_node, slope = np.zeros(records), np.zeros((records, count)), np.zeros(records)
+    for record in prange(records):
+        own = np.exp(np.minimum(nodes + shift[record], 700.0))
+        whole, term = own + error[record], np.empty(count)
+        level = log_density[record] - 0.5 * np.log(whole)
+        for point in range(square.shape[1]):
+            for node in range(count):
+                term[node] = level[node] - 0.5 * square[record, point] / whole[node]
+            largest = term.max()
+            term = np.exp(term - largest)
+            total = term.sum()
+            value[record] += weight[record, point] * (largest + np.log(total))
+            for node in range(count):
+                part = weight[record, point] * term[node] / total
+                by_node[record, node] += part
+                slope[record] += 0.5 * part * own[node] / whole[node] * (square[record, point] / whole[node] - 1.0)
+    return value, by_node, slope
+
+
+def shifted_density(design: np.ndarray, classes: np.ndarray, share: np.ndarray, variance: np.ndarray, usual: np.ndarray, error: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The prior in the package's form that is nearest to the truth: each class's log density on ``LATTICE`` and each record's variance
+    at every node. Nearest is where one estimate of each record's effect, with the variance ``error``, is expected to be likeliest.
+    ``usual``: each record's variance where the lattice is zero and the design shifts nothing."""
+    groups, columns, records = classes.max() + 1, design.shape[1], share.size
+    # The estimate is noise's hyperbolic sine of an even grid: close together where only noise is, and far enough out for the largest effects.
+    ratio = 1.0 + variance / error
+    step = np.arcsinh(8.0 * np.sqrt(ratio)) / (POINTS - 1)
+    grid = step[:, None] * np.arange(POINTS)
+    square = np.square(np.sinh(grid))
+    chance = (1.0 - share)[:, None] * np.exp(-0.5 * square) + (share / np.sqrt(ratio))[:, None] * np.exp(-0.5 * square / ratio[:, None])
+    weight = 2.0 * step[:, None] * np.cosh(grid) * chance / np.sqrt(2.0 * np.pi)
+    weight[:, 0] *= 0.5
+    square *= error[:, None]
+    flat = 1e-6 * records
+
+    def loss(at: np.ndarray) -> tuple[float, np.ndarray]:
+        density, shift = at[: groups * LATTICE.size].reshape(groups, -1), at[groups * LATTICE.size :]
+        log_density = density - logsumexp(density, axis=1, keepdims=True)
+        value, by_node, slope = _likelihood(log_density[classes], np.log(usual) + design @ shift, square, weight, error, LATTICE)
+        held = np.array([by_node[classes == group].sum(axis=0) for group in range(groups)])
+        gradient = np.concatenate([(held - held.sum(axis=1, keepdims=True) * np.exp(log_density)).ravel(), design.T @ slope])
+        return float(-value.sum() + 0.5 * flat * at @ at / at.size), -gradient + flat * at / at.size
+
+    level = np.log(np.maximum(np.array([np.average(share, weights=classes == group) for group in range(groups)]), 1e-12))
+    best = None
+    for part in (0.0, 1.0) if columns else (0.0,):  # from no shift, and from the whole difference in expected variance
+        start = np.zeros(groups * LATTICE.size + columns)
+        start[: groups * LATTICE.size] = (level[:, None] - 0.5 * np.square(LATTICE)).ravel()
+        start[: groups * LATTICE.size : LATTICE.size] = 0.0
+        if columns:
+            expected = np.log(share * variance / usual)
+            start[groups * LATTICE.size :] = part * np.linalg.lstsq(design, expected - np.array([expected[classes == group].mean() for group in range(groups)])[classes], rcond=None)[0]
+        found = optimize.minimize(loss, start, jac=True, method="L-BFGS-B", options={"maxiter": 5_000, "maxfun": 6_000, "ftol": 1e-13, "gtol": 1e-6 * records, "maxcor": 30})
+        print(f"nearest density from {part:g} of the shift: {-found.fun / records:.7f} a record after {found.nfev} evaluations, largest slope {np.abs(found.jac).max():.2g}, {found.message}", flush=True)
+        if best is None or found.fun < best.fun:
+            best = found
+    density = best.x[: groups * LATTICE.size].reshape(groups, -1)
+    return density - logsumexp(density, axis=1, keepdims=True), usual[:, None] * np.exp(LATTICE + (design @ best.x[groups * LATTICE.size :])[:, None])
 
 
 def describe(args: argparse.Namespace) -> None:
@@ -217,7 +291,7 @@ def limit(args: argparse.Namespace) -> None:
     structural, alleles = cohort.variants["cls"] == SV, all_counts(cohort)
     frequency, (_mean, spread) = cohort.table["frequency"], spread_of(alleles, ~samples["is_test"])
     by_frequency = (2.0 * frequency * (1.0 - frequency)) ** ALPHA
-    traits, known = [], {}
+    traits, known, truths = [], {}, {}
     for name in args.laws:
         share, size = law(counts, structural, name)
         known[name] = {}
@@ -225,13 +299,31 @@ def limit(args: argparse.Namespace) -> None:
             variance = variance * by_frequency
             known[name][prior] = probability, variance * args.heritability / np.sum(probability * variance * spread)
         probability, variance = known[name]["true"]
+        truths[name] = share * size
         traits += [(name, seed, drawn(probability, variance, seed)) for seed in range(args.seeds)]
     effects = np.array([one for *_which, one in traits])
     genetic = sum(effects[:, block].astype(np.float32) @ alleles[block].astype(np.float32) for block in blocks(len(alleles)))
     rest = np.array([noise(seed, samples["is_test"].size, args.heritability) for _name, seed, _effects in traits])
     # Europeans alone have no ancestry to adjust for: the intercept, sex, age and batch.
     gram, score = products(alleles[:, cohort.training], (genetic + rest)[:, cohort.training], cohort.covariates[cohort.training][:, : 4 if args.european else None])
-    (bounds, partners), gram = linked(gram), gram.astype(np.float32)
+    (bounds, partners), whole = linked(gram), np.ascontiguousarray(gram, dtype=np.float64)
+    gram, classes, error = gram.astype(np.float32), structural.astype(np.int64), (1.0 - args.heritability) / np.diag(gram)
+
+    def nearest(task: tuple[str, str]) -> tuple[np.ndarray, np.ndarray]:
+        name, prior = task
+        given, legends = {"density, none": ({}, {}), "density, true": ({"expected": np.log(truths[name])}, {}), "density, annotations": (annotations, LEGENDS)}[prior]
+        design = annotation_design(given, legends, class_index=classes).design if given else np.zeros((classes.size, 0))
+        probability, variance = known[name]["true"]
+        usual = by_frequency * np.median((variance / by_frequency)[~structural])
+        return shifted_density(design, classes, probability, variance, usual, error)
+
+    wanted = [(name, prior) for name in args.laws for prior in args.priors if prior in DENSITIES]
+    with ThreadPoolExecutor(args.workers) as pool:
+        for (name, prior), (log_density, variances) in zip(wanted, pool.map(nearest, wanted)):
+            known[name][prior] = log_density, variances
+            for label, members in (("SVs", structural), ("small variants", ~structural)):
+                large = np.exp(log_density[classes[members]]) @ (LATTICE[:, None] >= -2.0)
+                print(f"{name} | {prior} | {label}: {large.mean():.4f} of the density within two of an effect's log variance or above, shifts {np.ptp(np.log(variances[members, 0] / by_frequency[members])):.2f} wide", flush=True)
     held, group = alleles[:, cohort.test].astype(np.float32), samples["group"][cohort.test]
     covariates = cohort.covariates[cohort.test]
     print("products done", flush=True)
@@ -239,8 +331,12 @@ def limit(args: argparse.Namespace) -> None:
     def one(task: tuple[int, str]) -> list[dict]:
         index, prior = task
         name, seed, true = traits[index]
-        probability, variance = known[name][prior]
-        mean, *_ = posterior_mean(gram, score[:, index].copy(), 1.0 - args.heritability, probability, variance, bounds, partners, args.sweeps // 5, args.sweeps, index, ALL_GIVEN)
+        if prior in DENSITIES:
+            log_density, variances = known[name][prior]
+            mean = gibbs.sample(whole, score[:, index], 1.0 - args.heritability, log_density, classes, variances, args.sweeps, index, chains=1).mean[0]
+        else:
+            probability, variance = known[name][prior]
+            mean, *_ = posterior_mean(gram, score[:, index].copy(), 1.0 - args.heritability, probability, variance, bounds, partners, args.sweeps // 5, args.sweeps, index, ALL_GIVEN)
         rows = []
         for part, members in (("all", slice(None)), ("SVs", structural), ("small variants", ~structural)):
             value, said = ((one[members].astype(np.float32) @ held[members]).astype(np.float64) for one in (true, mean))
@@ -386,7 +482,7 @@ def main() -> None:
         step.add_argument("--european", action="store_true", help="train on Europeans only")
     fourth.add_argument("--columns", choices=COLUMNS, required=True)
     fourth.add_argument("--traits", type=Path, nargs="+", required=True, help="folders that draw wrote; a fit that is there already isn't made again")
-    second.add_argument("--priors", nargs="+", choices=PRIORS, default=list(PRIORS))
+    second.add_argument("--priors", nargs="+", choices=(*PRIORS, *DENSITIES), default=[*PRIORS, *DENSITIES])
     second.add_argument("--sweeps", type=int, default=4_000)
     second.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()

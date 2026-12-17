@@ -1,8 +1,13 @@
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import numba
 import numpy as np
 import pytest
 
-from sv_pgs.shared_codes import SharedCodes
+from sv_pgs import shared_rows
+from sv_pgs.shared_codes import GROUP, SharedCodes
 from sv_pgs.shared_rows import SharedRows
 
 VARIANTS, PEOPLE = 1_300, 3_000  # three groups of variants, the last one short, and three blocks of people
@@ -117,9 +122,15 @@ def test_people_in_several_stretches_are_added_in_one_order(monkeypatch):
     np.testing.assert_allclose(image, dense_image, rtol=0, atol=1e-12 * np.abs(dense_image).max())
     np.testing.assert_array_equal(two, image[:, 65:67])
     turns, again = SharedRows._turns, np.zeros((17_000, 70))
-    with monkeypatch.context() as patched:  # as where the scratch has no room for more than a wide tile
-        patched.setattr(SharedRows, "_turns", staticmethod(lambda tiles, rows, _room: turns(tiles, rows, 0)))
-        assert len(shared._turns(shared._tiles(70), 1, left.size)[0]) == 2
+
+    def one_tile_a_turn(products, columns):  # as where the scratch has no room for more
+        for part, stretches, wide, at in turns(products, columns):
+            for tile in range(wide.shape[0]):
+                yield part, stretches, wide[tile : tile + 1], at[tile : tile + 2] - at[tile]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(SharedRows, "_turns", one_tile_a_turn)
+        assert len(list(shared._turns(70))) == 2 * len({part.groups[0] for part, *_turn in turns(shared, 70)})
         shared.accumulate(right, again)
         np.testing.assert_array_equal(shared.back(left), found)
     np.testing.assert_array_equal(again, image)
@@ -129,6 +140,28 @@ def test_people_in_several_stretches_are_added_in_one_order(monkeypatch):
             np.testing.assert_array_equal(shared.back(left), found)
     finally:
         numba.set_num_threads(workers)
+
+
+def test_wide_products_go_in_turns_that_give_every_column_what_it_has_alone(monkeypatch):
+    """With room for one group's sums, few groups and tiles go together: the sums keep to the room, all groups have their turn, and no bit depends on the
+    columns beside one."""
+    rng, columns = np.random.default_rng(14), 300
+    dense, shared = _both(_cohort(0.02, True))
+    room = max(PEOPLE, int(np.diff(shared._part.ahead[shared._part.start]).max()) + GROUP)
+    monkeypatch.setattr(shared_rows, "_ROOM", room)
+    left, right = rng.standard_normal((PEOPLE, columns)), rng.standard_normal((VARIANTS, columns))
+    turns = list(shared._turns(columns))
+    assert sum(part.groups.size for part, _stretches, wide, _at in turns if wide[0, 0] == 0) == shared._part.groups.size < len(turns)
+    assert max(at[-1] for *_turn, at in turns) <= max(PEOPLE * columns, room * shared_rows._WIDTHS[0])
+    assert len(list(shared._turns(3))) == shared._part.groups.size  # the same groups go together, whatever the number of columns
+    back, image, expected, alone = shared.back(left), np.zeros((PEOPLE, columns)), np.zeros((PEOPLE, columns)), np.zeros((PEOPLE, 3))
+    shared.accumulate(right, image)
+    dense.accumulate(right, expected)
+    shared.accumulate(right[:, 200:203], alone)
+    np.testing.assert_allclose(back, dense.back(left), rtol=0, atol=1e-12 * np.abs(back).max())
+    np.testing.assert_allclose(image, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
+    np.testing.assert_array_equal(shared.back(left[:, 200:203]), back[:, 200:203])
+    np.testing.assert_array_equal(alone, image[:, 200:203])
 
 
 def test_products_refuse_a_record_twice_or_outside_the_form():
@@ -155,6 +188,56 @@ def test_the_number_of_workers_changes_no_bit():
             np.testing.assert_array_equal(actual, value)
     finally:
         numba.set_num_threads(workers)
+
+
+def test_products_of_different_sizes_at_once_have_the_bits_they_have_alone():
+    """Several threads multiply with the same genotypes, whose kept room grows meanwhile."""
+    codes, rng, columns = _cohort(0.02, True), np.random.default_rng(15), (1, 3, 8, 16, 40, 64)
+    lefts, rights = ({k: rng.standard_normal((rows, k)) for k in columns} for rows in (PEOPLE, VARIANTS))
+
+    def products(shared, k):
+        image = np.zeros((PEOPLE, k))
+        shared.accumulate(rights[k], image)
+        return shared.back(lefts[k]), image
+
+    expected = {k: products(_both(codes)[1], k) for k in columns}
+    with ThreadPoolExecutor(2 * len(columns)) as pool:
+        for _again in range(20):
+            shared = _both(codes)[1]  # new genotypes: nothing is kept for them yet
+            for k, found in [(k, pool.submit(products, shared, k)) for k in 2 * columns]:
+                for actual, value in zip(found.result(), expected[k]):
+                    np.testing.assert_array_equal(actual, value)
+
+
+class _Interrupted(shared_rows._Kept):
+    """Kept room where other threads run at every look at it. Python rarely lets them in there by itself, but promises nothing."""
+
+    @property
+    def numbers(self):
+        time.sleep(1e-5)
+        return vars(self)["numbers"]
+
+    @numbers.setter
+    def numbers(self, numbers):
+        vars(self)["numbers"] = numbers
+        time.sleep(1e-5)
+
+
+def test_threads_that_ask_at_once_get_the_room_they_ask_for(monkeypatch):
+    monkeypatch.setattr(shared_rows, "_Kept", _Interrupted)
+    codes, threads = SharedCodes.of(_cohort(0.0, False)[:GROUP]), 8
+    together = threading.Barrier(threads)
+
+    def smallest_excess(seed):
+        together.wait()
+        excess = []
+        for size in np.sort(np.random.default_rng(seed).integers(1, 200_000, 300)):  # so that the room grows again and again
+            with shared_rows._scratch(codes, int(size)) as room:
+                excess.append(room.size - size)
+        return min(excess)
+
+    with ThreadPoolExecutor(threads) as pool:
+        assert min(pool.map(smallest_excess, range(threads))) >= 0
 
 
 @pytest.mark.parametrize("others", [1, 3, 8, 15, 63, 99])

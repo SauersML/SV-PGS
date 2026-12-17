@@ -153,6 +153,10 @@ class _PeerTile:
         with _cupy_device_context(self._cupy, self._device_id):
             return self._home(method(*arguments))
 
+    @property
+    def means(self) -> Any:
+        return self._home(self._tile.means)
+
     def sample_operand(self, left: Any, relative_error: float) -> _PeerOperand:
         return _PeerOperand(left, relative_error)
 

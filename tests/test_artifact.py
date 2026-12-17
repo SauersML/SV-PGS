@@ -59,7 +59,7 @@ def _scoring(generator: np.random.Generator, trait_type: TraitType, rows: np.nda
         posterior_draws=normal_law(generator.normal(size=rows.shape[0]), np.ones(rows.shape[0]), _DRAWS),
         alpha=alpha,
         covariate_draws=np.repeat(alpha[:, None], _DRAWS, axis=1),
-        covariate_covariance=np.zeros((alpha.size, alpha.size)),
+        covariate_spread=np.zeros((alpha.size, alpha.size)),
         trait_type=trait_type,
         predictive_intercept_shift=float(generator.normal()) if trait_type == TraitType.BINARY else 0.0,
     )
@@ -126,7 +126,7 @@ def test_a_saved_model_loads_back_exactly(tmp_path: Path, store_root: Path) -> N
     assert loaded.refusals == model.refusals
     np.testing.assert_array_equal(loaded.noise_variance, model.noise_variance)
     for original, restored in zip(model.scoring, loaded.scoring, strict=True):
-        for field_name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance"):
+        for field_name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread"):
             np.testing.assert_array_equal(getattr(restored, field_name), getattr(original, field_name))
         assert restored.predictive_intercept_shift == original.predictive_intercept_shift
     for original, restored in zip(model.hyperparameters, loaded.hyperparameters, strict=True):
@@ -149,7 +149,7 @@ def test_a_draw_law_is_saved_as_its_parameters_and_draws_the_same_numbers(tmp_pa
     law = ProductMixtureDraws(
         class_index=np.zeros(rows, dtype=np.int64), log_scale=generator.normal(-3.0, 0.5, rows), omega=generator.uniform(50.0, 100.0, (2, rows)),
         log_density=np.log(np.full((1, 7), 1.0 / 7.0)), log_variance_grid=np.linspace(-6.0, 2.0, 7),
-        shift=generator.normal(size=(2, rows)), weights=np.array([0.7, 0.3]), key=(11, 12), draw_count=draws,
+        shift=generator.normal(size=(2, rows)), weights=np.array([[0.7, 0.1], [0.3, 0.9]]), place=np.arange(rows) % 2, key=(11, 12), draw_count=draws,
     )
     model = replace(model, scoring=(replace(first, posterior_draws=law), *model.scoring[1:]))
     save_model(tmp_path / "model", model)
@@ -424,7 +424,7 @@ def test_a_model_without_covariates_needs_no_covariate_names(tmp_path: Path, sto
     save_model(tmp_path / "model", replace(
         model, covariate_names=(), covariate_columns=np.zeros((2, 0), dtype=bool),
         scoring=tuple(
-            replace(item, alpha=item.alpha[:1], covariate_draws=item.covariate_draws[:1], covariate_covariance=item.covariate_covariance[:1, :1])
+            replace(item, alpha=item.alpha[:1], covariate_draws=item.covariate_draws[:1], covariate_spread=item.covariate_spread[:1])
             for item in model.scoring
         ),
     ))
@@ -527,6 +527,31 @@ def test_a_converged_fit_that_found_nothing_has_no_variance_of_its_genetic_score
                 assert said == [model.model_names[index]] * nothing
 
 
+def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path, store_root: Path) -> None:
+    model = _model(np.random.default_rng(9), store_root)
+    model = replace(model, certificate={**model.certificate, "outer_criterion_met": np.zeros(2, dtype=bool), "prior_settled": np.array([True, False])}, refusals=())
+    save_model(tmp_path / "model", model)
+    for name, given in (("people", {}), ("cases", {"prevalence": np.array([np.nan, 0.1])})):
+        np.savez(tmp_path / f"{name}.npz", sample_indices=np.arange(_SAMPLES), **given)
+        assert main(["effects", str(tmp_path / "model"), str(store_root), str(tmp_path / f"{name}.npz"), str(tmp_path / f"{name}.tsv")]) == 0
+    header, *lines = [line.split("\t") for line in (tmp_path / "people.tsv").read_text(encoding="utf-8").splitlines()]
+    rows = [dict(zip(header, line, strict=True)) for line in lines]
+    assert {row["status"] for row in rows} == {"experimental, no interval"} and {row["type"] for row in rows} == {"all", "snv"}
+    shares = {row["model"]: row for row in rows if row["quantity"] == "share"}
+    assert [shares[name]["variants"] for name in model.model_names] == ["20", "12"]
+    settled, other = (shares[name] for name in model.model_names)
+    assert (float(settled["estimate"]), settled["note"], other["note"]) == (1.0, "", "the search for the prior did not settle") and not {"low", "high"} & set(header)
+    # Without the share of cases in the population, no effect of a yes/no trait has a size on the liability scale.
+    sized = [{line.split("\t")[0] for line in (tmp_path / f"{name}.tsv").read_text(encoding="utf-8").splitlines() if "\tabove_" in line} for name in ("people", "cases")]
+    assert sized == [{model.model_names[0]}, set(model.model_names)]
+    assert main(["effects", str(tmp_path / "model"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "people.tsv")]) == 1
+    # A fit that found nothing would report the shares of its prior.
+    save_model(tmp_path / "empty", replace(model, certificate={**model.certificate, "effective_effects": np.array([0.0, 1.0])}))
+    assert main(["effects", str(tmp_path / "empty"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "empty.tsv")]) == 0
+    empty = [line.split("\t") for line in (tmp_path / "empty.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[0] + "\t")]
+    assert [line[2:] for line in empty] == [["all", "20", "genetic_variance", "nan", "the fit found no genetic variance it can measure"]]
+
+
 def test_an_overflowing_score_is_refused_by_its_own_error(tmp_path: Path, store_root: Path, capsys) -> None:
     model = _model(np.random.default_rng(6), store_root)
     model = replace(model, scoring=tuple(replace(scoring, alpha=scoring.alpha * 1e200) for scoring in model.scoring))
@@ -555,7 +580,7 @@ def test_prediction_preserves_genetic_covariate_cancellation(store_root: Path) -
             store_rows=np.array([0], dtype=np.int64), signed_means=np.array([mean]), signed_scales=np.array([scale]),
             coefficients=np.zeros(1), posterior_draws=law, alpha=np.zeros(3), trait_type=TraitType.QUANTITATIVE,
             predictive_intercept_shift=0., covariate_draws=np.vstack([np.zeros(4), -beta_draws, np.zeros(4)]),
-            covariate_covariance=np.diag([0.2, 0.3, 0.]),
+            covariate_spread=np.sqrt(np.diag([0.2, 0.3, 0.])),
         )
         model = replace(model, model_names=(model.model_names[0],), scoring=(scoring,), covariate_columns=model.covariate_columns[:1],
                         noise_variance=model.noise_variance[:1], hyperparameters=model.hyperparameters[:1],

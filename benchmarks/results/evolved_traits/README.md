@@ -169,3 +169,66 @@ true relation comes from the 47 other `harsh` regions. Three traits each, 72 in 
 - **No bar**, because the study's bar was missed and gets no successor.
 
 Guesses for the mean r2: main .33, 781b3d2c .37, 9258a8a8 .37, the true relation given .39, the best possible .40, MegaPRS .20 from .5% on and .27 on all.
+
+### What came out
+
+**All three versions were fitted before the repair of V**, the prior's evidence, which can be far too high in each of them. 71 of the 72 traits have every score; five scores of the last one are still to come
+(`fits.tsv`).
+
+| Score | few | some | many | all |
+|---|---|---|---|---|
+| main 6e4ae5e7 | .314 | .165 | .164 | .215 |
+| 781b3d2c | .302 | .173 | .169 | .215 |
+| 9258a8a8 | .297 | .177 | .170 | .215 |
+| main without SVs | .303 | .179 | .169 | .218 |
+| True relation given | .322 | .196 | .184 | .235 |
+| Best possible | .332 | .201 | .182 | .239 |
+| Best possible without frequency | .337 | .199 | .173 | .237 |
+| MegaPRS, variants from .5% on | .235 | .133 | .177 | .182 |
+| MegaPRS, all variants | .299 | .168 | .171 | .213 |
+| LDpred2, from 1% on | .073 | .074 | .079 | .075 |
+| LDpred2, all variants | .167 | .092 | .098 | .120 |
+| Ridge | .030 | .054 | .055 | .046 |
+
+- **The better MegaPRS row, on all variants, is level with SV-PGS:** main is ahead by .002 (error .006) and more than .03 behind in 13 of the 71 traits. The
+  other two versions are ahead by .002 as well and that far behind in 16. With the true relation given the lead is .021 (.004), with 3 such traits.
+- **Trying every weight gained nothing:** 781b3d2c less main is .000 (.004), 9258a8a8 less main .000 (.005). On the 19 traits below they had gained .04,
+  but 13 of those had been taken because main's prior had ended near ridge there. The gain came with that choice.
+- **The guesses were too high,** by .12 for main and .16 for the two others, and MegaPRS on all variants was guessed too high by .06.
+- Structural variants add nothing that can be seen: -.003 (.004).
+
+## What the learned prior loses
+
+All 283 evolved traits of plan `main` that are finished, 24 regions at each strength, fitted at one commit of main (6e4ae5e7), again before the repair of V. "True" is SV-PGS with the
+relation of the other regions given. Errors from leaving out one region at a time.
+
+| Traits | | Learned | True | Loss | Median loss | Lose more than .05 |
+|---|---|---|---|---|---|---|
+| all | 283 | .429 | .452 | .023 (.004) | .009 | 15% |
+| `few` | 95 | .514 | .526 | .012 (.008) | .001 | 11% |
+| `some` | 94 | .426 | .451 | .025 (.007) | .009 | 13% |
+| `many` | 94 | .345 | .377 | .032 (.005) | .023 | 22% |
+| `weak` | 70 | .608 | .624 | .016 (.005) | .005 | 14% |
+| `middle` | 72 | .508 | .539 | .031 (.006) | .014 | 19% |
+| `strong` | 69 | .389 | .414 | .025 (.011) | .011 | 14% |
+| `harsh` | 72 | .212 | .233 | .021 (.005) | .008 | 12% |
+
+There are two faults. Where many variants act, most traits lose a little. And a tenth of all traits carries 71% of the whole loss, up to .36 each. The six
+worst, learned and true: `strong` 7 `few` .003 and .368, `strong` 1 `some` .020 and .309, `strong` 18 `few` .010 and .292, `weak` 14 `many` .307 and .578, `middle` 14 `few`
+.000 and .264, `middle` 9 `some` .046 and .293. In five of the six the score found next to nothing.
+
+`python -m benchmarks.evolved_traits law_cohort` writes a region as a cohort of `benchmarks/law_test.py`, with the people and the trait values of these fits.
+
+## The test set on six versions
+
+The 13 traits near ridge and the 6 others (`versions.tsv`). 65a65b04 judges convergence more strictly, so its count can't be compared.
+
+| Version | r2 | `few` (7) | `many` (7) | Converged | Evaluations of the evidence |
+|---|---|---|---|---|---|
+| 97f42688 | .346 | .391 | .220 | 14 | 19 |
+| 7d0cd317 | .354 | .397 | .233 | 19 | 19 |
+| 781b3d2c | .390 | .486 | .226 | 5 | 77 |
+| b430d377 | .377 | .493 | .183 | 5 | 70 |
+| 9258a8a8 | .383 | .484 | .220 | 6 | 89 |
+| 65a65b04 | .354 | .397 | .233 | | 26 |
+| True relation given | .408 | .476 | .263 | | |

@@ -307,7 +307,7 @@ def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
         model = ScoringModel(
             store_rows=rows, signed_means=np.zeros(rows.shape[0]), signed_scales=np.ones(rows.shape[0]), coefficients=np.full(rows.shape[0], 0.01),
             posterior_draws=normal_law(np.zeros(rows.shape[0]), np.ones(rows.shape[0]), 2), alpha=np.zeros(1), trait_type=TraitType.QUANTITATIVE, predictive_intercept_shift=0.0,
-            covariate_draws=np.zeros((1, 2)), covariate_covariance=np.zeros((1, 1)),
+            covariate_draws=np.zeros((1, 2)), covariate_spread=np.zeros((1, 1)),
         )
         plan = ScoringPlan.from_models([model])
         budget = cpu_budget(1 << 24)

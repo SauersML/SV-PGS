@@ -58,6 +58,11 @@ class DualTile(Protocol):
     exact. The error budget is normwise per column: ||L~_k - L_k||_2 <= relative_error ||L_k||_2.
     """
 
+    @property
+    def means(self) -> Any:
+        """The mean of each record's codes, below 0 where the allele it counts is the rarer one: (p_b,)."""
+        ...
+
     def sample_operand(self, left: Any, relative_error: float) -> Any:
         ...
 
@@ -83,6 +88,10 @@ class DualTile(Protocol):
 
     def columns(self, local: Any) -> Any:
         """X_b[:, local] as dense float64: (n, len(local))."""
+        ...
+
+    def part(self, start: int, stop: int) -> DualTile:
+        """The tile of its columns ``start`` to ``stop``."""
         ...
 
 

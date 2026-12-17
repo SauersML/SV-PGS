@@ -4,6 +4,7 @@ Synthetic data only: machinery checks, never accuracy."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -70,7 +71,7 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     assert point is not None
     assert oracle.noise[0] == 1.0 and oracle.reweights >= 1
     final = oracle.sites[0]
-    _updated, _correction, gain = final.updated(*oracle._predictor_moments(0)[:2])
+    _updated, _correction, gain = final.updated(*oracle._predictor_moments(0, oracle.mean[:, 0], oracle.variance[:, 0])[:2])
     # The certificate counts at least the next update's gain, and more where the objective bends less than its sites.
     assert gain - 1e-12 <= oracle.noise_gain[0] <= 0.5 / DRAWS
     rows = final.training
@@ -81,11 +82,63 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     effects = oracle.mean[:, 0]
     alpha = np.linalg.solve(gram, c.T @ (weights * (final.response[rows] - x @ effects)))
     oblique = x - c @ np.linalg.solve(gram, c.T @ (weights[:, None] * x))
-    mean, variance, _fitted = oracle._predictor_moments(0)
+    mean, variance, _fitted = oracle._predictor_moments(0, oracle.mean[:, 0], oracle.variance[:, 0])
     assert np.allclose(mean[rows], c @ alpha + x @ effects, atol=1e-8)
     expected = (oblique**2) @ oracle.variance[:, 0] + np.einsum("ij,jk,ik->i", c, np.linalg.inv(gram), c)
     assert np.allclose(variance[rows], expected, rtol=1e-8, atol=1e-12)
     np.testing.assert_allclose(oracle.covariate_coefficients(0), alpha, rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.parametrize("seed", [5, 7])
+def test_a_solve_ends_the_same_whatever_its_carried_sums_are_off_by(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int) -> None:
+    """Single precision's sums on a card (``wide_sweeps``) are off by a part that stays, and every update of the sites starts from an exact value. The
+    sweep after it neither loses nor gains by that part: a nat too much and a nat too little take the same sweeps to the same end."""
+    sweeps, ends = _FullDataMeanField._sweeps, []
+    for off in (0.0, 1.0, -1.0):
+        folder = tmp_path / str(off)
+        folder.mkdir()
+        _store, _covariate, _labels_, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(folder, seed)
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+
+        def carried(self, requests, off=off):
+            self._exact = sweeps(self, requests)
+            return {model: (divergence + off, *others) for model, (divergence, *others) in self._exact.items()}
+
+        if off:
+            monkeypatch.setattr(_FullDataMeanField, "_sweeps", carried)
+        (point,) = oracle([initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)])
+        assert point is not None and oracle.reweights > 1 and oracle.mean_move[0] <= 1.0 / DRAWS
+        ends.append((float(oracle.elbo[0]), int(oracle.model_passes[0])))
+    (plain, passes), (low, low_passes), (high, high_passes) = ends
+    assert low_passes == high_passes <= passes + 4  # what they are off by is found once
+    assert low == pytest.approx(high, rel=1e-10) and abs(low - plain) <= 0.5 / DRAWS
+
+
+def test_a_binary_trait_s_expected_rise_is_the_dense_one_and_has_the_evidence_s_slope(tmp_path: Path) -> None:
+    """``FixedPoint.rise`` at the working weights against dense arithmetic, and against the solved evidence, whose sites move as well: both have the
+    same slope, so a tenth of a short step leaves about a hundredth of what parts them."""
+    from tests.test_full_data_fit import _expected
+
+    _store_, _covariate, _labels, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
+    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
+    oracle, generator = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites]), np.random.default_rng(12)
+    oracle.draw_count = 1 << 30  # solved to the last digits, so that the differences are of the evidence
+    (point,) = oracle([start])
+    evidence, rows = float(oracle.elbo[0]), oracle.sites[0].training
+    weights, x, c = oracle.sites[0].weights[rows], standardized[rows], covariates[rows]
+    oblique = x - c @ np.linalg.solve(c.T @ (weights[:, None] * c), c.T @ (weights[:, None] * x))
+    precision = oblique.T @ (weights[:, None] * oblique)
+    for _ in range(6):
+        way = generator.standard_normal(prior.coefficient_size)
+        parted = []
+        for length in (0.03, 0.3, 30.0):
+            moved = replace(start, coefficients=start.coefficients + length * way / np.linalg.norm(way))
+            expected = point.rise(moved)
+            np.testing.assert_allclose(expected, _expected(prior, start, moved, point.cavity.precision, point.cavity.shift, precision), rtol=1e-5, atol=1e-5)
+            assert None not in oracle([moved])
+            parted.append(abs(float(oracle.elbo[0]) - evidence - expected))
+            point.restore()
+        assert parted[0] <= 0.03 * parted[1] + 1e-6, parted
 
 
 def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: Path) -> None:
@@ -108,9 +161,9 @@ def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: P
     image = root[:, 0] * (standardized[rows] @ move)
     dense = float(np.sum(np.square(image - basis @ (basis.T @ image))))
     before = gaussian.count.passes
-    apart = main._move_square(move, main._predictor(main.residual[0], 0) - other._predictor(other.residual[0], 0), 0)
+    images = [main._in_metric(oracle._predictor(oracle.residual[0], 0)[:, None], [0]) for oracle in (main, other)]
     assert gaussian.count.passes == before
-    np.testing.assert_allclose(apart, dense, rtol=1e-8)
+    np.testing.assert_allclose(np.sum(np.square(images[0] - images[1])), dense, rtol=1e-8)
 
 
 @pytest.mark.parametrize("size", [2.0, 30.0])
@@ -123,7 +176,7 @@ def test_new_sites_give_the_residual_of_the_means_without_a_read(tmp_path: Path,
     far = BernoulliSites.at(sites.labels, rows, generator.normal(scale=size, size=SAMPLES), generator.random(SAMPLES))
     oracle._move_sites(0, far)
     oracle.residual[0] = oracle._sample_residuals([0])[0]
-    mean, _variance, fitted = oracle._predictor_moments(0)
+    mean, _variance, fitted = oracle._predictor_moments(0, oracle.mean[:, 0], oracle.variance[:, 0])
     plain, own = standardized[rows] @ oracle.mean[:, 0], covariates[rows]
     alpha = np.linalg.solve(own.T @ (far.weights[rows, None] * own), own.T @ (far.pull[rows] - far.weights[rows] * plain))
     np.testing.assert_allclose(mean[rows], plain + own @ alpha, rtol=0.0, atol=1e-9 * np.max(np.abs(mean)))
@@ -154,7 +207,7 @@ def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly
     variances = np.random.default_rng(6).exponential(0.01, x.shape[1])
     variances[np.argmin(remaining)] = 1.0
     oracle.variance[:, 0] = variances
-    error, leverage = oracle._predictor_moments(0)[1][rows], np.sum(np.square(basis), axis=1) / weights
+    error, leverage = oracle._predictor_moments(0, oracle.mean[:, 0], oracle.variance[:, 0])[1][rows], np.sum(np.square(basis), axis=1) / weights
     error = np.abs(error - np.square(left / root) @ variances - leverage)
     size = np.square(x) @ variances + leverage * (1.0 + variances @ lengths)
     assert np.all(error <= sum(x.shape) * np.finfo(np.float64).eps * size)
@@ -214,9 +267,9 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         assert not held(broker)
 
 
-def test_each_draws_covariates_are_those_of_its_effects_in_its_own_modes_metric(tmp_path: Path) -> None:
-    """The covariates' mean given a draw's effects b, (C'WC)^-1 C'W (z - X b) in the metric W of the mode b came from, against dense algebra, copies
-    of a variant and negated ones among the records; and at a mode's own means, its ``alpha``."""
+def test_each_draws_covariates_are_those_of_its_effects_in_the_fit_s_metric(tmp_path: Path) -> None:
+    """The covariates' mean given a draw's effects b, (C'WC)^-1 C'W (z - X b) in the metric W of the main fixed point, against dense algebra,
+    copies of a variant and negated ones among the records and draws of several modes; and at the average's means, its ``alpha``."""
     _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 8, tied=True)
     assert statistics.tie_map.kept_indices.shape[0] < statistics.active_rows.shape[0]
 
@@ -230,14 +283,11 @@ def test_each_draws_covariates_are_those_of_its_effects_in_its_own_modes_metric(
     assert [label for label, _columns in gaussian.count.records[reads:]] == ["draws"]
     law = model.posterior_draws
     effects = law.tile(0, statistics.active_rows.shape[0])
-    assert np.unique(law.components_of_draws()).shape[0] > 1
-    for draw, index in enumerate(law.components_of_draws()):
-        np.testing.assert_allclose(model.covariate_draws[:, draw], fitted(fit.binary_components[index][0], effects[:, draw]), rtol=1e-9)
-
-    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 25, 13, np.ones(1), sites=[sites])
-    assert oracle._solved(list(fit.hyperparameters), [0]) == [0]
-    component = oracle.binary_component(0)
-    np.testing.assert_allclose(component.alpha, fitted(component, oracle.mean[:, 0]), rtol=1e-9)
+    assert np.unique(law.components_of_draws(np.arange(law.weights.shape[1]))).shape[0] > 1
+    average, = fit.binary_components
+    for draw in range(DRAWS):
+        np.testing.assert_allclose(model.covariate_draws[:, draw], fitted(average, effects[:, draw]), rtol=1e-9)
+    np.testing.assert_allclose(model.alpha, fitted(average, fit.member_mean[:, 0]), rtol=1e-9)
 
 
 def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
