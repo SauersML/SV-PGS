@@ -12,7 +12,7 @@ from sv_pgs.binary_likelihood import BernoulliSites, bernoulli_ascent
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField
-from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
+from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
@@ -69,9 +69,7 @@ def _problem(root, linked: bool):
     phenotype = 0.15 * dosage[:, 1] + 0.5 * covariates[:, 1] + rng.standard_normal(320)
     write_store(root / "store", [{"chr22": 1000 * dosage.T}])
     store = DosageStore.open(root / "store")
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(4)), np.arange(320), covariates, phenotype[:, None], cpu_budget(), 64, root / "ld",
-    )
+    statistics = compute_product_statistics(store, np.arange(4), np.arange(320), covariates, phenotype[:, None], root / "ld", 1)
     np.testing.assert_array_equal(statistics.active_rows, np.arange(4))
     prior = scale_mixture_prior(
         class_index=np.zeros(4, dtype=np.int64), log_variance_offset=np.zeros(4), annotation_design=np.zeros((4, 0)), annotation_groups=(),

@@ -1,7 +1,7 @@
 """Stage 2's genotype codes, kept from Stage 0's own read of the store, so that no step after Stage 0 reads it again.
 
-Every record Stage 2 reads is one of Stage 0's candidates. ``CodeTee`` hands each tile Stage 0 reads to ``TrainingCodes``, which
-keeps the training samples' codes on the host as int8, c - SIGNED_CODE_OFFSET, the bits that the device's gather and the host's
+Every record Stage 2 reads is one of Stage 0's candidates. Stage 0 (``product_statistics``) reads the training samples' codes into
+``TrainingCodes``, as int8, c - ``genotype_buffers.SIGNED_CODE_OFFSET``, the bits that the device's gather and the host's
 subtraction make of a streamed tile. Stage 2's reads take their tiles from them (``store_block_source``): a device's resident
 codes fill in the time of their upload, and the host's products read them where they lie.
 
@@ -18,23 +18,11 @@ from typing import Any
 import numba
 import numpy as np
 
-from sv_pgs._typing import I64Array, U8Array
+from sv_pgs._typing import I64Array
 from sv_pgs.compiled import compiled
-from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
-from sv_pgs.genotype_statistics import DosageCodeStore, DosageStoreTileSource
 from sv_pgs.host_kernels import launch, workers_for
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.progress import log
-
-
-@compiled(nogil=True)
-def _signed_columns(tile, columns, offset, out):
-    """out[i, k] = tile[i, columns[k]] - offset narrowed to int8 (two's complement, as the device's gather and the host's
-    subtraction narrow it): a Stage 0 tile's training columns as signed codes, without the GIL, so each device's reader
-    thread keeps its own tiles at once."""
-    for row in range(out.shape[0]):
-        for position in range(columns.shape[0]):
-            out[row, position] = tile[row, columns[position]] - offset
 
 
 @compiled(parallel=True, nogil=True)
@@ -45,15 +33,15 @@ def _take_rows(codes, positions, out):
 
 
 class TrainingCodes:
-    """The training samples' int8 codes of Stage 0's candidate records [candidates, samples], kept from its own tiles
-    (``CodeTee``) as a cache of the host ledger: ``MemoryError`` where it cannot admit them, evicted when a lease needs the room,
-    and off after any failure, which never reaches Stage 0. ``columns`` are the samples' store columns, ascending."""
+    """The training samples' int8 codes of Stage 0's candidate records [candidates, samples], a cache of the host ledger:
+    ``MemoryError`` where it cannot admit them, evicted when a lease needs the room. ``columns`` are the samples' store columns,
+    ascending, and ``filled`` says whose codes are in."""
 
     def __init__(self, candidates: I64Array, columns: I64Array) -> None:
         self.candidates = np.asarray(candidates, dtype=np.int64)
         self.columns = np.asarray(columns, dtype=np.int64)
         nbytes = self.candidates.shape[0] * self.columns.shape[0]
-        # Why the codes are off (evicted, released, or a tile they could not take), or None while they are kept.
+        # Why the codes are off (evicted or released), or None while they are kept.
         self.off: str | None = None
         broker = current_broker()
         self._lease = None
@@ -79,18 +67,6 @@ class TrainingCodes:
             self.off = reason
             log(f"training codes: off: {reason}")
         self.codes = np.empty((0, self.columns.shape[0]), dtype=np.int8)
-
-    def capture(self, rows: I64Array, tile: U8Array) -> None:
-        """Keep the training columns of a Stage 0 tile: the codes [rows, every store sample] of the candidates ``rows``,
-        consecutive among the candidates (one chromosome's tile)."""
-        if self.off is not None:
-            return
-        codes, first = self.codes, int(np.searchsorted(self.candidates, rows[0]))
-        target = slice(first, first + rows.shape[0])
-        if not np.array_equal(self.candidates[target], rows):
-            raise ValueError("a Stage 0 tile's rows are not consecutive candidates")
-        _signed_columns(tile, self.columns, SIGNED_CODE_OFFSET, codes[target])
-        self.filled[target] = True
 
     def serves(self, columns: I64Array) -> bool:
         """Whether these are the codes of the samples ``columns`` (store columns, in a block source's order)."""
@@ -130,14 +106,3 @@ class TrainingCodes:
             self._lease.release()
 
 
-class CodeTee(DosageStoreTileSource):
-    """Stage 0's tile source (``genotype_statistics.DosageStoreTileSource``) that hands every tile it reads to ``codes``;
-    the tiles themselves are unchanged."""
-
-    def __init__(self, store: DosageCodeStore, candidate_rows: I64Array, codes: TrainingCodes) -> None:
-        super().__init__(store, candidate_rows)
-        self._codes = codes
-
-    def read_rows(self, chromosome: str, start: int, stop: int, out: U8Array) -> None:
-        super().read_rows(chromosome, start, stop, out)
-        self._codes.capture(self.store_rows(chromosome)[start:stop], out[: stop - start])

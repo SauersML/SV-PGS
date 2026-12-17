@@ -15,18 +15,17 @@ import pytest
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
-from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.memory_broker import HOST, memory_scope
+from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
-from sv_pgs.training_codes import CodeTee, TrainingCodes
-from tests.budgets import cpu_budget, cuda_budget
+from sv_pgs.training_codes import TrainingCodes
+from tests.budgets import cuda_budget
 from tests.test_dosage_store import _two_half_dosage
-from tests.stores import BLOCK_CAP, TRAINING, trait_request, trait_store, write_store
+from tests.stores import TRAINING, trait_request, trait_store, write_store
 from tests.test_store_block_source import BLOCK_ROWS, FLOAT64_ROUNDING, WORKSPACE_BYTES, _bits, _budget
 
 cupy = _try_import_cupy()
 # Stage 0's tiles in these tests: a few consecutive candidates each, so a block's rows span several tiles.
-TILE_ROWS = 64
 
 
 def _saved(path: Path) -> tuple[dict, dict[str, np.ndarray]]:
@@ -55,14 +54,11 @@ def _taken(codes: TrainingCodes, rows: np.ndarray) -> np.ndarray:
 
 
 def _kept(store: DosageStore, columns: np.ndarray, chromosomes: int | None = None) -> TrainingCodes:
-    """Every store record's codes on ``columns``, kept as Stage 0's pass keeps them: tile by tile, each tile every sample
-    of a few consecutive candidates of one chromosome (``chromosomes``: only the first so many)."""
+    """The codes of every store record on ``columns``, filled as Stage 0 fills them (``chromosomes``: only the first so many)."""
     codes = TrainingCodes(np.arange(store.n_variants, dtype=np.int64), np.asarray(columns, dtype=np.int64))
-    bounds = np.asarray(store.chromosome_starts, dtype=np.int64)
-    for chromosome in range(len(bounds) - 1 if chromosomes is None else chromosomes):
-        for start in range(int(bounds[chromosome]), int(bounds[chromosome + 1]), TILE_ROWS):
-            stop = min(start + TILE_ROWS, int(bounds[chromosome + 1]))
-            codes.capture(np.arange(start, stop, dtype=np.int64), store.read_codes(start, stop))
+    stop = store.n_variants if chromosomes is None else int(store.chromosome_starts[chromosomes])
+    codes.codes[:stop] = _signed(store.read_codes(0, stop))[:, codes.columns]
+    codes.filled[:stop] = True
     return codes
 
 
@@ -104,57 +100,15 @@ def _no_read(*_arguments, **_keywords):
     raise AssertionError("a read from the kept codes touched the store")
 
 
-def test_a_kept_code_is_the_signed_code_the_reads_make() -> None:
-    """Every one of the 256 codes is kept as the host's subtraction (and the device's gather) narrows it, two's
-    complement, and taken back so; a column subset keeps its columns in order."""
-    tile = np.arange(256, dtype=np.uint8).reshape(4, 64)
+def test_only_a_candidate_that_was_filled_is_served() -> None:
     codes = TrainingCodes(np.array([2, 3, 5, 9], dtype=np.int64), np.arange(64, dtype=np.int64))
-    codes.capture(np.array([2, 3, 5, 9], dtype=np.int64), tile)
-    assert codes.off is None and np.array_equal(codes.codes, _signed(tile))
-    np.testing.assert_array_equal(_taken(codes, np.array([2, 3, 5, 9])), _signed(tile))
-    np.testing.assert_array_equal(_taken(codes, np.array([5])), _signed(tile[2:3]))
-    columns = np.array([0, 7, 8, 63], dtype=np.int64)
-    subset = TrainingCodes(np.array([2, 3, 5, 9], dtype=np.int64), columns)
-    subset.capture(np.array([2, 3], dtype=np.int64), tile[:2])
-    subset.capture(np.array([5, 9], dtype=np.int64), tile[2:])
-    np.testing.assert_array_equal(_taken(subset, np.array([2, 3, 5, 9])), _signed(tile[:, columns]))
-    # A row that is no candidate, or one no tile filled, is not served.
-    assert subset.positions(np.array([4])) is None and subset.positions(np.array([10])) is None
-    unfilled = TrainingCodes(np.array([2, 3, 5, 9], dtype=np.int64), columns)
-    unfilled.capture(np.array([2, 3], dtype=np.int64), tile[:2])
-    assert unfilled.positions(np.array([2, 3])) is not None and unfilled.positions(np.array([3, 5])) is None
-
-
-def test_a_tile_whose_rows_do_not_follow_each_other_among_the_candidates_is_refused() -> None:
-    codes = TrainingCodes(np.arange(10, dtype=np.int64), np.arange(4, dtype=np.int64))
-    with pytest.raises(ValueError, match="not consecutive candidates"):
-        codes.capture(np.array([3, 7], dtype=np.int64), np.zeros((2, 8), dtype=np.uint8))
-
-
-def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_codes(tmp_path: Path) -> None:
-    """Stage 0 read through ``CodeTee`` is Stage 0 read from the store (its statistics and LD Grams bit for bit), and
-    the codes then hold every candidate's codes on the training samples, gapped candidates included."""
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    training = np.arange(0, TRAINING, dtype=np.int64)
-    covariates = np.column_stack([np.ones(TRAINING), covariate[training]])
-    # Gapped candidates: every seventh record left out.
-    candidates = np.flatnonzero(np.arange(store.n_variants) % 7 != 3).astype(np.int64)
-    codes = TrainingCodes(candidates, training)
-    tee = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, covariates, targets[training, None], cpu_budget(), BLOCK_CAP, tmp_path / "tee",
-    )
-    plain = compute_genotype_statistics(
-        DosageStoreTileSource(store, candidates), training, covariates, targets[training, None], cpu_budget(), BLOCK_CAP, tmp_path / "plain",
-    )
-    for name in ("active_rows", "means", "scales", "block_of_reduced", "covariate_target", "target_gram"):
-        np.testing.assert_array_equal(getattr(tee, name), getattr(plain, name), err_msg=name)
-    np.testing.assert_array_equal(tee.tie_map.kept_indices, plain.tie_map.kept_indices)
-    assert tee.ld.block_count == plain.ld.block_count
-    for block in range(plain.ld.block_count):
-        np.testing.assert_array_equal(tee.ld.read_gram(block), plain.ld.read_gram(block))
-    assert codes.off is None and bool(np.all(codes.filled))
-    np.testing.assert_array_equal(codes.positions(candidates), np.arange(candidates.shape[0]))
-    np.testing.assert_array_equal(_taken(codes, candidates), _signed(store.read_codes(0, store.n_variants)[candidates][:, training]))
+    codes.codes[:] = _signed(np.arange(256, dtype=np.uint8).reshape(4, 64))
+    codes.filled[:2] = True
+    assert codes.positions(np.array([2, 3])) is not None and codes.positions(np.array([3, 5])) is None
+    codes.filled[:] = True
+    np.testing.assert_array_equal(_taken(codes, np.array([2, 3, 5, 9])), codes.codes)
+    np.testing.assert_array_equal(_taken(codes, np.array([5])), codes.codes[2:3])
+    assert codes.positions(np.array([4])) is None and codes.positions(np.array([10])) is None
 
 
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
@@ -373,9 +327,8 @@ def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkey
     training = np.arange(TRAINING, dtype=np.int64)
     candidates = np.arange(store.n_variants, dtype=np.int64)
     codes = TrainingCodes(candidates, training)
-    statistics = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, np.column_stack([np.ones(TRAINING), covariate[training]]), targets[training, None],
-        cpu_budget(), BLOCK_CAP, tmp_path / "ld",
+    statistics = compute_product_statistics(
+        store, candidates, training, np.column_stack([np.ones(TRAINING), covariate[training]]), targets[training, None], tmp_path / "ld", 1, lambda: codes,
     )
     budget = cuda_budget(1 << 33, 1 << 33, host_bytes=1 << 31)
     from_store = stage2_source(store, statistics, budget, WORKSPACE_BYTES, training)

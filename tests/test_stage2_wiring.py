@@ -32,8 +32,8 @@ from sv_pgs.dosage_store import (
     write_dosage_store,
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
+from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget
 from tests.stores import trait_request, trait_store, write_store
@@ -297,9 +297,7 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     candidates = stage2_wiring.stage0_candidates(store, columns, np.zeros(records))
     polymorphic = int(np.sum(np.ptp(milli, axis=1) > 0))
     assert candidates.shape[0] == polymorphic  # only the monomorphic records go
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), cpu_budget(), 256, tmp_path / "ld"
-    )
+    statistics = compute_product_statistics(store, everything, columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), tmp_path / "ld", 1)
     np.testing.assert_array_equal(np.asarray(statistics.active_rows), candidates)
     assert candidates.shape[0] < records
 

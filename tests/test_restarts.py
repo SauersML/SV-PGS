@@ -9,16 +9,15 @@ import numpy as np
 import pytest
 
 from sv_pgs import fit_model, full_data_fit, stage2_wiring
-from sv_pgs.genotype_statistics import STATISTICS, compute_genotype_statistics, load_statistics, save_statistics
+from sv_pgs.genotype_statistics import STATISTICS, load_statistics, save_statistics
 from sv_pgs.units import RECORD
-from tests.budgets import cpu_budget
+from tests.stores import trait_request, trait_store, training_statistics
 
 
 def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> None:
-    from tests.test_genotype_statistics import BLOCK_CAP, _statistics_dataset
-
-    source, training, covariates, targets = _statistics_dataset(21)
-    expected = compute_genotype_statistics(source, training, covariates, targets, cpu_budget(), BLOCK_CAP, tmp_path / "ld")
+    store, covariate, target, genetic = trait_store(tmp_path / "store", 21, tied=True)
+    expected = training_statistics(store, covariate, np.column_stack([target, genetic]), tmp_path / "ld")
+    assert expected.ld.block_count > 4 and expected.tie_map.kept_indices.shape[0] < expected.active_rows.shape[0]
     save_statistics(tmp_path, expected)
     with np.load(tmp_path / STATISTICS, allow_pickle=False) as archive:
         assert all(not archive[name].dtype.hasobject for name in archive.files)
@@ -33,9 +32,10 @@ def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> Non
     for chromosome in expected.boundaries.chromosomes:
         np.testing.assert_array_equal(expected.boundaries.cut_costs[chromosome], found.boundaries.cut_costs[chromosome])
     for block in range(found.ld.block_count):
-        np.testing.assert_array_equal(expected.ld.read_gram(block), found.ld.read_gram(block))
-        if found.ld.has_adjacent(block):
-            np.testing.assert_array_equal(expected.ld.read_adjacent(block), found.ld.read_adjacent(block))
+        np.testing.assert_array_equal(expected.ld.block(block).projected_score, found.ld.block(block).projected_score)
+        np.testing.assert_array_equal(expected.ld.block(block).covariate_cross, found.ld.block(block).covariate_cross)
+        np.testing.assert_array_equal(expected.ld.square_columns(block), found.ld.square_columns(block))
+    np.testing.assert_array_equal(expected.ld.ld_diagonal(), found.ld.ld_diagonal())
 
 
 # ---------------------------------------------------------------------------
@@ -54,7 +54,6 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     The request goes through ``fit_model.fit``, so whatever a fit keeps between runs is in play here."""
     from all_of_us.mirror import push
     from tests.directory_remote import DirectoryRemote, bring
-    from tests.stores import trait_request, trait_store
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 8)
     training = np.arange(store.n_samples) < store.n_samples * 4 // 5
