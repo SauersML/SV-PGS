@@ -1,17 +1,10 @@
 """The public entry point: a dosage store and a cohort in, a fitted model out.
 
-Every column of ``targets`` and ``training`` is one model: a trait on one training set (a fold's training rows, or all
-of a trait's observed rows); a request may hold the models of several traits. ``stage2_wiring.fit_models`` fits the
-models that train on the same rows with the same covariates and likelihood as one group, on one Stage 0 with a target
-column per model (``stage2_wiring.model_groups``: they never share a hyperparameter), each by
-empirical Bayes at mean-field fixed points (``stage2_wiring``'s default inference) from its own learned prior. This
-module checks the cohort, adds the provenance, and splits the certificate into per-model terms, whole-fit counts and
-refusals for ``artifact.FittedModel``; ``artifact.model_subset`` takes any of its models out as a model of their own.
+A model is one trait on one training set (a fold's training rows, or all of a trait's observed rows): one column of
+``targets`` and ``training``. A request may hold several. Each learns its own prior; those with the same training rows,
+covariates and likelihood are fitted as one group (``stage2_wiring.fit_models``).
 
-``FitRequest`` is the whole input of one fit, checked and normalized by its own constructor. ``fit`` takes nothing
-else, so a caller that builds a request (a study's fit step) either builds this exact object or fails
-where it builds it: there is no keyword list to drift from the fitter's signature.
-"""
+``FitRequest`` is a fit's whole input and checks itself, ``fit`` takes nothing else, and ``write_model`` is ``sv-pgs fit``."""
 
 from __future__ import annotations
 
@@ -34,7 +27,6 @@ from sv_pgs.artifact import (
     sites_digest,
     store_digest,
 )
-from sv_pgs.binary_likelihood import ascertainment_offset, training_prevalence
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
@@ -44,7 +36,7 @@ from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.progress import log
 from sv_pgs.stage2_wiring import fit_models
 from sv_pgs.units import remove_tree
-from sv_pgs.warm_seeds import Seed, content_digest, for_problem
+from sv_pgs.warm_seeds import Seed
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
 DRAW_COUNT = 64
@@ -58,11 +50,9 @@ class CertificateParts:
 
 
 def certificate_parts(certificate: FitCertificate, model_count: int) -> CertificateParts:
-    """The certificate as per-model arrays, whole-fit counts and refusal reasons.
+    """The certificate as arrays with one row per model, counts of the whole fit, and refusals.
 
-    A per-model sequence of varying length (one entry per interior weight) is padded with NaN to the longest and
-    stored with ``<name>_count``, the number of valid entries of each model, so a pad is never read as a value.
-    """
+    Sequences of different lengths are padded with NaN; ``<name>_count`` holds the length of each."""
     terms: dict[str, np.ndarray] = {}
     counts: dict[str, int] = {}
     refusals: tuple[str, ...] = ()
@@ -88,67 +78,43 @@ def certificate_parts(certificate: FitCertificate, model_count: int) -> Certific
 
 @dataclasses.dataclass(frozen=True)
 class FitRequest:
-    """One fit's whole input, checked and normalized here, so ``fit`` never validates a second time.
+    """One fit's whole input, checked and normalized here.
 
-    Cohort row i is the store sample ``store_columns[i]`` with id ``research_ids[i]``; ``covariates`` [n, k] holds the
-    named covariates of every model without the intercept, as ``artifact.predict`` takes them, and
-    ``covariate_columns`` [models, k] the ones each model adjusts for besides the intercept; ``targets`` and
-    ``training`` are [n, models], and a model's non-training targets are never read by the fit. ``log_variance_offset``
-    [store records] is each record's log measurement reliability, log r^2 <= 0, the prior's variance offset (-inf: the
-    record carries no signal); None takes r^2 from the store's ``quality`` column. The fit's scratch is ``work_dir``;
-    what a restart goes on from (``units``: Stage 0 and its LD store, the band, the codes and the finished models) is kept in
-    ``restart_dir``, by default ``work_dir``/restart, which a caller places outside any directory an edit can set aside
-    (a study's: the run's restart/<arm>). ``seeds`` (one per model, None for a model without one;
-    ``warm_seeds``) are earlier fits whose state a model's empirical Bayes starts from, and each seeded model's
-    certificate notes its seed; they move only where it starts, so the problem's digest leaves them out, while the fit's
-    identity names each seed's saved model (``Seed.digest``), so a completed model is never taken for the fit from
-    another start. ``mode_seeds`` and
-    ``mode_orders`` make each model's mode search the seeded one (``full_data_fit._mode_mixture``), which the identity
-    names as it names the seeds.
-
-    The fit has no measurement-object and no target-variance term: the measurement model enters as the records'
-    ``log_variance_offset``, and every target is taken as measured exactly. A caller with a term this request has no
-    field for cannot pass it, so nothing is dropped in silence.
-    """
+    Cohort row i is the store's sample ``store_columns[i]``, whose name is ``research_ids[i]``. A target outside a model's
+    training rows is never read; the others count as measured without error."""
 
     store: DosageStore
     store_columns: I64Array
+    # [rows, k], without the intercept, which every model has.
     covariates: F64Array
     covariate_names: tuple[str, ...]
+    # [models, k]: the covariates each model adjusts for.
     covariate_columns: BoolArray
+    # [rows, models], like ``training``.
     targets: F64Array
     training: BoolArray
     model_names: tuple[str, ...]
     trait_types: tuple[TraitType, ...]
     research_ids: tuple[str, ...]
+    # [store records]: each record's log reliability log r^2 <= 0 (-inf: it carries no signal). None: the store's ``quality``.
     log_variance_offset: F64Array | None
     budget: ComputeBudget
+    # The fit's scratch.
     work_dir: Path
     seed: int
-    # Per model, the prevalence of the population a binary model is deployed in, where its training rows are a
-    # case-control sample of it (None: the training rows are the population's sample; ``binary_likelihood``: the logit
-    # offset logit(K) - logit(p) moves the predictive's intercept). None for every quantitative model.
-    population_prevalence: tuple[float | None, ...] | None = None
-    # The prior's form (the study's 2 x 2 comparison of features by prior): True, the annotation-aware prior (the
-    # store's annotations as learned smooths, beside the class densities, the frequency function and each record's
-    # reliability); False, the simpler prior of the class densities, the frequency function and the reliability alone.
+    # True: the store's annotations enter the prior, each as a learned smooth or level. False: only the variant classes, the
+    # frequency and the reliability do.
     annotated_prior: bool = True
+    # Where the finished work is kept that a stopped fit goes on from (``units``). None: ``work_dir``/restart.
     restart_dir: Path | None = None
-    # Per model, the earlier fit its empirical Bayes starts from (``warm_seeds``), None for a model without one.
-    seeds: tuple[Seed | None, ...] | None = None
-    # The seeded mode search (``full_data_fit._mode_mixture``): per model, the saved fits whose modes start it beside its
-    # seed's (``warm_seeds.start_components``; both arms' in the matched comparison), and the random orders it runs after
-    # them and the ridge start (``mode_orders``, 0 to DRAW_COUNT; None: the whole-budget search, and no mode seeds).
+    # Per model, the saved fits whose modes its mode search starts from (``warm_seeds.start_components``).
     mode_seeds: tuple[tuple[Seed, ...], ...] | None = None
+    # The random orders tried after them, 0 to DRAW_COUNT. None: the search of the whole budget, without ``mode_seeds``.
     mode_orders: int | None = None
 
     def __post_init__(self) -> None:
-        """Check every field's rank, kind, values and agreement, and only then convert.
-
-        Nothing is converted before it is checked, so an input never changes meaning on the way in: a float array of
-        store columns or a seed is refused rather than truncated, a mask of codes is refused rather than read as
-        "train on every nonzero row", and a wrong rank is named rather than raising where a shape is indexed.
-        """
+        """Check every field before any is converted: a float array of store columns is refused, not truncated, and a mask of
+        codes is refused, not read as "train on every nonzero row"."""
         set_field = object.__setattr__
         set_field(self, "covariate_names", tuple(str(name) for name in self.covariate_names))
         set_field(self, "model_names", tuple(str(name) for name in self.model_names))
@@ -217,21 +183,6 @@ class FitRequest:
         for model, trait_type in enumerate(self.trait_types):
             if trait_type == TraitType.BINARY and not np.all(np.isin(target_matrix[training_mask[:, model], model], (0.0, 1.0))):
                 raise InputError(f"binary model {self.model_names[model]!r} has training targets other than 0 and 1.")
-        if self.population_prevalence is not None:
-            prevalences = tuple(None if value is None else float(value) for value in self.population_prevalence)
-            if len(prevalences) != model_count:
-                raise InputError("population_prevalence needs one entry per model.")
-            for model, (trait_type, prevalence) in enumerate(zip(self.trait_types, prevalences)):
-                if prevalence is None:
-                    continue
-                if trait_type != TraitType.BINARY or not 0.0 < prevalence < 1.0:
-                    raise InputError(f"model {self.model_names[model]!r}: a population prevalence belongs to a binary model and lies in (0, 1).")
-            set_field(self, "population_prevalence", prevalences)
-        if self.seeds is not None:
-            seeds = tuple(self.seeds)
-            if len(seeds) != model_count or any(seed is not None and not isinstance(seed, Seed) for seed in seeds):
-                raise InputError("seeds needs one warm_seeds.Seed or None per model.")
-            set_field(self, "seeds", seeds)
         if self.mode_orders is not None and (
             isinstance(self.mode_orders, bool) or not isinstance(self.mode_orders, (int, np.integer)) or not 0 <= self.mode_orders <= DRAW_COUNT
         ):
@@ -262,14 +213,9 @@ def request_problem(request: FitRequest) -> str:
 
 
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
-    """What a finished model's unit is the fit of (``units``' facts): the
-    package's source (the unit lives from a stopped fit to the next try: after an update the model is fitted again,
-    never taken from the older engine), the store's content (``store_key``), the records' offsets, the
-    problem (the cohort's binding to the store, the models, likelihoods, covariates, targets and training rows, the
-    draws and the seed: the whole request, since its groups and their seeds depend on its other models) and the prior's
-    form, and, where any model has a seed, each seed's saved model, or its content where it was read from memory
-    (``warm_seeds.content_digest``: a unit holds the fit from its start). The deployment prevalences are applied to the
-    returned models later and are not part of it."""
+    """The facts of a finished model's unit (``units``), as named digests: the package's source, the store, the records'
+    offsets, the whole problem (a model's group and seed depend on the request's other models), the prior's form and, where
+    there are any, the saved models its mode search starts from."""
     identity = {
         "source": code_digest(),
         "store": store_key,
@@ -277,11 +223,9 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
         "problem": request_problem(request),
         "prior_form": f"annotated_prior={request.annotated_prior}",
     }
-    if request.seeds is not None and any(seed is not None for seed in request.seeds):
-        identity["seeds"] = ",".join("-" if seed is None else seed.digest or content_digest(seed) for seed in request.seeds)
     if request.mode_orders is not None:
         identity["modes"] = f"orders={int(request.mode_orders)};" + ",".join(
-            "+".join(f"{seed.digest or content_digest(seed)}:{seed.model_name}" for seed in entry) for entry in (request.mode_seeds or ((),) * request.model_count)
+            "+".join(f"{seed.digest}:{seed.model_name}" for seed in entry) for entry in (request.mode_seeds or ((),) * request.model_count)
         )
     return identity
 
@@ -291,11 +235,6 @@ def fit(request: FitRequest) -> FittedModel:
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key = store_digest(request.store.root)
     identity = fit_identity(request, store_key)
-    seeds = request.seeds
-    if seeds is not None and any(seed is not None for seed in seeds):
-        # A seed's settled mode search stands only for its own problem (``warm_seeds.for_problem``).
-        sites = sites_digest(request.store.root)
-        seeds = tuple(None if seed is None else for_problem(seed, identity["problem"], identity["offset"], sites) for seed in seeds)
     fitted = fit_models(
         store=request.store,
         store_columns=request.store_columns,
@@ -312,26 +251,16 @@ def fit(request: FitRequest) -> FittedModel:
         annotated_prior=request.annotated_prior,
         restart=request.restart_dir,
         identity=identity,
-        seeds=seeds,
         mode_seeds=request.mode_seeds,
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),
     )
     parts = certificate_parts(fitted.certificate, model_count)
     trained = request.training.any(axis=1)
-    scoring = list(fitted.scoring)
-    for model, prevalence in enumerate(request.population_prevalence or ()):
-        if prevalence is not None:
-            # The fit calibrated the predictive to its training rows; the deployment population's prevalence moves the
-            # intercept by the ascertainment offset (``binary_likelihood``).
-            sample = training_prevalence(request.targets[request.training[:, model], model])
-            scoring[model] = dataclasses.replace(
-                scoring[model], predictive_intercept_shift=scoring[model].predictive_intercept_shift + ascertainment_offset(sample, prevalence),
-            )
     result = FittedModel(
         model_names=request.model_names,
         covariate_names=request.covariate_names,
         covariate_columns=request.covariate_columns,
-        scoring=tuple(scoring),
+        scoring=tuple(fitted.scoring),
         noise_variance=np.asarray(fitted.noise_variance, dtype=np.float64),
         hyperparameters=tuple(fitted.hyperparameters),
         certificate=parts.terms,
@@ -358,17 +287,11 @@ def cohort_seed(store_root: str | Path, research_ids: Sequence[str]) -> int:
 
 
 def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, budget: ComputeBudget) -> FittedModel:
-    """``sv-pgs fit``: fit the cohort file's models on the store, save them to the new directory ``model_path`` and return them.
+    """``sv-pgs fit``: fit the cohort file's models (docs/formats.md), save them in the new directory ``model_path`` and return them.
 
-    The cohort NPZ holds research_ids [n], store_columns [n], covariates [n, k] without the intercept,
-    covariate_names [k], covariate_columns [m, k], targets [n, m], training [n, m], model_names [m] and
-    trait_types [m]; nothing else. Each record's reliability is the store's ``quality`` column.
-
-    The fit works in ``.<model name>.work`` beside the model, removed once the model is saved. A fit that stopped before
-    that leaves it, and the same command goes on from its units (``units``: each names its inputs,
-    so none made from other ones is read): finished models are kept, the others start again. One command at a time fits
-    a model path.
-    """
+    Each record's reliability is the store's ``quality`` column. The fit works in ``.<model name>.work`` beside the model and
+    deletes it at the end. A fit that stopped leaves it, and the same command goes on from its finished models. One command
+    at a time fits a model path."""
     target = Path(model_path)
     if target.exists():
         raise FileExistsError(f"{target} exists; a model is never overwritten.")

@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
-import dataclasses
+from dataclasses import dataclass, replace
 import gzip
 import hashlib
 import json
@@ -104,19 +103,21 @@ def read_strata_sites(directory: Path, chromosome: str, complexity_legend: tuple
     if index.size and np.any(np.diff(index) != 1):
         raise ValueError(f"{path}: idx must count the popped records in file order.")
     complexity = table["cx"]
-    legend = complexity_legend
-    if legend is None and not pd.api.types.is_numeric_dtype(complexity):
+    if complexity_legend is None and not pd.api.types.is_numeric_dtype(complexity):
         raise ValueError(f"{path}: cx is not numeric although every chromosome's was when the store's legend was read.")
     return StrataSites(
         positions=table["pos"].to_numpy(dtype=np.int64),
-        identifiers=tuple(table["id"].astype(str)),
+        identifiers=tuple(table["id"]),
         refalt_digests=np.array([int.from_bytes(bytes.fromhex(value), "big") for value in table["refalt_md5"]], dtype=np.uint64),
         ref_lengths=table["ref_len"].to_numpy(dtype=np.int64),
         alt_lengths=table["alt_len"].to_numpy(dtype=np.int64),
         n_paths=table["n_paths"].to_numpy(dtype=np.int64),
         n_paths_total=table["n_paths_total"].to_numpy(dtype=np.int64),
-        complexity=complexity.to_numpy(dtype=np.float64) if legend is None else np.array([legend.index(value) for value in complexity.astype(str)], dtype=np.int32),
-        complexity_legend=legend,
+        complexity=(
+            complexity.to_numpy(dtype=np.float64) if complexity_legend is None
+            else np.array([complexity_legend.index(value) for value in complexity.astype(str)], dtype=np.int32)
+        ),
+        complexity_legend=complexity_legend,
         sites_md5=str(manifest["sites_md5"]),
         ids_md5=str(manifest["ids_md5"]),
     )
@@ -532,7 +533,7 @@ def popped_chromosome_sites(popped: PoppedSidecars, config: WorkspaceConfig, chr
         ),
         sites_md5=strata.sites_md5,
         decoder=decode_batch,
-        records=dataclasses.replace(records, genetic_position_cm=centimorgans),
+        records=replace(records, genetic_position_cm=centimorgans),
         bubble=counts.bubble,
         annotations={
             "n_paths": strata.n_paths.astype(np.float64),
@@ -556,7 +557,7 @@ def plain_chromosome_sites(config: WorkspaceConfig, chromosome: str) -> Chromoso
         expected=listed.expected,
         sites_md5=listed.sites_md5,
         decoder=decode_plain_batch,
-        records=dataclasses.replace(listed.records, genetic_position_cm=centimorgans),
+        records=replace(listed.records, genetic_position_cm=centimorgans),
         bubble=np.full(centimorgans.shape[0], -1, dtype=np.int64),
         annotations={},
         annotation_legends={},
