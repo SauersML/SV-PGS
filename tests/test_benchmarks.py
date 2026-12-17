@@ -482,6 +482,8 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path, capsys):
 def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
     def stopped(commit, trait, cohort, root, limit):
         (root / "work.0").mkdir()
+        (root / "work.0/model").mkdir()
+        np.savez(root / "work.0/model/arrays.npz", noise_variance=np.array([2.0]))
         (root / "work.0" / "fit.log").write_text("".join(f"[2026-01-01 00:0{minute}:00 | {minute}m0s | peak 1 MB | 1 MB] {said}\n" for minute, said in enumerate(("fit: begins", "timing: stage0 40.0 s"))))
         raise RuntimeError(f"fit did not finish in {limit:.0f} s")
 
@@ -493,6 +495,8 @@ def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
     assert (ours["note"], ours["seconds"], ours["seconds_whole"], ours["seconds_data"], ours["open_gain"]) == ("stopped at the time limit", "", "60.0", "40.0", "")
     assert {ridge[name] for name in profile_log.ROW} == {""}
     assert (tmp_path / "c/sparse_h0.05_s0/svpgs.log").read_text().endswith("timing: stage0 40.0 s\n")
+    with np.load(tmp_path / "c/sparse_h0.05_s0/svpgs.model.npz") as kept:
+        assert kept["noise_variance"].tolist() == [2.0]
 
 
 @pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="the contest shares out cores as Linux does")
