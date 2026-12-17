@@ -48,6 +48,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | Do the annotations of a structural variant predict which genes it moves? | Not known yet. | [`function_expression`](results/function_expression) |
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
 | Do different structural variants that break the same gene change its expression alike? | Not known yet. | [`gene_sharing_expression`](results/gene_sharing_expression) |
+| What must not change a score, and does it? | Not known yet. | [`harmless`](results/harmless) |
 | How many of the prior's directions have a response of their own? | About a fifth: of 810 directions, 152 (a weak quantitative trait) and 154 (a yes/no trait with 10% cases) give the whole curvature matrix as exactly as all 810 do. That takes .39 and .38 of the time, not the third or less it was meant to take, so the fit doesn't do it. These are two fits of one simulated cohort. | [`independent_directions`](results/independent_directions) |
 | Are the 90% intervals too narrow because the fit takes its learned prior as known? | Not known yet. | [`interval_coverage`](results/interval_coverage) |
 | Are many yes/no traits of the same people as good when fitted at once, and how much cheaper? | Not known yet. | [`many_traits`](results/many_traits) |
