@@ -987,6 +987,67 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
         assert abs(second[position] - bend) <= 4.0 * max(reached) / step**2 + 0.05 * (1.0 + abs(bend)), (second[position], bend)
 
 
+def test_the_second_difference_answers_what_a_weights_path_bends_and_nothing_else(monkeypatch):
+    """A gradient the base was left with is there on both sides too and moves none of the three places. One that bends x further than its path
+    is long has no value at that length: the step halves until the path is the longer one."""
+    prior, cavity = annotated_problem(101)
+    weights, evidence, interior = _ascended(prior, cavity)
+    base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
+                      cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert base is not None
+    gradient, targets = engine._penalized_gradient, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE)
+
+    def read():
+        return engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, targets)
+
+    slopes, errors, second = read()
+    direction = engine._standardized(prior, weights, base.coefficients, cavity, _WORKING_BYTES)[1][:, 0]
+    pull = base.precision @ direction  # moves x by one standard deviation
+    monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: gradient(*arguments) + 0.5 * pull)
+    left_slopes, _left_errors, left_second = read()
+    np.testing.assert_allclose(left_slopes, slopes, rtol=0.0, atol=float(np.max(errors)))
+    np.testing.assert_allclose(left_second, second, rtol=0.01, atol=0.01)
+
+    lengths, bends = {int(position): [] for position in np.flatnonzero(interior)}, 1e5
+
+    def bent(view, at, *arguments):
+        moved = np.flatnonzero(at != weights)
+        length = float(np.sum(np.abs(at - weights)))
+        if moved.size:
+            lengths[int(moved[0])].append(length)
+        return gradient(view, at, *arguments) + bends * length**2 * pull
+
+    monkeypatch.setattr(engine, "_penalized_gradient", bent)
+    bent_errors = read()[1]
+    for position, tried in lengths.items():
+        response = base.responses[:, position]
+        longest = float(np.sqrt(response @ base.precision @ response)) / bends
+        assert max(tried) > longest and min(tried) <= 1.01 * longest and np.isfinite(bent_errors[position])
+
+
+@pytest.mark.parametrize("seed", (101, 202, 303))
+def test_trials_of_a_closed_weight_start_where_its_penalty_is_seen(monkeypatch, seed):
+    """Whatever the model at the edge promises further down: V often has no value there, and each such trial costs three searches."""
+    prior, cavity = annotated_problem(seed)
+    start = initial_hyperparameters(prior)
+    bounds = _smoothing_bounds(prior, _data_objective(prior, start.coefficients, cavity, _WORKING_BYTES))
+    seen = np.array([lower for lower, _upper in bounds]) - 0.5 * np.log(np.finfo(np.float64).eps)
+    edge_evidence, tried = engine._edge_evidence, []
+
+    def recorded(view, weights, infinite, *arguments, screen=None, **keywords):
+        if screen is not None:
+            tried.append(weights.copy())
+            keywords["screen"] = screen
+        return edge_evidence(view, weights, infinite, *arguments, **keywords)
+
+    monkeypatch.setattr(engine, "_edge_evidence", recorded)
+    monkeypatch.setattr(engine, "_promised_places", lambda _prior, _weights, _infinite, asked, *arguments: [[float(arguments[3][position])] for position in asked])
+    engine._maximize_evidence(
+        prior, np.full(len(bounds), np.inf), start.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, bounds, _EVIDENCE_TOLERANCE,
+    )
+    assert tried and all(np.all(weights >= seen - 1e-9) for weights in tried)
+
+
 def _ascended(prior, cavity):
     flat = initial_hyperparameters(prior).coefficients
     start = _corrected(prior, np.zeros(2), _evidence(prior, np.zeros(2), flat, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE),
@@ -3254,11 +3315,13 @@ def test_a_plan_after_a_refused_release_is_a_new_one(monkeypatch):
 @pytest.mark.parametrize("together, heights, ends", [
     (False, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): 3.0}, (0, 1)), (False, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): 3.0}, (0, 1)),
     (True, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): -1.0}, (1,)), (True, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): -1.0}, (1,)),
-], ids=["later", "later, unpolished", "together", "together, left closed"])
+    (True, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): None}, (1,)),
+], ids=["later", "later, unpolished", "together", "together, left closed", "together, left closed, no value"])
 def test_what_a_taken_back_release_gained_answers_only_for_its_own_place_and_weight(monkeypatch, request, together, heights, ends):
     """Two weights at infinity, the others open. Later: the first one loses a nat and is put back, the second gains two, and with that one free the first gains a
     nat: what it lost before says nothing any more, also where x is not at its maximum when nothing else is left to gain. Together: both are
-    freed at once and lose, though the second alone gains two, also where the search tries the first alone and just leaves it closed."""
+    freed at once and lose, though the second alone gains two, also where the search tries the first alone and just leaves it closed, and
+    where the two together have no fixed point to judge them by."""
     unpolished, closes = "unpolished" in request.node.name, "left closed" in request.node.name
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = replace(initial_hyperparameters(prior), log_smoothing=np.where(np.arange(len(prior.smoothing_blocks)) < 2, np.inf, 0.0))
@@ -3267,8 +3330,14 @@ def test_what_a_taken_back_release_gained_answers_only_for_its_own_place_and_wei
     def reached(hyperparameters) -> bool:
         return np.array_equal(hyperparameters.coefficients, target)
 
+    def opened(hyperparameters) -> tuple[int, ...]:
+        return tuple(block for block in (0, 1) if np.isfinite(hyperparameters.log_smoothing[block]))
+
     def height(hyperparameters) -> float:
-        return heights[tuple(block for block in (0, 1) if np.isfinite(hyperparameters.log_smoothing[block]))] + 0.5 * reached(hyperparameters)
+        return heights[opened(hyperparameters)] + 0.5 * reached(hyperparameters)
+
+    def fixed_points(models):
+        return [None if heights[opened(model)] is None else _stub_point(prior, cavity, precision_norm=lambda direction: 0.0) for model in models]
 
     def step(_prior, hyperparameters, *arguments, held_edges, **keywords):
         weights = np.array(hyperparameters.log_smoothing, copy=True)
@@ -3286,10 +3355,7 @@ def test_what_a_taken_back_release_gained_answers_only_for_its_own_place_and_wei
         newton=lambda view, weights, coefficients, *arguments: _stub_newton(view, weights, coefficients, np.zeros(size), 0.0),
     )
     course = engine.Course()
-    (fit,) = fit_hyperparameters(
-        prior, [start], lambda models: [_stub_point(prior, cavity, precision_norm=lambda direction: 0.0) for _model in models], _WORKING_BYTES,
-        _EVIDENCE_TOLERANCE, [course],
-    )
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course])
     assert fit.certified, fit.refusal
     assert tuple(np.flatnonzero(np.isfinite(fit.hyperparameters.log_smoothing[:2]))) == ends
     if together and not closes:
