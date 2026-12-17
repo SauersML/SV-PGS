@@ -1,7 +1,7 @@
 """The two arms and LDpred2-auto on the same held-out people: partial r^2 and AUC with 95% intervals, and paired differences.
 
 Each person is scored by the model that left their fold out: by both arms (the score step's ``held_out_genetic``) and by
-LDpred2 (aou_ldpred2.py's ``--scores``). Every value is made as the report makes it: partial r^2 given the trait's
+LDpred2 (aou_rivals.py's ldpred2_held_out.npz). Every value is made as the report makes it: partial r^2 given the trait's
 covariates, the AUC of the score alone, family-clustered standard errors for given fitted models, folds weighted by their
 people, and nothing shown for few people (``values_shown``). The errors leave out that folds share training people, so across
 several folds they only describe. A difference is positive where the first-named score is the better.
@@ -17,18 +17,20 @@ import csv
 import numpy as np
 from scipy import stats
 
+from all_of_us import held_out_comparison
 from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
 from all_of_us.held_out import HeldOutCell, evaluated_counts, scored_folds
+from all_of_us.mirror import mirrors
+from all_of_us.output_tables import ARMS_AND_BASELINE, cases_text, values_shown
 from all_of_us.people import read_cohort
+from all_of_us.phenotypes import reportable_count
+from all_of_us.pipeline import region_run
 from all_of_us.report import fold_combined
-from all_of_us.run import COMPLETE_FILE, Run
+from all_of_us.run import Run
 from all_of_us.score import read_scores
-from sv_pgs import held_out_comparison
-from sv_pgs.all_of_us import reportable_count
 from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
-from sv_pgs.output_tables import ARMS_AND_BASELINE, cases_text, values_shown
 
 COLUMNS = ARMS_AND_BASELINE.columns
 SCORES = (*ARMS, "ldpred2")
@@ -98,18 +100,21 @@ def trait_rows(cohort, genetic: np.ndarray, trait: int) -> list[tuple[str, ...]]
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", required=True, help="The run config the driver ran (its run directory holds the finished steps).")
-    parser.add_argument("--scores", required=True, help="aou_ldpred2.py's held-out scores (--scores) of the same run.")
+    parser.add_argument("--scores", required=True, help="aou_rivals.py's ldpred2_held_out.npz of the same run.")
     parser.add_argument("--out", required=True, help="The aggregate table to write (COLUMNS, tab-separated).")
+    parser.add_argument("--mirror", help="The run's mirror, gs://<bucket>/<prefix>, from which its finished steps come here where they are read.")
     args = parser.parse_args(argv)
     config = WorkspaceConfig.read(args.config)
     budget, bindings = detect_compute_budget(), workspace_bindings()
     regions = config.region_runs() or (("", config),)
-    scored = [(index, name, Run(region, bindings, budget, {})) for index, (name, region) in enumerate(regions)]
-    scored = [(index, name, run) for index, name, run in scored if (run.output("score") / COMPLETE_FILE).is_file()]
+    remote, bases = (None, []) if args.mirror is None else mirrors(args.mirror)
+    whole = Run(config, bindings, budget, {}, mirror=remote, bases=tuple(bases))
+    scored = [(index, name, region_run(whole, region) if name else whole) for index, (name, region) in enumerate(regions)]
+    scored = [(index, name, run) for index, name, run in scored if run.record("score") is not None]
     if not scored:
         print(f"{config.run_directory} holds no scored arms (its driver stopped before the score step): nothing to compare", flush=True)
         return 0
-    cohort = read_cohort(Run(config, bindings, budget, {}))
+    cohort = read_cohort(whole)
     with np.load(args.scores, allow_pickle=False) as ldpred2:
         if (
             tuple(ldpred2["regions"].tolist()) != tuple(name for name, _region in regions)

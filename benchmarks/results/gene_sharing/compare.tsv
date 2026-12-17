@@ -1,0 +1,9 @@
+first	second	measure	per
+full	full, own effects only	r2	
+full	full, genes only	r2	
+full	full, own effects only	part_r2	
+full	full, genes only	part_r2	
+oracle	oracle, own effects only	r2	
+oracle	oracle, genes only	r2	
+oracle	oracle, own effects only	part_r2	
+oracle	oracle, genes only	part_r2	

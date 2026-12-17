@@ -62,6 +62,40 @@ If it wins less than two thirds of what the yardstick wins, that is said here, a
 Expected: +.030 in r2 on the 32 traits (.010 to .060), about two thirds of the yardstick's gain, because a function of the logarithm of length can't jump
 at 50 bases; -.0005 on `sv_1` (-.002 to .001).
 
+## If not every fit is done when it is judged
+
+*Written on the evening of 16 December 2026. Of these comparisons one pair had been read by then: on `sv_1`, seed 6, both prior weights of the length function end at
+infinity and r2 is the same.*
+
+A trait counts once both versions have finished it. It takes at least 24 of the 32 SV traits, all 16 of `sv_1`, and three of the five seeds of each of the contest's ten
+scenarios; with fewer nothing is decided. Slow fits finish last and could differ from the others, so among the ten scenarios the seeds that every scenario has finished are
+also counted by themselves, and the second rule has to hold there too. Traits that aren't finished are named.
+
+## Two ways to fit
+
+Quantitative traits can be fitted over the genotypes or over a band of their Gram matrix, and only the first way is meant to stay. SV traits 16 to 31 and the ten of `sv_per_record` and `sv_per_base` are fitted over the genotypes, all other
+quantitative ones over the band, each trait in the same way by every version. This was written before any fit over the genotypes had been read. The rules above hold for all traits
+together. The 26 over the genotypes are also counted by themselves, and there the mean r2 must be higher too.
+
+## Is it the length function, or a weight that was never tried?
+
+*Written on the night of 16 December 2026, before any fit of this comparison.* The default prior already has an annotation for length: it can raise or lower the variance of an
+effect with the record's length, but not change the shape of its distribution. Its weight starts at infinity, and a fit can end with a certificate without ever having tried it.
+In one trait outside this comparison the default prior never tried it, and opening that one weight won at least as much as the length function. So a gain of the length function
+over the default prior can be a gain of the annotation.
+
+SV traits 8 to 31 are therefore fitted twice more, over the genotypes, with a search that gives no certificate before it has asked every weight: without and with the length function.
+The length function goes into the package only if, in addition to the rules above, the 95% interval of the paired difference in r2 between these two lies above 0. If it doesn't, the
+search is what needs the repair, not the prior. It is also counted in how many traits the default prior never tried the length annotation while the fit with the length function uses it.
+
+Expected: +.005 in r2 (-.010 to .020), much less than against the default prior.
+
+## Together with the learned slope
+
+`../prior_slope` changes the same prior and is judged at the same time. If both go in, they go in together only if the fits with both show it: on at least 16
+traits, with SV traits, traits of the other kinds and yes/no traits among them, the mean r2 lies no more than .002 below that of the better single change, and no fewer fits
+converge than with neither. Otherwise the one that wins more r2 goes in first, and the other is measured again on top of it.
+
 ## What is expected of the first comparison
 
 `predicted.tsv`: a gain of .010 in r2 (.002 to .020). In V, the SVs' own weight lies above infinity in at least half of the 16 traits and the shared one in

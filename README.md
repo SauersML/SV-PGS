@@ -21,11 +21,13 @@ on macOS or Windows.
 ```bash
 git clone https://github.com/SauersML/SV-PGS
 cd SV-PGS
-uv sync                # on the processor
-uv sync --extra gpu    # or on an NVIDIA GPU with CUDA 12
+uv sync                # on the processors
+uv sync --extra gpu    # or with an NVIDIA graphics card
 ```
 
-A GPU is used when there is one. Whether that makes a whole fit faster or cheaper has not been measured yet.
+A graphics card needs only NVIDIA's driver, best version 575 or later; CUDA comes with the install. The card is used when there
+is one. If it can't be used, the log says why, and the work runs on the processors; a card named in `CUDA_VISIBLE_DEVICES` that
+can't be used ends the command. Whether a card makes a whole fit faster or cheaper has not been measured yet.
 
 ## Try it
 
@@ -33,6 +35,7 @@ This simulates 2,000 people with 500 variants, learns a score from four fifths o
 
 ```bash
 uv run python examples/simulate.py                         # writes store, cohort.npz and people.npz
+uv run sv-pgs memory store cohort.npz                      # how much memory the next line takes
 uv run sv-pgs fit   store cohort.npz model
 uv run sv-pgs score model store people.npz scores.npz
 ```
@@ -67,7 +70,7 @@ Before you use your own data, read [what the files hold](docs/formats.md). Three
 | [`docs/when_svs_help.md`](docs/when_svs_help.md) | when structural variants improve a score, and by how much |
 | [`docs/what_drives_accuracy.md`](docs/what_drives_accuracy.md) | when a score is good, and what costs accuracy |
 | `sv_pgs/` | the library |
-| `all_of_us/` | the biobank pipeline, one module per step; the library imports nothing of it |
+| `all_of_us/` | the biobank pipeline: a module per step, and those that make its phenotypes, choose its people and compare its scores; the library imports nothing of it |
 | [`launcher/workspace/`](launcher/workspace/README.md) | that pipeline as Google Batch jobs, under one cost limit |
 | [`benchmarks/`](benchmarks/README.md) | comparisons with other methods, timings, and the analysis plans written in advance |
 | [ASHG 2026 poster](https://github.com/SauersML/SV-PGS/tree/poster-ashg2026/docs/poster/ashg2026) | its scripts and figures, at a tag |
@@ -82,8 +85,7 @@ A fit goes through the library in this order:
 | Fit the effects under it | `stage2_wiring`, `full_data_fit`, `mean_field`, `dual_solve`, `binary_likelihood` |
 | Save the model, score people | `artifact`, `fast_scoring` |
 
-`compute_budget` and `memory_broker` decide what of the machine a fit may use. Two modules serve only the biobank pipeline:
-`sv_pgs.all_of_us` makes its phenotypes, and `cohort` chooses its people and their folds.
+`compute_budget` and `memory_broker` decide what of the machine a fit may use.
 
 ## The biobank pipeline
 
@@ -91,10 +93,12 @@ A fit goes through the library in this order:
 written for the All of Us Researcher Workbench and expects that programme's phenotype tables, ancestry predictions
 and sample crosswalk. It converts the genotypes to a store, builds phenotypes and family-aware folds, can add people with
 long-read calls and directly called structural variants, fits every trait with and without structural variants, and
-compares the two on held-out people. A rerun goes on after the last finished step. Within the fit it keeps the linkage
+compares the two on held-out people. A rerun goes on after the last finished step. With `--through direct_sv` it stops before
+the first fit, and the same command without it goes on from there. Within the fit a rerun keeps the linkage
 disequilibrium and every finished group of traits; the traits that were being fitted start again.
 
 - The steps, in order: `_STEPS` in [`all_of_us/pipeline.py`](all_of_us/pipeline.py), and a module of [`all_of_us/`](all_of_us) for each.
+- Its input files, the public files it needs, and every key of the config: [`docs/biobank.md`](docs/biobank.md)
 - A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json)
 - The other commands: `uv run sv-pgs --help` and `uv run all-of-us --help`
 
@@ -104,8 +108,8 @@ disequilibrium and every finished group of traits; the traits that were being fi
 uv run pytest -m "not slow"
 ```
 
-CI runs these on the CPU for every push to `main` and every pull request. Tests that need a GPU are skipped where
-there is none.
+CI runs these on the processors for every push to `main` and every pull request. Tests that need a graphics card are skipped
+where there is none. On a machine with one, `uv run pytest -m cuda` runs all of them, and fails if the card can't be used.
 
 ## License
 

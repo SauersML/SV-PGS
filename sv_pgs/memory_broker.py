@@ -1,9 +1,9 @@
-"""One ledger of memory for a fit or a scorer: the host, page-locked host memory and each device. Every substantial allocation is
-charged before it is made, so consumers that each plan against the whole ``ComputeBudget`` cannot together exceed it.
+"""One ledger of memory for a fit or a scorer: the host and each device. Every substantial allocation is charged
+before it is made, so consumers that each plan against the whole ``ComputeBudget`` cannot together exceed it.
 
 ``reserve`` is a mandatory lease: it evicts idle caches, newest first, or raises a MemoryError that names every live lease. ``admit`` is
-a cache's lease, from what is left, or None. A host pool holds the sum of its leases; only these two raise it, under the ledger's lock
-and never past the capacity. A pinned lease is charged to the host too. Per-block temporaries too small to charge are outside.
+a cache's lease, from what is left, or None. A host pool holds the sum of its leases; only these two and ``Lease.resize`` raise it,
+under the ledger's lock and never past the capacity. Per-block temporaries too small to charge are outside.
 
 A device pool holds what CuPy's pool has reserved, free blocks included, plus what the device gave outside it (``_DeviceMeter``): live
 bytes alone would admit what the device then refuses. ``_LedgerAllocator`` makes room before every CuPy allocation, so a device cache's
@@ -18,6 +18,7 @@ import platform
 import sys
 import threading
 import weakref
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -29,7 +30,6 @@ from sv_pgs import gpu_guard
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 
 HOST = "host"
-PINNED = "pinned"
 _CUPY_ALLOCATION_ALIGNMENT = 512
 """CuPy's memory pool rounds every allocation up to a multiple of 512 bytes (``cupy.cuda.memory._round_size``), which
 is what its ``used_bytes`` counts."""
@@ -48,15 +48,14 @@ def to_host(values: Any) -> np.ndarray:
 @dataclass(eq=False)
 class Lease:
     """Bytes of one pool held for one purpose (``MemoryBroker``). ``cache`` leases carry the ``evict`` callback that
-    drops what they hold; ``pools`` are the pools charged (a pinned lease is also a host lease)."""
+    drops what they hold."""
 
     broker: "MemoryBroker"
-    pools: tuple[str, ...]
+    pool: str
     nbytes: int
     purpose: str
     evict: Callable[[], None] | None = None
     live: bool = True
-    users: int = 0
     outlives_eviction: bool = False
 
     @property
@@ -65,6 +64,14 @@ class Lease:
 
     def release(self) -> None:
         self.broker._release(self)
+
+    def resize(self, nbytes: int) -> None:
+        """Hold ``nbytes`` from here on: more as ``MemoryBroker.reserve`` grants it, or less. Not on a metered pool."""
+        with self.broker._lock:
+            if nbytes > self.nbytes:
+                self.broker._make_room(self.pool, nbytes - self.nbytes, self.purpose)
+            self.nbytes = int(nbytes)
+            self.broker._note_peak(self.pool)
 
     def release_with(self, owner: Any) -> None:
         """Release this lease once ``owner`` is freed. Its finalizer holds the lease weakly: a lease holds its ledger, and the ledger
@@ -79,17 +86,6 @@ class Lease:
             self.evict = evict
             self.outlives_eviction = True
 
-    @contextmanager
-    def in_use(self) -> Iterator["Lease"]:
-        """While inside, a cache lease is not evicted: its holder is reading what it holds."""
-        with self.broker._lock:
-            self.users += 1
-        try:
-            yield self
-        finally:
-            with self.broker._lock:
-                self.users -= 1
-
     def __enter__(self) -> "Lease":
         return self
 
@@ -101,6 +97,11 @@ def _release_held(lease: weakref.ref[Lease]) -> None:
     held = lease()
     if held is not None:
         held.release()
+
+
+class TooLittleMemory(MemoryError):
+    """The machine is too small for what was asked. Its message says what is needed, what is free and what would do. It ends the whole request and not one
+    model, so that the same request goes on from its finished models on a larger machine."""
 
 
 @dataclass
@@ -128,8 +129,8 @@ class MemoryBroker:
 
     @classmethod
     def from_budget(cls, budget: ComputeBudget) -> "MemoryBroker":
-        """The host's bytes, the pinned pool (within the host's) and each device's."""
-        capacities = {HOST: int(budget.host_bytes), PINNED: int(budget.host_bytes)}
+        """The host's bytes and each device's."""
+        capacities = {HOST: int(budget.host_bytes)}
         for device_id, device_bytes in zip(budget.device_ids, budget.device_bytes):
             capacities[device_pool(device_id)] = int(device_bytes)
         return cls(capacities)
@@ -141,25 +142,21 @@ class MemoryBroker:
             meter = self.meters.get(pool)
             if meter is not None:
                 return int(meter())
-            return sum(lease.nbytes for lease in self.leases if pool in lease.pools)
+            return sum(lease.nbytes for lease in self.leases if lease.pool == pool)
 
     def remaining(self, pool: str) -> int:
         """What a new lease of ``pool`` could take without evicting anything (a metered pool's unused blocks returned
         first: they are the pool's to reuse, not the lease's)."""
         with self._lock:
-            self._settle(self._charged(pool))
-            return min(self.capacities[charged] - self.held(charged) for charged in self._charged(pool))
+            self._settle(pool)
+            return self.capacities[pool] - self.held(pool)
 
     def reclaimable(self, pool: str) -> int:
         """What a mandatory lease of ``pool`` could take: the remainder plus every idle cache charged to it. A kept array (``Lease.keep``)
         counts as idle also while it is read, though its bytes come back only when the reader lets it go."""
         with self._lock:
-            self._settle(self._charged(pool))
-            return min(
-                self.capacities[charged] - self.held(charged)
-                + sum(lease.nbytes for lease in self.leases if lease.cache and not lease.users and charged in lease.pools)
-                for charged in self._charged(pool)
-            )
+            self._settle(pool)
+            return self.capacities[pool] - self.held(pool) + sum(lease.nbytes for lease in self._idle(pool))
 
     def peak(self, pool: str) -> int:
         """The pool's largest held bytes seen at a lease or allocation; for a pool with a bound (a device's), the
@@ -171,56 +168,47 @@ class MemoryBroker:
         with self._lock:
             pools = ", ".join(f"{pool} {self.held(pool) / 1e9:.3f}/{capacity / 1e9:.3f} GB" for pool, capacity in self.capacities.items())
             leases = "; ".join(
-                f"{lease.purpose} {lease.nbytes / 1e9:.3f} GB on {'+'.join(lease.pools)}{' (cache)' if lease.cache else ''}" for lease in self.leases
+                f"{lease.purpose} {lease.nbytes / 1e9:.3f} GB on {lease.pool}{' (cache)' if lease.cache else ''}" for lease in self.leases
             )
             return f"{pools} | leases: {leases or 'none'}"
 
-    def _charged(self, pool: str) -> tuple[str, ...]:
-        if pool not in self.capacities:
-            raise KeyError(f"no memory pool {pool!r}: this budget has {sorted(self.capacities)}")
-        return (PINNED, HOST) if pool == PINNED else (pool,)
+    def _idle(self, pool: str) -> list[Lease]:
+        return [lease for lease in self.leases if lease.cache and lease.pool == pool]
 
-    def _fits(self, charged: tuple[str, ...], nbytes: int) -> bool:
-        def fits(pool: str) -> bool:
-            bound = self.bounds.get(pool)
-            if bound is not None and int(bound()) + nbytes <= self.capacities[pool]:
-                return True  # held <= bound: the request fits whatever the meter would read
-            return self.held(pool) + nbytes <= self.capacities[pool]
+    def _fits(self, pool: str, nbytes: int) -> bool:
+        bound = self.bounds.get(pool)
+        if bound is not None and int(bound()) + nbytes <= self.capacities[pool]:
+            return True  # held <= bound: the request fits whatever the meter would read
+        return self.held(pool) + nbytes <= self.capacities[pool]
 
-        return all(fits(pool) for pool in charged)
-
-    def _note_peaks(self, charged: tuple[str, ...], pending: int = 0) -> None:
-        """Each pool's peak, with ``pending`` bytes about to be allocated on a metered pool (its meter counts them only
+    def _note_peak(self, pool: str, pending: int = 0) -> None:
+        """The pool's peak, with ``pending`` bytes about to be allocated on a metered pool (its meter counts them only
         once they are)."""
-        for pool in charged:
-            bound = self.bounds.get(pool)
-            if bound is not None:
-                self.peaks[pool] = max(self.peaks[pool], int(bound()) + pending)
-                continue
+        bound = self.bounds.get(pool)
+        if bound is not None:
+            self.peaks[pool] = max(self.peaks[pool], int(bound()) + pending)
+        else:
             self.peaks[pool] = max(self.peaks[pool], self.held(pool) + (pending if pool in self.meters else 0))
 
-    def _make_room(self, charged: tuple[str, ...], nbytes: int, purpose: str) -> None:
-        """Return the metered pools' unused blocks, then evict idle caches charged to ``charged``, newest first (each
-        eviction's blocks returned in turn), until ``nbytes`` more fit; MemoryError if they cannot."""
-        if self._fits(charged, nbytes):
+    def _make_room(self, pool: str, nbytes: int, purpose: str) -> None:
+        """Return a metered pool's unused blocks, then evict its idle caches, newest first (each eviction's blocks
+        returned in turn), until ``nbytes`` more fit; MemoryError if they cannot."""
+        if self._fits(pool, nbytes):
             return
-        self._settle(charged)
-        if self._fits(charged, nbytes):
+        self._settle(pool)
+        if self._fits(pool, nbytes):
             return
-        for lease in reversed([lease for lease in self.leases if lease.cache and not lease.users and set(lease.pools) & set(charged)]):
+        for lease in reversed(self._idle(pool)):
             self._evict(lease)
-            self._settle(charged)
-            if self._fits(charged, nbytes):
+            self._settle(pool)
+            if self._fits(pool, nbytes):
                 return
-        raise MemoryError(
-            f"{purpose} needs {nbytes / 1e9:.3f} GB of {'+'.join(charged)} memory that the budget does not hold: {self.describe()}"
-        )
+        raise MemoryError(f"{purpose} needs {nbytes / 1e9:.3f} GB of {pool} memory that the budget does not hold: {self.describe()}")
 
-    def _settle(self, charged: tuple[str, ...]) -> None:
-        for pool in charged:
-            settle = self.settles.get(pool)
-            if settle is not None:
-                settle()
+    def _settle(self, pool: str) -> None:
+        settle = self.settles.get(pool)
+        if settle is not None:
+            settle()
 
     def _evict(self, lease: Lease) -> None:
         evict = lease.evict
@@ -241,34 +229,33 @@ class MemoryBroker:
         if size < 0:
             raise ValueError(f"{purpose}: a lease of {size} bytes")
         with self._lock:
-            charged = self._charged(pool)
-            self._make_room(charged, size, purpose)
-            metered = all(charged_pool in self.meters for charged_pool in charged)
-            lease = Lease(self, charged, 0 if metered else size, purpose, live=not metered)
+            self._make_room(pool, size, purpose)
+            metered = pool in self.meters
+            lease = Lease(self, pool, 0 if metered else size, purpose, live=not metered)
             if not metered:
                 self.leases.append(lease)
-            self._note_peaks(charged)
+            self._note_peak(pool)
             return lease
 
     def admits(self, pool: str, nbytes: int) -> bool:
         """Whether ``nbytes`` more fit ``pool`` as it stands, nothing returned or evicted."""
         with self._lock:
-            return self._fits(self._charged(pool), int(nbytes))
+            return self._fits(pool, int(nbytes))
 
     def make_room(self, pool: str, nbytes: int, purpose: str) -> None:
         """Room for ``nbytes`` more on ``pool`` (a metered pool's allocation), evicting idle caches if it must."""
         with self._lock:
-            self._make_room(self._charged(pool), int(nbytes), purpose)
-            self._note_peaks(self._charged(pool), int(nbytes))
+            self._make_room(pool, int(nbytes), purpose)
+            self._note_peak(pool, int(nbytes))
 
     def evict_idle(self, pool: str) -> int:
         """Drop every idle cache charged to ``pool``, newest first; returns how many. The allocator's answer to a device
         that refuses an allocation the ledger admitted (``_LedgerAllocator``): no cache may make a request fail."""
         with self._lock:
-            idle = [lease for lease in self.leases if lease.cache and not lease.users and pool in lease.pools]
+            idle = self._idle(pool)
             for lease in reversed(idle):
                 self._evict(lease)
-            self._settle(self._charged(pool))
+            self._settle(pool)
             return len(idle)
 
     def admit(self, pool: str, nbytes: int, purpose: str, evict: Callable[[], None], allocated: bool = False) -> Lease | None:
@@ -277,17 +264,16 @@ class MemoryBroker:
         capacity)."""
         size = int(nbytes)
         with self._lock:
-            charged = self._charged(pool)
-            needed = 0 if allocated and all(charged_pool in self.meters for charged_pool in charged) else size
+            needed = 0 if allocated and pool in self.meters else size
             if size < 0:
                 return None
-            if not self._fits(charged, needed):
-                self._settle(charged)
-                if not self._fits(charged, needed):
+            if not self._fits(pool, needed):
+                self._settle(pool)
+                if not self._fits(pool, needed):
                     return None
-            lease = Lease(self, charged, size, purpose, evict=evict)
+            lease = Lease(self, pool, size, purpose, evict=evict)
             self.leases.append(lease)
-            self._note_peaks(charged)
+            self._note_peak(pool)
             return lease
 
     def _release(self, lease: Lease) -> None:
@@ -340,9 +326,8 @@ class _LedgerAllocator:
         try:
             return self.pool.malloc(size)
         except self.cupy.cuda.memory.OutOfMemoryError:
-            # The ledger admitted it against the outside bytes as last measured and the device did not: the device gave
-            # bytes outside the pool since (a library's workspace, another process). The meter measures them again and
-            # the ledger decides against the device's own count.
+            # The device gave bytes outside the pool since they were last measured (a library's workspace, another process):
+            # they are measured again, and the ledger decides against the device's own count.
             self.broker.held(name)
             self._make_room(name, rounded)
         try:
@@ -356,10 +341,8 @@ class _LedgerAllocator:
 
 
 class _DeviceMeter:
-    """A device's held bytes (the module docstring's device pools): CuPy's reserved bytes on it, plus the bytes the
-    device gave outside the pool since the meter was made, (free at the start - free now) - (reserved now - reserved
-    at the start). ``__call__`` measures them; ``bound`` reads the reserved bytes with the outside bytes as last
-    measured, in O(1); ``settle`` returns the pool's free blocks to the device."""
+    """A device's held bytes: CuPy's reserved ones and those the device gave outside the pool since the meter was made.
+    ``__call__`` measures both, ``bound`` in O(1) with the outside bytes as last measured; ``settle`` returns the pool's free blocks."""
 
     def __init__(self, cupy: Any, device_id: int) -> None:
         self.cupy = cupy
@@ -507,6 +490,34 @@ def current_broker() -> MemoryBroker | None:
     """The current scope's broker, None outside every scope (for code that is handed no budget: it charges the scope's
     ledger where there is one)."""
     return _CURRENT.get()
+
+
+def begin(pool: ThreadPoolExecutor, work: Callable[..., Any], *arguments: Any) -> Future[Any]:
+    """``pool.submit``, a MemoryError where the machine has no room for the stack of the thread it needs: that costs a trait its fit, as
+    an array without room does, and not the call."""
+    try:
+        return pool.submit(work, *arguments)
+    except RuntimeError as error:
+        if "start new thread" not in str(error):  # Python gives this failure no class of its own
+            raise
+        raise MemoryError(f"no room for another thread: {error}") from error
+
+
+HOST_PIECE_BYTES = 1 << 25
+DEVICE_PIECE_BYTES = 1 << 28
+"""The bytes of one piece of a sum over the records. A sum's last digits depend on where it is cut, and near a tie a search on
+its last digits: the memory that is free says how many pieces are held at once, never how large one is."""
+
+
+def piece_rows(array_module: Any, row_bytes: int, rows: int, room: int) -> int:
+    """How many of a sum's ``rows``, at ``row_bytes`` each, are one piece where ``array_module`` puts its arrays. MemoryError where
+    the ``room`` is less than the largest piece takes: a smaller one would be another sum."""
+    size = max(1, (HOST_PIECE_BYTES if array_module is np else DEVICE_PIECE_BYTES) // row_bytes)
+    needed = min(size, rows) * row_bytes
+    if needed > room:
+        whose = "this machine's" if array_module is np else "the graphics card's"
+        raise MemoryError(f"one piece of a sum over the records needs {needed / 1e6:.1f} MB of {whose} memory, and {room / 1e6:.1f} MB are left for it")
+    return size
 
 
 def grantable(array_module: Any, nbytes: int, evicting: bool = True) -> int:

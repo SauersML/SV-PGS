@@ -31,6 +31,8 @@ FINAL = range(10, 20)  # these genes of each fifth, by their Ensembl id, are the
 DRAWS, SWAPS = 2000, 4000
 FALSE_DISCOVERY_RATE = 0.10
 NOTABLE = 0.01
+READ_FIRST = 192
+"""So many genes of the study's order were read before the expectation for the others was written."""
 RESULTS = Path(__file__).with_name("results") / "expression"
 
 
@@ -130,11 +132,8 @@ def judged(base: np.ndarray, drop: np.ndarray, stretch: np.ndarray, *designs: np
             "chance_above": np.mean(swapped > NOTABLE, axis=1), "chance_below": np.mean(swapped < -NOTABLE, axis=1)}
 
 
-def tables(folder: Path) -> dict[str, str]:
-    """``summary.tsv``, with what was predicted, and ``gains.tsv``, one row for each gene, from the files that ``read`` wrote."""
-    if not (folder / "fits.tsv").exists():
-        return {}
-    fits, found, errors, predicted = (pd.read_csv(folder / f"{name}.tsv", sep="\t") for name in ("fits", "genes", "errors", "predicted"))
+def findings(fits: pd.DataFrame, found: pd.DataFrame, errors: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The rows of ``summary.tsv`` and ``gains.tsv`` on these genes."""
     families = {name: errors[errors["quantity"] == name].drop(columns=["gene", "quantity"]).to_numpy() for name in ("covariates", "gain")}
     # A gene's families are those of its fifth: they are other people in another fifth.
     width = families["gain"].shape[1]
@@ -144,7 +143,8 @@ def tables(folder: Path) -> dict[str, str]:
             placed[name][fifth * width : (fifth + 1) * width, gene] = np.nan_to_num(values[gene])
     used = placed["covariates"].any(axis=1)
     kinds = [name for name in found.columns if name.startswith("unpredicted_")]
-    said = judged(placed["covariates"][used], placed["gain"][used], found["center"].to_numpy() // STRETCH, found[["unpredicted", "predicted"]].to_numpy(), found[kinds].fillna(0.0).to_numpy())
+    base, drop, stretch = placed["covariates"][used], placed["gain"][used], found["center"].to_numpy() // STRETCH
+    said = judged(base, drop, stretch, found[["unpredicted", "predicted"]].to_numpy(), found[kinds].fillna(0.0).to_numpy())
     gain, sure = said["gain"], discoveries(said["p"])
     both = fits[fits["scenario"].isin(found["gene"])]
     of = {arm: both[both["variants"] == contest.RECORDS[ending][0]].set_index("scenario").loc[found["gene"]] for arm, ending in ARMS.items()}
@@ -168,6 +168,9 @@ def tables(folder: Path) -> dict[str, str]:
     for arm in ARMS:
         say(f"variance explained {arm} SVs, mean over genes", of[arm]["explained"].mean())
     say("gain from SVs, mean over genes", gain.mean(), said["means"][1:])
+    settled = np.all([of[arm]["converged"] == "yes" for arm in ARMS], axis=0)
+    if settled.any():
+        say("gain from SVs, mean over the genes whose fits both converged", gain[settled].mean(), judged(base[:, settled], drop[:, settled], stretch[settled])["means"][1:])
     say("gain from SVs, median over genes", np.median(gain))
     say("gain from SVs in the contest's r2, mean over genes", (of["with"]["r2"] - of["without"]["r2"]).mean())
     say("genes with a sure gain", int(np.sum(sure & (gain > 0))))
@@ -177,15 +180,52 @@ def tables(folder: Path) -> dict[str, str]:
     say("sum of all gains", gain.sum())
     say("sum of the twenty largest gains", np.sort(gain)[-20:].sum())
     say("sum of the twenty largest losses", np.sort(gain)[:20].sum())
+    say("genes whose SV part that the other records do not predict passes 0.01", int(np.sum(found["unpredicted"] > NOTABLE)))
     for names, estimates in zip((["the SV part that the other records do not predict", "the SV part that they predict"],
                                  [f"the part of kind {kind.removeprefix('unpredicted_sv_')} that the other records do not predict" for kind in kinds]), said["slopes"]):
         for name, values in zip(names, estimates.T):
             say(f"slope of the gain on {name}", values[0], values[1:])
     by_gene = pd.DataFrame({"gene": found["gene"], "explained_without": of["without"]["explained"].to_numpy(), "explained_with": of["with"]["explained"].to_numpy(), "gain": gain, "p": said["p"], "sure": np.where(sure, "yes", "no")})
+    return pd.DataFrame(lines), by_gene.sort_values(["p", "gene"])
+
+
+NO_GAIN, WORSE_THAN_NOTHING = 0.001, ("ENSG00000093010.15", "ENSG00000184470.21")
+"""A gain in r2 of at most this much either way counts as none. The genes of ``other_tools.tsv`` whose SV-PGS scores have a squared error more than a tenth above that of the covariates alone."""
+
+
+def other_tools(genes: pd.DataFrame) -> pd.DataFrame:
+    """For the genes chosen by what SV-PGS gains from the SVs, and again without WORSE_THAN_NOTHING: what each other tool gains there, and in how many in the same direction."""
+    rows = []
+    for which, kept in (("all", genes), ("without the two worst scores", genes[~genes["gene"].isin(WORSE_THAN_NOTHING)])):
+        for group, members in (("gains", kept[kept["chosen_as"] == "gains"]), ("loses", kept[kept["chosen_as"] == "loses"]), ("both", kept)):
+            gain = {tool: members[f"{tool}_with"] - members[f"{tool}_without"] for tool in ("sv_pgs", "bayesr", "ldpred2")}
+            ways = {tool: np.sign(values.where(values.abs() > NO_GAIN, 0.0)) for tool, values in gain.items()}
+            for tool in ("bayesr", "ldpred2"):
+                rows.append({
+                    "genes": which, "sv_pgs": group, "tool": tool, "count": len(members), "same_direction": int((ways[tool] == ways["sv_pgs"]).sum()), "none": int((ways[tool] == 0).sum()),
+                    "opposite": int((ways[tool] * ways["sv_pgs"] < 0).sum()), "mean_gain": gain[tool].mean(), "sv_pgs_mean_gain": gain["sv_pgs"].mean(), "rank_correlation": gain[tool].corr(gain["sv_pgs"], method="spearman"),
+                    "mean_r2": members[f"{tool}_with"].mean(), "sv_pgs_mean_r2": members["sv_pgs_with"].mean(),
+                })
+    return pd.DataFrame(rows)
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """``summary.tsv``, with what was predicted, and ``gains.tsv``, one row for each gene, from the files that ``read`` wrote; and ``other_tools_summary.tsv``."""
+    if not (folder / "fits.tsv").exists():
+        return {}
+    fits, found, errors, predicted = (pd.read_csv(folder / f"{name}.tsv", sep="\t") for name in ("fits", "genes", "errors", "predicted"))
+    summary, gains = findings(fits, found, errors)
+    others = fits["scenario"].unique()[READ_FIRST:]
+    if np.isin(others, found["gene"]).any():
+        apart = findings(fits[fits["scenario"].isin(others)], *(table[table["gene"].isin(others)].reset_index(drop=True) for table in (found, errors)))[0]
+        summary = pd.concat([summary, apart.assign(quantity=f"the other {others.size} genes: " + apart["quantity"])])
     predicted = predicted.rename(columns={"expected": "predicted", "low": "predicted_low", "high": "predicted_high"})
-    summary = pd.DataFrame(lines).merge(predicted, on="quantity", how="left")
+    summary = summary.merge(predicted, on="quantity", how="left")
     summary = pd.concat([summary, predicted[~predicted["quantity"].isin(summary["quantity"])].assign(range="not measured")])
-    return {name: table.to_csv(sep="\t", index=False, float_format="%.5g") for name, table in (("summary.tsv", summary), ("gains.tsv", by_gene.sort_values(["p", "gene"])))}
+    made = {"summary.tsv": summary, "gains.tsv": gains}
+    if (folder / "other_tools.tsv").exists():
+        made["other_tools_summary.tsv"] = other_tools(pd.read_csv(folder / "other_tools.tsv", sep="\t"))
+    return {name: table.to_csv(sep="\t", index=False, float_format="%.5g") for name, table in made.items()}
 
 
 def main() -> None:

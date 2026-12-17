@@ -4,32 +4,17 @@ Layout ("svpgs-store v1")::
 
     MANIFEST.json                        format, chromosomes, records per chromosome, samples per
                                          half, md5 of each chromosome's (pos, ref_len, alt_len)
-    dosage/half{h}/{chrom}/              Zarr v3 uint8 [records, samples_h], sharded by record rows
-    variants/{chrom}/{column}/           Zarr v3 1-D columns, one row per record
+    dosage/half{h}/{chrom}/              uint8 [records, samples_h], sharded by record rows
+    variants/{chrom}/{column}/           1-D columns, one row per record
     stats/half{h}/{chrom}/{column}/      exact integer per-record sums over the half's samples
 
-Encoding: ``code = (DS_milli * 127 + 500) // 1000`` in [0, 254] and DS = code / 127, so 0, 1
-and 2 are exact and the error is at most 1/254.  DS 0.000 to 0.003 all encode to 0, so a record
-whose only non-zero dosages are that small is stored monomorphic (counted by
-``store_converter.encoding_flattened``).  Code 255 is the Zarr fill value and is never
-written.  Dosages count the ALT allele.  Every record's value is ``code / codes_per_unit +
-value_origin`` (two variant columns): an ALT-count record has 127 and 0, a copy-number record
-(``VariantClass.COPY_NUMBER``) floor(254 / its maximum copy number) and minus its modal copy
-number, so its value is CN - modal CN and every integer copy number is exact (``copy_number``).
-The Stage 0 kernels (``genotype_buffers``) work on ``s = code - 127`` in [-127, 127];
-standardization is affine in s, so (DS - mean_DS) / sd_DS = (s - mean_s) / sd_s exactly.
+``code = (DS_milli * 127 + 500) // 1000`` in [0, 254], so 0, 1 and 2 are exact, the error is at most 1/254, and DS up to
+0.003 is stored as 0 (``store_converter.encoding_flattened`` counts records that lose all of it). 255 is the fill value.
+A record's value is ``code / codes_per_unit + value_origin``: 127 and 0 for an ALT count; for a copy number
+floor(254 / its maximum) and minus its modal copy number, so every integer copy number is exact (``copy_number``).
 
-Two inner-chunk codec chains exist, and each array's ``zarr.json`` says which one it uses:
-
-- ``[bytes, zstd(3), crc32c]``, the bucket store.  Each 64-record chunk is an independent zstd
-  frame whose crc32c is verified whenever it is decoded.
-- ``[bytes]``, the local NVMe/RAM cache.  A shard's records are one contiguous byte range, so a
-  range inside a shard is a zero-copy view of the page cache.  Any range can also be read with
-  ``preadv`` straight into a caller buffer, such as pinned host memory for GPU staging.
-
-The shard index is crc32c-checked in every chain.  Variant metadata is columnar; no Python
-object is built per variant.
-"""
+A bucket's store has the codecs ``[bytes, zstd(3), crc32c]``, each 64-record chunk its own frame. A local cache has
+``[bytes]``, so a range inside one shard is a zero-copy view of the page cache. Shard indexes are always checksummed."""
 
 from __future__ import annotations
 
@@ -51,82 +36,10 @@ import zstandard
 
 from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
 from sv_pgs.compiled import compiled
-from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
+from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import VariantClass
-from sv_pgs.memory_broker import HOST, PINNED, broker_for, current_broker
+from sv_pgs.memory_broker import HOST, begin, broker_for
 from sv_pgs.sample_ids import ResearchId, SequencingId
-
-
-class _PinnedBufferPool:
-    """Process-wide pool of pinned host buffers for the store's CUDA staging ring.
-
-    Pinning (``cudaHostAlloc``) locks pages and updates the IOMMU, which is slow for large
-    buffers, so released buffers are kept and the smallest one that fits is reused. A buffer in
-    use is covered by its caller's mandatory lease (``memory_broker``); a released one is kept
-    only as a cache lease on the current ledger's pinned pool, from what that pool has left, and
-    is freed (its pages unpinned) when the ledger evicts it for a mandatory lease or has no room
-    for it. The lock is not held across a fresh allocation, so pool hits never wait behind one.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._available: list[tuple[int, Any]] = []
-        self._in_flight: dict[int, tuple[int, Any]] = {}
-        self._idle_leases: dict[int, Any] = {}
-
-    def acquire(self, cupy: Any, byte_count: int) -> tuple[Any, U8Array]:
-        """A pinned buffer of at least ``byte_count`` bytes and a uint8 view of its first ``byte_count``."""
-        reused = None
-        with self._lock:
-            fitting = [position for position, (size, _) in enumerate(self._available) if size >= byte_count]
-            if fitting:
-                size, reused = self._available.pop(min(fitting, key=lambda position: self._available[position][0]))
-                self._in_flight[id(reused)] = (size, reused)
-                idle = self._idle_leases.pop(id(reused), None)
-        if reused is not None:
-            if idle is not None:
-                # Reused: the caller's own lease covers it from here (released outside the pool's lock, the ledger's
-                # evictions taking the ledger's lock first).
-                idle.release()
-            return reused, np.frombuffer(reused, dtype=np.uint8, count=byte_count)
-        memory = cupy.cuda.alloc_pinned_memory(byte_count)
-        with self._lock:
-            self._in_flight[id(memory)] = (byte_count, memory)
-        return memory, np.frombuffer(memory, dtype=np.uint8, count=byte_count)
-
-    def release(self, memory: Any) -> None:
-        """Return a buffer from ``acquire`` to the pool, kept as a cache lease where the current ledger has room."""
-        with self._lock:
-            size, held = self._in_flight.pop(id(memory))
-        broker = current_broker()
-        # The ledger's lock is taken outside the pool's, as an eviction (``_free``) takes them in that order.
-        lease = None if broker is None else broker.admit(PINNED, size, "an idle pinned staging buffer", lambda key=id(held): self._free(key))
-        if broker is not None and lease is None:
-            del held
-            self._unpin()
-            return
-        with self._lock:
-            self._available.append((size, held))
-            if lease is not None:
-                self._idle_leases[id(held)] = lease
-
-    def _free(self, key: int) -> None:
-        """The ledger evicts an idle buffer: it leaves the pool and its pages are unpinned."""
-        with self._lock:
-            self._idle_leases.pop(key, None)
-            self._available = [(size, memory) for size, memory in self._available if id(memory) != key]
-        self._unpin()
-
-    @staticmethod
-    def _unpin() -> None:
-        """CuPy keeps a freed pinned block for reuse: its idle blocks, a dropped buffer's among them once its last
-        reference is gone, go back to the operating system here."""
-        cupy = _try_import_cupy()
-        if cupy is not None:
-            cupy.get_default_pinned_memory_pool().free_all_blocks()
-
-
-_PINNED_POOL = _PinnedBufferPool()
 
 
 STORE_FORMAT = "svpgs-store-v1"
@@ -193,9 +106,7 @@ def _reject_missing_codes(codes: U8Array) -> None:
         raise ValueError(f"code {MISSING_CODE} is the missing-dosage fill value and is never stored.")
 
 
-# ---------------------------------------------------------------------------
-# Zarr v3 containers
-# ---------------------------------------------------------------------------
+# ---- Zarr v3 containers
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,58 +198,6 @@ def _layout_of(metadata: Mapping[str, Any]) -> CodeArrayLayout:
     )
 
 
-def shard_rows_for(record_counts: Sequence[int], *, inner_rows: int, parallel_writers: int, arrays_per_count: int) -> int:
-    """Rows per shard (a multiple of ``inner_rows``) for arrays of ``record_counts`` rows.
-
-    Nothing a read costs depends on the shard size: a range decodes by inner chunk and costs the
-    same across a shard boundary, except that a zero-copy view of
-    the page cache must lie inside one shard. A writer fills a shard sequentially and encodes its
-    inner chunks on the worker pool, so shards add parallelism only where whole shards are written
-    in parallel (the synthetic store's generator). Every shard costs the reader one descriptor
-    and one mapping. So the fewest shards serve best, within two bounds: at least
-    ``parallel_writers`` shards over ``record_counts`` (one writer per shard), and descriptors for
-    ``arrays_per_count`` arrays of each count within this process's hard limit. It is the largest
-    multiple of ``inner_rows`` that gives ``parallel_writers`` shards, raised if the limit needs it.
-    """
-    counts = [int(count) for count in record_counts]
-    if not counts or min(counts) < 0 or inner_rows < 1 or parallel_writers < 1 or arrays_per_count < 1:
-        raise ValueError("shard_rows_for needs record counts, positive inner rows, writers and arrays per count.")
-
-    def shards(rows: int) -> int:
-        return sum(max(1, -(-count // rows)) for count in counts)
-
-    def largest_chunks(enough: Any) -> int:
-        """The largest chunk count m in [1, whole] with enough(m * inner_rows); shards() only grows as m shrinks."""
-        low, high = 1, whole_chunks
-        while low < high:
-            middle = (low + high + 1) // 2
-            low, high = (middle, high) if enough(middle * inner_rows) else (low, middle - 1)
-        return low
-
-    def smallest_chunks(fits: Any) -> int:
-        """The smallest chunk count m in [1, whole] with fits(m * inner_rows)."""
-        low, high = 1, whole_chunks
-        while low < high:
-            middle = (low + high) // 2
-            low, high = (low, middle) if fits(middle * inner_rows) else (middle + 1, high)
-        return low
-
-    whole_chunks = max(1, -(-max(counts) // inner_rows))
-    rows = largest_chunks(lambda rows: shards(rows) >= parallel_writers) * inner_rows
-    _, hard_limit = resource.getrlimit(resource.RLIMIT_NOFILE)
-    if hard_limit != resource.RLIM_INFINITY:
-        # the store's reader holds a descriptor and a mapping per shard beside what is open now
-        open_now = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else 0
-
-        def fits(rows: int) -> bool:
-            return 2 * arrays_per_count * shards(rows) + open_now <= hard_limit
-
-        if not fits(whole_chunks * inner_rows):
-            raise RuntimeError(f"{arrays_per_count * len(counts)} arrays need more descriptors than the hard limit {hard_limit} allows.")
-        rows = max(rows, smallest_chunks(fits) * inner_rows)
-    return rows
-
-
 def create_code_array(
     directory: Path,
     row_count: int,
@@ -350,10 +209,11 @@ def create_code_array(
 ) -> CodeArrayLayout:
     """Write the Zarr v3 metadata of an empty code array and return its layout.
 
-    ``shard_rows`` defaults to ``shard_rows_for`` with one writer: the whole array is one shard.
+    By default the whole array is one shard: a read costs the same at any shard size, and every shard costs the reader
+    a descriptor and a mapping.
     """
     if shard_rows is None:
-        shard_rows = shard_rows_for([row_count], inner_rows=inner_rows, parallel_writers=1, arrays_per_count=1)
+        shard_rows = -(-row_count // inner_rows) * inner_rows
     layout = CodeArrayLayout(
         row_count=row_count, sample_count=sample_count, shard_rows=shard_rows, inner_rows=inner_rows, codec=codec
     )
@@ -397,14 +257,9 @@ def _encoded_chunk(pieces: Sequence[U8Array], layout: CodeArrayLayout) -> tuple[
 
 
 class CodeShardWriter:
-    """Stream the rows of one shard of a code array into its shard file.
-
-    Rows arrive in order and are cut into inner chunks, which are encoded on the process's worker threads, a bounded
-    number in flight, and written in order; an array given to ``write_rows`` must not change until the writer closes.
-    ``sums`` and ``squares`` are then the rows' sums of code and code**2. The file is written under a temporary name
-    and renamed into place by ``close`` only after every chunk and the checksummed index are on disk.  Shards are
-    independent files, so separate processes may write separate shards of one array concurrently.
-    """
+    """One shard of a code array, its rows given in order and encoded on worker threads, a bounded number in flight: an array
+    given to ``write_rows`` must not change until ``close``. ``sums`` and ``squares`` are then the rows' sums of code and code**2.
+    The file gets its name only once every chunk and the index are on disk. Processes may write separate shards at once."""
 
     def __init__(self, directory: Path, layout: CodeArrayLayout, shard_index: int) -> None:
         if not 0 <= shard_index < layout.shard_count:
@@ -614,15 +469,6 @@ class CodeArray:
                 shard.mapping = mmap.mmap(shard.descriptor, shard.data_bytes, access=mmap.ACCESS_READ)
             return shard.mapping
 
-    def advise_rows(self, row_start: int, row_stop: int) -> None:
-        """Start asynchronous read-ahead of raw rows into the page cache (``POSIX_FADV_WILLNEED``)."""
-        sample_count = self.layout.sample_count
-        for shard_index, local_start, local_stop in self.shard_pieces(row_start, row_stop):
-            byte_start = local_start * sample_count
-            os.posix_fadvise(
-                self._shard(shard_index).descriptor, byte_start, local_stop * sample_count - byte_start, os.POSIX_FADV_WILLNEED
-            )
-
     def view_rows(self, row_start: int, row_stop: int) -> U8Array:
         """Zero-copy read-only view of raw rows that lie in a single shard."""
         if not self.viewable(row_start, row_stop):
@@ -651,12 +497,8 @@ class CodeArray:
             raise ValueError(f"{self.directory}: inner chunk {chunk} decodes to more than {filled} bytes.")
 
     def _decode_rows_into(self, shard: _OpenShard, local_start: int, local_stop: int, target: U8Array) -> None:
-        """Decode zstd rows [local_start, local_stop) of one shard into ``target``.
-
-        The frames covering the rows sit back to back, so one preadv reads them all into this
-        thread's buffer. Each frame's crc32c is checked. A frame is decoded no further than its last
-        wanted row, and straight into ``target`` where its first rows are wanted too.
-        """
+        """Zstd rows [local_start, local_stop) of one shard into ``target``: one preadv for their frames, which lie back to back,
+        each checked by its crc32c and decoded no further than its last wanted row."""
         layout = self.layout
         first_chunk = local_start // layout.inner_rows
         stop_chunk = -(-local_stop // layout.inner_rows)
@@ -723,39 +565,22 @@ def _column_metadata(dtype: np.dtype[Any], length: int, attributes: Mapping[str,
     }
 
 
-def create_column(
-    directory: Path,
-    dtype: np.dtype[Any] | type,
-    length: int,
-    attributes: Mapping[str, Any] | None = None,
-) -> np.memmap[Any, Any]:
-    """Create a 1-D single-chunk Zarr v3 column and return a writable memmap of its values."""
-    column_dtype = np.dtype(dtype)
-    if column_dtype not in _ZARR_DATA_TYPES or length < 1:
-        raise ValueError(f"unsupported column dtype {column_dtype} or length {length}.")
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / _ZARR_METADATA_FILE).write_text(json.dumps(_column_metadata(column_dtype, length, attributes or {}), indent=1))
-    chunk_path = directory / "c" / "0"
-    chunk_path.parent.mkdir(parents=True, exist_ok=True)
-    return np.memmap(chunk_path, dtype=column_dtype.newbyteorder("<"), mode="w+", shape=(length,))
-
-
 def write_column(directory: Path, values: NDArray, attributes: Mapping[str, Any] | None = None) -> None:
-    if values.shape[0] == 0:
-        # No chunk holds an empty column's values, and np.memmap cannot map zero bytes.
-        column_dtype = np.dtype(values.dtype)
-        if column_dtype not in _ZARR_DATA_TYPES:
-            raise ValueError(f"unsupported column dtype {column_dtype}.")
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / _ZARR_METADATA_FILE).write_text(json.dumps(_column_metadata(column_dtype, 0, attributes or {}), indent=1))
-        return
-    column = create_column(directory, values.dtype, values.shape[0], attributes)
-    column[:] = values
-    column.flush()
+    """Write a 1-D Zarr v3 column of a single chunk; an empty column has none."""
+    if values.dtype not in _ZARR_DATA_TYPES:
+        raise ValueError(f"unsupported column dtype {values.dtype}.")
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / _ZARR_METADATA_FILE).write_text(json.dumps(_column_metadata(values.dtype, values.shape[0], attributes or {}), indent=1))
+    if values.shape[0]:
+        (directory / "c").mkdir(exist_ok=True)
+        with open(directory / "c" / "0", "wb") as chunk:
+            values.astype(values.dtype.newbyteorder("<"), copy=False).tofile(chunk)
+            chunk.flush()
+            os.fsync(chunk.fileno())
 
 
-def open_column(directory: Path, *, writable: bool = False) -> tuple[np.memmap[Any, Any], dict[str, Any]]:
-    """Memory-map a column written by :func:`create_column`; return (values, attributes)."""
+def open_column(directory: Path) -> tuple[np.memmap[Any, Any], dict[str, Any]]:
+    """Memory-map a column written by :func:`write_column`, read-only; return (values, attributes)."""
     metadata = _read_metadata(
         directory, lambda found: _column_metadata(_NUMPY_DATA_TYPES[found["data_type"]], found["shape"][0], found["attributes"])
     )
@@ -763,13 +588,11 @@ def open_column(directory: Path, *, writable: bool = False) -> tuple[np.memmap[A
     dtype = _NUMPY_DATA_TYPES[metadata["data_type"]].newbyteorder("<")
     if length == 0:
         return np.zeros(0, dtype=dtype), metadata["attributes"]
-    values = np.memmap(directory / "c" / "0", dtype=dtype, mode="r+" if writable else "r", shape=(length,))
+    values = np.memmap(directory / "c" / "0", dtype=dtype, mode="r", shape=(length,))
     return values, metadata["attributes"]
 
 
-# ---------------------------------------------------------------------------
-# Manifest, variant table and statistics sidecar
-# ---------------------------------------------------------------------------
+# ---- Manifest, variant table and statistics sidecar
 
 
 def dosage_array_directory(root: Path, half_index: int, chromosome: str) -> Path:
@@ -852,10 +675,8 @@ def read_identifier_columns(bytes_directory: Path, offsets_directory: Path) -> t
     return tuple(buffer[int(offsets[row]) : int(offsets[row + 1])].decode() for row in range(offsets.shape[0] - 1))
 
 
-# The ID systems a half's sample names can be in. The imputed halves name samples by DRAGEN
-# sequencing name, the long-read half by AoU research ID; strings of the two collide by chance
-# (distinct people), so names are never compared across namespaces, only mapped through the
-# CDR crosswalk (sample_crosswalk) or matched by genotype.
+# The ID systems of a half's sample names: imputed halves have DRAGEN names, the long-read half AoU research IDs. Equal strings
+# of the two are different people, so names are only mapped through the crosswalk (sample_crosswalk) or matched by genotype.
 SAMPLE_NAMESPACES = ("dragen_sample", "research_id")
 
 
@@ -901,16 +722,10 @@ def write_variant_ids(root: Path, chromosome: str, variant_ids: Sequence[str]) -
 
 @dataclass(frozen=True, slots=True)
 class VariantTable:
-    """One row per store record, in store order over all chromosomes; no per-variant objects.
-
-    ``variant_class`` indexes ``VARIANT_CLASSES`` (``tuple(VariantClass)``).  ``group_first`` is
-    the first row of the record's unbreakable group (its bubble, same-POS set, duplicate group
-    or TR locus; its own row if none).  ``sum_code``/``sum_code2`` are the sidecar's all-sample
-    code sums over the store's halves, for pre-filtering only.  A record's value is
-    ``code / codes_per_unit + value_origin`` (see the module docstring).  ``annotations`` holds
-    every other sidecar column: categorical and boolean ones as int32 codes whose names are in
-    ``annotation_legends``, the rest as float64.
-    """
+    """One row per store record, in store order over all chromosomes. ``variant_class`` indexes ``VARIANT_CLASSES``;
+    ``group_first`` is the first row of the record's unbreakable group (bubble, same position, duplicates or TR locus);
+    ``sum_code`` and ``sum_code2`` are all samples' code sums, for pre-filtering only. ``annotations`` holds the other sidecar
+    columns: categorical ones as int32 codes named by ``annotation_legends``, the rest as float64."""
 
     chromosome: NDArray
     position: I64Array
@@ -947,6 +762,7 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
     reserved = set(REQUIRED_VARIANT_COLUMNS) | {_ID_BYTES_COLUMN, _ID_OFFSETS_COLUMN}
     annotation_names: list[str] | None = None
     parts: dict[str, list[NDArray]] = {}
+    annotation_parts: dict[str, list[NDArray]] = {}
     legends: dict[str, tuple[str, ...]] = {}
     chromosome_start = 0
     byte_start = 0
@@ -993,7 +809,7 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
         offsets, _ = open_column(variant_column_directory(root, chromosome, _ID_OFFSETS_COLUMN))
         if offsets.shape[0] != record_count + 1 or int(offsets[-1]) != ids.shape[0]:
             raise ValueError(f"variant ids of {chromosome} do not match its {record_count} records.")
-        half_totals = []
+        half_totals = {}
         for statistic in ("sum_code", "sum_code2"):
             total = np.zeros(record_count, dtype=np.uint64)
             for half in half_indices:
@@ -1001,8 +817,8 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
                 if values.shape[0] != record_count:
                     raise ValueError(f"statistic {statistic} of half{half}/{chromosome} has {values.shape[0]} rows.")
                 total += values.astype(np.uint64)
-            half_totals.append(total)
-        chromosome_parts = {
+            half_totals[statistic] = total
+        for name, values in {
             "chromosome": np.full(record_count, chromosome_number(chromosome), dtype=np.int8),
             "position": columns["pos"].astype(np.int64),
             "genetic_position_cm": columns["cm"].astype(np.float64),
@@ -1012,52 +828,29 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
             "codes_per_unit": codes_per_unit,
             "value_origin": value_origin,
             "group_first": group_first + chromosome_start,
-            "sum_code": half_totals[0],
-            "sum_code2": half_totals[1],
+            **half_totals,
             "id_bytes": np.asarray(ids),
             "id_offsets": offsets[:-1].astype(np.int64) + byte_start,
-        }
-        for name in names:
-            chromosome_parts["annotation:" + name] = (
-                columns[name].astype(np.int32) if name in legends else columns[name].astype(np.float64)
-            )
-        for name, values in chromosome_parts.items():
+        }.items():
             parts.setdefault(name, []).append(values)
+        for name in names:
+            annotation_parts.setdefault(name, []).append(columns[name].astype(np.int32 if name in legends else np.float64))
         chromosome_start += record_count
         byte_start += int(ids.shape[0])
     parts["id_offsets"].append(np.array([byte_start], dtype=np.int64))
-    merged = {name: np.concatenate(values) for name, values in parts.items()}
     return VariantTable(
-        chromosome=merged["chromosome"],
-        position=merged["position"],
-        genetic_position_cm=merged["genetic_position_cm"],
-        ref_length=merged["ref_length"],
-        alt_length=merged["alt_length"],
-        variant_class=merged["variant_class"],
-        codes_per_unit=merged["codes_per_unit"],
-        value_origin=merged["value_origin"],
-        group_first=merged["group_first"],
-        sum_code=merged["sum_code"],
-        sum_code2=merged["sum_code2"],
-        annotations={name.split(":", 1)[1]: values for name, values in merged.items() if name.startswith("annotation:")},
+        **{name: np.concatenate(values) for name, values in parts.items()},
+        annotations={name: np.concatenate(values) for name, values in annotation_parts.items()},
         annotation_legends=legends,
-        id_bytes=merged["id_bytes"],
-        id_offsets=merged["id_offsets"],
     )
 
 
-# ---------------------------------------------------------------------------
-# The store
-# ---------------------------------------------------------------------------
+# ---- The store
 
 
 def _ensure_open_file_capacity(required_descriptors: int) -> None:
-    """Raise the soft open-file limit to the hard limit when it is below ``required_descriptors``.
-
-    The soft limit only guards against leaks. Raising it to exactly the store's count would
-    leave no descriptor for anything the process opens later (a CUDA context, another store,
-    a log file).
-    """
+    """Raise the soft open-file limit to the hard one where it is below ``required_descriptors``: exactly the store's count would
+    leave none for what the process opens later."""
     soft_limit, hard_limit = resource.getrlimit(resource.RLIMIT_NOFILE)
     if soft_limit != resource.RLIM_INFINITY and soft_limit < required_descriptors:
         if hard_limit != resource.RLIM_INFINITY and hard_limit < required_descriptors:
@@ -1067,21 +860,19 @@ def _ensure_open_file_capacity(required_descriptors: int) -> None:
 
 @dataclass(frozen=True, slots=True)
 class _SampleSelection:
-    """Store columns a read returns: all of them, one contiguous range, or a sorted gather."""
+    """Store columns a read returns, ascending, and whether they are all of them."""
 
     indices: I64Array
-    contiguous: bool
     complete: bool
 
     @classmethod
     def build(cls, sample_indices: NDArray | None, sample_count: int) -> _SampleSelection:
         if sample_indices is None:
-            return cls(indices=np.arange(sample_count, dtype=np.int64), contiguous=True, complete=True)
+            return cls(indices=np.arange(sample_count, dtype=np.int64), complete=True)
         indices = np.asarray(sample_indices, dtype=np.int64)
         if indices.ndim != 1 or indices.size == 0 or np.any(np.diff(indices) <= 0) or indices[0] < 0 or indices[-1] >= sample_count:
             raise ValueError("sample_indices must be sorted, distinct store columns.")
-        contiguous = bool(indices[-1] - indices[0] + 1 == indices.size)
-        return cls(indices=indices, contiguous=contiguous, complete=contiguous and indices.size == sample_count)
+        return cls(indices=indices, complete=indices.size == sample_count)
 
 
 class DosageStore:
@@ -1151,22 +942,6 @@ class DosageStore:
     def n_samples(self) -> int:
         return int(self.half_sample_starts[-1])
 
-    @property
-    def codecs(self) -> frozenset[str]:
-        """The inner-chunk codecs of the selected halves' arrays."""
-        return frozenset(array.layout.codec for arrays in self._arrays for array in arrays)
-
-    def statistic(self, name: str) -> I64Array:
-        """A per-record integer sidecar statistic summed over the store's halves, in store order."""
-        per_chromosome = []
-        for chromosome, record_count in zip(self.chromosomes, self.record_counts):
-            total = np.zeros(record_count, dtype=np.int64)
-            for half in self.half_indices:
-                values, _ = open_column(statistic_column_directory(self.root, half, chromosome, name))
-                total += values.astype(np.int64)
-            per_chromosome.append(total)
-        return np.concatenate(per_chromosome)
-
     def _chromosome_pieces(self, start: int, stop: int) -> Iterator[tuple[int, int, int, int]]:
         """Yield (chromosome_index, local_start, local_stop, out_row) covering a global row range."""
         if not 0 <= start <= stop <= self.n_variants:
@@ -1230,7 +1005,7 @@ class DosageStore:
                 for piece_start, piece_stop in zip(cuts[:-1], cuts[1:]):
                     rows = slice(out_row + piece_start - local_start, out_row + piece_stop - local_start)
                     tasks.append(
-                        self._pool.submit(self._fill_piece, array, piece_start, piece_stop, half_columns, out[rows, output_columns])
+                        begin(self._pool, self._fill_piece, array, piece_start, piece_stop, half_columns, out[rows, output_columns])
                     )
         # Every piece is done with ``out`` before a failure is raised.
         wait(tasks)
@@ -1244,12 +1019,8 @@ class DosageStore:
         sample_indices: NDArray | None = None,
         out: U8Array | None = None,
     ) -> U8Array:
-        """Codes [stop - start, selected samples], C-contiguous.
-
-        With every sample selected, no ``out``, one half and a raw range inside one shard, the
-        result is a zero-copy view of the page cache.  Otherwise the codes are read (in parallel)
-        into ``out``, or into a new array.
-        """
+        """Codes [stop - start, selected samples], C-contiguous: a view of the page cache for every sample of a one-half raw store
+        inside one shard, without ``out``; otherwise read in parallel into ``out`` or a new array."""
         selection = _SampleSelection.build(sample_indices, self.n_samples)
         rows = stop - start
         if out is None:
@@ -1262,106 +1033,57 @@ class DosageStore:
         self._read_into(start, stop, selection, out)
         return out
 
-    def advise(self, start: int, stop: int) -> None:
-        """Start asynchronous page-cache read-ahead of a raw row range in every selected half."""
-        for chromosome, local_start, local_stop, _ in self._chromosome_pieces(start, stop):
-            for arrays in self._arrays:
-                if arrays[chromosome].layout.codec == "raw":
-                    arrays[chromosome].advise_rows(local_start, local_stop)
-
     def iter_codes(
         self,
         row_ranges: Sequence[tuple[int, int]],
         sample_indices: NDArray | None,
         budget: ComputeBudget,
     ) -> Iterator[tuple[int, int, U8Array]]:
-        """Yield (start, stop, codes) for each range in order, reading ahead in the background.
-
-        On a CPU budget with every sample of a one-half raw store selected, this is the large-RAM
-        path: each range is a zero-copy page-cache view where it sits inside one shard (else it
-        is read into one spare buffer), and the next range is advised for read-ahead.  Every other
-        case streams through a ring of buffers filled by a background reader.  The ring is
-        pinned host memory on a CUDA budget, one slot for the consumer plus as many blocks read at
-        once as keep every reader thread busy (``_ring_depth``), as ``budget.host_bytes`` allows.
-        A yielded block stays valid until the caller asks for the next one.
-        """
+        """Yield (start, stop, codes) for each range in order, reading ahead into a ring of buffers charged to the ledger
+        (``_ring_depth``). A yielded block stays valid until the next one is asked for."""
         selection = _SampleSelection.build(sample_indices, self.n_samples)
         ranges = [(int(start), int(stop)) for start, stop in row_ranges]
         if not ranges:
             return
-        raw_arrays = all(array.layout.codec == "raw" for arrays in self._arrays for array in arrays)
-        if budget.device_kind == "cpu" and selection.complete and len(self._arrays) == 1 and raw_arrays:
-            spare = np.empty(0, dtype=np.uint8)
-            for position, (start, stop) in enumerate(ranges):
-                if position + 1 < len(ranges):
-                    self.advise(*ranges[position + 1])
-                if self._viewable(start, stop, selection):
-                    yield start, stop, self.read_codes(start, stop)
-                    continue
-                if spare.size < (stop - start) * self.n_samples:
-                    spare = np.empty((stop - start) * self.n_samples, dtype=np.uint8)
-                yield start, stop, self.read_codes(start, stop, None, spare[: (stop - start) * self.n_samples].reshape(stop - start, -1))
-            return
         widest = max(stop - start for start, stop in ranges)
         buffer_bytes = widest * selection.indices.size
-        # The ring is charged to the shared ledger (``memory_broker``), pinned on CUDA, from what the ledger can grant.
         broker = broker_for(budget)
-        pool = PINNED if budget.device_kind == "cuda" else HOST
-        depth = min(self._ring_depth(widest), broker.reclaimable(pool) // max(buffer_bytes, 1))
+        depth = min(self._ring_depth(widest), broker.reclaimable(HOST) // max(buffer_bytes, 1))
         if depth < 2:
             raise MemoryError(f"double-buffering {widest}-row blocks needs {2 * buffer_bytes} host bytes: {broker.describe()}")
-        ring_lease = broker.reserve(pool, depth * buffer_bytes, "the dosage store's read-ahead ring")
-        ring, pinned = self._ring(depth, buffer_bytes, budget)
-        # Every ring slot but the consumer's is read concurrently: one block has only as many
-        # independent pieces as it has inner chunks, so a lone reader leaves most of the pool idle
-        # while it decodes (zstd) or waits (network storage).
-        prefetch = ThreadPoolExecutor(max_workers=depth - 1, thread_name_prefix="dosage-store-prefetch")
         in_flight: deque[Future[None]] = deque()
 
-        def submit(position: int) -> None:
+        def block(position: int) -> U8Array:
             start, stop = ranges[position]
-            target = ring[position % depth][: (stop - start) * selection.indices.size].reshape(stop - start, -1)
-            in_flight.append(prefetch.submit(self._read_into, start, stop, selection, target))
+            return ring[position % depth][: (stop - start) * selection.indices.size].reshape(stop - start, -1)
 
-        try:
-            for position in range(min(depth - 1, len(ranges))):
-                submit(position)
-            for position, (start, stop) in enumerate(ranges):
-                in_flight.popleft().result()
-                if position + depth - 1 < len(ranges):
-                    submit(position + depth - 1)
-                yield start, stop, ring[position % depth][: (stop - start) * selection.indices.size].reshape(stop - start, -1)
-        finally:
-            for pending in in_flight:
-                pending.cancel()
-            prefetch.shutdown(wait=True)
-            ring_lease.release()
-            for owner in pinned:
-                _PINNED_POOL.release(owner)
+        def submit(position: int) -> None:
+            in_flight.append(begin(prefetch, self._read_into, *ranges[position], selection, block(position)))
+
+        # Every slot but the consumer's is read concurrently: one block has only as many independent pieces as inner
+        # chunks, so a lone reader leaves most of the pool idle while it decodes or waits.
+        with (
+            broker.reserve(HOST, depth * buffer_bytes, "the dosage store's read-ahead ring"),
+            ThreadPoolExecutor(max_workers=depth - 1, thread_name_prefix="dosage-store-prefetch") as prefetch,
+        ):
+            ring = [np.empty(buffer_bytes, dtype=np.uint8) for _ in range(depth)]
+            try:
+                for position in range(min(depth - 1, len(ranges))):
+                    submit(position)
+                for position, (start, stop) in enumerate(ranges):
+                    in_flight.popleft().result()
+                    if position + depth - 1 < len(ranges):
+                        submit(position + depth - 1)
+                    yield start, stop, block(position)
+            finally:
+                for pending in in_flight:
+                    pending.cancel()
 
     def _ring_depth(self, rows: int) -> int:
-        """Ring slots for blocks of ``rows``: the consumer's, plus blocks read concurrently.
-
-        A block splits into at most one piece per inner chunk (``_read_into``) on the shared
-        reader pool. Two blocks in flight let the next block's pieces start while the last
-        pieces of the current one finish; more are needed when one block has fewer pieces than
-        there are reader threads.
-        """
+        """Ring slots for blocks of ``rows``: the consumer's, two in flight so that readers start the next block while the last pieces
+        of one finish, and more where a block has fewer pieces (one per inner chunk) than there are readers."""
         pieces = sum(min(self.reader_threads, -(-rows // arrays[0].layout.inner_rows)) for arrays in self._arrays)
         return 1 + max(2, -(-self.reader_threads // max(pieces, 1)))
-
-    def _ring(self, depth: int, buffer_bytes: int, budget: ComputeBudget) -> tuple[list[U8Array], list[Any]]:
-        if budget.device_kind == "cpu":
-            return [np.empty(buffer_bytes, dtype=np.uint8) for _ in range(depth)], []
-        cupy = _try_import_cupy()
-        if cupy is None:
-            raise RuntimeError("a CUDA budget needs CuPy to pin the dosage staging buffers.")
-        owners, buffers = [], []
-        for _ in range(depth):
-            owner, view = _PINNED_POOL.acquire(cupy, buffer_bytes)
-            owners.append(owner)
-            buffers.append(view[:buffer_bytes])
-        return buffers, owners
 
     def close(self) -> None:
         self._pool.shutdown(wait=True)
@@ -1408,13 +1130,9 @@ def write_half_codes(
     shard_rows: int | None = None,
     inner_rows: int = DEFAULT_INNER_CHUNK_ROWS,
 ) -> tuple[I64Array, I64Array]:
-    """Write one half's codes [records, samples] of one chromosome from row blocks in store order.
-
-    ``code_blocks`` must hold exactly ``record_count`` rows, in blocks of any size, each a new array: a block is still
-    read after the next one is asked for, so a reused buffer would store wrong codes without an error. Returns the
-    exact per-record sums of code and code**2 it wrote, which are also stored as the half's
-    statistics.
-    """
+    """Write one half's codes [records, samples] of one chromosome, and their statistics, from blocks of exactly
+    ``record_count`` rows in store order; returns the per-record sums of code and code**2. Each block must be a new array: it is
+    still read after the next one is asked for, so a reused buffer would store wrong codes without an error."""
     directory = dosage_array_directory(root, half_index, chromosome)
     layout = create_code_array(directory, record_count, sample_count, codec=codec, shard_rows=shard_rows, inner_rows=inner_rows)
     feed = _RowFeed(code_blocks)
@@ -1476,12 +1194,8 @@ def write_dosage_store(
     shard_rows: int | None = None,
     inner_rows: int = DEFAULT_INNER_CHUNK_ROWS,
 ) -> None:
-    """Write a one-half store from code blocks [rows, n_samples] that arrive in store order, each a new array
-    (``write_half_codes``).
-
-    The sidecar code sums are computed from the blocks and must equal the table's
-    ``sum_code``/``sum_code2``.
-    """
+    """Write a one-half store from code blocks [rows, n_samples] in store order, each a new array (``write_half_codes``). Their
+    code sums must equal the table's ``sum_code`` and ``sum_code2``."""
     root = Path(path)
     table = variant_table
     ranges = chromosome_row_ranges(table)

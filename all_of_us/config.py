@@ -11,9 +11,10 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
-from sv_pgs import artifact, fit_model, measurement_model
-from sv_pgs.all_of_us import resolve_disease_definition, resolve_measurement_definition
-from sv_pgs.cohort import LONG_READ_SOURCE
+from all_of_us import measurement_model
+from all_of_us.cohort import LONG_READ_SOURCE
+from all_of_us.phenotypes import DiseaseDefinition, disease_of, trait_named, workspace_client
+from sv_pgs import artifact, fit_model
 from sv_pgs.dosage_store import Codec, chromosome_number
 
 ARMS = ("snv_indel", "with_sv")
@@ -25,12 +26,17 @@ ALL_ROWS_MODEL = "all"
 The fit itself never holds rows out; the folds' models exist only to measure held-out accuracy."""
 REGIONS_DIRECTORY = "regions"
 """The run directory's directory of its regions' runs (``WorkspaceConfig.fit_regions``), one directory each by name."""
-REGION_NAME = re.compile(r"[a-z0-9_]+")
-"""A fit region's name, which names its directory (and its mirror's): lowercase letters, digits and underscores."""
+FILE_NAME = re.compile(r"[a-z0-9_]+")
+"""The name of a fit region or of a disease the config defines, which names files and directories: lowercase letters, digits and
+underscores."""
 BASELINE_DIRECTORY = "baselines"
 """``<run>/baselines/<method>.npz``, or the config's ``baseline_directory``: another method's held-out genetic scores on this
 run's cohort (``write_baseline_scores``), one per person, so they stay in the workspace."""
 KEY_HINTS = {
+    "tandem_repeats": (
+        "tandem_repeats is the public GIAB v3.1 BED of all tandem repeats and homopolymers, GRCh38_AllTandemRepeatsandHomopolymers_slop5.bed.gz from "
+        "https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/release/genome-stratifications/v3.1/GRCh38/LowComplexity/."
+    ),
     "gene_annotation": (
         "gene_annotation is the public GENCODE v38 basic annotation GTF, gencode.v38.basic.annotation.gtf.gz from "
         "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_38/ (GRCh38, chr-prefixed contigs)."
@@ -47,8 +53,8 @@ KEY_HINTS = {
         "${CDR_STORAGE_PATH}/wgs/short_read/structural_variants/vcf/full/AoU_srWGS_SV.v8.{chromosome}.vcf.gz}."
     ),
     "fit_memory_gb": (
-        "fit_memory_gb is {\"host\": GB, \"card\": GB}, what a fit plans with of the machine's memory and of each GPU's: what they have, "
-        "divided by how many times its budget a fit was measured to take at its peak."
+        "fit_memory_gb is {\"host\": GB, \"card\": GB}, what a fit may take of the machine's memory, and what it plans with of each GPU's: what that has, "
+        "divided by how many times its budget a fit was measured to take at its peak. `all-of-us memory` says what the fits need of the machine's."
     ),
 }
 """What to point a key at, for the keys whose file is a public download or whose null changes what the run does."""
@@ -68,6 +74,18 @@ def _is_text(value: Any) -> bool:
 
 def _are_texts(value: Any) -> bool:
     return isinstance(value, (list, tuple)) and all(_is_text(item) for item in value)
+
+
+def _is_disease(value: Any) -> bool:
+    if not isinstance(value, Mapping):
+        return _is_text(value)
+    return (
+        {"name", "snomed_codes"} <= set(value) <= {"name", "snomed_codes", "sex"}
+        and _is_text(value["name"]) and FILE_NAME.fullmatch(value["name"]) is not None
+        and _are_texts(value["snomed_codes"]) and len(value["snomed_codes"]) > 0
+        and all(re.fullmatch("[0-9]+", code) for code in value["snomed_codes"])
+        and value.get("sex") in (None, "female", "male")
+    )
 
 
 def _is_text_or_null(value: Any) -> bool:
@@ -91,7 +109,10 @@ CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tup
     ("a path or null", _is_text_or_null, _path_or_null, ("marker_directory", "baseline_directory")),
     ("a path or null", _is_text_or_null, _unchanged,
      ("strata_directory", "bubble_split", "truth_calls", "genetic_map", "fit_variant_sites", "locus_panel")),
-    ("a list of names", _are_texts, tuple, ("chromosomes", "diseases", "traits", "export")),
+    ("a list of names", _are_texts, tuple, ("chromosomes", "traits", "export")),
+    ("a list of names, or of {name, snomed_codes, sex} for a disease the package does not define: a name of a-z, 0-9 and _, a list of codes "
+     "as text, and 'female' or 'male' where only one sex has it",
+     lambda value: isinstance(value, (list, tuple)) and all(map(_is_disease, value)), tuple, ("diseases",)),
     (*_column_names("research", "sequencing"), ("crosswalk_columns",)),
     (*_column_names("first", "second", "kinship"), ("relatedness_columns",)),
     ("a list of saved-model path patterns over {arm} and {trait}", _are_texts, tuple, ("mode_seed_models",)),
@@ -211,6 +232,8 @@ class WorkspaceConfig:
     relatedness: Path
     relatedness_columns: tuple[str, str, str]
     diseases: tuple[str, ...]
+    disease_definitions: tuple[DiseaseDefinition, ...]
+    """The definition of each of ``diseases``, in their order: the package's, or the config's own (``phenotypes.disease_of``)."""
     traits: tuple[str, ...]
     fold_count: int
     seed: int
@@ -263,10 +286,10 @@ class WorkspaceConfig:
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> WorkspaceConfig:
         """The config ``raw`` holds: every field without a default is required, a popped batch's two files as
-        ``strata_directory`` and ``bubble_split``. A value that is not what its key takes (``CONFIG_VALUES``) is refused,
-        never converted into one that is."""
+        ``strata_directory`` and ``bubble_split``, a disease's definition in ``diseases``. A value that is not what its key takes
+        (``CONFIG_VALUES``) is refused, never converted into one that is."""
         optional = {field.name: field.default for field in dataclasses.fields(cls) if field.default is not dataclasses.MISSING}
-        required = {field.name for field in dataclasses.fields(cls)} - set(optional) - {"popped"} | {"strata_directory", "bubble_split"}
+        required = {field.name for field in dataclasses.fields(cls)} - set(optional) - {"popped", "disease_definitions"} | {"strata_directory", "bubble_split"}
         missing, unknown = sorted(required - set(raw)), sorted(set(raw) - required - set(optional))
         if missing or unknown:
             hints = "".join(f" {KEY_HINTS[key]}" for key in missing if key in KEY_HINTS)
@@ -291,11 +314,12 @@ class WorkspaceConfig:
         values["popped"] = None if strata is None else PoppedSidecars(Path(strata), bubbles)
         values["direct_sv"] = DirectSvInputs.from_mapping(raw["direct_sv"])
 
+        diseases = values["disease_definitions"] = tuple(map(disease_of, values["diseases"]))
+        for name, definition in zip(values["diseases"] + values["traits"], (*diseases, *map(trait_named, values["traits"])), strict=True):
+            if isinstance(name, str) and definition.canonical_name != name:
+                raise ValueError(f"name {name!r} by its canonical name, which model names and files carry.")
+        values["diseases"] = tuple(definition.canonical_name for definition in diseases)
         phenotypes = values["diseases"] + values["traits"]
-        for names, definition in ((values["diseases"], resolve_disease_definition), (values["traits"], resolve_measurement_definition)):
-            for name in names:
-                if definition(name).canonical_name != name:
-                    raise ValueError(f"name {name!r} by its canonical name, which model names and files carry.")
         if len(set(phenotypes)) != len(phenotypes) or not phenotypes:
             raise ValueError("diseases and traits must name at least one phenotype, each once.")
         numbers = [chromosome_number(chromosome) for chromosome in values["chromosomes"]]
@@ -371,9 +395,9 @@ class WorkspaceBindings:
 
 
 def workspace_bindings() -> WorkspaceBindings:
-    """The real ones. For BigQuery that is None, from which ``sv_pgs.all_of_us`` makes the workspace's own client (GOOGLE_PROJECT)."""
+    """The real ones."""
     return WorkspaceBindings(
-        bigquery_client=lambda: None,
+        bigquery_client=workspace_client,
         group_measurement_model=measurement_model.group_measurement_model,
         pooled_measurement_model=measurement_model.pooled_measurement_model,
         load_measurement_model=measurement_model.MeasurementModel.load,
@@ -403,8 +427,8 @@ def _named_fit_windows(regions: Any, chromosomes: Sequence[int]) -> tuple[tuple[
     if not isinstance(regions, Sequence) or isinstance(regions, str) or not regions or not all(isinstance(entry, Mapping) for entry in regions):
         raise ValueError("fit_regions is null or a non-empty list of {name, chromosome, start, end}.")
     names = [entry.get("name") for entry in regions]
-    if any(not isinstance(name, str) or not REGION_NAME.fullmatch(name) for name in names) or len(set(names)) != len(names):
-        raise ValueError(f"each of fit_regions has a distinct name matching {REGION_NAME.pattern}: it names the region's directory.")
+    if any(not isinstance(name, str) or not FILE_NAME.fullmatch(name) for name in names) or len(set(names)) != len(names):
+        raise ValueError(f"each of fit_regions has a distinct name matching {FILE_NAME.pattern}: it names the region's directory.")
     return tuple(
         (name, _fit_window({key: value for key, value in entry.items() if key != "name"}, chromosomes, f"fit_regions[{index}]"))
         for index, (name, entry) in enumerate(zip(names, regions))

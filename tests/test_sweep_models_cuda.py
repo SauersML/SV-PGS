@@ -1,5 +1,5 @@
 """The batched mean-field sweep (``device_sweep.PanelSweeps``) on CUDA devices: its kernels against the dense sweep
-(``dense_sweep.sweep``) and the CPU's kernels (``CpuPanelKernels``) on the same problem, a model's sweep the same
+(``dense_sweep.sweep``) and kernels in NumPy (``panel_kernels``) on the same problem, a model's sweep the same
 to the bit whichever models share it, a layout over two devices (the residuals handed between them) the one-device
 sweep's, and the oracle's batched sweeps and calls on a store's held codes against the host oracle's."""
 from __future__ import annotations
@@ -12,14 +12,13 @@ import pytest
 
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.device_sweep import MOMENTS, PANEL, CudaPanelKernels
-from sv_pgs.host_sweep import CpuPanelKernels
 from tests.budgets import cpu_budget
 from tests.dense_sweep import oracle_sweep
+from tests.panel_kernels import PlainPanelKernels
 from tests.test_sweep_models import _NODES, assert_host_sweeps, assert_same_as_alone, batched_sweeps, sweep_problem
 
 cupy = _try_import_cupy()
-DEVICE_COUNT = 0 if cupy is None else int(cupy.cuda.runtime.getDeviceCount())
-pytestmark = pytest.mark.skipif(DEVICE_COUNT == 0, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 
 def _assert_reference(outcomes, reference) -> None:
@@ -33,14 +32,14 @@ def _assert_reference(outcomes, reference) -> None:
 
 @pytest.mark.parametrize("nodes", [20, _NODES, 100])
 @pytest.mark.parametrize("samples", [300, 20_000])
-def test_the_cuda_sweep_is_the_dense_sweep_and_the_cpu_s(samples: int, nodes: int) -> None:
+def test_the_cuda_sweep_is_the_dense_sweep_and_the_stand_in_s(samples: int, nodes: int) -> None:
     """At 20,000 samples each ``panel_step`` block holds several warps (a share of the samples per multiprocessor), as
     at the fits' sizes; a chain's team is one, two and four warps at the three lattices."""
     with cupy.cuda.Device(0):
         problem = sweep_problem(cupy, 3, devices=(0, 0, 0), samples=samples, nodes=nodes)
         outcomes = batched_sweeps(cupy, CudaPanelKernels(cupy, nodes), problem, range(3), 3)
     assert_host_sweeps(problem, outcomes)
-    _assert_reference(outcomes, batched_sweeps(np, CpuPanelKernels(), sweep_problem(np, 3, devices=(0, 0, 0), samples=samples, nodes=nodes), range(3), 3))
+    _assert_reference(outcomes, batched_sweeps(np, PlainPanelKernels(), sweep_problem(np, 3, devices=(0, 0, 0), samples=samples, nodes=nodes), range(3), 3))
 
 
 def test_a_model_s_cuda_sweep_is_the_same_whichever_models_share_it() -> None:
@@ -60,7 +59,7 @@ def test_a_sweep_ends_with_a_model_for_every_block_the_device_holds() -> None:
         assert_same_as_alone(batched_sweeps(cupy, kernels, problem, (0,) * models, 2), lambda _model: alone)
 
 
-@pytest.mark.skipif(DEVICE_COUNT < 2, reason="needs two CUDA devices")
+@pytest.mark.cuda(2)
 def test_a_sweep_over_two_devices_is_the_one_device_sweep() -> None:
     """Blocks on devices 0, 1 and 0: each block's launches on its own device, the residuals handed over between them.
     The members' arithmetic is the one-device sweep's to the bit (same kernels, same sample blocks, exact copies); the
@@ -94,6 +93,7 @@ def _store_oracles(tmp_path: Path, budget):
     from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
     from sv_pgs.stage2_wiring import stage2_source
     from sv_pgs.store_block_source import StoreGenotypeBlockSource
+    from sv_pgs.training_codes import TrainingCodes
     from tests.stores import BLOCK_CAP, DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, trait_store
 
     store, covariate, targets, genetic = trait_store(tmp_path / "store", 7)
@@ -114,26 +114,27 @@ def _store_oracles(tmp_path: Path, budget):
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
+    codes = TrainingCodes(store, np.arange(store.n_variants), training)
     sources = {
-        "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES, training)),
-        "cuda": stage2_source(store, statistics, budget, WORKSPACE_BYTES, training),
+        "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, cpu_budget(), WORKSPACE_BYTES)),
+        "cuda": stage2_source(codes, statistics, budget, WORKSPACE_BYTES),
     }
 
-    def oracle(kind: str) -> _FullDataMeanField:
+    def oracle(kind: str, order_seed: int | None = None) -> _FullDataMeanField:
         gaussian = DualGaussian(
             source=sources[kind], training=mask, targets=traits, covariates=covariates,
         )
-        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise)
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise, order_seed)
 
     return oracle, starts
 
 
-@pytest.mark.parametrize("devices", [1, 2])
-def test_the_oracle_s_batched_sweeps_and_calls_on_held_codes_are_the_host_oracle_s(tmp_path: Path, devices: int) -> None:
+@pytest.mark.parametrize("devices", [1, pytest.param(2, marks=pytest.mark.cuda(2))])
+def test_the_oracle_s_batched_sweeps_and_calls_on_held_codes_are_the_host_oracle_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, devices: int) -> None:
+    from sv_pgs import full_data_fit
     from sv_pgs.memory_broker import memory_scope
 
-    if DEVICE_COUNT < devices:
-        pytest.skip("needs two CUDA devices")
+    monkeypatch.setattr(full_data_fit, "card_codes", lambda *_given: None)  # in panels on one card, too
     budget = _cuda_budget(devices)
     # Inside the fit's ledger, as the fits run: the panel Grams are admitted to each device's own pool.
     with memory_scope(budget):

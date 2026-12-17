@@ -2,8 +2,8 @@
 
 A fit is certified where the state it returns meets the outer criterion with every solve and search finished and every
 diagnostic finite. A model that misses this is still scored and reported, since held-out accuracy measures it whatever
-its convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model whose fit failed and
-returned its covariates alone; no ``ScoringModel`` holds a value that cannot be scored.
+its convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model whose fit failed;
+no ``ScoringModel`` holds a value that cannot be scored.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ FINITE_TERMS = ("remaining_gain", "mean_move", "noise_gain", "prediction_move")
 
 
 FIT_FAILED = "the fit failed: "
-"""How the refusal begins of a model whose fit has no solution on any route: the model is its covariates alone, with no genetics."""
+"""How the refusal begins of a model whose fit has no solution on any route: the model has no effects, not even its covariates'."""
 
 
 def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[str, ...]:
@@ -36,7 +36,7 @@ def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[st
     return tuple(selected)
 
 
-ENDING_TERMS = ("open_stages", "penalty_weights", "never_tried", "refused_releases", "fell", "effective_effects", "draw_tolerance")
+ENDING_TERMS = ("open_stages", "penalty_weights", "never_tried", "untried_weights", "refused_releases", "fell", "effective_effects", "draw_tolerance", "prior_settled")
 
 
 def found_nothing(terms: Mapping[str, NDArray]) -> BoolArray:
@@ -50,14 +50,27 @@ def ending_notes(terms: Mapping[str, np.ndarray], index: int) -> list[str]:
     """What stands with the word "converged" for model ``index``: it speaks for the last stage of the fit, whose criterion
     looks only at the penalty weights its plans were free to move, from the place it reached
     (``full_data_fit.FitCertificate``'s last terms), and it may have found nothing there (``found_nothing``)."""
-    open_stages, weights, untried, refused, fell, *_ = (np.asarray(terms[name])[index] for name in ENDING_TERMS)
+    open_stages, weights, untried, names, refused, fell, *_ = (np.asarray(terms[name])[index] for name in ENDING_TERMS)
     return [note for said, note in (
         (open_stages, f"stages of its fit that ended without meeting their criterion: {open_stages}"),
-        (untried, f"{untried} of {weights} penalty weights were never tried"),
+        (untried, f"{untried} of {weights} penalty weights were never tried: {names}"),
         (refused, f"{refused} of {weights} penalty weights were released and put back"),
         (fell, f"a stage of its fit ended at least {fell:.3g} nats below an earlier place of its own"),
         (found_nothing(terms)[index], "it found no genetic variance it can measure, so its genetic scores have no variance"),
     ) if said]
+
+
+def what_was_left(terms: Mapping[str, np.ndarray], index: int) -> str:
+    """How far model ``index``, whose fit did not converge, was from its criterion, as far as the search measured it: the gain its
+    last look at the prior still promised. No measure of the scores: a fit can be close here and predict badly, or the reverse."""
+    gain, enough = float(np.asarray(terms["remaining_gain"])[index]), 0.5 * float(np.asarray(terms["draw_tolerance"])[index])
+    if gain <= enough and np.asarray(terms["never_tried"])[index]:
+        return "its prior promised no more where it was searched, and nobody knows what the weights it never tried would gain"
+    if np.isfinite(gain):
+        return f"its prior still promised a gain of {gain:.3g} nats, and {enough:.2g} is where a fit has converged"
+    looks = np.asarray(terms["outer_history"])[index][: int(np.asarray(terms["outer_history_count"])[index])]
+    looks = looks[np.isfinite(looks)]
+    return "how much its prior could still gain is not known at the state it returned" + (f"; the search's last look that could tell promised {looks[-1]:.3g} nats" if looks.size else "")
 
 
 def acceptance(certificate: Mapping[str, NDArray], refusals: Sequence[str]) -> dict:

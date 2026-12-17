@@ -8,7 +8,6 @@ to bound. Every number here is a math check.
 """
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 
 import numpy as np
@@ -43,10 +42,10 @@ from sv_pgs.scale_mixture_ep import (
     spacing_bound,
     tilted_moments,
 )
-from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_posterior, quadrature_majorant_ratio
+from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_curvature, quadrature_majorant_ratio
 
 _EPSILON = float(np.finfo(np.float64).eps)
-_WORKING_BYTES = 1 << 22
+_WORKING_BYTES = 1 << 26
 # Scenario inputs, not model constants: the tolerance a lattice is built to, and the evidence resolution a fit
 # certifies for a scorer with 64 posterior draws (1/(2K) nats).
 _LATTICE_TOLERANCE = 1e-3
@@ -369,8 +368,8 @@ def _check_evidence_derivatives(generator: np.random.Generator, genotypes: np.nd
     apart = likelihood_precision - np.diag(np.diag(likelihood_precision))
     mapping = prior.coefficient_map
     fixed_cavity_gradient = mapping.T @ _data_objective(prior, coefficients, cavity, _WORKING_BYTES).gradient
-    posterior = dense_mean_field_posterior(likelihood_precision, moments)
-    total_curvature = _total_curvature(prior, coefficients, cavity, posterior, _WORKING_BYTES, _EPSILON)
+    posterior = dense_mean_field_curvature(likelihood_precision, moments)
+    total_curvature = _total_curvature(prior, coefficients, cavity, posterior, _WORKING_BYTES)
 
     def evidence(point):
         _cavity, solved = dense_mean_field(prior, point, likelihood_precision, linear_term, moments.mean, _WORKING_BYTES)
@@ -733,8 +732,8 @@ def test_every_interior_evidence_is_below_the_zero_edge(seed):
 #   - at fixed hyperparameters the engine's functions are order-invariant to their rounding.
 # An exact duplicate never reaches this engine: Stage 0 merges exact ties (and sign-flipped copies) into one reduced
 # column (genotype_statistics._exact_ties; tests/test_genotype_statistics.py). A column that carries no signal does
-# reach it, and refitting the prior with it is a genuine change of the empirical-Bayes fit, which the last test
-# measures against the same tolerance.
+# reach it, and refitting the prior with it is a genuine change of the empirical-Bayes fit: the last test holds that
+# to be the only way it reaches the other columns.
 
 
 def _invariance_inputs(seed: int, class_sizes: tuple[int, ...], *, null_classes: tuple[int, ...] = ()):
@@ -847,65 +846,26 @@ def test_the_fit_does_not_depend_on_the_variant_order(seed):
     )
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize("seed", _SEEDS)
-def test_a_class_of_null_columns_reaches_the_other_classes_only_through_the_learned_prior(seed):
-    """bench-real's SNV refit term, at the variant side: fit two classes, then the same variants plus a
-    third class of columns with no effect (SVs that take no weight). For independent effects a variant's posterior is
-    its own cavity's tilted law, so at the two-class fit's hyperparameters (the new class's deviation zero, every other
-    coordinate kept) the first two classes' posteriors are the two-class fit's exactly: asserted to the tilted moments'
-    rounding. Everything the null class moves is then the empirical-Bayes refit of the prior, a different model's
-    evidence: reported, not bounded, split by which part of the prior carries it (the shared density
-    eta_bar, the kept classes' deviations, the annotation term)."""
-    base = _invariance_inputs(seed, (50, 30))
-    extended = _invariance_inputs(seed, (50, 30, 40), null_classes=(2,))
-    # The same first 80 variants in both: the extension's leading rows are replaced by the base problem's.
-    kept = base[0].shape[0]
-    extended = (
-        np.concatenate([base[0], extended[0][kept:]]), np.concatenate([base[1], extended[1][kept:]]),
-        np.concatenate([base[2], extended[2][kept:]]),
-        Cavity(precision=np.concatenate([base[3].precision, extended[3].precision[kept:]]), shift=np.concatenate([base[3].shift, extended[3].shift[kept:]])),
-    )
+def test_a_class_of_null_columns_reaches_the_other_classes_only_through_the_prior(seed):
+    """For independent effects a variant's posterior is its own cavity's tilted law, so where a third class of columns
+    without an effect (SVs that take no weight) stands beside two others, its deviation from the shared density zero and
+    every other coefficient kept, the two classes' posteriors are those of the prior without it, to the tilted moments'
+    rounding. What such columns move in a fit, they move through the learned prior alone."""
+    class_index, offset, design, cavity = _invariance_inputs(seed, (50, 30, 40), null_classes=(2,))
     nodes = np.linspace(np.log(1e-5), np.log(1.0), 10)
-    priors, cavities_, steps = [], [], []
-    for variant_inputs in (base, extended):
-        prior, cavity = _invariance_prior(*variant_inputs[:3], nodes), variant_inputs[3]
-        steps.append(hyper_step(prior, initial_hyperparameters(prior), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE))
-        priors.append(prior)
-        cavities_.append(cavity)
-    (base_prior, extended_prior), (base_step, extended_step) = priors, steps
-    pooled = base_prior.pooled_size
-
-    def split(coefficients, class_count):
-        """(eta_bar, the class deviations, the annotation coefficients) of a coefficient vector."""
-        return coefficients[:pooled], coefficients[pooled : pooled * (1 + class_count)], coefficients[pooled * (1 + class_count) :]
-
-    def extended_coefficients(shared, deviations, annotation):
-        """Extended-prior coefficients: the kept classes' deviations, the null class's zero."""
-        return np.concatenate([shared, deviations, np.zeros(pooled), annotation])
-
-    base_shared, base_deviations, base_annotation = split(base_step.hyperparameters.coefficients, 2)
-    refit_shared, refit_deviations, refit_annotation = split(extended_step.hyperparameters.coefficients, 3)
-    refit_deviations = refit_deviations[: 2 * pooled]
-    rows = np.arange(kept)
-    base_moments = tilted_moments(base_prior, base_step.hyperparameters, cavities_[0], _WORKING_BYTES)
-
-    def divergence_at(coefficients):
-        moments = tilted_moments(extended_prior, _hyperparameters(extended_prior, coefficients), cavities_[1], _WORKING_BYTES)
-        return _posterior_divergence(base_moments, _restricted_moments(moments, rows)), moments
-
-    frozen, frozen_moments = divergence_at(extended_coefficients(base_shared, base_deviations, base_annotation))
-    # The same K-term sums on the same rows: the moments agree to 4K roundings, a divergence of their square.
+    kept = np.arange(80)
+    alone_prior = _invariance_prior(class_index[kept], offset[kept], design[kept], nodes)
+    beside_prior = _invariance_prior(class_index, offset, design, nodes)
+    # Coefficients: the shared density, each class's deviations from it, the annotation's.
+    coefficients = _random_coefficients(np.random.default_rng(seed + 1), alone_prior)
+    shared_and_deviations, annotation = np.split(coefficients, [3 * alone_prior.pooled_size])
+    extended = np.concatenate([shared_and_deviations, np.zeros(alone_prior.pooled_size), annotation])
+    alone = tilted_moments(
+        alone_prior, _hyperparameters(alone_prior, coefficients), Cavity(precision=cavity.precision[kept], shift=cavity.shift[kept]), _WORKING_BYTES
+    )
+    beside = tilted_moments(beside_prior, _hyperparameters(beside_prior, extended), cavity, _WORKING_BYTES)
+    # The same K-term sums on the same rows: at most 4K roundings apart.
     summation = 4.0 * nodes.shape[0] * _EPSILON
-    np.testing.assert_allclose(frozen_moments.mean[rows], base_moments.mean, rtol=summation, atol=summation * float(np.max(np.sqrt(base_moments.variance))))
-    np.testing.assert_allclose(frozen_moments.variance[rows], base_moments.variance, rtol=2.0 * summation)
-    refit_moments = tilted_moments(extended_prior, extended_step.hyperparameters, cavities_[1], _WORKING_BYTES)
-    sensitivity = {
-        "refit": _posterior_divergence(base_moments, _restricted_moments(refit_moments, rows)),
-        "shared density from the refit": divergence_at(extended_coefficients(refit_shared, base_deviations, base_annotation))[0],
-        "kept deviations from the refit": divergence_at(extended_coefficients(base_shared, refit_deviations, base_annotation))[0],
-        "annotation from the refit": divergence_at(extended_coefficients(base_shared, base_deviations, refit_annotation))[0],
-        "frozen": frozen,
-    }
-    print(json.dumps({"seed": seed, "tolerance": _EVIDENCE_TOLERANCE, "posterior_kl_nats": sensitivity,
-                      "weights_base": base_step.hyperparameters.log_smoothing.tolist(), "weights_refit": extended_step.hyperparameters.log_smoothing.tolist()}))
+    np.testing.assert_allclose(beside.mean[kept], alone.mean, rtol=summation, atol=summation * float(np.max(np.sqrt(alone.variance))))
+    np.testing.assert_allclose(beside.variance[kept], alone.variance, rtol=2.0 * summation)

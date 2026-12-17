@@ -1,21 +1,20 @@
-"""Parseable phase timing in the progress log, which benchmarks/profile_log.py reads into a run's phase timeline.
+"""Phase timing in the progress log, which benchmarks/profile_log.py reads into a run's timeline.
 
 Each major phase ends with one line in a fixed form,
 
     timing: <phase> <seconds> s [<name>=<value> ...]
 
-the phase one word, the seconds its wall time, and each extra a duration, a size, a rate, a share or a count of the
-run's own work (sweeps, rounds, blocks, models), never a count of people and never a value of the data. The line is
-written when the phase ends, so the phase began ``seconds`` before it and the timeline needs no start lines.
+the phase one word, and each extra a duration, a size, a rate, a share or a count of the run's own work (sweeps, rounds,
+blocks, models), never a count of people and never a value of the data. The phase began ``seconds`` before its line.
 
-Nothing here changes what a fit computes: the lines are written beside its work, and the oracle wrapper hands every
-answer through unchanged.
-"""
+Nothing here changes what a fit computes."""
 
 from __future__ import annotations
 
+import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any
 
 from sv_pgs.progress import log
@@ -36,10 +35,34 @@ def timing(phase: str, seconds: float, **extra: object) -> None:
     log(f"timing: {phase} {seconds:.1f} s" + "".join(f" {name}={_shown(value)}" for name, value in extra.items()))
 
 
+class _Parts(threading.local):
+    """A thread's seconds in each ``part`` of the present round, and in the parts within the open one."""
+
+    def __init__(self) -> None:
+        self.seconds, self.within = dict[str, float](), 0.0
+
+
+_PARTS = _Parts()
+
+
+@contextmanager
+def part(name: str) -> Iterator[None]:
+    """The time inside, or in each call of a function it decorates, counts as ``name`` in the round's line, but for that of the parts within it."""
+    began, outside = time.perf_counter(), _PARTS.within
+    _PARTS.within = 0.0
+    try:
+        yield
+    finally:
+        seconds = time.perf_counter() - began
+        _PARTS.seconds[name] = _PARTS.seconds.get(name, 0.0) + seconds - _PARTS.within
+        _PARTS.within = outside + seconds
+
+
 class TimedOracle:
     """The empirical Bayes oracle that ``scale_mixture_ep.fit_hyperparameters`` calls once per round, timed: a round lasts from one
-    call's start to the next, its ``solve`` is the call itself, and ``other`` is the rest, its curvature and steps. A round's line
-    is written at the next call; ``close`` writes the last one's and the whole loop's. The answers pass through unchanged."""
+    call's start to the next, its ``solve`` is the call itself, and ``other`` is the rest, its curvature and steps. Both are divided once more
+    into every ``part`` that ran and what is ``unnamed``. A round's line is written at the next call; ``close`` writes the last one's and the whole
+    loop's. The answers pass through unchanged."""
 
     def __init__(self, oracle: Callable[[Sequence[Any]], Sequence[Any]]) -> None:
         self._oracle = oracle
@@ -52,7 +75,7 @@ class TimedOracle:
     def __call__(self, hyperparameters: Sequence[Any]) -> Sequence[Any]:
         called = time.perf_counter()
         self._close_round(called)
-        self._round_start = called
+        self._round_start, _PARTS.seconds = called, {}
         try:
             return self._oracle(hyperparameters)
         finally:
@@ -64,7 +87,8 @@ class TimedOracle:
             return
         self.rounds += 1
         seconds = now - self._round_start
-        timing("eb_iteration", seconds, round=self.rounds, solve=self._solve, other=seconds - self._solve)
+        parts = _PARTS.seconds
+        timing("eb_iteration", seconds, round=self.rounds, solve=self._solve, other=seconds - self._solve, **parts, unnamed=seconds - sum(parts.values()))
         self._round_start = None
 
     def close(self) -> None:

@@ -7,7 +7,7 @@ import itertools
 import numpy as np
 from scipy.special import expit, log_expit, logsumexp
 
-from benchmarks.gibbs import log_evidence, sample
+from benchmarks.gibbs import highest_evidence, log_evidence, sample
 from sv_pgs.binary_likelihood import BernoulliSites, bernoulli_ascent
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
@@ -17,7 +17,7 @@ from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, 
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
 from tests.test_binary_likelihood import _dense_step
-from tests.stores import write_store
+from tests.stores import all_codes, write_store
 
 _NODES = np.linspace(np.log(1e-5), np.log(0.2), 9)
 _DRAWS = 100_000  # the fixed points stop within 1 / (2 K) nats
@@ -89,7 +89,7 @@ def _solved(problem):
     """The full-data fixed point at the problem's hyperparameters: (oracle, posterior means, noise)."""
     statistics = problem.statistics
     gaussian = DualGaussian(
-        source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(problem.store, statistics, cpu_budget(), 1 << 26)),
+        source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(problem.store), statistics, cpu_budget(), 1 << 26)),
         training=np.ones((320, 1)), targets=problem.phenotype[:, None], covariates=problem.covariates,
     )
     oracle = _FullDataMeanField(gaussian, statistics, problem.prior, _DRAWS, _BYTES, 13, np.ones(1))
@@ -171,3 +171,26 @@ def test_the_weights_of_the_lattice_sum_to_one(tmp_path):
     np.testing.assert_allclose(logsumexp(problem.log_weights, axis=1), 0.0, atol=1e-12)
     moved = problem.hyperparameters.coefficients + 0.3
     np.testing.assert_allclose(logsumexp(class_log_density(problem.prior, moved)[0]), 0.0, atol=1e-12)
+
+
+def test_the_densities_with_the_highest_evidence_are_those_of_exact_em_where_records_are_unlinked():
+    """Without links every record's evidence is a mixture over the nodes, so EM needs no sampling there."""
+    rng, records, people = np.random.default_rng(11), 3_000, 1_000.0
+    class_index, nodes = np.arange(records) % 2, np.log([1e-9, 1e-3, 1e-2, 1e-1])
+    effects = np.where(rng.random(records) < np.where(class_index == 1, 0.3, 0.05), rng.normal(0.0, 0.1, records), 0.0)
+    score = people * effects + rng.normal(0.0, np.sqrt(people), records)
+    variances, start = np.tile(np.exp(nodes), (records, 1)), np.tile([0.7, 0.1, 0.1, 0.1], (2, 1))
+    marginal = people + people**2 * variances
+    likelihood = np.exp(-0.5 * score[:, None] ** 2 / marginal) / np.sqrt(marginal)
+    expected = start.copy()
+    for _round in range(4_000):
+        each = expected[class_index] * likelihood
+        each /= each.sum(axis=1, keepdims=True)
+        expected = np.array([each[class_index == index].mean(axis=0) for index in range(2)])
+    found = np.exp(highest_evidence(np.diag(np.full(records, people)), score, 1.0, np.log(start), class_index, variances, 1_500, 2, 5))
+    np.testing.assert_allclose(found.sum(axis=1), 1.0)
+
+    def evidence(density):
+        return np.log(np.sum(density[class_index] * likelihood, axis=1)).sum()
+
+    assert evidence(expected) - evidence(found) < 0.2 < evidence(expected) - evidence(start)

@@ -6,15 +6,32 @@ person decides whether to stage, submit or follow anything, never an agent.**
 | File | What it does |
 | --- | --- |
 | `stage.sh` | uploads the source, the locked environment and a run's config, made from `run_config.template.json` |
-| `submit.sh` | submits one job: `store` (up to the direct SV rows, on CPUs), `fit` (the rest, on GPUs) or `merge` (finishes a run from its two arms' parts); its settings are explained where it reads them |
-| `round.py` | plans, starts and follows a round: one fit job for each trait and arm |
+| `submit.py` | submits one job: `store` (up to the direct SV rows, on CPUs) or `fit` (the rest, on GPUs), after it has shown which steps the job will keep and which it will run; without arguments it lists its settings |
+| `round.py` | plans, starts and follows a round: one run for each trait, with a fit job for each arm |
 | `follow.sh` | keeps `round.py --follow` running on the app |
 | `budget_guard.py` | the study's ledger: no job starts that could take the study over its cap |
 | `spend.py` | what each job has cost, estimated from list prices |
 | `mirror_sizes.py` | the runs in the ops bucket and their sizes |
-| `run_steps.py` | which steps a job will keep and which it will run, shown before it is submitted |
-| `run_step.sh.template`, `job_*.json.template` | the task that a job runs, and the jobs' settings |
+| `cloud.py` | what these scripts read of the runs and the jobs, and which finished steps a commit keeps |
+| `run_step.sh` | the task that a job runs |
 | `runtime_pack.py`, `sample_resources.py` | used by the task: a built environment for later jobs, and a line of the machine's use each minute |
+
+## Only the steps before the fit
+
+    RUN_ID=<run> BUDGET_SLOT=prepare THROUGH=direct_sv python3 launcher/workspace/submit.py store
+
+with a machine, its disk and its hours from the settings that `submit.py` lists, after `stage.sh` has staged the run. It needs no GPU.
+With `BASE_RUN` it takes the steps that another run has finished, such as its store. A later commit makes none of these steps again
+because its fit has changed, so they can be run before the commit for the fits is chosen. A round then names this run as its traits' `base_run`.
+
+Some settings have to be right before these steps start. None of them makes a finished store again.
+
+| A later change of | makes again, before the fit |
+| --- | --- |
+| `disease_likelihood`, `annotated_prior`, `fit_memory_gb`, `fit_minimum_minor_allele_frequency`, `fit_minimum_r2` | nothing |
+| `calibration_fraction`, `cross_fit` | `cohort`, `measurement`, `direct_sv` |
+| `fold_count`, `seed` | `samples`, `cohort`, `measurement`, `direct_sv` |
+| `diseases`, `traits` | `phenotypes`, `cohort`, `measurement`, `direct_sv` |
 
 ## A round
 
@@ -39,27 +56,53 @@ and a check marked FAIL stops it before it does. `--offline` does not read the b
 | `provisioning_model`, `max_retries` | `SPOT` or `STANDARD`; how often Batch starts a job again whose VM went away | `SPOT`; 1 on Spot, else 0 |
 | `max_run_hours` | the cap of each attempt | 8 |
 | `max_resubmissions` | how many more jobs `--follow` may submit for a planned one | 4 |
-| `through` | the last step, `report` or `export` | `report` |
+| `through` | the last step, `report` or `export`: a round fits | `report` |
 | `config` | run config keys for every run, only those that no step before the fit reads (`CONFIG_OVERRIDES`) | none |
 | `run_prefix` | the start of the runs' names | `aou-<round>` |
 | `env_from` | the run whose environment is copied; its `uv.lock` and `pyproject.toml` must be the commit's | the first trait's base run |
 
-The workspace's own settings come from the environment (`WORKSPACE_ENVIRONMENT`).
+The workspace's own settings come from the environment (`WORKSPACE` in `submit.py`).
 
 **One source.** A round is staged once, under `svpgs/_rounds/<round>/` in the ops bucket, with the digest of every file. Each job
 checks its copy against them before it runs anything.
 
-**Base runs.** A job restores the steps before the fit from the base run's mirror, where they were made by the commit's versions
-and from the same inputs. Nothing is copied, so a base has to be kept as long as the runs that name it.
+**Base runs.** A job takes the steps before the fit from the base run's mirror, where they were made by the commit's versions
+and from the same inputs. Nothing is copied, so a base has to be kept as long as the runs that name it. A finished step that a run
+makes again, from other inputs or in a new version, stays in its mirror as `<step>.superseded-<key>` until a person deletes it.
+A store whose runs log that its missing calls were filled by the older rule stays in use; only with about 1,000 called people and
+nobody else is it worth converting again, because a fifth to a third of its missing calls would then get another value, the
+furthest by a whole copy.
 
-**Two arms, one run.** Each arm has a job. The later one finishes the trait's run, with the other arm's parts. `--follow` submits
-a merge job only where both have ended and neither could.
+**What a newer commit does with a run that has begun.** `submit.py` shows it step by step before it starts a job, and `round.py` in its
+plan.
+
+| In the run or its base | What a job does |
+| --- | --- |
+| a finished step of the same version and from the same inputs; `samples` and `store` keep their version | keeps it |
+| a fit, finished or only begun, that would start again | **stops**: `submit.py` names the commit that can finish a begun one, and only a person's `yes` starts it again |
+| a finished store that would be converted again | **stops**, always |
+| any other step | makes it again |
+
+Where only the job can see that a step would be made again, because an input, the config or the fit's own version has changed, it stops
+on its machine before it changes anything; `REFIT=1` then asks the same question. The unfinished fit of a base stops nothing, since a
+run fits for itself, but it is named.
+
+**Two arms, one run.** A trait's run, `<run_prefix>-<code>`, has a job for each arm, and both work in the same mirror. A job makes its
+arm's models, scores and effects, sends them, and then looks: where the other arm's are there too, it finishes the run, and otherwise
+it ends and names the arm it leaves the rest to (the marker `fit_left-to-<arm>`). It never waits. If that arm's job has died, start
+it again with the same `FIT_ARMS`: it goes on from the mirror, even where only the finish is missing. A fit job without `FIT_ARMS`
+makes whatever the run still lacks. `submit.py` refuses a job while another of the same run goes on, unless they are its two arms. A trait is finished once its run holds the round's last step, whatever its jobs' states say, and
+`--follow` ends by naming every trait that is not. It also names each trait whose report found no genetic signal in one of
+the arms, since the difference of such a pair is no test of SVs. Each job's markers are in `markers/<arm>/`.
 
 **Failures.** `--follow` submits a failed job again only where the next one can go on from the mirror: after preemptions, after an
 attempt's time cap if the attempt saved something new, and once each after a VM that stopped answering, a GPU that could not be
-reached, or a restore or push that failed (`RESUBMITTED`). An error of the code itself, running out of memory among them, is never
+reached, or a download from the mirror or a push that failed (`RESUBMITTED`). An error of the code itself, running out of memory among them, is never
 tried again. The mirror holds a fit's Stage 0 and its finished models, not a model under way, so a model that needs more than
 `max_run_hours` never finishes.
 
 **Stopping.** `follow.sh stop ROUND`, or an object `follow/STOP` under the round's staging. Every action is in `follow/follow.log`
 there. Two followers of one round never submit a job for the same failure.
+
+**The form before.** Up to commit `d12f664a6dd2` each arm had a run of its own, and `submit.sh` submitted the jobs. A run that has begun
+is finished with the commit it was begun with. The `samples` and `store` of such a run serve a new one as its base.

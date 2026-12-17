@@ -9,7 +9,7 @@ Two measures, each the share of the SV's variance beyond ancestry, always in peo
   records and from those that the cohort kept. The panel is far smaller than a real training set, so rare SVs come out
   too low; in the cohort, whose people are mosaics of the panel's few haplotypes, they come out too high.
 
-    python -m benchmarks.prior_study.tagging --cohort <cohort/chr22> --vcf <phased panel> --ped <pedigree> --out <tagging>
+    python -m benchmarks.prior_study.tagging --cohort <cohort> --vcf <phased panel> --ped <pedigree> --out <tagging>
 
 Writes ``tagging.tsv``, a line per SV, and ``tagging.npz``: ``row`` (the SVs' records), ``others``, ``weights`` and ``weights_european`` [SVs, others] per
 ALT allele, ``predicted`` and ``predicted_european`` [SVs, held-out people] as dosages, and the table's columns.
@@ -53,11 +53,12 @@ def beyond(values: np.ndarray, covariates: np.ndarray) -> np.ndarray:
     return values - (values @ root) @ root.T
 
 
-def products(counts: np.ndarray, others: np.ndarray, covariates: np.ndarray, storage: type = np.float64) -> tuple[np.ndarray, np.ndarray]:
+def products(counts: np.ndarray, others: np.ndarray, covariates: np.ndarray, storage: type = np.float64, nothing: float = 1e-9) -> tuple[np.ndarray, np.ndarray]:
     """``counts`` times themselves and times ``others`` [rows, people], both beyond the covariates. Genotypes are 0, 1 and 2,
     which single precision adds without error up to 16 million; the covariates' part comes off in double precision. Records
     in full linkage make the first matrix singular, so its digits matter. A record that is the same in everybody, or that the
-    covariates give, leaves nothing but rounding, whose correlations can be anything: its products are zero."""
+    covariates give, leaves less than ``nothing`` of itself, only rounding, whose correlations can be anything: its products are
+    zero. Values that single precision doesn't hold exactly need a larger ``nothing``."""
     root, others, values = np.linalg.qr(covariates)[0], others.astype(np.float64), counts.astype(np.float32)
     whole = values @ values.T
     del values
@@ -72,7 +73,7 @@ def products(counts: np.ndarray, others: np.ndarray, covariates: np.ndarray, sto
     for block in blocks(len(counts)):
         square[block] = whole[block].astype(np.float64) - share[block] @ share.T
     cross = np.concatenate(cross) - share @ (others @ root).T
-    constant = np.diag(square) <= 1e-9 * own
+    constant = np.diag(square) <= nothing * own
     square[constant] = square[:, constant] = cross[constant] = 0.0
     return square, cross
 

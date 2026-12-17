@@ -1,0 +1,5 @@
+first	second	measure	per
+exact posterior	exact posterior, without SVs	r2	sv_share
+oracle	oracle, without SVs	r2	sv_share
+oracle	exact posterior	r2	
+oracle, without SVs	exact posterior, without SVs	r2	

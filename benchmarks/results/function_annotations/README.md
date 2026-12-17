@@ -1,14 +1,45 @@
 # How much could it help a score to know what each variant does to the genome?
 
-*Written before any trait was drawn or fitted for this question.*
-
 **Question.** `sv-pgs annotate` says for each SNV, indel and SV which genes, conserved bases and regulatory elements it changes. If the effects on a
 trait follow function as strongly as published studies say, how much better does a score get when the prior knows these annotations? How much of it reaches
 people of other ancestries, and what do useless annotations cost?
 
-**Answer.** Not known yet.
+**Answer.** If effects follow function as strongly as published, the annotations can raise r2 by 5.5% (standard error 0.8) at 10,000 people, which is four fifths
+of what the true prior gives. That is the exact limit, in traits where three very large SVs hold about half of the expected variance; in the small variants' part
+of the score alone it is 6.9% (0.9). Whether the package's own fit gets there isn't known yet.
+
+## The exact limit
+
+Exact posterior means on 32 traits, each with three given priors. The gain in r2 is over a prior that knows only the average share with an effect and the
+average variance, once for SVs and once for small variants. In brackets the standard error over the traits:
+
+| Traits | Annotations, 10,000 people of all ancestries | True prior, same people | Annotations, 99,999 people, heritability .007 |
+|---|---|---|---|
+| an SV acts through its elements | +5.5% (0.8) | +6.8% (1.0) | +4.2% (0.5) |
+| the same, function raises the size of effects | +3.9% (0.7) | +5.2% (0.7) | +3.0% (0.4) |
+| an SV's elements count ten times | +3.9% (0.8) | +4.3% (0.9) | +2.8% (0.4) |
+
+**Other ancestries.** Trained on 10,000 Europeans, r2 rises by .026 (.003) in Europeans and by .022 (.004) in admixed Africans. As a share of the r2 without
+annotations that is 3.4% and 4.0%. So the annotations help both about equally, and don't close the gap between them.
+
+**What the package can reach by design.** An annotation in the package shifts a density: it changes how large effects are, and only a class has a density of its own.
+We first asked what is left if every record of a class has the same share of variants with an effect and one size, and the annotations change only that size.
+Over the averages, r2 then rises by .008 (standard error .003), a fifth of the annotations' .037. The true sizes give no more. We had guessed three quarters, and **that was wrong**.
+
+But this is not the package's limit. Its density is broad, and a shift of a broad density also moves how many variants have a noticeable effect. In two of the traits that were
+read by then, fits with the true variance gained more than this prior allows. The right limit takes a density in the package's own form, shifted by the true variance. We tried it once:
+the calculation ran out of time, and its test isn't passed yet, so there is no number for it.
+
+**The predictions.** Five of the seven for the exact limit are in `summary.tsv`, and all five lie in their ranges, those for tenfold SVs near the lower end. The
+other two are ratios. The annotations reach .80 (.04) of the true prior's gain; expected was .65, between .45 and .85. The gain in Africans over the gain
+in Europeans is .85 (.10); expected was 1.5, between 1.0 and 2.5. **That one was wrong:** we thought that the right variant would matter more for them.
+
+The annotations were made before two repairs of the gene table: a change of the stop codon counted as untranslated, and some replacements of several bases at the
+start of an exon had the wrong name. The traits don't depend on them, because their truth comes from other tables.
 
 ## How the traits are drawn
+
+*This part and all that follows was written before any trait was drawn or fitted, except where it says otherwise.*
 
 Real haplotypes of chromosome 22 with their SVs, as in the other studies here. Each stretch of functional sequence is an element, and an element matters for
 the trait with a probability that follows its published enrichment, which is the heritability of common SNVs in such sequence over their number:
@@ -43,7 +74,8 @@ tables agree.
 3. **All SVs in one class of their own,** without annotations and with the three. In the package a long deletion is in one class with the short ones, although
    in these traits an SV has an effect more often than a small variant (.068 against .010 on these records), and an SV with an effect has about 11 times the
    variance, because a few SVs change many elements. An annotation moves only how large effects are. So a part of what a fit loses may come from the classes and
-   not from missing annotations.
+   not from missing annotations. A class of SVs has a border at 50 bases. Beside it stands a prior without one: the density of effects changes smoothly with a
+   variant's length, as far as the data ask for it. In these fits every column has the length as an annotation, too.
 
 Quantitative traits, and yes/no traits with 200, 1,000 and 5,000 cases among 10,000 people. Training on all ancestries and on Europeans alone. Accuracy is the
 squared correlation with the true genetic value in held-out people, by ancestry, and also for the SVs' part alone.
@@ -68,7 +100,20 @@ ancestries, for whom the right variant matters more than a good tag.
 - We found no polygenic score with a functional prior for SVs, and no published split of the heritability of SVs by function. That is what we found, and no
   claim to be the first.
 
+## Make it again
+
+    uv run python -m benchmarks.function_prior describe --help
+    uv run python -m benchmarks.function_prior limit --cohort COHORT --function FUNCTION --people 10000 --heritability 0.05 --out LIMIT.tsv
+
+`describe` writes FUNCTION from the cohort and the public tables. `limit` takes about 5 minutes on 16 cores and 7.2 GB. `--european` trains on Europeans alone.
+The rows here come from a173cbb7, whose sampler also holds an effect that is certain.
+
 ## What this can't show
+
+**What SVs do in general.** Three of the 176 SVs hold 91% of the variance that is expected from all SVs, and 48% of that from all records. Each changes 252 to
+628 conserved elements outside exons, so it almost surely has an effect, in every trait. The traits differ in the sizes and signs of these three effects, not in
+which SVs matter. So a difference between two priors for SVs is about three very large ones, and its standard error over the traits is too small for any wider
+statement. (Counted before any pair of fits was read.)
 
 Whether real effects follow function in this way: the traits are drawn to do so. `function_expression` asks that in real data. The enrichments were
 measured for common SNVs; that SVs follow them through what they remove is an assumption.

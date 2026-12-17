@@ -1,7 +1,10 @@
+import gzip
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from sv_pgs.gene_changes import GeneChange, Transcript, Variant, gene_table, small_change, sv_change
+from sv_pgs.gene_changes import COMPLEMENT, GeneChange, Transcript, Variant, gene_table, small_change, sv_change, transcripts
 
 # Two exons in front of the last one, all coding but the first and last 10 bases: ATG, then CAA on and on, whose C -> T makes the stop TAA.
 EXONS = np.array([[100, 210], [300, 420], [500, 640]])
@@ -38,8 +41,32 @@ def test_a_small_variant_breaks_a_gene_by_a_stop_a_shift_or_a_lost_splice_site(t
     assert said(first, letter, letter + "GGG") == "amino acids"
     assert said(first, sequence[first : first + 5], letter) == "frameshift"
     assert said(first, sequence[first : first + 4], letter) == "amino acids"
+    start = 300 if transcript.forward else 500  # the first base of an exon
+    assert said(start, sequence[start : start + 2], sequence[start : start + 2].translate(COMPLEMENT)) == "amino acids"
+    assert said(start, sequence[start : start + 3], "G" if transcript.forward else "C") == "frameshift"
     assert said(210 if transcript.forward else 499, "G", "C") == "splice"
     assert said(212, "G", "C") is None and said(105, "G", "GG") is None
+
+
+def test_the_stop_codon_is_part_of_the_coding_sequence_also_where_a_junction_divides_it(tmp_path: Path) -> None:
+    lines = {
+        ("ahead", "+"): {"CDS": [(110, 210), (300, 419)], "stop_codon": [(419, 420), (500, 502)]},
+        ("back", "-"): {"CDS": [(301, 420), (500, 630)], "stop_codon": [(208, 210), (300, 301)]},
+        ("undivided", "+"): {"CDS": [(110, 210), (300, 390)], "stop_codon": [(390, 393)]},
+    }
+    with gzip.open(tmp_path / "genes.gtf.gz", "wt") as handle:
+        for (gene, strand), kinds in lines.items():
+            for kind, parts in ({"exon": EXONS} | kinds).items():
+                handle.writelines(f'chr1\tmade\t{kind}\t{start + 1}\t{end}\t.\t{strand}\t.\tgene_id "{gene}"; tag "MANE_Select";\n' for start, end in parts)
+    found = transcripts(tmp_path / "genes.gtf.gz", "chr1")
+    assert {name: gene.coding.tolist() for name, gene in found.items()} == {
+        "ahead": [[110, 210], [300, 420], [500, 502]], "back": [[208, 210], [300, 420], [500, 630]], "undivided": [[110, 210], [300, 393]],
+    }
+    bases = ["C"] * 700
+    for place, letter in zip((419, 500, 501), "TAA"):
+        bases[place] = letter
+    assert small_change(found["ahead"], 419, "T", "C", "".join(bases)) == "amino acids"  # the protein grows
+    assert small_change(found["ahead"], 501, "A", "G", "".join(bases)) == "synonymous"  # TAG
 
 
 def test_a_structural_variant_breaks_or_doubles_a_gene() -> None:

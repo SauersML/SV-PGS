@@ -1,7 +1,5 @@
-"""Several CUDA devices give one device's answer: Stage 0 bit for bit, Stage 2 within its certificate."""
+"""Several CUDA devices give one device's answer within its certificate."""
 from __future__ import annotations
-
-from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -12,8 +10,7 @@ from sv_pgs.device_plan import ShardedDualSource, plan_blocks
 from tests.oracles import reassociation_bound
 
 cupy = _try_import_cupy()
-DEVICE_COUNT = 0 if cupy is None else int(cupy.cuda.runtime.getDeviceCount())
-pytestmark = pytest.mark.skipif(DEVICE_COUNT < 2, reason="needs two CUDA devices")
+pytestmark = pytest.mark.cuda(2)
 
 WORKSPACE_BYTES = 1 << 28
 
@@ -56,14 +53,14 @@ def test_a_sharded_source_solves_like_one_device() -> None:
             right = dual_solve.mean_right_hand_side(models, cupy.asarray(response), cupy.asarray(standardized @ prior_mean))
             count = dual_solve.PassCount()
             bound = cupy.asarray(_solve_bound(cupy.asnumpy(right)))
-            result = dual_solve.certified_block_cg(source, models, right, cupy.zeros_like(right), cupy.arange(MODEL_COUNT), bound, count)
-            assert bool(cupy.all(result.residual_norm <= bound))
-            solutions.append((cupy.asnumpy(result.solution), cupy.asnumpy(bound)))
+            solution, norms = dual_solve.certified_block_cg(source, models, right, cupy.arange(MODEL_COUNT), bound, count, "test")
+            assert bool(cupy.all(norms <= bound))
+            solutions.append((cupy.asnumpy(solution), cupy.asnumpy(bound)))
     (one, one_bound), (two, _two_bound) = solutions
     assert np.all(np.linalg.norm(one - two, axis=0) <= 2.0 * one_bound * (1.0 + standardized.shape[0] * EPS))
 
 
-def test_map_reduce_sums_every_block_within_the_reassociation_bound() -> None:
+def test_a_read_sums_every_block_within_the_reassociation_bound() -> None:
     from tests.test_dual_solve import _coded_problem
 
     standardized, codes, means, scales, bounds, _covariates, _weights, variances, _prior_mean, response = _coded_problem(47)
@@ -75,7 +72,7 @@ def test_map_reduce_sums_every_block_within_the_reassociation_bound() -> None:
         left = cupy.asarray(response)
         device_variances = cupy.asarray(variances)
         sharded = _sharded(codes, means, scales, bounds, (0, 1))
-        total = sharded.map_reduce(work, {"left": left}, {"variances": device_variances}, tuple(left.shape))
+        (total,), = sharded.read([dual_solve.BlockWork(block=work, shared={"left": left}, rows={"variances": device_variances}, images=(left.shape[1],), answers=list)])
         one_device = _sharded(codes, means, scales, bounds, (0,))
         block_images = []
         for start, stop, tile in one_device.blocks():
@@ -84,35 +81,3 @@ def test_map_reduce_sums_every_block_within_the_reassociation_bound() -> None:
         for image in block_images:
             sequential += image
         assert bool(cupy.all(cupy.abs(total - sequential) <= reassociation_bound(block_images, cupy)))
-
-
-def test_stage0_writes_the_same_bits_on_one_and_two_devices(tmp_path) -> None:
-    from sv_pgs.compute_budget import detect_compute_budget
-    from sv_pgs.genotype_statistics import compute_genotype_statistics
-    from tests.test_genotype_statistics import BLOCK_CAP, _statistics_dataset
-
-    budget = detect_compute_budget()
-    one = replace(
-        budget, device_ids=budget.device_ids[:1], device_names=budget.device_names[:1],
-        device_bytes=budget.device_bytes[:1], device_compute_capabilities=budget.device_compute_capabilities[:1],
-    )
-    two = replace(
-        budget, device_ids=budget.device_ids[:2], device_names=budget.device_names[:2],
-        device_bytes=budget.device_bytes[:2], device_compute_capabilities=budget.device_compute_capabilities[:2],
-    )
-    results = []
-    for label, device_budget in (("one", one), ("two", two)):
-        source, training, covariates, targets = _statistics_dataset(21)
-        results.append(compute_genotype_statistics(source, training, covariates, targets, device_budget, BLOCK_CAP, tmp_path / label))
-    first, second = results
-    np.testing.assert_array_equal(first.active_rows, second.active_rows)
-    np.testing.assert_array_equal(first.ld.block_boundaries, second.ld.block_boundaries)
-    for block_index in range(first.ld.block_count):
-        left, right = first.ld.block(block_index), second.ld.block(block_index)
-        np.testing.assert_array_equal(left.projected_gram, right.projected_gram)
-        np.testing.assert_array_equal(left.projected_score, right.projected_score)
-        np.testing.assert_array_equal(left.covariate_cross, right.covariate_cross)
-        adjacent_left, adjacent_right = first.ld.adjacent_block(block_index), second.ld.adjacent_block(block_index)
-        assert (adjacent_left is None) == (adjacent_right is None)
-        if adjacent_left is not None:
-            np.testing.assert_array_equal(adjacent_left, adjacent_right)

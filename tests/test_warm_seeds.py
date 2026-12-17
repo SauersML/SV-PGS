@@ -16,7 +16,7 @@ from all_of_us.fit import _mode_seeds, _request_people
 from sv_pgs import content_identity, fit_model, full_data_fit, warm_seeds
 from sv_pgs.artifact import load_model, save_model
 from sv_pgs.config import VariantClass
-from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, open_column, variant_column_directory
+from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, open_column, variant_column_directory, write_column
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.full_data_fit import _FullDataMeanField
@@ -30,7 +30,7 @@ from sv_pgs.scale_mixture_ep import (
     tilted_moments,
 )
 from sv_pgs.warm_seeds import Seed, read_seeds, start_components
-from tests.budgets import cpu_budget, pin_route
+from tests.budgets import cpu_budget
 from tests.stores import trait_request, trait_store
 
 _WORKING_BYTES = 1 << 26
@@ -176,22 +176,18 @@ def arms(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     structural = np.arange(sum(count for _name, count in _CHROMOSOMES)) % 8 == 3
     start = 0
     for chromosome, count in _CHROMOSOMES:
-        values, _attributes = open_column(variant_column_directory(root / "store", chromosome, "variant_class"), writable=True)
-        values[structural[start : start + count]] = VARIANT_CLASSES.index(VariantClass.DELETION)
-        values.flush()
-        del values
+        directory = variant_column_directory(root / "store", chromosome, "variant_class")
+        stored, attributes = open_column(directory)
+        write_column(directory, np.where(structural[start : start + count], VARIANT_CLASSES.index(VariantClass.DELETION), stored).astype(stored.dtype), attributes)
         start += count
     store = DosageStore.open(root / "store")
     assert np.array_equal(np.asarray(store.variant_table.variant_class) != 0, structural)
     offsets = {"snv_indel": np.where(structural, -np.inf, 0.0), "with_sv": np.zeros(structural.shape[0])}
     training = np.arange(store.n_samples) < store.n_samples * 4 // 5
     fits = {}
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        # The sample route, the reference: a timing would choose it.
-        pin_route(monkeypatch, "samples")
-        for arm, offset in offsets.items():
-            fits[arm] = fit_model.fit(trait_request(store, covariate, targets, training, root / "work" / arm, log_variance_offset=offset))
-            save_model(root / "models" / arm / "trait", fits[arm])
+    for arm, offset in offsets.items():
+        fits[arm] = fit_model.fit(trait_request(store, covariate, targets, training, root / "work" / arm, log_variance_offset=offset))
+        save_model(root / "models" / arm / "trait", fits[arm])
     return SimpleNamespace(
         root=root, store=store, covariate=covariate, targets=targets, genetic=genetic, training=training, offsets=offsets, fits=fits,
     )
@@ -259,7 +255,7 @@ def test_a_saved_model_read_through_the_mounted_bucket_is_a_seed(arms: SimpleNam
 
 
 def _seeded_fit(arms: SimpleNamespace, arm: str, monkeypatch: pytest.MonkeyPatch, **request) -> tuple:
-    """``arm``'s fit with ``request``'s mode search, on the sample route: the model, the mode mixture's log
+    """``arm``'s fit with ``request``'s mode search: the model, the mode mixture's log
     lines and the seed of each random order it solved."""
     lines: list[str] = []
     monkeypatch.setattr(full_data_fit, "log", lines.append)
@@ -271,7 +267,6 @@ def _seeded_fit(arms: SimpleNamespace, arm: str, monkeypatch: pytest.MonkeyPatch
             if keywords.get("order_seed") is not None:
                 orders.append(keywords["order_seed"])
 
-    pin_route(monkeypatch, "samples")
     monkeypatch.setattr(full_data_fit, "_FullDataMeanField", Ordered)
     model = fit_model.fit(_request(arms, arm, f"{arm}_{len(list((arms.root / 'work').iterdir()))}", **request))
     return model, [line for line in lines if line.startswith("mode mixture:")], orders

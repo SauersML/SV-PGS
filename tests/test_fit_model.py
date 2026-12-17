@@ -57,7 +57,8 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
         else:
             values[field.name] = generator.uniform(size=model_count)
     values.update(outer_criterion_met=np.arange(model_count) != 1, unresolved=np.zeros(model_count, dtype=np.int64),
-                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool))
+                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool),
+                  untried_weights=np.array(["length"] * model_count))
     return FitCertificate(**values)
 
 
@@ -108,7 +109,7 @@ class _StubDriver:
                     posterior_draws=normal_law(coefficients, np.full(store.n_variants, np.abs(coefficients).mean()), _DRAWS),
                     alpha=alpha,
                     covariate_draws=np.repeat(alpha[:, None], _DRAWS, axis=1),
-                    covariate_covariance=np.zeros((alpha.size, alpha.size)),
+                    covariate_spread=np.zeros((alpha.size, alpha.size)),
                     trait_type=trait_type,
                     predictive_intercept_shift=float(generator.normal()) if trait_type == TraitType.BINARY else 0.0,
                 )
@@ -178,15 +179,14 @@ def driver(monkeypatch: pytest.MonkeyPatch) -> _StubDriver:
     return stub
 
 
-def test_the_driver_gets_the_intercept_the_training_targets_and_the_draw_count(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
+def test_the_driver_gets_the_intercept_the_targets_and_the_draw_count(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
     cohort = _cohort(np.random.default_rng(1))
     fit_model.fit(_request(store_root, cohort.arguments(), tmp_path, 11))
     (call,) = driver.calls
     np.testing.assert_array_equal(call["covariates"], np.column_stack([np.ones(_COHORT), cohort.covariates]))
     np.testing.assert_array_equal(call["covariate_columns"], np.column_stack([np.ones(3, dtype=bool), cohort.covariate_columns]))
     np.testing.assert_array_equal(call["training"], cohort.training)
-    np.testing.assert_array_equal(call["targets"][cohort.training], cohort.targets[cohort.training])
-    assert np.all(call["targets"][~cohort.training] == 0.0)
+    np.testing.assert_array_equal(call["targets"], cohort.targets)
     np.testing.assert_array_equal(call["store_columns"], cohort.store_columns)
     assert call["trait_types"] == cohort.trait_types
     assert (call["draw_count"], call["seed"], call["work_dir"]) == (fit_model.DRAW_COUNT, 11, tmp_path)
@@ -377,7 +377,7 @@ def test_a_trait_without_a_fit_is_named_failed_and_ends_the_command_with_its_own
     _save_cohort(tmp_path / "cohort.npz", cohort)
     assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == FAILED_FITS != 0
     name = cohort.model_names[1]
-    assert capsys.readouterr().err.splitlines()[-1] == f"sv-pgs fit: {name} FAILED, its model has no genetic effects: no start"
+    assert capsys.readouterr().err.splitlines()[-1] == f"sv-pgs fit: {name} FAILED, its model has no effects: no start"
     assert load_model(tmp_path / "model").failed == {name: "no start"}
     assert any(record.getMessage().startswith(f"{name} FAILED: ") for record in caplog.records)
 

@@ -6,6 +6,7 @@ from scipy.interpolate import BSpline
 from scipy.integrate import quad
 
 from sv_pgs.annotation_design import FREQUENCY, annotation_design, frequency_annotation, smooth_shift_record, spline_basis
+from sv_pgs.memory_broker import HOST_PIECE_BYTES
 from sv_pgs.scale_mixture_ep import (
     Cavity, _sum_to_zero_basis, _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, fit_hyperparameters,
     hyper_step, initial_hyperparameters, scale_mixture_prior, without_annotations,
@@ -331,16 +332,16 @@ def _released_duplications(prior, hyperparameters) -> bool:
 
 
 @pytest.mark.slow
-def test_draw_two_releases_the_duplications_curve_within_a_one_mebibyte_budget() -> None:
+def test_draw_two_releases_the_duplications_curve_within_the_least_memory_a_fit_works_in() -> None:
     """The duplications' own length curve is worth more than 100 nats on draw 2. The exact line integrals of its release
     need up to four open intervals a direction; charged as normalizers per variant and step (2 x 29 x 1,206 x 8 bytes an
-    interval), 1 MiB refused every integral past its first round, so no weight had a certified value and the search kept
-    them all at their edge. ``_lines`` holds only each step's class log densities whole, its variants in pieces of the
-    budget."""
+    interval), a small budget refused every integral past its first round, so no weight had a certified value and the search
+    kept them all at their edge. ``_lines`` holds only each step's class log densities whole, its variants in pieces of one
+    size, and no fit gets less room than such a piece."""
     prior, cavity = _draw_two()
     base = without_annotations(prior)
-    base_fit = hyper_step(base, initial_hyperparameters(base), cavity, INDEPENDENT_EFFECTS, 1 << 20, 1.0 / 128.0)
-    fit = hyper_step(prior, embed_hyperparameters(base, prior, base_fit.hyperparameters), cavity, INDEPENDENT_EFFECTS, 1 << 20, 1.0 / 128.0)
+    base_fit = hyper_step(base, initial_hyperparameters(base), cavity, INDEPENDENT_EFFECTS, HOST_PIECE_BYTES, 1.0 / 128.0)
+    fit = hyper_step(prior, embed_hyperparameters(base, prior, base_fit.hyperparameters), cavity, INDEPENDENT_EFFECTS, HOST_PIECE_BYTES, 1.0 / 128.0)
     assert _released_duplications(prior, fit.hyperparameters)
     assert fit.evidence > base_fit.evidence + 100.0
 

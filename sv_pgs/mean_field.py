@@ -21,11 +21,8 @@ from sv_pgs.compiled import compiled
 
 @compiled(fastmath={"reassoc", "contract"})
 def _node_term(variance, log_variance, omega, log_density):
-    """A node's part of every law at precision ``omega``, whatever its shift: log pi - log(1 + v omega) / 2 and the conditional
-    variance c = v / (1 + v omega).
-
-    A node whose variance overflows has the limits log(1 + v omega) = log v + log omega and c = 1 / omega. Compiled with
-    reassociation and contraction only: full fastmath assumes no infinities, which deletes that branch."""
+    """A node's part of every law at precision ``omega``: log pi - log(1 + v omega) / 2 and its variance c = v / (1 + v omega), or
+    their limits where v overflows. Full fastmath assumes no infinities and would delete that branch."""
     ratio = variance * omega
     if ratio == np.inf:
         return log_density - 0.5 * (log_variance + np.log(omega)), 1.0 / omega
@@ -34,10 +31,10 @@ def _node_term(variance, log_variance, omega, log_density):
 
 @compiled(parallel=True, fastmath={"reassoc", "contract"})
 def node_terms(log_scale, grid, omega, rows, log_density, base, conditional):
-    """``base[j, k]`` and ``conditional[j, k]`` = the terms of member j's node of variance exp(log_scale[j] + grid[k])."""
+    """``base[j, k]`` and ``conditional[j, k]`` = the terms of member j's node of variance exp(log_scale[j] + grid[rows[j], k])."""
     for member in numba.prange(base.shape[0]):
-        for node in range(grid.shape[0]):
-            log_variance = log_scale[member] + grid[node]
+        for node in range(grid.shape[1]):
+            log_variance = log_scale[member] + grid[rows[member], node]
             base[member, node], conditional[member, node] = _node_term(np.exp(log_variance), log_variance, omega[member], log_density[rows[member], node])
 
 

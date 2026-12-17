@@ -36,6 +36,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 
 import numpy as np
 
@@ -50,11 +51,12 @@ WITHOUT_SCALE = ("megaprs", "megaprs_annotated")  # LDAK scales a score to varia
 CHUNK = 4096
 CHROMOSOME_SPACING_CM = 1e4  # keeps every window inside its chromosome
 SCRIPT = pathlib.Path(__file__).with_name("methods.R")
+THREADS = "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"
 
 
 def run_r(method: str, folder: pathlib.Path, cores: int, threads: int) -> None:
     """Run one method of methods.R on ``cores`` processes, or on ``threads`` threads of one."""
-    environment = {**os.environ, **dict.fromkeys(("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"), str(threads))}
+    environment = {**os.environ, **dict.fromkeys(THREADS, str(threads))}
     with socket.socket() as free:  # R draws the port of its processes from the seed, so two fits at a time would take the same one
         free.bind(("", 0))
         environment["R_PARALLEL_PORT"] = str(free.getsockname()[1])
@@ -74,7 +76,7 @@ def covariate_basis(covariates: np.ndarray) -> np.ndarray:
 class Marginal:
     """The marginal regression of the outcome on each record with the covariates: by Frisch, Waugh and Lovell, that of
     the projected outcome on the projected dosages. The linkage disequilibrium that belongs to these statistics is the
-    correlation of the same projected dosages."""
+    correlation of the same projected dosages. A record that is the same for everybody has no effect and no error (NaN)."""
 
     def __init__(self, codes, covariates: np.ndarray, outcome: np.ndarray) -> None:
         basis = covariate_basis(covariates)
@@ -86,7 +88,9 @@ class Marginal:
         """The mean dosages, effects, standard errors and unit-norm projected dosages of ``rows``."""
         dosages = np.asarray(self.codes(rows), dtype=np.float32) / np.float32(127)
         means = dosages.mean(axis=1, dtype=np.float64)
+        same = dosages.min(axis=1) == dosages.max(axis=1)
         dosages -= (dosages @ self.basis) @ self.basis.T
+        dosages[same] = np.nan  # what rounding left of them would get an effect in the millions
         squares = np.einsum("ij,ij->i", dosages, dosages, dtype=np.float64)
         cross = dosages @ self.outcome
         effects = cross / squares
@@ -107,42 +111,60 @@ def annotation_table(records: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     return {name: values for name, values in table.items() if np.ptp(values) > 0}
 
 
-def ldpred2(codes, centimorgans: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
-    """The mean dosages and LDpred2-auto's effects of records in genetic order. ``codes(rows)`` gives their codes
-    (dosage x 127) for the training people. The band of correlations goes to disk a block of columns at a time."""
-    count = centimorgans.size
-    lo = np.searchsorted(centimorgans, centimorgans - WINDOW_CM, side="left")
-    hi = np.searchsorted(centimorgans, centimorgans + WINDOW_CM, side="right")
-    marginal, people = Marginal(codes, covariates, outcome), outcome.size
+def windows(centimorgans: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The rows lo .. hi - 1 within ``WINDOW_CM`` of each record."""
+    return np.searchsorted(centimorgans, centimorgans - WINDOW_CM, side="left"), np.searchsorted(centimorgans, centimorgans + WINDOW_CM, side="right")
+
+
+def write_band(marginal, centimorgans: np.ndarray, folder: pathlib.Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The mean dosages, effects and standard errors that ``marginal`` (a ``Marginal``) gives for records in genetic order.
+    Their correlations in ``windows`` and their LD scores go to ``folder``, a block of columns at a time. A record that is
+    the same for everybody correlates with nothing."""
+    count, (lo, hi) = centimorgans.size, windows(centimorgans)
     means, effects, errors, scores = (np.empty(count) for _ in range(4))
     cache: dict[int, np.ndarray] = {}
+    with open(folder / "ld_values.bin", "wb") as handle:
+        for start in range(0, count, CHUNK):
+            stop = min(start + CHUNK, count)
+            first, last = int(lo[start]), int(hi[stop - 1])
+            for block in range(first // CHUNK, (last - 1) // CHUNK + 1):
+                if block not in cache:
+                    part = np.arange(block * CHUNK, min((block + 1) * CHUNK, count))
+                    means[part], effects[part], errors[part], cache[block] = marginal(part)
+                    cache[block][~np.isfinite(errors[part])] = 0.0
+            cache = {block: values for block, values in cache.items() if (block + 1) * CHUNK > first}
+            products = np.hstack([cache[start // CHUNK] @ cache[block][max(first - block * CHUNK, 0) : last - block * CHUNK].T for block in sorted(cache) if block * CHUNK < last])
+            products[np.arange(stop - start), np.arange(start, stop) - first] = 1.0
+            position = np.arange(first, last)
+            inside = (position >= lo[start:stop, None]) & (position < hi[start:stop, None])
+            products[inside].astype("<f4").tofile(handle)
+            scores[start:stop] = np.where(inside, products.astype(np.float64) ** 2, 0.0).sum(axis=1)
+    scores.astype("<f8").tofile(folder / "ld_scores.bin")
+    for name, values in {"ld_lo": lo, "ld_hi": hi}.items():
+        values.astype("<i4").tofile(folder / f"{name}.bin")
+    return means, effects, errors
+
+
+def fit_band(method: str, folder: pathlib.Path, effects: np.ndarray, errors: np.ndarray, people: float, cores: int) -> np.ndarray:
+    """What a method of methods.R makes of marginal effects from ``people`` people and the band in ``folder``: a column of
+    effects for each of its parameters. A record without a standard error has the effect 0."""
+    usable = np.isfinite(errors)
+    np.column_stack([np.where(usable, effects, 0.0), np.where(usable, errors, 1.0)]).astype("<f8").tofile(folder / "sumstats.bin")
+    (folder / "meta.txt").write_text(f"{effects.size} {people} {CHUNK}\n")
+    run_r(method, folder, cores, 1)
+    return np.fromfile(folder / "beta.bin", dtype="<f8").reshape(-1, effects.size).T
+
+
+def ldpred2(codes, centimorgans: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
+    """The mean dosages and LDpred2-auto's effects of records in genetic order. ``codes(rows)`` gives their codes
+    (dosage x 127) for the training people."""
     with tempfile.TemporaryDirectory(prefix="ldpred2.", ignore_cleanup_errors=True) as directory:
-        folder = pathlib.Path(directory)
-        with open(folder / "ld_values.bin", "wb") as handle:
-            for start in range(0, count, CHUNK):
-                stop = min(start + CHUNK, count)
-                first, last = int(lo[start]), int(hi[stop - 1])
-                for block in range(first // CHUNK, (last - 1) // CHUNK + 1):
-                    if block not in cache:
-                        part = np.arange(block * CHUNK, min((block + 1) * CHUNK, count))
-                        means[part], effects[part], errors[part], cache[block] = marginal(part)
-                cache = {block: values for block, values in cache.items() if (block + 1) * CHUNK > first}
-                products = np.hstack([cache[start // CHUNK] @ cache[block][max(first - block * CHUNK, 0) : last - block * CHUNK].T for block in sorted(cache) if block * CHUNK < last])
-                products[np.arange(stop - start), np.arange(start, stop) - first] = 1.0
-                position = np.arange(first, last)
-                inside = (position >= lo[start:stop, None]) & (position < hi[start:stop, None])
-                products[inside].astype("<f4").tofile(handle)
-                scores[start:stop] = np.where(inside, products.astype(np.float64) ** 2, 0.0).sum(axis=1)
+        folder, people = pathlib.Path(directory), outcome.size
+        means, effects, errors = write_band(Marginal(codes, covariates, outcome), centimorgans, folder)
         if compare_commits.kind_of(outcome) == "binary":  # bigsnpr's tutorial: logistic effects with 4 / (1 / cases + 1 / controls) people
             spread = outcome.mean() * (1 - outcome.mean())
             effects, errors, people = effects / spread, errors / spread, 4 * people * spread
-        for name, values in {"sumstats": np.column_stack([effects, errors]), "ld_scores": scores}.items():
-            values.astype("<f8").tofile(folder / f"{name}.bin")
-        for name, values in {"ld_lo": lo, "ld_hi": hi}.items():
-            values.astype("<i4").tofile(folder / f"{name}.bin")
-        (folder / "meta.txt").write_text(f"{count} {people} {CHUNK}\n")
-        run_r("ldpred2", folder, cores, 1)
-        return means, np.fromfile(folder / "beta.bin", dtype="<f8")
+        return means, fit_band("ldpred2", folder, effects, errors, people, cores)[:, 0]
 
 
 def sbayesrc(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int, annotated: bool = True) -> tuple[np.ndarray, np.ndarray]:
@@ -201,20 +223,53 @@ def relationship(kernel: np.ndarray, basis: np.ndarray) -> tuple[float, np.ndarr
     return scale, np.maximum(values[basis.shape[1] :], 0.0), vectors[:, basis.shape[1] :]
 
 
-def restricted_heritability(values: np.ndarray, rotated: np.ndarray) -> float:
-    """The heritability by restricted maximum likelihood, from ``relationship``'s eigenvalues and the outcome along its eigenvectors."""
+def restricted_heritability(values: np.ndarray, rotated: np.ndarray, others: int = 0, rest: float = 0.0) -> float:
+    """The heritability by restricted maximum likelihood, from ``relationship``'s eigenvalues and the outcome along its eigenvectors.
+    ``others`` more eigenvalues are zero, and ``rest`` is the outcome's sum of squares along theirs."""
     from scipy.optimize import minimize_scalar
 
     def likelihood(heritability: float) -> float:
         variance = heritability * values + 1 - heritability
-        return 0.5 * (values.size * np.log(np.sum(rotated**2 / variance)) + np.log(variance).sum())
+        squares = np.sum(rotated**2 / variance) + rest / (1 - heritability)
+        return 0.5 * ((values.size + others) * np.log(squares) + np.log(variance).sum() + others * np.log(1 - heritability))
 
     return float(minimize_scalar(likelihood, bounds=(0.0, 1.0), method="bounded").x)
 
 
 def ridge(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, standardized: bool) -> tuple[np.ndarray, np.ndarray]:
     """The mean dosages and the effects of every record with one prior variance for all, per dosage or per standard
-    deviation, and the heritability by restricted maximum likelihood."""
+    deviation, and the heritability by restricted maximum likelihood. From the smaller of two matrices with the same answer."""
+    return (ridge_by_record if codes.shape[1] > codes.shape[0] else ridge_by_person)(codes, covariates, outcome, standardized)
+
+
+def ridge_by_record(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, standardized: bool) -> tuple[np.ndarray, np.ndarray]:
+    """``ridge`` from the records' cross products."""
+    count, people = codes.shape
+    basis, means = covariate_basis(covariates), codes.mean(axis=1) / 127.0
+    products, onto, against = np.zeros((count, count)), np.zeros((count, basis.shape[1])), np.zeros(count)
+    for start in range(0, people, CHUNK):
+        part = slice(start, start + CHUNK)
+        dosages = codes[:, part] / 127.0 - means[:, None]
+        products += dosages @ dosages.T
+        onto += dosages @ basis[part]
+        against += dosages @ outcome[part]
+    products -= onto @ onto.T
+    against -= onto @ (basis.T @ outcome)
+    weights = 1 / np.diagonal(products) if standardized else np.ones(count)
+    products *= np.sqrt(weights) * np.sqrt(weights)[:, None]
+    scale = people / float(np.trace(products))
+    values, vectors = np.linalg.eigh(products)
+    along, reached = vectors.T @ (np.sqrt(weights) * against), values > count * np.finfo(np.float64).eps * values[-1]
+    rotated = along[reached] / np.sqrt(values[reached])
+    total = np.sum((outcome - basis @ (basis.T @ outcome)) ** 2)
+    heritability = restricted_heritability(scale * values[reached], rotated, people - basis.shape[1] - rotated.size, total - np.sum(rotated**2))
+    print(f"ridge: h2 {heritability:.4f}", flush=True)
+    shrunk = along / (heritability * scale * np.maximum(values, 0.0) + 1 - heritability)
+    return means, np.sqrt(weights) * (vectors @ shrunk) * heritability * scale
+
+
+def ridge_by_person(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, standardized: bool) -> tuple[np.ndarray, np.ndarray]:
+    """``ridge`` from the people's cross products."""
     count, people = codes.shape
     basis, means, weights = covariate_basis(covariates).astype(np.float32), np.empty(count), np.empty(count)
     kernel = np.zeros((people, people), dtype=np.float32)
@@ -239,36 +294,75 @@ def ridge(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, standa
     return means, np.concatenate([projected(part) @ dual for part in parts]) * weights
 
 
-def logistic_mode(design: np.ndarray, outcome: np.ndarray, kernel: np.ndarray | None, variance: float, free: np.ndarray, dual: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+class ByPerson:
+    """The covariance of the people's genetic values, held as itself."""
+
+    def __init__(self, kernel: np.ndarray):
+        self.kernel = kernel
+
+    def times(self, dual: np.ndarray) -> np.ndarray:
+        return self.kernel @ dual
+
+    def inverse(self, variance: float, root: np.ndarray) -> tuple[Callable[[np.ndarray], np.ndarray], float]:
+        """What multiplies by the inverse of 1 + ``variance`` * ``root`` * covariance * ``root``, and half its log determinant."""
+        from scipy.linalg import cho_solve, cholesky
+
+        system = self.kernel * root
+        system *= variance * root[:, None]
+        system[np.diag_indices_from(system)] += 1
+        factor = cholesky(system, lower=True, overwrite_a=True, check_finite=False)
+        return lambda within: cho_solve((factor, True), within, check_finite=False), np.log(np.diagonal(factor)).sum()
+
+
+class ByRecord:
+    """The same covariance as ``dosages @ dosages.T``, [people, records]: with more people than records the smaller systems."""
+
+    def __init__(self, dosages: np.ndarray):
+        self.dosages = dosages
+
+    def times(self, dual: np.ndarray) -> np.ndarray:
+        return self.dosages @ (self.dosages.T @ dual)
+
+    def inverse(self, variance: float, root: np.ndarray) -> tuple[Callable[[np.ndarray], np.ndarray], float]:
+        from scipy.linalg import cho_solve, cholesky
+
+        size, system = root * np.sqrt(variance), np.eye(self.dosages.shape[1])
+        for start in range(0, root.size, CHUNK):
+            part = self.dosages[start : start + CHUNK] * size[start : start + CHUNK, None]
+            system += part.T @ part
+        factor = cholesky(system, lower=True, overwrite_a=True, check_finite=False)
+
+        def solve(within: np.ndarray) -> np.ndarray:
+            return within - (size * (self.dosages @ cho_solve((factor, True), self.dosages.T @ (size * within.T).T, check_finite=False)).T).T
+
+        return solve, np.log(np.diagonal(factor)).sum()
+
+
+def logistic_mode(design: np.ndarray, outcome: np.ndarray, kernel: ByPerson | ByRecord | None, variance: float, free: np.ndarray, dual: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
     """The most likely log odds ``design @ free + variance * kernel @ dual`` of a yes/no outcome, where ``free`` has a flat
     prior and the rest is normal with covariance ``variance * kernel``; and Laplace's log evidence, up to a constant.
     Newton's method from the given state; a step is halved while it would lower the penalized likelihood."""
-    from scipy.linalg import cho_solve, cholesky
 
     def state(free: np.ndarray, dual: np.ndarray) -> tuple[np.ndarray, float]:
-        genetic = 0.0 if kernel is None else variance * (kernel @ dual)
+        genetic = 0.0 if kernel is None else variance * kernel.times(dual)
         log_odds = design @ free + genetic
         return log_odds, float(outcome @ log_odds - np.logaddexp(0, log_odds).sum() - 0.5 * np.sum(dual * genetic))
 
-    def solved(values: np.ndarray, root: np.ndarray, factor: np.ndarray | None) -> np.ndarray:
+    def solved(values: np.ndarray, root: np.ndarray, solve: Callable[[np.ndarray], np.ndarray] | None) -> np.ndarray:
         """The inverse covariance of the working outcome times ``values``."""
         within = (root * values.T).T
-        return (root * (within if factor is None else cho_solve((factor, True), within, check_finite=False)).T).T
+        return (root * (within if solve is None else solve(within)).T).T
 
     log_odds, height = state(free, dual)
     while True:
-        mean, factor, volume = 1 / (1 + np.exp(-log_odds)), None, 0.0
+        mean, solve, volume = 1 / (1 + np.exp(-log_odds)), None, 0.0
         root = np.sqrt(mean * (1 - mean))
         if kernel is not None:
-            system = kernel * root
-            system *= variance * root[:, None]
-            system[np.diag_indices_from(system)] += 1
-            factor = cholesky(system, lower=True, overwrite_a=True, check_finite=False)
-            volume = np.log(np.diagonal(factor)).sum()
-        working, against = log_odds + (outcome - mean) / root**2, solved(design, root, factor)
+            solve, volume = kernel.inverse(variance, root)
+        working, against = log_odds + (outcome - mean) / root**2, solved(design, root, solve)
         precision = design.T @ against
         new_free = np.linalg.solve(precision, against.T @ working)
-        new_dual = dual if kernel is None else solved(working - design @ new_free, root, factor)
+        new_dual = dual if kernel is None else solved(working - design @ new_free, root, solve)
         step = 1.0
         while (found := state(free + step * (new_free - free), dual + step * (new_dual - dual)))[1] < height and step > 1e-6:
             step /= 2
@@ -292,12 +386,19 @@ def logistic_ridge(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarra
         means[part] = dosages.mean(axis=1, dtype=np.float64)
         return dosages - means[part, None].astype(np.float32)
 
-    kernel = np.zeros((people, people), dtype=np.float32)
-    for part in parts:
-        dosages = centred(part)
-        kernel += dosages.T @ dosages
-    scale = people / float(np.trace(kernel, dtype=np.float64))
-    kernel = kernel.astype(np.float64) * scale  # so the variance is that of the genetic value on the log odds
+    # Scaled so that the variance is that of the genetic value on the log odds.
+    if people > count:
+        dosages = np.concatenate([centred(part) for part in parts]).T.astype(np.float64)
+        scale = people / float(np.sum(dosages**2))
+        dosages *= np.sqrt(scale)
+        kernel = ByRecord(dosages)
+    else:
+        products = np.zeros((people, people), dtype=np.float32)
+        for part in parts:
+            dosages = centred(part)
+            products += dosages.T @ dosages
+        scale = people / float(np.trace(products, dtype=np.float64))
+        kernel = ByPerson(products.astype(np.float64) * scale)
     free, dual, _ = logistic_mode(basis, outcome, None, 0.0, np.zeros(basis.shape[1]), np.zeros(people))
     fitted = {}
 
@@ -313,9 +414,9 @@ def logistic_ridge(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarra
     return means, effects, on_the_covariates(covariates, basis @ free)
 
 
-def on_the_covariates(covariates: np.ndarray, log_odds: np.ndarray) -> np.ndarray:
-    """The intercept and the covariates' effects that give these log odds."""
-    return np.linalg.lstsq(np.column_stack([np.ones(covariates.shape[0]), covariates]), log_odds, rcond=None)[0]
+def on_the_covariates(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """The intercept and the covariates' effects that come nearest to these values."""
+    return np.linalg.lstsq(np.column_stack([np.ones(covariates.shape[0]), covariates]), values, rcond=None)[0]
 
 
 def covariates_alone(covariates: np.ndarray, outcome: np.ndarray) -> np.ndarray:
@@ -331,8 +432,9 @@ def rivals() -> dict:
     return RIVALS
 
 
-def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> dict[str, np.ndarray]:
-    """One method's held-out scores: its genetic score, and its prediction of the outcome where it makes one."""
+def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int, rare: bool = False) -> dict[str, np.ndarray]:
+    """One method's held-out scores: its genetic score, and its prediction of the outcome where it makes one. ``rare``: it also gets the records
+    below the frequency from which it is usually given them."""
     records, people = dict(np.load(cohort / "records.npz")), np.load(cohort / "people.npz")
     outcome, training = np.load(cohort / "traits.npz")[trait], people["training"]
     kind = compare_commits.kind_of(outcome)
@@ -342,6 +444,7 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
     outside["ldpred2"] = (lambda codes, records, *rest: ldpred2(codes, records["centimorgans"] + CHROMOSOME_SPACING_CM * records["chromosome"], *rest), MINOR_ALLELE_FLOOR, False)
     outside["gblup"] = (None, MINOR_ALLELE_FLOOR, False)
     fit, floor, hard_calls = outside.get(method, (None, 0.0, False))
+    floor = 0.0 if rare else floor
     stored, seen = np.load(cohort / "codes.npy", mmap_mode="r"), np.arange(256, dtype=np.uint8)
     if hard_calls:  # what such a method is fitted on is also what its effects are applied to
         seen = np.rint(seen / 127).astype(np.uint8) * np.uint8(127)
@@ -362,14 +465,19 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
         means, effects, intercept = logistic_ridge(stored[rows, :fitted], covariates, outcome[:fitted])
     else:
         means, effects = ridge(stored[rows, :fitted], covariates, outcome[:fitted], standardized=method == "gblup")
-    score = np.zeros(test_covariates.shape[0])
-    for start in range(0, rows.size, CHUNK):
-        part = slice(start, start + CHUNK)
-        score += effects[part] @ (seen[stored[rows[part], fitted:]] / 127.0 - means[part, None])
+
+    def scores(who: slice) -> np.ndarray:
+        parts = (slice(start, start + CHUNK) for start in range(0, rows.size, CHUNK))
+        return sum((effects[part] @ (seen[stored[rows[part], who]] / 127.0 - means[part, None]) for part in parts), np.zeros(outcome[who].size))
+
+    score = scores(slice(fitted, None))
     result, steepness = {"genetic_mean": score}, 1.0
-    if intercept is None and kind == "binary" and method not in WITHOUT_SCALE:
-        intercept, share = covariates_alone(covariates, outcome[:fitted]), outcome[:fitted].mean()
-        steepness = 1.0 if method == "ldpred2" else 1 / (share * (1 - share))  # what one step in the share of cases is on the log odds
+    if intercept is None and method not in WITHOUT_SCALE:
+        if kind == "binary":
+            intercept, share = covariates_alone(covariates, outcome[:fitted]), outcome[:fitted].mean()
+            steepness = 1.0 if method == "ldpred2" else 1 / (share * (1 - share))  # what one step in the share of cases is on the log odds
+        else:
+            intercept = on_the_covariates(covariates, outcome[:fitted] - scores(slice(fitted)))
     if intercept is not None:
         linear = intercept[0] + test_covariates @ intercept[1:] + steepness * score
         result["predictive_mean"] = 1 / (1 + np.exp(-linear)) if kind == "binary" else linear
@@ -393,10 +501,12 @@ def svpgs(commit: compare_commits.Commit, trait: str, cohort: pathlib.Path, root
 
 
 def run_method(method: str, trait: str, cohort: pathlib.Path, root: pathlib.Path, cores: int, limit: float | None) -> tuple[dict, dict[str, np.ndarray]]:
-    """Another method's seconds and peak GB, and its scores, from a process of its own."""
+    """Another method's seconds and peak GB, and its scores, from a process of its own. Its matrix products run on all its
+    ``cores``, whatever number the caller's environment sets: that may be SV-PGS's, which needs one."""
     out = root / "scores.npz"
     command = [sys.executable, "-m", "benchmarks.methods", method, trait, str(cohort), str(out), str(cores)]
-    measured, text = compare_commits.measured(command, root / "log", compare_commits.REPOSITORY, dict(os.environ), limit)
+    environment = {**os.environ, **dict.fromkeys(THREADS, str(cores))}
+    measured, text = compare_commits.measured(command, root / "log", compare_commits.REPOSITORY, environment, limit)
     return {**measured, "printed": [line for line in text.splitlines() if line.startswith(f"{method}:")]}, dict(np.load(out))
 
 

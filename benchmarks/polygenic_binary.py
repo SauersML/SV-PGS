@@ -29,6 +29,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from itertools import product
 from multiprocessing import get_context
 from pathlib import Path
@@ -81,12 +82,12 @@ def ridge(design: np.ndarray, outcome: np.ndarray, precision: np.ndarray) -> np.
 def fit(task: tuple[str, float, int, int, Path | None]) -> dict[str, object]:
     """One fit's row, with the package that stands beside this file."""
     method, share, seed, limit, logs = task
+    from all_of_us.held_out_comparison import auc_components, logistic_recalibration_coefficients
     from sv_pgs import fit_model
     from sv_pgs.artifact import predict
     from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.held_out_comparison import auc_components, logistic_recalibration_coefficients
     try:
         from tests.stores import write_store
     except ImportError:  # commits before f0ed1fd7
@@ -188,8 +189,10 @@ def main() -> None:
         shutil.copy(__file__, f"{scratch}/tree/benchmarks/polygenic_binary.py")
         sys.path.insert(0, f"{scratch}/tree")  # the processes started below take this path, and with it the commit's package
         tasks = [(method, share, seed, arguments.limit, logs) for share, seed, method in product(arguments.cases, arguments.seeds, arguments.methods)]
-        with get_context("spawn").Pool(arguments.workers, maxtasksperchild=1) as pool:
-            for row in pool.imap_unordered(fit, tasks):
+        # A worker that dies ends the run with an error here; ``multiprocessing.Pool`` would wait for its row forever.
+        with ProcessPoolExecutor(arguments.workers, mp_context=get_context("spawn"), max_tasks_per_child=1) as pool:
+            for fitting in as_completed([pool.submit(fit, task) for task in tasks]):
+                row = fitting.result()
                 fitted = row["method"] != "ridge"
                 row |= same | {"tool": "SV-PGS" if fitted else "this repository"}
                 if fitted:

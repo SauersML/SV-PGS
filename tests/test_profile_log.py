@@ -1,7 +1,7 @@
 """A run's progress log reads into its phase timeline, its repeated phases, its empirical Bayes rounds and its stalls
 (benchmarks/profile_log.py), with offsets in place of clock times and only the timing lines' own extras.
 
-The log is a synthetic whole-genome run in the driver's line formats: the restore's shell line, the sampler's resource
+The log is a synthetic whole-genome run in the driver's line formats: the store's download, the sampler's resource
 lines, the driver's timing, curvature, trial and quiet-stack lines, one logging-module line, a traceback and a partly
 copied last line.
 """
@@ -35,7 +35,7 @@ def _resources(seconds: float, gpu: int, disk: float) -> tuple[float, str]:
 
 
 def _whole_genome_run() -> list[str]:
-    """The restore (0-1020 s), the store digest, Stage 0, a summary band that is a 900 s stall at 5% GPU, the resident
+    """The store's download (0-1020 s), the store digest, Stage 0, a summary band that is a 900 s stall at 5% GPU, the resident
     fill, three mean-field solves and two empirical Bayes rounds (the second a halved step), two scoring batches, and a
     stall still going at the log's end."""
     lines = []
@@ -45,7 +45,7 @@ def _whole_genome_run() -> list[str]:
             (10000, 60, 20.0), (10800, 0, 0.0),
         ) if at <= end)
         lines.append(_resources(at, gpu, disk))
-    lines.append((1020, f"[{_clock(1020)}] timing: store_restore 1020 s"))
+    lines.append((1020, f"[{_clock(1020)}] timing: fetch 1020 s"))
     for at in range(1025, 10000, 300):
         if not 4445 < at <= 5345:
             lines.append(_line(at, "stage 0: block done", 20480 if 1745 < at < 4445 else 1000))
@@ -58,14 +58,14 @@ def _whole_genome_run() -> list[str]:
         _line(1745, "timing: tree_digest 720.0 s files=500 gb=547 root=run/store"),
         _line(4445, "timing: stage0 2700.0 s blocks=55 ld_gb=150 genotype_pass=2400 samples=48123"),
         _line(5345, "timing: summary_band 900.0 s blocks=55 parts=98 gb=90"),
-        _line(6545, "timing: resident_fill 1200.0 s gb=12 pool=device:0 codes=stage0"),
+        _line(6545, "timing: resident_fill 1200.0 s gb=12 pool=device:0"),
         _line(7145, "timing: mean_field_solve 600.0 s model=0 outcome=converged sweeps=12 per_sweep=50"),
         _line(7265, "timing: mean_field_solve 120.0 s model=1 outcome=converged sweeps=3 per_sweep=40"),
         _line(7365, "timing: mean_field_solve 100.0 s model=2 outcome=converged sweeps=2 per_sweep=50"),
-        _line(7400, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; derivatives 2.0 s, response 18.0 s"),
+        _line(7400, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; 20.0 s to 0.1 of 0.2 asked"),
         _line(7500, "timing: eb_iteration 955.0 s round=1 solve=820 other=135"),
         _line(7600, "eb outer: model 0 joint trial at fraction 0.5 of a step predicted 1: realized 0.9 (resolution 0.01), trial state error 0.001, decrement 0.1: accepted"),
-        _line(7700, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; derivatives 3.0 s, response 17.0 s"),
+        _line(7700, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; 20.0 s to 0.1 of 0.2 asked"),
         _line(8000, "timing: eb_iteration 500.0 s round=2 solve=400 other=100"),
         _line(8000, "timing: eb 1455.0 s rounds=2 solve=1220"),
         _line(9500, "timing: score_batch 500.0 s models=6 load=50 predict=440"),
@@ -83,17 +83,16 @@ def _row(report: str, name: str) -> list[str]:
 def test_the_timeline_puts_each_phase_at_its_start_with_its_resources() -> None:
     profile = profile_log.parse(_whole_genome_run())
     report = profile_log.report(profile)
-    # the restore's line comes 17 minutes in, after the sampler's: its start is the log's start
-    assert _row(report, "store_restore")[1:3] == ["+0:00:00", "1020.0"]
-    assert _row(report, "store_restore")[3:9] == ["0", "0", "10", "500.0", "0.0", "0.0"]
+    # the download's line comes 17 minutes in, after the sampler's: its start is the log's start
+    assert _row(report, "fetch")[1:3] == ["+0:00:00", "1020.0"]
+    assert _row(report, "fetch")[3:9] == ["0", "0", "10", "500.0", "0.0", "0.0"]
     assert _row(report, "tree_digest")[1:3] == ["+0:17:05", "720.0"] and _row(report, "tree_digest")[6] == "700.0"
     stage0 = _row(report, "stage0")
     # GPU median and p95, the driver's peak resident memory (20480 MB), its extras
     assert stage0[1:5] == ["+0:29:05", "2700.0", "80", "80"] and stage0[9] == "20.0"
     assert stage0[10:] == ["blocks=55", "ld_gb=150", "genotype_pass=2400"]
     assert _row(report, "resident_fill")[1:4] == ["+1:29:05", "1200.0", "30"] and _row(report, "resident_fill")[6] == "900.0"
-    # where the fill's codes came from: Stage 0's kept codes
-    assert _row(report, "resident_fill")[10:] == ["gb=12", "codes=stage0"]
+    assert _row(report, "resident_fill")[10:] == ["gb=12"]
     assert _row(report, "eb")[1:5] == ["+1:49:05", "1455.0", "95", "95"]
     # the repeated phases are summarized, not listed
     assert not any(line.startswith("mean_field_solve ") and "+" in line for line in report.splitlines())
@@ -114,7 +113,7 @@ def test_an_eb_loop_splits_into_solves_curvature_the_rest_and_its_line_search() 
     report = profile_log.report(profile_log.parse(_whole_genome_run()))
     (loop,) = [line for line in report.splitlines() if line.startswith("eb loop")]
     assert loop.startswith(
-        "eb loop 1: 1455.0 s from +1:49:05, 2 rounds: solve 1220.0 s, curvature 40.0 s (derivatives 5.0 s), other 195.0 s; "
+        "eb loop 1: 1455.0 s from +1:49:05, 2 rounds: solve 1220.0 s, curvature 40.0 s, other 195.0 s; "
         "line search 1 rounds, 500.0 s; gpu% median 95"
     )
 
@@ -164,10 +163,10 @@ FIT = (
     (0, "stage2 wiring: 1 models in 1 groups fitted together"),
     (30, "timing: stage0 25.0 s blocks=2 ld_gb=1"),
     (40, "timing: mean_field_solve 6.0 s model=0 outcome=converged sweeps=5 per_sweep=1.2"),
-    (44, "timing: store_read 2.0 s gb=1"),
-    (48, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; derivatives 1.0 s, response 5.0 s to 0.1 of 0.2 asked"),
+    (44, "timing: uploaded_read 2.0 s gb=1"),
+    (48, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; 5.0 s to 0.1 of 0.2 asked"),
     (50, "timing: eb_iteration 18.0 s round=1 solve=8 other=10"),
-    (55, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; derivatives 1.0 s, form 3.0 s to 0.2 asked"),
+    (55, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; 3.0 s to 0.1 of 0.2 asked"),
     (56, "timing: mean_field_solve 1.0 s model=0 outcome=converged sweeps=2 per_sweep=0.5"),
     (60, "timing: eb_iteration 10.0 s round=2 solve=2 other=8"),
 )
@@ -179,14 +178,14 @@ def _text(*lines: tuple[float, str]) -> str:
 
 def test_a_fit_s_row_splits_its_whole_time() -> None:
     found = profile_log.row(_text(*FIT, (70, "fit: stopped")))
-    # 25 s of Stage 0; the store's read lies inside round 1. Rounds: 28 s, 8 of them response or form, 10 solves.
+    # 25 s of Stage 0; the store's read lies inside round 1. Rounds: 28 s, 8 of them the curvature, 10 solves.
     assert found == {
         "seconds_whole": "70.0", "seconds_data": "25.0", "seconds_curvature": "8.0", "seconds_means": "10.0", "seconds_prior": "10.0", "seconds_modes": "", "seconds_closing": "",
         "seconds_unnamed": "17.0", "rounds": "2", "sweeps": "7", "products": "", "residual_off": "",
     }
     ended = profile_log.row(_text(
         *FIT, (61, "timing: residual_check 0.1 s models=1 per_model=0.1 off=2e-14"), (65, "timing: mode_search 5.0 s models=1"),
-        (67, "timing: store_read 1.0 s gb=1"), (68, "timing: variance_average 2.5 s models=1"),
+        (67, "timing: uploaded_read 1.0 s gb=1"), (68, "timing: variance_average 2.5 s models=1"),
         (68, "timing: residual_check 0.1 s models=1 per_model=0.1 off=3e-13"), (71, "timing: closing 3.0 s models=1 products=300"),
         (73, "timing: closing 1.0 s models=1 products=21"),  # a model fitted again alone
     ))
@@ -199,7 +198,7 @@ def test_the_search_for_other_solutions_is_the_solves_between_the_loops() -> Non
     def solve(at: float, seconds: float) -> tuple[float, str]:
         return at, f"timing: mean_field_solve {seconds} s model=0 outcome=converged sweeps=1 per_sweep={seconds}"
 
-    searched = (*FIT, (60, "timing: eb 28.0 s rounds=2 solve=10"), solve(65, 4.0), (68, "timing: store_read 1.0 s gb=1"), solve(70, 4.0))
+    searched = (*FIT, (60, "timing: eb 28.0 s rounds=2 solve=10"), solve(65, 4.0), (68, "timing: uploaded_read 1.0 s gb=1"), solve(70, 4.0))
     another_loop = (solve(76, 5.0), (80, "timing: eb_iteration 9.0 s round=1 solve=5 other=4"), (80, "timing: eb 9.0 s rounds=1 solve=5"), solve(83, 2.0))
     done = "stage2 wiring: completed models 0 in 90.000 seconds"
     parts = "seconds_modes", "seconds_data", "seconds_means", "seconds_unnamed"

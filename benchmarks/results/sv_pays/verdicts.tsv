@@ -1,0 +1,51 @@
+question	scenario	heritability	trained	scored	what	traits	converged	measured	se	expected	verdict
+1	sv_10_often	0.05	all	all	part of the gain left, SVs misread to r2 0.95	18	53 of 54	0.86518	0.01336	0.83564	right
+1	sv_10_often	0.05	all	all	part of the gain left, SVs misread to r2 0.8	18	50 of 54	0.53721	0.028252	0.55073	right
+1	sv_10_often	0.05	all	all	part of the gain left, SVs misread to r2 0.5	18	52 of 54	0.2165	0.024412	0.2167	right
+1	sv_10_often	0.05	all	all	part of the gain left, SVs misread to r2 0.2	18	52 of 54	0.027475	0.015629	0.035737	right
+1	sv_10_often	0.05	all	all	part of the gain left, SV alleles missed to r2 0.8	18	52 of 54	0.55654	0.028327	0.55073	right
+1	sv_10_often	0.05	all	all	part of the gain left, SV alleles missed to r2 0.5	18	52 of 54	0.17529	0.03626	0.2167	right
+1	sv_10_often	0.05	all	all	gain per share, misread less missed to r2 0.8	18	32 of 36	-0.0059113	0.0055192	0	right
+1	sv_10_often	0.05	all	all	gain per share, misread less missed to r2 0.5	18	34 of 36	0.012607	0.0064248	0	right
+2	sv_10_often	0.05	EUR	EUR	change in r2, each SV with a tag of r2 0.5	14	25 of 28	-0.00043071	0.00037736	-1.0907e-05	right
+2	sv_10_often	0.05	EUR	AFR_admixed	change in r2, each SV with a tag of r2 0.5	14	25 of 28	-0.00053621	0.00039114	-0.0025421	right
+2	sv_10_often	0.05	EUR	EUR	change in r2, each SV with a tag of r2 0.8	14	27 of 28	0.0016214	0.0011841	0.0021311	right
+2	sv_10_often	0.05	EUR	AFR_admixed	change in r2, each SV with a tag of r2 0.8	14	27 of 28	-0.0065731	0.0041864	-0.017031	wrong
+2	sv_10_often	0.05	EUR	EUR	change in r2, each SV with a tag of r2 0.9	14	27 of 28	0.00052143	0.0011308	0.0040706	right
+2	sv_10_often	0.05	EUR	AFR_admixed	change in r2, each SV with a tag of r2 0.9	14	27 of 28	-0.014241	0.0056507	-0.03213	wrong
+2	sv_10_often	0.05	EUR	EUR	change in r2, each SV with a tag of r2 0.95	14	24 of 28	0.00048786	0.0029842	0.0054075	right
+2	sv_10_often	0.05	EUR	AFR_admixed	change in r2, each SV with a tag of r2 0.95	14	24 of 28	-0.027152	0.0082612	-0.047259	wrong
+2	sv_10_often	0.05	EUR	EUR	change in r2, each SV with a tag of r2 0.99	14	23 of 28	-0.0044843	0.0027581	0.0089187	wrong
+2	sv_10_often	0.05	EUR	AFR_admixed	change in r2, each SV with a tag of r2 0.99	14	23 of 28	-0.10029	0.032275	-0.08042	right
+2	sv_10_often	0.05	EUR	EUR	change in r2, each SV with a tag of r2 1	14	27 of 28	0.00055929	0.00096913	0.010117	right
+2	sv_10_often	0.05	EUR	AFR_admixed	change in r2, each SV with a tag of r2 1	14	27 of 28	-0.12236	0.032374	-0.10421	right
+3	sv_10_often	0.05	EUR	EUR	gain per share	14	28 of 28	0.32438	0.046252	0.32085	
+3	sv_10_often	0.05	EUR	AFR_admixed	gain per share	14	28 of 28	0.18257	0.045536	0.16656	right
+3	sv_10_often	0.05	EUR+AFR_admixed:100	EUR	gain per share	14	28 of 28	0.32181	0.045199	0.3245	
+3	sv_10_often	0.05	EUR+AFR_admixed:100	EUR	gain per share, less that without others in training	14	56 of 56	-0.0025783	0.0050606	0.00365	
+3	sv_10_often	0.05	EUR+AFR_admixed:100	AFR_admixed	gain per share	14	28 of 28	0.18405	0.043608	0.16796	right
+3	sv_10_often	0.05	EUR+AFR_admixed:100	AFR_admixed	gain per share, less that without others in training	14	56 of 56	0.0014821	0.0044173	0.0014	
+3	sv_10_often	0.05	EUR+AFR_admixed:300	EUR	gain per share	14	28 of 28	0.31252	0.044249	0.32607	
+3	sv_10_often	0.05	EUR+AFR_admixed:300	EUR	gain per share, less that without others in training	14	56 of 56	-0.011861	0.0092429	0.00522	
+3	sv_10_often	0.05	EUR+AFR_admixed:300	AFR_admixed	gain per share	14	28 of 28	0.21078	0.04826	0.1838	right
+3	sv_10_often	0.05	EUR+AFR_admixed:300	AFR_admixed	gain per share, less that without others in training	14	56 of 56	0.028212	0.051084	0.01724	
+3	sv_10_often	0.05	EUR+AFR_admixed:1000	EUR	gain per share	14	27 of 28	0.31467	0.044244	0.33958	
+3	sv_10_often	0.05	EUR+AFR_admixed:1000	EUR	gain per share, less that without others in training	14	55 of 56	-0.0097146	0.013999	0.01873	
+3	sv_10_often	0.05	EUR+AFR_admixed:1000	AFR_admixed	gain per share	14	27 of 28	0.19801	0.040086	0.22556	right
+3	sv_10_often	0.05	EUR+AFR_admixed:1000	AFR_admixed	gain per share, less that without others in training	14	55 of 56	0.015434	0.016365	0.059	
+3	sv_10_often	0.05	EUR+AFR_admixed:3000	EUR	gain per share	14	27 of 28	0.30088	0.047726	0.3333	
+3	sv_10_often	0.05	EUR+AFR_admixed:3000	EUR	gain per share, less that without others in training	14	55 of 56	-0.023504	0.028376	0.01245	
+3	sv_10_often	0.05	EUR+AFR_admixed:3000	AFR_admixed	gain per share	14	27 of 28	0.24357	0.041858	0.29233	right
+3	sv_10_often	0.05	EUR+AFR_admixed:3000	AFR_admixed	gain per share, less that without others in training	14	55 of 56	0.061001	0.033873	0.12577	
+4	sv_10_often	0.2	all	all	gain per share, oracle	18	35 of 36	0.41352	0.036478	0.43692	right
+4	sv_10_often	0.2	all	all	gain per share, one_density	18	20 of 36	0.40039	0.035088	0.41873	
+4	sv_10_often	0.2	all	all	gain per share, learned less true prior	18	55 of 72	-0.01313	0.0055935		
+4	sv_10_often_binary_50	0.2	all	all	gain per share, oracle	18	35 of 36	0.41409	0.035515	0.42788	right
+4	sv_10_often_binary_50	0.2	all	all	gain per share, one_density	18	30 of 36	0.35564	0.037075	0.39097	
+4	sv_10_often_binary_50	0.2	all	all	gain per share, learned less true prior	18	65 of 72	-0.058454	0.017479		shown
+4	sv_10_often_binary_10	0.2	all	all	gain per share, oracle	18	36 of 36	0.38919	0.032682	0.40848	right
+4	sv_10_often_binary_10	0.2	all	all	gain per share, one_density	18	36 of 36	0.30765	0.033318	0.33923	
+4	sv_10_often_binary_10	0.2	all	all	gain per share, learned less true prior	18	72 of 72	-0.081536	0.017998		shown
+4	sv_10_often_binary_2	0.2	all	all	gain per share, oracle	18	36 of 36	0.37978	0.046598	0.34901	right
+4	sv_10_often_binary_2	0.2	all	all	gain per share, one_density	18	31 of 36	0.2792	0.046407	0.21137	
+4	sv_10_often_binary_2	0.2	all	all	gain per share, learned less true prior	18	67 of 72	-0.10058	0.022294		shown

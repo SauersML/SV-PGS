@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from benchmarks import compare_commits, contest, methods, profile_log, rivals, simulate, speed
+from benchmarks import compare_commits, contest, methods, profile_log, rivals, run_commit, simulate, speed
 
 
 def test_the_auc_counts_ties_as_half():
@@ -124,9 +124,9 @@ def test_a_side_that_ends_badly_is_a_fault_and_the_other_is_kept(tmp_path, capsy
     assert all(each["score_rms_change_sd"] == 0.0 and each["gains"] == {"r2": 0.0, "genetic_r2": 0.0} for each in result["differences"].values())
     assert "FAULT" not in capsys.readouterr().out
     result, rows = compared(_Stub("new"), _Stub("bad", ending))
-    bad = [f"cohort quantitative bad {route} repeat {repeat}" for repeat in (1, 2) for route in (("band",) if ending == "another route" else ("band", "samples"))]
+    bad = [f"cohort quantitative bad {route} repeat {repeat}" for repeat in (1, 2) for route in (("band",) if ending in ("no route", "another route") else ("band", "samples"))]
     assert sorted(result["faults"]) == sorted(row["fault"] for row in rows if "fault" in row) == sorted(bad)
-    assert list(result["runs"]) == ["new band", "new samples", *(["bad samples"] if ending == "another route" else [])]
+    assert list(result["runs"]) == ["new band", "new samples", *(["bad samples"] if ending in ("no route", "another route") else [])]
     assert capsys.readouterr().out.count("FAULT") == len(bad)
 
 
@@ -148,6 +148,15 @@ def test_a_commit_finds_a_cohort_named_from_where_the_caller_stands(tmp_path, mo
     assert (tmp_path / "work" / "made").exists()
 
 
+def test_a_still_stretch_recombines_a_fiftieth_as_much_and_the_rest_as_before():
+    pytest.importorskip("msprime")
+    plain, still = (simulate.recombination_map(1_000_000, np.random.default_rng(3), length) for length in (0, 200_000))
+    inside, left, right = (400_000, 600_000), (0, 400_000), (600_000, 1_000_000)
+    morgans = lambda rates, stretch: np.diff(rates.get_cumulative_mass(np.array(stretch, dtype=float)))[0]
+    assert morgans(still, inside) == pytest.approx(morgans(plain, inside) / 50) and morgans(plain, inside) > 0
+    assert all(morgans(still, stretch) == pytest.approx(morgans(plain, stretch)) for stretch in (left, right))
+
+
 def test_the_simulated_traits_have_their_heritability_and_prevalence(tmp_path):
     msprime = pytest.importorskip("msprime")
     summary = simulate.simulate(simulate.SIZES["tiny"], 1, tmp_path / "cohort")
@@ -162,6 +171,22 @@ def test_the_simulated_traits_have_their_heritability_and_prevalence(tmp_path):
     assert summary["classes"]["snv"] > 400 and np.all(np.diff(records["position"][records["chromosome"] == 1]) > 0)
     assert traits["binary"].mean() == pytest.approx(simulate.PREVALENCE, abs=0.01)
     assert traits["genetic"].var() == pytest.approx(summary["heritability"], rel=1e-6)
+
+
+def test_other_traits_have_their_own_causes_and_the_asked_share_of_cases(tmp_path):
+    pytest.importorskip("msprime")
+    summary = simulate.simulate(simulate.SIZES["tiny"], 1, tmp_path / "cohort")
+    assert simulate.other_traits(tmp_path / "cohort", tmp_path / "ill", 2, 0.1, 1) == simulate.other_traits(tmp_path / "cohort", tmp_path / "well", 2, None, 1) == ["trait0", "trait1"]
+    ill, well = (np.load(tmp_path / name / "traits.npz") for name in ("ill", "well"))
+    for name in ("trait0", "trait1"):
+        genetic = well[f"genetic_{name}"]
+        assert ill[name].mean() == pytest.approx(0.1, abs=0.002) and genetic.var() == pytest.approx(summary["heritability"], rel=1e-6)
+        assert well[name][ill[name] == 1].min() > well[name][ill[name] == 0].max() and np.array_equal(genetic, ill[f"genetic_{name}"])
+    assert abs(np.corrcoef(well["genetic_trait0"], well["genetic_trait1"])[0, 1]) < 0.9
+    assert np.array_equal(np.load(tmp_path / "ill/codes.npy"), np.load(tmp_path / "cohort/codes.npy"))
+    np.savez(tmp_path / "scores.npz", genetic_mean=np.column_stack([well[f"genetic_{name}"][~np.load(tmp_path / "well/people.npz")["training"]] for name in ("trait0", "trait1")]))
+    found = speed.held_out(tmp_path / "well", ["trait0", "trait1"], tmp_path / "scores.npz")
+    assert float(found["r2_genetic"]) == 1.0 and 0.2 < float(found["r2"]) < 0.8
 
 
 def _cohort(redundant: bool):
@@ -229,6 +254,47 @@ def test_ridge_is_the_dense_mixed_model_at_its_heritability(capsys, standardized
     direct = np.linalg.solve(scaled.T @ scaled + penalty * np.eye(records), scaled.T @ outcome) / scale
     np.testing.assert_allclose(effects, direct, atol=2e-3 * np.abs(direct).max())
     np.testing.assert_allclose(means, dosages.mean(axis=0), rtol=1e-6)
+
+
+@pytest.mark.parametrize("standardized", [False, True])
+def test_ridge_by_record_and_by_person_are_the_same(capsys, standardized):
+    rng = np.random.default_rng(4)
+    codes = 127 * rng.binomial(2, 0.4, size=(60, 90)).astype(np.uint8)
+    codes[50:] = codes[:10]  # records that say the same leave directions without variance
+    covariates = rng.normal(size=(90, 2))
+    outcome = codes[:20].sum(axis=0) / 127 + covariates[:, 0] + 2 * rng.normal(size=90)
+    fits = [fit(codes, covariates, outcome, standardized) for fit in (methods.ridge_by_record, methods.ridge_by_person)]
+    heritabilities = [float(line.split()[-1]) for line in capsys.readouterr().out.splitlines()]
+    assert 0.05 < heritabilities[0] < 0.95 and abs(heritabilities[0] - heritabilities[1]) < 2e-4
+    np.testing.assert_allclose(fits[0][0], fits[1][0], rtol=1e-6)
+    np.testing.assert_allclose(fits[0][1], fits[1][1], atol=1e-3 * np.abs(fits[1][1]).max())
+
+
+def test_the_genetic_covariance_by_record_and_by_person_is_the_same(monkeypatch):
+    monkeypatch.setattr(methods, "CHUNK", 16)
+    rng = np.random.default_rng(6)
+    dosages, root, within = rng.normal(size=(70, 25)), rng.uniform(0.1, 0.5, size=70), rng.normal(size=(70, 3))
+    record, person = methods.ByRecord(dosages), methods.ByPerson(dosages @ dosages.T)
+    np.testing.assert_allclose(record.times(within[:, 0]), person.times(within[:, 0]))
+    (one, volume), (other, same) = record.inverse(0.7, root), person.inverse(0.7, root)
+    np.testing.assert_allclose(volume, same)
+    np.testing.assert_allclose(one(within), other(within))
+    np.testing.assert_allclose(one(within[:, 0]), other(within[:, 0]))
+
+
+def test_a_quantitative_prediction_fits_the_covariates_beside_the_score(tmp_path):
+    rng = np.random.default_rng(8)
+    covariates = rng.normal(size=(200, 3))
+    codes = 127 * rng.binomial(2, 1 / (1 + np.exp(-covariates[:, 0])), size=(30, 200)).astype(np.uint8)  # the first covariate moves every record
+    outcome = codes[:5].sum(axis=0) / 127 + covariates @ [1.0, -2.0, 0.5] + 3 + rng.normal(size=200)
+    np.save(tmp_path / "codes.npy", np.tile(codes, 2))  # the people held out are the training people again
+    np.savez(tmp_path / "records.npz", position=np.arange(30))
+    np.savez(tmp_path / "people.npz", training=np.arange(400) < 200, covariates=np.tile(covariates, (2, 1)))
+    np.savez(tmp_path / "traits.npz", trait=np.tile(outcome, 2))
+    scores = methods.fit_and_score("ridge", "trait", tmp_path, 1)
+    left = outcome - scores["predictive_mean"]
+    np.testing.assert_allclose(np.column_stack([np.ones(200), covariates]).T @ left, 0, atol=1e-8)
+    assert left.var() < 0.8 * compare_commits.beyond(covariates, outcome).var()
 
 
 @pytest.mark.parametrize("method", ["ridge", "gblup"])
@@ -429,6 +495,48 @@ def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
     assert (tmp_path / "c/sparse_h0.05_s0/svpgs.log").read_text().endswith("timing: stage0 40.0 s\n")
 
 
+def test_a_block_cap_that_changes_nothing_is_an_error(tmp_path):
+    with pytest.raises(SystemExit, match="a cap of 512 changes nothing"):
+        run_commit.whole(tmp_path, tmp_path, "10", "512", "all", "quantitative")
+
+
+@pytest.mark.parametrize(("rarest", "told"), [(0.02, False), (0.002, True)])
+def test_megaprs_keeps_the_records_that_it_is_given(monkeypatch: pytest.MonkeyPatch, rarest: float, told: bool) -> None:
+    """LDAK's own frequency filter goes only where a caller hands over records that are rarer than its default."""
+    rng, people, count, commands = np.random.default_rng(3), 2_000, 6, []
+    dosages = rng.binomial(2, np.array([rarest, 0.1, 0.2, 0.3, 0.4, 0.5])[:, None], (count, people)).astype(np.uint8)
+    dosages[0] = 0
+    dosages[0, : round(2 * rarest * people)] = 1
+
+    def run(folder: Path, *command: object) -> None:
+        commands.append(command)
+        (folder / "fit.effects").write_text("Predictor A1 A2 Centre Effect\n" + "".join(f"v{row} A C 0 1\n" for row in range(count)))
+
+    monkeypatch.setattr(rivals, "run", run)
+    monkeypatch.setattr(rivals, "finish", lambda *processes: None)
+    records = {"position": 1_000 * np.arange(1, count + 1), "chromosome": np.ones(count, dtype=int), "centimorgans": 0.01 * np.arange(count)}
+    means, effects = rivals.mega(lambda rows: dosages[rows] * np.uint8(127), records, rng.normal(size=(people, 1)), rng.normal(size=people), 1, annotated=False)
+    assert ("--min-maf" in commands[0]) is told and commands[0][1] == "--calc-cors"
+    np.testing.assert_allclose(means, dosages.mean(axis=1))
+    assert np.all(effects > 0)
+
+
+def test_a_method_multiplies_on_the_cores_that_its_row_names(tmp_path, monkeypatch):
+    def measured(command, log, folder, environment, limit):
+        np.savez(command[-2], genetic_mean=np.array([float(environment[name]) for name in methods.THREADS]))
+        return {"seconds": 1.0, "peak_gb": 1.0}, ""
+
+    for name in methods.THREADS:
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setattr(compare_commits, "measured", measured)
+    assert methods.run_method("ridge", "trait", tmp_path, tmp_path, 6, None)[1]["genetic_mean"].tolist() == [6.0, 6.0, 6.0]
+    # A program of which many processes run side by side has one thread in each.
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "6")
+    shown = tmp_path / "shown"
+    rivals.finish(rivals.run(tmp_path, sys.executable, "-c", f"import os, pathlib; pathlib.Path({str(shown)!r}).write_text(' '.join(os.environ[name] for name in {methods.THREADS!r}))"))
+    assert shown.read_text() == "1 1 1"
+
+
 def test_a_result_file_is_put_in_place_whole(tmp_path):
     def broken_off(path):
         path.write_text("{")
@@ -530,6 +638,19 @@ def test_the_logistic_ridge_is_at_the_top_of_its_penalized_likelihood(capsys):
     np.testing.assert_allclose(np.column_stack([np.ones(400), covariates]).T @ left, 0, atol=1e-3)
     np.testing.assert_allclose(effects, variance * (centred @ left), atol=2e-4)
     assert np.corrcoef(effects @ centred, genetic)[0, 1] > 0.7
+
+
+def test_a_chance_of_exactly_one_has_a_finite_log_loss(tmp_path):
+    rng = np.random.default_rng(9)
+    score, outcome = rng.normal(size=300), (rng.random(300) < 0.3).astype(float)
+    (tmp_path / "trait").mkdir()
+    np.savez(tmp_path / "traits.npz", trait=outcome, genetic_trait=score, genetic_risk_trait=np.full(300, 0.3))
+    np.savez(tmp_path / "people.npz", training=np.arange(300) < 100, covariates=rng.normal(size=(300, 2)))
+    chances = np.full(200, 0.3)
+    chances[:2] = 1.0, 0.0
+    np.savez(tmp_path / "trait" / "bayesr.npz", genetic_mean=score[100:], predictive_mean=chances)
+    found = contest.measures(tmp_path, tmp_path / "trait" / "bayesr.json")
+    assert np.isfinite(found["expected_log_loss"]) and found["log_loss_saved"] < 0 and np.isfinite(found["log_density"])
 
 
 def test_a_yes_no_score_is_measured_against_the_true_risk():

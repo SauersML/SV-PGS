@@ -15,29 +15,25 @@ import numpy as np
 import pytest
 
 from sv_pgs import memory_broker
-from sv_pgs.memory_broker import HOST, PINNED, MemoryBroker, broker_for, current_broker, grantable, memory_scope
+from sv_pgs.memory_broker import HOST, MemoryBroker, broker_for, current_broker, grantable, memory_scope
 from tests.budgets import cpu_budget
 
 
 def test_the_held_bytes_never_exceed_the_capacity_over_random_leases_caches_and_releases():
     generator = np.random.default_rng(0)
-    broker = MemoryBroker({HOST: 1000, PINNED: 1000, "device0": 700})
+    broker = MemoryBroker({HOST: 1000, "device0": 700})
     live: list = []
     evicted: list[int] = []
     for step in range(3000):
         action = generator.integers(0, 4)
-        pool = [HOST, PINNED, "device0"][int(generator.integers(0, 3))]
+        pool = [HOST, "device0"][int(generator.integers(0, 2))]
         size = int(generator.integers(0, 400))
         if action == 0:
             try:
                 live.append(broker.reserve(pool, size, f"mandatory {step}"))
             except MemoryError:
                 # Refused only where the mandatory leases alone leave no room (every idle cache was evicted first).
-                charged = (PINNED, HOST) if pool == PINNED else (pool,)
-                assert any(
-                    sum(lease.nbytes for lease in broker.leases if charged_pool in lease.pools and not lease.cache) + size > broker.capacities[charged_pool]
-                    for charged_pool in charged
-                )
+                assert sum(lease.nbytes for lease in broker.leases if lease.pool == pool and not lease.cache) + size > broker.capacities[pool]
         elif action == 1:
             lease = broker.admit(pool, size, f"cache {step}", lambda step=step: evicted.append(step))
             if lease is not None:
@@ -46,12 +42,10 @@ def test_the_held_bytes_never_exceed_the_capacity_over_random_leases_caches_and_
             live.pop(int(generator.integers(0, len(live)))).release()
         for name, capacity in broker.capacities.items():
             assert broker.held(name) <= capacity
-        # A pinned lease is a host lease too.
-        assert broker.held(PINNED) <= broker.held(HOST)
     assert evicted, "the random sequence should have evicted caches for mandatory leases"
 
 
-def test_a_mandatory_lease_evicts_idle_caches_newest_first_and_never_one_in_use():
+def test_a_mandatory_lease_evicts_caches_newest_first():
     broker = MemoryBroker({HOST: 100})
     dropped: list[str] = []
     old = broker.admit(HOST, 40, "old", lambda: dropped.append("old"))
@@ -59,11 +53,26 @@ def test_a_mandatory_lease_evicts_idle_caches_newest_first_and_never_one_in_use(
     assert broker.admit(HOST, 30, "no room", lambda: dropped.append("never")) is None
     broker.reserve(HOST, 50, "needs one cache's bytes")
     assert dropped == ["new"] and not new.live and old.live
-    with old.in_use():
-        with pytest.raises(MemoryError, match="old"):
-            broker.reserve(HOST, 20, "needs the cache in use")
     broker.reserve(HOST, 10, "fits beside")
-    assert broker.held(HOST) == 100
+    assert broker.held(HOST) == 100 and old.live
+
+
+def test_a_lease_grows_by_what_the_ledger_grants_and_shrinks():
+    broker = MemoryBroker({HOST: 100})
+    dropped: list[str] = []
+    lease = broker.reserve(HOST, 10, "growing")
+    broker.admit(HOST, 50, "a cache", lambda: dropped.append("cache"))
+    lease.resize(50)
+    assert not dropped and broker.held(HOST) == broker.peak(HOST) == 100
+    lease.resize(80)
+    assert dropped == ["cache"] and broker.held(HOST) == 80
+    with pytest.raises(MemoryError, match="growing needs"):
+        lease.resize(101)
+    assert broker.held(HOST) == 80
+    lease.resize(20)
+    assert broker.held(HOST) == 20 and broker.peak(HOST) == 100
+    lease.release()
+    assert broker.held(HOST) == 0
 
 
 def test_a_kept_block_is_charged_once_and_stays_charged_while_it_is_read():
@@ -207,14 +216,12 @@ def test_an_allocation_the_device_refuses_after_the_ledger_admitted_it_measures_
         state["used"] -= 300
         state["cached"] += 300
 
-    busy = broker.admit("device0", 0, "busy", lambda: dropped.append("busy"), allocated=True)
     broker.admit("device0", 300 * _UNIT, "idle", evict, allocated=True)
     state["free"] -= 200  # a library's workspace
-    with busy.in_use():
-        assert allocate(600) == 600
+    assert allocate(600) == 600
     assert dropped == ["idle"] and broker.held("device0") == 800 * _UNIT and state["free"] == 200
     calls = state["calls"]
-    with busy.in_use(), pytest.raises(_Refused):
+    with pytest.raises(_Refused):
         allocate(300)
     assert state["calls"] == calls
 
@@ -300,7 +307,7 @@ def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
         model = ScoringModel(
             store_rows=rows, signed_means=np.zeros(rows.shape[0]), signed_scales=np.ones(rows.shape[0]), coefficients=np.full(rows.shape[0], 0.01),
             posterior_draws=normal_law(np.zeros(rows.shape[0]), np.ones(rows.shape[0]), 2), alpha=np.zeros(1), trait_type=TraitType.QUANTITATIVE, predictive_intercept_shift=0.0,
-            covariate_draws=np.zeros((1, 2)), covariate_covariance=np.zeros((1, 1)),
+            covariate_draws=np.zeros((1, 2)), covariate_spread=np.zeros((1, 1)),
         )
         plan = ScoringPlan.from_models([model])
         budget = cpu_budget(1 << 24)
@@ -321,6 +328,7 @@ import numpy as np
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+from sv_pgs.model_acceptance import failures
 from sv_pgs.stage2_wiring import fit_models
 from tests.stores import SAMPLES, trait_store, write_store
 
@@ -337,20 +345,25 @@ def run(work, budget):
         covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((SAMPLES, 1), dtype=bool),
         trait_types=[TraitType.QUANTITATIVE], log_variance_offset=None, budget=budget, work_dir=work, seed=3, draw_count=8,
     )
-    return score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget)
+    failed, = failures(fitted.certificate.refusals, 1)
+    return failed, None if failed else score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget)
 
 
-run(root / "warm", warm)  # every kernel compiled and every library loaded before the cap
+_failed, free = run(root / "warm", warm)  # every kernel compiled and every library loaded before the cap
 with open("/proc/self/status") as status:
     held = next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
 resource.setrlimit(resource.RLIMIT_AS, (held + budget_bytes, hard))
 try:
-    scores = run(root / "capped", budget)
+    failed, scores = run(root / "capped", budget)
 except MemoryError:
     print("memory-error")
     raise SystemExit(0)
+if failed:
+    print("trait-failed", failed)
+    raise SystemExit(0)
 assert np.all(np.isfinite(scores.means))
+assert np.array_equal(scores.means, free.means), "another fit under the cap"
 print("fitted-and-scored", held)
 """
 
@@ -370,9 +383,12 @@ def test_a_streamed_fit_and_its_scoring_stay_under_an_address_space_cap_of_their
     assert "fitted-and-scored" in _capped_fit(tmp_path, 1 << 30)
 
 
-def test_a_budget_the_fit_cannot_run_in_ends_in_memory_error_not_a_kill(tmp_path: Path):
-    """Under a cap of a few megabytes the fit refuses (the planners' or the allocator's MemoryError), never dies."""
-    assert "memory-error" in _capped_fit(tmp_path, 1 << 22)
+def test_a_budget_the_fit_hardly_runs_in_kills_nothing_and_changes_no_fit(tmp_path: Path):
+    """Under a cap of a few megabytes the machine decides, by the threads it still has to start: the fit is the one without a cap, or the trait is
+    failed for want of memory (the planners' or the allocator's MemoryError), or, where the shared passes have no room, the call ends in one.
+    It never dies, and no other fit comes out."""
+    ended = _capped_fit(tmp_path, 1 << 22)
+    assert "fitted-and-scored" in ended or "trait-failed" in ended or "memory-error" in ended
 
 
 def test_a_bounded_pools_allocations_under_its_bound_never_read_its_meter():

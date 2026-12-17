@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import subprocess
 import sys
+import traceback
 from collections.abc import Callable, Sequence
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
@@ -12,8 +14,9 @@ from pathlib import Path
 from sv_pgs.artifact import write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.data import InputError
-from sv_pgs.fit_model import write_model
+from sv_pgs.fit_model import cohort_request, memory_report, write_model
 from sv_pgs.function_annotations import TABLES, annotate_store
+from sv_pgs.gpu_guard import is_cuda_error
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,6 +30,13 @@ def build_parser() -> argparse.ArgumentParser:
     fit_parser.add_argument("store", help="Dosage store directory.")
     fit_parser.add_argument("cohort", help="NPZ of the people, their covariates and targets, and the models (docs/formats.md).")
     fit_parser.add_argument("model", help="New fitted model directory; never overwritten.")
+
+    memory_parser = subparsers.add_parser(
+        "memory",
+        help="Say how much memory the fit of a cohort file takes, without fitting anything.",
+    )
+    memory_parser.add_argument("store", help="Dosage store directory.")
+    memory_parser.add_argument("cohort", help="NPZ of the people, their covariates and targets, and the models (docs/formats.md).")
 
     score_parser = subparsers.add_parser(
         "score",
@@ -88,23 +98,42 @@ def _main_impl(argv: list[str] | None = None) -> int:
         print(f"sv-pgs {pkg_ver} commit {git_sha}")
         return 0
 
-    if args.command in ("fit", "score", "annotate"):
+    if args.command in ("fit", "memory", "score", "annotate"):
         try:
             if args.command == "annotate":
                 annotate_store(args.store, args.sites, args.tables, args.genes)
                 print("genes\t" + str(args.genes))
+            elif args.command == "memory":
+                budget = detect_compute_budget()
+                print(memory_report(cohort_request(args.store, args.cohort, Path(), budget), budget.host_bytes))
             elif args.command == "fit":
                 failed = write_model(args.store, args.cohort, args.model, detect_compute_budget())
                 print("model\t" + str(args.model))
                 for name, reason in failed.items():
-                    sys.stderr.write(f"sv-pgs fit: {name} FAILED, its model has no genetic effects: {reason}\n")
+                    sys.stderr.write(f"sv-pgs fit: {name} FAILED, its model has no effects: {reason}\n")
                 return FAILED_FITS if failed else 0
             else:
                 write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
                 print("predictions\t" + str(args.output))
-        except (InputError, OSError) as error:
+                sys.stderr.write(
+                    "sv-pgs score: genetic_variance is usually too small. In simulations the score plus or minus 1.64 standard deviations held the "
+                    "true genetic value of 66 to 85% of the people, not of 90% (docs/formats.md).\n"
+                )
+        except (InputError, OSError, MemoryError) as error:
             sys.stderr.write(f"sv-pgs {args.command}: {error}\n")
             return 1
+        except RuntimeError as error:
+            if not is_cuda_error(error):
+                raise
+            traceback.print_exc()
+            sys.stderr.write(
+                f"sv-pgs {args.command}: the graphics card failed. Run the same command again: a fit keeps its finished models. If the card "
+                "fails again, set CUDA_VISIBLE_DEVICES to nothing, and the command runs on the processors.\n"
+            )
+            # At Python's own end every array on the card would be freed, and hundreds of lines on how that failed would follow the sentence.
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(1)
         return 0
 
     raise AssertionError(f"unhandled command {args.command!r}")

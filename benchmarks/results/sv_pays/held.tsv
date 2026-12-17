@@ -1,0 +1,139 @@
+scenario	heritability	trained	people	variants	method	scored	strength	traits	svs	share	held
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.5	one_density	EUR	0 to 5	14	62	0.23891	0.020176
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.5	one_density	EUR	5 to 30	14	50	2.5	0.57939
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.5	one_density	EUR	above 30	10	15	3.5985	0.97494
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.5	one_density	AFR_admixed	0 to 5	14	118	0.25156	0.14613
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.5	one_density	AFR_admixed	5 to 30	14	66	1.7689	0.33302
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.5	one_density	AFR_admixed	above 30	13	39	6.1306	0.33272
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.8	one_density	EUR	0 to 5	14	62	0.23891	0.027013
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.8	one_density	EUR	5 to 30	14	50	2.5	0.58155
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.8	one_density	EUR	above 30	10	15	3.5985	0.97325
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.8	one_density	AFR_admixed	0 to 5	14	118	0.25156	0.14089
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.8	one_density	AFR_admixed	5 to 30	14	66	1.7689	0.31298
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.8	one_density	AFR_admixed	above 30	13	39	6.1306	0.33201
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.95	one_density	EUR	0 to 5	14	62	0.23891	0.018251
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.95	one_density	EUR	5 to 30	14	50	2.5	0.57681
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.95	one_density	EUR	above 30	10	15	3.5985	0.96716
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.95	one_density	AFR_admixed	0 to 5	14	118	0.25156	0.08687
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.95	one_density	AFR_admixed	5 to 30	14	66	1.7689	0.2172
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.95	one_density	AFR_admixed	above 30	13	39	6.1306	0.30391
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.99	one_density	EUR	0 to 5	14	62	0.23891	0.020536
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.99	one_density	EUR	5 to 30	14	50	2.5	0.54679
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.99	one_density	EUR	above 30	10	15	3.5985	0.96909
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.99	one_density	AFR_admixed	0 to 5	14	118	0.25156	0.020891
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.99	one_density	AFR_admixed	5 to 30	14	66	1.7689	0.17807
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.99	one_density	AFR_admixed	above 30	13	39	6.1306	0.17699
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.9	one_density	EUR	0 to 5	14	62	0.23891	0.023703
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.9	one_density	EUR	5 to 30	14	50	2.5	0.58742
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.9	one_density	EUR	above 30	10	15	3.5985	0.96854
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.9	one_density	AFR_admixed	0 to 5	14	118	0.25156	0.13282
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.9	one_density	AFR_admixed	5 to 30	14	66	1.7689	0.25718
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0.9	one_density	AFR_admixed	above 30	13	39	6.1306	0.32628
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0	one_density	EUR	0 to 5	14	62	0.23891	0.015863
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0	one_density	EUR	5 to 30	14	50	2.5	0.57716
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0	one_density	EUR	above 30	10	15	3.5985	0.97349
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0	one_density	AFR_admixed	0 to 5	14	118	0.25156	0.1574
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0	one_density	AFR_admixed	5 to 30	14	66	1.7689	0.33376
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 0	one_density	AFR_admixed	above 30	13	39	6.1306	0.33239
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 1	one_density	EUR	0 to 5	14	62	0.23891	0.022452
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 1	one_density	EUR	5 to 30	14	50	2.5	0.57872
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 1	one_density	EUR	above 30	10	15	3.5985	0.97347
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 1	one_density	AFR_admixed	0 to 5	14	118	0.25156	0.024945
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 1	one_density	AFR_admixed	5 to 30	14	66	1.7689	0.18183
+sv_10_often	0.05	EUR	10000	each SV with a tag of r2 1	one_density	AFR_admixed	above 30	13	39	6.1306	0.1493
+sv_10_often	0.05	EUR	10000	all	one_density	EUR	0 to 5	14	62	0.23891	0.017997
+sv_10_often	0.05	EUR	10000	all	one_density	EUR	5 to 30	14	50	2.5	0.57822
+sv_10_often	0.05	EUR	10000	all	one_density	EUR	above 30	10	15	3.5985	0.97284
+sv_10_often	0.05	EUR	10000	all	one_density	AFR_admixed	0 to 5	14	118	0.25156	0.15877
+sv_10_often	0.05	EUR	10000	all	one_density	AFR_admixed	5 to 30	14	66	1.7689	0.33544
+sv_10_often	0.05	EUR	10000	all	one_density	AFR_admixed	above 30	13	39	6.1306	0.32887
+sv_10_often	0.05	all	10000	SVs misread to r2 0.2	one_density	all	0 to 5	18	190	0.66783	0.043967
+sv_10_often	0.05	all	10000	SVs misread to r2 0.2	one_density	all	5 to 30	18	103	3.1156	0.1616
+sv_10_often	0.05	all	10000	SVs misread to r2 0.2	one_density	all	above 30	16	44	6.101	0.6309
+sv_10_often	0.05	all	10000	SVs misread to r2 0.2	one_density	AFR_admixed	0 to 5	18	151	0.31809	0.024987
+sv_10_often	0.05	all	10000	SVs misread to r2 0.2	one_density	AFR_admixed	5 to 30	18	87	2.2337	0.16082
+sv_10_often	0.05	all	10000	SVs misread to r2 0.2	one_density	AFR_admixed	above 30	17	56	8.1666	0.54419
+sv_10_often	0.05	all	10000	SVs misread to r2 0.5	one_density	all	0 to 5	18	190	0.66783	0.041894
+sv_10_often	0.05	all	10000	SVs misread to r2 0.5	one_density	all	5 to 30	18	103	3.1156	0.19343
+sv_10_often	0.05	all	10000	SVs misread to r2 0.5	one_density	all	above 30	16	44	6.101	0.70406
+sv_10_often	0.05	all	10000	SVs misread to r2 0.5	one_density	AFR_admixed	0 to 5	18	151	0.31809	0.023389
+sv_10_often	0.05	all	10000	SVs misread to r2 0.5	one_density	AFR_admixed	5 to 30	18	87	2.2337	0.19179
+sv_10_often	0.05	all	10000	SVs misread to r2 0.5	one_density	AFR_admixed	above 30	17	56	8.1666	0.61569
+sv_10_often	0.05	all	10000	SVs misread to r2 0.8	one_density	all	0 to 5	18	190	0.66783	0.039782
+sv_10_often	0.05	all	10000	SVs misread to r2 0.8	one_density	all	5 to 30	18	103	3.1156	0.26695
+sv_10_often	0.05	all	10000	SVs misread to r2 0.8	one_density	all	above 30	16	44	6.101	0.83854
+sv_10_often	0.05	all	10000	SVs misread to r2 0.8	one_density	AFR_admixed	0 to 5	18	151	0.31809	0.059537
+sv_10_often	0.05	all	10000	SVs misread to r2 0.8	one_density	AFR_admixed	5 to 30	18	87	2.2337	0.24757
+sv_10_often	0.05	all	10000	SVs misread to r2 0.8	one_density	AFR_admixed	above 30	17	56	8.1666	0.72214
+sv_10_often	0.05	all	10000	SVs misread to r2 0.95	one_density	all	0 to 5	18	190	0.66783	0.03878
+sv_10_often	0.05	all	10000	SVs misread to r2 0.95	one_density	all	5 to 30	18	103	3.1156	0.3828
+sv_10_often	0.05	all	10000	SVs misread to r2 0.95	one_density	all	above 30	16	44	6.101	0.95003
+sv_10_often	0.05	all	10000	SVs misread to r2 0.95	one_density	AFR_admixed	0 to 5	18	151	0.31809	0.089717
+sv_10_often	0.05	all	10000	SVs misread to r2 0.95	one_density	AFR_admixed	5 to 30	18	87	2.2337	0.30989
+sv_10_often	0.05	all	10000	SVs misread to r2 0.95	one_density	AFR_admixed	above 30	17	56	8.1666	0.82802
+sv_10_often	0.05	all	10000	SV alleles missed to r2 0.5	one_density	all	0 to 5	18	190	0.66783	0.04557
+sv_10_often	0.05	all	10000	SV alleles missed to r2 0.5	one_density	all	5 to 30	18	103	3.1156	0.20253
+sv_10_often	0.05	all	10000	SV alleles missed to r2 0.5	one_density	all	above 30	16	44	6.101	0.66425
+sv_10_often	0.05	all	10000	SV alleles missed to r2 0.5	one_density	AFR_admixed	0 to 5	18	151	0.31809	0.035567
+sv_10_often	0.05	all	10000	SV alleles missed to r2 0.5	one_density	AFR_admixed	5 to 30	18	87	2.2337	0.19001
+sv_10_often	0.05	all	10000	SV alleles missed to r2 0.5	one_density	AFR_admixed	above 30	17	56	8.1666	0.56751
+sv_10_often	0.05	all	10000	SV alleles missed to r2 0.8	one_density	all	0 to 5	18	190	0.66783	0.040241
+sv_10_often	0.05	all	10000	SV alleles missed to r2 0.8	one_density	all	5 to 30	18	103	3.1156	0.29104
+sv_10_often	0.05	all	10000	SV alleles missed to r2 0.8	one_density	all	above 30	16	44	6.101	0.83556
+sv_10_often	0.05	all	10000	SV alleles missed to r2 0.8	one_density	AFR_admixed	0 to 5	18	151	0.31809	0.048092
+sv_10_often	0.05	all	10000	SV alleles missed to r2 0.8	one_density	AFR_admixed	5 to 30	18	87	2.2337	0.26008
+sv_10_often	0.05	all	10000	SV alleles missed to r2 0.8	one_density	AFR_admixed	above 30	17	56	8.1666	0.7282
+sv_10_often	0.05	all	10000	all	one_density	all	0 to 5	18	190	0.66783	0.039404
+sv_10_often	0.05	all	10000	all	one_density	all	5 to 30	18	103	3.1156	0.42622
+sv_10_often	0.05	all	10000	all	one_density	all	above 30	16	44	6.101	0.99554
+sv_10_often	0.05	all	10000	all	one_density	AFR_admixed	0 to 5	18	151	0.31809	0.10306
+sv_10_often	0.05	all	10000	all	one_density	AFR_admixed	5 to 30	18	87	2.2337	0.32933
+sv_10_often	0.05	all	10000	all	one_density	AFR_admixed	above 30	17	56	8.1666	0.87465
+sv_10_often_binary_10	0.2	all	10000	all	one_density	all	0 to 5	18	169	0.45456	0.055523
+sv_10_often_binary_10	0.2	all	10000	all	one_density	all	5 to 30	18	112	2.6005	0.42214
+sv_10_often_binary_10	0.2	all	10000	all	one_density	all	above 30	17	56	6.8294	0.96033
+sv_10_often_binary_10	0.2	all	10000	all	one_density	AFR_admixed	0 to 5	18	140	0.24818	0.10953
+sv_10_often_binary_10	0.2	all	10000	all	one_density	AFR_admixed	5 to 30	17	77	1.4415	0.3595
+sv_10_often_binary_10	0.2	all	10000	all	one_density	AFR_admixed	above 30	17	77	9.0287	0.89011
+sv_10_often_binary_10	0.2	all	10000	all	oracle	all	0 to 5	18	169	0.45456	0.2747
+sv_10_often_binary_10	0.2	all	10000	all	oracle	all	5 to 30	18	112	2.6005	0.72513
+sv_10_often_binary_10	0.2	all	10000	all	oracle	all	above 30	17	56	6.8294	0.96618
+sv_10_often_binary_10	0.2	all	10000	all	oracle	AFR_admixed	0 to 5	18	140	0.24818	0.29915
+sv_10_often_binary_10	0.2	all	10000	all	oracle	AFR_admixed	5 to 30	17	77	1.4415	0.6089
+sv_10_often_binary_10	0.2	all	10000	all	oracle	AFR_admixed	above 30	17	77	9.0287	0.93729
+sv_10_often_binary_2	0.2	all	10000	all	one_density	all	0 to 5	18	250	1.8179	0.067435
+sv_10_often_binary_2	0.2	all	10000	all	one_density	all	5 to 30	18	68	4.26	0.5344
+sv_10_often_binary_2	0.2	all	10000	all	one_density	all	above 30	12	19	3.8065	0.9457
+sv_10_often_binary_2	0.2	all	10000	all	one_density	AFR_admixed	0 to 5	18	177	0.65152	0.056417
+sv_10_often_binary_2	0.2	all	10000	all	one_density	AFR_admixed	5 to 30	18	78	3.0664	0.2472
+sv_10_often_binary_2	0.2	all	10000	all	one_density	AFR_admixed	above 30	16	39	7.0005	0.75406
+sv_10_often_binary_2	0.2	all	10000	all	oracle	all	0 to 5	18	250	1.8179	0.26005
+sv_10_often_binary_2	0.2	all	10000	all	oracle	all	5 to 30	18	68	4.26	0.7851
+sv_10_often_binary_2	0.2	all	10000	all	oracle	all	above 30	12	19	3.8065	0.9663
+sv_10_often_binary_2	0.2	all	10000	all	oracle	AFR_admixed	0 to 5	18	177	0.65152	0.30173
+sv_10_often_binary_2	0.2	all	10000	all	oracle	AFR_admixed	5 to 30	18	78	3.0664	0.50834
+sv_10_often_binary_2	0.2	all	10000	all	oracle	AFR_admixed	above 30	16	39	7.0005	0.91012
+sv_10_often_binary_50	0.2	all	10000	all	one_density	all	0 to 5	18	131	0.17747	0.10321
+sv_10_often_binary_50	0.2	all	10000	all	one_density	all	5 to 30	18	123	1.7701	0.64203
+sv_10_often_binary_50	0.2	all	10000	all	one_density	all	above 30	18	83	7.9368	0.99029
+sv_10_often_binary_50	0.2	all	10000	all	one_density	AFR_admixed	0 to 5	18	114	0.10959	0.12531
+sv_10_often_binary_50	0.2	all	10000	all	one_density	AFR_admixed	5 to 30	18	68	0.62297	0.63178
+sv_10_often_binary_50	0.2	all	10000	all	one_density	AFR_admixed	above 30	18	112	9.9858	0.91876
+sv_10_often_binary_50	0.2	all	10000	all	oracle	all	0 to 5	18	131	0.17747	0.28298
+sv_10_often_binary_50	0.2	all	10000	all	oracle	all	5 to 30	18	123	1.7701	0.81458
+sv_10_often_binary_50	0.2	all	10000	all	oracle	all	above 30	18	83	7.9368	0.98095
+sv_10_often_binary_50	0.2	all	10000	all	oracle	AFR_admixed	0 to 5	18	114	0.10959	0.30356
+sv_10_often_binary_50	0.2	all	10000	all	oracle	AFR_admixed	5 to 30	18	68	0.62297	0.76666
+sv_10_often_binary_50	0.2	all	10000	all	oracle	AFR_admixed	above 30	18	112	9.9858	0.94886
+sv_10_often	0.2	all	10000	all	one_density	all	0 to 5	18	120	0.1311	0.050854
+sv_10_often	0.2	all	10000	all	one_density	all	5 to 30	18	100	1.0463	0.6871
+sv_10_often	0.2	all	10000	all	one_density	all	above 30	18	117	8.707	0.98799
+sv_10_often	0.2	all	10000	all	one_density	AFR_admixed	0 to 5	18	96	0.063823	0.12437
+sv_10_often	0.2	all	10000	all	one_density	AFR_admixed	5 to 30	18	70	0.40545	0.65064
+sv_10_often	0.2	all	10000	all	one_density	AFR_admixed	above 30	18	128	10.249	0.95608
+sv_10_often	0.2	all	10000	all	oracle	all	0 to 5	18	120	0.1311	0.30004
+sv_10_often	0.2	all	10000	all	oracle	all	5 to 30	18	100	1.0463	0.88046
+sv_10_often	0.2	all	10000	all	oracle	all	above 30	18	117	8.707	0.99017
+sv_10_often	0.2	all	10000	all	oracle	AFR_admixed	0 to 5	18	96	0.063823	0.34726
+sv_10_often	0.2	all	10000	all	oracle	AFR_admixed	5 to 30	18	70	0.40545	0.79255
+sv_10_often	0.2	all	10000	all	oracle	AFR_admixed	above 30	18	128	10.249	0.97712

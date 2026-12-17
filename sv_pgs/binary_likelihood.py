@@ -1,36 +1,25 @@
 """Binary traits: the Bernoulli likelihood under a Gaussian linear predictor, its variational objective, and calibration.
 
-**Model.** Labels y_i in {0, 1} on the training rows, eta_i = c_i'alpha + x_i'beta (the covariates alpha under a flat
-prior, the effects beta under the learned prior), P(y_i = 1 | eta_i) = sigmoid(eta_i).
-
-**Objective.** With m_i and s_i the mean and variance of eta_i under q(alpha, beta),
+**Objective.** P(y_i = 1 | eta_i) = sigmoid(eta_i), eta_i = c_i'alpha + x_i'beta with alpha under a flat prior. With m_i and s_i
+the mean and variance of eta_i under q(alpha, beta),
 
     L(q) = sum_i l_i(m_i, s_i) - KL(q(beta) || p(beta)) + H(q(alpha | beta)),
-    l_i(m, s) = E log p(y_i | eta) = y_i m - E log(1 + e^eta),   eta ~ N(m, s),
+    l_i(m, s) = E log p(y_i | eta) = y_i m - E log(1 + e^eta),   eta ~ N(m, s)   (``logistic_expectations``).
 
-by the trapezoid rule of ``normal_expectation``. It is the evidence lower bound where eta_i is Gaussian
-under q, as it is for a Gaussian q and, by the central limit theorem, for a product over many small effects; one
-dominant non-Gaussian effect makes it an approximation. The predictive P(y_i = 1) = E sigmoid(eta_i) uses the same law.
+It is the evidence lower bound where eta_i is Gaussian under q, as it nearly is for a product over many small effects; one
+dominant non-Gaussian effect makes it an approximation. The predictive E sigmoid(eta_i) uses the same law.
 
-**Sites.** dl/dm = y - E sigmoid(eta) and dl/ds = -E sigmoid'(eta) / 2, so with
+**Sites.** With omega_i = E sigmoid'(eta_i) and b_i = y_i - E sigmoid(eta_i) + omega_i m_i, the quadratic
+b_i eta - omega_i eta^2 / 2 has l_i's gradient in both moments, so a q that maximizes the quadratic objective built at itself is
+stationary for L. At fixed sites that objective is a Gaussian regression with weights omega, response z = b / omega and unit
+noise: the Gaussian solvers take W^1/2 X and W^1/2 z, the covariates projected in the metric W = diag(omega).
 
-    omega_i = E sigmoid'(eta_i),   b_i = y_i - E sigmoid(eta_i) + omega_i m_i,
+**Ascent** (``SiteAscent``). Rebuilding the sites at each solve is a natural-gradient step on L of length one. The quadratic
+is not a bound, so L is evaluated at every solve and a step that lowers it is retaken, shorter, from where it began. The first
+solve has nothing before it to be compared with, so its sites are a bound (``BernoulliSites.start``).
 
-the quadratic b_i eta - omega_i eta^2 / 2 + a_i, a_i chosen to equal l_i at (m_i, s_i), has l_i's gradient in both
-moments there. A q that maximizes the quadratic objective built at itself is therefore stationary for L. At fixed sites
-that objective is a weighted Gaussian regression with weights omega, response z = b / omega and known unit noise, so
-every Gaussian solver of this package serves it unchanged, on W^1/2 X and W^1/2 z with the covariates projected in the
-metric W = diag(omega).
-
-**Ascent** (``SiteAscent``). Solving at the current sites and rebuilding them there is a natural-gradient step on L of
-length one. The quadratic is not a bound, so the step can overshoot: L is evaluated at every solve, and a step that
-lowers it is retaken, shorter, from where it began. Fixed points are L's own whatever the lengths taken.
-
-**The covariates.** Given beta, q(alpha | beta) = N((C'WC)^+ C'W (z - X beta), (C'WC)^+), which profiling alpha by the
-projector H of W^1/2 C does, and the covariates add k/2 log(2 pi) - 1/2 log pdet(C'WC) (``covariate_evidence``, k the
-rank) to the projected Gaussian value. A flat prior needs labels that no direction of the covariates (quasi-)separates
-(``assert_no_separation``), or the posterior is improper.
-"""
+**The covariates** add k/2 log(2 pi) - 1/2 log pdet(C'WC), k their rank, to the projected Gaussian value
+(``covariate_evidence``). Labels that they separate make the posterior improper (``assert_no_separation``)."""
 
 from __future__ import annotations
 
@@ -42,7 +31,7 @@ from typing import Any, Callable, NamedTuple, Sequence
 import numpy as np
 from scipy import stats
 from scipy.optimize import brentq, linprog
-from scipy.special import expit, logit
+from scipy.special import expit, logit, ndtr
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.column_space import column_space
@@ -56,12 +45,10 @@ class SeparatedLabels(ValueError):
 
 
 def assert_no_separation(covariates: F64Array, labels: F64Array) -> None:
-    """Raise ``SeparatedLabels`` if some direction a with C a != 0 has (2 y_i - 1) c_i'a >= 0 for every sample.
-
-    A linear program maximizes sum_i (2 y_i - 1) q_i'a over the unit box, Q an orthonormal basis of C's columns
-    (separation depends on their span alone, and the solver's tolerances are absolute). The solver lets each
-    constraint fail by its feasibility tolerance t, which by duality raises the maximum by at most t sum_i lambda_i,
-    lambda the constraints' multipliers; a maximum above that and the sum's rounding is a true separation."""
+    """Raise ``SeparatedLabels`` if some direction a with C a != 0 has (2 y_i - 1) c_i'a >= 0 for every sample. A linear program
+    maximizes sum_i (2 y_i - 1) q_i'a over the unit box, Q an orthonormal basis of C's columns. Its feasibility tolerance t raises
+    the maximum by at most t sum_i lambda_i, lambda the constraints' multipliers; more than that and the sum's rounding is a
+    separation."""
     outcome = np.asarray(labels, dtype=np.float64)
     if not np.all((outcome == 0.0) | (outcome == 1.0)):
         raise ValueError("labels must be 0/1.")
@@ -93,17 +80,11 @@ _WIDEST_STRIP = math.sqrt(2.0 * math.log(2.0 / _EPSILON))
 
 
 def _trapezoid_rule(variance: F64Array) -> tuple[F64Array, I64Array]:
-    """Step h and half-width K (nodes k h for |k| <= K) of the trapezoid rule for E[sigmoid(eta + sqrt(v) Z)].
+    """Step h and half-width K (nodes k h for |k| <= K) of the trapezoid rule for E[sigmoid(eta + sqrt(v) Z)], to 2 eps.
 
-    In z the integrand f(z) = sigmoid(eta + sqrt(v) z) phi(z) is analytic in |Im z| < pi / sqrt(v), since
-    sigmoid's poles sit at Im w = +-pi. On |Im z| <= a with a <= pi / (2 sqrt(v)), Re e^-w >= 0 gives
-    |sigmoid| <= 1, and the integral of |phi(x + i y)| over x is e^(y^2/2), so M = e^(a^2/2). The infinite
-    trapezoid sum with step h then errs by at most 2 M / (e^(2 pi a / h) - 1) (Trefethen and Weideman 2014,
-    Theorem 5.1), which is eps at h = 2 pi a / ln(1 + 2 e^(a^2/2) / eps). The strip is
-    a = min(pi / (2 sqrt(v)), _WIDEST_STRIP). Every omitted node k > K has h phi(k h) below the integral
-    of phi over the step before it, and sigmoid <= 1, so the nodes beyond K h >= _TRUNCATION omit at most
-    eps. The result is within 2 eps plus the rounding of its sum of the exact predictive.
-    """
+    On the strip |Im z| <= a = min(pi / (2 sqrt(v)), _WIDEST_STRIP) sigmoid is analytic with |sigmoid| <= 1, so the integrand's
+    integral there is at most M = e^(a^2/2), and the infinite sum errs by at most 2 M / (e^(2 pi a / h) - 1) (Trefethen and
+    Weideman 2014, Theorem 5.1): eps at h = 2 pi a / ln(1 + 2 M / eps). Nodes beyond K h >= _TRUNCATION omit at most eps."""
     with np.errstate(divide="ignore"):
         strip = np.minimum(np.pi / (2.0 * np.sqrt(variance)), _WIDEST_STRIP)
     step = 2.0 * np.pi * strip / np.log1p(2.0 * np.exp(0.5 * strip * strip) / _EPSILON)
@@ -111,12 +92,9 @@ def _trapezoid_rule(variance: F64Array) -> tuple[F64Array, I64Array]:
 
 
 def normal_expectation(function: Callable[[F64Array], F64Array], mean: F64Array, variance: F64Array) -> F64Array:
-    """E f(mean + sqrt(variance) Z) per entry [functions, entries], ``function`` mapping an array of entries to its
-    values [functions, entries], by the a-priori trapezoid rule of ``_trapezoid_rule``.
-
-    The rule's error is eps relative to |f|'s bound on its strip: 1 for sigmoid and its derivative, and
-    |Re eta| + log 2 + pi / 2 for log(1 + e^eta). Entries are processed in order of their node count, so the work is
-    the total node count and the memory is linear in the entries whatever their variances."""
+    """E f(mean + sqrt(variance) Z) per entry [functions, entries] by ``_trapezoid_rule``, to eps relative to |f|'s bound on its
+    strip: 1 for sigmoid and its derivative, |Re eta| + log 2 + pi / 2 for log(1 + e^eta). Entries go in order of their node
+    count, so the work is the total count and the memory is linear in the entries."""
     step, half_width = _trapezoid_rule(variance)
     order = np.argsort(half_width, kind="stable")
     half_width, step, center, spread = half_width[order], step[order], mean[order], np.sqrt(variance[order])
@@ -132,19 +110,65 @@ def normal_expectation(function: Callable[[F64Array], F64Array], mean: F64Array,
     return result
 
 
+_LOGISTIC_STEP = math.pi**2 / math.log1p(2.0 * (2.0 * math.sqrt(math.e)) / _EPSILON)
+_LOGISTIC_HALF_WIDTH = math.ceil(2.0 * math.log(2.0 / _EPSILON) / _LOGISTIC_STEP)
+_FARTHEST_NORMAL = 2.0 * math.sqrt(2.0 * math.log(1.0 / float(np.finfo(np.float64).tiny)))
+"""The standard deviation s past which e^(-s^2 / 8) is below every normal double (``_wide_expectations``)."""
+
+
+def _wide_expectations(mean: F64Array, spread: F64Array) -> F64Array:
+    """``logistic_expectations`` at standard deviations ``spread`` of at least pi / 2, by as many nodes whatever they are.
+
+    Sigmoid is the distribution function of a logistic U, so with t = (m - U) / s, over U's law,
+
+        E sigmoid(eta) = E Phi(t),   E sigmoid'(eta) = E phi(t) / s,   E log(1 + e^eta) = s E [t Phi(t) + phi(t)].
+
+    The trapezoid rule runs over U, with the strip |Im u| <= a = pi / 2, half way to the poles of its density as in ``_trapezoid_rule``.
+    There |sigmoid'(u)| = 1 / (2 cosh Re u) is at most twice its value on the real line, and the normal factors grow by at most
+    e^(a^2 / (2 s^2)) <= sqrt(e), so the step 2 pi a / ln(1 + 4 sqrt(e) / eps) errs by eps of each expectation. The mass past u is
+    2 e^-u. In E sigmoid' it counts up to e^(u |m| / s^2) times as much as at zero, so twice the range that leaves eps is enough for
+    |m| <= s^2 / 2. Farther out E sigmoid' is below e^(-s^2 / 8) and comes out too small."""
+
+    def terms(node: float) -> F64Array:
+        t = (mean - node) / spread
+        below, at = ndtr(t), _INVERSE_ROOT_TWO_PI * np.exp(-0.5 * t * t)
+        return _LOGISTIC_STEP * expit(node) * expit(-node) * np.stack([below, at / spread, spread * (t * below + at)])
+
+    return sum(terms(node) for node in _LOGISTIC_STEP * np.arange(-_LOGISTIC_HALF_WIDTH, _LOGISTIC_HALF_WIDTH + 1))
+
+
+def logistic_expectations(mean: F64Array, variance: F64Array) -> F64Array:
+    """E sigmoid, E sigmoid' and E log(1 + e^eta) for eta ~ N(``mean``, ``variance``) [3, entries], in a bounded number of nodes
+    per entry whatever its variance.
+
+    The nodes of ``normal_expectation`` grow with the predictor's standard deviation: ``_wide_expectations`` takes over where it has
+    fewer, unless the mean lies past s^2 / 2 and s is not past ``_FARTHEST_NORMAL``."""
+    center, square = np.asarray(mean, dtype=np.float64), np.asarray(variance, dtype=np.float64)
+    spread = np.sqrt(square)
+    # The count itself is only formed up to the farthest standard deviation: beyond any integer's range it would wrap.
+    fewer = _trapezoid_rule(np.minimum(square, _FARTHEST_NORMAL**2))[1] > _LOGISTIC_HALF_WIDTH
+    wide = fewer & ((np.abs(center) <= 0.5 * square) | (spread > _FARTHEST_NORMAL))
+    # The wide entries stand in at variance 0, a few nodes each, and get their own values after it.
+    values = normal_expectation(_logistic_terms, center, np.where(wide, 0.0, square))
+    values[:, wide] = _wide_expectations(center[wide], spread[wide])
+    # The nodes' weights add up to 1 only to their rounding, and no chance is above 1.
+    values[0] = np.minimum(values[0], 1.0)
+    return values
+
+
 def posterior_predictive_probability(
     linear_predictor: F64Array,
     predictor_variance: F64Array,
     intercept_shift: float,
 ) -> F64Array:
-    """P(y = 1) = E[sigmoid(eta + c + sqrt(v) Z)] (``normal_expectation``)."""
+    """P(y = 1) = E[sigmoid(eta + c + sqrt(v) Z)] (``logistic_expectations``)."""
     eta = np.asarray(linear_predictor, dtype=np.float64) + float(intercept_shift)
     variance = np.asarray(predictor_variance, dtype=np.float64)
     if eta.shape != variance.shape:
         raise ValueError("linear_predictor and predictor_variance must have the same shape.")
     if not np.all(np.isfinite(variance)) or np.any(variance < 0.0):
         raise ValueError("predictor_variance must be finite and non-negative.")
-    probability = normal_expectation(lambda values: expit(values)[None], eta.ravel(), variance.ravel())[0]
+    probability = logistic_expectations(eta.ravel(), variance.ravel())[0]
     if not np.all(np.isfinite(probability)):
         raise ValueError("the posterior predictive is not finite: the linear predictor holds NaN.")
     return probability.reshape(eta.shape)
@@ -155,12 +179,8 @@ def predictive_intercept_shift(
     predictor_variance: F64Array,
     targets: F64Array,
 ) -> float:
-    """The shift c with mean_i P(y_i = 1) = prevalence on the given training samples.
-
-    The mean predictive rises strictly with c from 0 to 1, so the root is unique;
-    any fixed subsample of the training set estimates c with an error that shrinks
-    with its size.
-    """
+    """The shift c with mean_i P(y_i = 1) = prevalence on the given training samples: unique, since the mean rises strictly
+    with c from 0 to 1. A fixed subsample of the training set estimates it."""
     outcome = np.asarray(targets, dtype=np.float64)
     if not np.all((outcome == 0.0) | (outcome == 1.0)):
         raise ValueError("targets must be 0/1.")
@@ -212,8 +232,8 @@ class BernoulliSites:
     key: bytes = field(init=False, compare=False)
 
     def __post_init__(self) -> None:
-        if not np.all(self.weights[self.training] > 0.0) or not np.all(np.isfinite(self.pull)) or not np.all(np.isfinite(self.intercept)):
-            raise FloatingPointError("a binary model's sites are not finite with positive weights: its linear predictor diverged.")
+        if not all(np.all(np.isfinite(values)) for values in (self.weights, self.pull, self.intercept)):
+            raise FloatingPointError("a binary model's sites are not finite: its linear predictor diverged.")
         # Names the weighted metric and its response for every cache that holds one.
         object.__setattr__(self, "key", hashlib.sha256(self.training.tobytes() + self.weights.tobytes() + self.pull.tobytes()).digest())
 
@@ -221,25 +241,48 @@ class BernoulliSites:
     def at(cls, labels: F64Array, training: BoolArray, mean: F64Array, variance: F64Array) -> "BernoulliSites":
         """The sites at the predictor moments ``mean`` and ``variance`` (n,)."""
         outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, variance))
-        chance, weights, softplus = np.where(training, normal_expectation(_logistic_terms, center, spread), 0.0)
-        pull = outcome - chance + weights * center
-        intercept = outcome * center - softplus - pull * center + 0.5 * weights * (center * center + spread)
+        if not (np.all(np.isfinite(center)) and np.all(np.isfinite(spread))):
+            raise FloatingPointError("a binary model's linear predictor is not finite.")
+        # At the chance of the label a person doesn't have. For a case far above 0 it is the small one, and 1 less the other would be all
+        # rounding beside a weight that is smaller still, so the response pull / weight could be anything.
+        away = np.where(outcome > 0.0, -1.0, 1.0)
+        miss, weights, loss = np.where(training, logistic_expectations(away * center, spread), 0.0)
+        pull = weights * center - away * miss
+        intercept = 0.5 * weights * (center * center + spread) - pull * center - loss
         return cls(outcome, training, weights, pull, intercept)
 
     @classmethod
+    def below(cls, labels: F64Array, training: BoolArray, mean: F64Array, variance: F64Array) -> "BernoulliSites":
+        """The best sites that lie below the log likelihood at every eta, at the predictor moments ``mean`` and ``variance`` (n,)
+        (Jaakkola and Jordan 2000): with xi^2 = m^2 + s,
+
+            log p(y | eta) >= (y - 1/2) eta - omega eta^2 / 2 + a,   omega = tanh(xi / 2) / (2 xi).
+
+        A solve at them ends no lower in L than it began in their own objective, whatever the prior."""
+        outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, variance))
+        xi = np.sqrt(center * center + spread)
+        # tanh(xi / 2) / (2 xi) goes to 1 / 4 at xi = 0.
+        weights = np.divide(np.tanh(0.5 * xi), 2.0 * xi, out=np.full_like(xi, 0.5**2), where=xi > 0.0)
+        intercept = 0.5 * weights * xi * xi - np.logaddexp(0.5 * xi, -0.5 * xi)
+        return cls(outcome, training, *(np.where(training, values, 0.0) for values in (weights, outcome - 0.5, intercept)))
+
+    @classmethod
     def start(cls, labels: F64Array, training: BoolArray | None = None) -> "BernoulliSites":
-        """The sites at the training prevalence p: every weight p (1 - p), so the start is the unweighted Gaussian problem
-        with response logit(p) + (y - p) / (p (1 - p)), where Stage 0's unweighted statistics are exact."""
+        """The bound ``below`` where everybody's risk is the training prevalence p: it touches the log likelihood there, with its slope.
+
+        Every weight is the same, (p - 1/2) / logit p, so the start is the unweighted Gaussian problem with response (y - 1/2) / omega,
+        where Stage 0's unweighted statistics are exact. The likelihood's own curvature there, p (1 - p), bounds nothing: with few cases it is
+        far smaller, a variant that one case alone carries has a z of 1 / sqrt(p) under it, and 1 / (2 p) nats where one yes is
+        worth at most log(1 / p). The first solve, which no earlier one checks, then went to effects without limit."""
         values = np.asarray(labels, dtype=np.float64)
         mask = np.ones(values.shape[0], dtype=bool) if training is None else np.asarray(training, dtype=bool)
         if not np.all((values[mask] == 0.0) | (values[mask] == 1.0)):
             raise ValueError("a binary model's training labels must be 0 or 1.")
-        null = np.full(values.shape[0], float(logit(training_prevalence(values[mask]))))
-        return cls.at(values, mask, null, np.zeros(values.shape[0]))
+        return cls.below(values, mask, np.full(values.shape[0], float(logit(training_prevalence(values[mask])))), np.zeros(values.shape[0]))
 
     @property
     def response(self) -> F64Array:
-        """z_i = b_i / omega_i on the training rows, 0 elsewhere."""
+        """z_i = b_i / omega_i on the training rows, 0 elsewhere, where every training row has weight."""
         return np.divide(self.pull, self.weights, out=np.zeros_like(self.pull), where=self.training)
 
     def constant(self) -> float:
@@ -250,13 +293,17 @@ class BernoulliSites:
         """The sum of the constant's terms' magnitudes, for the objective's rounding bound."""
         return float(np.sum(np.abs(self.intercept) + 0.5 * self.pull * self.response))
 
-    def updated(self, mean: F64Array, variance: F64Array) -> tuple["BernoulliSites", F64Array, float]:
-        """(the sites at these moments, l_i less this site's quadratic there, a bound on what the new sites can gain).
+    def rounding(self) -> float:
+        """The constant's rounding bound: without bound where a row has no weight, as a predictor some 745 from zero leaves none."""
+        if not np.all(self.weights[self.training] > 0.0):
+            return np.inf
+        return (self.labels.shape[0] + 1) * _EPSILON * self.constant_size()
 
-        The new quadratic objective differs from this one in its gradient, g_i = d(b_i - omega_i m_i) in the predictor's
-        mean and d omega_i in its precision. Where q solves this one and its conditional precision is at least the
-        likelihood's, the first gains at most sum_i g_i^2 / (2 omega_i), since X R^-1 X' <= W^-1, and the second at most
-        sum_i (d omega_i / omega_i)^2 omega_i s_i / 4 to second order, by the same inequality."""
+    def updated(self, mean: F64Array, variance: F64Array) -> tuple["BernoulliSites", F64Array, float]:
+        """(the sites at these moments, l_i less this site's quadratic there, a bound on what the new sites can gain). The new
+        objective's gradient differs by g_i = d(b_i - omega_i m_i) in the predictor's mean and d omega_i in its precision. Where q
+        solves this one with at least the likelihood's precision, they gain at most sum_i g_i^2 / (2 omega_i), since X R^-1 X' <=
+        W^-1, and, to second order, sum_i (d omega_i / omega_i)^2 omega_i s_i / 4."""
         rows = self.training
         new = BernoulliSites.at(self.labels, rows, mean, variance)
         center, spread = np.where(rows, mean, 0.0), np.where(rows, variance, 0.0)
@@ -264,6 +311,8 @@ class BernoulliSites:
         slope = new.pull - self.pull - change * center
         correction = new.intercept - self.intercept + (new.pull - self.pull) * center - 0.5 * change * (center * center + spread)
         weights = new.weights[rows]
+        if not np.all(weights > 0.0):
+            return new, correction, np.inf
         pending = float(np.sum(0.5 * slope[rows] ** 2 / weights + 0.25 * change[rows] ** 2 / weights * spread[rows]))
         return new, correction, pending
 
@@ -277,54 +326,138 @@ class BernoulliSites:
         )
 
 
+class _Base(NamedTuple):
+    """Where a step of the sites begins: the solver's own ``state``, the sites it solved with ``remaining`` still to gain, their objective's
+    ``value``, q's predictor moments, and the whole step's sites with L less the quadratic there and their gain (``BernoulliSites.updated``)."""
+
+    state: Any
+    sites: BernoulliSites
+    remaining: float
+    value: float
+    mean: F64Array
+    variance: F64Array
+    proposal: BernoulliSites
+    correction: F64Array
+    gain: float
+
+
 @dataclass
 class SiteAscent:
-    """The site updates of one solve (module docstring), for any solver that can put back an earlier state.
+    """The site updates of one solve (module docstring), for a solver that ends early and can put back an earlier state. ``bound`` is L at
+    the last accepted solution, ``pending`` an estimate of the gain left there, and ``start`` the objective of the sites last returned
+    where their solve begins.
 
-    ``bound`` is L at the last accepted solution and ``pending`` an estimate of the gain left there.
+    **Length.** A step of length t takes q to q', the predictor's mean by d, L up by D and the quadratic of the step's sites by P. In the means and
+    second moments of the effects that quadratic is its linear part at q less |W^1/2 d|^2 / 2 + KL(q' || q), which is never negative: the size of
+    the move. The linear part is t S + u, S what the new sites add to the old ones' and u what the old ones' has left where the solver
+    stopped early; L's is S + u. So L falls short of its own by c = (S + u - D) / (t S + u - P) times that size, and the next length is 1 / c, at most
+    one (a longer one could leave a weight negative). For an exact solver c is how many times as much as the quadratic L bends.
 
-    **The curvature.** Interpolated sites have the fraction t of L's gradient where the step starts, so a step of length
-    t whose quadratic objective ends P higher has slope 2 P / t in L. The parabola with that slope and L's realized rise
-    D bends c = 2 / t - D / P times as much as the sites' quadratic. Its vertex, the next step's length, is 1 / c, at
-    most one (a longer step could leave a weight negative). The full step's quadratic gain, at most the smaller of the
-    new sites' bound (``BernoulliSites.updated``) and P / t^2, is 1 / c of L's own: where L bends less than its sites,
-    as under a wide prior on nearly separated labels, many updates of that size are still to come. c is measured along the
-    last step, and L can bend less in other directions, so ``pending`` can be below what is left."""
+    **A solve's end** (``enough``). The way still to go in the quadratic is at most half the way made where at most a quarter of its gain is
+    left; more sweeps would perfect sites that move next. A solve also ends where what is left is within the tolerance, and where
+    the quadratic is so far above any L that the step overshoots however its solve ends. And it ends where the quadratic rises by more than
+    the new sites' gain t^2 G and the old ones' rest r allow, (t G^1/2 + r^1/2)^2: q was at a saddle of the old one and is leaving, however short
+    the step. Near by L rises that way too, far off it need not, so the sites move along.
+
+    **A step that lowers L** is taken again, shorter. From a base that has more left than a quarter of what the shorter step
+    can gain, no length need raise L: the old sites' quadratic rises there, not L. That base is solved on first.
+
+    **The end.** A whole step gains (P + rest) / t^2 of the quadratic. L's own is 1 / c of that where c < 1, and each step takes only a share of
+    what is left: of two steps in a row, how much less the second still found, D + rest, over the D that the first took. ``rate`` is what one leaves
+    of it. It goes on from a trait's finished solve to its next, whose few steps may not show it. c and the share are measured along one
+    direction, so ``pending`` can be below what is left. Where neither L nor the quadratic moved by more than rounding, nothing more can be found."""
 
     tolerance: float
+    rate: float = 0.0
     bound: float = -np.inf
     pending: float = np.inf
-    _taken: tuple[Any, BernoulliSites, BernoulliSites, F64Array] | None = None
+    start: float = -np.inf
+    _base: _Base | None = None
     _length: float = 1.0
     _curvature: float = 1.0
+    _found: tuple[float, float] | None = None
+    _wanted: float | None = None
+
+    def enough(self, value: float, remaining: float, rounding: float, ceiling: float) -> bool:
+        """Whether a solve at the sites last returned may end, its objective at ``value`` with ``remaining`` still to gain. No L is above ``ceiling``."""
+        if self._base is None or self._wanted is not None:
+            return remaining <= max(self.tolerance if self._wanted is None else self._wanted, rounding)
+        gained = max(value - self.bound, 0.0)
+        return (
+            remaining <= max(0.5**2 * gained, rounding)
+            or (gained + remaining) / self._length**2 <= self.tolerance * self._slowest
+            or gained > 2.0 * max(ceiling - self.bound, self.tolerance)
+            or gained > (self._length * np.sqrt(self._base.gain) + np.sqrt(self._base.remaining)) ** 2 + rounding
+        )
+
+    @property
+    def _slowest(self) -> float:
+        """What a whole step takes, at least, of what is left."""
+        return min(1.0, self._curvature) * (1.0 - self.rate)
 
     def advance(
         self, sites: BernoulliSites, value: float, rounding: float, moments: tuple[F64Array, F64Array], remaining: float,
-        snapshot: Callable[[], Any], restore: Callable[[Any], None],
+        snapshot: Callable[[], Any], restore: Callable[[Any], None], resistance: Callable[[Any], float] | None,
     ) -> BernoulliSites | None:
         """The next sites to solve at, or None at the joint fixed point. The solver is at its solution for ``sites``: the
-        quadratic objective ``value`` with its ``rounding``, ``remaining`` still to gain, and q's predictor ``moments``.
-        L starts at ``bound`` under the sites returned; after an overshoot ``restore`` has put back the state they began at."""
+        quadratic objective ``value`` with its ``rounding``, ``remaining`` still to gain, and q's predictor ``moments``. Where the sites
+        returned begin at an earlier state, ``restore`` has put it back. ``resistance(state)`` is, with the
+        shift h, the mean m and x'Wx = w that each effect had at ``state`` and its move e since, the sum of (h - w m) e - w e^2 / 2: what KL(q || p) and the
+        effects' variances take off u. None for an exact solver, which leaves no u."""
         proposal, correction, gain = sites.updated(*moments)
         bound = value + float(np.sum(correction))
         if not np.isfinite(bound):
             raise FloatingPointError("a binary model's objective is not finite.")
-        predicted, rise = value - self.bound, bound - self.bound
-        if self._taken is not None:
-            self._curvature = 2.0 / self._length - rise / max(predicted, rounding)
-        self.pending = min(gain, max(predicted, 0.0) / self._length**2) / min(1.0, self._curvature) if self._curvature > 0.0 else np.inf
-        if remaining + self.pending <= self.tolerance and rise >= -rounding:
+        base, again = self._base, self._wanted is not None
+        self._wanted = None
+        if base is None or again:
+            # The first solution, or an earlier one solved on: L starts anew.
+            gained, rise, whole = gain, 0.0, gain + remaining
+        else:
+            gained, rise = value - self.bound, bound - self.bound
+            whole = (max(gained, 0.0) + remaining) / self._length**2
+            self._curvature = self._bend(base, moments, gained, rise, rounding, resistance)
+            if rise > 0.0:
+                if self._found is not None:
+                    self.rate = 1.0 - min((self._found[0] - rise - remaining) / self._found[1], 1.0)
+                self._found = rise + remaining, rise
+        settled = max(gained, abs(rise)) + remaining <= rounding < np.inf
+        self.pending = rounding if settled else whole / self._slowest if self._slowest > 0.0 else np.inf
+        if settled or self.pending <= self.tolerance and rise >= -rounding:
             self.bound = bound
             return None
-        self._length = 1.0 / max(1.0, self._curvature)
-        if rise > 0.0:
-            self.bound, self._taken = bound, (snapshot(), sites, proposal, correction)
-        elif self._taken is None or not self._length > _EPSILON:
+        if base is None or again or rise > 0.0:
+            if not again:
+                self._length = 1.0 / max(1.0, self._curvature)
+            if proposal.rounding() > max(self.tolerance, 2.0 * sites.rounding()):
+                # The full step's objective has no digits left for the tolerance. Half of one leaves every weight at least half of what it was.
+                self._length = min(self._length, 0.5)
+            self.bound = self.start = bound
+            self._base = _Base(snapshot(), sites, remaining, value, *moments, proposal, correction, gain)
+            return sites.toward(proposal, correction, self._length)
+        self._length, self._found = min(1.0 / max(1.0, self._curvature), 0.5 * self._length), None
+        if not self._length > _EPSILON:
             raise FloatingPointError("no length of a binary model's site update raises its objective.")
-        else:
-            restore(self._taken[0])
-        _state, base, proposal, correction = self._taken
-        return base.toward(proposal, correction, self._length)
+        restore(base.state)
+        wanted = 0.5**2 * self._length**2 * whole
+        if base.remaining > max(wanted, rounding):
+            self._wanted, self.start = wanted, base.value
+            return base.sites
+        self.start = self.bound
+        return base.sites.toward(base.proposal, base.correction, self._length)
+
+    def _bend(
+        self, base: _Base, moments: tuple[F64Array, F64Array], gained: float, rise: float, rounding: float, resistance: Callable[[Any], float] | None,
+    ) -> float:
+        """c of the step just solved."""
+        moved, spread = moments[0] - base.mean, moments[1] - base.variance
+        change = base.proposal.weights - base.sites.weights
+        added = float((base.proposal.pull - base.sites.pull - change * base.mean) @ moved - 0.5 * change @ spread)
+        left = 0.0 if resistance is None else float((base.sites.pull - base.sites.weights * base.mean) @ moved) - resistance(base.state)
+        size = self._length * added + left - gained
+        if size > rounding:
+            return (added + left - rise) / size
+        return 1.0 if rise > 0.0 else 2.0 / self._length
 
 
 class GaussianStep(NamedTuple):
@@ -343,9 +476,9 @@ def bernoulli_ascent(step: Callable[[BernoulliSites], GaussianStep], sites: Bern
     ascent = SiteAscent(tolerance)
     while True:
         state = step(sites)
-        rounding = state.rounding + (sites.labels.shape[0] + 1) * _EPSILON * sites.constant_size()
+        rounding = state.rounding + sites.rounding()
         following = ascent.advance(
-            sites, state.value + sites.constant(), rounding, (state.mean, state.variance), 0.0, lambda: None, lambda _state: None,
+            sites, state.value + sites.constant(), rounding, (state.mean, state.variance), 0.0, lambda: None, lambda _state: None, None,
         )
         if following is None:
             return sites, state, ascent
@@ -375,6 +508,10 @@ def fit_binary_covariates(covariates: F64Array, labels: F64Array, tolerance: flo
     return state, ascent
 
 
+LARGEST_LOG_ODDS = math.log(1.0 / _EPSILON)
+"""An effect on the log odds that decides an outcome as surely as any larger one: 1 - sigmoid of it is float64's resolution of 1."""
+
+
 def training_prevalence(labels: F64Array) -> float:
     prevalence = float(np.mean(np.asarray(labels, dtype=np.float64)))
     if not 0.0 < prevalence < 1.0:
@@ -384,13 +521,14 @@ def training_prevalence(labels: F64Array) -> float:
 
 @dataclass(frozen=True)
 class BinaryComponent:
-    """One component of a binary model's mixture in its own metric W (its final sites). Given effects b the covariates'
-    mean is ``anchor`` - ``loading`` b, (C'WC)^+ C'W z less (C'WC)^+ C'W X b, with ``covariance`` (C'WC)^+; ``alpha`` is
-    that mean at the component's own effects, and the predictor moments are on the training rows, with their labels."""
+    """One component of a binary model's mixture in its own metric W, the ``weights`` of the people at its final sites. Given effects b
+    the covariates' mean is ``anchor`` - (C'WC)^+ C'W X b, with ``anchor`` (C'WC)^+ C'W z and ``covariance`` (C'WC)^+; ``alpha`` is
+    that mean at the component's own effects, and the predictor moments are on the training rows, with their labels. Nothing here is as
+    long as the records."""
 
     alpha: F64Array
     anchor: F64Array
-    loading: F64Array
+    weights: F64Array
     covariance: F64Array
     predictor_mean: F64Array
     predictor_variance: F64Array
@@ -400,8 +538,8 @@ class BinaryComponent:
 def mixture_covariates(
     components: Sequence[BinaryComponent], weights: F64Array, chosen: I64Array, loaded: F64Array,
 ) -> tuple[F64Array, F64Array, F64Array, float]:
-    """A binary mixture's covariate terms and predictive shift: alpha's mean, each draw's anchor_c - loading_c b for the
-    component c = ``chosen[k]`` it came from (``loaded[:, k]`` = loading_c b), the within-component covariance's mean
+    """A binary mixture's covariate terms and predictive shift: alpha's mean, each draw's anchor_c - ``loaded[:, k]`` for the
+    component c = ``chosen[k]`` it came from (``loaded[:, k]`` = (C'WC)^+ C'W X b in its metric), the within-component covariance's mean
     (the spread between components is the draws'), and the intercept shift that puts the mean predictive over the
     training rows at their prevalence under the mixture's predictor moments."""
 

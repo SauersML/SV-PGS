@@ -1,331 +1,138 @@
-"""Stage 0's kept training codes (``sv_pgs.training_codes``): kept from Stage 0's own tiles, they are the store's codes
-bit for bit, Stage 2's reads (the block source's tiles, the devices' resident codes, the far field's columns) take them
-without reading the store, a read whose codes are evicted takes the blocks left from the store, and a fit is the fit
-without them, bit for bit."""
+"""A fit's genotypes (``sv_pgs.training_codes``): the store's codes, read once, from which every step of the fit takes
+its own, on the host and on a device."""
 from __future__ import annotations
 
-import json
+import gc
 import threading
-from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from sv_pgs import training_codes
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.memory_broker import HOST, memory_scope
-from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
-from sv_pgs.training_codes import CodeTee, TrainingCodes
-from tests.budgets import cpu_budget, cuda_budget, pin_route
+from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.training_codes import TrainingCodes, held_bytes
+from tests.budgets import cpu_budget, cuda_budget
+from tests.stores import BLOCK_CAP, TRAINING, all_codes, trait_request, trait_store, write_store
 from tests.test_dosage_store import _two_half_dosage
-from tests.stores import BLOCK_CAP, TRAINING, trait_request, trait_store, write_store
-from tests.test_store_block_source import BLOCK_ROWS, FLOAT64_ROUNDING, WORKSPACE_BYTES, _bits, _budget
+from tests.test_store_block_source import BLOCK_ROWS, WORKSPACE_BYTES, _bits, _budget
 
 cupy = _try_import_cupy()
-# Stage 0's tiles in these tests: a few consecutive candidates each, so a block's rows span several tiles.
-TILE_ROWS = 64
 
 
-def _saved(path: Path) -> tuple[dict, dict[str, np.ndarray]]:
-    """A saved model's metadata (less its arrays file's hash: the zip archive stamps each entry's write time) and
-    arrays."""
-    from sv_pgs.artifact import _ARRAYS, _METADATA
-
-    metadata = json.loads((path / _METADATA).read_text())
-    metadata.pop("arrays_sha256")
-    with np.load(path / _ARRAYS) as archive:
-        return metadata, {name: archive[name] for name in archive.files}
-
-
-def _models(work_dir: Path) -> dict[str, tuple[dict, dict[str, np.ndarray]]]:
-    """Each finished model kept under ``work_dir`` by its folder's name, with its values and arrays."""
-    found = {}
-    for path in sorted((work_dir / "restart" / "models").glob("*/model.npz")):
-        with np.load(path) as archive:
-            found[path.parent.name] = (json.loads(str(archive["fit"])), {name: archive[name] for name in archive.files if name != "fit"})
-    return found
-
-
-def _same(left: dict[str, np.ndarray], right: dict[str, np.ndarray]) -> None:
-    assert sorted(left) == sorted(right)
-    for name in left:
-        np.testing.assert_array_equal(left[name], right[name], err_msg=name)
-
-
-def _signed(codes: np.ndarray) -> np.ndarray:
-    """The host's signed codes of store codes: the int8 view less SIGNED_CODE_OFFSET, two's complement."""
-    out = np.empty(codes.shape, dtype=np.int8)
-    np.subtract(np.ascontiguousarray(codes).view(np.int8), np.int8(SIGNED_CODE_OFFSET), out=out)
-    return out
-
-
-def _kept(store: DosageStore, columns: np.ndarray, chromosomes: int | None = None) -> TrainingCodes:
-    """Every store record's codes on ``columns``, kept as Stage 0's pass keeps them: tile by tile, each tile every sample
-    of a few consecutive candidates of one chromosome (``chromosomes``: only the first so many)."""
-    codes = TrainingCodes(np.arange(store.n_variants, dtype=np.int64), np.asarray(columns, dtype=np.int64))
-    bounds = np.asarray(store.chromosome_starts, dtype=np.int64)
-    for chromosome in range(len(bounds) - 1 if chromosomes is None else chromosomes):
-        for start in range(int(bounds[chromosome]), int(bounds[chromosome + 1]), TILE_ROWS):
-            stop = min(start + TILE_ROWS, int(bounds[chromosome + 1]))
-            codes.capture(np.arange(start, stop, dtype=np.int64), store.read_codes(start, stop))
-    return codes
-
-
-def _source(
-    store: DosageStore, device_kind: str, sample_indices: np.ndarray | None, codes: TrainingCodes | None, code_cache: CodeCache | None = None,
-) -> StoreGenotypeBlockSource:
-    """``test_store_block_source``'s blocks (gapped rows, one ending a chromosome) on ``sample_indices``, reading from
-    ``codes`` where given, and keeping each block's codes as a restart unit of ``code_cache`` where given."""
-    rows = np.concatenate(BLOCK_ROWS)
-    values = _signed(store.read_codes(0, store.n_variants))[rows].astype(np.float64)
-    if sample_indices is not None:
-        values = values[:, sample_indices]
-    indices = np.split(np.arange(rows.shape[0]), np.cumsum([block.shape[0] for block in BLOCK_ROWS])[:-1])
-    return StoreGenotypeBlockSource(
-        store, BLOCK_ROWS, indices, values.mean(axis=1), values.std(axis=1), _budget(device_kind), WORKSPACE_BYTES, sample_indices,
-        code_cache=code_cache, codes=codes,
-    )
-
-
-def _products(source: StoreGenotypeBlockSource, seed: int) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Each block's rmatmat and matmat of one read, as bits."""
-    xp = source.array_module
-    generator = np.random.default_rng(seed)
-    left = xp.asarray(generator.standard_normal((source.sample_count, 3)))
-    found = []
-    for _block_index, tile in source.iter_tiles():
-        right = xp.asarray(generator.standard_normal((tile.variant_count, 2)))
-        found.append((_bits(tile.rmatmat(left)), _bits(tile.matmat(right))))
-    return found
-
-
-def _identical(found: list[tuple[np.ndarray, np.ndarray]], expected: list[tuple[np.ndarray, np.ndarray]]) -> bool:
-    return len(found) == len(expected) and all(
-        np.array_equal(left, right) for pair, other in zip(found, expected) for left, right in zip(pair, other)
-    )
-
-
-def _no_read(*_arguments, **_keywords):
-    raise AssertionError("a read from the kept codes touched the store")
-
-
-def test_a_kept_code_is_the_signed_code_the_reads_make_and_undoes_to_the_store_s() -> None:
-    """Every one of the 256 codes is kept as the host's subtraction (and the device's gather) narrows it, two's
-    complement, and ``unsigned`` gives the store's own code back; a column subset keeps its columns in order."""
-    tile = np.arange(256, dtype=np.uint8).reshape(4, 64)
-    codes = TrainingCodes(np.array([2, 3, 5, 9], dtype=np.int64), np.arange(64, dtype=np.int64))
-    codes.capture(np.array([2, 3, 5, 9], dtype=np.int64), tile)
-    assert codes.off is None and np.array_equal(codes.codes, _signed(tile))
-    np.testing.assert_array_equal(codes.unsigned(np.array([2, 3, 5, 9])), tile)
-    np.testing.assert_array_equal(codes.unsigned(np.array([5])), tile[2:3])
-    columns = np.array([0, 7, 8, 63], dtype=np.int64)
-    subset = TrainingCodes(np.array([2, 3, 5, 9], dtype=np.int64), columns)
-    subset.capture(np.array([2, 3], dtype=np.int64), tile[:2])
-    subset.capture(np.array([5, 9], dtype=np.int64), tile[2:])
-    np.testing.assert_array_equal(subset.unsigned(np.array([2, 3, 5, 9])), tile[:, columns])
-    # A row that is no candidate, or one no tile filled, is not served.
-    assert subset.positions(np.array([4])) is None and subset.unsigned(np.array([10])) is None
-    unfilled = TrainingCodes(np.array([2, 3, 5, 9], dtype=np.int64), columns)
-    unfilled.capture(np.array([2, 3], dtype=np.int64), tile[:2])
-    assert unfilled.positions(np.array([2, 3])) is not None and unfilled.positions(np.array([3, 5])) is None
-
-
-def test_a_tile_the_codes_cannot_take_turns_them_off_and_never_fails_stage0(capsys: pytest.CaptureFixture[str]) -> None:
-    codes = TrainingCodes(np.arange(10, dtype=np.int64), np.arange(4, dtype=np.int64))
-    codes.capture(np.array([3, 7], dtype=np.int64), np.zeros((2, 8), dtype=np.uint8))
-    assert codes.off is not None and codes.positions(np.array([3])) is None
-    assert "training codes: off: a Stage 0 tile could not be kept" in capsys.readouterr().err
-
-
-def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_codes(tmp_path: Path) -> None:
-    """Stage 0 read through ``CodeTee`` is Stage 0 read from the store (its statistics and LD Grams bit for bit), and
-    the codes then hold every candidate's codes on the training samples, gapped candidates included."""
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    training = np.arange(0, TRAINING, dtype=np.int64)
-    covariates = np.column_stack([np.ones(TRAINING), covariate[training]])
-    # Gapped candidates: every seventh record left out.
-    candidates = np.flatnonzero(np.arange(store.n_variants) % 7 != 3).astype(np.int64)
-    codes = TrainingCodes(candidates, training)
-    tee = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, covariates, targets[training, None], cpu_budget(), BLOCK_CAP, tmp_path / "tee",
-    )
-    plain = compute_genotype_statistics(
-        DosageStoreTileSource(store, candidates), training, covariates, targets[training, None], cpu_budget(), BLOCK_CAP, tmp_path / "plain",
-    )
-    for name in ("active_rows", "means", "scales", "block_of_reduced", "covariate_target", "target_gram"):
-        np.testing.assert_array_equal(getattr(tee, name), getattr(plain, name), err_msg=name)
-    np.testing.assert_array_equal(tee.tie_map.kept_indices, plain.tie_map.kept_indices)
-    assert tee.ld.block_count == plain.ld.block_count
-    for block in range(plain.ld.block_count):
-        np.testing.assert_array_equal(tee.ld.read_gram(block), plain.ld.read_gram(block))
-    assert codes.off is None and bool(np.all(codes.filled))
-    np.testing.assert_array_equal(codes.positions(candidates), np.arange(candidates.shape[0]))
-    np.testing.assert_array_equal(codes.unsigned(candidates), store.read_codes(0, store.n_variants)[candidates][:, training])
-
-
-@pytest.mark.parametrize("codec", ["raw", "zstd"])
-@pytest.mark.parametrize("selected", [False, True])
-def test_host_tiles_from_kept_codes_are_the_store_s_tiles_and_read_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codec: str, selected: bool) -> None:
-    """On the host every read's tiles are the kept codes themselves, neither read from the store nor copied, and each block's
-    products are a store read's bit for bit, on every sample or on a training subset."""
-    write_store(tmp_path / "store", _two_half_dosage(), codec)
-    store = DosageStore.open(tmp_path / "store")
-    sample_indices = np.arange(0, store.n_samples, 2, dtype=np.int64) if selected else None
-    streamed = _products(_source(store, "cpu", sample_indices, None), 3)
-    columns = np.arange(store.n_samples, dtype=np.int64) if sample_indices is None else sample_indices
-    source = _source(store, "cpu", sample_indices, _kept(store, columns))
-    monkeypatch.setattr(store, "read_codes", _no_read)
-    monkeypatch.setattr(TrainingCodes, "copy_rows", _no_read)
-    for _read in range(2):
-        assert _identical(_products(source, 3), streamed)
-    store.close()
-
-
-def test_a_read_on_the_host_holds_the_codes_to_its_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """The codes are a cache of the host ledger: a read's tiles are views of them, so they stay until it ends, finished or given up,
-    and evicted after it, later reads are the store's with every product unchanged."""
+@pytest.fixture
+def store(tmp_path: Path):
     write_store(tmp_path / "store", _two_half_dosage(), "zstd")
-    store = DosageStore.open(tmp_path / "store")
-    streamed = _products(_source(store, "cpu", None, None), 4)
-    with memory_scope(_budget("cpu")) as broker:
-        codes = _kept(store, np.arange(store.n_samples, dtype=np.int64))
-        source = _source(store, "cpu", None, codes)
-        generator = np.random.default_rng(4)
-        left = generator.standard_normal((source.sample_count, 3))
-        found = []
-        for block_index, tile in source.iter_tiles():
-            right = generator.standard_normal((tile.variant_count, 2))
-            found.append((_bits(tile.rmatmat(left)), _bits(tile.matmat(right))))
-            assert broker.evict_idle(HOST) == 0 and codes.off is None
-        assert _identical(found, streamed)
-        given_up = source.iter_tiles()
-        next(given_up)
-        assert broker.evict_idle(HOST) == 0
-        given_up.close()
-        assert broker.evict_idle(HOST) == 1 and codes.off is not None
-        assert _identical(_products(source, 4), streamed)
-    assert capsys.readouterr().err.count("training codes: off: the ledger evicted them") == 1
+    with DosageStore.open(tmp_path / "store") as opened:
+        yield opened
+
+
+def _source(codes: TrainingCodes, device_kind: str) -> StoreGenotypeBlockSource:
+    """``test_store_block_source``'s blocks (gapped rows, one ending a chromosome) on ``codes``."""
+    rows = np.concatenate(BLOCK_ROWS)
+    values = codes.signed(codes.positions(rows)).astype(np.float64)
+    indices = np.split(np.arange(rows.shape[0]), np.cumsum([block.shape[0] for block in BLOCK_ROWS])[:-1])
+    return StoreGenotypeBlockSource(codes, BLOCK_ROWS, indices, values.mean(axis=1), values.std(axis=1), _budget(device_kind), WORKSPACE_BYTES)
+
+
+@pytest.mark.parametrize("run", [3, 64])
+def test_the_codes_are_the_store_s_and_each_is_read_once(store: DosageStore, monkeypatch: pytest.MonkeyPatch, run: int) -> None:
+    """For gapped records and people, in one piece and in several."""
+    monkeypatch.setattr(training_codes, "DEFAULT_INNER_CHUNK_ROWS", run)
+    candidates, people = np.flatnonzero(np.arange(store.n_variants) % 7 != 3), np.arange(1, store.n_samples, 3)
+    asked: list[np.ndarray] = []
+    read = training_codes.StoreRowReader.read
+    monkeypatch.setattr(training_codes.StoreRowReader, "read", lambda reader, rows: asked.append(rows) or read(reader, rows))
+    codes = TrainingCodes(store, candidates, people)
+    np.testing.assert_array_equal(np.concatenate(asked), candidates)
+    expected = store.read_codes(0, store.n_variants)[candidates][:, people].astype(np.int64) - 127
+    np.testing.assert_array_equal(codes.signed(np.arange(candidates.size)), expected)
+    np.testing.assert_array_equal(codes.positions(candidates[[2, 5, 6]]), [2, 5, 6])
+    for other in (3, store.n_variants + 1):
+        with pytest.raises(ValueError, match="none of the fit's candidates"):
+            codes.positions(np.array([0, other]))
+
+
+@pytest.mark.parametrize("chosen", [[], [1, 1], [2, 0], [-1], [10**6]])
+def test_ambiguous_or_invalid_people_and_records_are_refused(store: DosageStore, chosen: list[int]) -> None:
+    for candidates, people, name in ((np.arange(3), chosen, "columns"), (chosen, np.arange(3), "candidates")):
+        with pytest.raises(ValueError, match=f"{name} must be ascending"):
+            TrainingCodes(store, np.asarray(candidates, dtype=np.int64), np.asarray(people, dtype=np.int64))
+
+
+def test_the_ledger_holds_what_the_codes_take_and_refuses_what_it_has_no_room_for(store: DosageStore) -> None:
+    with memory_scope(cpu_budget(1 << 30)) as broker:
+        codes = all_codes(store)
+        gc.collect()
+        assert broker.held(HOST) == codes.nbytes
+        room = broker.reserve(HOST, broker.remaining(HOST) - codes.nbytes // 2, "something else")
+        with pytest.raises(MemoryError, match="needs"):
+            all_codes(store)
+        room.release()
+        del codes
+        gc.collect()
+        assert broker.held(HOST) == 0
+
+
+def test_some_groups_of_records_say_how_large_the_codes_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """All of them where there are few, else evenly spread ones, less than half of the records here. Either way the codes come in several pieces."""
+    store, *_trait = trait_store(tmp_path / "store", 7, counts=(6_000, 5_000))
+    codes, asked = all_codes(store), []
+    np.testing.assert_array_equal(codes.signed(np.arange(11_000)[::97]), store.read_codes(0, 11_000)[::97].astype(np.int64) - 127)
+    assert held_bytes(store, codes.candidates, codes.columns) == pytest.approx(codes.nbytes, rel=0.02)
+    read = training_codes.StoreRowReader.read
+    monkeypatch.setattr(training_codes, "DEFAULT_INNER_CHUNK_ROWS", 8)
+    monkeypatch.setattr(training_codes.StoreRowReader, "read", lambda reader, rows: asked.append(rows.size) or read(reader, rows))
+    assert held_bytes(store, codes.candidates, codes.columns) == pytest.approx(codes.nbytes, rel=0.1)
+    assert len(asked) > 1 and sum(asked) < 11_000 / 2
     store.close()
 
 
-def test_codes_that_are_not_the_source_s_are_never_read(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Codes of other samples serve no source; codes that hold only some of a source's records (a Stage 0 that read
-    only part of the store) serve none of its reads, which are the store's."""
-    write_store(tmp_path / "store", _two_half_dosage(), "raw")
-    store = DosageStore.open(tmp_path / "store")
-    selected = np.arange(0, store.n_samples, 2, dtype=np.int64)
-    streamed = _products(_source(store, "cpu", selected, None), 5)
-    other = _source(store, "cpu", selected, _kept(store, selected + 1))
-    assert other._codes is None and _identical(_products(other, 5), streamed)
-    partial = _source(store, "cpu", selected, _kept(store, selected, chromosomes=1))
-    assert _identical(_products(partial, 5), streamed) and partial._codes is None
-    assert "training codes: Stage 0's pass did not keep every block's records; Stage 2 reads the store" in capsys.readouterr().err
-    store.close()
-
-
-def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``far_field_scale`` given the kept codes reads no record from the store and measures the same scale, error and
-    pairs, bit for bit."""
-    from sv_pgs.gram_space import far_field_scale
+def test_a_fit_reads_the_store_before_stage_0_and_never_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also one taken up again after Stage 0, which is the fit it would have been."""
+    from sv_pgs import dosage_store, fit_model, stage2_wiring
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    training = np.arange(TRAINING, dtype=np.int64)
-    covariates = np.column_stack([np.ones(TRAINING), covariate[training]])
-    candidates = np.arange(store.n_variants, dtype=np.int64)
-    codes = TrainingCodes(candidates, training)
-    statistics = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, covariates, targets[training, None], cpu_budget(), BLOCK_CAP, tmp_path / "ld",
-    )
-    ld = statistics.ld
-    starts = np.asarray(ld.block_boundaries, dtype=np.int64)
-    linked = np.array([ld.has_adjacent(block + 1) for block in range(ld.block_count - 1)], dtype=bool)
-    plain = far_field_scale(store, training, covariates, statistics, starts, linked, 16, 3)
-    monkeypatch.setattr(store, "read_codes", _no_read)
-    assert far_field_scale(store, training, covariates, statistics, starts, linked, 16, 3, codes=codes) == plain
-    assert plain[2] > 0
-
-
-@pytest.mark.parametrize("route", ["samples", "gram"])
-def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
-    """A fit with the codes kept is bit for bit the fit on a machine without room for them: every oracle
-    call's ELBO, noise and hyperparameters, the finished model it keeps and its saved model. And with them
-    kept, nothing after Stage 0 reads the store in the group's fit (the block source's reads, the far field's columns),
-    where without them both read it."""
-    from sv_pgs import dosage_store, fit_model, full_data_fit, stage2_wiring
-    from sv_pgs.artifact import save_model
-
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    pin_route(monkeypatch, route)
     monkeypatch.setattr(fit_model, "DRAW_COUNT", 16)
     training = np.arange(store.n_samples) < store.n_samples * 4 // 5
-    # The phase of the group's fit each store read was made in.
-    phase = ["stage0"]
-    reads: list[str] = []
-    read_codes = dosage_store.DosageStore.read_codes
+    read_codes, stage0, group_fit, engine = dosage_store.DosageStore.read_codes, stage2_wiring._stage0, stage2_wiring._fit_group, stage2_wiring.fit_empirical_bayes
+    phase, reads = ["before"], []
 
     def counted(self, *arguments, **keywords):
         reads.append(phase[0])
         return read_codes(self, *arguments, **keywords)
 
-    monkeypatch.setattr(dosage_store.DosageStore, "read_codes", counted)
-    statistics_of = stage2_wiring.compute_genotype_statistics
-    group_fit = stage2_wiring._fit_group
+    def begun(*arguments, **keywords):
+        phase[0] = "fit"
+        return stage0(*arguments, **keywords)
 
-    def stage0(*arguments, **keywords):
-        found = statistics_of(*arguments, **keywords)
-        phase[0] = "stage2"
-        return found
-
-    def fit_group(*arguments, **keywords):
-        phase[0] = "stage0"
+    def fitted(*arguments, **keywords):
+        phase[0] = "before"
         try:
             return group_fit(*arguments, **keywords)
         finally:
             phase[0] = "after"
 
-    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", stage0)
-    monkeypatch.setattr(stage2_wiring, "_fit_group", fit_group)
-    trajectory: list[list[np.ndarray]] = []
-    call = full_data_fit._FullDataMeanField.__call__
+    monkeypatch.setattr(dosage_store.DosageStore, "read_codes", counted)
+    monkeypatch.setattr(stage2_wiring, "_stage0", begun)
+    monkeypatch.setattr(stage2_wiring, "_fit_group", fitted)
 
-    def traced(self, hyperparameters):
-        points = call(self, hyperparameters)
-        trajectory.append([np.array(self.elbo, copy=True), np.array(self.noise, copy=True)] + [
-            np.array(values, copy=True) for hyper in hyperparameters for values in (hyper.coefficients, hyper.log_smoothing)
-        ])
-        return points
+    def fit(name: str):
+        return fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / f"{name} work", seed=5, restart_dir=tmp_path / name))
 
-    monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", traced)
-
-    def no_room(*_arguments: object) -> TrainingCodes:
-        raise MemoryError("no room")
-
-    def fitted(name: str, codes: Callable[..., TrainingCodes]):
-        monkeypatch.setattr(stage2_wiring, "TrainingCodes", codes)
-        trajectory.clear()
-        reads.clear()
-        model = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / name, seed=5))
-        save_model(tmp_path / f"{name}_model", model)
-        return list(trajectory), _models(tmp_path / name), _saved(tmp_path / f"{name}_model"), "stage2" in reads
-
-    plain = fitted("plain", no_room)
-    assert plain[3]
-    kept = fitted("kept", TrainingCodes)
-    assert not kept[3]
-    assert len(kept[0]) == len(plain[0]) >= 2
-    for kept_call, plain_call in zip(kept[0], plain[0]):
-        assert len(kept_call) == len(plain_call)
-        for left, right in zip(kept_call, plain_call):
-            np.testing.assert_array_equal(left, right)
-    assert plain[1] and sorted(kept[1]) == sorted(plain[1])
-    for path, (metadata, arrays) in plain[1].items():
-        assert kept[1][path][0] == metadata
-        _same(kept[1][path][1], arrays)
-    assert kept[2][0] == plain[2][0]
-    _same(kept[2][1], plain[2][1])
+    whole = fit("whole")
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", lambda *arguments, **keywords: (_ for _ in ()).throw(InterruptedError))
+    with pytest.raises(InterruptedError):
+        fit("stopped")
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", engine)
+    again = fit("stopped")
+    assert reads.count("before") >= 3 and "fit" not in reads
+    np.testing.assert_array_equal(again.scoring[0].coefficients, whole.scoring[0].coefficients)
+    np.testing.assert_array_equal(again.scoring[0].alpha, whole.scoring[0].alpha)
 
 
 def test_the_sharded_fill_runs_every_device_s_read_at_once_on_its_own_thread() -> None:
@@ -358,114 +165,40 @@ def test_the_sharded_fill_runs_every_device_s_read_at_once_on_its_own_thread() -
         sharded([Shard(True), Shard(True, RuntimeError("device 1"))]).fill()
 
 
-def test_without_a_device_fill_reads_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """On the host, which holds no resident codes, ``fill`` reads nothing and says so."""
-    write_store(tmp_path / "store", _two_half_dosage(), "raw")
-    store = DosageStore.open(tmp_path / "store")
-    source = _source(store, "cpu", None, None)
-    monkeypatch.setattr(store, "read_codes", _no_read)
-    assert not source.fill() and not source.resident_complete
-    store.close()
+def test_without_a_device_fill_does_nothing(store: DosageStore) -> None:
+    source = _source(all_codes(store), "cpu")
+    assert not source.fill() and source.packed is None
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
-@pytest.mark.parametrize("codec", ["raw", "zstd"])
-@pytest.mark.parametrize("selected", [False, True])
-def test_cuda_resident_codes_filled_from_kept_codes_are_the_store_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codec: str, selected: bool) -> None:
-    """``fill`` from the kept codes reads nothing from the store and leaves the device's resident codes byte for byte
-    the store read's (padding included), so every later read's products are the same bits."""
-    write_store(tmp_path / "store", _two_half_dosage(), codec)
-    store = DosageStore.open(tmp_path / "store")
-    sample_indices = np.arange(0, store.n_samples, 2, dtype=np.int64) if selected else None
-    from_store = _source(store, "cuda", sample_indices, None)
-    assert from_store.fill() and from_store.resident_complete
-    expected = _products(from_store, 6)
-    columns = np.arange(store.n_samples, dtype=np.int64) if sample_indices is None else sample_indices
-    source = _source(store, "cuda", sample_indices, _kept(store, columns))
-    monkeypatch.setattr(store, "read_codes", _no_read)
-    assert source.fill() and source.resident_complete
-    for kept, read in zip(source._resident, from_store._resident, strict=True):
-        assert np.array_equal(cupy.asnumpy(kept), cupy.asnumpy(read))
-    assert _identical(_products(source, 6), expected)
-    store.close()
+@pytest.mark.cuda
+def test_cuda_resident_codes_are_the_fit_s(store: DosageStore) -> None:
+    """``fill`` leaves every block's codes on the device in the bytes its ledger was asked for, and a later read's tiles have them all, the
+    fractions too, with the padding cleared."""
+    codes = TrainingCodes(store, np.arange(store.n_variants), np.arange(0, store.n_samples, 2))
+    source = _source(codes, "cuda")
+    assert source.fill() and source.packed.held == source.packed.nbytes == sum(piece.room.nbytes for piece in source.packed._pieces)
+    assert codes.fractions[np.concatenate(BLOCK_ROWS)].any()
+    for rows, (_block, tile) in zip(BLOCK_ROWS, source.iter_tiles(), strict=True):
+        found = cupy.asnumpy(tile.aligned_codes)
+        np.testing.assert_array_equal(found[: rows.shape[0], : codes.people], codes.signed(rows))
+        assert not found[rows.shape[0] :].any() and not found[:, codes.people :].any()
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
-def test_cuda_codes_evicted_mid_fill_leave_the_blocks_left_to_the_store(tmp_path: Path) -> None:
-    """On a device too, codes evicted between two blocks of the fill leave the blocks left to the store: the resident
-    set is still filled whole, and the image of a later read is the store-filled set's."""
-    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
-    store = DosageStore.open(tmp_path / "store")
-    rng = np.random.default_rng(7)
-    rights = [cupy.asarray(rng.standard_normal((block.shape[0], 2))) for block in BLOCK_ROWS]
-
-    def image(source: StoreGenotypeBlockSource, evict=None) -> np.ndarray:
-        total = cupy.zeros((source.sample_count, 2))
-        for block_index, tile in source.iter_tiles():
-            tile.accumulate_matmat(rights[block_index], total, FLOAT64_ROUNDING)
-            if block_index == 0 and evict is not None:
-                evict()
-        return cupy.asnumpy(total)
-
-    expected = image(_source(store, "cuda", None, None))
-    with memory_scope(_budget("cuda")) as broker:
-        codes = _kept(store, np.arange(store.n_samples, dtype=np.int64))
-        source = _source(store, "cuda", None, codes)
-        first = image(source, lambda: broker.evict_idle(HOST))
-        assert codes.off is not None and source.resident_complete
-    assert np.array_equal(_bits(first), _bits(expected))
-    assert np.array_equal(_bits(image(source)), _bits(expected))
-    store.close()
-
-
-@pytest.mark.skipif(cupy is None or cupy.cuda.runtime.getDeviceCount() < 2, reason="needs two CUDA devices")
-def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """On two devices, ``stage2_source`` from the kept codes and its ``fill`` leave every shard's resident codes whole
-    without a read of the store, and every block's products are the store-read source's."""
+@pytest.mark.cuda(2)
+def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path) -> None:
+    """On two devices every block's products are those of the one device."""
     from sv_pgs.stage2_wiring import stage2_source
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     training = np.arange(TRAINING, dtype=np.int64)
-    candidates = np.arange(store.n_variants, dtype=np.int64)
-    codes = TrainingCodes(candidates, training)
+    codes = TrainingCodes(store, np.arange(store.n_variants), training)
     statistics = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, np.column_stack([np.ones(TRAINING), covariate[training]]), targets[training, None],
+        DosageStoreTileSource(store, codes.candidates), training, np.column_stack([np.ones(TRAINING), covariate[training]]), targets[training, None],
         cpu_budget(), BLOCK_CAP, tmp_path / "ld",
     )
-    budget = cuda_budget(1 << 33, 1 << 33, host_bytes=1 << 31)
-    from_store = stage2_source(store, statistics, budget, WORKSPACE_BYTES, training)
-    assert from_store.fill()
-    generator = np.random.default_rng(8)
-    right = generator.standard_normal((from_store.variant_count, 2))
-    expected = [cupy.asnumpy(tile.matmat(cupy.asarray(right[start:stop]))) for start, stop, tile in from_store.blocks()]
-    source = stage2_source(store, statistics, budget, WORKSPACE_BYTES, training, codes)
-    monkeypatch.setattr(store, "read_codes", _no_read)
-    assert source.fill()
-    found = [cupy.asnumpy(tile.matmat(cupy.asarray(right[start:stop]))) for start, stop, tile in source.blocks()]
-    for left, read in zip(found, expected, strict=True):
-        assert np.array_equal(_bits(left), _bits(read))
-
-
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
-def test_cuda_a_fresh_fill_keeps_its_restart_units_from_the_kept_codes_and_a_restart_fills_from_them(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """One path for a device's codes: a fresh fit's fill takes them from Stage 0's kept codes and keeps each block as its
-    restart unit (``_iter_prepared``), with no store read; a restarted fit, whose Stage 0 is its unit's and keeps no codes,
-    fills from those units, again with no store read; and both resident sets are a store fill's, byte for byte."""
-    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
-    store = DosageStore.open(tmp_path / "store")
-    from_store = _source(store, "cuda", None, None)
-    assert from_store.fill()
-    cache = CodeCache(tmp_path / "codes", "store-digest")
-    codes = _kept(store, np.arange(store.n_samples, dtype=np.int64))
-    # ``_source`` reads the store itself, for the means: both sources are made before no read is allowed.
-    fresh, restarted = _source(store, "cuda", None, codes, cache), _source(store, "cuda", None, None, cache)
-    monkeypatch.setattr(store, "read_codes", _no_read)
-    assert fresh.fill() and fresh._origin == "stage0"
-    assert len(list(cache.folder.iterdir())) == len(BLOCK_ROWS)
-    assert restarted.fill() and restarted._origin == "units"
-    for source in (fresh, restarted):
-        for held, read in zip(source._resident, from_store._resident, strict=True):
-            assert np.array_equal(cupy.asnumpy(held), cupy.asnumpy(read))
-    store.close()
+    one, two = (stage2_source(codes, statistics, budget, WORKSPACE_BYTES) for budget in (cuda_budget(1 << 33, host_bytes=1 << 31), cuda_budget(1 << 33, 1 << 33, host_bytes=1 << 31)))
+    assert two.fill()
+    right = np.random.default_rng(8).standard_normal((two.variant_count, 2))
+    for (start, stop, single), (_start, _stop, peer) in zip(one.blocks(), two.blocks(), strict=True):
+        operand = cupy.asarray(right[start:stop])
+        assert np.array_equal(_bits(peer.matmat(operand)), _bits(single.matmat(operand)))

@@ -2,7 +2,7 @@
 
 A model is one trait on one training set (a fold's training rows, or all of a trait's observed rows): one column of
 ``targets`` and ``training``. A request may hold several. Each learns its own prior; those with the same training rows,
-covariates and likelihood share their passes over the store (``stage2_wiring.fit_models``).
+covariates and likelihood are fitted as one group (``stage2_wiring.fit_models``).
 
 ``FitRequest`` is a fit's whole input and checks itself, ``fit`` takes nothing else, and ``write_model`` is ``sv-pgs fit``."""
 
@@ -31,10 +31,13 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.fit_memory import FitSize, peak_bytes
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
+from sv_pgs.phase_timer import GB
 from sv_pgs.progress import log
-from sv_pgs.stage2_wiring import fit_models
+from sv_pgs import stage2_wiring
+from sv_pgs.stage2_wiring import fit_models, model_groups, request_size, store_log_reliability
 from sv_pgs.units import remove_tree
 from sv_pgs.warm_seeds import Seed
 
@@ -80,8 +83,9 @@ def certificate_parts(certificate: FitCertificate, model_count: int) -> Certific
 class FitRequest:
     """One fit's whole input, checked and normalized here.
 
-    Cohort row i is the store's sample ``store_columns[i]``, whose name is ``research_ids[i]``. A target outside a model's
-    training rows is never read; the others count as measured without error."""
+    Cohort row i is the store's sample ``store_columns[i]``, whose name is ``research_ids[i]``. Of a target outside a model's
+    training rows only whether it is finite is read: finite, the row is held out from the model, NaN, it has no target
+    (``stage2_wiring.model_groups``). The others count as measured without error."""
 
     store: DosageStore
     store_columns: I64Array
@@ -230,6 +234,32 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     return identity
 
 
+def _memory(request: FitRequest) -> tuple[FitSize | None, int]:
+    """What decides the memory of ``request``'s fits, and the orders of each one's mode search."""
+    groups = model_groups(request.covariate_columns, request.targets, request.training, request.trait_types)
+    adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
+    reliability = store_log_reliability(request.store, request.log_variance_offset)
+    size = request_size(request.store, request.store_columns, adjusted, request.training, groups, reliability, request.budget)
+    return size, DRAW_COUNT if request.mode_orders is None else int(request.mode_orders)
+
+
+def require_memory(request: FitRequest) -> None:
+    """TooLittleMemory where the budget doesn't hold ``request``'s fits, as ``fit`` says it before it begins."""
+    size, orders = _memory(request)
+    stage2_wiring.require_memory(size, request.model_count, orders, request.budget)
+
+
+def memory_report(request: FitRequest, free: int) -> str:
+    """How much memory ``request``'s fits take on the processors, by the count that ``fit`` asks, and that ``free`` bytes are free on this machine."""
+    size, orders = _memory(request)
+    if size is None:
+        return "no record of the store can be fitted"
+    lines = [f"{size.people:,} people, {size.records:,} records, {request.model_count} traits, {orders} orders each; genotypes {size.genotypes / GB:.1f} GB"]
+    for models in sorted({1, request.model_count}):
+        lines.append(f"{models} trait{'s, one after the other' if models > 1 else ''}: {peak_bytes(size, models, orders) / GB:.1f} GB")
+    return "\n".join([*lines, f"free here: {free / GB:.1f} GB. With more memory than a line says, more runs side by side, which is faster."])
+
+
 def fit(request: FitRequest) -> FittedModel:
     """Fit every model of ``request`` on its training rows and return the artifact."""
     row_count, model_count = request.store_columns.shape[0], request.model_count
@@ -240,7 +270,7 @@ def fit(request: FitRequest) -> FittedModel:
         store_columns=request.store_columns,
         covariates=np.column_stack([np.ones(row_count), request.covariates]),
         covariate_columns=np.column_stack([np.ones(model_count, dtype=bool), request.covariate_columns]),
-        targets=np.where(request.training, request.targets, 0.0),
+        targets=request.targets,
         training=request.training,
         trait_types=request.trait_types,
         log_variance_offset=request.log_variance_offset,
@@ -286,16 +316,8 @@ def cohort_seed(store_root: str | Path, research_ids: Sequence[str]) -> int:
     return int.from_bytes(hashlib.sha256(f"{store_digest(store_root)}\n{cohort_digest(research_ids)}".encode()).digest(), "big")
 
 
-def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
-    """``sv-pgs fit``: fit the cohort file's models (docs/formats.md) and save them in the new directory ``model_path``. Returns the
-    models without a fit, each with the reason (``FittedModel.failed``).
-
-    Each record's reliability is the store's ``quality`` column. The fit works in ``.<model name>.work`` beside the model and
-    deletes it at the end. A fit that stopped leaves it, and the same command goes on from its finished models. One command
-    at a time fits a model path."""
-    target = Path(model_path)
-    if target.exists():
-        raise FileExistsError(f"{target} exists; a model is never overwritten.")
+def cohort_request(store_path: str | Path, cohort_path: str | Path, work_dir: Path, budget: ComputeBudget) -> FitRequest:
+    """The fit that a cohort file (docs/formats.md) asks for. Each record's reliability is the store's ``quality`` column."""
     names = (
         "research_ids",
         "store_columns",
@@ -310,8 +332,7 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     arrays = read_arrays(cohort_path, names)
     research_ids = [str(research_id) for research_id in arrays["research_ids"]]
     store = DosageStore.open(store_path)
-    work_dir = target.with_name(f".{target.name}.work")
-    request = FitRequest(
+    return FitRequest(
         store=store,
         store_columns=arrays["store_columns"],
         covariates=arrays["covariates"],
@@ -327,6 +348,20 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
         work_dir=work_dir,
         seed=cohort_seed(store_path, research_ids),
     )
+
+
+def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
+    """``sv-pgs fit``: fit the cohort file's models (docs/formats.md) and save them in the new directory ``model_path``. Returns the
+    models without a fit, each with the reason (``FittedModel.failed``).
+
+    Each record's reliability is the store's ``quality`` column. The fit works in ``.<model name>.work`` beside the model and
+    deletes it at the end. A fit that stopped leaves it, and the same command goes on from its finished models. One command
+    at a time fits a model path."""
+    target = Path(model_path)
+    if target.exists():
+        raise FileExistsError(f"{target} exists; a model is never overwritten.")
+    work_dir = target.with_name(f".{target.name}.work")
+    request = cohort_request(store_path, cohort_path, work_dir, budget)
     work_dir.mkdir(parents=True, exist_ok=True)
     log(f"fit: working in {work_dir}; if it stops, the same command keeps the finished models and starts the others again")
     try:

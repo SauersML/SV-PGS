@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from scipy.special import log_softmax
 
-from sv_pgs import engine_kernels
+from sv_pgs import engine_kernels, memory_broker
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.scale_mixture_ep import (
     Cavity,
@@ -37,7 +37,7 @@ from tests.test_scale_mixture_ep import (
 )
 
 cupy = _try_import_cupy()
-pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 _UNIT = np.finfo(np.float64).eps / 2.0
 # exp, log and log1p: within 4 ulp on the host (numpy's AVX-512 float64 loops, from SVML) and 1 ulp on the device
@@ -191,6 +191,26 @@ def _assert_tilted_moments_match(prior, hyperparameters, cavity, working_bytes=_
     )
 
 
+def _balance_bounds(density, host, gradient_bound, hessian_bound, scale_span) -> None:
+    """The bounds after ``scale_mixture_ep._balance``, in place. It replaces each diagonal entry, and the heaviest node's gradient and scale
+    entries, by minus the sum of the class's other entries: such an entry carries their errors and that sum's rounding, not its own. Where
+    the heaviest node of the density has nearly no weight in the rows, its own error would be far below theirs."""
+    node_count = density.shape[1]
+
+    def of_sum(values, bounds):
+        return np.sum(bounds, axis=0) + _gamma(node_count) * np.sum(np.abs(values) + 2.0 * bounds, axis=0)
+
+    for class_position, heaviest in enumerate(np.argmax(density, axis=1)):
+        nodes = class_position * node_count + np.arange(node_count)
+        for node in nodes:
+            others = nodes[nodes != node]
+            hessian_bound[node, node] = of_sum(host.hessian[others, node], hessian_bound[others, node])
+        own, others = nodes[heaviest], np.delete(nodes, heaviest)
+        gradient_bound[own] = of_sum(host.gradient[others], gradient_bound[others])
+        hessian_bound[own, scale_span] = of_sum(host.hessian[others, scale_span], hessian_bound[others, scale_span])
+        hessian_bound[scale_span, own] = hessian_bound[own, scale_span]
+
+
 def _assert_objective_matches(prior, coefficients, cavity, working_bytes) -> None:
     """sum log Z, its gradient and Hessian in z, and sum |log Z| from the device against the host's.
 
@@ -262,6 +282,7 @@ def _assert_objective_matches(prior, coefficients, cavity, working_bytes) -> Non
         )
         curvature_size = curvature_error + _gamma(variant_count + 2) * (first_spread + second_size)
         hessian_bound[scale_span, scale_span] += design.T @ (curvature_size[:, None] * design)
+    _balance_bounds(density, host, gradient_bound, hessian_bound, scale_span)
     _assert_within(device.value - host.value, 2.0 * value_bound, "sum log Z")
     _assert_within(device.magnitude - host.magnitude, 2.0 * value_bound, "sum |log Z|")
     _assert_within(device.gradient - host.gradient, 2.0 * gradient_bound, "gradient")
@@ -297,12 +318,12 @@ def test_cuda_chunking_leaves_every_row_unchanged():
 
 
 @pytest.mark.parametrize("rows_per_chunk", [None, 7])
-def test_cuda_objective_matches_the_host_to_rounding(rows_per_chunk):
+def test_cuda_objective_matches_the_host_to_rounding(monkeypatch, rows_per_chunk):
     """With a whole class per chunk (batches of several rows and zero padding) and with seven rows per chunk (a batch each)."""
     prior, cavity = _problem(variant_count=500, seed=11)
     per_row = engine_kernels._objective_row_bytes(prior.grid_size, prior.scale_size) + engine_kernels._objective_batch_bytes(prior.grid_size, prior.scale_size)
-    working_bytes = prior.variant_count * per_row if rows_per_chunk is None else rows_per_chunk * per_row
-    _assert_objective_matches(prior, _hyperparameters(prior, 12).coefficients, cavity, working_bytes)
+    monkeypatch.setattr(engine_kernels, "DEVICE_PIECE_BYTES", prior.variant_count * per_row if rows_per_chunk is None else rows_per_chunk * per_row)
+    _assert_objective_matches(prior, _hyperparameters(prior, 12).coefficients, cavity, _WORKING_BYTES)
 
 
 def test_cuda_negative_cavity_precisions_match_the_host_while_every_component_is_proper():
@@ -361,7 +382,6 @@ def test_cuda_kernel_allocations_inside_a_ledger_evict_its_caches_rather_than_ru
     Grams) to make room before it would refuse. Here a cache fills the device's capacity to within a few kernel
     arrays, and the kernel call still runs, with the cache dropped (bench-sim scenario_004 [sim]: a 0.49 GB kernel
     allocation against 41.7 GB held on an A100-40GB, the resident codes among them, died before the ledger)."""
-    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import device_pool, memory_scope
 
     prior, cavity = _problem(variant_count=400, seed=9)
@@ -371,12 +391,8 @@ def test_cuda_kernel_allocations_inside_a_ledger_evict_its_caches_rather_than_ru
     pool.free_all_blocks()
     device = int(cupy.cuda.runtime.getDevice())
     capacity = int(pool.total_bytes()) + (64 << 20)
-    budget = ComputeBudget(
-        device_kind="cuda", device_ids=(device,), device_names=("test",), device_bytes=(capacity,), device_compute_capabilities=((8, 0),),
-        host_bytes=1 << 34, cpu_threads=1,
-    )
     cache, dropped = {}, []
-    with memory_scope(budget) as broker:
+    with memory_scope(cuda_budget(capacity)) as broker:
         cache["codes"] = cupy.zeros((64 << 20) - (1 << 12), dtype=cupy.uint8)
         assert broker.admit(device_pool(device), cache["codes"].nbytes, "stand-in resident codes", lambda: (dropped.append(1), cache.clear()), allocated=True)
         moments = tilted_moments(prior, hyperparameters, cavity, _WORKING_BYTES, cupy)
@@ -385,9 +401,8 @@ def test_cuda_kernel_allocations_inside_a_ledger_evict_its_caches_rather_than_ru
         np.testing.assert_array_equal(getattr(moments, name), getattr(expected, name))
 
 
-def test_the_line_values_stay_inside_a_tight_device_ledger():
-    """``_line`` on the device under a ledger whose device pool leaves 32 MiB, with a host budget of 16 GiB: its chunks
-    (fixed rows' kernels and the fused moving rows) are sized from the device's remainder, so no allocation is
+def test_the_line_values_stay_inside_a_tight_device_ledger(monkeypatch):
+    """``_line`` on the device under a ledger whose device pool leaves room for two pieces, with a host budget of 16 GiB: no allocation is
     refused, and the values are the host's (bench-sim chr22: chunks sized from the host's budget were refused)."""
     from sv_pgs.memory_broker import memory_scope
     from sv_pgs.scale_mixture_ep import device_scope
@@ -400,6 +415,7 @@ def test_the_line_values_stay_inside_a_tight_device_ledger():
     still[prior.coefficient_size - prior.scale_size :] = 0.0
     steps = np.array([-1.0, 0.0, 0.7])
     host_bytes = 1 << 34
+    monkeypatch.setattr(memory_broker, "DEVICE_PIECE_BYTES", 1 << 24)
     for direction in (moving, still):
         expected = _line(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, direction, cavity, _WORKING_BYTES)(steps)
         pool = cupy.get_default_memory_pool()
