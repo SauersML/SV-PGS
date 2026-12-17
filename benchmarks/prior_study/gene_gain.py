@@ -129,9 +129,10 @@ def tables(folder: Path) -> dict[str, str]:
     elsewhere = {f"{who} kept" for who in WHO}
     summary = [row for row in summary_rows(folder) if row["measure"] not in elsewhere]
     carriers = list(carrier_rows(read(folder / "fits.tsv"), predicted))
+    sets = list(sets_rows(summary, carriers))
     return {
         "summary.tsv": table(SUMMARY, ([row.get(name) for name in SUMMARY] for row in summary)),
-        "carriers.tsv": table(CARRIERS_COLUMNS, carriers), "sets.tsv": table(SETS_COLUMNS, sets_rows(summary, carriers)),
+        "carriers.tsv": table(CARRIERS_COLUMNS, carriers), **({"sets.tsv": table(SETS_COLUMNS, sets)} if sets else {}),
     }
 
 
