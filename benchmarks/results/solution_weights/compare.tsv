@@ -17,3 +17,6 @@ places	fitted	people_variance
 places_term	fitted	people_variance	
 places_term	places	people_variance	
 fitted_term	places	people_variance	
+fitted	ridge_per_allele	r2	
+fitted_term	ridge_per_allele	r2	
+places_term	ridge_per_allele	r2	

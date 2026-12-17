@@ -2969,19 +2969,9 @@ def _lines(
     return values
 
 
-def _rising(prior: ScaleMixturePrior, log_smoothing: F64Array, directions: F64Array) -> BoolArray:
-    """Per direction, whether the local model rises along it without end: the penalty's and C's curvature together are below zero by more than their
-    rounding, and the data's part is bounded above."""
-    if prior.anchor is None:
-        return np.zeros(directions.shape[1], dtype=bool)
-    curvature = _penalty_matrix(prior, log_smoothing) + prior.anchor.matrix
-    size = np.abs(directions)
-    return np.sum(directions * (curvature @ directions), axis=0) < -_EPSILON * np.sum(size * (np.abs(curvature) @ size), axis=0)
-
-
 def _line_log_integrals(
     prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float
-) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array, float]]]:
+) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array]]]:
     """For each standardized direction b (a column, unit curvature at the maximum x): the log of the line integral
     of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log,
     and the error it reached.
@@ -2996,13 +2986,6 @@ def _line_log_integrals(
     wherever in the cell it is, where the rule's own estimate can vanish by accident (at 30 nodes it missed .057 nats at
     two cliffs [sim-only]); so a first round that fails settles no interval by that estimate either. A second hill that
     lies wholly between two nodes breaks the assumption unseen: one of width .2 at 5.25, a sixth of the integral, is missed.
-    With a direction's nodes comes the Gaussian's mass outside the range they cover.
-
-    Where the local model rises without end (``_rising``), the integral over the whole line is infinite, and its nodes gave any number
-    up to e^709: V stood thousands of nats too high, and a fit that moved there called every later place worse [sim-only]. The model says
-    nothing about the place it rises to. The integral is taken over x's own basin, on each side up to the lowest node, where the objective
-    has fallen furthest before it rises. A cut there can miss about the height at that node times the distance to the next one, and that is
-    part of the error. Where the nodes past the lowest one add no more than the target, the first round stands with what they add as error.
 
     QUADPACK's rule for a half-infinite range on each half-line, vectorized: QAGI maps t in [0, inf) onto u in (0, 1]
     by t = (1 - u) / u (and t in (-inf, 0] by its mirror), and each interval takes QK15I's 15-point Kronrod rule with
@@ -3041,7 +3024,6 @@ def _line_log_integrals(
     logs, reached = np.full(count, np.nan), np.zeros(count)
     settled_rules: list[list[tuple[F64Array, F64Array]]] = [[] for _column in range(count)]
     open_, first_round = list(range(count)), True
-    rising, outside, missed = _rising(prior, log_smoothing, directions), np.zeros(count), np.zeros(count)
     while open_:
         points_of, steps_of = {}, {}
         for column in open_:
@@ -3071,6 +3053,11 @@ def _line_log_integrals(
                 estimates = kronrod_value * halves
                 total = done_value[column] + float(np.sum(estimates))
                 total_error = done_error[column] + float(np.sum(error))
+            if not np.isfinite(total + total_error):
+                # The objective along this line rises past the maximum's value by more than double precision holds, at
+                # a node or in the nodes' sum: x is not its maximum along it (an anchored model's indefinite C at a
+                # freed weight), and subdivision would take a nan error for "unsettled" without end.
+                raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
             if first_round:
                 with np.errstate(over="ignore", invalid="ignore"):
                     heights = (evaluated[column] - value).reshape(points.shape)
@@ -3083,33 +3070,12 @@ def _line_log_integrals(
                     by_height = ~(np.abs(far - near) <= np.abs(far_height - near_height))
                     far, near = np.where(by_height, far_height, far), np.where(by_height, near_height, near)
                     total_error = abs(total - 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(far + near))) + 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(np.abs(far - near)))
-                if rising[column]:
-                    # The nodes go inwards: the lowest one's neighbour before it is the next one out.
-                    lowest = np.argmin(heights, axis=1)
-                    with np.errstate(over="ignore", invalid="ignore"):
-                        beyond = sum(float(whole[side, :place] @ kronrod[:place] * halves[side]) for side, place in enumerate(lowest))
-                    if np.any(lowest) and not (beyond <= tolerance * total and total_error <= tolerance * total):
-                        cut = np.flatnonzero(lowest)
-                        ends = np.zeros(2)
-                        ends[cut] = points[cut, lowest[cut]]
-                        missed[column] = float(np.exp(heights[cut, lowest[cut]]) @ _FIRST_STEPS[lowest[cut] - 1])
-                        outside[column] = _GAUSSIAN_INTEGRAL * float(np.sum(np.exp(log_ndtr(-_FIRST_STEPS[lowest[cut]]))))
-                        done_value[column] -= outside[column]
-                        intervals[column] = (ends, np.ones(2), signs)
-                        still_open.append(column)
-                        continue
-                    missed[column] = beyond
-            if not np.isfinite(total + total_error):
-                # The objective along this line rises past the maximum's value by more than double precision holds, at
-                # a node or in the nodes' sum: x is not its maximum along it (an anchored model's indefinite C at a
-                # freed weight), and subdivision would take a nan error for "unsettled" without end.
-                raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
             target = tolerance * total
             node_weights = (halves[:, None] / np.square(points))[None] * np.stack([kronrod, gauss])[:, None, :]
             node_steps = steps_of[column].reshape(points.shape)
             if total_error <= target:
                 settled_rules[column].append((node_steps.ravel(), node_weights.reshape(2, -1)))
-                logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), (total_error + missed[column]) / total
+                logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total
                 continue
             settled = (error <= 0.5 * target * (highs - lows)) & (not first_round)
             if np.all(settled):
@@ -3144,9 +3110,7 @@ def _line_log_integrals(
                 raise FloatingPointError("the exact integral along a direction did not converge within the steps that one piece holds")
             still_open.append(column)
         open_, first_round = still_open, False
-    return logs, reached, [
-        (np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1), float(left)) for rule, left in zip(settled_rules, outside)
-    ]
+    return logs, reached, [(np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1)) for rule in settled_rules]
 
 
 # One hyper step's exact repeats are answered once: the structural starts of each basin search land in one basin, and
@@ -3352,11 +3316,9 @@ def _correction_slopes(
     error cancels in the central difference).
 
     The lines are integrated once, at the evidence's own place; both sides keep the nodes those integrals settled on. The
-    rule is then one smooth function of rho, so its error's slope is left and not its error over h. The step h = (3 e / s)^(1/3)
-    balances the truncation h^2 s / 6 against e / h (s the scale of V's derivatives), e what the sides are known to: rounding at
-    first (eps times the objective's magnitude a line), and from then on what the lines' second differences show above h^2 s. Directions
-    nearly as flat as rounding turn by more than rounding from one place to the next. A longer step is taken while the error is
-    above what was asked and the new step at least doubles the old, up to 1, over which a penalty grows e-fold. The slope the rule leaves is estimated by the embedded Gauss
+    rule is then one smooth function of rho, so its error's slope is left and not its error over h: the sides are known to
+    rounding, e (eps times the objective's magnitude a line), and the step h = (3 e / s)^(1/3) balances the truncation
+    h^2 s / 6 against e / h (s the scale of V's derivatives). The slope the rule leaves is estimated by the embedded Gauss
     rule's at the same nodes, and the lines are integrated finer while that misses ``targets`` (the slope error the
     certificate can carry, ``_stationarity``) and falls. Where a side leaves the basin (the Schur complement is not
     positive definite there), a fold lies within the step, no s bounds V's derivatives, and the slope is unmeasured: a
@@ -3382,8 +3344,8 @@ def _correction_slopes(
     if base is None:
         return slopes, errors
 
-    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array, float]]) -> F64Array | None:
-        """Each line's correction a step ``length`` along one weight, by the base's nodes: Kronrod's row, then Gauss's."""
+    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
+        """The corrections' sum a step ``length`` along one weight, by the base's nodes: Kronrod's, then Gauss's."""
         at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
         at[position] += length
         try:
@@ -3392,15 +3354,15 @@ def _correction_slopes(
                 return None
             # An eigenvector comes with either sign, and the two half-lines have their own nodes.
             directions = np.where(np.sum(moved[1] * (evidence.precision @ base[1]), axis=0) < 0.0, -moved[1], moved[1])
-            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: steps for column, (steps, _rule, _outside) in enumerate(rules)})
+            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: steps for column, (steps, _rule) in enumerate(rules)})
         except FloatingPointError:
             return None
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            corrections = np.array([
-                np.log1p((rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) - outside) / _GAUSSIAN_INTEGRAL)
-                for column, (steps, rule, outside) in enumerate(rules)
-            ]).reshape(-1, 2).T
-        return corrections if np.all(np.isfinite(corrections)) else None
+            sums = sum(
+                np.log1p(rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) / _GAUSSIAN_INTEGRAL)
+                for column, (steps, rule) in enumerate(rules)
+            )
+        return sums if np.all(np.isfinite(sums)) else None
 
     missed = np.inf
     while True:
@@ -3409,24 +3371,16 @@ def _correction_slopes(
             rules = _line_log_integrals(view, weights, evidence.coefficients, base[1], base[0], cavity, working_bytes, share)[2]
         except FloatingPointError:
             break
-        left, still = np.zeros(count_weights), total(int(inside[0]), 0.0, rules)
+        left = np.zeros(count_weights)
         for position in inside:
-            slopes[position], errors[position], noise, step = 0.0, np.inf, count * floor, 0.0
-            while True:
-                longer = min(max(float(np.cbrt(3.0 * noise / scale[position])), limit), 1.0)
-                if errors[position] <= targets[position] or not longer > 2.0 * step:
-                    break
-                step = longer
-                ends = [total(position, side * step, rules) for side in (1.0, -1.0)]
-                if still is None or ends[0] is None or ends[1] is None:
-                    break
-                slope, by_gauss = np.sum(ends[0] - ends[1], axis=1) / (2.0 * step)
-                # The lines' noises are independent: their root sum of squares is what their sum is known to, and one sum can hide it.
-                bends = (ends[0] + ends[1] - 2.0 * still)[0]
-                noise = max(max(abs(float(np.sum(bends))), float(np.linalg.norm(bends))) - step**2 * scale[position], count * floor)
-                error = abs(slope - by_gauss) + step**2 * scale[position] / 6.0 + noise / step
-                if error < errors[position]:
-                    slopes[position], left[position], errors[position] = slope, abs(slope - by_gauss), error
+            step = max(float((3.0 * count * floor / scale[position]) ** (1.0 / 3.0)), limit)
+            ends = [total(position, side * step, rules) for side in (1.0, -1.0)]
+            if ends[0] is None or ends[1] is None:
+                slopes[position], errors[position] = 0.0, np.inf
+                continue
+            slope, by_gauss = (ends[0] - ends[1]) / (2.0 * step)
+            slopes[position], left[position] = slope, abs(slope - by_gauss)
+            errors[position] = left[position] + step**2 * scale[position] / 6.0 + count * floor / step
         excess = float(np.max(left[inside] / np.asarray(targets)[inside]))
         if excess <= 1.0 or excess >= missed or share <= floor:
             break
@@ -4134,12 +4088,8 @@ def _full_gradient(
     view: ScaleMixturePrior, weights: F64Array, evidence: _Evidence, interior: F64Array, cavity: Cavity, working_bytes: int, targets: F64Array
 ) -> tuple[F64Array, F64Array]:
     """The certified V's rho-gradient and its error: the Laplace part's gradient (exact at x_rho) plus the
-    corrections' own slopes to ``targets`` (``_correction_slopes``), each distinct input once per cavity, as ``_laplace_corrections``."""
-    correction_slopes, correction_errors = _repeated(
-        "slopes", cavity,
-        (*_prior_digest(view), weights, evidence.coefficients, evidence.precision, evidence.responses, interior, targets, working_bytes),
-        lambda: _correction_slopes(view, weights, evidence, interior, cavity, working_bytes, targets), held=None if view.anchor is None else view.anchor.correction,
-    )
+    corrections' own slopes to ``targets`` (``_correction_slopes``)."""
+    correction_slopes, correction_errors = _correction_slopes(view, weights, evidence, interior, cavity, working_bytes, targets)
     return evidence.gradient + correction_slopes, correction_errors + _laplace_gradient_error(evidence)
 
 
@@ -4161,7 +4111,6 @@ def _stationarity(
     working_bytes: int,
     tolerance: float,
     budget: float = np.inf,
-    certifying: bool = True,
 ) -> _Stationarity:
     """The weights' Newton decrement at a certified maximum, from V's analytic gradient (in place of
     central differences of V, which cannot certify where the base's inner basin ends within their step).
@@ -4170,9 +4119,6 @@ def _stationarity(
     through the correction slopes' error, the slopes are resolved again to the error that meets it, for
     as long as every slope's error falls. Where it exceeds it even with exact slopes (``floor``), the slopes are not
     what stops the certificate. Infinite, the bound is reported as measured.
-
-    Not ``certifying``, the curvature is the Laplace part's alone and the gain infinite: enough for a step, which V itself judges, and no
-    certificate. The corrections' slopes at two more places per weight are most of what a check costs.
 
     The gradient is the Laplace part's (exact) plus the corrections' own slopes (``_correction_slopes``). The curvature
     is -dg/drho by a central difference per interior weight, x at its maximum on both sides (the corrections' mixed
@@ -4217,14 +4163,13 @@ def _stationarity(
         own = np.arange(count) == position
         climb = 1.0 if slope[position] >= 0.0 else -1.0
         measured = bool(np.isfinite(known))
-        lines = measured and certifying
         step = max(float(np.cbrt(3.0 * (known if measured else laplace_error[position]) / scale[position])), limit)
         if not np.isfinite(step):
             raise FloatingPointError("the B-evidence stationarity step is not finite")
         # A weight's penalty grows e-fold over a unit of rho, and its bound s with it: no step is longer.
         step = min(step, 1.0)
         while True:
-            fold, places = 0.0, {0.0: (np.where(own & lines, slope, base.gradient), known)}
+            fold, places = 0.0, {0.0: (np.where(own & measured, slope, base.gradient), known)}
             for side in (climb, -climb):
                 trial_weights = weights + side * step * own
                 trial = _corrected(
@@ -4237,7 +4182,7 @@ def _stationarity(
                     continue
                 if trial.value - trial.error > evidence.value + evidence.error + tolerance:
                     return np.zeros(count), np.inf, step, fold, (trial_weights, trial)
-                if not lines:
+                if not measured:
                     places[side * step] = trial.gradient, np.inf
                     continue
                 beside, errors = _full_gradient(view, trial_weights, trial, own, cavity, working_bytes, targets)
@@ -4355,9 +4300,6 @@ def hyper_step(
     monotonicity, so Newton's local convergence ends it); a weight whose basin ends on its climbing side
     within the difference's step contributes the most V can climb before the fold.
 
-    On the way the step is taken by the curvature of V's Laplace part. V's own, whose slopes cost most of a check, is measured
-    where no such step gains more than ``tolerance``, and the search ends by it alone.
-
     The returned step's ``tighten`` re-checks its stationarity at the final weights with the bound tightened to a
     budget (``_stationarity``), with no new search.
 
@@ -4406,8 +4348,6 @@ def hyper_step(
     # The weights, evidence and check before a band move (below), until the check after it has judged it.
     band: tuple[F64Array, _Evidence, _Stationarity] | None = None
     recheck_structure = False
-    # The curvature is measured once a step by the Laplace part's finds nothing more.
-    certifying = False
     # The highest V the search was certified to have reached. V is read again at a place it moved to, and a second reading can
     # lie below the first by more than their errors: judged from the last reading alone, moves can then all rise while the
     # search goes round. A move has to rise above this too, and V is bounded, so the search ends. Two readings that agree
@@ -4415,7 +4355,7 @@ def hyper_step(
     reached = -np.inf
     while not released:
         interior = (weights > lower) & (weights < upper)
-        check = _stationarity(final_view, weights, evidence, interior, cavity, correction, working_bytes, tolerance, certifying=certifying)
+        check = _stationarity(final_view, weights, evidence, interior, cavity, correction, working_bytes, tolerance)
         if band is not None:
             if check.better is None and not check.gain < band[2].gain:
                 # The band move did not lower the weights' Newton decrement (natural monotonicity): it is undone, and
@@ -4454,11 +4394,8 @@ def hyper_step(
                 eigenvalues, eigenvectors = np.linalg.eigh(check.curvature[np.ix_(open_, open_)])
                 magnitudes = np.maximum(np.abs(eigenvalues), _EPSILON * float(np.max(np.abs(eigenvalues))))
                 direction[open_] = eigenvectors @ ((eigenvectors.T @ check.gradient[open_]) / magnitudes)
-            step_length, rise = 1.0, float(check.gradient[open_] @ direction[open_])
-            # On the way, a step whose slope promises no more than the tolerance is left to the measured curvature.
-            while step_length * float(np.max(np.abs(direction), initial=0.0)) > _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights)))) and (
-                certifying or step_length * rise > tolerance
-            ):
+            step_length = 1.0
+            while step_length * float(np.max(np.abs(direction), initial=0.0)) > _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights)))):
                 trial_weights = np.clip(weights + step_length * direction, lower, upper)
                 # The first-order predictor can carry x into a worse inner basin than the base's own: the trial is the
                 # best certified maximum over the predictor, the base's x and the flat start.
@@ -4479,18 +4416,13 @@ def hyper_step(
                 # The band: where the remaining gain is real but within the tolerance, no move resolves it.
                 # The full Newton step is then taken on a certified rise, and kept only when the next check's decrement
                 # falls (natural monotonicity): Newton's local convergence ends it, not the tolerance's count.
-                if certifying and step_length == 1.0 and least > before:
+                if step_length == 1.0 and least > before:
                     moved = (trial_weights, trial)
                     band = (weights, evidence, check)
                     break
                 step_length *= 0.5
         if moved is None:
-            if certifying:
-                break
-            certifying = True
-            continue
-        # The check after a band move is compared with the one before it, so it is measured too.
-        certifying = band is not None
+            break
         weights, evidence = moved
         reached = max(reached, evidence.value - evidence.error)
         if check.better is None and not structural_retry:

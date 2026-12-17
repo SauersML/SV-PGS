@@ -766,7 +766,7 @@ def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones
         return np.logaddexp(base, np.log(1e5) - 0.5 * np.square((steps - spike) / 1e-9))
 
     def integral() -> float:
-        return engine._line_log_integrals(SimpleNamespace(density_size=1, anchor=None), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)[0][0]
+        return engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)[0][0]
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: log_integrand(step) for column, step in steps.items()})
     if seen_in == 1:
@@ -789,53 +789,8 @@ def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
     with pytest.raises(FloatingPointError, match="rises past its value at x"):
-        engine._line_log_integrals(SimpleNamespace(density_size=1, anchor=None), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
+        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
     assert rounds == [1]
-
-
-@pytest.mark.parametrize("rise", [0.01, 0.001, 1e-9])
-def test_a_line_that_rises_without_end_is_integrated_over_its_own_basin(monkeypatch, rise):
-    """The data's part falls by 5 nats and is flat from there, and the local model's quadratic rises by rise t^2 / 2 on top. Over the whole line the
-    integral is infinite, and its nodes gave 268 nats at a rise of .01. Up to the valley it is a number, and the error says what the cut leaves open."""
-    from types import SimpleNamespace
-
-    def height(steps):
-        return -5.0 * -np.expm1(-0.1 * (1.0 + rise) * np.square(steps)) + 0.5 * rise * np.square(steps)
-
-    monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: height(step) for column, step in steps.items()})
-    monkeypatch.setattr(engine, "_rising", lambda *arguments: np.array([True]))
-    prior = SimpleNamespace(density_size=1, anchor=None)
-    logs, reached, rules = engine._line_log_integrals(prior, None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-6)
-    valley = np.sqrt(np.log((1.0 + rise) / rise) / (0.1 * (1.0 + rise)))
-    basin = 2.0 * quad(lambda step: np.exp(height(step)), 0.0, valley, epsabs=1e-12)[0]
-    assert abs(np.exp(logs[0]) * np.sqrt(2.0 * np.pi) - basin) <= reached[0] * basin
-    # What the slopes read from the nodes is the same integral.
-    (steps, rule, outside), = rules
-    again = np.log1p(((rule @ (np.exp(height(steps)) - np.exp(-0.5 * np.square(steps))))[0] - outside) / np.sqrt(2.0 * np.pi))
-    assert again == pytest.approx(logs[0], abs=1e-9)
-
-
-def test_a_rise_beyond_every_node_leaves_a_line_as_it_is(monkeypatch):
-    """The unit Gaussian with a rise too slight to be seen at any node: nothing is cut, and nothing is charged."""
-    from types import SimpleNamespace
-
-    monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: -0.5 * np.square(step) for column, step in steps.items()})
-    monkeypatch.setattr(engine, "_rising", lambda *arguments: np.array([True]))
-    logs, reached, rules = engine._line_log_integrals(
-        SimpleNamespace(density_size=1, anchor=None), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-6
-    )
-    assert abs(logs[0]) <= 1e-12 and reached[0] <= 1e-6 and rules[0][2] == 0.0
-
-
-def test_the_local_model_rises_where_c_is_below_the_penalty():
-    prior, _cavity = _problem(variant_count=60, seed=17, node_count=12)
-    mapping, size = prior.coefficient_map, prior.coefficient_size
-    weights, directions = np.zeros(len(prior.smoothing_blocks)), np.eye(size)
-    centre = np.zeros(mapping.shape[0])
-    outward = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=-1e6 * mapping.T @ mapping), centre)
-    inward = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=mapping.T @ mapping), centre)
-    assert np.all(engine._rising(outward, weights, directions))
-    assert not np.any(engine._rising(inward, weights, directions)) and not np.any(engine._rising(prior, weights, directions))
 
 
 def _rounds_of_lines(monkeypatch, height, share):
@@ -850,7 +805,7 @@ def _rounds_of_lines(monkeypatch, height, share):
             return {column: height(step) for column, step in steps.items()}
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
-    logs, reached, _rules = engine._line_log_integrals(SimpleNamespace(density_size=1, anchor=None), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
+    logs, reached, _rules = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
     return float(logs[0]), float(reached[0]), len(rounds)
 
 
@@ -1056,31 +1011,6 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
         reference = (sides[0] - sides[1]) / (2.0 * step)
         # The reference's own error: each side's quadratures (half the tolerance) over 2 h, and its truncation.
         assert abs(slopes[position] - reference) <= errors[position] + 0.5 * _EVIDENCE_TOLERANCE / step + 1e-3
-
-
-def test_a_slope_states_the_noise_of_its_own_difference(monkeypatch):
-    """At every place but the base's each line's direction is longer or shorter by up to 1e-7, as where it is nearly as flat as rounding. Over the
-    step that rounding alone would allow, that is a slope of any sign. The error stated covers it, and a longer step brings it to what was asked."""
-    prior, cavity = annotated_problem(101)
-    weights, evidence, interior = _ascended(prior, cavity)
-    base = _corrected(
-        prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
-        cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE,
-    )
-    scale = 0.5 * (base.effective_degrees + base.penalty_sizes)
-    slopes = lambda targets: engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, targets)
-    clean, clean_errors = slopes(1e-3 * scale)
-    generator, standardized = np.random.default_rng(7), engine._standardized
-
-    def jittered(view, at, *rest):
-        value, directions = standardized(view, at, *rest)
-        return value, directions if np.array_equal(at, weights) else directions * (1.0 + 1e-7 * generator.uniform(-1.0, 1.0, directions.shape[1]))
-
-    monkeypatch.setattr(engine, "_standardized", jittered)
-    for _repeat in range(5):
-        noisy, errors = slopes(1e-3 * scale)
-        assert np.all(errors[interior] <= 1e-3 * scale[interior])
-        assert np.all(np.abs(noisy - clean)[interior] <= 2.0 * (errors + clean_errors)[interior])
 
 
 def _ascended(prior, cavity):
@@ -1327,36 +1257,6 @@ def test_the_curvature_of_a_check_is_that_of_the_evidence_itself(seed):
         # The three agree where V is a parabola this far; what they differ by is what a difference over a step leaves open.
         spread = max(rows) - min(rows)
         assert abs(check.curvature[position, position] - rows[1]) <= spread + 0.1 * abs(rows[1]) + 4.0 * precise / 0.2**2, (position, check.curvature[position, position], rows)
-
-
-def test_a_check_on_the_way_measures_no_slope_beside_its_place_and_certifies_nothing(monkeypatch):
-    """Where the search only wants a step, the corrections' slopes are taken at the place itself. The gain stays open, however flat V is there."""
-    prior, cavity = annotated_problem(101)
-    weights, evidence, interior = _ascended(prior, cavity)
-    slopes, places = engine._correction_slopes, []
-    monkeypatch.setattr(engine, "_correction_slopes", lambda view, at, *rest: places.append(at.copy()) or slopes(view, at, *rest))
-    arguments = (prior, weights, evidence, interior, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    light = engine._stationarity(*arguments, certifying=False)
-    assert places and all(np.array_equal(place, weights) for place in places)
-    assert light.better is None and light.gain == np.inf and np.all(np.isfinite(light.curvature))
-    places.clear()
-    full = engine._stationarity(*arguments)
-    assert np.isfinite(full.gain) and any(not np.array_equal(place, weights) for place in places)
-    np.testing.assert_array_equal(light.steps, full.steps)
-
-
-def test_a_search_ends_by_a_measured_curvature(monkeypatch):
-    prior, cavity = annotated_problem(101)
-    stationarity, checks = engine._stationarity, []
-
-    def recorded(*arguments, **keywords):
-        found = stationarity(*arguments, **keywords)
-        checks.append((keywords.get("certifying", True), found.gain))
-        return found
-
-    monkeypatch.setattr(engine, "_stationarity", recorded)
-    step = hyper_step(prior, initial_hyperparameters(prior), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert not checks[0][0] and checks[-1] == (True, step.stationarity_gain) and np.isfinite(step.stationarity_gain)
 
 
 def test_a_maximum_at_its_basins_fold_is_certified_one_sided(monkeypatch):
@@ -2600,8 +2500,8 @@ def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch
             effective_degrees=np.ones(count), penalty_sizes=np.ones(count),
         )
 
-    def stationarity(view, weights, *arguments, certifying):
-        checks.append(certifying)
+    def stationarity(view, weights, *arguments):
+        checks.append(weights.copy())
         assert len(checks) < 20, "the search goes round"
         towards = 0.5 if np.array_equal(weights, here) else -0.5
         return engine._Stationarity(
@@ -2616,7 +2516,7 @@ def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch
     monkeypatch.setattr(engine, "_evidence", lambda *arguments: None)
     monkeypatch.setattr(engine, "_corrected", lambda *arguments: reading(0.0))
     step = hyper_step(prior, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert checks == [False, False, True] and step.stationarity_gain == 1.0
+    assert len(checks) == 2 and step.stationarity_gain == 1.0
     np.testing.assert_array_equal(step.hyperparameters.log_smoothing, here + 0.5)
 
 
