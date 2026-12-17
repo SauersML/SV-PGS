@@ -257,6 +257,12 @@ def law_columns(
     return [found[column][0] for column in kept], np.take(columns, kept, axis=1), scale - np.log(np.exp(scale).mean())
 
 
+def most_law_columns(annotations: Mapping[str, np.ndarray], legends: Mapping[str, Sequence[str]]) -> int:
+    """The most columns that ``law_columns`` can make of these annotations: of a factor one for each level but one, the missing values being a level, and of a quantity one and where
+    it is missing."""
+    return len(_ALWAYS) + sum(len(legends[name]) if name in legends else 2 for name in annotations if name not in LOG_SCALE_ANNOTATIONS)
+
+
 def smooth_shift_record(
     scale_design: F64Array, groups: Sequence[AnnotationGroup], theta: F64Array, name: str, class_index: I64Array, lengths: F64Array,
     class_labels: Sequence[str], places: I64Array | slice = slice(None),

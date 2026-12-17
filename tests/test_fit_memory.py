@@ -10,13 +10,14 @@ import pytest
 from sv_pgs import fit_memory
 from sv_pgs.annotation_design import annotation_design, frequency_annotation, most_columns
 from sv_pgs.cli import main
-from sv_pgs.fit_memory import GB, FitSize, peak_bytes, places_within, require
+from sv_pgs.fit_memory import GB, FitSize, Learning, learned_bytes, learned_within, peak_bytes, places_within, require, require_learned
 from sv_pgs.full_data_fit import MODE_ORDERS
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import table_bytes
 from tests.stores import trait_store
 
 SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
+LEARNING = Learning(starts=2, chains=4, columns=12, sampling=32)
 
 
 @pytest.mark.parametrize("on_card", [False, True])
@@ -51,6 +52,43 @@ def test_the_refusal_names_a_machine_that_fits(on_card: bool) -> None:
         require(SIZE, 64, needed - 1, on_card)
     assert ("beside the card" in str(refusal.value)) == on_card
     require(SIZE, 64, int(re.search(r"(\d+) GB free$", str(refusal.value))[1]) * GB, on_card)
+
+
+def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_search() -> None:
+    least = learned_bytes(SIZE, LEARNING)
+    sizes = [
+        SIZE._replace(people=40_000), SIZE._replace(genotypes=6 * 10**9), SIZE._replace(table=2 * 10**9), SIZE._replace(covariates=20), SIZE._replace(threads=32),
+        SIZE._replace(chromosomes=(300_000, 200_000, 100_000)), SIZE._replace(sets=5),
+    ]
+    more = [LEARNING._replace(starts=3), LEARNING._replace(chains=8), LEARNING._replace(columns=20), LEARNING._replace(sampling=64), LEARNING.of(2)]
+    assert all(learned_bytes(size, LEARNING) > least for size in sizes) and all(learned_bytes(SIZE, own) > least for own in more)
+    assert learned_bytes(SIZE._replace(annotations=100, columns=2 * SIZE.columns), LEARNING) == least < peak_bytes(SIZE, 16)
+
+
+def test_tables_of_their_own_take_the_shared_ones_place_once_all_traits_have_them() -> None:
+    table, three = table_bytes(SIZE.records), LEARNING.of(3)
+    assert learned_bytes(SIZE, LEARNING._replace(own=1)) == learned_bytes(SIZE, LEARNING)
+    assert [learned_bytes(SIZE, three._replace(own=own)) - learned_bytes(SIZE, three) for own in range(4)] == [0, table, 2 * table, 2 * table]
+    # One card has all tables.
+    beside_card = SIZE._replace(tables=False)
+    assert learned_bytes(beside_card, three._replace(own=3)) == learned_bytes(beside_card, three) == learned_bytes(SIZE, three) - table
+
+
+def test_as_many_traits_learn_side_by_side_as_fit() -> None:
+    fifteen = LEARNING._replace(traits=15, own=4)
+    roomy = learned_bytes(SIZE, fifteen)
+    assert learned_within(SIZE, roomy, fifteen) == fifteen
+    fewer = learned_within(SIZE, roomy - 1, fifteen)
+    assert fewer == fifteen.of(14) and learned_bytes(SIZE, fewer) < roomy
+    assert learned_within(SIZE, 0, fifteen) == LEARNING._replace(own=1)
+
+
+def test_a_law_that_has_no_room_is_refused_with_a_machine_that_fits() -> None:
+    fifteen, needed = LEARNING.of(15), learned_bytes(SIZE, LEARNING)
+    require_learned(SIZE, fifteen, needed)
+    with pytest.raises(TooLittleMemory, match=r"20,000 people and 500,000 records need [\d.]+ GB of memory for a trait") as refusal:
+        require_learned(SIZE, fifteen, needed - 1)
+    require_learned(SIZE, fifteen, int(re.search(r"(\d+) GB free$", str(refusal.value))[1]) * GB)
 
 
 def test_a_design_has_no_more_columns_than_counted() -> None:
