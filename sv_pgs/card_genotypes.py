@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 
 from sv_pgs.cuda import kernel
+from sv_pgs.memory_broker import to_host
 
 GROUP = 512
 """The people who share a row of words: every array of people is padded to whole groups."""
@@ -51,7 +52,9 @@ class People:
         self.peaks, self.totals, self.curvatures = cupy.zeros(columns, dtype=np.float32), cupy.empty(columns), cupy.empty(columns)
         design = covariates.astype(np.float64)
         self.weighted = weights.astype(np.float64) @ design.T
-        self.inverses = cupy.linalg.inv(cupy.stack([(design * weight) @ design.T for weight in weights]))
+        # Of (C'WC)^+: among the people of one disease a covariate can be constant.
+        grams = to_host(cupy.stack([(design * weight) @ design.T for weight in weights]))
+        self.inverses = cupy.asarray(np.linalg.pinv(grams, rcond=people * np.finfo(np.float64).eps, hermitian=True))
 
 
 class CardGenotypes:
@@ -61,9 +64,20 @@ class CardGenotypes:
 
     def __init__(self, cupy: Any, counted: int, width: int, columns: int) -> None:
         self.cupy, self.counted, self.people, self.blocks = cupy, counted, -(-counted // GROUP) * GROUP, []
-        people = self.people
-        self.tile = cupy.empty((width, people), dtype=np.float16)
-        longest = max(people, width)
+        self.tile, self.centres = cupy.empty((width, self.people), dtype=np.float16), cupy.empty(0)
+        self.widen(columns)
+
+    @property
+    def nbytes(self) -> int:
+        kept = (values for block in self.blocks for values in vars(block).values() if not isinstance(values, int))
+        return sum(int(values.nbytes) for values in (*kept, self.tile, self.pieces, self.sums))
+
+    def widen(self, columns: int) -> None:
+        """Room for products with ``columns`` columns at once."""
+        if columns <= self.centres.size:
+            return
+        cupy, width = self.cupy, self.tile.shape[0]
+        longest = max(self.people, width)
         self.pieces = cupy.empty(2 * columns * longest, dtype=np.float16)
         self.sums = cupy.zeros(max(2 * columns * longest, width * width), dtype=np.float32)
         self.moved_peaks, self.centres = cupy.empty(columns, dtype=np.float32), cupy.empty(columns)

@@ -77,7 +77,8 @@ def test_the_sweeps_settle_where_exact_coordinate_ascent_does(stretches: int) ->
         genotypes.load(first, codes[first : first + WIDTH, :PEOPLE], means[first : first + WIDTH], scales[first : first + WIDTH])
     assert sum(block.code_rows.size for block in genotypes.blocks) == RECORDS // 5
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.asarray(residuals.astype(np.float32)), np.arange(DISEASES))
-    sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), WIDTH, stretches, DISEASES)
+    sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), WIDTH, stretches)
+    sweeps.seat(DISEASES)
     shape = (RECORDS, DISEASES)
     laws = Laws(
         cupy.asarray(squares), cupy.zeros(shape), cupy.zeros(RECORDS, dtype=np.int32), cupy.asarray(np.broadcast_to(density, (DISEASES, 1, NODES)).astype(np.float32)),

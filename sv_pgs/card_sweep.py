@@ -33,11 +33,11 @@ class Laws:
 
 
 class CardSweeps:
-    """The blocks' common correlations and the arrays of a sweep, laid out once."""
+    """The blocks' common correlations, laid out once, and the arrays of a sweep of so many diseases (``seat``)."""
 
-    def __init__(self, cupy: Any, genotypes: CardGenotypes, covariates: Any, width: int, stretches: int, diseases: int) -> None:
+    def __init__(self, cupy: Any, genotypes: CardGenotypes, covariates: Any, width: int, stretches: int) -> None:
         """``covariates`` [covariate][person], 0 for the people past the last."""
-        self.genotypes, self.width, self.stretches = genotypes, width, stretches
+        self.cupy, self.genotypes, self.covariates, self.width, self.stretches = cupy, genotypes, covariates, width, stretches
         own = covariates.shape[0]
         plain = People(cupy, covariates, cupy.ones((1, genotypes.people), dtype=np.float32), covariates.copy(), np.zeros(own))
         plain.steps[...] = 0.0
@@ -54,9 +54,20 @@ class CardSweeps:
                 genotypes.products_of_records(block), block.means, block.scales, whiten @ cross, np.int32(own), np.float64(genotypes.counted), np.int32(records), found,
             ))
             self.correlations.append(found)
+        self.seat(1)
+
+    @property
+    def nbytes(self) -> int:
+        """What stays on the card whichever diseases are swept."""
+        return self.genotypes.nbytes + sum(int(found.nbytes) for found in self.correlations)
+
+    def seat(self, diseases: int) -> None:
+        """Room for ``diseases`` in one sweep, their objectives from 0."""
+        cupy, width = self.cupy, self.width
+        self.genotypes.widen(diseases)
         self.products, self.steps = cupy.empty(diseases * width), cupy.empty(diseases * width)
         self.changes, self.objective, self.rises = cupy.empty(diseases), cupy.zeros(diseases), cupy.zeros(diseases, dtype=np.int32)
-        self.largest = cupy.zeros((len(genotypes.blocks), diseases), dtype=np.float32)
+        self.largest = cupy.zeros((len(self.genotypes.blocks), diseases), dtype=np.float32)
 
     def sweep(self, state: People, laws: Laws, rounds: int, least: float) -> None:
         """One pass over every block, ``rounds`` rounds in each. A step below ``least`` of its effect's own standard deviation is not passed on

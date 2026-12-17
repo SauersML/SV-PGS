@@ -129,9 +129,11 @@ def _store_oracles(tmp_path: Path, budget):
 
 
 @pytest.mark.parametrize("devices", [1, 2])
-def test_the_oracle_s_batched_sweeps_and_calls_on_held_codes_are_the_host_oracle_s(tmp_path: Path, devices: int) -> None:
+def test_the_oracle_s_batched_sweeps_and_calls_on_held_codes_are_the_host_oracle_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, devices: int) -> None:
+    from sv_pgs import full_data_fit
     from sv_pgs.memory_broker import memory_scope
 
+    monkeypatch.setattr(full_data_fit, "card_codes", lambda *_given: None)  # in panels on one card, too
     if DEVICE_COUNT < devices:
         pytest.skip("needs two CUDA devices")
     budget = _cuda_budget(devices)

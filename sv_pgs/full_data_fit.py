@@ -50,6 +50,7 @@ from sv_pgs.gram_space import GramBand
 from sv_pgs.phase_timer import GB, TimedOracle, timing
 from sv_pgs.progress import log
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
+from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, entering
 from sv_pgs.scale_mixture_ep import (
     solve_key,
     Cavity,
@@ -606,26 +607,46 @@ class _Swept:
     """An oracle's models in sweeps other oracles' may share: what it asked for (model -> hyperparameters) and its rows there."""
 
     requests: dict[int, MixtureHyperparameters]
-    sweeps: PanelSweeps
+    sweeps: PanelSweeps | WideSweeps
     rows: slice
 
     def goes_on(self, requests: dict[int, MixtureHyperparameters]) -> bool:
         return self.requests.keys() == requests.keys() and all(self.requests[model] is requests[model] for model in requests)
 
 
-def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray]]:
-    """One sweep of the models each oracle asks for: their (residuals, totals). Oracles that visit the members in one order go
-    through the codes together."""
-    orders: dict[bytes, list[int]] = {}
+def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """One sweep of the models each oracle asks for: their residuals' squares, the ELBO pieces' totals, and how far rounding beyond float64's can
+    have moved their objective. Oracles that visit the members in one order go through the codes together, those with codes on a card there
+    (``wide_sweeps``). A solve ends on the route it began on."""
+    orders: dict[tuple[bytes, bool], list[int]] = {}
     for position, (oracle, _requests) in enumerate(asked):
-        orders.setdefault(oracle.visits, []).append(position)
-    answers: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-    for positions in orders.values():
-        answers |= zip(positions, _sweep_together(source, [asked[position] for position in positions]), strict=True)
+        wide = oracle.card_codes(source) is not None if oracle._swept is None else isinstance(oracle._swept.sweeps, WideSweeps)
+        orders.setdefault((oracle.visits, wide), []).append(position)
+    answers: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    for (_visits, wide), positions in orders.items():
+        answers |= zip(positions, (_sweep_wide if wide else _sweep_together)(source, [asked[position] for position in positions]), strict=True)
     return [answers[position] for position in range(len(asked))]
 
 
-def _sweep_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray]]:
+def _sweep_wide(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """``_sweep_together`` on a card that holds the genotypes: models that join or leave are laid beside the others there."""
+    oracles = [oracle for oracle, _requests in asked]
+    held = [oracle._swept for oracle in oracles]
+    ends = np.cumsum([len(requests) for _oracle, requests in asked]).tolist()
+    if any(swept is None or swept.sweeps is not held[0].sweeps for swept in held) or held[0].sweeps.model_count != ends[-1]:
+        codes = next((swept.sweeps.codes for swept in held if swept is not None), None) or oracles[0].card_codes(source)
+        parts = [oracle.card_part(codes, requests) if swept is None else swept.sweeps.part(swept.rows) for (oracle, requests), swept in zip(asked, held)]
+        sweeps = WideSweeps(codes, oracles[0].class_index, parts)
+        held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
+    for oracle in oracles:
+        oracle._swept = None
+    squares, totals, rounding = held[0].sweeps.sweep(source, np.concatenate([oracle.noise[sorted(requests)] for oracle, requests in asked]))
+    for oracle, swept in zip(oracles, held):
+        oracle._swept = swept
+    return [(squares[swept.rows], totals[swept.rows], rounding[swept.rows]) for swept in held]
+
+
+def _sweep_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
     oracles, xp = [oracle for oracle, _requests in asked], source.array_module
     held = [oracle._swept for oracle in oracles]
     rows = [(oracle, model, requests[model]) for oracle, requests in asked for model in sorted(requests)]
@@ -666,7 +687,8 @@ def _sweep_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
         residuals, totals = held[0].sweeps.sweep(tiles, np.array([oracle.noise[model] for oracle, model, _hyperparameters in rows]))
     for oracle, swept in zip(oracles, held):
         oracle._swept = swept
-    return [(residuals[swept.rows], totals[swept.rows]) for swept in held]
+    squares = np.array([float(residual @ residual) for residual in residuals])
+    return [(squares[swept.rows], totals[swept.rows], np.zeros(len(swept.requests))) for swept in held]
 
 
 class _FullDataMeanField:
@@ -797,6 +819,10 @@ class _FullDataMeanField:
         # their moments and residuals are with the sweeps' kernels until ``_fetch_moments``.
         self._layout: SweepLayout | None = None
         self._swept: _Swept | None = None
+        # How far rounding beyond float64's can have moved the models' objectives in their last sweep (``wide_sweeps``).
+        self.single_rounding = np.zeros(model_count)
+        # Models' means and their X m (n), where a fetch formed them and the metric may move next (``_reweight``).
+        self._fitted: dict[int, tuple[F64Array, Any]] = {}
         self.version = 0
         # The curvature's posterior solves' last duals per (model, directions), their warm starts (``_posterior``).
         self._solve_starts = _SolveStarts()
@@ -940,7 +966,8 @@ class _FullDataMeanField:
     def _reweight(self, model: int, sites: BernoulliSites) -> None:
         """A binary model's new sites with q held (``binary_likelihood``): the metric moves and the residual is q's in it."""
         self._move_sites(model, sites)
-        self.residual[model], = self._sample_residuals([model])
+        means, fitted = self._fitted.pop(model, (None, None))
+        self.residual[model], = self._sample_residuals([model], fitted if means is not None and np.array_equal(means, self.mean[:, model]) else None)
         self.reweights += 1
 
     def _dense_columns(self) -> int:
@@ -1136,9 +1163,12 @@ class _FullDataMeanField:
     def _image(self, coefficients: F64Array, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
         """Xp c (n x r) for c (p x r): the tiles' X_b c_b, weighted (the training mask, or W^1/2) and projected, in one
         ``model``'s metric or each column in its own of r models."""
+        return self._in_metric(_times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64))), model, metric)
+
+    def _in_metric(self, image: Any, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
+        """``_image`` from the plain X c."""
         models, root = self._metric(metric)
         xp = self.gaussian.array_module
-        image = _times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64)))
         masked = image * xp.asarray(root[:, model].reshape(self.sample_count, -1))
         columns = np.array(np.broadcast_to(model, image.shape[1]), dtype=np.int64)
         return np.asarray(to_host(models.complement(masked, xp.asarray(columns))), dtype=np.float64)
@@ -1164,10 +1194,12 @@ class _FullDataMeanField:
         """The residual at zero means: y_P."""
         return self.projected_targets[model].copy()
 
-    def _sample_residuals(self, models: Sequence[int]) -> list[F64Array]:
-        """y_P - Xp m at the current means of each of ``models``: one read of the store."""
-        images = self._image(self.mean[:, models], models)
-        self.gaussian.count.note(len(models), 0.0, "residual")
+    def _sample_residuals(self, models: Sequence[int], fitted: Any = None) -> list[F64Array]:
+        """y_P - Xp m at the current means of each of ``models``: one read of the store, or none with ``fitted`` = X m."""
+        if fitted is None:
+            fitted = _times(self.gaussian.source, self._group_values(self.mean[:, models]))
+            self.gaussian.count.note(len(models), 0.0, "residual")
+        images = self._in_metric(fitted, models)
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
     def _residual_of(self, model: int) -> F64Array:
@@ -1259,6 +1291,20 @@ class _FullDataMeanField:
         xp = self.gaussian.array_module
         return CpuPanelKernels() if xp is np else CudaPanelKernels(xp, self.prior.grid_size)
 
+    def card_codes(self, source: Any) -> Any:
+        """The members' genotypes in this oracle's order on the one card that holds ``source`` (``wide_sweeps.card_codes``), or None."""
+        return card_codes(source, self.visits, self.member_blocks, self.ties.group, self.sign, self.gaussian.covariates)
+
+    def card_part(self, codes: Any, requests: dict[int, MixtureHyperparameters]) -> Any:
+        """The models of ``requests`` as they stand on the host, for their first sweep there."""
+        models = sorted(requests)
+        return entering(
+            codes, weights=self.weights[:, models].T, residuals=np.stack([self.residual[model] for model in models]), squares=self.member_squares[:, models],
+            log_scale=np.column_stack([log_scale(self.prior, requests[model].coefficients) for model in models]), mean=self.mean[:, models], noise=self.noise[models],
+            log_density=np.stack([class_log_density(self.prior, requests[model].coefficients) for model in models]),
+            grid=np.tile(self.prior.log_variance_grid, (len(models), 1)),
+        )
+
     def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float]]:
         """One sweep of each requested model (model -> its hyperparameters) on the store's codes, all of them in one
         pass over the blocks, on the device that holds each block's codes (``device_sweep.PanelSweeps``, which keeps the
@@ -1269,16 +1315,18 @@ class _FullDataMeanField:
         those of other fits among them (``_sweep_each``). The batched pass is one read of the store (``passes``) and one pass
         of each of its models (``model_passes``)."""
         models = sorted(requests)
-        residuals, totals = self.gaussian.source.together(_sweep_each, (self, requests))
+        if self._swept is not None and not self._swept.goes_on(requests):
+            self._fetch_moments()  # here, not beside the others: it can ask for a read
+        squares, totals, self.single_rounding[models] = self.gaussian.source.together(_sweep_each, (self, requests))
         # A model whose sweep is not finite is refused, and its check says nothing.
-        if self._kernels.checking:
-            self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(residuals).all(axis=1)
+        if self._kernels.checking and not isinstance(self._swept.sweeps, WideSweeps):
+            self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(squares)
         self.gaussian.count.note(len(models), 0.0, "sweep")
         self.passes += 1
         self.model_passes[models] += 1
         return {
-            model: (float(divergence), float(weighted_variance), float(residual @ residual), float(sizes))
-            for model, residual, (divergence, weighted_variance, sizes) in zip(models, residuals, totals)
+            model: (float(divergence), float(weighted_variance), float(square), float(sizes))
+            for model, square, (divergence, weighted_variance, sizes) in zip(models, squares, totals)
         }
 
     def _sweep_layout(self, source: Any) -> SweepLayout:
@@ -1296,10 +1344,31 @@ class _FullDataMeanField:
         if self._swept is not None:
             swept, self._swept = self._swept, None
             models = sorted(swept.requests)
-            for name, values in swept.sweeps.moments(swept.rows).items():
+            wide = isinstance(swept.sweeps, WideSweeps)
+            for name, values in (swept.sweeps.moments(self._kernels, swept.rows) if wide else swept.sweeps.moments(swept.rows)).items():
                 getattr(self, name)[:, models] = values
-            for model, values in zip(models, swept.sweeps.residuals(swept.rows)):
+            residuals = list(swept.sweeps.residuals(swept.rows))
+            if wide and all(np.isfinite(residual).all() for residual in residuals) and np.isfinite(self.mean[:, models]).all():
+                residuals = self._renewed(models, residuals)
+            for model, values in zip(models, residuals):
                 self.residual[model] = values
+
+    def _renewed(self, models: Sequence[int], carried: list[F64Array]) -> list[F64Array]:
+        """The exact residuals at the means that sweeps in single precision left, which ``carried`` their own along. Where those are off by more than half
+        of single precision's digits, the kernels or the card are at fault, which no smaller step mends: that ends the fit."""
+        started = time.perf_counter()
+        fitted = _times(self.gaussian.source, self._group_values(self.mean[:, models]))
+        self.gaussian.count.note(len(models), 0.0, "residual")
+        exact = self._sample_residuals(models, fitted)
+        for column, model in enumerate(models):
+            if self.sites[model] is not None:
+                self._fitted[model] = self.mean[:, model].copy(), fitted[:, column : column + 1]
+        off = [float(np.linalg.norm(one - other) / np.linalg.norm(self.projected_targets[model])) for model, one, other in zip(models, carried, exact, strict=True)]
+        timing("residual_check", time.perf_counter() - started, models=len(models), off=max(off))
+        for model, apart in zip(models, off):
+            if not apart <= np.sqrt(SINGLE):
+                raise RuntimeError(f"model {model}: the sweeps' residual is not that of their means (off by {apart:.3g} of the targets)")
+        return exact
 
     def _check_residuals(self, models: Sequence[int], returned: bool = False) -> None:
         """After a device route's solves of ``models``, solved or refused, and on any route at the state a fit returns (``returned``):
@@ -1327,13 +1396,13 @@ class _FullDataMeanField:
             fit_term = 0.5 * (residual_square + weighted_variance)
             value = -fit_term - divergence + float(self._bernoulli_offset[model])
             summands = 2 * self.prior.variant_count + 2 * int(self.training_counts[model]) + 1
-            return value, (self.prior.grid_size + 1 + summands) * _EPSILON * (fit_term + sizes + float(self._bernoulli_size[model]))
+            return value, (self.prior.grid_size + 1 + summands) * _EPSILON * (fit_term + sizes + float(self._bernoulli_size[model])) + float(self.single_rounding[model])
         noise = float(self.noise[model])
         residual_term = 0.5 * float(self.residual_dimension[model]) * float(np.log(2.0 * np.pi * noise))
         fit_term = (residual_square + weighted_variance) / (2.0 * noise)
         value = -residual_term - fit_term - divergence
         summands = 2 * self.prior.variant_count + int(self.training_counts[model])
-        return value, (self.prior.grid_size + 1 + summands) * _EPSILON * (abs(residual_term) + fit_term + sizes)
+        return value, (self.prior.grid_size + 1 + summands) * _EPSILON * (abs(residual_term) + fit_term + sizes) + float(self.single_rounding[model])
 
     def _solve_models(
         self, models: Sequence[int], hyperparameters: Sequence[MixtureHyperparameters], budgets: Sequence[int | None],
