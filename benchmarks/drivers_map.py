@@ -3,9 +3,10 @@
     uv run python -m benchmarks.drivers_map fits FOLDER drivers.jsonl ...
     uv run --with "gamfit[pandas]" python -m benchmarks.drivers_map map FOLDER --workers 16
 
-``fits`` writes ``FOLDER/fits.tsv``, one row per trait, and the same of studies with a moved knob as ``moved.tsv``. ``map`` reads it and writes, for each of ``OUTCOMES``, ``knobs.tsv``: how much
-of the variation between studies is lost when a knob is shuffled in left-out studies, and how much a surface over two knobs adds;
-and ``curves.tsv``: each knob's own curve. A study's traits are averaged and count by their number.
+``fits`` writes ``FOLDER/fits.tsv``, one row per trait, and the same of studies with a moved knob as ``moved.tsv``. ``map`` reads the
+first and writes, for each of ``OUTCOMES``, ``knobs.tsv``: how much of the variation between studies is lost when a knob is shuffled in
+left-out studies, and how much a surface over two knobs adds; and ``curves.tsv``: each knob's own curve. A study's traits are averaged
+and count by their number.
 """
 from __future__ import annotations
 
