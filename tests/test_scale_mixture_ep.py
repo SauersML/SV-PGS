@@ -1587,6 +1587,39 @@ def test_a_plan_that_never_ends_costs_its_model_its_certificate_and_no_more(monk
     np.testing.assert_array_equal(ended.hyperparameters.coefficients, stuck.coefficients)
 
 
+def test_a_search_has_its_passes_for_all_of_its_plans_together(monkeypatch):
+    """Each plan alone stays far below ``PLAN_PASSES``, but together they may not go on for ever: a model that has spent what its search was given ends
+    uncertified where it stands, a model beside it without such a limit has the fit it has alone, and so has one that needs less."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    spent, start = [], initial_hyperparameters(prior)
+    given = prior_search._Search.plan
+
+    def counted(search):
+        before = search.passes
+        given(search)
+        if before is not None:
+            spent.append(before - search.passes)
+
+    monkeypatch.setattr(prior_search._Search, "plan", counted)
+
+    def fits(*passes):
+        return fit_hyperparameters(
+            prior, [start] * len(passes), lambda asked: [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in asked],
+            _WORKING_BYTES, _EVIDENCE_TOLERANCE, passes=passes,
+        )
+
+    (alone,) = fits(None)
+    (enough,) = fits(tilted_laws.PLAN_PASSES)
+    needed = sum(spent)
+    assert alone.certified and enough.certified and len(spent) > 1 and 1 < needed < tilted_laws.PLAN_PASSES
+    np.testing.assert_array_equal(enough.hyperparameters.coefficients, alone.hyperparameters.coefficients)
+    spent.clear()
+    ended, other = fits(needed // 2, None)
+    np.testing.assert_array_equal(other.hyperparameters.coefficients, alone.hyperparameters.coefficients)
+    assert sum(spent) == needed // 2 and not ended.certified and "all that were left to its search" in ended.refusal
+    assert np.all(np.isfinite(ended.hyperparameters.coefficients))
+
+
 def test_a_density_below_the_kernel_floor_is_a_near_zero_effect_not_a_point_mass():
     # On a real gene's first outer trial, with every node below the floor given v = 0, a
     # class whose density sits there had tilted variance exactly 0, and its precision was infinite.

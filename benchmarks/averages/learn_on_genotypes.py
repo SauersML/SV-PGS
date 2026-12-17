@@ -242,7 +242,7 @@ def main(arguments: list[str] | None = None) -> None:
                     write(given.out / f"{trait}.{name}.npz", engine, records, one, design, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
                     print("LEARNED", trait, name, json.dumps({
                         "rounds": rounds, "share": share, "chains": given.chains, "inner": given.inner, **reached, "from the last rounds": last, "with the true law": best,
-                        "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names),
+                        "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names), "near": one["near"], "drops": one["drops"],
                         "way": [{"round": at["round"], "promised": round(at["promised"], 2), "noise": round(at["noise"], 5), "numbers": np.round(at["numbers"], 2).tolist()} for at in one["way"]],
                     }), flush=True)
 

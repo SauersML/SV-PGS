@@ -31,7 +31,7 @@ from scipy.stats import norm
 
 from benchmarks import drivers, panel_people
 from benchmarks.simulate import CODES_PER_ALLELE
-from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.draw_laws import law_from_arrays
 from sv_pgs.effects_by_type import ALL, ALL_STRUCTURAL, SMALL, UNKNOWN, Layout, Tally, covariances, drawn, finding, quantities, variant_types
 
 WORKING_BYTES = 500_000_000
@@ -190,9 +190,10 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
             names = [name.removeprefix(f"trait{trait}_") for name in kept.files if name.startswith(f"trait{trait}_")]
             arrays = {name: kept[f"trait{trait}_{name}"] for name in names}
             fitted, scales, settled = arrays.pop("store_rows"), arrays.pop("signed_scales").astype(np.float64), ending["settled"] == "yes"
-            del arrays["coefficients"]
-            arrays["weights"] = arrays["weights"] / arrays["weights"].sum(axis=0, dtype=np.float64)
-            law = ProductMixtureDraws.from_arrays({name: values.astype(np.float64) if values.dtype == np.float32 else values for name, values in arrays.items()})
+            del arrays["coefficients"], arrays["noise"]
+            if "weights" in arrays:  # an average over solutions, not a sampled posterior
+                arrays["weights"] = arrays["weights"] / arrays["weights"].sum(axis=0, dtype=np.float64)
+            law = law_from_arrays({name: values.astype(np.float64) if values.dtype == np.float32 else values for name, values in arrays.items()})
         frequency, length = records["frequency"][fitted], records["sv_length"][fitted].astype(np.float64)
         types = variant_types(classes[fitted], length)
         layout = Layout.of(types, records["chromosome"][fitted], records["position"][fitted], frequency, length)

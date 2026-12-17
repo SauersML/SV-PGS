@@ -56,17 +56,16 @@ def test_a_prior_learned_again_finds_how_many_records_act():
     assert abs(found - acting) < 0.06
 
 
-@pytest.mark.parametrize("name", ["strong_ld_0.05_causal_h0.2", "strong_ld_0.05_causal_h0.2_cases_0.3"])
-def test_the_sampler_inside_the_package_gives_the_posteriors_mean(name):
+def test_the_sampler_inside_the_package_gives_the_posteriors_mean():
     from benchmarks import correctness
     from benchmarks.averages import problems
 
-    setting = correctness.SETTINGS[name]
-    problem, rest = problems.of_correctness(setting, 2, sample=True)
+    setting = correctness.SETTINGS["strong_ld_0.05_causal_h0.2"]
+    problem, rest = problems.of_correctness(setting, 2)
     exact, chains, _last = solvers.sampler(problem, solvers.cuts(problem, 256), 8, 10, 60, 600, 1)
-    score, found, search = (mean @ rest["scored"] for mean in (exact, rest["inside"]["mean"], rest["package"]))
+    score, found, one = (mean @ rest["scored"] for mean in (exact, rest["package"], problem.first))
     assert np.std(found - score) < 0.05 * np.std(score)
-    assert np.std(found - score) < 0.5 * np.std(search - score)
+    assert np.std(found - score) < 0.5 * np.std(one - score)
 
 
 def test_slopes_integrate_to_the_evidence_of_normal_laws():

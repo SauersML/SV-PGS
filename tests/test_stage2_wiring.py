@@ -69,7 +69,7 @@ def _one_trait(root: Path):
 @pytest.fixture
 def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every fit ends at its starts' fixed point: the wiring around the fit is under test, not the empirical Bayes loop."""
-    def ended(prior, starts, oracle, working_bytes, tolerance, courses):
+    def ended(prior, starts, oracle, working_bytes, tolerance, passes, courses):
         assert all(point is not None for point in oracle(list(starts)))
         return full_data_fit._ended_fits(oracle, tolerance)
 
@@ -487,6 +487,7 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
     assert groups == [[0, 1, 2]] * 2
     alone = [fit(f"alone{model}", [model])[0] for model in range(3)]
     assert [rare in scoring.store_rows for scoring in (*together, *alone)] == [True, False, True] * 2
+    assert all(np.all(np.isfinite(values)) for scoring in alone for values in (scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)))
     for found in (together, turned):
         for model, expected in enumerate(alone):
             for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
@@ -1027,7 +1028,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
     stages: list[tuple[bool, int]] = []
     tried: list[int] = []
 
-    def stage(prior, starts, oracle, working_bytes, tolerance, courses):
+    def stage(prior, starts, oracle, working_bytes, tolerance, passes, courses):
         assert all(point is not None for point in oracle(list(starts)))
         densities = not prior.annotation_groups
         met = len(stages) != gives_up

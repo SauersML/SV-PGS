@@ -22,13 +22,13 @@ from typing import Any
 import numpy as np
 
 from benchmarks import prior_regions
-from benchmarks.averages import in_package
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.compare_commits import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_study.arms import replaced
 from sv_pgs import full_data_fit
 from sv_pgs.piece_chains import SUMS, PieceChains
+from sv_pgs.posterior_chains import chains_from
 from sv_pgs.scale_mixture import (
     MixtureHyperparameters,
     ScaleMixturePrior,
@@ -78,9 +78,9 @@ class Timed(PieceChains):
 
 def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: Path) -> np.ndarray:
     """Each read's conditional means, of each half of the chains [reads, 2, members]."""
-    source, noise = main.gaussian.source, np.repeat(np.asarray(main.noise[:1], dtype=np.float64), given.chains)
+    noise = np.repeat(np.asarray(main.noise[:1], dtype=np.float64), given.chains)
     began = time.perf_counter()
-    moving = in_package.chains_from(main, main._part({0: hyperparameters}), given.chains, 2, given.inner, 1, Timed)
+    moving = chains_from(main, main._part({0: hyperparameters}), given.chains, 2, given.inner, 1, Timed)
     kept: list[np.ndarray] = []
     if state.exists():
         with np.load(state) as saved:
@@ -90,7 +90,7 @@ def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: P
     while len(kept) < given.burn + given.kept:
         before, began = dict(moving.seconds), time.perf_counter()
         moving.restart()
-        source.together(in_package._one_read, (moving, noise))
+        moving.read(noise)
         seconds, spread = time.perf_counter() - began, float(moving.residuals().var(axis=0, ddof=1).mean())
         kept.append(moving.averages()[:, SUMS.index("mean")].astype(np.float32))
         saving = time.perf_counter()
@@ -104,10 +104,10 @@ def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: P
 def timed(main: Any, hyperparameters: Any, given: argparse.Namespace) -> None:
     """Seconds of whole reads with each number of chains in ``--also``, one number after the other. The first of three reads isn't told: it makes what is only made once."""
     for chains in given.also:
-        moving, noise = in_package.chains_from(main, main._part({0: hyperparameters}), chains, 1, given.inner, 1, Timed), np.repeat(np.asarray(main.noise[:1], dtype=np.float64), chains)
+        moving, noise = chains_from(main, main._part({0: hyperparameters}), chains, 1, given.inner, 1, Timed), np.repeat(np.asarray(main.noise[:1], dtype=np.float64), chains)
         for read in range(3):
             before, began = dict(moving.seconds), time.perf_counter()
-            main.gaussian.source.together(in_package._one_read, (moving, noise))
+            moving.read(noise)
             seconds = time.perf_counter() - began
             if read:
                 print("ALSO", json.dumps({"chains": chains, "seconds": round(seconds, 1), **{part: round(value - before[part], 1) for part, value in moving.seconds.items()},

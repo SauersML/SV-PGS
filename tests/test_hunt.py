@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from scipy.optimize import check_grad, minimize
 
-from benchmarks import drivers, hunt
+from benchmarks import drivers, hunt, variant_effects
 from benchmarks.summarize import table_text
 from sv_pgs.data import InputError
 from tests.test_drivers import haplotypes  # noqa: F401  a fixture
@@ -81,11 +81,23 @@ def test_the_exact_posterior_under_a_learned_prior_is_ridge_regression_where_the
     design = columns[:, :training] - (columns[:, :training] @ basis) @ basis.T
     gram = design @ design.T
     kept = {"store_rows": rows, "signed_scales": scales, "class_index": np.zeros(rows.size, dtype=np.int64), "log_scale": np.zeros(rows.size), "log_density": np.zeros((1, 1)),
-            "log_variance_grid": np.array([np.log(variance)]), "omega": np.array([np.ones(rows.size), np.diag(gram) / noise]), "weights": np.array([0.2, 0.8])}
+            "log_variance_grid": np.array([np.log(variance)]), "noise": np.array(noise)}
     found = hunt.exact_under_learned(study, {f"trait1_{name}": values for name, values in kept.items()}, 1)
     effects = np.linalg.solve(gram + np.eye(rows.size) * noise / variance, design @ study.traits[:training, 1])
     right = drivers.judged(study, 1, effects @ columns[:, -drivers.TEST:])
     assert found["noise"] == pytest.approx(noise) and found["r2"] == pytest.approx(right["r2"], abs=0.005) and found["slope"] == pytest.approx(right["slope"], rel=0.02)
+
+
+def test_a_kept_measured_fit_is_read_by_the_studies_of_its_effects(haplotypes, tmp_path):  # noqa: F811
+    moved = {"records": 200, "people": 1_000, "traits": 1, "cases": 0.0, "heritability": 0.8}
+    line = drivers.point(0, 1, moved, ["package"], 600, tmp_path, None)
+    assert not line["failed"], line["failed"]
+    assert line["package"][0]["found_nothing"] == "no" and line["package"][0]["best_other"] == ""
+    path, = tmp_path.glob("*.npz")
+    rows, parts = variant_effects.studied(path, line, None)
+    assert rows and parts
+    with np.load(path) as kept:
+        assert 0.0 < hunt.exact_under_learned(drivers.simulate(line["knobs"], 1), kept, 0)["r2"] <= 1.0
 
 
 def test_the_aims_and_the_table(tmp_path):

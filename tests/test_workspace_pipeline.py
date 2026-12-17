@@ -613,35 +613,22 @@ def test_the_simpler_prior_reaches_every_fit_call(fitting):
     assert recorder.fit_calls and all(not call.annotated_prior for call in recorder.fit_calls)
 
 
-def test_mode_orders_make_every_fit_s_mode_search_the_seeded_one_and_key_the_fit(fitting):
-    """``mode_orders`` makes every fit's mode search the seeded one (``full_data_fit._mode_mixture``), alike in both
-    arms, and ``mode_seed_models`` (which needs it) names the saved models that start it; both are in the fit step's
-    key and no earlier step's, and a run without them keeps its fit key. A pattern that finds no saved model leaves
-    each model's mode seeds empty, so its search is the main fixed point, the ridge start and the orders
-    (``test_warm_seeds`` searches from real ones)."""
+def test_mode_orders_reach_every_fit_and_key_it(fitting):
+    """``mode_orders`` is every fit's number of orders in both arms, and in the fit step's key and no earlier step's; a run without it keeps its fit key."""
     synthetic, client = fitting
-    pattern = "/nowhere/{arm}/{trait}"
-    for wrong, match in (
-        ({"mode_orders": -1}, "mode_orders"), ({"mode_orders": True}, "mode_orders"), ({"mode_orders": 65}, "mode_orders"),
-        ({"mode_seed_models": [pattern]}, "mode_seed_models needs mode_orders"), ({"mode_seed_models": pattern, "mode_orders": 0}, "mode_seed_models"),
-    ):
-        with pytest.raises(ValueError, match=match):
-            WorkspaceConfig.from_mapping({**synthetic.raw, **wrong})
+    for wrong in (-1, True, 65):
+        with pytest.raises(ValueError, match="mode_orders"):
+            WorkspaceConfig.from_mapping({**synthetic.raw, "mode_orders": wrong})
     config = WorkspaceConfig.from_mapping(synthetic.raw)
-    assert config.mode_seed_models == () and config.mode_orders is None
+    assert config.mode_orders is None
     steps = {step.name: step for step in _STEPS}
     assert all(not isinstance(value, tuple) or value[:1] != ("mode_search",) for value in steps["fit"].inputs(config))
-    short = WorkspaceConfig.from_mapping({**synthetic.raw, "mode_orders": 0})
-    seeded = WorkspaceConfig.from_mapping({**synthetic.raw, "mode_orders": 2, "mode_seed_models": [pattern]})
-    assert seeded.mode_seed_models == (pattern,) and seeded.mode_orders == 2
+    none, two = (WorkspaceConfig.from_mapping({**synthetic.raw, "mode_orders": orders}) for orders in (0, 2))
     recorder = _Recorder()
-    run_pipeline(seeded, _bindings(recorder, client), BUDGET, through="fit")
-    assert recorder.fit_calls and all(
-        call.mode_orders == 2 and call.mode_seeds == ((),) * len(call.model_names) for call in recorder.fit_calls
-    )
-    keys = [steps["fit"].inputs(entry) for entry in (config, short, seeded)]
-    assert len({repr(key) for key in keys}) == 3
-    assert all(steps[name].inputs(seeded) == steps[name].inputs(config) for name in STEP_NAMES[:STEP_NAMES.index("fit")])
+    run_pipeline(two, _bindings(recorder, client), BUDGET, through="fit")
+    assert recorder.fit_calls and all(call.mode_orders == 2 for call in recorder.fit_calls)
+    assert len({repr(steps["fit"].inputs(entry)) for entry in (config, none, two)}) == 3
+    assert all(steps[name].inputs(two) == steps[name].inputs(config) for name in STEP_NAMES[:STEP_NAMES.index("fit")])
 
 
 def test_frozen_probability_calibration_uses_only_reserved_development_families(fitting):

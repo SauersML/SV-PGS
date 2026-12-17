@@ -1331,8 +1331,11 @@ class _Search:
 
     def __init__(
         self, model: int, prior: ScaleMixturePrior, start: MixtureHyperparameters, point: FixedPoint, course: Course, working_bytes: int, tolerance: float,
+        passes: int | None = None,
     ) -> None:
         self.model, self.prior, self.course, self.working_bytes, self.tolerance = model, prior, course, working_bytes, tolerance
+        # The passes over the records that all its plans together have left; None: no such limit, each plan has ``PLAN_PASSES``.
+        self.passes = passes
         self.names = [block.name for block in prior.smoothing_blocks]
         try:
             correction, state = self._solve_state(start, point)
@@ -1385,16 +1388,20 @@ class _Search:
             self.height = max(self.height, state.value + state.offset - state.error)
         if self.fit is None and self.stalled >= EB_STALL_TRIALS:
             self._stall()
-        allowance = _PASSES_LEFT.set([PLAN_PASSES])
+        given = PLAN_PASSES if self.passes is None else min(PLAN_PASSES, self.passes)
+        left = [given, given]
+        allowance = _PASSES_LEFT.set(left)
         try:
             # A plan that only settled its place (x polished where it stood, a release judged) is made again at once: a fixed point solved
             # again there moves the cavity, and the place's V and curvature would be another cavity's.
             while self.fit is None and self.pending is None:
                 self.pending = self._plan()
         except PlanTooLong as error:
-            self._end_walk(None, np.inf, str(error))
+            self._end_walk(None, np.inf, str(error) if given == PLAN_PASSES else f"{error}, all that were left to its search")
         finally:
             _PASSES_LEFT.reset(allowance)
+            if self.passes is not None:
+                self.passes -= given - max(left[0], 0)
         if self.fit is not None:
             self.pending = None
         elif self.pending is not None and self.pending.newton is None:
@@ -2066,19 +2073,22 @@ class _Search:
 @_step_scoped
 def fit_hyperparameters(
     prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], fixed_points: FixedPoints, working_bytes: int, tolerance: float,
-    courses: Sequence[Course] = (),
+    courses: Sequence[Course] = (), passes: Sequence[int | None] = (),
 ) -> list[OuterFit]:
     """Each model's empirical Bayes at its fixed point: the ascent of V(rho), the Laplace evidence of the penalty weights with its line-integral corrections,
     with x its inner solve (``_Search``), until at most ``tolerance`` nats of the computed V may be left. That is a criterion of convergence, no bound on V's
     error against the exact evidence (``_line_corrections``). ``courses``, one per model, take what the plans tried and what was taken back.
+    ``passes``, one per model: how many passes over the records all its plans together may take, None for no such limit. A model that spends them
+    ends uncertified where it stands.
 
     The oracle is left at the returned fixed points."""
     points = list(fixed_points(list(starts)))
     if any(point is None for point in points):
         raise FloatingPointError("a starting point has no certified fixed point")
     searches = [
-        _Search(model, prior, start, point, course, working_bytes, tolerance)
-        for model, (start, point, course) in enumerate(zip(starts, points, courses or [Course() for _start in starts])) if point is not None
+        _Search(model, prior, start, point, course, working_bytes, tolerance, most)
+        for model, (start, point, course, most) in enumerate(zip(starts, points, courses or [Course() for _start in starts], passes or [None] * len(starts), strict=True))
+        if point is not None
     ]
     # A search holds its fixed point only while it stands there.
     del points
