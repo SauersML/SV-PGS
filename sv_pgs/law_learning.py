@@ -22,7 +22,7 @@ from sv_pgs import effect_law
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import HOST, current_broker, to_host
-from sv_pgs.piece_chains import SUMS, Law, PieceChains, chain_bytes, chains_of
+from sv_pgs.piece_chains import SUMS, Law, PieceChains, chains_bytes, chains_of
 from sv_pgs.piece_sweeps import Part, entering
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture import MomentStart
@@ -114,9 +114,14 @@ def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[
     return BlockWork(block=block, answers=lambda: [chains.end() for chains, *_rest in wanted], in_order=True)
 
 
-def law_bytes(members: int, people: int, chains: int, nodes: int) -> int:
-    """The host's bytes of one law that is learned: its ``chains``, each record's chance to act and scale, and the two halves of its effects' means."""
-    return chains * chain_bytes(members, people, nodes) + 4 * np.dtype(np.float64).itemsize * members
+_LAW_ARRAYS = ("its scale", "its chance to act", "its scale in the round before", "its chance then", "an effect's mean over half of the chains", "over the other half")
+"""What each start holds a record beside its chains."""
+
+
+def laws_bytes(starts: int, chains: int, members: int, people: int) -> int:
+    """The host's bytes of the laws of a trait's ``starts`` while they are learned, with ``chains`` each."""
+    of_records = np.dtype(np.float64).itemsize * starts * len(_LAW_ARRAYS) * members
+    return chains_bytes(starts * chains, members, people, 1 + effect_law.SPREAD.size, NUMBERS) + of_records
 
 
 class Starts:
@@ -129,7 +134,7 @@ class Starts:
         self.noise, self.seconds, self.stretches = np.full(count, trait.noise), 0.0, trait.stretches
         sets, broker, members, self._counted = 2 * start + 2 * chain // chains, current_broker(), trait.own.size, trait.counted
         if broker is not None:
-            broker.reserve(HOST, count * law_bytes(members, self._counted.size, chains, 1 + effect_law.SPREAD.size), "the laws that are learned").release_with(self)
+            broker.reserve(HOST, laws_bytes(count, chains, members, self._counted.size), "the laws that are learned").release_with(self)
         self._total, self._visits = np.zeros((count, 2, members)), np.zeros(members)
         self._parts, self._often = effect_law.pieces_of(len(self.stretches)), (passes * np.bincount(sets))[:, None, None]
         self._slopes: dict[int, list[np.ndarray]] = {}

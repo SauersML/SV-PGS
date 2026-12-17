@@ -195,7 +195,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('single_precision.py', '_growths'): ('definitional', frozenset({127, 23}), 'the exponent bias and mantissa bits of a single-precision number (IEEE 754)'),
     ('single_precision.py', '_logarithms'): ('definitional', frozenset({23}), 'the mantissa bits of a single-precision number (IEEE 754)'),
     ('law_learning.py', '_TOLD'): ('definitional', frozenset({6}), 'how many of the rounds are told in the log; no result reads it'),
-    ('law_learning.py', 'law_bytes'): ('definitional', frozenset({4}), "a record's chance to act, its scale and the two halves of its effect's mean"),
     ('settled.py', '(LOSS, DRIFT)'): ('definitional', frozenset({0.002}), 'what settled means: the r2 that may be lost where one of two starts is right and the other is used, and the standard errors that a law may still move'),
     ('settled.py', 'ERRORS'): ('definitional', frozenset({3.0}), 'what settled means: chance alone puts two starts this many standard errors apart in about one trait of 700, for a normal error'),
     ('settled.py', 'NATS'): ('definitional', frozenset({3.0}), 'what settled means: a trait tells two laws apart from odds of twenty to one on, log 20 = 3.0'),
