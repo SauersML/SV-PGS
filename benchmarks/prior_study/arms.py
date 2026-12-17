@@ -81,6 +81,7 @@ from sv_pgs.scale_mixture_ep import (
     scale_mixture_prior,
 )
 from sv_pgs.store_converter import overlap_group_first
+from sv_pgs.warm_seeds import component_shares
 
 ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "exact_oracle", "svs_given", "one_density_true_start", "one_density_sparse_start", "full_sparse_start", "full_near_start")
 SPARSE_SHARE = 0.01
@@ -244,8 +245,13 @@ def true_start(prior: ScaleMixturePrior, log_variance: np.ndarray, causal: np.nd
 @contextlib.contextmanager
 def begun_at(start: Callable[[ScaleMixturePrior, float], MixtureHyperparameters]) -> Iterator[None]:
     """The engine with its class densities learned from ``start(prior, mean variance)``. A yes/no trait starts at its densities. A
-    quantitative one would first learn one variance: this start replaces that whole stage."""
-    def densities(prior, mean_variances, *_engine) -> list[MixtureHyperparameters]:
+    quantitative one would first learn one variance: this start replaces that whole stage. The one variance that a yes/no trait is averaged with
+    comes from the same function and stays the engine's."""
+    own = full_data_fit.fit_place
+
+    def densities(prior, mean_variances, timed, *engine) -> list[MixtureHyperparameters]:
+        if timed is not None and any(sites is not None for sites in timed._oracle.sites):
+            return own(prior, mean_variances, timed, *engine)
         return [start(prior, float(mean_variance)) for mean_variance in mean_variances]
 
     with replaced(full_data_fit, initial_hyperparameters=start), replaced(full_data_fit, required=False, fit_place=densities):
@@ -376,6 +382,8 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
         replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_empirical_bayes=fit_given),
         replaced(stage2_wiring, required=False, lattice_check=lambda *_arguments: unmoved),  # a failed fit is not checked
         replaced(full_data_fit, moment_starts=keep_moments, _timed_hyperparameters=learn),
+        # The arm's prior alone: a yes/no trait isn't averaged with another one.
+        replaced(full_data_fit, required=False, _average_priors=lambda _main, _statistics, _seed, mixture, *_peaks: mixture),
     ):
         yield
 
@@ -646,6 +654,8 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
             "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
             "prior_variance": None if prior is None else law_variance(law),
             "prior": None if prior is None else {
+                # With "component_prior", the scale and density hold several priors, one per component of weight "component_weights" each.
+                **({} if law.prior is None else {"component_prior": law.prior, "component_weights": component_shares(law)}),
                 "class_index": law.class_index, "log_scale": law.log_scale, "log_density": law.log_density, "nodes": law.log_variance_grid,
                 "rows": np.asarray(scoring.store_rows), "deviation": np.abs(np.asarray(scoring.signed_scales)) / CODES_PER_DOSAGE, "noise": float(fitted.noise_variance[index]),
             },
@@ -813,8 +823,8 @@ def class_genetic_values(cohort: Cohort, truth: dict) -> np.ndarray:
 def law_variance(law: ProductMixtureDraws) -> np.ndarray:
     """The learned prior's variance of each record's effect on its standardized genotype, from the law a fit saves: beta_j ~ sum_k
     pi_ck N(0, u_j e^t_k) has u_j sum_k pi_ck e^t_k. Weight on variances the data hardly limit counts in full, so its sum can be far
-    above the genetic variance in a fit that predicts well."""
-    return np.exp(law.log_scale) * (np.exp(law.log_density) @ np.exp(law.log_variance_grid))[law.class_index]
+    above the genetic variance in a fit that predicts well. Averaged over the priors of the law's components."""
+    return law.over_priors(lambda scales, density: np.exp(scales) * (np.exp(density) @ np.exp(law.log_variance_grid))[law.class_index])
 
 
 def accuracy(outcome: np.ndarray, score: np.ndarray, covariates: np.ndarray) -> tuple[float, float]:

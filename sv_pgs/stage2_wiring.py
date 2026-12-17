@@ -68,7 +68,6 @@ from sv_pgs.scale_mixture_ep import (
 from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.thin_factors import CohortDirections
-from sv_pgs.tie_members import TieGroups
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
 from sv_pgs.units import Unit, clean, discard, facts
 from sv_pgs.warm_seeds import Seed, start_components
@@ -345,10 +344,7 @@ def _with_refusal(certificate: FitCertificate, reason: str) -> FitCertificate:
 def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> GenotypeSufficientStatistics:
     """Stage 0's statistics of a group (``_fit_group``) as those of its ``target`` alone: the target's own parts selected, every other part, which
     no target enters, shared."""
-    return dataclasses.replace(
-        statistics, score=statistics.score[:, [target]], covariate_target=statistics.covariate_target[:, [target]],
-        target_gram=statistics.target_gram[[target]][:, [target]],
-    )
+    return dataclasses.replace(statistics, score=statistics.score[:, [target]], target_square=statistics.target_square[[target]])
 
 
 class Memory(NamedTuple):
@@ -375,7 +371,7 @@ def host_beside_card(size: FitSize, orders: int, columns: int, free: int) -> Mem
 def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatistics, directions: CohortDirections, columns: int, budget: ComputeBudget) -> Memory:
     """The card that ``source`` is on, less what the models share there and one curvature with so many ``columns``, the usual number. The genotypes give
     way: what has no room is sent again for every read. TooLittleMemory where one model has none even with a single column."""
-    ties, people = TieGroups.from_tie_map(statistics.tie_map), statistics.sample_count
+    ties, people = statistics.ties, statistics.sample_count
     of_block = np.bincount(np.searchsorted(statistics.block_boundaries, ties.group, side="right") - 1)
     codes = codes_bytes(people, ties.member_count, int(np.sum(-(-of_block // PIECE))))
     shared, least = (codes + solves_bytes(directions, people, count) for count in (columns, 1))
@@ -711,14 +707,16 @@ def _fit_group(
     directions = fitted_directions(source, np.ones((training.shape[0], 1)), statistics, _seed(seed, 0))
     seats, room, orders_beside = 1, share, 1
     orders = MODE_ORDERS if mode_orders is None else mode_orders
+    # What the search's solutions take. A yes/no trait has them at its fitted prior and again over the variances of each of the two priors it is averaged over.
+    kept_orders = 3 * (2 + orders) - 2 if binary else orders
     if budget.device_kind == "cpu":
-        memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, orders)]
+        memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_orders)]
         seats, room, orders_beside = fit_places(memories, len(missing), orders)
-        seats, orders_beside = places_within(size, budget.host_bytes, orders, seats, orders_beside)
-        log(f"stage2 wiring: these fits take up to {peak_bytes(size, orders, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
+        seats, orders_beside = places_within(size, budget.host_bytes, kept_orders, seats, orders_beside)
+        log(f"stage2 wiring: these fits take up to {peak_bytes(size, kept_orders, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
     elif not isinstance(source, ShardedDualSource):  # on several cards one at a time: what a model holds there isn't counted
         columns = RANK + size.annotations + 1
-        memories = [host_beside_card(size, orders, columns, current_broker().reclaimable(HOST)), card_memory(source, statistics, directions, columns, budget)]
+        memories = [host_beside_card(size, kept_orders, columns, current_broker().reclaimable(HOST)), card_memory(source, statistics, directions, columns, budget)]
         seats, room, orders_beside = fit_places(memories, len(missing), orders)
 
     def fitted(column: int, source: DualTileSource) -> _ModelFit:
@@ -867,7 +865,7 @@ def _fit_group(
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
     side_by_side(source, missing, seats, fit_one)
-    log(f"stage2 wiring: {statistics.tie_map.kept_indices.shape[0]:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, "
+    log(f"stage2 wiring: {statistics.ties.group_count:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, "
         f"{count} models on {len(kinds)} sets of people and covariates")
     return results
 

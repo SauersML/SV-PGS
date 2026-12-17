@@ -40,7 +40,7 @@ from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
 from sv_pgs.shared_codes import SharedCodes, stretch
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.tie_map import tie_map_from_representatives
+from sv_pgs.tie_members import TieGroups
 from sv_pgs.training_codes import TrainingCodes
 
 BLOCK_RECORDS = 8192
@@ -153,8 +153,7 @@ def compute_product_statistics(
         raise ValueError("covariates and targets must have one row per training sample")
     covariates, targets = covariates[counted], targets[counted]
     count, target_count = covariates.shape[0], targets.shape[1]
-    covariate_target = _by_target(covariates.T, targets)
-    basis, singular, directions = column_space(covariates)
+    basis, singular, _directions = column_space(covariates)
     rank, basis_target = singular.shape[0], _by_target(basis.T, targets)
     rng = np.random.default_rng(seed)
     probe = rng.standard_normal(count)
@@ -219,13 +218,11 @@ def compute_product_statistics(
     records = np.concatenate(active)
     whole = {name: np.ascontiguousarray(np.concatenate(found.pop(name))) for name in list(found)}  # never all of it twice
     boundaries = np.cumsum([0, *(rows.shape[0] for rows in chosen)])
-    target_gram = np.array([_by_target(target[None], targets)[0] for target in np.ascontiguousarray(targets.T)])
     statistics = GenotypeSufficientStatistics(
         sample_count=count, active_rows=codes.candidates[records], means=means[records], scales=scales[records],
-        tie_map=tie_map_from_representatives(whole.pop("representatives"), whole.pop("signs")), block_boundaries=boundaries,
+        ties=TieGroups.of_representatives(whole.pop("representatives"), whole.pop("signs")), block_boundaries=boundaries,
         chromosome_starts=boundaries[np.cumsum([0, *(cuts.shape[0] - 1 for cuts in borders)])[:-1]],
-        covariate_gram_pseudo_inverse=(directions / singular**2) @ directions.T, covariate_rank=rank, covariate_target=covariate_target,
-        target_gram=target_gram.reshape(target_count, target_count), **whole,
+        covariate_rank=rank, target_square=np.array([np.square(target).sum() - np.square(own).sum() for target, own in zip(targets.T, basis_target.T)]), **whole,
     )
     seconds = time.perf_counter() - started
     log(f"stage0: {records.shape[0]:,} active variants, {int(boundaries[-1]):,} reduced columns in {len(chosen):,} blocks in {seconds:.1f}s")

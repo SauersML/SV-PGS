@@ -31,7 +31,6 @@ from sv_pgs.dosage_store import (
     write_column,
     write_dosage_store,
 )
-from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_memory import FitSize, once_bytes, unasked_bytes
 from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes, turn_bytes
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory

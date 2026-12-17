@@ -30,7 +30,7 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, fields
-from typing import Any, NamedTuple, Sequence
+from typing import Any, Callable, Iterator, NamedTuple, Sequence
 
 import numba
 import numpy as np
@@ -457,6 +457,22 @@ def _look(table, signs, squares, classes, log_scale, log_density, grid, noise, h
     return best
 
 
+def ways_on(look: Callable[[int], float], widths: np.ndarray, tolerance: float) -> Iterator[int]:
+    """Which pieces to move, of those with ``widths`` members: whoever's way on (``look``, how much it foresees) promises most first, until the rest together
+    promise no more than ``tolerance``."""
+    squares = len(("form", "with its transpose", "half of that", "vectors", "the solver's", "and its second"))  # the most that one look holds at once
+    broker, scratch, count = current_broker(), squares * np.dtype(np.float64).itemsize * int(widths.max()) ** 2, widths.shape[0]
+    workers = min(numba.get_num_threads(), count, max(1, broker.reclaimable(HOST) // scratch if broker else count))
+    with broker.reserve(HOST, workers * scratch, "the look beyond a solve's end") if broker else nullcontext(), ThreadPoolExecutor(workers) as pool:
+        foreseen = np.array(_launch_blas(lambda: list(pool.map(look, range(count)))))
+    left = float(foreseen.sum())
+    for at in np.argsort(-foreseen, kind="stable").tolist():
+        if left <= tolerance:
+            return
+        left -= foreseen[at]
+        yield at
+
+
 @compiled(parallel=True, nogil=True)
 def _settle(which, turns, begins, ends, models, laws, held):
     for one in numba.prange(which.shape[0]):
@@ -671,26 +687,16 @@ class PieceSweeps:
         numbers = np.unique(np.searchsorted(self._pieces.bounds, wide, side="right") - 1).tolist()
         if not numbers:
             return 0.0
-        nodes, steps, foreseen = state.node_counts[model], np.zeros(state.held.shape[-1]), np.zeros(len(numbers))
+        nodes, steps = state.node_counts[model], np.zeros(state.held.shape[-1])
 
-        def look(at: int) -> None:
+        def look(at: int) -> float:
             here = slice(*self._pieces.bounds[numbers[at] : numbers[at] + 2])
-            foreseen[at] = _look(
+            return _look(
                 self._tables.made[numbers[at]].table, self._signs[here], state.squares[model, here], state.classes[model, here], state.log_scale[model, here],
                 state.log_density[model, :, :nodes], state.grid[model, :, :nodes], noise, state.held[model][:, here], tolerance, steps[here],
             )
 
-        squares = len(("form", "with its transpose", "half of that", "vectors", "the solver's", "and its second"))  # the most that one look holds at once
-        broker, scratch = current_broker(), squares * np.dtype(np.float64).itemsize * int(np.diff(self._pieces.bounds).max()) ** 2
-        workers = min(numba.get_num_threads(), len(numbers), max(1, broker.reclaimable(HOST) // scratch if broker else len(numbers)))
-        with broker.reserve(HOST, workers * scratch, "the look beyond a solve's end") if broker else nullcontext(), ThreadPoolExecutor(workers) as pool:
-            _launch_blas(lambda: list(pool.map(look, range(len(numbers)))))
-        fell, left = 0.0, float(foreseen.sum())
-        for at in np.argsort(-foreseen, kind="stable").tolist():
-            if left <= tolerance:
-                break
-            left -= foreseen[at]
-            fell += self._go(model, numbers[at], steps)
+        fell = sum((self._go(model, numbers[at], steps) for at in ways_on(look, np.diff(self._pieces.bounds)[numbers], tolerance)), 0.0)
         if fell > 0.0:
             np.divide(self._carried[:, model], state.masks[model], out=state.residuals[model], where=state.masks[model] > 0.0)
         return fell

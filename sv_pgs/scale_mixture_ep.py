@@ -343,18 +343,11 @@ class HyperStep:
 # ------------------------------------------------------------------ the lattice
 
 
-def _sum_to_zero_basis(size: int) -> F64Array:
-    """Orthonormal basis of the vectors that sum to zero: the lattice's coordinates (K x K - 1, K the node count)."""
-    centred = np.eye(size) - np.full((size, size), 1.0 / size)
-    basis, _singular, _rows = np.linalg.svd(centred)
-    return basis[:, : size - 1]
-
-
 def _sum_to_zero_rows(rows: I64Array, size: int) -> F64Array:
-    """Rows ``rows`` of the orthonormal Helmert basis of the vectors of length ``size`` that sum to zero, in closed
-    form, for level coordinates (offset groups, factor levels), whose count can reach tens of thousands: entry (i, k)
-    is 1 / sqrt(k (k + 1)) for i < k, -k / sqrt(k (k + 1)) for i = k and 0 beyond, with k = 1..size - 1. Only the
-    requested rows are formed, with no size x size matrix and no decomposition."""
+    """Rows ``rows`` of the orthonormal Helmert basis of the vectors of length ``size`` that sum to zero: the coordinates of the
+    lattice and of the levels (offset groups, factor levels), whose count can reach tens of thousands. In closed form: entry (i, k)
+    is 1 / sqrt(k (k + 1)) for i < k, -k / sqrt(k (k + 1)) for i = k and 0 beyond, with k = 1..size - 1. A decomposition would give
+    another basis on another processor, and coefficients saved in one name no density in the other. Only the requested rows are formed."""
     index = np.asarray(rows, dtype=np.int64)
     order = np.arange(1, size, dtype=np.float64)
     norm = 1.0 / np.sqrt(order * (order + 1.0))
@@ -526,7 +519,7 @@ def scale_mixture_prior(
     if lattice.shape[0] <= ROUGHNESS_ORDER or spacing[0] <= 0.0 or not np.allclose(spacing, spacing[0], rtol=_HALF_PRECISION, atol=0.0):
         raise ValueError("the lattice must be evenly spaced increasing nodes, more than the roughness order")
     grid_size = lattice.shape[0]
-    basis = _sum_to_zero_basis(grid_size)
+    basis = _sum_to_zero_rows(np.arange(grid_size), grid_size)
     roughness = roughness_factor(grid_size, float(spacing[0]), ROUGHNESS_ORDER) @ basis
     null_functionals = _legendre_functionals(lattice, floor, top, ROUGHNESS_ORDER - 1) @ basis
     pooled_size = grid_size - 1
@@ -748,6 +741,13 @@ def over_more_records(prior: ScaleMixturePrior, places: I64Array, kinds: I64Arra
     return replace(
         prior, class_index=class_index, class_rows=tuple(np.split(np.argsort(class_index, kind="stable"), ends)),
         log_variance_offset=offsets, scale_design=design,
+    )
+
+
+def over_own_records(prior: ScaleMixturePrior, own: ScaleMixturePrior) -> ScaleMixturePrior:
+    """``over_more_records`` undone: ``prior``, on whatever lattice it is by now, over the records and with the offsets of ``own``."""
+    return replace(
+        prior, class_index=own.class_index, class_rows=own.class_rows, log_variance_offset=own.log_variance_offset, scale_design=own.scale_design,
     )
 
 
@@ -4951,22 +4951,22 @@ def hyper_step(
     ``correction`` was solved (``_Anchor``): x_rho maximizes F - P less the response's term (``_response``), whose curvature
     A + s C + S is the one V's determinant takes, so V is the Laplace evidence of one integrand.
 
-    How the effects act together is measured where the search ends (``HyperStep.measured``), and where that changes V there the search is
-    repeated with it, for as long as the measured V rises: the step is the best place that was measured.
+    How the effects act together is measured where the search ends (``HyperStep.measured``). Where that lowers V there, the search starts again
+    from x_k with it. The term only grows with that coupling and is 0 at x_k whatever it is, so the step is a place where the measured V is no
+    lower than the search had it, and so no lower than where the search began, to ``tolerance``.
     """
-    best: HyperStep | None = None
     try:
         while True:
             step = _searched_step(prior, hyperparameters, cavity, correction, working_bytes, tolerance, held_edges, held_finite, release_provisional)
             assert step.measured is not None
             found = step.measured()
-            ratio, judged = (correction.ratio, step) if found is None else found
-            if best is not None and not judged.evidence > best.evidence + tolerance:
-                return best
-            if abs(judged.evidence - step.evidence) <= tolerance:
+            if found is None:
+                return step
+            ratio, judged = found
+            if not judged.evidence < step.evidence - tolerance:
                 return judged
             log(f"eb hyper step: the moves' coupling is {ratio:.4g}, not {correction.ratio:.4g}: V {judged.evidence:.6g}, not {step.evidence:.6g}; searched again with it")
-            best, correction = judged, correction.coupled(ratio)
+            correction = correction.coupled(ratio)
     finally:
         # A number per variant and node, formed anew where the step is asked for more.
         if correction.start is not None:
