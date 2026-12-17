@@ -1,7 +1,8 @@
 # Does the score hold for traits that evolved?
 
 *Written before any fit of this folder. The regions and the calibration come first; the calibration looks at the true effects and at no score. The
-program was tried on regions that aren't part of this study.*
+program was tried on regions that aren't part of this study. The guesses below were written before those trials and stay as they were, though the
+trials spoke against the first one: in three of four traits SV-PGS didn't converge and stayed near ridge regression.*
 
 **Question.** In our other simulations we set the effects: which share of the variants acts, how large an effect is, and how it depends on
 the frequency. Here nobody sets that. Mutations arise, damage genes and regulatory elements, and selection decides which of them become
