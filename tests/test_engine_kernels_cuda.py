@@ -37,7 +37,7 @@ from tests.test_scale_mixture_ep import (
 )
 
 cupy = _try_import_cupy()
-pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 _UNIT = np.finfo(np.float64).eps / 2.0
 # exp, log and log1p: within 4 ulp on the host (numpy's AVX-512 float64 loops, from SVML) and 1 ulp on the device
