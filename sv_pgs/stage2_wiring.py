@@ -90,11 +90,8 @@ def _seed(seed: int, *keys: int) -> int:
     return int(np.random.SeedSequence([seed, *keys]).generate_state(1, dtype=np.uint64)[0])
 
 
-_FAR_FIELD_KEY = len(("dual solver", "fit", "scoring"))
-"""The far-field scale's draws' seed key: after the dual solver's (0), the fit's (1) and the scoring's (2)."""
-
-_DIRECTIONS_KEY = _FAR_FIELD_KEY + 1
-"""The seed key of the cohort's directions (``thin_factors``)."""
+_FAR_FIELD_KEY = len(("directions", "fit", "scoring"))
+"""The far-field scale's draws' seed key: after the cohort's directions' (0), the fit's (1) and the scoring's (2)."""
 
 
 RELIABILITY_COLUMNS = ("quality", "r2_truth")
@@ -609,7 +606,7 @@ def _fit_group(
         null_model(model, "the covariates explain every training target to working precision") if covariate_fit.explained else None
         for model, covariate_fit in enumerate(covariate_fits)
     ]
-    # The models with a residual to fit, the columns of Stage 0's targets and of the dual solver.
+    # The models with a residual to fit, the columns of Stage 0's targets and of the likelihood.
     genetic = [model for model, result in enumerate(results) if result is None]
 
     def without_genetic_column(reason: str) -> list[_ModelFit]:
@@ -751,7 +748,7 @@ def _fit_group(
             band = GramBand(statistics, share, store=band_store)
             band.far_scale = kappa
     # One for all fits of these training rows, whatever their models and lattices.
-    directions = fitted_directions(source, covariates, statistics, _seed(seed, _DIRECTIONS_KEY))
+    directions = fitted_directions(source, covariates, statistics, _seed(seed, 0))
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's
     # fit was given.
     banded: set[int] = set()
@@ -995,7 +992,7 @@ def model_groups(store_columns: I64Array, covariate_columns: BoolArray, training
     """The request's models as the groups fitted together (``_fit_group``), each in model order and the groups in the
     order of their first models: the models whose training rows (as store columns), adjusted covariates and trait type
     are the same. Stage 0's Grams and band, the candidates and the prior's schema read the rows, the covariates and the
-    records, never a target, so these models share them and the dual solver's passes. A binary model is a group of its
+    records, never a target, so these models share them and their passes. A binary model is a group of its
     own: its metric moves with its own sites."""
     columns = np.asarray(store_columns, dtype=np.int64)
     groups: dict[tuple, list[int]] = {}

@@ -1,5 +1,5 @@
-"""The curvature from T'R^-1 T (``band_solve``) against dense algebra, against differences of the evidence's gradient with
-the fixed point re-solved, and against the linear response of the dual solver's route, for both kinds of trait."""
+"""The curvature from T'R^-1 T (``band_solve``) against dense algebra, for both kinds of trait, and against differences of the
+evidence's gradient with the fixed point re-solved."""
 
 from dataclasses import replace
 from pathlib import Path
@@ -7,10 +7,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.band_solve import ThinPreparation, inverse_form
+from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
+from sv_pgs.dosage_store import DosageStore
 from sv_pgs.full_data_fit import _FullDataMeanField, fitted_directions, moment_starts
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse, _data_objective, curvature_correction, initial_hyperparameters
-from tests.stores import DRAWS
+from sv_pgs.scale_mixture_ep import (
+    CavityCurvature, FixedPoint, MixtureHyperparameters, NoResponse, ScaleMixturePrior, _data_objective, curvature_correction, initial_hyperparameters,
+)
+from tests.stores import DRAWS, TRAINING
 from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _two_trait_oracle
 
@@ -112,21 +115,38 @@ def test_a_singular_precision_has_no_form() -> None:
         inverse_form(lambda values: np.diag([1.0, 0.0, 2.0]) @ values, lambda values: values, np.eye(3)[:, :2], 1e-6)
 
 
-def _curvature(oracle: _FullDataMeanField, hyperparameters, prior) -> np.ndarray:
-    (point,) = oracle([hyperparameters])
-    coefficients = hyperparameters.coefficients
-    correction = curvature_correction(prior, coefficients, point.cavity, point.posterior, 1 << 22, 1e-9 * coefficients.shape[0])
+def _curvature(prior: ScaleMixturePrior, place: MixtureHyperparameters, point: FixedPoint, curvature: CavityCurvature) -> np.ndarray:
+    """B at the fixed point ``point`` of ``place``. The oracle asked again answers from a state solved further, so what is compared
+    is taken at one point."""
+    correction = curvature_correction(prior, place.coefficients, point.cavity, curvature, 1 << 22, 1e-9 * place.coefficients.shape[0])
     mapping = prior.coefficient_map
-    return correction.on(mapping) - mapping.T @ _data_objective(prior, coefficients, point.cavity, 1 << 22).hessian @ mapping
+    return correction.on(mapping) - mapping.T @ _data_objective(prior, place.coefficients, point.cavity, 1 << 22).hessian @ mapping
+
+
+def _dense_curvature(oracle: _FullDataMeanField, columns: np.ndarray) -> CavityCurvature:
+    """The curvature at the oracle's state from R's own inverse; ``columns``: the members' in the model's metric."""
+    omega, tau, live = oracle._sites(0)
+    precision = np.diag(tau[live]) + columns[:, live].T @ columns[:, live] / float(oracle.noise[0])
+    moments = tuple(getattr(oracle, name)[:, 0].copy() for name in ("mean", "variance", "shift", "third", "fourth"))
+    residual_dimension = None if oracle.sites[0] is not None else float(oracle.residual_dimension[0])
+    return lambda mean_by_x, variance_by_x, _error: mean_field_curvature(
+        mean_by_x, variance_by_x, omega, moments, residual_dimension, lambda right: right[live].T @ np.linalg.solve(precision, right[live])
+    )
+
+
+def _members_columns(tmp_path: Path, oracle: _FullDataMeanField, statistics) -> np.ndarray:
+    """Each member's standardized column on the training rows, off the covariates."""
+    store = DosageStore.open(tmp_path / "store")
+    codes = store.read_codes(0, store.n_variants).astype(np.float64)[statistics.active_rows][:, :TRAINING].T - 127.0
+    columns, covariates = (codes - statistics.means) / statistics.scales, np.asarray(oracle.gaussian.covariates)[:TRAINING]
+    return columns - covariates @ np.linalg.lstsq(covariates, columns, rcond=None)[0]
 
 
 def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path) -> None:
     """The form is asked on the free coefficients first and once more, on all of them, when an edge is released."""
-    oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    thin = oracle([0])
-    thin.directions = fitted_directions(thin.gaussian.source, thin.gaussian.covariates, statistics, 1)
-    (point,) = thin([starts[0]])
-    correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.posterior, 1 << 22, 1e-9)
+    oracle, starts, _statistics, prior = _two_trait_oracle(tmp_path)
+    (point,) = oracle([0])([starts[0]])
+    correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.curvature, 1 << 22, 1e-9)
     form, asked = correction._form, []
     correction._form = lambda directions, error: asked.append((directions.shape[1], error)) or form(directions, error)
     few, more, whole = (correction.on(prior.coefficient_map[:, :count]) for count in (2, 4, None))
@@ -142,22 +162,19 @@ def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path
 
 def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Path) -> None:
     """At a fixed point the evidence's gradient is the fixed-cavity one, so B is minus its derivative with the fixed point, its
-    noise included, solved again at each moved prior. Both routes are held to the same differences (two steps,
-    Richardson's extrapolation), with the solves run to the ELBO's rounding."""
-    oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    start = starts[0]
-    dual, thin = oracle([0]), oracle([0])
-    thin.directions = fitted_directions(thin.gaussian.source, thin.gaussian.covariates, statistics, 1)
-    for route in (dual, thin):
-        route.draw_count = 2**60
+    noise included, solved again at each moved prior (two steps, Richardson's extrapolation), with the solves run to the ELBO's
+    rounding."""
+    oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
+    start, oracle = starts[0], oracle_of([0])
+    oracle.draw_count = 2**60
     directions = np.linalg.qr(np.random.default_rng(3).standard_normal((prior.coefficient_size, 3)))[0]
-    curvatures = {name: directions.T @ _curvature(route, start, prior) @ directions for name, route in (("dual", dual), ("thin", thin))}
-    (held,) = dual([start])
+    (held,) = oracle([start])
+    curvature = directions.T @ _curvature(prior, start, held, held.curvature) @ directions
 
     def gradient(coefficients: np.ndarray) -> np.ndarray:
         held.restore()
-        (point,) = dual([MixtureHyperparameters(coefficients=coefficients, log_smoothing=start.log_smoothing)])
-        assert point is not None, dual.refusals
+        (point,) = oracle([MixtureHyperparameters(coefficients=coefficients, log_smoothing=start.log_smoothing)])
+        assert point is not None, oracle.refusals
         return directions.T @ (prior.coefficient_map.T @ _data_objective(prior, coefficients, point.cavity, 1 << 22).gradient)
 
     def difference(step: float) -> np.ndarray:
@@ -168,55 +185,56 @@ def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Pa
     coarse, fine = difference(2e-2), difference(1e-2)
     numeric = fine + (fine - coarse) / 3.0
     size = np.linalg.norm(numeric)
-    errors = {name: float(np.linalg.norm(value - numeric) / size) for name, value in curvatures.items()}
-    print("B against differences:", errors, "| steps differ by", float(np.linalg.norm(fine - coarse) / size),
-          "| asymmetry", float(np.linalg.norm(numeric - numeric.T) / size), "| routes differ by", float(np.linalg.norm(curvatures["dual"] - curvatures["thin"]) / size))
-    assert max(errors.values()) <= 2e-3, errors
+    error = float(np.linalg.norm(curvature - numeric) / size)
+    print("B against differences:", error, "| steps differ by", float(np.linalg.norm(fine - coarse) / size), "| asymmetry", float(np.linalg.norm(numeric - numeric.T) / size))
+    assert error <= 2e-3
 
 
 @pytest.mark.parametrize("released", [False, True])
-def test_a_quantitative_model_s_curvature_is_the_dual_route_s(tmp_path: Path, released: bool) -> None:
-    """On every coefficient, at a fixed point solved to rounding: the two formulas are equal only where it is exact. ``released``:
-    at a density no infinite weight allows, as after a weight's release."""
-    oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
+def test_a_quantitative_model_s_curvature_is_the_dense_one(tmp_path: Path, released: bool) -> None:
+    """On every coefficient. ``released``: at a density no infinite weight allows, as after a weight's release."""
+    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
     if released:
         move = np.random.default_rng(4).standard_normal(prior.coefficient_size)
         starts[0] = replace(starts[0], coefficients=starts[0].coefficients + move / np.linalg.norm(move), log_smoothing=np.zeros_like(starts[0].log_smoothing))
-    dual, thin = oracle([0]), oracle([0])
-    thin.directions = fitted_directions(thin.gaussian.source, thin.gaussian.covariates, statistics, 1)
-    dual.draw_count = thin.draw_count = 2**60
-    expected = _curvature(dual, starts[0], prior)
-    np.testing.assert_allclose(_curvature(thin, starts[0], prior), expected, atol=1e-6 * np.linalg.norm(expected))
+    oracle = oracle_of([0])
+    (point,) = oracle([starts[0]])
+    found = _curvature(prior, starts[0], point, point.curvature)
+    expected = _curvature(prior, starts[0], point, _dense_curvature(oracle, _members_columns(tmp_path, oracle, statistics)))
+    np.testing.assert_allclose(found, expected, atol=1e-6 * np.linalg.norm(expected))
 
 
 def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The solve keeps its blocks, more with every step, so a hard trial can outgrow the host. That ends the trial and not the fit;
     the first points, with nothing to fall back to, raise."""
-    oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    oracle, starts, _statistics, prior = _two_trait_oracle(tmp_path)
     thin = oracle([0])
-    thin.directions = fitted_directions(thin.gaussian.source, thin.gaussian.covariates, statistics, 1)
 
     def full(*_arguments):
         raise MemoryError("the band solve's blocks needs 90.000 GB")
 
     monkeypatch.setattr(thin, "_inverse_form", full)
-    with pytest.raises(MemoryError):
-        _curvature(thin, starts[0], prior)
-    with pytest.raises(NoResponse, match="no room"):
-        _curvature(thin, starts[0], prior)
+    for refusal, message in ((MemoryError, "90.000 GB"), (NoResponse, "no room")):
+        (point,) = thin([starts[0]])
+        with pytest.raises(refusal, match=message):
+            _curvature(prior, starts[0], point, point.curvature)
     assert len(thin.refusals) == 1
 
 
-def test_a_binary_model_s_curvature_is_the_dual_route_s(tmp_path: Path) -> None:
-    curvatures = []
-    for name in ("dual", "thin"):
-        (tmp_path / name).mkdir()
-        _store, _covariate, _labels, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path / name, 5)
-        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
-        if name == "thin":
-            oracle.directions = fitted_directions(gaussian.source, gaussian.covariates, statistics, 1)
-        curvatures.append(_curvature(oracle, initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance), prior))
-    np.testing.assert_allclose(curvatures[1], curvatures[0], atol=1e-6 * np.linalg.norm(curvatures[0]))
+def test_a_binary_model_s_curvature_is_the_dense_one(tmp_path: Path) -> None:
+    """In the metric its sites moved to."""
+    _store, _covariate, _labels, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
+    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    oracle.directions = fitted_directions(gaussian.source, gaussian.covariates, statistics, 1)
+    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
+    (point,) = oracle([start])
+    found = _curvature(prior, start, point, point.curvature)
+    root = np.sqrt(oracle.sites[0].weights)[:, None]
+    assert oracle.sites[0] is not sites
+    columns = root * standardized
+    columns -= root * covariates @ np.linalg.lstsq(root * covariates, columns, rcond=None)[0]
+    expected = _curvature(prior, start, point, _dense_curvature(oracle, columns))
+    np.testing.assert_allclose(found, expected, atol=1e-6 * np.linalg.norm(expected))
 
 
 def test_a_moved_metric_makes_the_small_matrix_again_only_where_the_old_one_costs_products(tmp_path: Path) -> None:
@@ -225,12 +243,13 @@ def test_a_moved_metric_makes_the_small_matrix_again_only_where_the_old_one_cost
     oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
     oracle.directions = fitted_directions(gaussian.source, gaussian.covariates, statistics, 1)
     start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
-    expected = _curvature(oracle, start, prior)
-    kept = oracle._middles[0]
+    (point,) = oracle([start])
+    curvature = lambda: _curvature(prior, start, point, point.curvature)
+    expected, kept = curvature(), oracle._middles[0]
     assert kept.models is oracle.models and kept.first == kept.last > 0
     kept.models, kept.groups = None, [(blocks, 4.0 * np.eye(middle.shape[0])) for blocks, middle in kept.groups]  # another metric's
-    np.testing.assert_allclose(_curvature(oracle, start, prior), expected, atol=1e-6 * np.linalg.norm(expected))
+    np.testing.assert_allclose(curvature(), expected, atol=1e-6 * np.linalg.norm(expected))
     assert oracle._middles[0] is kept
     kept.last = kept.first + 1
-    np.testing.assert_allclose(_curvature(oracle, start, prior), expected, atol=1e-6 * np.linalg.norm(expected))
+    np.testing.assert_allclose(curvature(), expected, atol=1e-6 * np.linalg.norm(expected))
     assert oracle._middles[0] is not kept and oracle._middles[0].models is oracle.models

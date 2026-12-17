@@ -161,7 +161,7 @@ class TraitProblem:
         return DualGaussian(source=self.source, training=self.training, targets=self.targets[:, None], covariates=self.covariates)
 
     def fit(self, gaussian: DualGaussian | None = None, **continuation):
-        """The mean-field fit, on ``gaussian`` or on a dual solver of its own."""
+        """The mean-field fit, on ``gaussian`` or on a likelihood of its own."""
         return fit_full_data(
             gaussian=self.gaussian() if gaussian is None else gaussian, statistics=self.statistics, prior=self.prior, draw_count=DRAWS,
             working_bytes=1 << 22, seed=13, **continuation,

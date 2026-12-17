@@ -50,12 +50,11 @@ def problem(slope: float, share: float, seed: int) -> tuple[list[engine.ScaleMix
 
 def fixed_points(prior: engine.ScaleMixturePrior, cavity: engine.Cavity, models: Sequence[engine.MixtureHyperparameters]) -> list[engine.FixedPoint]:
     """Without LD an effect's cavity is its own estimate, whatever the prior."""
-    posterior = engine.GaussianPosterior(cavity_response=lambda mean, second, _tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
     points = []
     for model in models:
         moments = engine.tilted_moments(prior, model, cavity, WORKING_BYTES)
         points.append(engine.FixedPoint(
-            cavity=cavity, posterior=posterior, mean=moments.mean, evidence_offset=0.0, effective_effects=float(np.sum(cavity.precision * moments.variance)),
+            cavity=cavity, curvature=lambda mean, _variance, _tolerance: np.zeros((mean.shape[1], mean.shape[1])), mean=moments.mean, evidence_offset=0.0, effective_effects=float(np.sum(cavity.precision * moments.variance)),
             precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
         ))
     return points
