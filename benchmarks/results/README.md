@@ -36,7 +36,7 @@ columns under "Where the time went, and is it right?".
 | `scored` | The held-out people it was scored in: `all` or an ancestry group. |
 | `r2` | The squared correlation of the score with the true genetic value, or with what the README names. |
 | `slope` | The slope of that value on the score, for a yes/no trait the slope of its log odds on the genetic score beside the covariates; 1 is right. |
-| `converged` | `yes` or `no`; empty if the method doesn't say. |
+| `converged` | `yes`, `no`, or `failed` for a fit without a solution, whose model has no genetic effects; empty if the method doesn't say. |
 | `seconds`, `peak_gb`, `cores` | The fit's time, peak memory and cores. |
 | `commit` | The commit of SV-PGS that made the fit. One that isn't in main has a tag: `git fetch origin tag experiment/FOLDER/COMMIT`, with its first eight digits. |
 | `tool` | The version of another method's program. |

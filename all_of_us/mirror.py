@@ -40,7 +40,7 @@ from all_of_us.config import ARMS, REGIONS_DIRECTORY
 from all_of_us.effects import HANDOFF, arm_handoff
 from all_of_us.fit import RESTART_DIRECTORY
 from all_of_us.pipeline import FINISH_INPUTS
-from all_of_us.run import ARM_PARTS, COMPLETE_FILE, KEY_FILE, STEP_NAMES
+from all_of_us.run import ARM_PARTS, COMPLETE_FILE, KEY_FILE, STEP_NAMES, held_key
 from all_of_us.score import BATCHES
 
 LOGGER = logging.getLogger(__name__)
@@ -495,21 +495,31 @@ def _chromosomes(step: str, names: Collection[str]) -> dict[str, list[str]]:
     }
 
 
+def _mirrored_key(remote: Remote, step: str) -> str | None:
+    """``held_key`` of the mirror's copy of ``step``."""
+    if (record := remote.read(f"{step}/{COMPLETE_FILE}")) is not None:
+        return str(json.loads(record)["key"])
+    return None if (key := remote.read(f"{step}/{KEY_FILE}")) is None else key.decode()
+
+
 def _under_key(remote: Remote, place: Path, held: dict[str, int]) -> dict[str, int]:
     """``held``, what the mirror lists of the step at ``place``, where it is of this step's key. What was made under another goes, first
     what says it is complete and then its key, and the mirror's copy begins again under this one."""
-    complete, key_file, key = f"{place.name}/{COMPLETE_FILE}", f"{place.name}/{KEY_FILE}", (place / KEY_FILE).read_bytes()
-    if remote.read(key_file) == key:
+    complete, key_file, key = f"{place.name}/{COMPLETE_FILE}", f"{place.name}/{KEY_FILE}", held_key(place)
+    if key is None:
+        raise FileNotFoundError(f"{place} was set aside.")
+    if _mirrored_key(remote, place.name) == key:
         return held
     remote.delete(sorted(held, key=lambda name: (name != complete, name != key_file)))
-    remote.write(key_file, key)
+    remote.write(key_file, key.encode())
     return {key_file: len(key)}
 
 
 def _push_step(remote: Remote, place: Path, bases: Sequence[Base]) -> Base | None:
     """Send a completed step, and then remove what it no longer needs; or, where a base holds it whole under the same COMPLETE_FILE,
     remove this mirror's own copy and return that base. A whole mirrored copy under the same key is the same step, made again from
-    the same inputs: it is kept, never removed to be sent again, so the mirror always holds one."""
+    the same inputs: it is kept, never removed to be sent again, so the mirror always holds one. A restore may have brought only the
+    step's record here, or a link to its store, so of a copy that is whole there only the batches go."""
     name, content = place.name, (place / COMPLETE_FILE).read_bytes()  # before its files are listed: a step made again meanwhile is seen by its record
     entries = [path for path in sorted(place.rglob("*")) if path.relative_to(place).parts[0] != BATCHES]
     sizes = {path.relative_to(place).as_posix(): path.stat().st_size for path in entries if path.is_file() and path != place / COMPLETE_FILE}
@@ -522,7 +532,7 @@ def _push_step(remote: Remote, place: Path, bases: Sequence[Base]) -> Base | Non
 
     held = remote.sizes(f"{name}/")
     if whole(remote.read(f"{name}/{COMPLETE_FILE}"), held):
-        remote.delete(released(held))
+        remote.delete([file for file in held if file.startswith(f"{name}/{BATCHES}/")])
         return None
     for base in bases if name in CARRIED else ():
         if whole(base.remote.read(f"{name}/{COMPLETE_FILE}"), base.remote.sizes(f"{name}/")):
@@ -597,7 +607,7 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Base] = (), arms: 
     for step in STEP_NAMES:
         place = run_directory / step
         # A region's link to its run's step is sent by the run's own push.
-        if place.is_symlink() or not (place / KEY_FILE).is_file():
+        if place.is_symlink() or not any((place / file).is_file() for file in (KEY_FILE, COMPLETE_FILE)):
             continue
         try:
             if not (place / COMPLETE_FILE).is_file():
@@ -643,7 +653,7 @@ def restore(
     units of ``arms`` (every arm's where None). A step of CARRIED that the mirror lacks comes from the first of ``bases`` that
     holds it, and a store that a later completed step's replaces is linked to the ``mount``. Steps are downloaded aside and
     renamed into place; one whose COMPLETE_FILE changes meanwhile stops the restore. ``finishing``: for a run that only finishes,
-    no store and no restart unit, and of the steps before the fit only their keys and records and the files of FINISH_INPUTS."""
+    no store and no restart unit, and of the steps before the fit only their records and the files of FINISH_INPUTS."""
     names = remote.sizes("")
     run_directory.mkdir(parents=True, exist_ok=True)
     here = Base(remote, "", mount)
@@ -670,7 +680,7 @@ def restore(
             if marker is None:
                 raise RuntimeError(f"{step}'s {COMPLETE_FILE} left {source.place} after it was listed; restore again.")
             if finishing and step in CARRIED and step not in FINISH_INPUTS:
-                held, directories = {name: held[name] for name in (f"{step}/{KEY_FILE}", f"{step}/{COMPLETE_FILE}")}, []
+                held, directories = {f"{step}/{COMPLETE_FILE}": held[f"{step}/{COMPLETE_FILE}"]}, []
             else:
                 directories = json.loads(source.remote.read(f"{step}{DIRECTORIES}") or "[]")
                 payload = source.mount / step / STORE if source.mount is not None and step in replaced else None
@@ -793,12 +803,6 @@ def _restore_restart(run_directory: Path, remote: Remote, names: Mapping[str, in
 # ---------------------------------------------------------------------------
 
 
-def _step_key(run_directory: Path, step: str) -> str | None:
-    """The key ``step`` holds here, or None."""
-    key = run_directory / step / KEY_FILE
-    return key.read_text(encoding="utf-8") if key.is_file() else None
-
-
 def _adopt_arm(run_directory: Path, partner: Remote, arm: str, listed: dict, handoff: str) -> bool:
     """The units the partner's ``handoff`` of ``arm`` lists (``adopt``) and this run lacks, then the handoff itself; False where one is
     not whole in the partner's mirror."""
@@ -820,18 +824,18 @@ def adopt(run_directory: Path, partner: Remote) -> bool:
         return all([adopt(region, partner.within(f"{REGIONS_DIRECTORY}/{region.name}/")) for region in sorted(regions.iterdir()) if region.is_dir()])
     if (run_directory / "effects" / COMPLETE_FILE).is_file():
         return True
-    keys = {step: _step_key(run_directory, step) for step in ("fit", *ARM_PARTS)}
+    keys = {step: held_key(run_directory / step) for step in ("fit", *ARM_PARTS)}
     for step, key in keys.items():
         if (run_directory / step / COMPLETE_FILE).is_file():
             continue
         if key is None:
             raise ValueError(f"{run_directory} holds no {step} part to finish from: its own arm's job has not done its parts.")
-        mirrored = partner.read(f"{step}/{KEY_FILE}")
+        mirrored = _mirrored_key(partner, step)
         if mirrored is None:
             LOGGER.info("run mirror: the partner holds no %s part: its job has not done its parts", step)
             return False
-        if mirrored.decode() != key:
-            raise ValueError(f"the partner's {step} part is keyed {mirrored.decode()[:16]}, not {key[:16]} as this run's: the runs differ in config or code.")
+        if mirrored != key:
+            raise ValueError(f"the partner's {step} part is keyed {mirrored[:16]}, not {key[:16]} as this run's: the runs differ in config or code.")
     effects = run_directory / "effects"
     for arm in ARMS:
         handoff = arm_handoff(effects, str(keys["effects"]), arm)
