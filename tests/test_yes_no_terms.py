@@ -44,20 +44,45 @@ def test_a_records_own_curve_is_the_sum_over_its_people(cases: float) -> None:
                 return float((np.log1p(reference.chance * np.expm1(constant + step)) - reference.chance * (constant + step)).sum())
 
             exact = share * minimize_scalar(height, bracket=(-0.1, 0.1)).fun
-            assert abs(yes_no_terms._lost(far, terms.bend[record], terms.share[record]) - exact) < 0.03 + 0.03 * exact, (record, far, exact)
+            assert abs(yes_no_terms._lost(far, terms.bend[record], terms.share[record], 1.0) - exact) < 0.03 + 0.03 * exact, (record, far, exact)
 
 
 def test_heights_in_single_precision_are_those_in_double() -> None:
     far = np.linspace(-40.0, 40.0, 161, dtype=np.float32)
     heights, lines, powers, exponents = (np.empty(far.size, dtype=kind) for kind in (np.float32, np.float32, np.float32, np.int32))
-    for bend in (1e-3, 0.02, -0.3, 1.5, 6.0):
+    for bend, square in ((1e-3, 1.0), (0.02, 1.0), (-0.3, 1.0), (1.0, 0.4), (-1.0, 0.002)):
         for share in (1e-6, 0.01, 0.5):
-            yes_no_terms._heights(far, np.float32(0.7), np.float32(3.0), np.float32(bend), np.float32(share), heights, lines, powers, exponents)
-            exact = [3.0 * at - yes_no_terms._lost(at + 0.7, float(np.float32(bend)), float(np.float32(share))) for at in far.astype(np.float64)]
+            yes_no_terms._heights(far, np.float32(0.7), np.float32(3.0), np.float32(bend), np.float32(share), np.float32(square), heights, lines, powers, exponents)
+            exact = [3.0 * at - yes_no_terms._lost(at + 0.7, float(np.float32(bend)), float(np.float32(share)), square) for at in far.astype(np.float64)]
             np.testing.assert_allclose(heights, exact, rtol=2e-5, atol=2e-3, err_msg=str((bend, share)))
-            slope, curvature = yes_no_terms._leaning(2.0, bend, share)
-            above, here, below = (yes_no_terms._lost(2.0 + step, bend, share) for step in (1e-3, 0.0, -1e-3))
+            slope, curvature = yes_no_terms._leaning(2.0, bend, share, square)
+            assert abs(yes_no_terms._peak(slope, bend, share, square) - 2.0) < 1e-6
+            above, here, below = (yes_no_terms._lost(2.0 + step, bend, share, square) for step in (1e-3, 0.0, -1e-3))
             np.testing.assert_allclose([slope, curvature], [(above - below) / 2e-3, (above + below - 2.0 * here) / 1e-6], rtol=1e-3)
+
+
+@pytest.mark.parametrize(
+    ("cases", "carriers", "chance"), [(200, 1_000, 0.01), (0, 200, 0.01), (6, 20, 0.05), (2, 5, 0.0005), (5, 5, 0.0005), (5, 10, 0.001), (30, 1_000, 0.001), (60, 6_000, 0.01), (950, 1_000, 0.2), (40, 40, 0.01)],
+)
+@pytest.mark.parametrize("variance", [0.05, 2.0, 9.0])
+def test_a_sum_over_the_points_is_the_integral(cases: int, carriers: int, chance: float, variance: float) -> None:
+    """Carriers who all have the same chance: far more cases than expected, none, and hardly any expected, all about log odds without the record's own effect."""
+    square = carriers * chance * (1.0 - chance)
+    curve = np.empty((4, 1))
+    yes_no_terms.in_units(np.array([[(cases - carriers * chance) / np.sqrt(square)], [1.0 / np.sqrt(square)], [chance]]), curve)
+    spread = variance * square / curve[3, 0]
+    assert spread > yes_no_terms.NARROW
+    peak = yes_no_terms._peak(*curve[:, 0])
+    far, apart = yes_no_terms._points(abs(peak) + yes_no_terms.BEYOND, yes_no_terms._end(0.0, peak, *curve[:, 0], spread))
+    line = np.concatenate([-far[:0:-1], far]).astype(np.float32)
+    heights, lines, powers, mass = (np.empty(line.size, dtype=np.float32) for _ in range(4))
+    yes_no_terms._wide_masses(far, apart, far.size - 1, np.zeros(1), np.array([spread]), np.zeros((0, 1)), np.zeros((0, 1)), mass, np.empty((0, line.size), dtype=np.float32))
+    pull, bend, share, size = curve[:, 0].astype(np.float32)
+    yes_no_terms._heights(line, np.float32(0.0), pull, bend, share, size, heights, lines, powers, np.empty(line.size, dtype=np.int32))
+    effect = np.linspace(-1.0, 1.0, 800_001) * (12.0 * np.sqrt(variance) + 15.0)
+    exact = cases * effect - carriers * np.log1p(chance * np.expm1(effect)) - 0.5 * np.square(effect) / variance
+    exact = np.logaddexp.reduce(exact) + np.log((effect[1] - effect[0]) / np.sqrt(2.0 * np.pi * variance))
+    assert abs(np.logaddexp.reduce(heights.astype(np.float64) + mass) - exact) < 0.05
 
 
 def test_growths_and_logarithms_are_right_to_the_last_digits() -> None:

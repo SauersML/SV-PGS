@@ -14,8 +14,9 @@ that aren't linked, for perfect copies, and wherever K is a parabola. Here
 whose third and fourth derivative at 0 are K's own (``_shaped``). That is K itself for a rare allele, q the chance of its carriers, for a rare disease, q the allele's share, and for a
 parabola, c = 0. Where the dosages of a rare allele differ so much that no q has both derivatives, the third counts and q is 0.
 
-Across a node of the law that is narrow beside the record's standard error 1 / omega^1/2 the likelihood is the parabola at u = B, and all goes in closed form: the many small effects are there. The wide
-nodes are summed over points (``_points``), in standard errors."""
+The curve changes its shape within 1 / |c|, one log odd per allele for called genotypes. Where hardly a case is expected among a record's carriers that is far less than its standard error 1 / omega^1/2, and
+where many more cases than expected are found the likelihood is narrower at its peak than at eta0. The unit of all distances is the smallest of the three (``in_units``). Across a node of the law that is narrow in that unit the likelihood is the parabola at u = B, and all goes in closed form: the many small
+effects are there. The wide nodes are summed over points (``_points``)."""
 from __future__ import annotations
 
 from typing import Any, NamedTuple
@@ -31,14 +32,14 @@ from sv_pgs.piece_sweeps import _exponentials, _largest
 from sv_pgs.single_precision import WIDEST, _growths, _logarithms
 
 NARROW = 0.2**2
-"""The variance of a node, in squared standard errors, up to which the likelihood is a parabola across it."""
+"""The variance of a node, in squared units, up to which the likelihood is a parabola across it."""
 
 _CLOSE, _INNER = 0.3, 0.5
-"""How far a point is from the next: ``_CLOSE`` of its size, or of ``_INNER`` around zero, and one standard error at most. A sum over a normal density at even points one of its deviations apart is right to
-1e-8, and a likelihood has no peak narrower than a standard error."""
+"""How far a point is from the next: ``_CLOSE`` of its size, or of ``_INNER`` around zero, and one unit at most. A sum over a normal density at even points one of its deviations apart is right to 1e-8, and a
+likelihood has no peak narrower than a unit."""
 
 DEVIATIONS, BEYOND = 5.0, 10.0
-"""The points go out to so many deviations of the widest node. ``BEYOND`` so many standard errors past the best effect of any record no likelihood has a peak, and they are further apart again."""
+"""The points go out to so many deviations of the widest node, and further where the likelihood pulls an effect out (``_end``). ``BEYOND`` so many units past the best effect of any record no likelihood has a peak, and they are further apart again."""
 
 _PARTS = 8
 """The steps of Runge and Kutta's fourth order from one point to the next."""
@@ -155,26 +156,54 @@ def terms_of(codes: Any, asked: Asked) -> Terms:
     return Terms(square, pull, *_shaped(powers, square, codes.scales))
 
 
+CURVE = ("pull", "bend", "share", "square")
+"""A member's terms in its unit (``in_units``), and the square omega of the unit, at most 1."""
+
+
 @compiled(nogil=True, error_model="numpy")
-def _lost(far, bend, share):
-    """K at ``far`` standard errors from the reference."""
+def _lost(far, bend, share, square):
+    """K at ``far`` units from the reference."""
     along = bend * far
     over = max(along - np.float64(WIDEST), 0.0)
-    return (np.log1p(share * np.expm1(along - over)) + over - share * along) / (bend * bend * share * (1.0 - share))
+    return square * (np.log1p(share * np.expm1(along - over)) + over - share * along) / (bend * bend * share * (1.0 - share))
 
 
 @compiled(nogil=True, error_model="numpy")
-def _leaning(far, bend, share):
+def _leaning(far, bend, share, square):
     """K's slope and curvature there."""
     growth = np.expm1(min(bend * far, np.float64(WIDEST)))
     whole = 1.0 + share * growth
-    return growth / (bend * whole), (1.0 + growth) / (whole * whole)
+    return square * growth / (bend * whole), square * (1.0 + growth) / (whole * whole)
+
+
+@compiled(nogil=True, error_model="numpy")
+def _peak(pull, bend, share, square):
+    """Where K's slope is the ``pull``. With cases or controls alone among the carriers that is nowhere: then where the likelihood gets flat, at one expected control or case."""
+    left, even, whole = square - share * bend * pull, (1.0 - share) / share, square / (bend * bend * share * (1.0 - share))
+    growth = 1.0 + bend * pull / left if left > 0.0 else np.inf
+    return np.log(min(max(growth, min(1.0, even / whole)), max(1.0, even * whole))) / bend
+
+
+@compiled(nogil=True, error_model="numpy")
+def _end(shift, peak, pull, bend, share, square, variance):
+    """How far out a node of this ``variance`` has effects that count: where its density has lost what the likelihood can win from no effect to its ``peak``, and what ``DEVIATIONS`` cost."""
+    gain = pull * (peak - shift) - _lost(peak, bend, share, square) + _lost(shift, bend, share, square)
+    return np.sqrt((DEVIATIONS * DEVIATIONS + 2.0 * max(gain, 0.0)) * variance)
+
+
+@compiled(nogil=True, error_model="numpy")
+def in_units(terms, curve):
+    """The ``CURVE`` [4, members] of members with these ``terms`` [``Terms`` but the square, members], in standard errors. In a unit neither c nor the likelihood's curvature at its peak is above 1."""
+    for j in range(terms.shape[1]):
+        pull, bend, share = np.float64(terms[0, j]), np.float64(terms[1, j]), np.float64(terms[2, j])
+        within = max(1.0, abs(bend), np.sqrt(_leaning(_peak(pull, bend, share, 1.0), bend, share, 1.0)[1]))
+        curve[0, j], curve[1, j], curve[2, j], curve[3, j] = pull / within, bend / within, share, 1.0 / (within * within)
 
 
 @compiled(nogil=True, error_model="numpy", fastmath={"contract"})
-def _heights(far, shift, pull, bend, share, heights, lines, powers, exponents):
+def _heights(far, shift, pull, bend, share, square, heights, lines, powers, exponents):
     """The log likelihood of an effect at each of the points ``far``, but for what is the same at all: ``_lost`` in single precision."""
-    size = np.float32(1.0 / (np.float64(bend) * np.float64(bend) * np.float64(share) * (1.0 - np.float64(share))))
+    size = np.float32(np.float64(square) / (np.float64(bend) * np.float64(bend) * np.float64(share) * (1.0 - np.float64(share))))
     for p in range(far.shape[0]):
         lines[p] = bend * (far[p] + shift)
         heights[p] = WIDEST if lines[p] > WIDEST else lines[p]
@@ -188,14 +217,16 @@ def _heights(far, shift, pull, bend, share, heights, lines, powers, exponents):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _together(terms, j, i, shift_j, shift_i, link, far_j, far_i):
-    """The log likelihood of two linked effects against none: one first and then the other, the mean of the two orders. ``terms`` [``Terms`` but the square, members]; the ``shift`` of each is without the
-    other, which adds its effect times the ``link``."""
-    pull_j, bend_j, share_j = np.float64(terms[0, j]), np.float64(terms[1, j]), np.float64(terms[2, j])
-    pull_i, bend_i, share_i = np.float64(terms[0, i]), np.float64(terms[1, i]), np.float64(terms[2, i])
-    beside_j, beside_i = shift_j + link * far_i, shift_i + link * far_j
-    first = _lost(shift_j, bend_j, share_j) - _lost(shift_j + far_j, bend_j, share_j) + _lost(beside_i, bend_i, share_i) - _lost(beside_i + far_i, bend_i, share_i)
-    second = _lost(shift_i, bend_i, share_i) - _lost(shift_i + far_i, bend_i, share_i) + _lost(beside_j, bend_j, share_j) - _lost(beside_j + far_j, bend_j, share_j)
+def _together(curve, j, i, shift_j, shift_i, link_j, link_i, far_j, far_i):
+    """The log likelihood of two linked effects against none, each in its own unit: one first and then the other, the mean of the two orders. The ``shift`` of each is without the other, which adds its effect
+    times the ``link`` of the one it shifts."""
+    pull_j, bend_j, share_j, square_j = curve[:, j]
+    pull_i, bend_i, share_i, square_i = curve[:, i]
+    beside_j, beside_i = shift_j + link_j * far_i, shift_i + link_i * far_j
+    first = _lost(shift_j, bend_j, share_j, square_j) - _lost(shift_j + far_j, bend_j, share_j, square_j)
+    first += _lost(beside_i, bend_i, share_i, square_i) - _lost(beside_i + far_i, bend_i, share_i, square_i)
+    second = _lost(shift_i, bend_i, share_i, square_i) - _lost(shift_i + far_i, bend_i, share_i, square_i)
+    second += _lost(beside_j, bend_j, share_j, square_j) - _lost(beside_j + far_j, bend_j, share_j, square_j)
     return far_j * pull_j + far_i * pull_i + 0.5 * (first + second)
 
 
