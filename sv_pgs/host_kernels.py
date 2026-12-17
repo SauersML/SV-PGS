@@ -197,11 +197,10 @@ def _scatter(value, index, count, start, coefficients, out):
 
 
 @numba.njit(nogil=True, cache=True)
-def _convert(codes, sign, shift, squared, out):
-    """out[i] = sign codes[i] + shift, or its square."""
+def _convert(codes, sign, shift, out):
+    """out[i] = sign codes[i] + shift."""
     for i in range(out.shape[0]):
-        value = sign * np.float64(codes[i]) + shift
-        out[i] = value * value if squared else value
+        out[i] = sign * np.float64(codes[i]) + shift
 
 
 @numba.njit(parallel=True, nogil=True, cache=True)
@@ -226,7 +225,9 @@ def _back(codes, words, place, flipped, minor, scale, listed, left, sums, square
                     _combine(value, index, count, left, total, variant - first)
                 else:
                     shift = 127.0 - minor[variant] if squared else 127.0
-                    _convert(codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, shift, squared, block[at])
+                    _convert(codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, shift, block[at])
+                    if squared:
+                        block[at] *= block[at]
                     at += 1
             if dense:
                 np.dot(block, left[start:stop], part)
@@ -258,7 +259,7 @@ def _forward(codes, words, place, flipped, listed, dense, scaled, offset, rows, 
             block = buffer[: count * height].reshape((count, height))
             for r in range(count):
                 variant = dense[first + r]
-                _convert(codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, 127.0, False, block[r])
+                _convert(codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, 127.0, block[r])
                 operand[r] = scaled[variant]
             np.dot(block.T, operand[:count], part)
             total += part
