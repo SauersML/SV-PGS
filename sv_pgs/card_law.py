@@ -13,7 +13,8 @@ from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import to_host
 from sv_pgs.piece_chains import SUMS
 
-NUMBERS, _THREADS = len(effect_law.TRAIT), 256
+NUMBERS = len(effect_law.TRAIT)
+_THREADS = 256
 
 
 def _different(values: Sequence[np.ndarray]) -> tuple[list[np.ndarray], np.ndarray]:
