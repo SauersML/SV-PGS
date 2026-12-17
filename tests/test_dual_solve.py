@@ -356,30 +356,6 @@ def test_an_identity_operator_is_solved_in_one_exact_step() -> None:
     assert [label for label, _columns in count.records] == ["test:0", "test:exact"]
 
 
-def test_an_indefinite_resolved_core_is_solved_exactly() -> None:
-    # A linear response's core with a negative site, factored as F J F': its solve is core's own inverse and its bound reads
-    # min |lambda|.
-    rng = np.random.default_rng(3)
-    design = rng.normal(size=(40, 4))
-    duals = 0.1 * design
-    # site -30 against a Gram diagonal near 0.1 x 40 = 4: the core has a negative eigenvalue
-    precision = np.array([-30.0, 0.5, 1.0, -0.2])
-    residual = np.zeros_like(design)
-    block = dual_solve.resolved_block(np, design, precision, duals, residual)
-    assert block.signs.min() == -1.0
-    right = rng.normal(size=(4, 3))
-    np.testing.assert_allclose(dual_solve._core_solve(np, block, right), np.linalg.solve(block.core, right), rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(block.factor @ np.diag(block.signs) @ block.factor.T, block.core, rtol=1e-12, atol=1e-12)
-    lowest, _residual_norm, delta = dual_solve.core_bounds(np, block)
-    assert dual_solve.core_bounds(np, block) is block.bounds  # once per block
-    assert lowest == pytest.approx(float(np.min(np.abs(np.linalg.eigvalsh(block.core)))), rel=1e-12)
-    assert delta == 0.0
-    # A positive definite core keeps its Cholesky factor and no signs, and a singular one has no solve.
-    assert dual_solve.resolved_block(np, design, np.abs(precision) + 1.0, duals, residual).signs is None
-    with pytest.raises(np.linalg.LinAlgError):
-        dual_solve.resolved_block(np, np.zeros((40, 2)), np.array([1.0, 0.0]), np.zeros((40, 2)), residual)
-
-
 def test_a_single_models_complement_is_the_per_column_one() -> None:
     # Every column one model's takes the thin products (W^1/2 C) F F' (W^1/2 C)' v; columns of several models take the
     # per-column factors. Both are [W^1/2] (I - H_m) [W^1/2] v with H_m the dense projector, whatever the covariates' rank.

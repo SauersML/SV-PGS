@@ -134,7 +134,7 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         return BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=SAMPLES), generator.random(SAMPLES))
 
     def reads() -> int:
-        return sum(label == "column-squares" for label, _columns, _error in gaussian.count.records)
+        return sum(label == "column-squares" for label, _columns in gaussian.count.records)
 
     def held(broker) -> list:
         return [lease for lease in broker.leases if lease.purpose == purpose]
