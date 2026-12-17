@@ -40,7 +40,8 @@ Before you use your own data, read [what the files hold](docs/formats.md). Three
 
 - Imputed genotypes must be posterior mean dosages, with a `quality` column that says how well each record is imputed.
 - Relatives of the test people must be left out of training. The fit does not look for them.
-- Where `converged` is false, the scores are the best state the fit reached, not its solution.
+- Where `converged` is false, the fit stopped before it could show that nothing was left to gain. The scores are of the place where
+  it stopped. They can be used, but they have no variances.
 
 ## The biobank pipeline
 
@@ -61,13 +62,11 @@ disequilibrium and every finished group of traits; the traits that were being fi
 |---|---|
 | [`docs/model.md`](docs/model.md) | the model and the equations the code solves |
 | [`docs/formats.md`](docs/formats.md) | input and output files |
-| [`docs/what_drives_accuracy.md`](docs/what_drives_accuracy.md) | what the experiments say about when a score is good, and what costs accuracy |
-| [`docs/when_svs_help.md`](docs/when_svs_help.md) | when structural variants improve a score, and by how much |
 | `docs/poster/` | the ASHG 2026 poster: its scripts and figures |
 | `examples/` | the simulated data above |
-| `sv_pgs/` | the library: the store, the fit, the model and its scores |
+| `sv_pgs/` | the library |
 | `all_of_us/` | the biobank pipeline, one module per step; the library imports nothing of it |
-| [`launcher/workspace/`](launcher/workspace/README.md) | that pipeline as Google Batch jobs, under one cost limit |
+| `launcher/workspace/` | that pipeline as Google Batch jobs: `stage.sh` uploads the source, `submit.sh` starts one job, `round.py` plans and starts a whole study and `follow.sh` watches it, all under the cost limit of `budget_guard.py` |
 | [`benchmarks/`](benchmarks/README.md) | comparisons with other methods on simulated and real data, timings, and the pre-registered analysis plans |
 | `tests/` | |
 
@@ -79,8 +78,8 @@ In the library, a fit goes through these modules in this order:
 4. `stage2_wiring` and `full_data_fit` fit the effects under it, with `mean_field`, `dual_solve` and `binary_likelihood`.
 5. `artifact` and `fast_scoring` save the model and score people.
 
-`compute_budget` and `memory_broker` say what of the machine a fit may use. Two modules serve only the biobank pipeline:
-`sv_pgs.all_of_us` makes its phenotypes, and `cohort` chooses its people and their folds.
+`compute_budget` and `memory_broker` say what of the machine a fit may use. `all_of_us/pipeline.py` lists the biobank
+pipeline's steps in their order.
 
 ## Tests
 
