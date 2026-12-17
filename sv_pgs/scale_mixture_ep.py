@@ -394,7 +394,7 @@ def derived_lattice(
     ``spacing_bound`` with every M_j / Z_j at its minimum of one (a fit refines it against the fitted
     density by ``halved_lattice``); the lattice reaches past the kernel range by the range's own width on
     each side, which the start density's tails (``initial_hyperparameters``) leave empty to double precision. It ends at ``highest``
-    where that and the top lie below its upper end.
+    where that, the top and the nodes a density needs lie below its upper end.
     """
     floor = kernel_floor(single_precision, single_shift, log_scale_values, tolerance)
     top = kernel_top(single_precision, single_shift, log_scale_values, floor)
@@ -402,7 +402,8 @@ def derived_lattice(
     # Where no effect clears the noise the kernel range is empty (floor = top), and the lattice still needs more
     # nodes than the roughness order to carry a density: half the order in spacings on each side gives order + 1.
     width = max(top - floor, 0.5 * ROUGHNESS_ORDER * spacing)
-    return np.arange(floor - width, min(top + width, max(top, highest)) + spacing, spacing), floor, top
+    end = min(top + width, max(top, highest, floor - width + ROUGHNESS_ORDER * spacing))
+    return np.arange(floor - width, end + spacing, spacing), floor, top
 
 
 def _legendre_functionals(nodes: F64Array, floor: float, top: float, degree_count: int) -> F64Array:
