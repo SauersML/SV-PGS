@@ -34,7 +34,8 @@ run's cohort (``write_baseline_scores``), one per person, so they stay in the wo
 KEY_HINTS = {
     "disease_likelihood": (
         "disease_likelihood is bernoulli, which models each person's probability of having a disease, with effects on the log-odds scale, or gaussian_working, "
-        "which fits no and yes as the numbers 0 and 1, like a measured trait. The hours and costs known so far are for gaussian_working; bernoulli takes longer."
+        "which fits no and yes as the numbers 0 and 1, like a measured trait. The hours and costs known so far are for gaussian_working; for "
+        "bernoulli, which takes longer, none are measured at a biobank's size yet."
     ),
     "tandem_repeats": (
         "tandem_repeats is the public GIAB v3.1 BED of all tandem repeats and homopolymers, GRCh38_AllTandemRepeatsandHomopolymers_slop5.bed.gz from "

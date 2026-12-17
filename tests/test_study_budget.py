@@ -346,7 +346,7 @@ def test_the_job_after_the_first_disease_says_what_the_others_would_cost(tmp_pat
         "diseases": ["gout", {"name": "gallstones"}], "traits": ["ldl_cholesterol"], "disease_likelihood": "bernoulli",
     }))
     first = _submit(environment, BUDGET_SLOT="first", FIT_FIRST="gout")
-    assert first.returncode == 0 and "so far in this run" not in first.stdout, first.stderr
+    assert first.returncode == 0 and "no hours measured at this size yet with disease_likelihood bernoulli. This job measures them." in first.stdout, first.stderr
     record = tmp_path / "jobs/svpgs-study-first"
     record.write_text(json.dumps({**json.loads(record.read_text()), "status": {"state": "SUCCEEDED", "runDuration": "7200s"}}))
     for arms, others in (("with_sv", 1), ("", 2)):
@@ -354,6 +354,11 @@ def test_the_job_after_the_first_disease_says_what_the_others_would_cost(tmp_pat
         assert f"gout: 2.0 h and ${2 * HOURLY:.2f} so far in this run, with disease_likelihood bernoulli." in said
         assert f"2 others take {2.0 * others:.1f} h and ${2 * others * HOURLY:.2f} on such a machine" in said
         _end(tmp_path, f"svpgs-study-rest-{others}", "SUCCEEDED")
+    # What the first disease took with one likelihood is no price for the other.
+    config = stored(tmp_path, "gs://workspace/svpgs/study/run_config.json")
+    config.write_text(json.dumps({**json.loads(config.read_text()), "disease_likelihood": "gaussian_working"}))
+    said = _submit(environment, BUDGET_SLOT="other").stdout
+    assert "no hours measured at this size yet with disease_likelihood gaussian_working. A job with FIT_FIRST" in said and "so far in this run" not in said
 
 
 def test_a_job_needs_a_named_likelihood_unless_its_run_was_begun_without_one(tmp_path):

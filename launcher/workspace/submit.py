@@ -143,10 +143,10 @@ def launcher_of(settings: dict) -> str:
 
 
 def task_script(job: str, settings: dict) -> str:
-    """run_step.sh behind the settings it reads. The mounts let it key an input file by its object's generation
+    """run_step.sh behind the settings it reads, and the likelihood for ``expected``. The mounts let it key an input file by its object's generation
     (sv_pgs/content_identity.py) instead of a pass over its bytes, terabytes for the imputed and GATK-SV calls."""
     values = {
-        **{name: settings[name] for name in TASK}, "UV_EXTRAS": GPU_EXTRAS if uses_gpus(job, settings) else "",
+        **{name: settings[name] for name in TASK}, "DISEASE_LIKELIHOOD": settings.get("DISEASE_LIKELIHOOD", ""), "UV_EXTRAS": GPU_EXTRAS if uses_gpus(job, settings) else "",
         "SVPGS_GCS_MOUNTS": json.dumps({folder: f"gs://{bucket}" for folder, bucket in mounts(settings).items()}),
     }
     return "".join(f"{name}={shlex.quote(value)}\n" for name, value in values.items()) + (HERE / "run_step.sh").read_text(encoding="utf-8")
@@ -237,28 +237,32 @@ def likelihood_of(cloud: Gcloud, run: str, config: dict) -> str:
     return "gaussian_working"
 
 
-def expected(settings: dict, jobs: list, config: dict, likelihood: str) -> str:
+def expected(settings: dict, jobs: list, config: dict) -> str:
     """What the run's jobs of its first diseases (FIT_FIRST) have cost, and the hours and dollars of this fit job if each of the others
-    takes as much in each arm; empty where no such job has finished."""
+    takes as much in each arm; empty where none is left. Only jobs with this one's DISEASE_LIKELIHOOD count."""
+    likelihood = settings["DISEASE_LIKELIHOOD"]
     fitted, hours, usd, now = set(), 0.0, 0.0, datetime.datetime.now(datetime.timezone.utc)
     for job in jobs:
         run, slot = spend.run_of(job)
         theirs = settings_in(settings["OPS_BUCKET"], run, slot) if run == settings["RUN_ID"] and slot != "-" else {}
-        if theirs.get("FIT_FIRST"):
+        if theirs.get("FIT_FIRST") and theirs.get("DISEASE_LIKELIHOOD") == likelihood:
             if job.get("status", {}).get("state") == "SUCCEEDED":
                 fitted |= {(name, arm) for name in theirs["FIT_FIRST"].split() for arm in theirs["FIT_ARMS"].split() or ARMS}
             hours, usd = hours + spend.job_hours(job, now)[0], usd + budget_guard.so_far(job)
     names = settings["FIT_FIRST"].split() or named_in(config)
     left = {(name, arm) for name in names for arm in settings["FIT_ARMS"].split() or ARMS} - fitted
-    if not fitted or not left:
+    if not fitted:
+        return (f"Expected bill: no hours measured at this size yet with disease_likelihood {likelihood}. "
+                + ("This job measures them." if settings["FIT_FIRST"] else "A job with FIT_FIRST measures them on one disease."))
+    if not left:
         return ""
     share = len(left) / len(fitted)
     return (f"{', '.join(sorted({name for name, _arm in fitted}))}: {hours:.1f} h and ${usd:.2f} so far in this run, with disease_likelihood {likelihood}. "
-            f"At the same cost for each disease and arm, this job's {len({name for name, _arm in left})} others take {hours * share:.1f} h and ${usd * share:.2f} on such a machine. Diseases differ, and many fitted together "
-            f"can take longer than one after another. An attempt ends after {settings['MAX_RUN_HOURS']} h, and a job submitted again goes on from the finished models.")
+            f"At the same cost for each disease and arm, this job's {len({name for name, _arm in left})} others take {hours * share:.1f} h and ${usd * share:.2f} on such a machine. "
+            f"Diseases differ, and many fitted together can take longer than one after another. An attempt ends after {settings['MAX_RUN_HOURS']} h, and a job submitted again goes on from the finished models.")
 
 
-def agreed(settings: dict, most_usd: float, config: dict, likelihood: str) -> bool:
+def agreed(settings: dict, most_usd: float, config: dict) -> bool:
     """Say what the job will keep and what it will run, and whether a person says yes to a fit being run again, where a finished or a
     begun one would be. A changed config or input also makes a step again, which only the job can see: it stops before a finished
     store or a fit, and submitted again with REFIT=1 the question is asked whatever this list says."""
@@ -276,7 +280,7 @@ def agreed(settings: dict, most_usd: float, config: dict, likelihood: str) -> bo
                          "a run without that store to convert it again.")
     if base and (left := left_in(cloud, base)):
         print(left)
-    print(f"This job can cost at most ${most_usd:.2f}." + (f" It fits diseases with disease_likelihood {likelihood}." if "fit" in steps and likelihood else ""))
+    print(f"This job can cost at most ${most_usd:.2f}." + (f" It fits diseases with disease_likelihood {settings['DISEASE_LIKELIHOOD']}." if "fit" in steps and config else ""))
     # A step made again before the fit also ends the fit that read it, in a job that goes no further than that step.
     fits = [name for name in again if name.rpartition("/")[2] == "fit"] + lost
     if not settings["REFIT"] and not (fits and any(why[name] for name in shown if name in {*PREPARED, *fits})):
@@ -305,10 +309,10 @@ def main() -> None:
               f"at most {int(settings['MAX_RETRIES']) + 1} attempts of {settings['MAX_RUN_HOURS']} hours")
         cloud, run = Gcloud(settings["OPS_BUCKET"], False), settings["RUN_ID"]
         config = json.loads(cloud.read(f"{run}/run_config.json") or "{}")
-        likelihood = likelihood_of(cloud, run, config) if config else ""
-        if job == "fit" and (bill := expected(settings, jobs, config, likelihood)):
+        settings["DISEASE_LIKELIHOOD"] = likelihood_of(cloud, run, config) if config else ""
+        if job == "fit" and config and (bill := expected(settings, jobs, config)):
             print(bill)
-        settings["REFIT"] = "1" if agreed(settings, budget_guard.most(spec), config, likelihood) else ""
+        settings["REFIT"] = "1" if agreed(settings, budget_guard.most(spec), config) else ""
         with tempfile.TemporaryDirectory() as folder:
             script, described = Path(folder) / "run_step.sh", Path(folder) / "job.json"
             script.write_text(task_script(job, settings), encoding="utf-8")
