@@ -16,7 +16,7 @@ from all_of_us.config import ARMS
 from all_of_us.direct_sv import final_store
 from all_of_us.fit import checked_trait_model, saved_model, structural_records
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.run import Run, StepPart, write_json
+from all_of_us.run import BATCHES, Run, write_json
 from sv_pgs import held_out_comparison
 from sv_pgs._typing import F64Array
 from sv_pgs.artifact import NonFinitePredictions, model_part
@@ -33,8 +33,6 @@ LOGGER = logging.getLogger(__name__)
 STRUCTURAL_PART = "structural"
 """The name suffix of an all-rows model's structural part (``artifact.model_part`` on ``structural_records``), whose
 genetic score the score step writes beside the model's own for the effects step's variance decomposition."""
-BATCHES = "batches"
-"""The folder of a score or effects step's units (``batch_unit``)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,24 +128,23 @@ ARM_SCORES = "arm.json"
 """An arm's record in the score step (``arm_scores``)."""
 
 
-def batch_unit(directory: Path, step_key: str, **named: Any) -> Unit:
-    """The unit of what ``named`` tells in the score or effects step's ``directory``, whose key is ``step_key``. It holds individual
-    scores or per-record effects, under the same access rules as the step's own files."""
-    return Unit.named(directory / BATCHES, facts({"step": step_key, **named}))
+def batch_unit(directory: Path, step_key: str, arm: str, **named: Any) -> Unit:
+    """The unit of what ``named`` tells of ``arm`` in the score or effects step's ``directory``, whose key is ``step_key``. It holds
+    individual scores or per-record effects, under the same access rules as the step's own files."""
+    return Unit.named(directory / BATCHES / arm, facts({"step": step_key, "arm": arm, **named}))
 
 
 def arm_scores(directory: Path, step_key: str, arm: str, traits: Sequence[str], shape: Sequence[int]) -> Unit:
     """The record of one arm's scores in the score step's ``directory``, keyed by the step, the arm, its scored ``traits`` and
     the [cohort rows, models] ``shape``: the arm's batches in the order they were made, each by its traits, its traits whose
-    predictions were not finite, and how many batches were tried. Written once every batch of the arm is, it is the arm's
-    part of the step (ARM_PARTS): a run holding the other arm joins them from the batches it lists, with no store."""
-    return batch_unit(directory, step_key, arm=arm, traits=list(traits), shape=list(shape))
+    predictions were not finite, and how many batches were tried. Written once every batch of the arm is."""
+    return batch_unit(directory, step_key, arm, traits=list(traits), shape=list(shape))
 
 
 def scored_traits(run: Run, cohort: Cohort, arm: str) -> list[int]:
-    """The traits ``arm``'s fit can score by its own records (``_fit_verdicts``), in cohort order. An arm's run scores
-    its part before the other arm's fit has a verdict, so a trait only the other arm cannot score is scored here, and
-    the step leaves it out when it joins the arms."""
+    """The traits ``arm``'s fit can score by its own records (``_fit_verdicts``), in cohort order. An arm's part is made before
+    the other arm's fit has a verdict, so a trait only the other arm cannot score is scored here, and the step leaves it out when
+    it joins the arms."""
     unscorable = _fit_verdicts(run, cohort, unscorable=True, arms=(arm,))
     return [trait for trait, name in enumerate(cohort.trait_names) if name not in unscorable]
 
@@ -160,20 +157,14 @@ def score_batch(directory: Path, step_key: str, cohort: Cohort, arm: str, traits
     """The unit in the score step's ``directory`` of one batch of ``arm``'s models, those of ``traits``: their
     SCORE_COLUMNS [cohort rows, models]."""
     return batch_unit(
-        directory, step_key, arm=arm, traits=[cohort.trait_names[trait] for trait in traits], models=_models_of(cohort, traits),
+        directory, step_key, arm, traits=[cohort.trait_names[trait] for trait in traits], models=_models_of(cohort, traits),
         columns=list(SCORE_COLUMNS), shape=[cohort.store_columns.size, len(cohort.model_names)],
     )
 
 
-def opened_store(run: Run, needed: str) -> DosageStore:
+def opened_store(run: Run) -> DosageStore:
     """The final store (``final_store``), opened once a driver for the score and effects steps, and closed with the run
-    (``run_pipeline``). A finishing run (``Run.finish``) reads no store: ``needed``, what the store would make, is a part
-    the arm's run did not leave, so the run stops there."""
-    if run.finish:
-        raise ValueError(
-            f"{needed} is not in this run, and a finishing run reads no store: finish the run where the arm was fitted, "
-            "or adopt that run's parts first (run-mirror adopt)."
-        )
+    (``run_pipeline``)."""
     if run.store is None:
         run.store = DosageStore.open(final_store(run))
     return run.store
@@ -182,10 +173,9 @@ def opened_store(run: Run, needed: str) -> DosageStore:
 def _score_models(run: Run, cohort: Cohort, arm: str, traits: Sequence[int], held: Any, unit: Unit) -> None:
     """Score ``arm``'s models of ``traits``, and the structural part of each ``with_sv`` one, from one read of the store beside
     the arrays already ``held``, and keep them as ``unit``. A score that is not finite raises NonFinitePredictions."""
-    names = [cohort.trait_names[trait] for trait in traits]
-    store = opened_store(run, f"the {arm} scores of {names}")
+    store = opened_store(run)
     started = time.perf_counter()
-    models = [checked_trait_model(run, cohort, arm, trait, saved_model(run, arm, name).place) for trait, name in zip(traits, names)]
+    models = [checked_trait_model(run, cohort, arm, trait, saved_model(run, arm, cohort.trait_names[trait]).place) for trait in traits]
     for model in models:
         require_scorable(model)
     count = sum(len(model.model_names) for model in models)
@@ -216,8 +206,8 @@ def _score_columns(cohort: Cohort, arms: Sequence[str]) -> dict[str, F64Array]:
 def _arm_scores(run: Run, directory: Path, step_key: str, cohort: Cohort, arm: str, columns: Mapping[str, F64Array]) -> dict[str, Any]:
     """Write one arm's scores into its ``columns`` [cohort rows, models], and return its record (``arm_scores``). As many traits
     share a read of the store as the host's memory holds models (``score_batches``); a batch that does not fit after all, or has
-    a score that is not finite, is made again a trait at a time. Whole batches are kept and the record lists them, so a later run
-    joins them without the store. Each arm is batched alone, so two runs of one arm each give the same values as one of both."""
+    a score that is not finite, is made again a trait at a time. Whole batches are kept and the record lists them, so a later driver
+    joins them without the store. Each arm is batched alone, so two jobs of one arm each give the same values as one of both."""
     begun = time.perf_counter()
     traits = scored_traits(run, cohort, arm)
     scored = arm_scores(directory, step_key, arm, [cohort.trait_names[trait] for trait in traits], (cohort.store_columns.size, len(cohort.model_names)))
@@ -255,7 +245,7 @@ def _arm_scores(run: Run, directory: Path, step_key: str, cohort: Cohort, arm: s
     if outcome != plan:
         with scored.make() as folder:
             write_json(folder / ARM_SCORES, outcome)
-    # A run that joins arms scored in their own runs has only these lines in its score step.
+    # A driver that joins arms scored by their own jobs has only these lines in its score step.
     timing("score_arm", time.perf_counter() - begun, arm=arm, models=len(_models_of(cohort, traits)), batches=len(batches), reused=reused)
     return outcome
 
@@ -297,20 +287,29 @@ def _calibrated_logits(
     return logits, calibrators, uncalibrated
 
 
-def score_step(run: Run, directory: Path) -> dict[str, Any]:
+def reported_traits(run: Run, cohort: Cohort, arm: str) -> list[int]:
+    """The traits whose scores by ``arm``, all made, are finite, in cohort order."""
+    traits = scored_traits(run, cohort, arm)
+    shape = (cohort.store_columns.size, len(cohort.model_names))
+    scored = arm_scores(run.output("score"), run.keys["score"], arm, [cohort.trait_names[trait] for trait in traits], shape)
+    if scored.record() is None:
+        raise ValueError(f"the score step holds no record of the {arm} scores.")
+    invalid = json.loads((scored.place / ARM_SCORES).read_text(encoding="utf-8"))["invalid_predictions"]
+    return [trait for trait in traits if cohort.trait_names[trait] not in invalid]
+
+
+def score_step(run: Run, directory: Path) -> dict[str, Any] | None:
     """Every model of both arms scored for the whole cohort (``_arm_scores``), each person's own-fold values, and the diseases'
     calibrated logits. The summary names the traits without scores (``quarantined``: ``_fit_verdicts``' unscorable ones and
     those with predictions that are not finite), the ``uncertified`` ones, scored like the rest, and the ``uncalibrated``
-    disease models, whose logits stay NaN. A run whose fit stopped after its own arms scores those and stops too (StepPart), so
-    the run that joins the arms needs no store."""
+    disease models, whose logits stay NaN. A run of some arms scores those, so the driver that joins the arms needs no store."""
     step_key = run.keys["score"]
     cohort = read_cohort(run)
-    if "fit" in run.parts:
-        arms = tuple(run.fit_arms or ARMS)
-        columns = _score_columns(cohort, arms)
-        for index, arm in enumerate(arms):
+    if run.arms != ARMS:
+        columns = _score_columns(cohort, run.arms)
+        for index, arm in enumerate(run.arms):
             _arm_scores(run, directory, step_key, cohort, arm, {name: values[index] for name, values in columns.items()})
-        raise StepPart(f"the score step holds the scores of {list(arms)}; the run that holds every arm joins them.")
+        return None
     unscorable = _fit_verdicts(run, cohort, unscorable=True)
     quarantined = {name: list(arms) for name, arms in unscorable.items()}
     uncertified = {name: arms for name, arms in _fit_verdicts(run, cohort, unscorable=False).items() if name not in unscorable}
