@@ -24,6 +24,7 @@ from sv_pgs.host_kernels import HostCodes, _block_side, _launch_blas, _task_rows
 
 LINE = 64
 FEW = 4
+SLAB = 1024
 
 
 class Rows(NamedTuple):
@@ -126,7 +127,8 @@ def _spread(words, low, high, values, start, right, out):
 
 
 @compiled(parallel=True, nogil=True)
-def _back(data, words, kind, first, lists, values, left, sums, rows, span, out):
+def _back(data, kind, first, values, left, sums, rows, span, out):
+    """out = X'left without what the lists add."""
     records, (people, columns) = kind.shape[0], left.shape
     for task in numba.prange(-(-records // rows)):
         low = np.int64(task) * rows
@@ -148,7 +150,27 @@ def _back(data, words, kind, first, lists, values, left, sums, rows, span, out):
             if kind[record] == 0:
                 for k in range(columns):
                     out[record, k] = values[record, 3] * sums[k]
-            _gather(words, lists[record], lists[record + 1], values[record], left, out[record])
+
+
+@compiled(parallel=True, nogil=True)
+def _back_lists(words, lists, values, left, workers, out):
+    """out += the lists' part of X'left. A worker has the same people for every SLAB of records, so their rows of ``left`` stay in its cache."""
+    records, (people, columns) = values.shape[0], left.shape
+    wide, parts = -(-people // workers), np.empty((workers, SLAB, columns))
+    for low in range(0, records, SLAB):
+        count = min(SLAB, records - low)
+        for worker in numba.prange(workers):
+            start = worker * wide
+            stop = min(people, start + wide)
+            for row in range(count):
+                parts[worker, row] = 0.0
+                end = lists[low + row + 1]
+                first = _place(words, lists[low + row], end, start)
+                _gather(words, first, _place(words, first, end, stop), values[low + row], left, parts[worker, row])
+        for row in numba.prange(count):
+            for worker in range(workers):
+                for k in range(columns):
+                    out[low + row, k] += parts[worker, row, k]
 
 
 @compiled(parallel=True, nogil=True)
@@ -251,7 +273,9 @@ class Packed:
             turned[: left.shape[1]] = left.T
             launch(_back_few, *self.rows, turned, turned.sum(axis=1), _task_rows(records, side), 1024, out)
         else:
-            _launch_blas(_back, *self.rows, left, left.sum(axis=0), _task_rows(records, side), side, out)
+            data, words, kind, first, lists, values = self.rows
+            _launch_blas(_back, data, kind, first, values, left, left.sum(axis=0), _task_rows(records, side), side, out)
+            launch(_back_lists, words, lists, values, left, numba.get_num_threads(), out)
         return out
 
     def accumulate(self, right: np.ndarray, image: np.ndarray) -> None:
