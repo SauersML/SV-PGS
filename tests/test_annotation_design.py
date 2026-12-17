@@ -6,7 +6,7 @@ from scipy.interpolate import BSpline
 from scipy.integrate import quad
 
 from sv_pgs.annotation_design import (
-    FREQUENCY, RARE_VARIANCE, LawColumns, annotation_design, frequency_annotation, most_law_columns, smooth_shift_record, spline_basis, structural_records,
+    FREQUENCY, LawColumns, annotation_design, frequency_annotation, most_law_columns, smooth_shift_record, spline_basis, structural_records,
 )
 from sv_pgs.effect_law import FREQUENCY_SLOPE
 from sv_pgs.memory_broker import HOST_PIECE_BYTES
@@ -415,7 +415,7 @@ def test_a_law_s_scale_has_the_stored_variance_and_its_frequency_the_true_genoty
     np.testing.assert_allclose(columns.mean(axis=0), 0.0, atol=1e-15)
     np.testing.assert_allclose(np.exp(scale).mean(), 1.0)
     # The last record is the third one's equal but for r^2 = .5: its true genotype varies twice as much, its stored one as much.
-    true = np.array([0.4, 0.02, 0.1, 0.2]) + RARE_VARIANCE
+    true = np.array([0.4, 0.02, 0.1, 0.2])
     np.testing.assert_allclose(np.diff(columns[:, 0]), np.diff(np.log(true)))
     np.testing.assert_allclose(np.diff(scale), np.diff(np.log(variance) + FREQUENCY_SLOPE[0] * np.log(true)))
     # A length that isn't known is the mean of those that are.
@@ -427,9 +427,8 @@ def test_a_law_s_scale_has_the_stored_variance_and_its_frequency_the_true_genoty
     np.testing.assert_array_equal(some, columns[rows])
     np.testing.assert_array_equal(its_scale, scale[rows])
     some, its_scale = law.at(rows, 2.0 * variance[rows])
-    moved = np.log(2.0 * true[rows] - RARE_VARIANCE) - np.log(true[rows])
-    np.testing.assert_allclose(some - columns[rows], moved[:, None] * [1.0, 0.0, 0.0], atol=1e-12)
-    np.testing.assert_allclose(its_scale - scale[rows], np.log(2.0) + FREQUENCY_SLOPE[0] * moved)
+    np.testing.assert_allclose(some - columns[rows], np.tile([np.log(2.0), 0.0, 0.0], (2, 1)), atol=1e-12)
+    np.testing.assert_allclose(its_scale - scale[rows], (1.0 + FREQUENCY_SLOPE[0]) * np.log(2.0))
 
 
 def test_a_learned_law_takes_a_store_s_annotations_as_they_are() -> None:
