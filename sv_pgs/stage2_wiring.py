@@ -677,7 +677,7 @@ def _fit_group(
     # A binary model's start is the equal-weight problem, whose noise is 1 / (p (1 - p)) at training prevalence p.
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
-    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance) for target in range(count)]
+    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance, int(mask[:, target].sum())) for target in range(count)]
 
     def start_prior(columns: Sequence[int]) -> ScaleMixturePrior:
         """The prior on one start lattice for the models ``columns`` (positions in ``genetic``)."""

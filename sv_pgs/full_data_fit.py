@@ -86,14 +86,14 @@ work; past this the model is refused every new trial and returns its best state,
 
 
 def stage0_lattice(
-    statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float
+    statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float, rows: int | None = None
 ) -> tuple[F64Array, float, float]:
     """The start lattice for one trait from Stage 0's single-variant likelihoods: precision n R_jj / sigma^2 and shift
     X~_j' y / sigma^2, which bound every cavity's; one per tie member (its group's column, signed), with
-    ``log_variance_offset`` over the members (Stage 0's active rows)."""
+    ``log_variance_offset`` over the members (Stage 0's active rows). ``rows``: how many of Stage 0's count for the trait, all where None."""
     ld = statistics.ld
     ties = TieGroups.from_tie_map(statistics.tie_map)
-    single_precision = statistics.sample_count * ld.ld_diagonal() / noise
+    single_precision = (statistics.sample_count if rows is None else rows) * ld.ld_diagonal() / noise
     single_shift = np.concatenate([ld.block(block_index).projected_score[:, target_index] for block_index in range(ld.block_count)]) / noise
     return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance)
 
@@ -106,7 +106,7 @@ def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64A
     return tuple(np.split(np.argsort(block, kind="stable"), np.cumsum(np.bincount(block, minlength=len(blocks)))[:-1]))
 
 
-def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior) -> list[MomentStart]:
+def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, rows: I64Array | None = None) -> list[MomentStart]:
     """Each target's EB start (``scale_mixture_ep.moment_start``) from Stage 0's statistics, with u_j = e^(o_j) the
     start's relative prior variances. y'y after the covariates comes from the target and covariate Grams; ||X'y||^2
     from the projected scores; tr G, sum_j u_j G_jj, sum_j u_j ||G e_j||^2 and ||G||_F^2 from the projected Grams,
@@ -116,7 +116,10 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     is read here (reading them all again took about 4 minutes of a whole-genome arm's disk at every fit: 150-169 GB of
     LD store [real] at 700 MiB/s), and G_jj is the stored float32 diagonal, which n R_jj rounds back to exactly
     (``GramBand``). Each sum is taken as and in the order the start took it when it read the Grams (that version is
-    ``tests/stage0_support.py``'s, and ``tests/test_stage0_sums.py`` checks the two agree)."""
+    ``tests/stage0_support.py``'s, and ``tests/test_stage0_sums.py`` checks the two agree).
+
+    ``rows``: how many of Stage 0's rows count for each target, all where None. Of a share s of the rows, taken at random, a Gram
+    entry G_jk is s G_jk on average, and its square s^2 G_jk^2 + s (1 - s) G_jj G_kk / n."""
     ld = statistics.ld
     # A group's prior variance is its members' sum (tie_members): u_g = sum_j u_j.
     ties = TieGroups.from_tie_map(statistics.tie_map)
@@ -126,19 +129,21 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     fitted = statistics.covariate_target.T @ statistics.covariate_gram_pseudo_inverse @ statistics.covariate_target
     target_square = np.diag(statistics.target_gram) - np.diag(fitted)
     score_square = np.zeros(target_square.shape[0])
-    # Over the reduced columns (the groups), which the Grams index and the weights are summed to.
-    column_square = np.zeros(ties.group_count)
+    # Over the reduced columns (the groups), which the Grams index and the weights are summed to; ``near`` sums G_kk over a column's kept k.
+    column_square, near = np.zeros(ties.group_count), np.zeros(ties.group_count)
     gram_trace = 0.0
     gram_square = 0.0
     weighted_diagonal = 0.0
     stored_diagonal = (np.asarray(ld.ld_diagonal(), dtype=np.float64) * statistics.sample_count).astype(np.float32).astype(np.float64)
-    previous_columns = None
+    previous_columns, previous_trace = None, 0.0
     for block_index in range(ld.block_count):
         block = ld.block(block_index)
         columns = np.asarray(block.reduced_columns, dtype=np.int64)
         score_square += np.sum(np.square(np.asarray(block.projected_score, dtype=np.float64)), axis=0)
         diagonal = stored_diagonal[columns]
-        gram_trace += float(diagonal.sum())
+        block_trace = float(diagonal.sum())
+        gram_trace += block_trace
+        near[columns] += block_trace
         weighted_diagonal += float(weights[columns] @ diagonal)
         column_square[columns] += ld.square_columns(block_index)
         gram_square += ld.square_sum(block_index)
@@ -146,15 +151,23 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
             column_square[previous_columns] += ld.adjacent_square_rows(block_index)
             column_square[columns] += ld.adjacent_square_columns(block_index)
             gram_square += 2.0 * ld.adjacent_square_sum(block_index)
-        previous_columns = columns
-    return [
-        moment_start(
-            target_square=float(target_square[target]), residual_dimension=float(statistics.sample_count - covariate_count),
-            score_square=float(score_square[target]), gram_trace=gram_trace, weighted_diagonal=weighted_diagonal,
-            weighted_square=float(weights @ column_square), gram_square=gram_square,
+            near[previous_columns] += block_trace
+            near[columns] += previous_trace
+        previous_columns, previous_trace = columns, block_trace
+    weighted_square = float(weights @ column_square)
+    spread = stored_diagonal * near / statistics.sample_count
+
+    def start(target: int, count: int) -> MomentStart:
+        share = count / statistics.sample_count
+        return moment_start(
+            target_square=float(target_square[target]), residual_dimension=float(count - covariate_count), score_square=float(score_square[target]),
+            gram_trace=share * gram_trace, weighted_diagonal=share * weighted_diagonal,
+            weighted_square=share * share * weighted_square + share * (1.0 - share) * float(weights @ spread),
+            gram_square=share * share * gram_square + share * (1.0 - share) * float(spread.sum()),
         )
-        for target in range(target_square.shape[0])
-    ]
+
+    counts = np.full(target_square.shape[0], statistics.sample_count) if rows is None else rows
+    return [start(target, int(count)) for target, count in enumerate(counts)]
 
 
 def covariate_residual_variance(targets: F64Array, training: F64Array, covariates: F64Array) -> F64Array:
@@ -2125,9 +2138,9 @@ def fit_empirical_bayes(
     device = gaussian.array_module
     # EB starts where each trait's genetic variance fits inside its phenotypic variance: the first mean
     # solve's iterations grow with the prior signal per sample, which a start at the lattice centre puts far past it.
-    moments = moment_starts(statistics, prior)
-    if len(moments) != gaussian.model_count:
+    if statistics.target_gram.shape[0] != gaussian.model_count:
         raise ValueError("Stage 0's targets must be the models, in order")
+    moments = moment_starts(statistics, prior, gaussian.training_counts)
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
     binary = np.array([entry is not None for entry in model_sites])
     # ``band``: the Gram-space route (``_GramMeanField``: the band's sweeps, the far field refined from the samples, the
