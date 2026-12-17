@@ -46,7 +46,7 @@ from sv_pgs.scale_mixture_ep import (
 from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_curvature, quadrature_majorant_ratio
 
 _EPSILON = float(np.finfo(np.float64).eps)
-_WORKING_BYTES = 1 << 22
+_WORKING_BYTES = 1 << 26
 # Scenario inputs, not model constants: the tolerance a lattice is built to, and the evidence resolution a fit
 # certifies for a scorer with 64 posterior draws (1/(2K) nats).
 _LATTICE_TOLERANCE = 1e-3
