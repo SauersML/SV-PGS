@@ -338,9 +338,7 @@ def request_needs(
         if size is not None:
             learning = None
             if kind == TraitType.QUANTITATIVE:
-                # Which of a group's traits all its people have. The most is held where some have them and others don't.
-                everybody = [training[np.ix_(~held[:, group].any(axis=1), group[asked[group]])].all(axis=0).tolist() for group in left]
-                learning = _learning(store, max(everybody, key=lambda own: len(set(own))))
+                learning = _learning(store)
             found.append(Needed(size, int(sum(np.count_nonzero(asked[group]) for group in left)), orders, budget, learning))
     return found
 
@@ -396,12 +394,10 @@ def kept_orders(orders: int) -> int:
     return 3 * (2 + orders) - 2
 
 
-def _learning(store: DosageStore, everybody: Sequence[bool] = (True,)) -> Learning:
-    """What a group's traits hold, all in the same reads, while their laws are learned. ``everybody``: of each whether all people of the group have it."""
+def _learning(store: DosageStore, traits: int = 1) -> Learning:
+    """What a group's ``traits`` hold, all in the same reads, while their laws are learned."""
     columns = most_law_columns(_annotations(store.variant_table), store.variant_table.annotation_legends)
-    return Learning(
-        len(law_learning.STARTS), law_learning.CHAINS, columns, posterior_chains.CHAINS, traits=len(everybody), own=sum(not whole for whole in everybody), shared=any(everybody),
-    )
+    return Learning(len(law_learning.STARTS), law_learning.CHAINS, columns, posterior_chains.CHAINS, traits)
 
 
 def _annotations(table: VariantTable) -> dict[str, NDArray]:
@@ -699,7 +695,7 @@ def _fit_group(
     orders = MODE_ORDERS if mode_orders is None else mode_orders
     kept_solutions = kept_orders(orders)
     free = budget.host_bytes if broker is None else broker.countable()
-    learning = None if binary else _learning(store, [bool(training[:, genetic[column]].all()) for column in missing])
+    learning = None if binary else _learning(store, len(missing))
     if learning is not None:
         learning = learned_within(size, free, learning)
         seats = learning.traits

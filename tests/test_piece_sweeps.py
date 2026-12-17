@@ -5,6 +5,7 @@ import copy
 import dataclasses
 import gc
 import tracemalloc
+from typing import Any
 
 import numba
 import numpy as np
@@ -16,7 +17,8 @@ from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_sweeps import Pieces, PieceSweeps, entering, swept_bytes
+from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _Tables, _TablesOfSome, entering, swept_bytes
+from sv_pgs.shared_crosses import WHOLE, cross_bytes, crosses
 from tests.test_sweep_models import host_reference, sweep_problem
 
 _PIECE = 50  # blocks of 84, 54 and 108 members: pieces of 50 and shorter ones
@@ -374,10 +376,11 @@ def test_members_that_go_their_whole_way_are_twice_as_many_the_next_time() -> No
 
 
 def test_a_source_has_one_set_of_tables_in_one_lease(monkeypatch: pytest.MonkeyPatch) -> None:
-    problem, source, made_of, calls = made(14), Source(), piece_sweeps.correlations, []
-    monkeypatch.setattr(piece_sweeps, "correlations", lambda *arguments: (calls.append(1), made_of(*arguments))[1])
-    needed, broker = 2 * sum(width**2 for width in (50, 34, 50, 4, 50, 50, 8)), MemoryBroker({HOST: 10**6})
-    assert needed <= piece_sweeps.table_bytes(246)
+    problem, source, made_of, calls = made(14), Source(), piece_sweeps.crosses, []
+    monkeypatch.setattr(piece_sweeps, "crosses", lambda *arguments: (calls.append(1), made_of(*arguments))[1])
+    people = problem["tiles"][0].host_codes.samples
+    needed, broker = sum(cross_bytes(width, people) for width in (50, 34, 50, 4, 50, 50, 8)), MemoryBroker({HOST: 10**6})
+    assert needed <= piece_sweeps.table_bytes(246, people)
     monkeypatch.setattr(piece_sweeps, "current_broker", lambda: broker)
     for _again in range(3):
         swept(sweeps_of(problem, [part_of(problem, 0, shuffled(problem, 1))], source), problem, (0,))
@@ -545,15 +548,45 @@ def test_a_model_that_is_not_finite_leaves_the_others_alone() -> None:
     assert not np.isfinite(found[0][1][0]).all()
 
 
+def test_a_trait_s_own_people_have_one_table_however_it_is_made(monkeypatch: pytest.MonkeyPatch) -> None:
+    """From their products, kept or made again where there is no room for them, and from everybody's less the missing people's."""
+    problem, rng = made(14), np.random.default_rng(3)
+    codes, pieces = problem["tiles"][0].host_codes, Pieces([np.arange(40), np.arange(40, 70)])
+    rows, size = [np.array([*range(39), 4]), np.arange(40, 70)], cross_bytes(39, codes.samples)  # two members are one record
+
+    def tables_of(own: Any) -> list[np.ndarray]:
+        for piece, of_piece in enumerate(rows):
+            own.of(piece, codes, of_piece)
+        return [own.table(piece) for piece in (0, 1, 0, 1)]
+
+    for having in (0.95, 0.5, 0.05):
+        some = np.where(rng.random(codes.samples) < having, WHOLE, 0).astype(np.int32)
+        for found, kept in zip(tables_of(_TablesOfSome(_Tables(pieces), some)), tables_of(_Tables(pieces, some)), strict=True):
+            np.testing.assert_array_equal(found, kept)
+    shares = np.rint(WHOLE * rng.uniform(0.1, 1.0, codes.samples)).astype(np.int32)
+    expected, broker = tables_of(_Tables(pieces, shares)), MemoryBroker({HOST: size})
+    monkeypatch.setattr(piece_sweeps, "current_broker", lambda: broker)
+    own = _Tables(pieces, shares)
+    for _again in range(2):  # room for the first piece, and then somebody takes that too
+        for found, table in zip(tables_of(own), expected, strict=True):
+            np.testing.assert_array_equal(found, table)
+        assert broker.held(HOST) == size and broker.reclaimable(HOST) == size
+        with broker.reserve(HOST, size, "something that a fit can't do without"):
+            np.testing.assert_array_equal(own.table(0), expected[0])
+            assert broker.reclaimable(HOST) == 0
+    del own
+    assert broker.held(HOST) == 0
+
+
 def test_the_table_has_every_record_s_correlation() -> None:
     tile = made(11, samples=2_500)["tiles"][0]
     expected = np.corrcoef(tile.host_codes.columns(np.arange(70)), rowvar=False)
-    table = piece_sweeps.correlations(tile.host_codes)
+    table = piece_sweeps.correlations(crosses(tile.host_codes))
     np.testing.assert_allclose(table * piece_sweeps._UNIT, expected, atol=0.5 * piece_sweeps._UNIT + 1e-7)
     workers = numba.get_num_threads()
     try:
         numba.set_num_threads(1)
-        np.testing.assert_array_equal(piece_sweeps.correlations(tile.host_codes), table)
+        np.testing.assert_array_equal(piece_sweeps.correlations(crosses(tile.host_codes)), table)
     finally:
         numba.set_num_threads(workers)
 
@@ -564,7 +597,7 @@ def test_people_count_in_a_table_by_their_weights() -> None:
     codes, some = generator.integers(-127, 128, (6, samples)).astype(np.int8), generator.random(samples) < 0.3
     codes[2, some], codes[4, some] = codes[1, some], 90
     rows = CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 24).host_codes
-    table, varies = piece_sweeps.correlations(rows, piece_sweeps.shares_of(some.astype(np.float64))), np.array([0, 1, 2, 3, 5])
+    table, varies = piece_sweeps.correlations(crosses(rows, piece_sweeps.shares_of(some.astype(np.float64)))), np.array([0, 1, 2, 3, 5])
     expected = np.corrcoef(codes[varies][:, some].astype(np.float64))
     np.testing.assert_allclose(table[np.ix_(varies, varies)] * piece_sweeps._UNIT, expected, atol=0.5 * piece_sweeps._UNIT + 1e-7)
     assert table[1, 2] == round(1.0 / piece_sweeps._UNIT) and not table[4, varies].any() and not table[varies, 4].any()
@@ -572,7 +605,7 @@ def test_people_count_in_a_table_by_their_weights() -> None:
     weights = np.where(some, 0.2, 0.002) * generator.uniform(0.5, 1.0, samples)
     covariance = np.cov(codes, aweights=weights)
     expected = covariance / np.sqrt(np.outer(np.diagonal(covariance), np.diagonal(covariance)))
-    table = piece_sweeps.correlations(rows, piece_sweeps.shares_of(weights)) * piece_sweeps._UNIT
+    table = piece_sweeps.correlations(crosses(rows, piece_sweeps.shares_of(weights))) * piece_sweeps._UNIT
     np.testing.assert_allclose(table, expected, atol=0.01)
     np.testing.assert_array_equal(table, table.T)
 
@@ -583,7 +616,7 @@ def test_a_record_that_does_not_vary_has_no_correlation_whatever_its_value() -> 
     codes = generator.integers(-127, 128, (6, samples)).astype(np.int8)
     codes[1], codes[3], codes[4] = 37, 0, -127
     codes[5] = codes[0]
-    table = piece_sweeps.correlations(CodeBlockTile(codes, codes.mean(axis=1), np.ones(6), np, 1 << 24).host_codes)
+    table = piece_sweeps.correlations(crosses(CodeBlockTile(codes, codes.mean(axis=1), np.ones(6), np, 1 << 24).host_codes))
     assert table[0, 5] == table[0, 0] == round(1.0 / piece_sweeps._UNIT)
     np.fill_diagonal(table, 0)
     constant = np.array([1, 3, 4])

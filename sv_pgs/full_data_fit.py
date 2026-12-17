@@ -1379,7 +1379,7 @@ class _FullDataMeanField:
         """What gives each piece's correlations on the host. One card has them all, and they come from there one at a time."""
         source = self.gaussian.source
         codes = self.card_codes(source)
-        return held_tables(source, self.pieces, self.ties.group).__getitem__ if codes is None else source.together(card_tables, codes)
+        return held_tables(source, self.pieces, self.ties.group) if codes is None else source.together(card_tables, codes)
 
     @cached_property
     def _spanned(self) -> F32Array:

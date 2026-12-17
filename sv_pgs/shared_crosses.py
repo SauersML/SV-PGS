@@ -1,4 +1,4 @@
-"""The covariances of records with one another, from genotypes held by what people share (``shared_codes``), in whole numbers.
+"""The products of records with one another, and so their covariances, from genotypes held by what people share (``shared_codes``), in whole numbers.
 
 S S' is a sum over people: person i adds s_ji to record j times their line s_.i of all the records' codes. A run's few rows share these additions. So
 the lines of a block of people are added up by row, those sums by the rows of its parts, and only these are multiplied by the parts' small tables. Every
@@ -14,6 +14,8 @@ slice, and only the slices from its own on are made: the rest of S S' is their m
 people give its products with all the others, and the runs, which take every person, have only one another left."""
 
 from __future__ import annotations
+
+from typing import Any, NamedTuple
 
 import numba
 import numpy as np
@@ -193,9 +195,9 @@ def _add_lists(form, part, column, s, b, line_of, tile, target):
 
 
 @compiled(parallel=True, nogil=True)
-def _covariances(form, part, place, column, first, shared, shares, count_of, sums, parts, cross):
-    """cross = ``count_of`` S W S' - s s', for the ``shares`` W of the people, which add up to ``count_of``, and the ``sums`` s of S W. Each task makes a part of its own from some blocks of
-    people; ``shared`` slices come before those of the records held as their codes."""
+def _cross(form, part, place, column, first, shared, shares, parts, half, sums):
+    """``half`` = the lower triangle of S W S', row after row, for the ``shares`` W of the people, and the ``sums`` of the lines as these have rounded them. Each task makes a part of its own from
+    some blocks of people; ``shared`` slices come before those of the records held as their codes."""
     samples, count, tasks, slices = form.near.shape[1], place.shape[0], np.int64(parts.shape[0]), parts.shape[1]
     blocks = -(-samples // form.people)
     wholes = np.zeros((tasks, slices, WIDE), np.int32)
@@ -255,33 +257,75 @@ def _covariances(form, part, place, column, first, shared, shares, count_of, sum
                 for s in range(column[variant] // WIDE, slices):
                     for k in range(WIDE):
                         own[s, column[variant], k] += np.int32(form.base[place[variant]]) * whole[s, k]
-    for row in numba.prange(count):
-        j = np.int64(row)
-        for k in range(count):
-            # The one of the two whose lines have the shares is the same both ways, so what they round is too.
-            left, right, total, weighed_sum = j, k, np.int64(0), np.int64(0)
-            if column[j] > column[k]:
-                left, right = k, j
-            s, at = column[right] // WIDE, column[right] % WIDE
-            for task in range(tasks):
-                total += np.int64(parts[task, s, column[left], at])
-                weighed_sum += np.int64(wholes[task, s, at])
-            cross[j, k] = count_of * np.float64(total) - sums[left] * np.float64(weighed_sum)
+    for variant in range(count):
+        total = np.int64(0)
+        for task in range(tasks):
+            total += np.int64(wholes[task, column[variant] // WIDE, column[variant] % WIDE])
+        sums[variant] = np.float64(total)
+    # A short row and a long one together are the same work for every task.
+    for pair in numba.prange((count + 1) // 2):
+        for j in (np.int64(pair), count - 1 - np.int64(pair)):
+            for k in range(j + 1):
+                left, right, total = j, k, np.int64(0)
+                if column[j] > column[k]:
+                    left, right = k, j
+                for task in range(tasks):
+                    total += np.int64(parts[task, column[right] // WIDE, column[left], column[right] % WIDE])
+                half[j * (j + 1) // 2 + k] = total
 
 
-def covariances(rows: SharedRows, shares: NDArray[np.int32] | None = None) -> tuple[NDArray[np.float64], float]:
-    """n S W S' - s s' for the signed codes S of the records of ``rows``, W the ``shares`` [people] of ``WHOLE`` by which each counts, or all in full; and n, what they add up to. Here s is S W's
-    sums: over n^2 these are the records' covariances among these people. Exact where a share is all or nothing."""
-    sums, count = rows.packed.sums[rows.place].astype(np.float64), float(rows.samples)
-    if shares is None:
-        shares = np.full(rows.samples, WHOLE, np.int32)
-    else:
-        # Whole numbers again, whatever the standardized products round.
-        whole = float(shares.sum(dtype=np.int64))
-        sums, count = np.rint(rows.back(shares[:, None].astype(np.float64))[:, 0] * rows.scales + rows.means * whole) / WHOLE, whole / WHOLE
-    column, first, shared, slices = _columns(rows)
+class Crosses(NamedTuple):
+    """S W S' for the signed codes S of some records and the people's shares W, and what the records' covariances take beside it (``covariance``)."""
+
+    half: Any
+    """The lower triangle, row after row, in whole numbers."""
+    sums: Any
+    """S W's sums."""
+    lines: Any
+    """Those of the lines as the shares have rounded them."""
+    order: Any
+    """Of two records it is the later one's line that has the shares."""
+    count: float
+    """What the shares add up to."""
+
+
+def cross_type(people: int) -> type:
+    """What holds a product over so many ``people``, whatever their codes."""
+    return np.int32 if people * (MAXIMUM_CODE - SIGNED_CODE_OFFSET) ** 2 <= np.iinfo(np.int32).max else np.int64
+
+
+def cross_bytes(records: int, people: int) -> int:
+    """The bytes of the ``Crosses`` of so many ``records``."""
+    return np.dtype(cross_type(people)).itemsize * (records * (records + 1) // 2) + np.dtype(np.float64).itemsize * len(("sums", "lines", "order")) * records
+
+
+@compiled(nogil=True)
+def covariance(own, j, k):
+    """n S W S' - s s' of the records j and k, which isn't the later one in ``own``: n is the count and s are the sums. Over n^2 it is their covariance among these people. Exact where a share is all or nothing."""
+    left, right = (j, k) if own.order[j] <= own.order[k] else (k, j)
+    return own.count * np.float64(own.half[j * (j + 1) // 2 + k]) - own.sums[left] * own.lines[right]
+
+
+def all_or_nothing(shares: NDArray[np.int32]) -> bool:
+    """Whether whoever counts at all counts in full."""
+    return bool(((shares == 0) | (shares == WHOLE)).all())
+
+
+def crosses(rows: SharedRows, shares: NDArray[np.int32] | None = None) -> Crosses:
+    """Those of the records of ``rows``, where each person counts by their share [people] of ``WHOLE``, or everybody in full."""
+    exact = shares is None or all_or_nothing(shares)
+    shares = np.full(rows.samples, WHOLE, np.int32) if shares is None else shares
+    records, whole, (column, first, shared, slices) = rows.place.size, float(shares.sum(dtype=np.int64)), _columns(rows)
     blocks = -(-rows.samples // PEOPLE)
     tasks = max(min(numba.get_num_threads(), blocks), -(-blocks // _MOST))
-    parts, cross = np.empty((tasks, slices, slices * WIDE, WIDE), np.int32), np.empty((rows.place.size, rows.place.size))
-    _launch_blas(_covariances, rows.packed.arrays, rows._part, rows.place, column, first, shared, shares, count, sums, parts, cross)
-    return cross, count
+    parts, half, lines = np.empty((tasks, slices, slices * WIDE, WIDE), np.int32), np.empty(records * (records + 1) // 2, cross_type(rows.samples)), np.empty(records)
+    _launch_blas(_cross, rows.packed.arrays, rows._part, rows.place, column, first, shared, shares, parts, half, lines)
+    # Whole numbers again, whatever the standardized products round.
+    sums = lines if exact else np.rint(rows.back(shares[:, None].astype(np.float64))[:, 0] * rows.scales + rows.means * whole) / WHOLE
+    return Crosses(half, sums, lines, column, whole / WHOLE)
+
+
+def without(everybody: Crosses, others: Crosses) -> Crosses:
+    """Those of the people who are not among the ``others``, to the bit what ``crosses`` finds with these alone. Every share is all or nothing."""
+    sums = everybody.sums - others.sums
+    return Crosses(everybody.half - others.half, sums, sums, everybody.order, everybody.count - others.count)

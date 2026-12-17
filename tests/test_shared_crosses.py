@@ -2,8 +2,17 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs.shared_crosses import WHOLE, covariances
+from sv_pgs.shared_crosses import WHOLE, Crosses, crosses, without
 from tests.test_shared_rows import VARIANTS, _both, _cohort
+
+
+def covariances(own: Crosses) -> np.ndarray:
+    """n S W S' - s s', which ``shared_crosses.covariance`` gives entry by entry."""
+    count, later = own.sums.size, own.order[:, None] > own.order
+    whole = np.zeros((count, count))
+    whole[np.tril_indices(count)] = own.half
+    sums = np.outer(own.sums, own.lines)
+    return own.count * (whole + np.tril(whole, -1).T) - np.where(later, sums.T, sums)
 
 
 def of_codes(codes: np.ndarray) -> np.ndarray:
@@ -25,13 +34,19 @@ def test_the_covariances_of_records_are_those_of_their_codes(people: int, chosen
     here, rng = codes[rows.place], np.random.default_rng(5)
     some = rng.random(people) < 0.3
     for own, shares in ((here, None), (here[:, some], np.where(some, WHOLE, 0).astype(np.int32))):
-        found, count = covariances(rows, shares)
-        assert count == own.shape[1]
-        np.testing.assert_array_equal(found, of_codes(own))
+        found = crosses(rows, shares)
+        assert found.count == own.shape[1]
+        np.testing.assert_array_equal(covariances(found), of_codes(own))
+    # Everybody's less the others' are those of the rest alone, to the bit.
+    for taken in (some, ~some):
+        rest, alone = without(crosses(rows), crosses(rows, np.where(taken, WHOLE, 0).astype(np.int32))), crosses(rows, np.where(taken, 0, WHOLE).astype(np.int32))
+        assert rest.count == alone.count
+        for name in ("half", "sums", "lines"):
+            np.testing.assert_array_equal(getattr(rest, name), getattr(alone, name))
     for largest in (1.0, 1.0 / 300.0):
         shares = np.rint(WHOLE * largest * rng.uniform(0.2, 1.0, people)).astype(np.int32)
         shares[0] = WHOLE
-        found, count = covariances(rows, shares)
+        found, count = covariances(own := crosses(rows, shares)), own.count
         by_share, values = shares / WHOLE, here.astype(np.float64)
         assert count == by_share.sum()
         centred = values - (values @ by_share / count)[:, None]
@@ -43,7 +58,7 @@ def test_the_covariances_of_records_are_those_of_their_codes(people: int, chosen
         workers = numba.get_num_threads()
         try:
             numba.set_num_threads(1)
-            np.testing.assert_array_equal(covariances(rows, shares)[0], found)
+            np.testing.assert_array_equal(covariances(crosses(rows, shares)), found)
         finally:
             numba.set_num_threads(workers)
 
@@ -51,4 +66,4 @@ def test_the_covariances_of_records_are_those_of_their_codes(people: int, chosen
 @pytest.mark.parametrize("exceptions", [0.0, 0.9])
 def test_records_of_one_kind_alone_have_their_products_too(exceptions: float) -> None:
     codes = _cohort(exceptions, True)
-    np.testing.assert_array_equal(covariances(_both(codes)[1])[0], of_codes(codes))
+    np.testing.assert_array_equal(covariances(crosses(_both(codes)[1])), of_codes(codes))
