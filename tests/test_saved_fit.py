@@ -59,13 +59,12 @@ def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):
         if len(calls) == 2:
             (args[6] / "partial-scratch").write_text("incomplete")
             raise RuntimeError("preempted")
-        # Each binary model is a group of its own (``stage2_wiring.model_groups``), fitted alone.
         return [_fit(model)]
     monkeypatch.setattr(stage2_wiring, "_fit_group", engine)
     arguments = dict(
         store=SimpleNamespace(), store_columns=np.arange(6), covariates=np.ones((6, 1)),
         covariate_columns=np.ones((3, 1), dtype=bool), targets=np.zeros((6, 3)),
-        training=np.ones((6, 3), dtype=bool), trait_types=(TraitType.BINARY,) * 3,
+        training=~np.eye(6, 3, dtype=bool), trait_types=(TraitType.BINARY,) * 3,
         log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path, seed=91,
         draw_count=8, identity={"store": "store", "problem": "problem"},
     )
@@ -82,10 +81,10 @@ def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):
         np.testing.assert_array_equal(a.posterior_draws.tile(0, 3), b.posterior_draws.tile(0, 3))
 
 
-def test_a_group_whose_fit_raises_is_quarantined_and_the_other_groups_are_fitted(tmp_path, monkeypatch):
+def test_a_group_whose_fit_raises_is_failed_and_the_other_groups_are_fitted(tmp_path, monkeypatch):
     # Three quantitative models on different training rows: three groups. The middle group's fit has no certified
-    # fixed point; its model comes back as its covariates alone with the failure among its refusals and its outer
-    # criterion unmet (model_acceptance quarantines it), and the request still returns every model.
+    # fixed point; its model comes back empty, with the failure as its refusal and its outer criterion unmet, and the
+    # request still returns every model.
     monkeypatch.setattr(stage2_wiring, "store_log_reliability", lambda *args: None)
 
     def engine(*args):
@@ -108,7 +107,7 @@ def test_a_group_whose_fit_raises_is_quarantined_and_the_other_groups_are_fitted
     )
     assert len(fitted.scoring) == 3 and np.asarray(fitted.certificate.outer_criterion_met).tolist() == [True, False, True]
     assert fitted.scoring[1].store_rows.shape[0] == 0
-    assert any(reason.startswith("model 1: models 1: the fit failed: a starting point has no certified fixed point") for reason in fitted.certificate.refusals)
+    assert any(reason.startswith("model 1: the fit failed: a starting point has no certified fixed point") for reason in fitted.certificate.refusals)
     # The failure is kept like a finished fit, so a rerun does not fit the group again.
     monkeypatch.setattr(stage2_wiring, "_fit_group", lambda *args: pytest.fail("refitted a finished group"))
     repeated = stage2_wiring.fit_models(

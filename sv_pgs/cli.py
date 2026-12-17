@@ -97,7 +97,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 failed = write_model(args.store, args.cohort, args.model, detect_compute_budget())
                 print("model\t" + str(args.model))
                 for name, reason in failed.items():
-                    sys.stderr.write(f"sv-pgs fit: {name} FAILED, its model has no genetic effects: {reason}\n")
+                    sys.stderr.write(f"sv-pgs fit: {name} FAILED, its model has no effects: {reason}\n")
                 return FAILED_FITS if failed else 0
             else:
                 write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
