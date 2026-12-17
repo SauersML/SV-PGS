@@ -25,7 +25,6 @@ from __future__ import annotations
 import contextlib
 import gc
 import hashlib
-import math
 import weakref
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -1241,19 +1240,18 @@ class _FullDataMeanField:
                 self.residual[model] = values
 
     def block_gain(self, model: int) -> float:
-        """What the model's ELBO gains where the effects of each LD block have a joint law: -1/2 sum_b log|I + a_i a_j (r_ij - [i = j])| over
-        block b's members, with a_j^2 = omega_j v_j and r the columns' correlations (Stage 0's, unweighted for a binary model too).
+        """What the model's ELBO gains where the effects of each 32 neighbouring members of an LD block have a joint law: -1/2 sum_b log|I + a_i a_j (r_ij - [i = j])| over
+        panel b's members, with a_j^2 = omega_j v_j and r the columns' correlations (Stage 0's, unweighted for a binary model too).
 
         A Gaussian posterior of precision R has the product law v_j = 1 / R_jj, whose ELBO is -1/2 log|R diag(v)| below the evidence: nothing where
         no columns are correlated, and more the larger the prior's variances are, so the ELBO alone prefers variances that are too small. R is the
-        fixed point's linear response, diag(1 / v_j - omega_j) + X'WX, scaled here to a diagonal of ones. Correlations between blocks are left out,
+        fixed point's linear response, diag(1 / v_j - omega_j) + X'WX, scaled here to a diagonal of ones. Correlations between panels are left out,
         which makes the gain smaller (Fischer's inequality). So does counting an effect between two modes, whose variance can be above the 1 / omega_j
-        the data alone leave it, at a_j = 1; no larger a_j could leave the matrix without a determinant. So does a block too wide for three such
-        matrices in ``working_bytes``, taken in pieces."""
+        the data alone leave it, at a_j = 1; no larger a_j could leave the matrix without a determinant."""
         if self._ld_members is None:
             self._ld_members = _members_by_block(self.ties, [self._ld.block(index).reduced_columns for index in range(self._ld.block_count)])
         determined = self.sign * np.sqrt(np.minimum(self.variance[:, model] * self.member_squares[:, model] / self.noise[model], 1.0))
-        width = max(1, math.isqrt(self.working_bytes // (3 * _FLOAT_BYTES)))
+        width = 32
         gain = 0.0
         for index, members in enumerate(self._ld_members):
             block = self._ld.block(index)
