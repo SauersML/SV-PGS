@@ -341,7 +341,7 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
     from tests.stores import DRAWS
 
     def outcome():
-        return contextlib.nullcontext() if fault == "none" else pytest.raises(RuntimeError, match="model 0: the device sweeps' residual is not that of their means")
+        return contextlib.nullcontext() if fault == "none" else pytest.raises(RuntimeError, match="model 0: the sweeps' residual is not that of their means")
 
     kernels, checked, errors_of = _Faulty(fault, size), [], PanelSweeps._shift_errors
     monkeypatch.setattr(full_data_fit, "CpuPanelKernels", lambda: kernels)
