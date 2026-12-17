@@ -250,7 +250,7 @@ def _memory(request: FitRequest) -> tuple[FitSize | None, int, int]:
     reliability = store_log_reliability(request.store, request.log_variance_offset)
     size = request_size(request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, reliability, request.budget)
     orders = MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)
-    return size, orders, stage2_wiring.kept_orders(orders, TraitType.BINARY in request.trait_types)
+    return size, orders, stage2_wiring.kept_orders(orders)
 
 
 def require_memory(request: FitRequest) -> None:

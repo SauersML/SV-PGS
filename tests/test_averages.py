@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from benchmarks.averages import law_slopes, learn_law, solvers
+from benchmarks.averages import law_slopes, learn_law, same_people, solvers
 
 
 def _problem(nodes: np.ndarray, weights: np.ndarray, records: int = 60, people: int = 150) -> solvers.Problem:
@@ -179,3 +179,14 @@ def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
             assert 1 / 1.3 < told["noise"]["factor"][0] < 1.3, told
             assert told["noise"]["factor"][1] < 1.0 < told["noise"]["factor"][2], told
             assert abs(found["way"][-1]["noise"] - 1.0) < 0.02, told
+
+
+def test_the_chains_common_part_predicts_as_endless_chains_would():
+    rng = np.random.default_rng(8)
+    truth = rng.standard_normal(20_000)
+    score = 0.6 * truth + 0.5 * rng.standard_normal(truth.size)
+    chains = score + 0.4 * rng.standard_normal((4, truth.size))
+    endless = same_people.r2_of(score[None], truth)
+    assert same_people.r2_of(chains, truth) < endless - 0.01
+    assert abs(same_people.noiseless(chains, truth) - endless) < 0.01
+    assert same_people.less(chains, chains[:1], truth)[0] > 0.0

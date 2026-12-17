@@ -110,10 +110,10 @@ def design_bytes(size: FitSize) -> int:
     return _FLOAT_BYTES * len(_DESIGN_ARRAYS) * size.annotations * size.records if size.sets > 1 else 0
 
 
-def once_bytes(size: FitSize, on_card: bool = False) -> int:
+def once_bytes(size: FitSize) -> int:
     """What all fits of the group share: the sums of a product and the look at the end of a solve are one fit's at a time."""
     shared = sums_bytes(size.people, 1) + look_bytes(min(PIECE, size.records))
-    return unasked_bytes(size) + size.genotypes + shared + (0 if on_card else table_bytes(size.records))
+    return unasked_bytes(size) + size.genotypes + shared + table_bytes(size.records)
 
 
 def _covariates(size: FitSize, on_card: bool) -> int:
@@ -149,7 +149,7 @@ def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_c
     processes = seats if seats > 1 and not on_card else 0
     searching = seats * search_bytes(size, on_card) + curvature_bytes(size, on_card)
     # A set's models come after each other, so no more sets are held than there are fits side by side.
-    return once_bytes(size, on_card) + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
+    return once_bytes(size) + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
 
 
 def places_within(size: FitSize, limit: int, orders: int, seats: int, beside: int) -> tuple[int, int]:
