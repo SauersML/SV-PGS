@@ -96,15 +96,15 @@ extern "C" __global__ void decode_bytes(
 }
 
 // The steps d of the block's records as the factor of X d: pieces of d / scale, their peak, and the column's centre = sum of mean d / scale.
-// One block a column.
+// One block a column, ``lead`` from one column of the steps to the next.
 extern "C" __global__ void cut_records(
-    const double* const steps, const float* const means, const float* const scales, const int records,
+    const double* const steps, const long long lead, const float* const means, const float* const scales, const int records,
     unsigned short* const pieces, float* const peaks, double* const centres)
 {
     __shared__ double centre_of[32];
     __shared__ float peak_of[32];
     const int column = blockIdx.x, thread = threadIdx.x, lane = thread % 32, warp = thread / 32;
-    const double* const given = steps + (long long)column * records;
+    const double* const given = steps + column * lead;
     double centre = 0.0;
     float peak = 0.0f;
     for (int record = thread; record < records; record += blockDim.x) {
@@ -222,17 +222,17 @@ extern "C" __global__ void cut_people(
     cut(now, peaks[column] > 0.0f ? WHOLE / peaks[column] : 0.0f, high, high + people);
 }
 
-// products [column][record] = x'r from the sums of the pieces and r's own sum.
+// products [column][record] = x'r from the sums of the pieces and r's own sum, ``lead`` from one column to the next.
 extern "C" __global__ void join_records(
     const float* const sums, const float* const peaks, const double* const totals, const float* const means, const float* const scales,
-    const int records, const int columns, double* const products)
+    const int records, const int columns, double* const products, const long long lead)
 {
     const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (at >= (long long)records * columns) return;
     const int column = (int)(at / records), record = (int)(at % records);
     const float* const high = sums + (2LL * column) * records + record;
     const double found = (double)peaks[column] / 1024.0 * ((double)high[0] + (double)high[records] / 2048.0);
-    products[at] = (found - (double)means[record] * totals[column]) / (double)scales[record];
+    products[column * lead + record] = (found - (double)means[record] * totals[column]) / (double)scales[record];
 }
 
 // Weights as the factor of X'(.). Number i of [disease][1 + COVARIATES] is a disease's w, or w times a covariate; column c is number (first + c) stride.

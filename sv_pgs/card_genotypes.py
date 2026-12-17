@@ -1,6 +1,7 @@
 """Genotypes that stay on one card, multiplied there and back with many columns at once (``cuda/genotypes.cu``)."""
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,22 +40,32 @@ class CardBlock:
 
 
 class People:
-    """``count`` diseases' weights and the residual r of each of ``columns`` columns, all [.][person] in float32, with r free of the covariates.
+    """The diseases' weights and the residual r of each column, all [.][person] in float32, with r free of the covariates.
 
     A column belongs to the disease ``owner`` names. ``curvatures`` [column] is d'X'WXd, less the covariates' part, of the last step d taken from r."""
 
     def __init__(self, cupy: Any, covariates: Any, weights: Any, residuals: Any, owner: np.ndarray) -> None:
-        columns, (own, people) = residuals.shape[0], covariates.shape
-        self.covariates, self.weights, self.residuals, self.owner = covariates, weights, residuals, cupy.asarray(owner, dtype=np.int32)
-        self.chunks = -(-people // _CHUNK)
-        self.parts = cupy.empty((columns, self.chunks, 3 + own))
-        self.steps = cupy.empty((columns, own), dtype=np.float32)
-        self.peaks, self.totals, self.curvatures = cupy.zeros(columns, dtype=np.float32), cupy.empty(columns), cupy.empty(columns)
+        people = covariates.shape[1]
+        self.covariates, self.weights, self.chunks = covariates, weights, -(-people // _CHUNK)
+        self._seat(cupy, residuals, owner)
         design = covariates.astype(np.float64)
         self.weighted = weights.astype(np.float64) @ design.T
         # Of (C'WC)^+: among the people of one disease a covariate can be constant.
         grams = to_host(cupy.stack([(design * weight) @ design.T for weight in weights]))
         self.inverses = cupy.asarray(np.linalg.pinv(grams, rcond=people * np.finfo(np.float64).eps, hermitian=True))
+
+    def _seat(self, cupy: Any, residuals: Any, owner: np.ndarray) -> None:
+        columns, own = residuals.shape[0], self.covariates.shape[0]
+        self.residuals, self.owner = residuals, cupy.asarray(owner, dtype=np.int32)
+        self.parts = cupy.empty((columns, self.chunks, 3 + own))
+        self.steps = cupy.empty((columns, own), dtype=np.float32)
+        self.peaks, self.totals, self.curvatures = cupy.zeros(columns, dtype=np.float32), cupy.empty(columns), cupy.empty(columns)
+
+    def beside(self, cupy: Any, owner: np.ndarray) -> People:
+        """The same diseases with other columns, whose residuals are 0."""
+        other = copy(self)
+        other._seat(cupy, cupy.zeros((len(owner), self.weights.shape[1]), dtype=np.float32), owner)
+        return other
 
 
 class CardGenotypes:
@@ -135,17 +146,22 @@ class CardGenotypes:
         self._move(state)
 
     def back(self, block: CardBlock, state: People, products: Any) -> None:
-        """products [column][record] = X'r of the open block, in float64."""
+        """products [column][record] = X'r of the open block, in float64, a strided view's columns too."""
         columns, records = state.residuals.shape[0], block.last - block.first
-        own = state.covariates.shape[0]
+        self._settle(state)
+        self._product(self.pieces, 2 * columns, records, True)
+        kernel("genotypes", "join_records", COVARIATES=state.covariates.shape[0])((-(-records * columns // _THREADS),), (_THREADS,), (
+            self.sums, state.peaks, state.totals, block.means, block.scales, np.int32(records), np.int32(columns), products,
+            np.int64(products.strides[0] // 8 if products.ndim == 2 else records),
+        ))
+
+    def _settle(self, state: People) -> None:
+        """The covariates' step that is due, and the residuals as the factor of the next product."""
+        columns, own = state.residuals.shape[0], state.covariates.shape[0]
         kernel("genotypes", "cut_people", COVARIATES=own)((-(-self.people // _THREADS), columns), (_THREADS,), (
             state.residuals, state.weights, state.owner, state.covariates, state.steps, state.peaks, self.pieces, np.int32(self.people),
         ))
         state.steps[...] = 0.0
-        self._product(self.pieces, 2 * columns, records, True)
-        kernel("genotypes", "join_records", COVARIATES=own)((-(-records * columns // _THREADS),), (_THREADS,), (
-            self.sums, state.peaks, state.totals, block.means, block.scales, np.int32(records), np.int32(columns), products,
-        ))
 
     def there(self, block: CardBlock, steps: Any, state: People) -> None:
         """r = r - W X d for the open block's steps d [column][record], in float64."""
@@ -155,9 +171,26 @@ class CardGenotypes:
     def _sums_there(self, block: CardBlock, steps: Any, columns: int) -> None:
         records = block.last - block.first
         kernel("genotypes", "cut_records", COVARIATES=1)((columns,), (_THREADS,), (
-            steps, block.means, block.scales, np.int32(records), self.pieces, self.moved_peaks, self.centres,
+            steps, np.int64(steps.strides[0] // 8 if steps.ndim == 2 else records), block.means, block.scales, np.int32(records), self.pieces, self.moved_peaks, self.centres,
         ))
         self._product(self.pieces, 2 * columns, records, False)
+
+    def images(self, state: People, owner: np.ndarray, steps: Any, products: Any) -> None:
+        """products [column][record] = -X'WX d for columns d of the diseases ``owner``, over all records, in float64. Each block is opened twice."""
+        held = self.centres.size
+        for start in range(0, len(owner), held):
+            part = slice(start, start + held)
+            columns = state.beside(self.cupy, owner[part])
+            self.begin(columns)
+            for block in self.blocks:
+                self.open(block)
+                self.there(block, steps[part, block.first : block.last], columns)
+            # The covariates' part was never taken off on the way: one person can have more of it than any residual, so the peaks are taken anew.
+            self._settle(columns)
+            self.begin(columns)
+            for block in self.blocks:
+                self.open(block)
+                self.back(block, columns, products[part, block.first : block.last])
 
     def _move(self, state: People) -> None:
         columns, own = state.residuals.shape[0], state.covariates.shape[0]
