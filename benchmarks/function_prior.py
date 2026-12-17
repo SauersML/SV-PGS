@@ -210,7 +210,7 @@ def shifted_density(design: np.ndarray, classes: np.ndarray, share: np.ndarray, 
         if columns:
             expected = np.log(share * variance / usual)
             start[groups * LATTICE.size :] = part * np.linalg.lstsq(design, expected - np.array([expected[classes == group].mean() for group in range(groups)])[classes], rcond=None)[0]
-        found = optimize.minimize(loss, start, jac=True, method="L-BFGS-B", options={"maxiter": 2_000, "maxfun": 3_000})
+        found = optimize.minimize(loss, start, jac=True, method="L-BFGS-B", options={"maxiter": 2_000, "maxfun": 3_000, "ftol": 1e-12})
         if best is None or found.fun < best.fun:
             best = found
     density = best.x[: groups * LATTICE.size].reshape(groups, -1)
