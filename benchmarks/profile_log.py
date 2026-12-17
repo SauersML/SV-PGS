@@ -13,7 +13,7 @@ log's start:
 No count of people and no other text of the log is printed. The standard library is enough, on Python 3.8 or later.
 
 With --row it prints one fit's columns for ``benchmarks/results/*/fits.tsv`` instead (``row``), and with its saved model whether
-it converged and the gain it left open (``verdict``).
+it converged, the gain it left open and whether another solution was better (``verdict``).
 """
 from __future__ import annotations
 
@@ -248,8 +248,9 @@ def row(text: str) -> dict:
 
 
 def verdict(folder: Path, model: int = 0) -> dict:
-    """``converged`` and ``open_gain``, in nats, of a saved model: the gain its last check still saw, empty where it saw none
-    that is finite. ``model`` counts the traits fitted together."""
+    """``converged``, ``open_gain`` and ``best_other`` of a saved model, the last two in nats: the gain its last check still
+    saw, empty where it saw none that is finite, and how far the best other solution of the search lies above the fit's own,
+    empty where it found none. ``model`` counts the traits fitted together."""
     import numpy as np
 
     from sv_pgs.model_acceptance import acceptance, subset_refusals
@@ -257,10 +258,15 @@ def verdict(folder: Path, model: int = 0) -> dict:
     content = json.loads((folder / "model.json").read_text(encoding="utf-8"))
     with np.load(folder / "arrays.npz") as arrays:
         terms = {name.split("/", 1)[1]: arrays[name][[model]] for name in arrays.files if name.startswith("certificate/")}
+        # A solution's weight in the mixture is exp(its evidence), normalized. The fit's own comes first; a shorter mixture
+        # of traits fitted together ends in zeros.
+        weights = arrays[f"scoring/{model}/draw_law/weights"][: int(terms["mixture_components"][0])]
     alone = len(content["model_names"]) == 1
     accepted = (content["acceptance"] if alone else acceptance(terms, subset_refusals(content["refusals"], [model])))["accepted"]
     gain = float(terms["remaining_gain"][0])
-    return {"converged": "yes" if accepted else "no", "open_gain": f"{gain:.3g}" if math.isfinite(gain) else ""}
+    with np.errstate(divide="ignore"):  # a weight too small to be held is infinitely far below
+        best_other = f"{np.log(weights[1:].max()) - np.log(weights[0]):.3g}" if weights.size > 1 else ""
+    return {"converged": "yes" if accepted else "no", "open_gain": f"{gain:.3g}" if math.isfinite(gain) else "", "best_other": best_other}
 
 
 def _quantile(values: list, share: float) -> float:
