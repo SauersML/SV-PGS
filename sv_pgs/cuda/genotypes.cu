@@ -33,9 +33,11 @@ __device__ __forceinline__ void cut(const float value, const float per_peak, uns
 
 // The same form with each piece rounded to its own first 11 digits, so that a value far below the peak keeps all of single precision's. The sums
 // are then no whole numbers: for sums whose terms all have one sign, where the largest term says nothing about the others' weight.
-__device__ __forceinline__ float first_digits(const float value, unsigned short* const place)
+// ``upwards``, below 2^13, is added to the 13 digits that go: half of 2^13 rounds to the nearest.
+#define NEAREST 0x1000u
+__device__ __forceinline__ float first_digits(const float value, unsigned short* const place, const unsigned upwards = NEAREST)
 {
-    const unsigned bits = __float_as_uint(value) + 0x1000u, size = bits & 0x7FFFFFFFu;
+    const unsigned bits = __float_as_uint(value) + upwards, size = bits & 0x7FFFFFFFu;
     const bool any = size >= 0x38800000u;  // float16's least normal number, 2^-14
     *place = any ? (unsigned short)(((bits >> 16) & 0x8000u) | ((size >> 13) - 0x1C000u)) : 0;
     return any ? __uint_as_float(bits & 0xFFFFE000u) : 0.0f;
@@ -112,7 +114,10 @@ extern "C" __global__ void decode_bytes(
 }
 
 // One piece alone: a value's own first 11 digits.
-__device__ __forceinline__ void cut_briefly(const float value, const float per_peak, unsigned short* const place) { first_digits(value * (per_peak / 2048.0f), place); }
+__device__ __forceinline__ void cut_briefly(const float value, const float per_peak, unsigned short* const place, const unsigned upwards = NEAREST)
+{
+    first_digits(value * (per_peak / 2048.0f), place, upwards);
+}
 
 // How a value is cut: in two pieces, coarsely or finely, or in one.
 #define COARSELY 0
@@ -271,7 +276,9 @@ extern "C" __global__ void join_records(
 
 // Weights as the factor of X'(.), columns ``first`` on: every disease's w, finely, since a rare allele's few carriers may have small weights and all
 // terms have one sign; or ``by_covariate`` every disease's w times each covariate, briefly: with u the covariates made orthonormal at the weights, that
-// moves x'Wx by about 2^-11 |u'Wx| (sum of w x^2 |u|^2)^1/2, which is nothing among thousands of people.
+// moves x'Wx by about 2^-10 |u'Wx| (sum of w x^2 |u|^2)^1/2, which is nothing among thousands of people. Many people can have one and the same product,
+// which the nearest number would miss in the same direction for all of them: each person's is rounded up as often as it is close to the upper one instead,
+// by multiples of the golden section, which fill the unit evenly.
 extern "C" __global__ void cut_weights(
     const float* const weights, const float* const covariates, const float* const peaks, const int first, const int by_covariate, const int people, unsigned short* const pieces)
 {
@@ -280,7 +287,8 @@ extern "C" __global__ void cut_weights(
     const float per_peak = peaks[number] > 0.0f ? WHOLE / peaks[number] : 0.0f;
     if (by_covariate) {
         const float weight = weights[(long long)(number / COVARIATES) * people + person];
-        cut_briefly(weight * covariates[(long long)(number % COVARIATES) * people + person], per_peak, pieces + (long long)column * people + person);
+        const unsigned upwards = (unsigned)person * 2654435769u >> 19;
+        cut_briefly(weight * covariates[(long long)(number % COVARIATES) * people + person], per_peak, pieces + (long long)column * people + person, upwards);
     } else {
         unsigned short* const high = pieces + (2LL * column) * people + person;
         cut_finely(weights[(long long)number * people + person], per_peak, high, high + people);
@@ -299,7 +307,7 @@ extern "C" __global__ void join_sums(
 
 // squares [record][disease] = x'Wx less the covariates' part, from first and second [disease][record] = w'tile and w'tile^2, and
 // across [disease][COVARIATES][record] = (w C)'tile. ``weighted`` and ``inverses`` as in ``covariate_steps``, and ``totals`` [disease] = sum of w.
-// It is 0 where no more is left than the sums' rounding: the covariates span such a record.
+// It is 0 where no more is left than half of single precision's digits, 2^-11.5 of x'Wx: the covariates span such a record.
 // regressions [record][disease][COVARIATES] = (C'WC)^-1 C'Wx.
 extern "C" __global__ void square_up(
     const double* const first, const double* const second, const double* const across, const double* const weighted, const double* const inverses, const double* const totals,
@@ -321,5 +329,5 @@ extern "C" __global__ void square_up(
         left -= cross[i] * regression;
         regressions[((long long)record * diseases + disease) * COVARIATES + i] = (float)regression;
     }
-    squares[(long long)record * diseases + disease] = left > 1e-6 * whole ? left : 0.0;
+    squares[(long long)record * diseases + disease] = left > 3.4526698e-4 * whole ? left : 0.0;
 }
