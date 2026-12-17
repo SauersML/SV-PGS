@@ -43,7 +43,8 @@ tables agree.
 3. **All SVs in one class of their own,** without annotations and with the three. In the package a long deletion is in one class with the short ones, although
    in these traits an SV has an effect more often than a small variant (.068 against .010 on these records), and an SV with an effect has about 11 times the
    variance, because a few SVs change many elements. An annotation moves only how large effects are. So a part of what a fit loses may come from the classes and
-   not from missing annotations.
+   not from missing annotations. A class of SVs has a border at 50 bases. Beside it stands a prior without one: the density of effects changes smoothly with a
+   variant's length, as far as the data ask for it. In these fits every column has the length as an annotation, too.
 
 Quantitative traits, and yes/no traits with 200, 1,000 and 5,000 cases among 10,000 people. Training on all ancestries and on Europeans alone. Accuracy is the
 squared correlation with the true genetic value in held-out people, by ancestry, and also for the SVs' part alone.
