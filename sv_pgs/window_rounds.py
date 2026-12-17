@@ -252,26 +252,31 @@ def _give(row, step, directions):
 
 
 @compiled(nogil=True, error_model="numpy")
+def _law(h, omega, log_scale, grid, log_density, base, conditional):
+    """``law_moments`` at shift ``h`` of the prior whose nodes are ``grid`` and ``log_density``; ``base`` and ``conditional`` are scratch."""
+    for node in range(grid.shape[0]):
+        log_variance = log_scale + grid[node]
+        base[node], conditional[node] = _node_term(np.exp(log_variance), log_variance, omega, log_density[node])
+    return law_moments(h, base, conditional, base)
+
+
+@compiled(nogil=True, error_model="numpy")
 def _visit(
-    window, first, order, record, sign, loadings, directions, around, remainders, place, root, left, squares, noise, log_density, grid, log_scale, classes,
-    products, moved, pushed, shift, mean, variance, third, fourth, normalizer, held_back,
+    first, order, record, sign, loadings, directions, around, remainders, place, root, left, squares, noise, log_density, grid, log_scale, classes,
+    products, moved, pushed, shift, mean, variance, third, fourth, there, here, held_back,
 ):
     """Passes over one window's members in order; the steps' part in its directions is added to ``directions``. The first pass's gain. In the directions a step counts
-    ``held_back`` times for the window's own members, as if the windows that move at the same time took the same one."""
-    count, nodes = order.shape[0], grid.shape[1]
-    base, conditional, weights = np.empty((count, nodes)), np.empty((count, nodes)), np.empty(nodes)
-    for at in range(count):
-        member = order[at]
-        row, omega = classes[member], squares[record[member]] / noise
-        for node in range(nodes):
-            log_variance = log_scale[member] + grid[row, node]
-            base[at, node], conditional[at, node] = _node_term(np.exp(log_variance), log_variance, omega, log_density[row, node])
+    ``held_back`` times for the window's own members, as if the windows that move at the same time took the same one.
+
+    ``there`` and ``here`` are the members' shifts and means now, ``shift`` to ``fourth`` the law each was last calculated at. While a member's shift is near that place its
+    mean follows from the law's own moments, dm = v d + mu_3 d^2 / 2 + (mu_4 - 3 v^2) d^3 / 6: a law costs its nodes' exponentials, as much as all the member's directions."""
+    base, conditional = np.empty(grid.shape[1]), np.empty(grid.shape[1])
     seen, begun = around + directions, 0.0
     for sweep in range(_PASSES):
         gained = 0.0
-        for at in range(count):
+        for at in range(order.shape[0]):
             member = order[at]
-            own = record[member]
+            own, row = record[member], classes[member]
             local, square = own - first, squares[own]
             taken = root[own] * _taken(loadings[local], seen) + left[own] * square * moved[own]
             if place[own] >= 0:
@@ -280,29 +285,37 @@ def _visit(
                     taken += root[own] * rest[other] * root[first + other] * moved[first + other]
             else:
                 taken += pushed[own]
-            held = mean[member]
-            h = (sign[member] * (products[own] - taken) + square * held) / noise
-            normalizer[member], new, variance[member], third[member], fourth[member] = law_moments(h, base[at], conditional[at], weights)
-            more = (held_back - 1.0) * (1.0 - left[own]) * square / noise
-            if more * variance[member] > _SETTLED:
-                # The member's own step counts held_back times too, so its best shift solves h + more m(h) = the one above + more held; the left side rises at least as h does.
-                goal, miss = h + more * held, more * (new - held)
-                low, high, wanted = h - max(miss, 0.0), h - min(miss, 0.0), _SETTLED * abs(miss)
-                before = last = high - low
-                for _step in range(_STEPS):
-                    if abs(miss) <= wanted:
-                        break
-                    if miss > 0.0:
-                        high = h
-                    else:
-                        low = h
-                    move = miss / (1.0 + more * variance[member])
-                    if not low < h - move < high or 2.0 * abs(move) > before:
-                        move = h - 0.5 * (low + high)
-                    before, last, h = last, abs(move), h - move
-                    normalizer[member], new, variance[member], third[member], fourth[member] = law_moments(h, base[at], conditional[at], weights)
-                    miss = h + more * new - goal
-            shift[member], mean[member], step = h, new, sign[member] * (new - held)
+            held, omega = here[member], square / noise
+            more = (held_back - 1.0) * (1.0 - left[own]) * omega
+            more = more if more * variance[member] > _SETTLED else 0.0
+            # The member's own step counts held_back times too, so its best shift solves h + more m(h) = goal; the left side rises at least as h does.
+            goal = (sign[member] * (products[own] - taken) + square * held) / noise + more * held
+            low, high, before, last, far = -np.inf, np.inf, np.inf, np.inf, 0.0
+            for _step in range(_STEPS):
+                excess = fourth[member] - 3.0 * variance[member] * variance[member]
+                far = (goal - shift[member] - more * mean[member]) / (1.0 + more * variance[member])
+                if more > 0.0:
+                    beyond = far * far * (0.5 * third[member] + far * excess / 6.0)
+                    far -= more * beyond / (1.0 + more * (variance[member] + far * (third[member] + 0.5 * far * excess)))
+                if far * far * max(variance[member], (0.5 * third[member] / variance[member]) ** 2, abs(excess) / (6.0 * variance[member])) <= _SETTLED:
+                    break  # each term of the mean's series is then at most a tenth of the one before
+                h = shift[member] + far
+                if not low <= h <= high or 2.0 * abs(far) > before:
+                    h = 0.5 * (low + high)
+                before, last = last, abs(h - shift[member])
+                _normalizer, mean[member], variance[member], third[member], fourth[member] = _law(h, omega, log_scale[member], grid[row], log_density[row], base, conditional)
+                shift[member], far = h, 0.0
+                if more == 0.0:
+                    break
+                above = h + more * mean[member] - goal
+                if above > 0.0:
+                    low, high = max(low, h - above), h
+                else:
+                    low, high = h, min(high, h - above)
+            excess = fourth[member] - 3.0 * variance[member] * variance[member]
+            there[member] = shift[member] + far
+            here[member] = mean[member] + far * (variance[member] + far * (0.5 * third[member] + far * excess / 6.0))
+            step = sign[member] * (here[member] - held)
             if step != 0.0:
                 moved[own] += step
                 _give(loadings[local], held_back * root[own] * step, seen)
@@ -348,7 +361,7 @@ def _messages(chains, ranks, joined, direction_starts, beside_starts, beside, di
 @compiled(nogil=True, parallel=True, error_model="numpy")
 def _sweep(
     colour, edges, ranks, loading_starts, direction_starts, loadings, crowding, order, begins, record, sign, remainders, place, root, left,
-    squares, noise, log_density, grid, log_scale, classes, products, directions, around, moved, pushed, shift, mean, variance, third, fourth, normalizer, gained,
+    squares, noise, log_density, grid, log_scale, classes, products, directions, around, moved, pushed, shift, mean, variance, third, fourth, there, here, gained,
 ):
     """The windows ``colour``, ``colour`` + 2, ... side by side, each given what all others took before (``_messages``).
 
@@ -358,9 +371,21 @@ def _sweep(
         window = colour + 2 * np.int64(task)
         first, last, own = edges[window], edges[window + 1], slice(direction_starts[window], direction_starts[window + 1])
         gained[window] = _visit(
-            window, first, order[begins[window] : begins[window + 1]], record, sign,
+            first, order[begins[window] : begins[window + 1]], record, sign,
             loadings[loading_starts[window] : loading_starts[window + 1]].reshape((last - first, ranks[window])), directions[own], around[own], remainders, place, root, left,
-            squares, noise, log_density, grid, log_scale, classes, products, moved, pushed, shift, mean, variance, third, fourth, normalizer, 1.0 + crowding[window],
+            squares, noise, log_density, grid, log_scale, classes, products, moved, pushed, shift, mean, variance, third, fourth, there, here, 1.0 + crowding[window],
+        )
+
+
+@compiled(nogil=True, parallel=True, error_model="numpy")
+def _laws_of_shifts(shift, record, squares, noise, log_density, grid, log_scale, classes, found):
+    """The laws at the shifts ``shift``: in ``found`` their (shift, mean, variance, third, fourth, normalizer) a member."""
+    for task in numba.prange(shift.shape[0]):
+        member = np.int64(task)
+        base, conditional, row = np.empty(grid.shape[1]), np.empty(grid.shape[1]), classes[member]
+        found[0, member] = shift[member]
+        found[5, member], found[1, member], found[2, member], found[3, member], found[4, member] = _law(
+            shift[member], squares[record[member]] / noise, log_scale[member], grid[row], log_density[row], base, conditional,
         )
 
 
@@ -382,30 +407,28 @@ def _laws_of_means(target, guess, record, squares, noise, log_density, grid, log
             log_variance = log_scale[member] + grid[row, node]
             base[node], conditional[node] = _node_term(np.exp(log_variance), log_variance, omega, log_density[row, node])
         wanted, side = abs(target[member]), 1.0 if target[member] >= 0.0 else -1.0
-        low, high, h = 0.0, 0.0, 0.0
-        normalizer, mean, variance, third, fourth = law_moments(h, base, conditional, weights)
-        if wanted > 0.0:
-            low, high = wanted / conditional.max(), wanted / variance
-            h = side * guess[member] if low <= side * guess[member] <= high else low
-            before = last = high - low
-            for _step in range(_STEPS):
-                normalizer, mean, variance, third, fourth = law_moments(h, base, conditional, weights)
-                if mean < wanted:
-                    low = max(low, h)
-                else:
-                    high = min(high, h)
-                move = (wanted - mean) / variance
-                new = h + move
-                still = abs(move) <= 2.0 * _EPSILON * h and abs(wanted - mean) > _MEANS * wanted
-                if not low <= new <= high or 2.0 * abs(move) > before or still:
-                    new = np.sqrt(low) * np.sqrt(high)
-                before, last = last, abs(new - h)
-                if mean == wanted or last <= 2.0 * _EPSILON * h:
-                    break
-                h = new
-            h, mean, third = side * h, side * mean, side * third
-        found[0, member], found[1, member], found[2, member] = h, mean, variance
-        found[3, member], found[4, member], found[5, member] = third, fourth, normalizer
+        low, high, before, last = wanted / conditional.max(), np.inf, np.inf, np.inf
+        h = max(side * guess[member], low) if wanted > 0.0 else 0.0
+        for _step in range(_STEPS):
+            normalizer, mean, variance, third, fourth = law_moments(h, base, conditional, weights)
+            if mean == wanted:
+                break
+            if mean < wanted:
+                low = max(low, h)
+            else:
+                high = min(high, h)
+            move = (wanted - mean) / variance
+            new = h + move
+            still = abs(move) <= 2.0 * _EPSILON * h and abs(wanted - mean) > _MEANS * wanted
+            if not low <= new <= high or 2.0 * abs(move) > before or still:
+                high = min(high, wanted / law_moments(0.0, base, conditional, weights)[2])
+                new = np.sqrt(low) * np.sqrt(high)
+            before, last = last, abs(new - h)
+            if last <= 2.0 * _EPSILON * h:
+                break
+            h = new
+        found[0, member], found[1, member], found[2, member] = side * h, side * mean, variance
+        found[3, member], found[4, member], found[5, member] = side * third, fourth, normalizer
 
 
 def wide_records(windows: CohortWindows, members: Members, problem: Problem, laws: Laws) -> I64Array:
@@ -415,7 +438,8 @@ def wide_records(windows: CohortWindows, members: Members, problem: Problem, law
 
 
 def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws, products: F64Array, tolerance: float) -> tuple[Laws, F64Array, int]:
-    """The sweeps between two reads, from ``laws``' means with every record's product ``products`` there: the new laws, each record's move, and the visits."""
+    """The visits between two reads, from ``laws``, those of ``problem`` at their means, with every record's product ``products`` there: the new laws, each record's
+    move, and how many visits."""
     count, root = windows.squares.shape[0], np.sqrt(np.divide(problem.squares, windows.squares, out=np.zeros_like(problem.squares), where=windows.squares > 0.0))
     loading_starts, direction_starts, beside_starts = windows.starts
     moved, pushed, directions, around = np.zeros(count), np.zeros(count), np.zeros(int(direction_starts[-1])), np.zeros(int(direction_starts[-1]))
@@ -424,21 +448,24 @@ def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws
     place, sizes = np.full(count, -1, dtype=np.int64), [windows.remainders[record].shape[0] for record in wide]
     place[wide] = np.concatenate([[0], np.cumsum(sizes)[:-1]]) if wide else []
     remainders = np.concatenate([windows.remainders[record] for record in wide]) if wide else np.zeros(0, dtype=np.float32)
-    new, gained, gains = Laws(*(values.copy() for values in laws)), np.zeros(windows.ranks.shape[0]), []
+    known, there, here = [values.copy() for values in laws[:5]], laws.shift.copy(), laws.mean.copy()
+    gained, gains = np.zeros(windows.ranks.shape[0]), []
     for visit in range(1, _SWEEPS + 1):
         for colour in range(2):
             launch(_messages, chains, windows.ranks, windows.joined, direction_starts, beside_starts, windows.beside, directions, around)
             launch(
                 _sweep, colour, windows.edges, windows.ranks, loading_starts, direction_starts, windows.loadings, windows.crowding, members.order, members.begins,
                 members.record, members.sign, remainders, place, root, windows.left, problem.squares, problem.noise, problem.log_density, problem.grid,
-                problem.log_scale, problem.classes, products, directions, around, moved, pushed, *new, gained,
+                problem.log_scale, problem.classes, products, directions, around, moved, pushed, *known, there, here, gained,
             )
         # How windows share what they have in common can settle a thousandth at a visit: a small gain says nothing by itself, only with the one before it.
         gains.append(float(gained.sum()))
         rate = gains[-1] / gains[-2] if visit > 1 and gains[-2] > 0.0 else float(gains[-1] > 0.0)
         if not gains[-1] <= gains[0] or rate < 1.0 and gains[-1] * rate / (1.0 - rate) <= _SETTLED * max(sum(gains), tolerance):
             break
-    return new, moved, visit
+    found = np.empty((6, there.shape[0]))
+    launch(_laws_of_shifts, there, members.record, problem.squares, problem.noise, problem.log_density, problem.grid, problem.log_scale, problem.classes, found)
+    return Laws(*found), np.bincount(members.record, weights=members.sign * (found[1] - laws.mean), minlength=count), visit
 
 
 def divergence(problem: Problem, laws: Laws, record: I64Array) -> tuple[float, float, float]:
@@ -474,7 +501,7 @@ def open_gains(problem: Problem, members: Members, laws: Laws, products: F64Arra
     return found
 
 
-def _laws_at(problem: Problem, members: Members, mean: F64Array, guess: F64Array) -> Laws:
+def laws_at(problem: Problem, members: Members, mean: F64Array, guess: F64Array) -> Laws:
     """The laws whose means are ``mean``, looked for from the shifts ``guess``."""
     found = np.empty((6, mean.shape[0]))
     launch(
@@ -506,15 +533,14 @@ class Climb(NamedTuple):
 def climbed(
     problem: Problem, members: Members, begin: Laws, end: Laws, before: F64Array, after: F64Array, residual: F64Array, image: F64Array, tolerance: float, last: Climb | None = None,
 ) -> Climb:
-    """From ``begin`` to the top of the ELBO along the move to ``end`` and a multiple of the ``last`` round's direction, conjugate to it. ``before`` and ``after`` are the
+    """From ``begin``, the laws of ``problem`` at their means, to the top of the ELBO along the move to ``end`` and a multiple of the ``last`` round's direction, conjugate to it. ``before`` and ``after`` are the
     records' products at both ends of the move, which takes ``image`` from ``residual``.
 
     What the windows' form leaves out makes a round's own move too long in some directions and too short in others, and a round that only goes along it takes as many as
     the ratio of the two; with the last direction it takes the root of that. The last direction's products are known, so it costs no read. Where the two together don't
     rise, or the ELBO's slopes at both rounds' starts are alike, the round goes its own way."""
     record, sign, square = members.record, members.sign, problem.squares[members.record]
-    first = _laws_at(problem, members, begin.mean, begin.shift)
-    slope = (sign * before[record] + square * first.mean) / problem.noise - first.shift
+    slope = (sign * before[record] + square * begin.mean) / problem.noise - begin.shift
     step, fall, kept = end.mean - begin.mean, before - after, 0.0
     rise = float(step @ slope)
     if last is not None and last.rise > 0.0:
@@ -522,8 +548,8 @@ def climbed(
         kept = kept if rise + kept * float(last.step @ slope) > 0.0 else 0.0
         if kept > 0.0:
             step, image, fall = step + kept * last.step, image + kept * last.image, fall + kept * last.fall
-            end = _laws_at(problem, members, begin.mean + step, end.shift)
-    share, laws = _top_along(problem, members, begin.mean, first, end, step, before, fall, float(residual @ image), float(image @ image), tolerance)
+            end = laws_at(problem, members, begin.mean + step, end.shift)
+    share, laws = _top_along(problem, members, begin, end, step, before, fall, float(residual @ image), float(image @ image), tolerance)
     return Climb(share, kept, laws, residual - share * image, before - share * fall, step, image, fall, slope, rise)
 
 
@@ -537,9 +563,9 @@ class _Place(NamedTuple):
 
 
 def _top_along(
-    problem: Problem, members: Members, mean: F64Array, begin: Laws, end: Laws, step: F64Array, before: F64Array, fall: F64Array, straight: float, bend: float, tolerance: float,
+    problem: Problem, members: Members, begin: Laws, end: Laws, step: F64Array, before: F64Array, fall: F64Array, straight: float, bend: float, tolerance: float,
 ) -> tuple[float, Laws]:
-    """How far to go from ``mean`` along ``step``, and the laws there: to ``end``, a whole step away, where the bound is no lower and hardly rises any more, further where it does,
+    """How far to go from ``begin`` along ``step``, and the laws there: to ``end``, a whole step away, where the bound is no lower and hardly rises any more, further where it does,
     or else to the first place found where its slope turns, which is never below the start.
 
     The bound isn't concave along the line: a law can have two modes, and a move from one to the other goes through a valley to a higher end. A round's own move whose end is no
@@ -553,7 +579,7 @@ def _top_along(
         return _Place(share, (share * straight - 0.5 * share * share * bend - 0.5 * weighted) / problem.noise - apart, slope, laws)
 
     def at(share: float, near: Laws) -> _Place:
-        return place(share, _laws_at(problem, members, mean + share * step, near.shift))
+        return place(share, laws_at(problem, members, begin.mean + share * step, near.shift))
 
     low, high = place(0.0, begin), place(1.0, end)
     begun, rounding = low, _ROUNDING * divergence(problem, begin, record)[2]

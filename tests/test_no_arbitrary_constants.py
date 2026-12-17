@@ -145,6 +145,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('window_rounds.py', 'WINDOW'): ('derived', frozenset({1024}), 'records whose loadings fit a second-level cache at 250 directions; a round ends where every record is exact, so it changes the number of rounds and their time alone'),
     ('window_rounds.py', '_PEOPLE'): ('derived', frozenset({8192}), 'chance correlation of two records among them is 1 / sqrt(8192) = .011; the directions steer a round and enter no result'),
     ('window_rounds.py', '_UNPACKED'): ('derived', frozenset({32}), 'byte accounting: 32 records of 100,000 people in float64 are 26 MB a thread'),
+    ('window_rounds.py', '_visit'): ('math', frozenset({3.0, 6.0}), 'the fourth cumulant mu_4 - 3 v^2, and the third term of a Taylor series over 3!'),
     ('window_rounds.py', '_WIDE'): ('derived', frozenset({0.25}), 'below it what the directions leave of a record can move its own mean by at most a quarter in one round; it changes the number of rounds alone'),
     ('window_rounds.py', '_SETTLED'): ('derived', frozenset({0.01}), "the share of a round's gain below which its inner sweeps wait for the next read; the solve's own end is the draws' tolerance"),
     ('window_rounds.py', '_MEANS'): ('derived', frozenset({1e-9}), "the root of the rounding of a mean's square: a law that misses its mean by more is an error, never a result"),
