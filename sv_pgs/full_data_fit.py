@@ -49,6 +49,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares, whitened_regressions
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import launch, product as host_product, row_sums
+from sv_pgs.linked_effects import cohort_links, linked_effects
 from sv_pgs.mean_field import tilted_laws
 from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker, device_pool, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
@@ -290,10 +291,12 @@ class EmpiricalBayesFit:
 @dataclass(frozen=True)
 class MixtureStart:
     """Where a mode search starts (``_mode_mixture``): saved fits' fixed points on this fit's members (``warm_seeds.start_components``),
-    each its members' means (members x models) at its own noise variance (one per model). A model's first ``counts`` are its own."""
+    each its members' means (members x models) at its own noise variance (one per model) and its log factor on the fitted prior's variances (``LEVELS``). A model's
+    first ``counts`` are its own."""
 
     means: tuple[F64Array, ...]
     noises: tuple[F64Array, ...]
+    levels: tuple[float, ...]
     counts: I64Array
 
     def __post_init__(self) -> None:
@@ -302,6 +305,8 @@ class MixtureStart:
             raise ValueError("a mixture start needs, per model, a count of at least one of its components")
         if any(np.asarray(means).shape != np.asarray(self.means[0]).shape or np.asarray(means).shape[1:] != counts.shape for means in self.means):
             raise ValueError("a mixture start's components are each members x models")
+        if len(self.levels) != len(self.means):
+            raise ValueError("a mixture start's components each need a level")
         if len(self.noises) != len(self.means) or any(
             np.asarray(noise).shape != counts.shape or not np.all(np.asarray(noise) > 0.0) for noise in self.noises
         ):
@@ -2332,6 +2337,16 @@ MODE_ORDERS = 16
 problems was .0010 (standard error .0003) below that of 64 orders with 8, and .0004 (.0002) with 16; on the solutions of one trait of 100,000 people and
 100,000 records it was .442 with 8, .447 with 16 and .450 with 64, and .425 with 64 and one weight for a whole solution."""
 
+LEVELS = tuple(float(step * np.log(2.0)) for step in (0, -1, 1, -2, 2))
+"""The log factors on a quantitative trait's fitted prior variances at which its orders are solved, in turn (``_over_levels``). On 39 simulated traits of 10,000 people the
+average over the five had an r2 .0037 (95 %: .0011 to .0063) above that of as many orders at the fitted variances alone, eleven of them from 1/32 to 32 had .0042 more,
+and three twofold apart .0033."""
+
+
+def _at_level(prior: ScaleMixturePrior, level: float) -> ScaleMixturePrior:
+    """``prior`` with ``level`` more on the log of every variance."""
+    return replace(prior, log_variance_offset=prior.log_variance_offset + level) if level else prior
+
 
 @dataclass(frozen=True)
 class _Mixture:
@@ -2404,11 +2419,13 @@ def _stacked(shape: tuple[int, ...], rows: Iterable[np.ndarray], dtype: Any, fol
 
 
 class _Held:
-    """One model's distinct solutions, the main fixed point first. Their laws lie once, in one ``shift`` and one ``omega`` (solutions x members) with room for the
-    ``most`` solutions that its search can find, and beside them their images; all in ``folder`` (``_filed``), since an average over many priors has as many of them each."""
+    """One model's distinct solutions under one prior, under the fitted one the main fixed point first. Their laws lie once, in one ``shift`` and one ``omega`` (solutions x
+    members) with room for the ``most`` solutions that its search can find, and beside them their images; all in ``folder`` (``_filed``), since an average over many priors
+    has as many of them each. ``ended`` says of each random order and saved start in which of them it ended."""
 
     def __init__(self, main: _Component, most: int, folder: Path | None = None) -> None:
         self.components: list[_Component] = []
+        self.ended: list[int] = []
         self.folder = folder
         self.shift, self.omega = (_filed((most, main.shift.shape[0]), np.float32, folder) for _law in range(2))
         self.image = _filed((most, main.image.shape[0]), np.float64, folder)
@@ -2440,7 +2457,9 @@ def _mode_mixture(
     The components are fixed points at the fitted hyperparameters: the main one, every component of ``start`` (a comparison's saved
     modes, the same for both arms, mapped onto the members: ``stage2_wiring``), the one from the Gaussian member's
     posterior mean (``_ridge_mean``, when ``moments`` are given), and one from zero in each of ``orders`` random within-block
-    member orders. A repeat of a held mode, one with ||Xp d||^2 / sigma^2 <= 4/K to it, is merged into it: the one that stays has at least
+    member orders. The orders of a quantitative model take the ``LEVELS`` in turn: how large all effects are together the evidence at one fitted prior says poorly, so
+    the average is over that as well (``_over_levels``), as a binary model's is later (``_average_priors``). A repeat of a held mode under the same prior, one with
+    ||Xp d||^2 / sigma^2 <= 4/K to it, is merged into it: the one that stays has at least
     half their weight, so their average moves by at most the draws' resolution, 1/K, and two solves that each stop 1/(2K) nats short of
     one mode can be that far apart. A refused order spends its attempt.
 
@@ -2459,9 +2478,9 @@ def _mode_mixture(
         chosen[list(models)] = True
     searching = np.flatnonzero(chosen).tolist()
     most = 1 + (0 if start is None else len(start.means)) + bool(moments) + orders
-    held, resolution = [_Held(_Component.of(main, main, model), most if chosen[model] else 1, folder) for model in range(count)], 4.0 / draw_count
+    held, resolution = [{0.0: _Held(_Component.of(main, main, model), most if chosen[model] else 1, folder)} for model in range(count)], 4.0 / draw_count
+    levels = LEVELS if all(model_sites is None for model_sites in main.sites) else LEVELS[:1]
     unresolved = np.zeros(count, dtype=np.int64)
-    settings = statistics, prior, draw_count
 
     def solved(oracle: "_FullDataMeanField", models: Sequence[int]) -> tuple[dict[int, _Component], I64Array]:
         """What stays of the oracle once it has solved ``models``: the components of those with a fixed point, and each model's unresolved solves."""
@@ -2469,37 +2488,46 @@ def _mode_mixture(
         oracle._panel_grams.clear()
         return found, oracle.unresolved
 
-    def admit(found: dict[int, _Component], missed: I64Array) -> None:
-        """Each model's component as a new mode, or merged into the one it repeats, of which the higher evidence is kept, and always the main one: the
-        places are weighed against it."""
+    def admit(found: dict[int, _Component], missed: I64Array, level: float, counted: bool = True) -> None:
+        """Each model's component as a new mode at its ``level``, or merged into the one it repeats, of which the higher evidence is kept, and always the main one:
+        the places are weighed against it. ``counted``: it has a say in its level's evidence."""
         nonlocal unresolved
         unresolved = unresolved + missed
         for model, component in found.items():
-            for index, kept in enumerate(held[model].components):
-                if component.apart(kept) <= resolution:
-                    if index and component.elbo > kept.elbo:
-                        held[model].put(index, component)
-                    break
+            own = held[model].get(level)
+            if own is None:
+                own, index = held[model].setdefault(level, _Held(component, most, folder)), 0
             else:
-                held[model].put(len(held[model].components), component)
+                for index, kept in enumerate(own.components):
+                    if component.apart(kept) <= resolution:
+                        if (index or level) and component.elbo > kept.elbo:
+                            own.put(index, component)
+                        break
+                else:
+                    index = len(own.components)
+                    own.put(index, component)
+            if counted:
+                own.ended.append(index)
 
-    for index, (start_means, start_noises) in enumerate(zip(start.means, start.noises) if start is not None else ()):
+    for index, (start_means, start_noises, start_level) in enumerate(zip(start.means, start.noises, start.levels) if start is not None else ()):
         if np.asarray(start_means).shape != main.mean.shape:
             raise ValueError("a mixture start's components must be this fit's members x models")
         solving = [model for model in searching if index < int(start.counts[model])]
         if not solving:
             continue
         # Each component from its own means and noise, the pair at which it was a fixed point.
+        level = min(levels, key=lambda one: abs(one - start_level))
         oracle = type(main)(
-            gaussian, *settings, working_bytes, seed, np.where(index < np.asarray(start.counts), np.asarray(start_noises, dtype=np.float64), main.noise),
+            gaussian, statistics, _at_level(prior, level), draw_count, working_bytes, seed,
+            np.where(index < np.asarray(start.counts), np.asarray(start_noises, dtype=np.float64), main.noise),
             start_mean=np.asarray(start_means, dtype=np.float64).copy(), sites=list(main.sites),
         )
         found, missed = solved(oracle, solving)
-        admit(found, missed)
+        admit(found, missed, level)
         for model, component in found.items():
             began = main._in_metric(oracle._predictor(oracle._cold_residual[model], model)[:, None], [model])[:, 0]
             log(
-                f"mode mixture: model {model}: start component {index}: ELBO {component.elbo:.6f}, {component.elbo - held[model].components[0].elbo:+.4f} nats from the main "
+                f"mode mixture: model {model}: start component {index}: ELBO {component.elbo:.6f}, {component.elbo - held[model][0.0].components[0].elbo:+.4f} nats from the main "
                 f"fixed point; it moved {component.apart(began) * draw_count:.3g} "
                 "resolutions from its start"
             )
@@ -2511,20 +2539,24 @@ def _mode_mixture(
         main._sync()
         noise = np.where([model_sites is not None for model_sites in main.sites], 1.0, [float(moment.noise) for moment in moments])
         ridge = type(main)(
-            gaussian, *settings, working_bytes, seed, main.noise.copy(), start_mean=_ridge_mean(gaussian, statistics, prior, moments, draw_count, noise),
+            gaussian, statistics, prior, draw_count, working_bytes, seed, main.noise.copy(), start_mean=_ridge_mean(gaussian, statistics, prior, moments, draw_count, noise),
             sites=list(main.sites),
         )
-        admit(*solved(ridge, searching))
+        admit(*solved(ridge, searching), level=0.0, counted=False)
         del ridge
     tried = range(1, orders + 1) if searching else range(0)
     ended: dict[int, tuple[dict[int, _Component], I64Array]] = {}
     sequence, admitting = iter(tried), threading.Lock()
     following = next(sequence, None)
 
+    def at_order(order: int) -> float:
+        return levels[(order - 1) % len(levels)]
+
     def in_order(order: int, source: Any) -> None:
         nonlocal following
         oracle = type(main)(
-            gaussian.on(source), *settings, working_bytes // beside, seed, main.noise.copy(), order_seed=order, sites=list(main.sites),
+            gaussian.on(source), statistics, _at_level(prior, at_order(order)), draw_count, working_bytes // beside, seed, main.noise.copy(), order_seed=order,
+            sites=list(main.sites),
         )
         outcome = solved(oracle, searching)
         del oracle
@@ -2532,16 +2564,54 @@ def _mode_mixture(
             ended[order] = outcome
             del outcome
             while following in ended:
-                admit(*ended.pop(following))
+                admit(*ended.pop(following), level=at_order(following))
                 following = next(sequence, None)
 
     side_by_side(gaussian.source, tried, beside, in_order)
 
     main._sync()
-    averages = [_average(main, model, given.coefficients, [_Prior(given.coefficients, 0.0, 1.0, held[model])], resolution)[0] for model, given in enumerate(hyperparameters)]
+    averages = [
+        _average(main, model, given.coefficients, _over_levels(main, model, given.coefficients, held[model]), resolution)[0] for model, given in enumerate(hyperparameters)
+    ]
     for model in searching:
-        log(f"mode mixture: model {model}: {len(held[model].components)} solutions, weighed at {averages[model].weights.shape[1]} places of the genome")
+        average = averages[model]
+        log(
+            f"mode mixture: model {model}: {len(average.components)} solutions, weighed at {average.weights.shape[1]} places of the genome; its prior variances times "
+            + ", ".join(f"{np.exp(one.log_factor):.3g}: {one.share:.3g}" for one in average.priors)
+        )
     return _mixed(averages, unresolved)
+
+
+def _over_levels(main: "_FullDataMeanField", model: int, coefficients: F64Array, held: dict[float, _Held]) -> list[_Prior]:
+    """The priors that ``model`` is averaged over, its fitted one with each level of ``held`` on all its log variances. The levels are equally likely beforehand, and the data
+    speak for one by the mean of exp(ELBO + T) over the starts solved there, T what a solution's bound leaves out for linked effects (``linked_effects``): the ELBO
+    alone is too low by more the larger the effects may be, and by itself doesn't tell the levels apart. The ridge's start has no say, for the fitted level alone has
+    one. At a saddle, which has no T, the bound still rises, and T is at least zero where that ends, so there it counts as zero."""
+    if len(held) == 1:
+        return [_Prior(coefficients, level, 1.0, own) for level, own in held.items()]
+    source, tolerance, masses = main.gaussian.source, 0.5 / main.draw_count, []
+    links = cohort_links(source, main.pieces, main.ties.group, main.group_squares[:, model], main.sample_count - int(main.covariate_rank[model]))
+    weights = np.asarray(main.weights[:, model])
+    with source.apart():
+        for level, own in held.items():
+            evidence = np.full(len(own.components), -np.inf)
+            for index in set(own.ended):
+                shift, omega = own.shift[index], own.omega[index]
+                variance, = main._law_moments(coefficients, omega, shift, ("variance",), _at_level(main.prior, level))
+                linked = linked_effects(links, variance * omega, weights, tolerance)
+                evidence[index] = own.components[index].elbo + (0.0 if linked.negative else linked.term)
+            masses.append(float(np.logaddexp.reduce(evidence[own.ended]) - np.log(len(own.ended))) if own.ended else -np.inf)
+    chosen, shares = _held_shares(np.array(masses), tolerance)
+    levels = list(held)
+    return [_Prior(coefficients, levels[index], float(share), held[levels[index]]) for index, share in zip(chosen, shares)]
+
+
+def _held_shares(masses: F64Array, tolerance: float) -> tuple[I64Array, F64Array]:
+    """Which of several priors to average over, by their log ``masses``, and their shares: the least are left out while they hold at most the ``tolerance`` together."""
+    shares = np.exp(masses - np.logaddexp.reduce(masses))
+    order = np.argsort(shares, kind="stable")
+    chosen = np.sort(order[np.cumsum(shares[order]) > tolerance])
+    return chosen, shares[chosen] / shares[chosen].sum()
 
 
 class AveragedPriors(NamedTuple):
@@ -2782,12 +2852,8 @@ def _average_priors(
             parts += averaged
             owner += [index] * len(averaged)
         masses = np.array([part.share for part in parts])
-        shares = np.exp(masses - np.logaddexp.reduce(masses))
-        # The least are left out while they hold at most the tolerance together.
-        order = np.argsort(shares, kind="stable")
-        chosen = np.sort(order[np.cumsum(shares[order]) > tolerance])
-        held = np.bincount(owner, weights=shares, minlength=len(peaks))
-        shares = shares[chosen] / shares[chosen].sum()
+        chosen, shares = _held_shares(masses, tolerance)
+        held = np.bincount(owner, weights=np.exp(masses - np.logaddexp.reduce(masses)), minlength=len(peaks))
         averages[model], scores = _average(
             main, model, peaks[0].given[model].coefficients, [parts[index]._replace(share=float(share)) for index, share in zip(chosen, shares)], 4.0 / main.draw_count,
         )

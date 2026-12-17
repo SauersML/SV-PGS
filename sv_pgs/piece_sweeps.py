@@ -37,8 +37,9 @@ import numpy as np
 
 from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
+from sv_pgs.dual_solve import BlockWork
 from sv_pgs.host_kernels import _launch_blas, launch, row_sums
-from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.shared_codes import stretch
 from sv_pgs.shared_rows import SharedRows, column_sums
 
@@ -156,6 +157,17 @@ def correlations(codes: SharedRows) -> np.ndarray:
     return table
 
 
+def _card_correlations(xp: Any, tile: Any, rows: np.ndarray, people: int) -> np.ndarray:
+    """``correlations`` of a card's columns ``rows``, from their products in single precision: off by far less than the unit."""
+    columns = xp.empty((rows.shape[0], people), dtype=xp.float32)
+    for first in range(0, rows.shape[0], _SQUARE):
+        columns[first : first + _SQUARE] = tile.columns(rows[first : first + _SQUARE]).T
+    products = columns @ columns.T
+    lengths = xp.sqrt(xp.diagonal(products))
+    root = xp.where(lengths > 0.0, 1.0 / xp.where(lengths > 0.0, lengths, 1.0), 0.0)
+    return to_host(xp.rint(xp.clip(products * root[:, None] * root, -1.0, 1.0) / _UNIT).astype(xp.int16))
+
+
 def table_bytes(members: int) -> int:
     """The host's bytes that the tables of ``members`` take at the most, for any number of models."""
     return np.dtype(np.int16).itemsize * members * min(PIECE, members)
@@ -170,7 +182,8 @@ class _Genotypes(NamedTuple):
 
 
 class _Tables:
-    """The genotypes of each of ``pieces``, made when a sweep first comes to it. Their tables' memory is one mandatory lease, taken whole before the first."""
+    """The genotypes of each of ``pieces``, made when a sweep first comes to it, and the ``tables`` that are there. Their memory is one mandatory lease, taken whole
+    before the first."""
 
     def __init__(self, pieces: Pieces) -> None:
         self._widths = np.diff(pieces.bounds)
@@ -178,16 +191,21 @@ class _Tables:
         count, broker = int(self._starts[-1]), current_broker()
         if broker is not None:
             broker.reserve(HOST, np.dtype(np.int16).itemsize * count, "the correlations within pieces of records").release_with(self)
-        self._entries, self.made = np.empty(count, dtype=np.int16), dict[int, _Genotypes]()
+        self._entries, self.made, self.tables = np.empty(count, dtype=np.int16), dict[int, _Genotypes](), dict[int, np.ndarray]()
+
+    def hold(self, piece: int, values: np.ndarray) -> np.ndarray:
+        """``values`` as ``piece``'s table."""
+        table = self._entries[self._starts[piece] : self._starts[piece + 1]].reshape(values.shape)
+        table[:] = values
+        self.tables[piece] = table
+        return table
 
     def of(self, piece: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
         """``piece``, whose members have the ``rows`` of ``codes``."""
         if piece not in self.made:
             own, record = np.unique(rows, return_inverse=True)
             part = SharedRows(codes.packed, codes.place[own], codes.means[own], codes.scales[own])
-            table = self._entries[self._starts[piece] : self._starts[piece + 1]].reshape(rows.shape[0], rows.shape[0])
-            table[:] = correlations(part)[np.ix_(record, record)]
-            self.made[piece] = _Genotypes(part, record, table)
+            self.made[piece] = _Genotypes(part, record, self.hold(piece, correlations(part)[np.ix_(record, record)]))
         return self.made[piece]
 
 
@@ -200,13 +218,30 @@ def _tables(source: Any, pieces: Pieces) -> _Tables:
 
 
 def held_tables(source: Any, pieces: Pieces, group: np.ndarray) -> tuple[np.ndarray, ...]:
-    """The correlations of each piece's members, on the columns ``group``, in ``_UNIT``: those that sweeps over ``pieces`` go by, made here where none has come yet."""
-    tables, found = _tables(source, pieces), []
-    for (start, _stop, tile), count in zip(source.blocks(), pieces.of_block, strict=True):
-        for number in range(len(found), len(found) + count):
-            rows = group[pieces.members[slice(*pieces.bounds[number : number + 2])]] - start
-            found.append(tables.of(number, tile.host_codes, rows).table)
-    return tuple(found)
+    """The correlations of each piece's members, on the columns ``group``, in ``_UNIT``: those that the host's sweeps over ``pieces`` go by. The genotypes are read
+    where one is missing yet, as all are on a card, whose sweeps need none."""
+    return source.together(_missing_tables, (pieces, group))
+
+
+def _missing_tables(source: Any, asked: list[tuple[Pieces, np.ndarray]]) -> BlockWork:
+    wanted = {pieces.key: (pieces, group, _tables(source, pieces)) for pieces, group in asked}
+    order = {start: number for number, (start, _stop) in enumerate(source.block_bounds)}
+
+    def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
+        for pieces, group, tables in wanted.values():
+            first = sum(pieces.of_block[: order[start]])
+            for number in set(range(first, first + pieces.of_block[order[start]])) - tables.tables.keys():
+                rows = group[pieces.members[slice(*pieces.bounds[number : number + 2])]] - start
+                if source.array_module is np:
+                    tables.of(number, tile.host_codes, rows)
+                else:
+                    tables.hold(number, _card_correlations(source.array_module, tile, rows, source.sample_count))
+
+    complete = all(len(tables.tables) == sum(pieces.of_block) for pieces, _group, tables in wanted.values())
+    return BlockWork(
+        block=None if complete else block,
+        answers=lambda: [tuple(table for _number, table in sorted(wanted[pieces.key][2].tables.items())) for pieces, _group in asked],
+    )
 
 
 @compiled(nogil=True, fastmath={"contract"})

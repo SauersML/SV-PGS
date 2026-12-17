@@ -944,9 +944,10 @@ class _Unread:
 
 
 def _searched(monkeypatch: pytest.MonkeyPatch, oracle, **search) -> tuple:
-    """``_mode_mixture`` of ``oracle`` with ``search``, and each model's components as they were handed to be weighed."""
+    """``_mode_mixture`` of ``oracle`` with ``search`` at the fitted level alone, and each model's components as they were handed to be weighed."""
     from sv_pgs import full_data_fit
 
+    monkeypatch.setattr(full_data_fit, "LEVELS", (0.0,))
     weighed = []
 
     def average(main, model, _fitted, priors, _resolution):
@@ -1032,12 +1033,127 @@ def test_a_search_solves_every_start_before_its_orders(monkeypatch: pytest.Monke
 
     starts = [mean for mean in ends if mean]
     start = MixtureStart(
-        means=tuple(np.array([[mean, 0.0]]) for mean in starts), noises=tuple(np.ones(2) for _mean in starts), counts=np.array([len(starts), 1]),
+        means=tuple(np.array([[mean, 0.0]]) for mean in starts), noises=tuple(np.ones(2) for _mean in starts), levels=(0.0,) * len(starts), counts=np.array([len(starts), 1]),
     )
     mixture, weighed = _searched(monkeypatch, Oracle(), draws=2, start=start, orders=1)
     assert Oracle.calls == [(None, [0, 1]), (None, [0]), (None, [0]), (None, [0]), (1, [0, 1])]
     assert weighed == [[(0.0, 0.0), (4.0, 1.0)], [(0.0, 0.0)]]
     np.testing.assert_array_equal(mixture.unresolved, [1, 0])
+
+
+def test_the_orders_take_the_levels_in_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Order 1 is solved at the fitted prior, the next ones at each other level, and so on; two that end alike are one solution only at the same level. A saved
+    start is solved at its own level, whose evidence it is counted for as well."""
+    from sv_pgs import full_data_fit
+    from sv_pgs.full_data_fit import LEVELS, MixtureStart
+
+    @dataclasses.dataclass
+    class Prior:
+        log_variance_offset: np.ndarray
+
+    class Oracle(_TwoModels):
+        calls = []
+
+        def __init__(self, *arguments, **keywords):
+            super().__init__(*arguments, **keywords)
+            self.level = float(arguments[2].log_variance_offset[0]) - 3.0 if arguments else 0.0
+
+        def ends(self):
+            at.append((self.order_seed, self.level))
+            return (3.0, 0.0), (1.0 + (self.order_seed or 0), 0.0)
+
+    at, seen = [], []
+
+    def over_levels(main, model, coefficients, held):
+        seen.append({level: ([component.elbo for component in own.components], own.ended) for level, own in held.items()})
+        return [full_data_fit._Prior(coefficients, 0.0, 1.0, held[0.0])]
+
+    monkeypatch.setattr(full_data_fit, "_over_levels", over_levels)
+    monkeypatch.setattr(full_data_fit, "_average", lambda main, model, _fitted, priors, _resolution: (full_data_fit._Average(
+        priors, main.mean[:, model], priors[0].held.laws, np.ones((1, 1)), np.zeros(1, dtype=np.int64), 1.0, None, 1.0, None,
+    ), None))
+    start = MixtureStart(means=(np.ones((1, 2)),), noises=(np.ones(2),), levels=(LEVELS[2] + 1e-9,), counts=np.array([1, 1]))
+    full_data_fit._mode_mixture(Oracle(), _Unread(), None, Prior(np.full(1, 3.0)), 16, 1 << 22, 13, (SimpleNamespace(coefficients=None),) * 2, start=start, orders=7)
+    assert [order for order, _level in at] == [None, *range(1, 8)]
+    np.testing.assert_allclose([level for _order, level in at], [LEVELS[2], *LEVELS, *LEVELS[:2]], atol=1e-12)
+    # Model 0's orders all end at 3, away from the main fixed point, which model 1's repeat at the fitted level.
+    first, second = seen
+    assert first == {0.0: ([0.0, 7.0], [1, 1]), LEVELS[2]: ([4.0], [0, 0]), LEVELS[1]: ([8.0], [0, 0]), LEVELS[3]: ([5.0], [0]), LEVELS[4]: ([6.0], [0])}
+    assert second[0.0] == ([0.0], [0, 0]) and second.keys() == first.keys()
+
+
+def test_a_level_s_share_is_its_starts_mean_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mean of exp(ELBO + T) over the starts, whichever solutions they ended in; one that no start ended in has no say, a saddle counts by its ELBO, and a level
+    with next to nothing is left out."""
+    from sv_pgs import full_data_fit
+    from sv_pgs.full_data_fit import _Component, _Held, _over_levels
+    from sv_pgs.linked_effects import LinkedEffects
+
+    def held(ended: list[int], *solutions: tuple[float, float]) -> _Held:
+        """Solutions of these ELBOs, the variance of each one's member T here."""
+        parts = [
+            _Component(np.full(1, term, dtype=np.float32), np.ones(1, dtype=np.float32), np.zeros(1), elbo, 0.0, 0.0, 1.0, 1.0) for elbo, term in solutions
+        ]
+        own = _Held(parts[0], len(parts))
+        for index, part in enumerate(parts[1:], 1):
+            own.put(index, part)
+        own.ended = ended
+        return own
+
+    asked = []
+
+    def law_moments(_coefficients, _omega, shift, _wanted, prior):
+        asked.append(prior)
+        return np.asarray(shift, dtype=np.float64)[None]
+
+    monkeypatch.setattr(full_data_fit, "cohort_links", lambda *_arguments: None)
+    monkeypatch.setattr(
+        full_data_fit, "linked_effects", lambda _links, shares, _weights, _tolerance: LinkedEffects(np.nan, 1) if shares[0] == 9.0 else LinkedEffects(float(shares[0])),
+    )
+    monkeypatch.setattr(full_data_fit, "_at_level", lambda _prior, level: level)
+    main = SimpleNamespace(
+        gaussian=_Unread(), draw_count=64, pieces=None, ties=SimpleNamespace(group=None), group_squares=np.ones((1, 1)), sample_count=10,
+        covariate_rank=np.array([1]), weights=np.ones((10, 1)), prior=None, _law_moments=law_moments,
+    )
+    levels = {
+        0.0: held([1, 1, 2], (50.0, 1.0), (2.0, 1.0), (1.0, 0.5)),
+        -0.7: held([0], (3.0, 0.25)),
+        0.7: held([0, 1], (2.0, 9.0), (2.5, 0.5)),
+        1.4: held([0], (-20.0, 1.0)),
+    }
+    priors = _over_levels(main, 0, "fitted", levels)
+    masses = np.array([(2.0 * np.exp(3.0) + np.exp(1.5)) / 3.0, np.exp(3.25), (np.exp(2.0) + np.exp(3.0)) / 2.0])
+    assert [one.log_factor for one in priors] == [0.0, -0.7, 0.7] and all(one.held is levels[one.log_factor] and one.coefficients == "fitted" for one in priors)
+    np.testing.assert_allclose([one.share for one in priors], masses / masses.sum(), rtol=1e-12)
+    assert asked == [0.0, 0.0, -0.7, 0.7, 0.7, 1.4]
+
+
+def test_every_component_is_a_fixed_point_at_its_level(tmp_path: Path) -> None:
+    """Ten orders of two measured traits: each solution's laws are those of the fitted prior with its level on the log variances, the average's mean is the levels' by
+    their shares, and a level has a share like the evidence says whichever trait stands beside it."""
+    from sv_pgs.full_data_fit import LEVELS, _at_level, _mode_mixture
+
+    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path, missing=9)
+    main = oracle_of([0, 1])
+    assert all(point is not None for point in main(list(starts)))
+    mixture = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts), orders=10)
+    for model in range(2):
+        several, average = mixture.priors[model], mixture.averages[model]
+        assert set(factor for _coefficients, factor in several.laws) <= set(LEVELS) and len(several.laws) > 1
+        np.testing.assert_allclose(several.shares.sum(), 1.0, rtol=1e-12)
+        expected = np.zeros(prior.variant_count)
+        for number, one in enumerate(average.priors):
+            rows, at_level = np.flatnonzero(several.owner == number), _at_level(prior, one.log_factor)
+            shift, omega = (np.asarray(part, dtype=np.float64)[rows] for part in mixture.components[model])
+            means = np.stack([main._law_moments(starts[model].coefficients, own, moved, ("mean",), at_level)[0] for own, moved in zip(omega, shift)])
+            expected += one.share * np.einsum("cj,cj->j", mixture.weights[model][rows][:, mixture.places[model][number]], means)
+            for mean, moved, own in zip(means, shift, omega):
+                # h_j = x_j'(y - X m) / sigma^2 + omega_j m_j at a fixed point.
+                noise = float(np.median(main.member_squares[:, model] / own))
+                left = main.projected_targets[model] - main._image(mean[:, None], model)[:, 0]
+                again = main._image(np.eye(prior.variant_count), model).T @ left / noise + own * mean
+                assert np.max(np.abs(again - moved) / np.sqrt(own)) < 0.2
+        np.testing.assert_allclose(mixture.mean[:, model], expected, rtol=1e-4, atol=1e-6)
 
 
 def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:

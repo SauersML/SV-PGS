@@ -96,9 +96,9 @@ def set_bytes(size: FitSize) -> int:
     return _FLOAT_BYTES * (len(_OWN_ARRAYS) + size.traits + 2 * size.annotations) * size.records
 
 
-def once_bytes(size: FitSize, on_card: bool = False) -> int:
+def once_bytes(size: FitSize) -> int:
     """What all fits of the group share."""
-    return unasked_bytes(size) + size.genotypes + (0 if on_card else table_bytes(size.records))
+    return unasked_bytes(size) + size.genotypes + table_bytes(size.records)
 
 
 def _covariates(size: FitSize, on_card: bool) -> int:
@@ -131,7 +131,7 @@ def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_c
     matter: a finished one stays in its file (``saved_fit``)."""
     searching = seats * search_bytes(size, on_card) + curvature_bytes(size, on_card)
     # A set's models come after each other, so no more sets are held than there are fits side by side.
-    return once_bytes(size, on_card) + min(seats, size.sets) * set_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
+    return once_bytes(size) + min(seats, size.sets) * set_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
 
 
 def places_within(size: FitSize, limit: int, orders: int, seats: int, beside: int) -> tuple[int, int]:

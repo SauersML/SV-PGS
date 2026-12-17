@@ -579,12 +579,14 @@ def _fit_group(
         )
         modes = {}
         if mode_orders is not None and not binary:
-            means, noises = start_components(
+            means, noises, levels = start_components(
                 () if mode_seeds is None else mode_seeds[genetic[column]], member_rows, np.asarray(statistics.scales, dtype=np.float64),
                 store.n_variants, draw_count,
             )
             if noises.size:
-                modes["mixture_start"] = MixtureStart(means=tuple(means[:, :, None]), noises=tuple(noises[:, None]), counts=np.array([noises.size]))
+                modes["mixture_start"] = MixtureStart(
+                    means=tuple(means[:, :, None]), noises=tuple(noises[:, None]), levels=tuple(levels.tolist()), counts=np.array([noises.size]),
+                )
             else:
                 log(f"stage2 wiring: {label} has no mode start: the seeded search runs from the ridge start and its orders alone")
 

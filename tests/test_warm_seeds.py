@@ -51,7 +51,7 @@ def _seed(**changes) -> Seed:
     """A seed of twelve members and two components."""
     return Seed(**({
         "source": "saved", "model_name": "trait/fold0", "digest": "own", "store_rows": _ROWS, "signed_scales": np.ones(12),
-        "components": np.ones((2, 12)), "noises": np.array([0.7, 0.8]), "weights": np.array([0.5, 0.5]),
+        "components": np.ones((2, 12)), "noises": np.array([0.7, 0.8]), "levels": np.zeros(2), "weights": np.array([0.5, 0.5]),
     } | changes))
 
 
@@ -91,6 +91,12 @@ def test_a_saved_law_gives_each_component_its_own_noise() -> None:
         shift=np.zeros((3, 12)), omega=squares / noises[:, None], weights=np.array([[0.6], [0.4], [0.0]]), place=np.zeros(12, dtype=np.int64), key=(1, 2), draw_count=4,
     )
     np.testing.assert_allclose(warm_seeds.component_noises(law, 0.516), noises, rtol=1e-12)
+    np.testing.assert_array_equal(warm_seeds.component_levels(law), np.zeros(3))
+    several = dataclasses.replace(
+        law, log_scale=np.stack([law.log_scale, law.log_scale - 0.7]), log_density=np.stack([law.log_density] * 2), prior=np.array([0, 0, 1]),
+        shares=np.array([0.5, 0.5]), place=np.zeros((2, 12), dtype=np.int64),
+    )
+    np.testing.assert_allclose(warm_seeds.component_levels(several), [0.0, 0.0, -0.7], rtol=1e-12, atol=1e-15)
 
 
 def test_components_read_on_threads_are_the_bits_read_one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -130,6 +136,7 @@ def test_components_read_on_threads_are_the_bits_read_one_at_a_time(monkeypatch:
     ({"store_rows": _ROWS[::-1].copy()}, "sorted"), ({"signed_scales": -np.ones(12)}, "scales must be positive"),
     ({"components": np.full((2, 12), np.nan)}, "mixture components"), ({"components": np.ones((2, 11))}, "mixture components"),
     ({"noises": np.ones(1)}, "positive noise variance"), ({"noises": np.array([0.7, 0.0])}, "positive noise variance"), ({"weights": np.ones(3)}, "weights"),
+    ({"levels": np.zeros(3)}, "level"),
 ])
 def test_a_seed_is_checked_when_it_is_made(changes: dict, named: str) -> None:
     with pytest.raises(ValueError, match=named):
@@ -140,24 +147,25 @@ def test_a_search_starts_from_each_seed_s_main_fixed_point_and_the_components_a_
     """Of each seed its main fixed point and every other component of weight at least 1/K, a member's raw effect kept, one the seed
     did not fit at zero, one this fit dropped left out. A seed given twice starts once."""
     scales, states = np.linspace(0.5, 1.5, 12), np.random.default_rng(11).standard_normal((4, 12))
-    seed = _seed(signed_scales=scales, components=states, noises=np.array([0.7, 0.8, 0.9, 1.0]), weights=np.array([1e-21, 0.97, 0.02, 0.01]))
+    seed = _seed(signed_scales=scales, components=states, noises=np.array([0.7, 0.8, 0.9, 1.0]), levels=np.array([0.0, -0.7, 0.7, 1.4]), weights=np.array([1e-21, 0.97, 0.02, 0.01]))
     # This fit's members: the seed's first ten (every other row up to 18) and two it never fitted (rows 25 and 27).
     members = np.concatenate([_ROWS[:10], np.array([25, 27])])
     fit_scales = np.linspace(1.0, 2.0, 12)
-    components, noises = start_components([seed, seed], members, fit_scales, 30, 64)
+    components, noises, levels = start_components([seed, seed], members, fit_scales, 30, 64)
     # Components 0 (the main fixed point, whatever its weight), 1 and 2 (weights at least 1/64); 3 is lighter.
     assert components.shape == (3, 12)
     np.testing.assert_array_equal(noises, [0.7, 0.8, 0.9])
+    np.testing.assert_array_equal(levels, [0.0, -0.7, 0.7])
     np.testing.assert_allclose(components[:, :10], states[:3, :10] * fit_scales[:10] / scales[:10], rtol=1e-15)
     np.testing.assert_array_equal(components[:, 10:], 0.0)
     # Another model of the same saved fit comes after the first seed's starts.
-    other = _seed(model_name="trait/fold1", signed_scales=scales, components=states[3:], noises=np.array([0.6]), weights=np.ones(1))
-    components, noises = start_components([seed, other], members, fit_scales, 30, 64)
+    other = _seed(model_name="trait/fold1", signed_scales=scales, components=states[3:], noises=np.array([0.6]), levels=np.zeros(1), weights=np.ones(1))
+    components, noises, _levels = start_components([seed, other], members, fit_scales, 30, 64)
     assert components.shape == (4, 12) and noises[-1] == 0.6
     np.testing.assert_allclose(components[3, :10], states[3, :10] * fit_scales[:10] / scales[:10], rtol=1e-15)
     # A seed of a larger store names rows this one lacks: no start, and none at all where it is the only seed.
-    components, noises = start_components([seed], members, fit_scales, 20, 64)
-    assert components.shape == (0, 12) and noises.shape == (0,)
+    components, noises, levels = start_components([seed], members, fit_scales, 20, 64)
+    assert components.shape == (0, 12) and noises.shape == levels.shape == (0,)
 
 
 @pytest.fixture(scope="module")

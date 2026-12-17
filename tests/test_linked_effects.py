@@ -173,6 +173,14 @@ def test_the_elimination_is_the_determinant_and_counts_what_is_negative(count: i
         assert negative == np.count_nonzero(np.linalg.eigvalsh(joint) < 0.0)
 
 
+def test_links_without_directions_are_those_with_none_in_each_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(piece_sweeps, "PIECE", 60)
+    codes, covariates, shares = _codes(_apart(800, 5, 60, 20)), _covariates(800), np.full(300, 0.4)
+    source, pieces = Source(codes, [120, 180]), Pieces([np.arange(120), np.arange(120, 300)])
+    alone = linked_effects.cohort_links(source, pieces, np.arange(300), np.ones(300), 799)
+    np.testing.assert_allclose(_term(alone, shares).term, _term(_links(codes, covariates, [120, 180], 0), shares).term, rtol=1e-9)
+
+
 def test_records_without_a_variance_have_no_part() -> None:
     links, shares = _links(_codes(_records(400, 120, 1)), _covariates(400), [120]), np.zeros(120)
     assert abs(_term(links, shares).term) < 1e-6

@@ -2,8 +2,8 @@
 
 Two fits to be compared, such as a study's two arms, score the same modes only if both have looked for them, so each search starts
 from the modes of the same saved fits (``artifact.save_model``). For every fixed point of its mixture, a saved model of a
-quantitative trait holds each member's natural parameters, and with them its exact posterior mean (``component_mean``) and the
-fixed point's noise variance (``component_noises``).
+quantitative trait holds each member's natural parameters, and with them its exact posterior mean (``component_mean``), the
+fixed point's noise variance (``component_noises``) and the level of its prior's variances (``component_levels``).
 
 ``start_components`` carries them to another fit's members by store row: a member keeps its raw effect, and one that the saved fit
 did not have starts at zero. They are starts only. Each is solved again, and the new fit's own evidence weighs where it ends."""
@@ -39,9 +39,10 @@ class Seed:
     # Sorted; with the standard deviation of each member's codes on the training rows.
     store_rows: I64Array
     signed_scales: F64Array
-    # [components, members]: the standardized columns' posterior means. Then each component's noise variance and its weight.
+    # [components, members]: the standardized columns' posterior means. Then each component's noise variance, level and weight.
     components: F64Array
     noises: F64Array
+    levels: F64Array
     weights: F64Array
 
     def __post_init__(self) -> None:
@@ -55,6 +56,8 @@ class Seed:
         noises, weights = np.asarray(self.noises), np.asarray(self.weights)
         if noises.shape != components.shape[:1] or not np.all(np.isfinite(noises)) or not np.all(noises > 0.0):
             raise ValueError("a seed's mixture components each need a positive noise variance.")
+        if np.shape(self.levels) != components.shape[:1] or not np.all(np.isfinite(self.levels)):
+            raise ValueError("a seed's mixture components each need a level.")
         if weights.shape != components.shape[:1] or not np.all(weights >= 0.0):
             raise ValueError("a seed's component weights must be non-negative, one per component.")
 
@@ -117,6 +120,12 @@ def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:
     return ratios * (float(noise) / float(component_shares(law) @ ratios))
 
 
+def component_levels(law: ProductMixtureDraws) -> F64Array:
+    """How far each component's prior has the log of all its variances above the main fixed point's (``full_data_fit.LEVELS``)."""
+    main, _density = law.prior_of(0)
+    return np.array([float(law.prior_of(component)[0][0] - main[0]) for component in range(law.omega.shape[0])])
+
+
 def seeds_from_model(model: FittedModel, source: str, digest: str, working_bytes: int, host_bytes: int = 0, cpu_threads: int = 1) -> dict[str, Seed]:
     """Each model of ``model`` that can start another's search, by name: a quantitative one with a member. A binary
     model's fixed point is its sites, which no saved model holds."""
@@ -128,7 +137,7 @@ def seeds_from_model(model: FittedModel, source: str, digest: str, working_bytes
         seeds[name] = Seed(
             source=source, model_name=name, digest=digest, store_rows=np.asarray(scoring.store_rows, dtype=np.int64),
             signed_scales=np.asarray(scoring.signed_scales, dtype=np.float64), components=component_means(law, working_bytes, host_bytes, cpu_threads),
-            noises=component_noises(law, float(noise)), weights=component_shares(law),
+            noises=component_noises(law, float(noise)), levels=component_levels(law), weights=component_shares(law),
         )
     return seeds
 
@@ -143,14 +152,15 @@ def read_seeds(directory: str | Path, working_bytes: int, host_bytes: int = 0, c
         return {}
 
 
-def start_components(seeds: Sequence[Seed], member_rows: I64Array, scales: F64Array, record_count: int, draw_count: int) -> tuple[F64Array, F64Array]:
+def start_components(seeds: Sequence[Seed], member_rows: I64Array, scales: F64Array, record_count: int, draw_count: int) -> tuple[F64Array, F64Array, F64Array]:
     """The modes of ``seeds`` on a fit's members, the sorted ``member_rows`` of a store of ``record_count`` records with Stage 0's
-    ``scales``: the starts [starts, members] and each one's noise variance, none where no seed maps. A seed given twice starts the
+    ``scales``: the starts [starts, members], each one's noise variance and its level, none where no seed maps. A seed given twice starts the
     search once. Beside its main fixed point a seed gives every component of weight at least 1 / ``draw_count``: the scorer draws
     from the mixture that often, so a lighter one is expected in less than one draw."""
     rows = np.asarray(member_rows, dtype=np.int64)
     means: list[F64Array] = [np.zeros((0, rows.shape[0]))]
     noises: list[F64Array] = [np.zeros(0)]
+    levels: list[F64Array] = [np.zeros(0)]
     distinct: dict[tuple[str, str], Seed] = {}
     for seed in seeds:
         distinct.setdefault((seed.digest, seed.model_name), seed)
@@ -164,8 +174,9 @@ def start_components(seeds: Sequence[Seed], member_rows: I64Array, scales: F64Ar
         mapped[:, at] = seed.components[np.ix_(chosen, seed_at)] * (np.asarray(scales, dtype=np.float64)[at] / seed.signed_scales[seed_at])
         means.append(mapped)
         noises.append(seed.noises[chosen])
+        levels.append(seed.levels[chosen])
         log(
             f"warm seeds: mode starts from {seed.model_name} of {seed.source}: components {', '.join(map(str, chosen))} "
             f"({at.shape[0]:,} of this fit's {rows.shape[0]:,} members mapped)"
         )
-    return np.concatenate(means), np.concatenate(noises)
+    return np.concatenate(means), np.concatenate(noises), np.concatenate(levels)

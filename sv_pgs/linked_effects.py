@@ -88,8 +88,12 @@ class LinkedEffects(NamedTuple):
     negative: int = 0
 
 
-def cohort_links(source: Any, pieces: Pieces, record: I64Array, squares: F64Array, free: int, directions: CohortDirections) -> CohortLinks:
-    """The links of members on the ``record`` each, whose |x_j|^2 over all people are ``squares``, by record. The tables are those of the sweeps over ``pieces``."""
+def cohort_links(source: Any, pieces: Pieces, record: I64Array, squares: F64Array, free: int, directions: CohortDirections | None = None) -> CohortLinks:
+    """The links of members on the ``record`` each, whose |x_j|^2 over all people are ``squares``, by record. The tables are those of the sweeps over ``pieces``.
+    Without ``directions`` nothing is said of LD between windows, only of what chance links there."""
+    tables = held_tables(source, pieces, record)
+    if directions is None:
+        return CohortLinks(pieces.members, pieces.bounds, tables, tuple(np.zeros((table.shape[0], 0), dtype=np.float32) for table in tables), (), free)
     starts, block = [start for start, _stop in source.block_bounds], np.repeat(np.arange(len(pieces.of_block)), pieces.of_block)
     lengths = np.sqrt(squares)
     inverse = np.divide(1.0, lengths, out=np.zeros(lengths.shape), where=lengths > 0.0)
@@ -106,7 +110,7 @@ def cohort_links(source: Any, pieces: Pieces, record: I64Array, squares: F64Arra
         chromosomes.append((
             tuple((window, places[own]) for window, own in enumerate(block.tolist()) if own in places), np.linalg.inv(joint), float(np.linalg.slogdet(joint)[1]),
         ))
-    return CohortLinks(pieces.members, pieces.bounds, held_tables(source, pieces, record), tuple(loadings), tuple(chromosomes), free)
+    return CohortLinks(pieces.members, pieces.bounds, tables, tuple(loadings), tuple(chromosomes), free)
 
 
 def linked_effects(links: CohortLinks, shares: F64Array, weights: F64Array | None, tolerance: float) -> LinkedEffects:
