@@ -30,13 +30,19 @@ fit takes by itself goes by the clock today, so two runs of the same call can di
 4. `exact copies of records` should hold: how often a site is written down says nothing about its effect. It is not known whether it does.
 5. `near copies` (r about .99, one per block) and `records of noise` (10% more records) move the scores by less than one posterior standard deviation
    and don't change r2 by more than .01 on average.
+6. `the trait given to other people` leaves a trait without signal. The variance of the highest evidence is then zero in about half of the traits, and
+   SV-PGS tends to learn less than that. So in at least half of them the scores' spread falls below a tenth of what it was.
 
 | Column of `changes.tsv` | |
 |---|---|
 | `largest_of_spread`, `root_mean_square_of_spread` | the change of the 500 scores over their standard deviation |
 | `largest_in_deviations` | the largest change of a person's score over its posterior standard deviation |
 | `holds` | whether the rule of its `kind` holds |
+| `spread_changed` | the scores' standard deviation after the change over the one before |
 | `r2`, `r2_changed` | squared correlation with the true genetic values, before and after |
 | `converged`, `converged_changed` | whether each of the two fits says it converged |
+
+One record, records without LD, and few records with LD have exact answers in `tests/test_exact_posterior.py`, against sums over the whole prior and long
+Gibbs runs. They are not repeated here.
 
 **Again:** `uv run python benchmarks/harmless.py OUT --draws 0 8 --at-once 8`

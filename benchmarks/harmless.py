@@ -100,6 +100,11 @@ def _near_copy(record: np.ndarray, rng) -> np.ndarray:
     return np.where(changed, rng.permuted(record, axis=1), record)
 
 
+def _no_signal(given: Given, rng) -> Given:
+    order = np.concatenate([rng.permutation(correctness.TRAINED), np.arange(correctness.TRAINED, given.dosage.shape[1])])
+    return dataclasses.replace(given, traits=given.traits[order])
+
+
 def _beside(given: Given, rng) -> Given:
     noise = rng.standard_normal(given.dosage.shape[1])
     return dataclasses.replace(given, traits=np.column_stack([given.traits, (noise > 0.0).astype(np.float64) if _binary(given) else noise]))
@@ -122,6 +127,7 @@ CHANGES: dict[str, tuple[str, Callable[[Given, np.random.Generator], Given]]] = 
     "exact copies of records": ("bounded", _inserted(lambda record, _rng: record)),
     "near copies of records": ("measured", _inserted(_near_copy)),
     "records of noise": ("measured", _inserted(lambda record, rng: rng.permuted(record, axis=1))),
+    "the trait given to other people": ("measured", _no_signal),
     "the trait's sign lost": ("wrong", lambda given, _rng: dataclasses.replace(given, traits=(1.0 if _binary(given) else 0.0) - given.traits)),
 }
 
@@ -192,7 +198,7 @@ def one(out: Path, setting: str, seed: int) -> None:
         judged = off["spread"] <= LIMITS["rounding"] if kind == "rounding" else off["deviations"] <= LIMITS["bounded"] if kind == "bounded" else None
         rows.append(row | {
             "largest_of_spread": off["spread"], "root_mean_square_of_spread": float(np.sqrt(np.square(apart).mean()) / base.std()), "largest_in_deviations": off["deviations"],
-            "holds": judged, "r2": float(np.corrcoef(base, true)[0, 1] ** 2), "r2_changed": float(np.corrcoef(values, true)[0, 1] ** 2),
+            "holds": judged, "spread_changed": float(values.std() / base.std()), "r2": float(np.corrcoef(base, true)[0, 1] ** 2), "r2_changed": float(np.corrcoef(values, true)[0, 1] ** 2) if values.std() > 0.0 else 0.0,
             "converged": said["converged"], "converged_changed": says["converged"], "seconds": round(time.time() - began, 1),
         })
     (out / f"{setting}.{seed}.json").write_text(json.dumps(rows))
