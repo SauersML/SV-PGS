@@ -2131,6 +2131,7 @@ def fit_empirical_bayes(
             fixed_points, fits = solve(base, own, noise, None, model_sites)
         else:
             fixed_points, starts = one_variance(base)
+            starts = [initial_hyperparameters(base, float(np.exp(class_log_density(base, start.coefficients)[0]) @ np.exp(base.log_variance_grid))) for start in starts]
             before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
             fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
             if False:

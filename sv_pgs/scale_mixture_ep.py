@@ -5140,79 +5140,58 @@ def _uphill(place: float, lowest: float, highest: float, step: float, tolerance:
 def fit_place(
     prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
 ) -> list[MixtureHyperparameters]:
-    """Each model's empirical Bayes over the two numbers of one log-normal that every class has: first its place, one lattice spacing wide,
-    from the place whose mean of e^t is ``mean_variances``' (``initial_hyperparameters``); then its width, up from there with that mean
-    held. The oracle is left at the fixed points of what is returned.
+    """Each model's empirical Bayes over one number: the place of a log-normal one lattice spacing wide, which every class has, from
+    the place whose mean of e^t is ``mean_variances``' (``initial_hyperparameters``). The oracle is left at the fixed points of what is returned.
 
-    One spacing wide it is one Gaussian prior for every effect as nearly as the lattice holds it: a sum over the nodes doesn't depend
-    on where between them the centre lies (to 2 exp(-2 pi^2) of itself), and a narrower one snaps to a node. Where a wider density has
-    more evidence, ``fit_hyperparameters`` can't start there: x is as large as 1 / width^2 and the evidence is smooth in width^2, so it
-    curves upwards along the width, V has no value, and without one no penalty weight is freed.
-
-    Every penalty weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point. Its slope is the
-    fixed-cavity gradient along the move of eta = -((t - centre) / width)^2 / 2 (the envelope theorem, as in ``fit_hyperparameters``). A
-    place at the lattice's lower end is no effect. The highest log-normal asked for is returned; each search ends within ``tolerance`` of
-    the maximum next to its start (``_uphill``), and another maximum is not looked for."""
+    That is one Gaussian prior for every effect as nearly as the lattice holds it: at this width a sum over the nodes doesn't
+    depend on where between them the centre lies (to 2 exp(-2 pi^2) of itself), and a narrower one snaps to a node. Every penalty
+    weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point. Its slope in the place is the
+    fixed-cavity gradient along d eta / d place = t / spacing^2 (the envelope theorem, as in ``fit_hyperparameters``). A place at the
+    lattice's lower end is no effect. The highest place asked for is returned; it lies within ``tolerance`` of the maximum next to
+    the start (``_uphill``), and another maximum is not looked for."""
     lattice = prior.log_variance_grid
-    spacing, span = float(lattice[1] - lattice[0]), float(lattice[-1] - lattice[0])
+    spacing = float(lattice[1] - lattice[0])
     pooled = prior.coefficient_map[:, : prior.pooled_size]
+    move = pooled @ (pooled[: prior.grid_size].T @ (lattice - lattice.mean())) / (spacing * spacing)
     # A log-normal's mean is exp(centre + width^2 / 2).
     centres = np.clip(np.log(mean_variances) - 0.5 * spacing * spacing, lattice[0], lattice[-1])
-    # Per model, the highest log-normal so far: its evidence, centre, width, hyperparameters and fixed point.
-    highest: list[tuple[float, float, float, MixtureHyperparameters, FixedPoint] | None] = [None] * len(centres)
-    solves = [0] * len(centres)
-
-    def climb(searches: list[Generator[float, tuple[float, float], None]], log_normal: Callable[[int, float], tuple[float, float, F64Array]]) -> None:
-        """Every model's search to its end, all in one oracle; ``log_normal`` gives a model's centre and width at a number asked for, and d eta."""
-        asked = [log_normal(model, next(search)) for model, search in enumerate(searches)]
-        running = list(range(len(searches)))
-        while running:
-            trials = [log_normal_hyperparameters(prior, centre, width) for centre, width, _move in asked]
-            for model, kept in enumerate(highest):
-                if kept is not None and model not in running:
-                    trials[model] = kept[3]
-            points = fixed_points(trials)
-            for model in list(running):
-                (centre, width, move), point = asked[model], points[model]
-                solves[model] += 1
-                if point is not None:
-                    objective = _data_objective(prior, trials[model].coefficients, point.cavity, working_bytes, hessian_too=False)
-                    value = objective.value + float(point.evidence_offset)
-                    kept = highest[model]
-                    if kept is None or value > kept[0]:
-                        highest[model] = value, centre, width, trials[model], point
-                    slope = float(objective.gradient @ (pooled @ (pooled[: prior.grid_size].T @ (move - move.mean()))))
-                    try:
-                        asked[model] = log_normal(model, searches[model].send((value, slope)))
-                        continue
-                    except StopIteration:
-                        pass
+    searches = [_uphill(float(centre), float(lattice[0]), float(lattice[-1]), spacing, tolerance) for centre in centres]
+    asked = [next(search) for search in searches]
+    # Per model, the highest place so far: its evidence, the place, its hyperparameters and its fixed point.
+    highest: list[tuple[float, float, MixtureHyperparameters, FixedPoint] | None] = [None] * len(searches)
+    solves = [0] * len(searches)
+    running = list(range(len(searches)))
+    while running:
+        trials = [log_normal_hyperparameters(prior, place, spacing) for place in asked]
+        for model, kept in enumerate(highest):
+            if kept is not None and model not in running:
+                trials[model] = kept[2]
+        points = fixed_points(trials)
+        for model in list(running):
+            point = points[model]
+            solves[model] += 1
+            if point is not None:
+                objective = _data_objective(prior, trials[model].coefficients, point.cavity, working_bytes, hessian_too=False)
+                value = objective.value + float(point.evidence_offset)
                 kept = highest[model]
-                if kept is None:
-                    raise FloatingPointError("a starting point has no certified fixed point")
-                running.remove(model)
-                if kept[4].restore is not None:
-                    kept[4].restore()
-                log(
-                    f"eb place: model {model}: one log-normal at {kept[1]:.4g} (from {centres[model]:.4g}, lattice {lattice[0]:.4g} to {lattice[-1]:.4g}), "
-                    f"{kept[2]:.4g} wide, evidence {kept[0]:.6f}, {solves[model]} fixed points" + (", the last refused" if point is None else "")
-                )
-
-    climb(
-        [_uphill(float(centre), float(lattice[0]), float(lattice[-1]), spacing, tolerance) for centre in centres],
-        lambda _model, centre: (centre, spacing, (lattice - centre) / (spacing * spacing)),
-    )
-    means = [kept[1] + 0.5 * spacing * spacing for kept in highest if kept is not None]
-
-    def widened(model: int, log_width: float) -> tuple[float, float, F64Array]:
-        width = float(np.exp(log_width))
-        centre = means[model] - 0.5 * width * width
-        away = lattice - centre
-        return centre, width, np.square(away / width) - away
-
-    narrowest, widest = float(np.log(spacing)), float(np.log(span))
-    climb([_uphill(narrowest, narrowest, widest, float(np.log(2.0)), tolerance) for _centre in centres], widened)
-    return [kept[3] for kept in highest if kept is not None]
+                if kept is None or value > kept[0]:
+                    highest[model] = value, asked[model], trials[model], point
+                try:
+                    asked[model] = searches[model].send((value, float(objective.gradient @ move)))
+                    continue
+                except StopIteration:
+                    pass
+            kept = highest[model]
+            if kept is None:
+                raise FloatingPointError("a starting point has no certified fixed point")
+            running.remove(model)
+            if kept[3].restore is not None:
+                kept[3].restore()
+            log(
+                f"eb place: model {model}: one log-normal at {kept[1]:.4g} (from {centres[model]:.4g}, lattice {lattice[0]:.4g} to {lattice[-1]:.4g}), "
+                f"evidence {kept[0]:.6f}, {solves[model]} fixed points" + (", the last refused" if point is None else "")
+            )
+    return [kept[2] for kept in highest if kept is not None]
 
 
 @_step_scoped
