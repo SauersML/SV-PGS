@@ -48,6 +48,9 @@ From searches on 16 December 2026, abstracts and excerpts only:
   variant's effect has the same variance whatever rho is. rho is 0, 0.3, 0.7 and 1. In a fifth case rho is 0.7 and an added copy acts
   against a lost one. In a sixth, rho is 0.7 and a variant's own part is not 0 only where its gene's is, as if it acted through the
   gene's expression; the fit takes the two parts for independent all the same.
+- **Which rho is realistic?** In the measured gene expression of 730 people, variants that break the same gene share 0.79 (0.63 to 0.89) of their effects' variance if they are SVs, and 0.73
+  (0.55 to 0.86) if they are small ([`gene_sharing_expression`](../gene_sharing_expression/README.md); the common direction of all genes left out, as it is here). A second way of counting gives 0.70
+  and 0.57. So 0.7 is the case next to them. SVs in introns share 0.05 and don't belong into a gene's column. How much of this carries over to a disease isn't known. Added on 17 December 2026, when cases and rule were long fixed; it changes neither.
 - **Strength:** the genes' people x explained variance, per gene with an effect, is 1 (about what 100,000 people give for a
   real trait) or 10 (easy). The realistic one is reported first, with what a variant's own part adds to genes only at each strength.
   10,000 people train, and 99,999 for some traits, because rare variants have more carriers then.

@@ -141,7 +141,7 @@ def _class_centred(columns: F64Array, classes: I64Array) -> F64Array:
     return columns - (np.asarray(incidence @ columns) / np.maximum(sizes, 1)[:, None])[classes]
 
 
-def on_its_scale(name: str, values: np.ndarray) -> np.ndarray:
+def _on_its_scale(name: str, values: np.ndarray) -> np.ndarray:
     """An annotation's values on the scale its smooth is learned on: log for LOG_SCALE_ANNOTATIONS, as stored otherwise."""
     if name not in LOG_SCALE_ANNOTATIONS:
         return values
@@ -164,7 +164,7 @@ def annotation_design(
     classes = np.asarray(class_index, dtype=np.int64)
     variant_count = classes.shape[0]
     candidates = [
-        _candidate(name, on_its_scale(name, annotations[name]), annotation_legends.get(name), variant_count)
+        _candidate(name, _on_its_scale(name, annotations[name]), annotation_legends.get(name), variant_count)
         for name in sorted(annotations) if name not in exclude
     ]
     design = np.column_stack([np.zeros((variant_count, 0)), *(candidate.columns for candidate in candidates)])
