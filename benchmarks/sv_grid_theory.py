@@ -1,6 +1,6 @@
 """What theory expects of every trait of ``sv_grid``, written before any fit is read.
 
-    uv run --with msprime python -m benchmarks.sv_grid_theory FOLDER/panel --places PLACES --truth TRUTH --out benchmarks/results/sv_grid/predicted.tsv
+    uv run --with msprime python -m benchmarks.sv_grid_theory FOLDER/panel --places PLACES --out benchmarks/results/sv_grid/predicted.tsv
 
 An SV's strength s is people x explained variance / noise, and T is its largest r2 with one other record, both in the training people. ``learned`` is the
 part of an effect that a score gets at a strength, read off earlier fits with a learned prior. The gain is the sum over the acting SVs, each with
@@ -71,18 +71,23 @@ def calculated(number: int, folder: Path, places: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame({"study": number, "trait": range(len(studies)), "score": "best", "rule": "calculated", "gain": gains / genetic})[COLUMNS]
 
 
+def expected(number: int, folder: Path, places: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """A study's traits, and what every rule expects of them."""
+    traits, acting, _links = sv_grid.truth(number, folder, places)
+    return traits, pd.concat([by_rule(traits, acting), calculated(number, folder, places)])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("panel", type=Path)
     parser.add_argument("--places", type=Path, required=True)
-    parser.add_argument("--truth", type=Path, required=True)
+    parser.add_argument("--studies", type=int, nargs=2, metavar=("FIRST", "END"), default=(0, len(sv_grid.CELLS) * sv_grid.SETS))
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--out", type=Path, required=True)
     arguments = parser.parse_args()
-    traits, acting = (pd.read_csv(arguments.truth / f"{name}.tsv", sep="\t") for name in ("traits", "acting"))
     with ProcessPoolExecutor(arguments.workers) as pool:
-        exact = list(pool.map(partial(calculated, folder=arguments.panel, places=pd.read_csv(arguments.places, sep="\t")), sorted(traits["study"].unique())))
-    found = pd.concat([by_rule(traits, acting), *exact]).sort_values(["study", "trait", "score", "rule"])
+        traits, found = map(pd.concat, zip(*pool.map(partial(expected, folder=arguments.panel, places=pd.read_csv(arguments.places, sep="\t")), range(*arguments.studies))))
+    found = found.sort_values(["study", "trait", "score", "rule"])
     found.to_csv(arguments.out, sep="\t", index=False, float_format="%.4g")
     table = found.merge(traits, on=["study", "trait"])
     table = table[table["share"] > 0].assign(per_share=lambda rows: rows["gain"] / rows["share"])
