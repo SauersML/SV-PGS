@@ -36,7 +36,7 @@ from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.annotation_design import RARE_VARIANCE, law_columns
 from sv_pgs.compiled import compiled
-from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, Update, borders_of, factors, level_of, nodes_of, pieces_of, slopes_of, start
+from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, Update, factors, level_of, nodes_of, slopes_of
 
 REGION = 1500
 SIDE_BY_SIDE = 4

@@ -6,7 +6,7 @@ from scipy.interpolate import BSpline
 from scipy.integrate import quad
 
 from sv_pgs.annotation_design import (
-    FREQUENCY, RARE_VARIANCE, annotation_design, frequency_annotation, law_columns, smooth_shift_record, spline_basis, structural_records,
+    FREQUENCY, RARE_VARIANCE, annotation_design, frequency_annotation, law_columns, most_law_columns, smooth_shift_record, spline_basis, structural_records,
 )
 from sv_pgs.effect_law import FREQUENCY_SLOPE
 from sv_pgs.memory_broker import HOST_PIECE_BYTES
@@ -439,6 +439,11 @@ def test_a_learned_law_takes_a_store_s_annotations_as_they_are() -> None:
     np.testing.assert_allclose(of["tissue missing"], np.isin(np.arange(count), (5, 13)) - 2.0 / count)
     np.testing.assert_allclose(of["distance"], np.nan_to_num(distance - np.nanmean(distance)), atol=1e-6)
     np.testing.assert_allclose(of["distance missing"], np.isnan(distance) - 3.0 / count)
+    assert len(names) <= most_law_columns(annotations, {"tissue": ("brain", "liver", "skin", "gut")})
+    # All levels and missing values that can be are there.
+    some, legend = {name: annotations[name] for name in ("tissue", "distance")}, {"tissue": ("brain", "liver", "skin")}
+    names, _columns, _scale = law_columns(variance, np.zeros(count), structural, lengths, some, legend)
+    assert len(names) == most_law_columns(some, legend)
     # A cohort without structural variants has their two columns all the same, so that a number stands at the same place in every law.
     names, columns, _scale = law_columns(variance, np.zeros(count), np.zeros(count, dtype=bool), lengths, {}, {})
     assert names == ["frequency", "SV", "SV length"] and not columns[:, 1:].any()

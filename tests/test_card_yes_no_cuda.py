@@ -6,7 +6,7 @@ import pytest
 
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.cuda import kernel
-from sv_pgs.yes_no_terms import NARROW, _points, _wide_masses
+from sv_pgs.yes_no_terms import CURVE, NARROW, _points, _wide_masses
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
@@ -24,6 +24,7 @@ def test_the_masses_of_points_are_those_of_the_processors(acting: bool) -> None:
     density, grid = rng.dirichlet(np.ones(NODES), (TRAITS, CLASSES)), np.sort(rng.normal(0.0, 3.0, (TRAITS, NODES)), axis=1)
     density[:, :, 3] = 0.0
     rates, stretches = rng.standard_normal((2, TRAITS, NUMBERS, NODES))
+    terms = rng.random((RECORDS, TRAITS, len(CURVE))) + 0.1
     far, apart = np.zeros((2, TRAITS, SIZES))
     for trait, end in enumerate((8.0, 20.0, 60.0)):
         points, way = _points(15.0, end)
@@ -31,7 +32,7 @@ def test_the_masses_of_points_are_those_of_the_processors(acting: bool) -> None:
     single, whole = (lambda values: cupy.asarray(values, dtype=np.float32)), (lambda values: cupy.asarray(values, dtype=np.int32))
     found = cupy.empty((traits_of.size, members.size, SIZES, 1 + NUMBERS), dtype=np.float32)
     kernel("yes_no", "masses", SIZES=SIZES, NODES=NODES, ACTING=int(acting), NUMBERS=NUMBERS)((-(-found[..., 0].size // 256),), (256,), (
-        whole(members), single(squares), single(log_scale), whole(classes), single(density), single(np.exp(grid)), single(chance), single(np.tile(acts, (TRAITS, 1))), single(rates), single(stretches),
+        whole(members), single(squares), single(log_scale), single(terms), whole(classes), single(density), single(np.exp(grid)), single(chance), single(np.tile(acts, (TRAITS, 1))), single(rates), single(stretches),
         single(far), single(apart), whole(traits_of), cupy.asarray(sizes), found, np.int32(members.size), np.int32(traits_of.size), np.int32(TRAITS), np.int32(CLASSES),
     ))
     found = found.get()
@@ -39,7 +40,7 @@ def test_the_masses_of_points_are_those_of_the_processors(acting: bool) -> None:
         half = int(np.count_nonzero(apart[trait])) - 1
         assert np.all(found[law, :, half + 1 :, 0] == -np.inf)
         for record, number in enumerate(members):
-            variance = np.exp(log_scale[number, trait] + sizes[law] + grid[trait]) * squares[number, trait]
+            variance = np.exp(log_scale[number, trait] + sizes[law] + grid[trait]) * squares[number, trait] / terms[number, trait, CURVE.index("square")]
             if not np.any(variance > NARROW):
                 assert np.all(found[law, record, :, 0] == -np.inf) and np.all(found[law, record, :, 1:] == 0.0)
                 continue

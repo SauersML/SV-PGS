@@ -5,7 +5,9 @@ what a process takes for itself, and the most that a curvature's solve has held.
 has a curvature, or in the mode search of a yes/no trait, where every model has all its solutions and its orders side by side. ``benchmarks.held_memory`` measures it.
 
 ``on_card`` it is what the host holds beside one card: its sweeps and solves are there, and a curvature waits with its columns
-(``full_data_fit.turn_bytes``)."""
+(``full_data_fit.turn_bytes``).
+
+A trait whose law is learned from samples has no such search. Its peak is where the chains that learned the law stand beside those that sample its posterior (``learned_bytes``)."""
 
 from __future__ import annotations
 
@@ -17,10 +19,12 @@ import numpy as np
 
 from sv_pgs.band_solve import RANK
 from sv_pgs.dosage_store import VariantTable
+from sv_pgs.effect_law import SPREAD
 from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
+from sv_pgs.law_learning import laws_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
-from sv_pgs.piece_chains import explained_bytes
+from sv_pgs.piece_chains import averaging_bytes, chains_bytes, explained_bytes
 from sv_pgs.piece_sweeps import PIECE, look_bytes, table_bytes
 from sv_pgs.posterior_chains import sampling_bytes
 from sv_pgs.shared_rows import sums_bytes
@@ -68,6 +72,8 @@ _PRIOR_ARRAYS = ("offset over its own records", "offset over the group's")
 """What a trait's priors hold once a record; the classes and annotations are those of its set."""
 _POINTS = ("where it stands", "where a weight was released", "where a polish left", "the trial's")
 """The fixed points that a search goes back to: each has its cavities' precision once a record beside its state (``fit_bytes``)."""
+_COLUMN_COPIES = ("as they are", "less their means")
+"""The columns of a set's laws while they are made, beside those that stay (``annotation_design.law_columns``)."""
 
 
 
@@ -95,6 +101,23 @@ class FitSize(NamedTuple):
     @property
     def records(self) -> int:
         return sum(self.chromosomes)
+
+
+class Learning(NamedTuple):
+    """What decides, beside a ``FitSize``, the memory of measured traits whose laws are learned from samples: ``starts`` laws a trait of ``chains`` each, the most ``columns`` of a law
+    (``annotation_design.most_law_columns``), the chains that ``sampling`` a posterior takes, how many ``traits`` are in the same reads, and how many of them have tables of products
+    of their ``own``, made with their own people. Where all have, nobody holds the shared ones."""
+
+    starts: int
+    chains: int
+    columns: int
+    sampling: int
+    traits: int = 1
+    own: int = 0
+
+    def of(self, traits: int) -> Learning:
+        """With so many ``traits`` in the same reads, those with tables of their own among them."""
+        return self._replace(traits=traits, own=min(self.own, traits))
 
 
 def table_size(table: VariantTable) -> int:
@@ -161,6 +184,26 @@ def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_c
     return once_bytes(size) + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
 
 
+def learned_bytes(size: FitSize, learning: Learning) -> int:
+    """The most that fits hold at once whose laws are learned, ``learning.traits`` of them in the same reads."""
+    records, people = size.records, size.people
+    shared = size._replace(tables=size.tables and learning.own < learning.traits, annotations=learning.columns + 1)  # the columns, and each record's own scale
+    laws = laws_bytes(learning.starts, learning.chains, records, people)
+    sampled = chains_bytes(learning.sampling, records, people, 1 + SPREAD.size) + averaging_bytes(2, records) + _FLOAT_BYTES * records  # two halves, and how often an effect is positive
+    traits = learning.traits * (fit_bytes(records, people, 0, 1) + laws + sampled) + (learning.own * table_bytes(records) if size.tables else 0)
+    made = _FLOAT_BYTES * len(_COLUMN_COPIES) * learning.columns * records
+    sets = min(size.sets, learning.traits) * (set_bytes(shared) + explained_bytes(records, size.covariates))
+    # A group's only set has its columns before the first law is learned.
+    return once_bytes(shared) + sets + (made + traits if size.sets > 1 else max(made, traits))
+
+
+def learned_within(size: FitSize, limit: int, learning: Learning) -> Learning:
+    """``learning`` with as many traits in the same reads, or as many fewer as it takes for the peak to stay below ``limit``."""
+    while learning.traits > 1 and learned_bytes(size, learning) > limit:
+        learning = learning.of(learning.traits - 1)
+    return learning
+
+
 def places_within(size: FitSize, limit: int, orders: int, seats: int, beside: int) -> tuple[int, int]:
     """``seats`` and ``beside``, or as many fewer as it takes for the peak to stay below ``limit``."""
     while (seats, beside) != (1, 1) and peak_bytes(size, orders, seats, beside) > limit:
@@ -170,7 +213,15 @@ def places_within(size: FitSize, limit: int, orders: int, seats: int, beside: in
 
 def require(size: FitSize, orders: int, free: int, on_card: bool = False) -> None:
     """TooLittleMemory where fits one after the other don't fit into ``free`` bytes of the host."""
-    needed, whose = peak_bytes(size, orders, on_card=on_card), "the host's memory beside the card" if on_card else "memory"
+    _within(size, peak_bytes(size, orders, on_card=on_card), free, "the host's memory beside the card" if on_card else "memory")
+
+
+def require_learned(size: FitSize, learning: Learning, free: int) -> None:
+    """TooLittleMemory where not even one trait at a time fits into ``free`` bytes of the host while its law is learned and its posterior sampled."""
+    _within(size, learned_bytes(size, learning.of(1)), free, "memory")
+
+
+def _within(size: FitSize, needed: int, free: int, whose: str) -> None:
     if needed > free:
         raise TooLittleMemory(
             f"{size.people:,} people and {size.records:,} records need {needed / GB:.1f} GB of {whose} for a trait, and {free / GB:.1f} GB are free. "
