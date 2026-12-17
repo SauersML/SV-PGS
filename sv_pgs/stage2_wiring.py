@@ -45,7 +45,7 @@ from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, 
 from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
 from sv_pgs.lag_profiles import certificate_level
 from sv_pgs.memory_broker import memory_scope
-from sv_pgs.model_acceptance import acceptance
+from sv_pgs.model_acceptance import FIT_FAILED, acceptance
 from sv_pgs.genotype_buffers import build_sample_layout
 from sv_pgs.genotype_statistics import (
     BLOCK_CAP_STEP, DosageStoreTileSource, GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, compute_genotype_statistics,
@@ -928,7 +928,7 @@ def _fit_group(
                     else f"alone on the sample route it had no certified start: {error}"
                 ))
         null = null_model(model, notes[-1])
-        results[model] = dataclasses.replace(null, certificate=_with_refusal(null.certificate, "; ".join(notes)))
+        results[model] = dataclasses.replace(null, certificate=_with_refusal(null.certificate, FIT_FAILED + "; ".join(notes)))
 
     everyone = list(range(count))
     routes = [False] if band is None else [True, False]
@@ -1087,7 +1087,7 @@ def fit_models(
                 # A fit with no certified fixed point on any route is the same failure on every rerun (its seeds are
                 # its own), so it costs its models, not the request: each is quarantined (``_failed_group``) and
                 # kept like any finished one, and every other group is fitted.
-                group_fits = _failed_group(group_covariates, group_targets, trait_types[first], draw_count, f"models {label}: the fit failed: {error}")
+                group_fits = _failed_group(group_covariates, group_targets, trait_types[first], draw_count, f"models {label}: {FIT_FAILED}{error}")
             elapsed = time.perf_counter() - started
             for unit, fit in zip(kept, group_fits):
                 with unit.make() as folder:

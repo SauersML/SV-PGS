@@ -4,12 +4,13 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from scipy import stats
 
-from benchmarks import compare_commits, contest, methods, rivals, simulate, speed
+from benchmarks import compare_commits, contest, methods, profile_log, rivals, simulate, speed
 
 
 def test_the_auc_counts_ties_as_half():
@@ -407,7 +408,24 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path, capsys):
         result = tmp_path / "out/cohort" / name / f"{method}.json"
         assert "seconds" in (stored := json.loads(result.read_text())) and "genetic_r2" not in stored and (method != "svpgs" or stored["converged"] in (True, False))
         assert contest.measures(cohort, result)["genetic_r2"] > 0.05
+        assert (method == "svpgs") == ("open_gain" in stored) == ("best_other" in stored) == (float(stored.get("seconds_whole", 0)) > 0)
     assert "| 1 of 1 | 1 of 1 |" in contest.table([cohort], tmp_path / "out", ["svpgs", "ridge"], ["*"])
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="the contest shares out cores as Linux does")
+def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
+    def stopped(commit, trait, cohort, root, limit):
+        (root / "work.0").mkdir()
+        (root / "work.0" / "fit.log").write_text("".join(f"[2026-01-01 00:0{minute}:00 | {minute}m0s | peak 1 MB | 1 MB] {said}\n" for minute, said in enumerate(("fit: begins", "timing: stage0 40.0 s"))))
+        raise RuntimeError(f"fit did not finish in {limit:.0f} s")
+
+    monkeypatch.setattr(methods, "svpgs", stopped)
+    _results(tmp_path, {("c", "sparse_h0.05_s0", "ridge"): 0.25})
+    contest.fit_one(tmp_path / "c", "svpgs", "sparse_h0.05_s0", 60.0, SimpleNamespace(sha="a", python_version="3.12.0"), tmp_path)
+    header, ridge, ours = (line.split("\t") for line in contest.rows([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]).splitlines())
+    ridge, ours = dict(zip(header, ridge, strict=True)), dict(zip(header, ours, strict=True))
+    assert (ours["note"], ours["seconds"], ours["seconds_whole"], ours["seconds_data"], ours["open_gain"]) == ("stopped at the time limit", "", "60.0", "40.0", "")
+    assert {ridge[name] for name in profile_log.ROW} == {""}
 
 
 def test_a_result_file_is_put_in_place_whole(tmp_path):
