@@ -1,0 +1,50 @@
+name: prior weights
+# An experiment, not part of main: how several priors should share a yes/no trait with few cases, and whether the left-out score of one fit agrees with real refits.
+on:
+  push:
+    tags: ["experiment/prior_weights/**"]
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  PYTHONUNBUFFERED: "1"
+  RUN: uv run --no-project --python 3.12 --with numpy==1.26.4 --with scipy --with numba python
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - run: $RUN benchmarks/prior_study/weights/slope.py 12
+      - if: always()
+        run: $RUN benchmarks/prior_study/weights/check_score.py 4
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [0, 50, 100]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - run: $RUN benchmarks/prior_study/weights/few_cases.py draw 4 ${{ matrix.first }} 50 > traits-${{ matrix.first }}.jsonl
+      - if: always()
+        run: $RUN benchmarks/prior_study/weights/few_cases.py table traits-${{ matrix.first }}.jsonl
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: traits-${{ matrix.first }}
+          path: traits-*.jsonl
+  table:
+    needs: draw
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: $RUN benchmarks/prior_study/weights/few_cases.py table traits-*.jsonl
