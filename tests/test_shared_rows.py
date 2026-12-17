@@ -1,0 +1,95 @@
+import numba
+import numpy as np
+import pytest
+
+from sv_pgs.host_kernels import HostCodes
+from sv_pgs.shared_rows import SharedRows
+
+VARIANTS, PEOPLE = 1_300, 3_000  # three groups of variants, the last one short, and three blocks of people
+
+
+def _cohort(exceptions, imputed):
+    """People who carry two of 40 haplotypes each, a third of the variants rare, and the share ``exceptions`` of all codes elsewhere:
+    on other whole genotypes, or, where ``imputed``, up to half an allele beside their own."""
+    rng = np.random.default_rng(3)
+    haplotypes = rng.random((VARIANTS, 40)) < rng.uniform(0.05, 0.95, (VARIANTS, 1))
+    codes = 127 * (haplotypes[:, rng.integers(0, 40, PEOPLE)].astype(np.int64) + haplotypes[:, rng.integers(0, 40, PEOPLE)]) - 127
+    rare = rng.random(VARIANTS) < 1 / 3
+    codes[rare] = np.where(rng.random((rare.sum(), PEOPLE)) < 0.003, 0, rng.choice([-127, 127], (rare.sum(), 1)))
+    moved = rng.random(codes.shape) < exceptions
+    codes[moved] = np.clip(codes[moved] + rng.integers(-63, 64, moved.sum()), -127, 127) if imputed else rng.choice([-127, 0, 127], moved.sum())
+    return codes.astype(np.int8)
+
+
+def _both(codes, place=None):
+    order = np.arange(len(codes)) if place is None else place
+    means, scales = codes[order].mean(axis=1), codes[order].std(axis=1)
+    return (form(codes, codes.shape[1], means, np.where(scales > 0, scales, 1.0), place) for form in (HostCodes, SharedRows))
+
+
+@pytest.mark.parametrize("imputed", [False, True])
+@pytest.mark.parametrize("exceptions", [0.0, 0.002, 0.02, 0.05, 0.1, 0.3])
+def test_shared_rows_keep_every_code_and_multiply_as_the_codes_do(exceptions, imputed):
+    codes, rng = _cohort(exceptions, imputed), np.random.default_rng(5)
+    today, shared = _both(codes)
+    np.testing.assert_array_equal(shared.codes(np.arange(VARIANTS)), codes)
+    some = rng.permutation(VARIANTS)[:7]
+    np.testing.assert_array_equal(shared.columns(some), today.columns(some))
+    left, right = rng.standard_normal((PEOPLE, 87)), rng.standard_normal((VARIANTS, 87))
+    image, other = np.ones((PEOPLE, 87)), np.ones((PEOPLE, 87))
+    today.accumulate(right, image)
+    shared.accumulate(right, other)
+    for expected, actual in (
+        (today.back(left), shared.back(left)), (today.back_squared(left**2), shared.back_squared(left**2)), (image, other), (today.row_squares(right[:, 0] ** 2), shared.row_squares(right[:, 0] ** 2)),
+    ):
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
+
+
+def test_shared_rows_read_the_variants_they_are_given_in_that_order():
+    codes = _cohort(0.02, True)
+    place = np.random.default_rng(7).permutation(VARIANTS)[:600]
+    today, shared = _both(codes, place)
+    np.testing.assert_array_equal(shared.codes(np.arange(600)), codes[place])
+    left = np.random.default_rng(8).standard_normal((PEOPLE, 5))
+    np.testing.assert_allclose(shared.back(left), today.back(left), rtol=0, atol=1e-10)
+
+
+def test_the_number_of_workers_changes_no_bit():
+    codes, rng, workers = _cohort(0.02, True), np.random.default_rng(9), numba.get_num_threads()
+    left, right = rng.standard_normal((PEOPLE, 23)), rng.standard_normal((VARIANTS, 23))
+
+    def products():
+        _, shared = _both(codes)
+        image = np.zeros((PEOPLE, 23))
+        shared.accumulate(right, image)
+        return shared.back(left), shared.back_squared(left**2), image, shared.row_squares(right[:, 0] ** 2)
+
+    expected = products()
+    try:
+        numba.set_num_threads(1)
+        for actual, value in zip(products(), expected):
+            np.testing.assert_array_equal(actual, value)
+    finally:
+        numba.set_num_threads(workers)
+
+
+@pytest.mark.parametrize("others", [1, 3, 8, 15, 63, 99])
+def test_a_column_has_the_same_bits_alone_and_beside_others(others):
+    rng = np.random.default_rng(11)
+    _, shared = _both(_cohort(0.05, True))
+    left, right = rng.standard_normal((PEOPLE, 1 + others)), rng.standard_normal((VARIANTS, 1 + others))
+    together, image = shared.back(left), np.zeros((PEOPLE, 1 + others))
+    shared.accumulate(right, image)
+    for column in {0, others // 2, others}:
+        alone = np.zeros((PEOPLE, 1))
+        shared.accumulate(right[:, [column]], alone)
+        np.testing.assert_array_equal(shared.back(left[:, [column]])[:, 0], together[:, column])
+        np.testing.assert_array_equal(alone[:, 0], image[:, column])
+
+
+def test_people_who_share_haplotypes_take_little_room():
+    codes = _cohort(0.0, False)
+    _, shared = _both(codes)
+    _, imputed = _both(_cohort(0.01, True))
+    assert shared.bytes < codes.nbytes / 2
+    assert imputed.bytes < shared.bytes + 4 * 0.01 * codes.size

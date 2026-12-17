@@ -13,6 +13,7 @@ from sv_pgs import host_kernels
 from sv_pgs.host_kernels import HostCodes, row_kernel
 from sv_pgs.packed_codes import PackedCodes
 from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_sums
+from sv_pgs.shared_rows import SharedRows
 
 
 def test_kernel_schedule_is_measured_cached_and_restores_worker_mask(monkeypatch):
@@ -85,7 +86,7 @@ def test_parallel_launches_from_several_threads_take_turns():
     """Several threads multiply code blocks at once. Under Numba's workqueue threading layer (macOS, or a Linux host
     without libgomp such as the Batch VM image) two overlapping launches abort the process."""
     rng = np.random.default_rng(0)
-    block, left = _block(rng, 64, 500), rng.standard_normal((500, 3))
+    block, left = _block(rng, 64, 500)[0], rng.standard_normal((500, 3))
     expected = block.back(left)
     failures = []
 
@@ -115,7 +116,7 @@ def _nearest(values, places):
     return np.array([float(Fraction(int(value), 2**places)) for value in values.ravel()]).reshape(values.shape)
 
 
-def _block(rng, variants, samples):
+def _block(rng, variants, samples, form=HostCodes):
     """Rare and common variants of both orientations, and rows at the ends of int8: every code, constant rows of either
     homozygote, one carrier among them, codes alternating between the two ends, and calls with some fractions. They lie scattered
     among other records, taken from wider rows."""
@@ -129,9 +130,12 @@ def _block(rng, variants, samples):
     scales, place = codes.std(axis=1), rng.permutation(variants + 3)[:variants]
     held = rng.integers(-127, 128, (variants + 3, samples + 5), dtype=np.int8)
     held[place, :samples] = codes
+    means, scales = codes.mean(axis=1), np.where(scales > 0, scales, 1.0)
+    if form is SharedRows:
+        return SharedRows(held, samples, means, scales, place), codes
     packed = PackedCodes(variants + 3, samples)
     packed.put(0, held.view(np.uint8) + np.uint8(127), np.arange(samples))
-    return HostCodes(packed, place, codes.mean(axis=1), np.where(scales > 0, scales, 1.0))
+    return HostCodes(packed, place, means, scales), codes
 
 
 def _operand(rng, rows, columns):
@@ -143,6 +147,12 @@ def _operand(rng, rows, columns):
 @pytest.mark.parametrize("shape", [(1, 1), (3, 31), (5, 32), (37, 1001)])
 def test_code_products_equal_exact_integer_arithmetic(monkeypatch, shape, columns, side):
     _assert_products_are_exact(monkeypatch, shape, columns, side)
+
+
+@pytest.mark.parametrize("columns", [0, 1, 2, 3, 4, 5, 21, 70])
+@pytest.mark.parametrize("shape", [(1, 1), (3, 31), (5, 32), (37, 1025)])
+def test_products_of_shared_rows_equal_exact_integer_arithmetic(monkeypatch, shape, columns):
+    _assert_products_are_exact(monkeypatch, shape, columns, None, SharedRows)
 
 
 @pytest.mark.parametrize("side", [256, 512])
@@ -162,7 +172,7 @@ def test_products_of_shared_codes_are_exact(monkeypatch, columns, side):
 def test_a_column_of_shared_codes_products_is_the_same_whichever_stand_beside_it(shape):
     rng = np.random.default_rng(shape)
     variants, samples = shape
-    block = _block(rng, variants, samples)
+    block, _ = _block(rng, variants, samples)
     block.share = True
     left, right = _operand(rng, samples, 40), _operand(rng, variants, 40)
 
@@ -178,13 +188,12 @@ def test_a_column_of_shared_codes_products_is_the_same_whichever_stand_beside_it
             np.testing.assert_array_equal(own, together[:, chosen])
 
 
-def _assert_products_are_exact(monkeypatch, shape, columns, side):
+def _assert_products_are_exact(monkeypatch, shape, columns, side, form=HostCodes):
     if side is not None:
         monkeypatch.setattr(host_kernels, "_block_side", lambda: side)
     rng = np.random.default_rng([columns, *shape])
     variants, samples = shape
-    block = _block(rng, variants, samples)
-    held = block.packed.signed(block.place)
+    block, held = _block(rng, variants, samples, form)
     codes, means, scales = held.astype(object), _exact(block.means), block.scales
     unit = np.finfo(np.float64).eps / 2
     # u and |mean| are at most 254 and 127 a sample; each sum rounds once a term, and a few operations surround it
@@ -218,7 +227,7 @@ def _assert_products_are_exact(monkeypatch, shape, columns, side):
 @pytest.mark.parametrize("columns", [3, 40])
 def test_code_products_scale_exactly_and_agree_with_one_workers(columns):
     rng = np.random.default_rng(columns)
-    block = _block(rng, 70, 4097)
+    block, _ = _block(rng, 70, 4097)
     left, right = rng.standard_normal((4097, columns)), rng.standard_normal((70, columns))
 
     def products(scale):
@@ -242,7 +251,7 @@ def test_code_products_scale_exactly_and_agree_with_one_workers(columns):
 
 def test_operands_of_the_wrong_length_are_refused():
     rng = np.random.default_rng(3)
-    block = _block(rng, 6, 40)
+    block, _ = _block(rng, 6, 40)
     for columns in (2, 9):
         with pytest.raises(ValueError, match="operand"):
             block.back(np.zeros((39, columns)))
