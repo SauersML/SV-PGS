@@ -797,12 +797,7 @@ def relattice(
 def transfer_hyperparameters(
     prior: ScaleMixturePrior, moved: ScaleMixturePrior, hyperparameters: MixtureHyperparameters,
 ) -> MixtureHyperparameters:
-    """Transfer one model to an already constructed relattice of its prior.
-
-    A jointly fitted group's models share the lattice and penalty matrices. Constructing these dense matrices once
-    per model needlessly multiplies their quadratic memory cost; only the transferred coefficients are model-specific.
-    ``moved`` must be the same schema as ``prior`` on the requested new lattice, as constructed by ``relattice``.
-    """
+    """A model's hyperparameters on ``moved``, the same schema as ``prior`` on another lattice, as ``relattice`` constructs it."""
     old_nodes, new_nodes = prior.log_variance_grid, moved.log_variance_grid
     old_basis = prior.coefficient_map[: prior.grid_size, : prior.pooled_size]
     new_basis = moved.coefficient_map[: moved.grid_size, : moved.pooled_size]

@@ -531,97 +531,69 @@ def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkey
 
 
 def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Three traits on two training sets: one fit per training set, with the traits as its columns, gives each model the
-    fit it gets alone, up to the Monte Carlo error of the probes and draws it shares with its group and the start lattice
-    that covers its group's. Whether the outer criterion is met is the engine's own outcome on this store either way, and
-    it flips both ways between a model's fits."""
-
-    store, covariate, model_targets, training, held_out = _three_traits(tmp_path / "store")
+    """Three traits on two training sets: beside the others of its training set each model has the fit it has alone, up to the
+    last digits of the products they share."""
+    store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
+    together = _fit(store, covariate, model_targets, training, tmp_path / "together", 5)
     lines: list[str] = []
     engine_log = scale_mixture_ep.log
     monkeypatch.setattr(scale_mixture_ep, "log", lambda message: (lines.append(message), engine_log(message))[1])
-    together = _fit(store, covariate, model_targets, training, tmp_path / "together", 5)
-    # An inner step from a certified state never stands outside every basin (``fit_hyperparameters``: it is refused
-    # and shortened). Once a polish from a state of error 1.36 took 101 and then 217 units there and came
-    # back to a certified state of error 15.1 five fixed points later.
-    errors: dict[str, float] = {}
-    for line in lines:
-        found = re.search(r"model (\d+) (plan \d+|inner step accepted|joint trial)", line)
-        error = re.search(r"state error ([^\s,()]+)", line)
-        if found is None or error is None:
-            continue
-        model, kind, value = found.group(1), found.group(2), float(error.group(1))
-        if kind == "inner step accepted":
-            assert not (np.isfinite(errors.get(model, np.inf)) and value == np.inf), line
-        if kind != "joint trial" or line.endswith(": accepted"):
-            errors[model] = value
     for model in (1, 4):  # another trait on each training set
+        lines.clear()
         alone = _fit(store, covariate, model_targets[:, [model]], training[:, [model]], tmp_path / f"alone{model}", 5)
         joint, single = together.scoring[model], alone.scoring[0]
         np.testing.assert_array_equal(joint.store_rows, single.store_rows)
         assert joint.posterior_draws.key == single.posterior_draws.key
-        assert np.corrcoef(joint.coefficients, single.coefficients)[0, 1] > 0.99, f"model {model}"
-        rows = held_out[model % 2]
-        scores = [
-            score_genetic(store, ScoringPlan.from_models([scoring]), cpu_budget()).means[rows, 0] for scoring in (joint, single)
-        ]
-        assert np.corrcoef(*scores)[0, 1] > 0.99
-        assert float(np.max(np.abs(scores[0] - scores[1]))) <= 0.25 * float(np.std(scores[1]))
-        np.testing.assert_allclose(together.noise_variance[model], alone.noise_variance[0], rtol=0.05)
+        np.testing.assert_allclose(joint.coefficients, single.coefficients, rtol=0.0, atol=1e-5 * np.std(single.coefficients), err_msg=f"model {model}")
+        np.testing.assert_allclose(together.noise_variance[model], alone.noise_variance[0], rtol=1e-6)
+        assert together.certificate.outer_criterion_met[model] == alone.certificate.outer_criterion_met[0]
+        # An inner step from a certified state never stands outside every basin (``fit_hyperparameters``: it is refused
+        # and shortened). Once a polish from a state of error 1.36 took 101 and then 217 units there and came
+        # back to a certified state of error 15.1 five fixed points later.
+        last = np.inf
+        for line in lines:
+            found, error = re.search(r"model 0 (plan \d+|inner step accepted|joint trial)", line), re.search(r"state error ([^\s,()]+)", line)
+            if found is None or error is None:
+                continue
+            kind, value = found.group(1), float(error.group(1))
+            if kind == "inner step accepted":
+                assert not (np.isfinite(last) and value == np.inf), line
+            if kind != "joint trial" or line.endswith(": accepted"):
+                last = value
 
 
-def test_a_group_with_no_joint_start_is_fitted_model_by_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """A group whose joint fit has no certified start is fitted model by model on the same Stage 0, each once, and its refusals say
-    why. A stub refuses the joint start."""
+@pytest.mark.parametrize("failing", ["start", "search", "refit"])
+def test_a_failure_in_a_group_ends_no_other_models_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, failing: str) -> None:
+    """The second of two traits on the same people has no certified start, or its search for the prior or its refit on a finer lattice
+    raises (stubs). The first has the fit it has alone. The second is failed with its reason, or keeps the fit before the refit."""
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
-    engine = stage2_wiring.fit_empirical_bayes
-    calls: list[int] = []
-    shared: list[object] = []
+    targets, rows = model_targets[:, [0, 2]], training[:, [0, 2]]
+    engine, learn = stage2_wiring.fit_empirical_bayes, full_data_fit._timed_hyperparameters
 
-    def refusing(**arguments):
-        shared.append(arguments["directions"])
-        assert arguments["directions"] is shared[0]  # the cohort's, one for every fit
-        if "starts" not in arguments:  # not continued on a lattice moved for it
-            calls.append(arguments["gaussian"].model_count)
-            if calls[-1] > 1:
-                raise FloatingPointError("a starting point has no certified fixed point (stub)")
+    def stub(stage: str, gaussian) -> None:
+        if stage == failing and np.array_equal(np.asarray(gaussian.targets)[:, 0], targets[rows[:, 1], 1]):
+            raise np.linalg.LinAlgError("the test's stub")
+
+    def fitting(**arguments):
+        stub("refit" if "starts" in arguments else "start", arguments["gaussian"])
         return engine(**arguments)
 
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
-    # Two traits on the first training set: one group.
-    fitted = _fit(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
-    assert calls == [2, 1, 1]
-    for model in range(2):
-        reasons = [reason for reason in fitted.certificate.refusals if reason.startswith(f"model {model}: ")]
-        assert any("joint fit of models 0, 1 had no certified start, so each was fitted on its own" in reason for reason in reasons)
-        assert fitted.scoring[model].store_rows.shape[0] > 0
+    def learning(prior, starts, oracle, *arguments):
+        found = learn(prior, starts, oracle, *arguments)
+        stub("search", oracle.gaussian)
+        return found
 
-
-def test_a_model_with_no_start_costs_the_group_no_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """A stub refuses the joint fit's start and the second model's own: the first model of the group is fitted, and only the
-    second is failed, with both failures in its refusal."""
-    store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
-    engine = stage2_wiring.fit_empirical_bayes
-    joint: list[np.ndarray] = []
-
-    def refusing(**arguments):
-        targets = np.asarray(arguments["gaussian"].targets)
-        if targets.shape[1] > 1:
-            joint.append(targets.copy())
-        if targets.shape[1] > 1 or np.array_equal(targets[:, 0], joint[0][:, 1]):
-            raise FloatingPointError("a starting point has no certified fixed point (stub)")
-        return engine(**arguments)
-
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
-    fitted = _fit(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
-    assert len(joint) == 1
-    assert [scoring.store_rows.shape[0] > 0 for scoring in fitted.scoring] == [True, False]
-    assert not fitted.certificate.outer_criterion_met[1]
-    reasons = [reason for reason in fitted.certificate.refusals if reason.startswith("model 1: ")]
-    assert any("joint fit of models 0, 1 had no certified start" in reason for reason in reasons)
-    assert any("its fit had no certified start" in reason for reason in reasons)
-    first, second = failures(fitted.certificate.refusals, 2)
-    assert not first and "a starting point has no certified fixed point (stub)" in second
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
+    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", learning)
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda prior, *arguments: scale_mixture_ep.LatticeCheck(float(failing == "refit" and prior.grid_size < 80), 0.0, 0.0, 0.5))
+    together = _fit(store, covariate, targets, rows, tmp_path / "together", 5)
+    alone = _fit(store, covariate, targets[:, [0]], rows[:, [0]], tmp_path / "alone", 5)
+    np.testing.assert_allclose(together.scoring[0].coefficients, alone.scoring[0].coefficients, rtol=1e-6, atol=1e-9)
+    reasons = [[reason for reason in together.certificate.refusals if reason.startswith(f"model {model}: ")] for model in range(2)]
+    assert not any("the test's stub" in reason for reason in reasons[0]) and any("the test's stub" in reason for reason in reasons[1])
+    first, failed = failures(together.certificate.refusals, 2)
+    assert not first and bool(failed) == (failing != "refit") == (together.scoring[1].store_rows.size == 0)
+    assert not together.certificate.outer_criterion_met[1]
 
 
 def test_a_fit_that_misses_its_criterion_is_returned_as_it_ended(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
