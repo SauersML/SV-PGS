@@ -364,14 +364,15 @@ def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> N
 
 
 def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``fit_place`` searches by a value and a slope at each place. Over one lattice spacing the values differ by the slopes' integral, to a
-    hundredth of it (Simpson's rule), for both traits, below the best place, near it and above it: a slope of anything but that value climbs another function."""
+    """``fit_place`` searches by a value and a slope at each place, then at each width. Over one lattice spacing the values differ by the slopes'
+    integral, to a hundredth of it (Simpson's rule), for both traits, below the best place, near it and above it, and so do those over half a
+    doubling of the width in the middle of its range: a slope of anything but that value climbs another function."""
     from sv_pgs import scale_mixture_ep as engine
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
-    tolerance, searches = 0.5 / DRAWS, []
+    tolerance, places, widths = 0.5 / DRAWS, [], []
 
-    def three_places(place, lowest, highest, step, _tolerance):
+    def three(searches, place, lowest, highest, step):
         # Both traits' searches run side by side.
         asked = []
         searches.append(asked)
@@ -379,15 +380,16 @@ def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path,
             assert lowest <= at <= highest
             asked.append((at, *(yield at)))
 
-    monkeypatch.setattr(engine, "_uphill", three_places)
+    monkeypatch.setattr(engine, "_uphill", lambda place, lowest, highest, step, _tolerance: three(places, place, lowest, highest, step))
+    monkeypatch.setattr(engine, "_over_range", lambda lowest, highest, step, _tolerance: three(widths, 0.5 * (lowest + highest), lowest, highest, 0.5 * step))
     moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
     for factor in np.exp([-4.0, 0.0, 4.0]):
         engine.fit_place(prior, factor * moments, oracle_of([0, 1]), 1 << 22, tolerance)
     rises = []
-    for (low, before, left), (_place, _value, middle), (high, after, right) in searches:
+    for (low, before, left), (_place, _value, middle), (high, after, right) in places + widths:
         rises.append(after - before)
         assert rises[-1] == pytest.approx((high - low) / 6.0 * (left + 4.0 * middle + right), rel=0.01, abs=2.0 * tolerance)
-    assert len(rises) == 6 and min(rises[:2]) > 20.0 * tolerance and max(rises[-2:]) < -20.0 * tolerance
+    assert len(places) == len(widths) == 6 and min(rises[:2]) > 20.0 * tolerance and max(rises[4:6]) < -20.0 * tolerance
 
 
 def test_each_model_keeps_the_start_whose_search_ended_with_more_evidence(tmp_path: Path) -> None:
