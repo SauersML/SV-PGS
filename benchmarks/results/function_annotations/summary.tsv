@@ -1,0 +1,1199 @@
+scenario	heritability	trained	people	scored	fits	measure	what	seeds	mean	se	predicted	median_seconds	converged	left_out	why	commits
+share	0.05	all	10000	all	all	r2	exact, annotations	32	0.71511	0.020106				0		a173cbb7
+share	0.05	all	10000	all	all	slope	exact, annotations	32	1.0034	0.0096429				0		a173cbb7
+share	0.05	all	10000	all	all	r2_svs	exact, annotations	32	0.93175	0.011663				0		a173cbb7
+share	0.05	all	10000	all	all	r2_small	exact, annotations	32	0.45976	0.023939				0		a173cbb7
+share	0.05	all	10000	all	all	r2	exact, averages	32	0.67792	0.023377				0		a173cbb7
+share	0.05	all	10000	all	all	slope	exact, averages	32	0.99675	0.0090983				0		a173cbb7
+share	0.05	all	10000	all	all	r2_svs	exact, averages	32	0.86368	0.023635				0		a173cbb7
+share	0.05	all	10000	all	all	r2_small	exact, averages	32	0.43005	0.023412				0		a173cbb7
+share	0.05	all	10000	all	all	r2	exact, true prior	32	0.72422	0.019736				0		a173cbb7
+share	0.05	all	10000	all	all	slope	exact, true prior	32	1.0028	0.0095955				0		a173cbb7
+share	0.05	all	10000	all	all	r2_svs	exact, true prior	32	0.9281	0.013954				0		a173cbb7
+share	0.05	all	10000	all	all	r2_small	exact, true prior	32	0.47802	0.023179				0		a173cbb7
+share	0.05	all	10000	all	all	r2	exact, true prior - exact, averages	32	0.046297	0.0051963				0		a173cbb7
+share	0.05	all	10000	all	all	r2 per r2_base	exact, true prior - exact, averages	32	0.068292	0.0095574	0.06			0		a173cbb7
+share	0.05	all	10000	all	all	r2_svs	exact, true prior - exact, averages	32	0.064419	0.013834				0		a173cbb7
+share	0.05	all	10000	all	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.074586	0.017653				0		a173cbb7
+share	0.05	all	10000	all	all	r2_small	exact, true prior - exact, averages	32	0.047975	0.004729				0		a173cbb7
+share	0.05	all	10000	all	all	r2	exact, annotations - exact, averages	32	0.037187	0.0042609				0		a173cbb7
+share	0.05	all	10000	all	all	r2 per r2_base	exact, annotations - exact, averages	32	0.054855	0.0078738	0.04			0		a173cbb7
+share	0.05	all	10000	all	all	r2_svs	exact, annotations - exact, averages	32	0.068069	0.01397				0		a173cbb7
+share	0.05	all	10000	all	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.078812	0.018081				0		a173cbb7
+share	0.05	all	10000	all	all	r2_small	exact, annotations - exact, averages	32	0.029713	0.0035363				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2	exact, annotations	32	0.65525	0.02318				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	slope	exact, annotations	32	1.0071	0.01213				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2_svs	exact, annotations	32	0.92891	0.01395				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2_small	exact, annotations	32	0.38429	0.025137				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2	exact, averages	32	0.61892	0.02633				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	slope	exact, averages	32	0.9956	0.01314				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2_svs	exact, averages	32	0.85979	0.028538				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2_small	exact, averages	32	0.34995	0.024626				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2	exact, true prior	32	0.6645	0.023055				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	slope	exact, true prior	32	1.0035	0.011984				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2_svs	exact, true prior	32	0.92541	0.01548				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2_small	exact, true prior	32	0.40299	0.024553				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2	exact, true prior - exact, averages	32	0.045587	0.0051075				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.073657	0.01065				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.065619	0.018453				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.076319	0.023407				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.053034	0.0058643				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2	exact, annotations - exact, averages	32	0.036331	0.0044099				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.058701	0.0091346				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.069116	0.018374				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.080386	0.023553				0		a173cbb7
+share	0.05	all	10000	AFR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.034337	0.0048036				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2	exact, annotations	32	0.73428	0.018932				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	slope	exact, annotations	32	1.0094	0.010373				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2_svs	exact, annotations	32	0.94324	0.010369				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2_small	exact, annotations	32	0.4962	0.024628				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2	exact, averages	32	0.69947	0.021849				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	slope	exact, averages	32	1.0115	0.0093076				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2_svs	exact, averages	32	0.88483	0.020039				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2_small	exact, averages	32	0.46819	0.023976				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2	exact, true prior	32	0.745	0.018193				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	slope	exact, true prior	32	1.0101	0.010609				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2_svs	exact, true prior	32	0.94078	0.012202				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2_small	exact, true prior	32	0.51576	0.023726				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2	exact, true prior - exact, averages	32	0.045528	0.0052737				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.065089	0.0091536				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.05595	0.011525				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.063232	0.014172				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.047572	0.0054047				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2	exact, annotations - exact, averages	32	0.034803	0.0039905				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.049756	0.0069548				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.058412	0.012051				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.066015	0.014917				0		a173cbb7
+share	0.05	all	10000	AMR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.028006	0.0037325				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2	exact, annotations	32	0.70651	0.021754				0		a173cbb7
+share	0.05	all	10000	EAS	all	slope	exact, annotations	32	1.0077	0.012702				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2_svs	exact, annotations	32	0.92431	0.014391				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2_small	exact, annotations	32	0.48446	0.03057				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2	exact, averages	32	0.66396	0.024278				0		a173cbb7
+share	0.05	all	10000	EAS	all	slope	exact, averages	32	0.98552	0.011771				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2_svs	exact, averages	32	0.82612	0.029588				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2_small	exact, averages	32	0.46178	0.02966				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2	exact, true prior	32	0.72005	0.020848				0		a173cbb7
+share	0.05	all	10000	EAS	all	slope	exact, true prior	32	1.0123	0.012586				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2_svs	exact, true prior	32	0.91781	0.01885				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2_small	exact, true prior	32	0.50879	0.029611				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2	exact, true prior - exact, averages	32	0.056091	0.0074577				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.084479	0.013277				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2_svs	exact, true prior - exact, averages	32	0.091691	0.018951				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.11099	0.025977				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2_small	exact, true prior - exact, averages	32	0.047013	0.0080792				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2	exact, annotations - exact, averages	32	0.042547	0.0055416				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.064081	0.0098365				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2_svs	exact, annotations - exact, averages	32	0.098184	0.018465				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.11885	0.026144				0		a173cbb7
+share	0.05	all	10000	EAS	all	r2_small	exact, annotations - exact, averages	32	0.022675	0.0064318				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2	exact, annotations	32	0.75982	0.018461				0		a173cbb7
+share	0.05	all	10000	EUR	all	slope	exact, annotations	32	1.0021	0.010245				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2_svs	exact, annotations	32	0.93676	0.013116				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2_small	exact, annotations	32	0.53282	0.025284				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2	exact, averages	32	0.72575	0.022057				0		a173cbb7
+share	0.05	all	10000	EUR	all	slope	exact, averages	32	1.0033	0.0096294				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2_svs	exact, averages	32	0.87606	0.022748				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2_small	exact, averages	32	0.50749	0.02441				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2	exact, true prior	32	0.76773	0.018036				0		a173cbb7
+share	0.05	all	10000	EUR	all	slope	exact, true prior	32	1.0029	0.010361				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2_svs	exact, true prior	32	0.93487	0.014915				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2_small	exact, true prior	32	0.54922	0.023951				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2	exact, true prior - exact, averages	32	0.041978	0.0056793				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2 per r2_base	exact, true prior - exact, averages	32	0.057841	0.009222				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2_svs	exact, true prior - exact, averages	32	0.058803	0.014892				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.067122	0.018225				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2_small	exact, true prior - exact, averages	32	0.041734	0.0047999				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2	exact, annotations - exact, averages	32	0.034075	0.0051457				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2 per r2_base	exact, annotations - exact, averages	32	0.046951	0.0081906				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2_svs	exact, annotations - exact, averages	32	0.060694	0.014664				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.06928	0.018149				0		a173cbb7
+share	0.05	all	10000	EUR	all	r2_small	exact, annotations - exact, averages	32	0.025337	0.003826				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2	exact, annotations	32	0.76953	0.020282				0		a173cbb7
+share	0.05	all	10000	SAS	all	slope	exact, annotations	32	0.99307	0.010954				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2_svs	exact, annotations	32	0.93797	0.0099017				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2_small	exact, annotations	32	0.4888	0.02457				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2	exact, averages	32	0.73233	0.02369				0		a173cbb7
+share	0.05	all	10000	SAS	all	slope	exact, averages	32	0.99351	0.010954				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2_svs	exact, averages	32	0.87678	0.019869				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2_small	exact, averages	32	0.46173	0.024013				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2	exact, true prior	32	0.77484	0.020039				0		a173cbb7
+share	0.05	all	10000	SAS	all	slope	exact, true prior	32	0.99213	0.011025				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2_svs	exact, true prior	32	0.93312	0.011784				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2_small	exact, true prior	32	0.5048	0.023473				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2	exact, true prior - exact, averages	32	0.042509	0.0062854				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.058047	0.0099089				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2_svs	exact, true prior - exact, averages	32	0.056337	0.012175				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.064255	0.015067				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2_small	exact, true prior - exact, averages	32	0.043066	0.0058806				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2	exact, annotations - exact, averages	32	0.0372	0.0054946				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.050797	0.0087015				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2_svs	exact, annotations - exact, averages	32	0.061181	0.012753				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.069779	0.015931				0		a173cbb7
+share	0.05	all	10000	SAS	all	r2_small	exact, annotations - exact, averages	32	0.027066	0.0036116				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2	exact, annotations	32	0.67146	0.024366				0		a173cbb7
+share	0.05	EUR	10000	all	all	slope	exact, annotations	32	1.0051	0.012183				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2_svs	exact, annotations	32	0.90987	0.015779				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2_small	exact, annotations	32	0.40017	0.024063				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2	exact, averages	32	0.64606	0.026578				0		a173cbb7
+share	0.05	EUR	10000	all	all	slope	exact, averages	32	1.0156	0.014655				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2_svs	exact, averages	32	0.87064	0.022443				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2_small	exact, averages	32	0.3774	0.024343				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2	exact, true prior	32	0.68167	0.023304				0		a173cbb7
+share	0.05	EUR	10000	all	all	slope	exact, true prior	32	1.0076	0.01156				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2_svs	exact, true prior	32	0.90889	0.016576				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2_small	exact, true prior	32	0.41887	0.023176				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2	exact, true prior - exact, averages	32	0.035612	0.0050834				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2 per r2_base	exact, true prior - exact, averages	32	0.055123	0.0095645				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2_svs	exact, true prior - exact, averages	32	0.038256	0.010528				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.043941	0.012768				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2_small	exact, true prior - exact, averages	32	0.041472	0.0051577				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2	exact, annotations - exact, averages	32	0.0254	0.0035578				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2 per r2_base	exact, annotations - exact, averages	32	0.039315	0.0066715				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2_svs	exact, annotations - exact, averages	32	0.039234	0.010931				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.045064	0.013294				0		a173cbb7
+share	0.05	EUR	10000	all	all	r2_small	exact, annotations - exact, averages	32	0.022769	0.003183				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2	exact, annotations	32	0.57254	0.029289				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	slope	exact, annotations	32	1.0111	0.013042				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, annotations	32	0.89877	0.022262				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, annotations	32	0.27064	0.022481				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2	exact, averages	32	0.55046	0.031479				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	slope	exact, averages	32	1.0237	0.015407				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, averages	32	0.86404	0.026946				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, averages	32	0.24995	0.022406				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2	exact, true prior	32	0.58243	0.028252				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	slope	exact, true prior	32	1.0148	0.012605				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, true prior	32	0.89765	0.022886				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, true prior	32	0.28713	0.021733				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2	exact, true prior - exact, averages	32	0.031972	0.0055706				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.058082	0.012445				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.033616	0.011569				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.038905	0.013887				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.037181	0.0057399				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2	exact, annotations - exact, averages	32	0.022081	0.0039364				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.040114	0.0086779				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.034731	0.011926				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.040196	0.014364				0		a173cbb7
+share	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.020691	0.0037626				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2	exact, annotations	32	0.7241	0.021159				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	slope	exact, annotations	32	1.0048	0.011365				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, annotations	32	0.93851	0.010092				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, annotations	32	0.49026	0.023962				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2	exact, averages	32	0.69781	0.022913				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	slope	exact, averages	32	1.0164	0.013367				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, averages	32	0.9012	0.015803				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, averages	32	0.46578	0.024736				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2	exact, true prior	32	0.73623	0.01967				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	slope	exact, true prior	32	1.0081	0.010658				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, true prior	32	0.93855	0.010957				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, true prior	32	0.51008	0.022748				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2	exact, true prior - exact, averages	32	0.038422	0.0044637				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.055061	0.007855				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.03735	0.0089129				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.041445	0.010365				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.044297	0.0051991				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2	exact, annotations - exact, averages	32	0.026288	0.0029019				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.037671	0.0050358				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.037306	0.0086845				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.041396	0.010157				0		a173cbb7
+share	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.024484	0.0032346				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2	exact, annotations	32	0.63041	0.030217				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	slope	exact, annotations	32	1.0098	0.017489				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2_svs	exact, annotations	32	0.89574	0.025355				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2_small	exact, annotations	32	0.37664	0.03097				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2	exact, averages	32	0.59881	0.032015				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	slope	exact, averages	32	1.0126	0.022107				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2_svs	exact, averages	32	0.82225	0.035396				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2_small	exact, averages	32	0.35672	0.031566				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2	exact, true prior	32	0.6418	0.029568				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	slope	exact, true prior	32	1.012	0.017504				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2_svs	exact, true prior	32	0.89428	0.026628				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2_small	exact, true prior	32	0.40027	0.029631				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2	exact, true prior - exact, averages	32	0.042994	0.0078178				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.071799	0.015031				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2_svs	exact, true prior - exact, averages	32	0.072031	0.0196				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.087602	0.02621				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2_small	exact, true prior - exact, averages	32	0.04355	0.0079354				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2	exact, annotations - exact, averages	32	0.0316	0.0061054				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.052772	0.011529				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2_svs	exact, annotations - exact, averages	32	0.073491	0.020209				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.089377	0.027122				0		a173cbb7
+share	0.05	EUR	10000	EAS	all	r2_small	exact, annotations - exact, averages	32	0.019916	0.0048461				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2	exact, annotations	32	0.78896	0.017493				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	slope	exact, annotations	32	1.005	0.012224				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2_svs	exact, annotations	32	0.94809	0.0087051				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2_small	exact, annotations	32	0.58848	0.022511				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2	exact, averages	32	0.76308	0.019488				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	slope	exact, averages	32	1.0163	0.014497				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2_svs	exact, averages	32	0.90866	0.016647				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2_small	exact, averages	32	0.56252	0.023624				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2	exact, true prior	32	0.79947	0.016501				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	slope	exact, true prior	32	1.0063	0.011656				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2_svs	exact, true prior	32	0.94816	0.0093964				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2_small	exact, true prior	32	0.60726	0.021517				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2	exact, true prior - exact, averages	32	0.036388	0.0044163				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2 per r2_base	exact, true prior - exact, averages	32	0.047685	0.006723				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2_svs	exact, true prior - exact, averages	32	0.039506	0.0091444				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.043478	0.010677				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2_small	exact, true prior - exact, averages	32	0.044741	0.0060506				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2	exact, annotations - exact, averages	32	0.025875	0.0030203				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2 per r2_base	exact, annotations - exact, averages	32	0.033908	0.0046005				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2_svs	exact, annotations - exact, averages	32	0.039434	0.0093779				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.043399	0.010955				0		a173cbb7
+share	0.05	EUR	10000	EUR	all	r2_small	exact, annotations - exact, averages	32	0.025959	0.0033146				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2	exact, annotations	32	0.73458	0.023625				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	slope	exact, annotations	32	0.99727	0.012711				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2_svs	exact, annotations	32	0.90063	0.014607				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2_small	exact, annotations	32	0.45658	0.025335				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2	exact, averages	32	0.70908	0.026344				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	slope	exact, averages	32	1.0106	0.015097				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2_svs	exact, averages	32	0.86788	0.02259				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2_small	exact, averages	32	0.43076	0.02562				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2	exact, true prior	32	0.74327	0.022701				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	slope	exact, true prior	32	0.9992	0.01234				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2_svs	exact, true prior	32	0.89929	0.014923				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2_small	exact, true prior	32	0.47686	0.024624				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2	exact, true prior - exact, averages	32	0.034197	0.0060995				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.048227	0.0098532				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2_svs	exact, true prior - exact, averages	32	0.031412	0.011745				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.036195	0.014108				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2_small	exact, true prior - exact, averages	32	0.046103	0.0062436				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2	exact, annotations - exact, averages	32	0.025503	0.0045013				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.035967	0.0072729				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2_svs	exact, annotations - exact, averages	32	0.032756	0.011575				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.037743	0.013969				0		a173cbb7
+share	0.05	EUR	10000	SAS	all	r2_small	exact, annotations - exact, averages	32	0.025822	0.0045044				0		a173cbb7
+share	0.007	all	99999	all	all	r2	exact, annotations	32	0.75558	0.017821				0		a173cbb7
+share	0.007	all	99999	all	all	slope	exact, annotations	32	0.98957	0.0076291				0		a173cbb7
+share	0.007	all	99999	all	all	r2_svs	exact, annotations	32	0.94408	0.0086556				0		a173cbb7
+share	0.007	all	99999	all	all	r2_small	exact, annotations	32	0.53302	0.021121				0		a173cbb7
+share	0.007	all	99999	all	all	r2	exact, averages	32	0.72511	0.019129				0		a173cbb7
+share	0.007	all	99999	all	all	slope	exact, averages	32	0.98506	0.0068206				0		a173cbb7
+share	0.007	all	99999	all	all	r2_svs	exact, averages	32	0.89649	0.01602				0		a173cbb7
+share	0.007	all	99999	all	all	r2_small	exact, averages	32	0.50597	0.021184				0		a173cbb7
+share	0.007	all	99999	all	all	r2	exact, true prior	32	0.76451	0.017472				0		a173cbb7
+share	0.007	all	99999	all	all	slope	exact, true prior	32	0.99039	0.0078205				0		a173cbb7
+share	0.007	all	99999	all	all	r2_svs	exact, true prior	32	0.94136	0.010286				0		a173cbb7
+share	0.007	all	99999	all	all	r2_small	exact, true prior	32	0.5533	0.020825				0		a173cbb7
+share	0.007	all	99999	all	all	r2	exact, true prior - exact, averages	32	0.039406	0.0041949				0		a173cbb7
+share	0.007	all	99999	all	all	r2 per r2_base	exact, true prior - exact, averages	32	0.054345	0.0066026				0		a173cbb7
+share	0.007	all	99999	all	all	r2_svs	exact, true prior - exact, averages	32	0.044872	0.0074584				0		a173cbb7
+share	0.007	all	99999	all	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.050053	0.0090567				0		a173cbb7
+share	0.007	all	99999	all	all	r2_small	exact, true prior - exact, averages	32	0.047334	0.0058072				0		a173cbb7
+share	0.007	all	99999	all	all	r2	exact, annotations - exact, averages	32	0.030478	0.0033967				0		a173cbb7
+share	0.007	all	99999	all	all	r2 per r2_base	exact, annotations - exact, averages	32	0.042033	0.0052869				0		a173cbb7
+share	0.007	all	99999	all	all	r2_svs	exact, annotations - exact, averages	32	0.047597	0.0084853				0		a173cbb7
+share	0.007	all	99999	all	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.053093	0.010289				0		a173cbb7
+share	0.007	all	99999	all	all	r2_small	exact, annotations - exact, averages	32	0.027053	0.0034846				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2	exact, annotations	32	0.70143	0.021396				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	slope	exact, annotations	32	0.98564	0.01075				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2_svs	exact, annotations	32	0.93594	0.010448				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2_small	exact, annotations	32	0.46645	0.021024				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2	exact, averages	32	0.66726	0.022787				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	slope	exact, averages	32	0.97326	0.010105				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2_svs	exact, averages	32	0.88184	0.019333				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2_small	exact, averages	32	0.43646	0.020192				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2	exact, true prior	32	0.71151	0.021397				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	slope	exact, true prior	32	0.98435	0.011185				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2_svs	exact, true prior	32	0.93165	0.013188				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2_small	exact, true prior	32	0.48797	0.021236				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2	exact, true prior - exact, averages	32	0.04425	0.0054658				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.066316	0.009257				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.049806	0.010295				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.05648	0.012584				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.051516	0.0067431				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2	exact, annotations - exact, averages	32	0.034169	0.0048161				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.051207	0.0080443				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.054094	0.010789				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.061342	0.013389				0		a173cbb7
+share	0.007	all	99999	AFR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.029991	0.0044527				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2	exact, annotations	32	0.76916	0.017817				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	slope	exact, annotations	32	0.99491	0.0078163				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2_svs	exact, annotations	32	0.95333	0.0066323				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2_small	exact, annotations	32	0.56418	0.023219				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2	exact, averages	32	0.74222	0.018731				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	slope	exact, averages	32	0.99838	0.0069169				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2_svs	exact, averages	32	0.91256	0.013338				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2_small	exact, averages	32	0.54038	0.023067				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2	exact, true prior	32	0.77987	0.016687				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	slope	exact, true prior	32	0.99687	0.007811				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2_svs	exact, true prior	32	0.95152	0.0076201				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2_small	exact, true prior	32	0.58545	0.022182				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2	exact, true prior - exact, averages	32	0.037647	0.0046747				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.050722	0.0070515				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.038966	0.0072967				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.042699	0.0085165				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.045062	0.0060024				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2	exact, annotations - exact, averages	32	0.026941	0.0035				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.036297	0.0050971				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.040772	0.0081414				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.044679	0.0094789				0		a173cbb7
+share	0.007	all	99999	AMR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.023794	0.0035054				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2	exact, annotations	32	0.75131	0.019358				0		a173cbb7
+share	0.007	all	99999	EAS	all	slope	exact, annotations	32	0.99919	0.0098177				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2_svs	exact, annotations	32	0.92676	0.015797				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2_small	exact, annotations	32	0.55719	0.028325				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2	exact, averages	32	0.71753	0.020584				0		a173cbb7
+share	0.007	all	99999	EAS	all	slope	exact, averages	32	0.98149	0.010532				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2_svs	exact, averages	32	0.86628	0.027395				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2_small	exact, averages	32	0.52896	0.02828				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2	exact, true prior	32	0.76251	0.019331				0		a173cbb7
+share	0.007	all	99999	EAS	all	slope	exact, true prior	32	1.004	0.0093597				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2_svs	exact, true prior	32	0.9229	0.017892				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2_small	exact, true prior	32	0.5847	0.026768				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2	exact, true prior - exact, averages	32	0.044978	0.0056275				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.062685	0.0086391				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2_svs	exact, true prior - exact, averages	32	0.056622	0.015166				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.065362	0.019013				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2_small	exact, true prior - exact, averages	32	0.055741	0.0095413				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2	exact, annotations - exact, averages	32	0.033784	0.0044432				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.047084	0.0068154				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2_svs	exact, annotations - exact, averages	32	0.060475	0.01547				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.06981	0.019602				0		a173cbb7
+share	0.007	all	99999	EAS	all	r2_small	exact, annotations - exact, averages	32	0.028225	0.0053899				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2	exact, annotations	32	0.79404	0.018084				0		a173cbb7
+share	0.007	all	99999	EUR	all	slope	exact, annotations	32	0.99257	0.0090228				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2_svs	exact, annotations	32	0.95429	0.0074346				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2_small	exact, annotations	32	0.59539	0.025699				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2	exact, averages	32	0.76991	0.018694				0		a173cbb7
+share	0.007	all	99999	EUR	all	slope	exact, averages	32	0.99657	0.009079				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2_svs	exact, averages	32	0.91958	0.013677				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2_small	exact, averages	32	0.57245	0.025355				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2	exact, true prior	32	0.80214	0.017211				0		a173cbb7
+share	0.007	all	99999	EUR	all	slope	exact, true prior	32	0.99437	0.0091447				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2_svs	exact, true prior	32	0.95288	0.0082054				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2_small	exact, true prior	32	0.61217	0.024808				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2	exact, true prior - exact, averages	32	0.032231	0.0042848				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2 per r2_base	exact, true prior - exact, averages	32	0.041864	0.0060764				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2_svs	exact, true prior - exact, averages	32	0.033294	0.0069776				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.036205	0.0080211				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2_small	exact, true prior - exact, averages	32	0.039716	0.0058984				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2	exact, annotations - exact, averages	32	0.024131	0.0034314				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2 per r2_base	exact, annotations - exact, averages	32	0.031343	0.0047092				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2_svs	exact, annotations - exact, averages	32	0.034709	0.0077684				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.037745	0.0089038				0		a173cbb7
+share	0.007	all	99999	EUR	all	r2_small	exact, annotations - exact, averages	32	0.022937	0.0039872				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2	exact, annotations	32	0.81009	0.015631				0		a173cbb7
+share	0.007	all	99999	SAS	all	slope	exact, annotations	32	0.98368	0.0082756				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2_svs	exact, annotations	32	0.95405	0.0081634				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2_small	exact, annotations	32	0.56327	0.022991				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2	exact, averages	32	0.78126	0.017021				0		a173cbb7
+share	0.007	all	99999	SAS	all	slope	exact, averages	32	0.98937	0.008108				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2_svs	exact, averages	32	0.9134	0.013161				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2_small	exact, averages	32	0.53712	0.023072				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2	exact, true prior	32	0.81474	0.015067				0		a173cbb7
+share	0.007	all	99999	SAS	all	slope	exact, true prior	32	0.98362	0.0087445				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2_svs	exact, true prior	32	0.95215	0.0089308				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2_small	exact, true prior	32	0.57877	0.022629				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2	exact, true prior - exact, averages	32	0.033484	0.004856				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.04286	0.0067413				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2_svs	exact, true prior - exact, averages	32	0.038744	0.0071789				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.042417	0.0083253				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2_small	exact, true prior - exact, averages	32	0.041653	0.0075637				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2	exact, annotations - exact, averages	32	0.028837	0.003748				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.036912	0.0052175				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2_svs	exact, annotations - exact, averages	32	0.040647	0.0073326				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.0445	0.008553				0		a173cbb7
+share	0.007	all	99999	SAS	all	r2_small	exact, annotations - exact, averages	32	0.026156	0.0040897				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2	exact, annotations	32	0.86244	0.01702				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	slope	exact, annotations	32	1.0052	0.010968				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2_svs	exact, annotations	32	0.95196	0.0081844				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2_small	exact, annotations	32	0.10328	0.015168				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2	exact, averages	32	0.83024	0.021432				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	slope	exact, averages	32	0.99552	0.011511				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2_svs	exact, averages	32	0.91455	0.013802				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2_small	exact, averages	32	0.092594	0.015306				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2	exact, true prior	32	0.86618	0.016401				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	slope	exact, true prior	32	1.0056	0.011302				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2_svs	exact, true prior	32	0.95277	0.0081509				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2_small	exact, true prior	32	0.11919	0.017382				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2	exact, true prior - exact, averages	32	0.035947	0.006584				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2 per r2_base	exact, true prior - exact, averages	32	0.043297	0.0088397	0.09			0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2_svs	exact, true prior - exact, averages	32	0.038216	0.0077116				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.041786	0.0089536				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2_small	exact, true prior - exact, averages	32	0.026594	0.0058696				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2	exact, annotations - exact, averages	32	0.0322	0.005562				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2 per r2_base	exact, annotations - exact, averages	32	0.038784	0.0075373	0.06			0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2_svs	exact, annotations - exact, averages	32	0.037409	0.007028				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.040905	0.0082185	0.12			0		a173cbb7
+share, SVs tenfold	0.05	all	10000	all	all	r2_small	exact, annotations - exact, averages	32	0.010691	0.0033982				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2	exact, annotations	32	0.83974	0.020256				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	slope	exact, annotations	32	1.0033	0.013024				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2_svs	exact, annotations	32	0.94764	0.01095				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2_small	exact, annotations	32	0.086103	0.013115				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2	exact, averages	32	0.80965	0.02502				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	slope	exact, averages	32	0.98904	0.014588				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2_svs	exact, averages	32	0.90991	0.01766				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2_small	exact, averages	32	0.073541	0.012442				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2	exact, true prior	32	0.84275	0.019772				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	slope	exact, true prior	32	1.004	0.013787				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2_svs	exact, true prior	32	0.9487	0.010528				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2_small	exact, true prior	32	0.098175	0.015098				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2	exact, true prior - exact, averages	32	0.033106	0.0077341				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.04089	0.010462				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.038787	0.010562				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.042628	0.012234				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.024634	0.0068092				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2	exact, annotations - exact, averages	32	0.030091	0.0064714				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.037165	0.008871				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.037728	0.0095253				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.041463	0.01109				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AFR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.012563	0.0033212				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2	exact, annotations	32	0.87001	0.015462				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	slope	exact, annotations	32	1.0112	0.012359				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2_svs	exact, annotations	32	0.9606	0.0070196				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2_small	exact, annotations	32	0.11447	0.015627				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2	exact, averages	32	0.84252	0.019383				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	slope	exact, averages	32	1.0117	0.01183				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2_svs	exact, averages	32	0.9306	0.011626				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2_small	exact, averages	32	0.10213	0.016193				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2	exact, true prior	32	0.87326	0.01525				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	slope	exact, true prior	32	1.0106	0.012638				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2_svs	exact, true prior	32	0.96086	0.0074224				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2_small	exact, true prior	32	0.13025	0.017432				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2	exact, true prior - exact, averages	32	0.030738	0.0059596				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.036483	0.0077117				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.030256	0.0065791				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.032513	0.0073846				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.028122	0.0066674				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2	exact, annotations - exact, averages	32	0.027494	0.0055029				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.032633	0.0071053				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.03	0.0065796				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.032237	0.0073942				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	AMR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.012334	0.0041414				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2	exact, annotations	32	0.82585	0.022972				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	slope	exact, annotations	32	1.0093	0.014385				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2_svs	exact, annotations	32	0.94623	0.010563				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2_small	exact, annotations	32	0.11212	0.018566				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2	exact, averages	32	0.78613	0.028548				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	slope	exact, averages	32	0.98309	0.016516				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2_svs	exact, averages	32	0.89419	0.01811				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2_small	exact, averages	32	0.10709	0.018803				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2	exact, true prior	32	0.8329	0.021726				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	slope	exact, true prior	32	1.0103	0.01314				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2_svs	exact, true prior	32	0.94772	0.010131				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2_small	exact, true prior	32	0.13046	0.021144				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2	exact, true prior - exact, averages	32	0.046775	0.0092296				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.0595	0.013478				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2_svs	exact, true prior - exact, averages	32	0.053528	0.011953				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.059862	0.014353				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2_small	exact, true prior - exact, averages	32	0.023363	0.0067318				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2	exact, annotations - exact, averages	32	0.039725	0.0077147				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.050532	0.011264				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2_svs	exact, annotations - exact, averages	32	0.052041	0.010947				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.058199	0.013211				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EAS	all	r2_small	exact, annotations - exact, averages	32	0.005025	0.0044594				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2	exact, annotations	32	0.87432	0.016211				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	slope	exact, annotations	32	1.0052	0.012349				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2_svs	exact, annotations	32	0.95586	0.0090145				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2_small	exact, annotations	32	0.12314	0.016834				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2	exact, averages	32	0.84769	0.019989				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	slope	exact, averages	32	1.0021	0.0118				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2_svs	exact, averages	32	0.92636	0.012813				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2_small	exact, averages	32	0.11173	0.016953				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2	exact, true prior	32	0.87805	0.01551				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	slope	exact, true prior	32	1.0046	0.012367				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2_svs	exact, true prior	32	0.95654	0.0090931				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2_small	exact, true prior	32	0.13683	0.018111				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2	exact, true prior - exact, averages	32	0.030353	0.0074165				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2 per r2_base	exact, true prior - exact, averages	32	0.035807	0.0093255				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2_svs	exact, true prior - exact, averages	32	0.030181	0.0082881				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.03258	0.0092385				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2_small	exact, true prior - exact, averages	32	0.025094	0.0075398				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2	exact, annotations - exact, averages	32	0.026625	0.0064352				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2 per r2_base	exact, annotations - exact, averages	32	0.031409	0.0080859				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2_svs	exact, annotations - exact, averages	32	0.029494	0.0077143				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.031838	0.0086239				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	EUR	all	r2_small	exact, annotations - exact, averages	32	0.011403	0.0049377				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2	exact, annotations	32	0.89535	0.013152				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	slope	exact, annotations	32	1.006	0.012181				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2_svs	exact, annotations	32	0.95865	0.0063367				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2_small	exact, annotations	32	0.10993	0.017103				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2	exact, averages	32	0.85741	0.018781				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	slope	exact, averages	32	1.0016	0.012399				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2_svs	exact, averages	32	0.91712	0.013114				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2_small	exact, averages	32	0.09935	0.017577				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2	exact, true prior	32	0.89793	0.01287				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	slope	exact, true prior	32	1.0058	0.012348				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2_svs	exact, true prior	32	0.95808	0.0066198				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2_small	exact, true prior	32	0.13087	0.019793				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2	exact, true prior - exact, averages	32	0.040519	0.0079719				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.047257	0.01015				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2_svs	exact, true prior - exact, averages	32	0.040962	0.0086849				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.044664	0.01002				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2_small	exact, true prior - exact, averages	32	0.031525	0.0067801				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2	exact, annotations - exact, averages	32	0.037937	0.007845				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.044246	0.0099292				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2_svs	exact, annotations - exact, averages	32	0.041531	0.0087769				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.045284	0.010138				0		a173cbb7
+share, SVs tenfold	0.05	all	10000	SAS	all	r2_small	exact, annotations - exact, averages	32	0.010578	0.0034104				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2	exact, annotations	32	0.84484	0.01888				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	slope	exact, annotations	32	1.0154	0.013129				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2_svs	exact, annotations	32	0.92853	0.013374				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2_small	exact, annotations	32	0.13452	0.018111				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2	exact, averages	32	0.82381	0.02172				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	slope	exact, averages	32	1.0274	0.015576				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2_svs	exact, averages	32	0.90517	0.016453				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2_small	exact, averages	32	0.12113	0.01833				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2	exact, true prior	32	0.84566	0.018981				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	slope	exact, true prior	32	1.014	0.013127				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2_svs	exact, true prior	32	0.92737	0.013889				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2_small	exact, true prior	32	0.14561	0.020234				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2	exact, true prior - exact, averages	32	0.021853	0.0054379				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2 per r2_base	exact, true prior - exact, averages	32	0.026527	0.0069783				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2_svs	exact, true prior - exact, averages	32	0.0222	0.0069292				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.024526	0.0078464				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2_small	exact, true prior - exact, averages	32	0.024472	0.0066139				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2	exact, annotations - exact, averages	32	0.021031	0.0053222				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2 per r2_base	exact, annotations - exact, averages	32	0.025529	0.0068392				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2_svs	exact, annotations - exact, averages	32	0.023362	0.0068981				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.02581	0.0078552				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	all	all	r2_small	exact, annotations - exact, averages	32	0.013384	0.0042849				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2	exact, annotations	32	0.80829	0.024485				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	slope	exact, annotations	32	1.0179	0.01332				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, annotations	32	0.91407	0.020415				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, annotations	32	0.091822	0.014034				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2	exact, averages	32	0.79328	0.026358				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	slope	exact, averages	32	1.0327	0.014824				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, averages	32	0.89618	0.021879				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, averages	32	0.082934	0.013588				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2	exact, true prior	32	0.80842	0.024655				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	slope	exact, true prior	32	1.0169	0.01334				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, true prior	32	0.91269	0.020945				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, true prior	32	0.098519	0.014738				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2	exact, true prior - exact, averages	32	0.015138	0.00595				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.019082	0.007673				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.016509	0.0077188				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.018422	0.0086694				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.015584	0.0051756				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2	exact, annotations - exact, averages	32	0.015009	0.0055583				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.018921	0.0072117				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.017891	0.0075781				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.019963	0.0085585				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.0088875	0.0030241				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2	exact, annotations	32	0.87367	0.014368				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	slope	exact, annotations	32	1.0133	0.013759				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, annotations	32	0.95876	0.0074377				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, annotations	32	0.16956	0.020433				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2	exact, averages	32	0.85177	0.016985				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	slope	exact, averages	32	1.0265	0.015097				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, averages	32	0.93647	0.010386				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, averages	32	0.15325	0.021262				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2	exact, true prior	32	0.87519	0.014291				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	slope	exact, true prior	32	1.0129	0.013844				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, true prior	32	0.95785	0.0079445				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, true prior	32	0.18389	0.022698				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2	exact, true prior - exact, averages	32	0.023419	0.0043175				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.027494	0.0054366				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.021375	0.0055477				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.022825	0.0060654				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.030644	0.0085664				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2	exact, annotations - exact, averages	32	0.021891	0.0043129				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.0257	0.0053984				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.022281	0.0054041				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.023793	0.0059389				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.016316	0.0056564				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2	exact, annotations	32	0.80635	0.028039				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	slope	exact, annotations	32	1.0118	0.016315				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2_svs	exact, annotations	32	0.92111	0.022143				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2_small	exact, annotations	32	0.11966	0.021488				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2	exact, averages	32	0.76858	0.030872				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	slope	exact, averages	32	1.039	0.031878				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2_svs	exact, averages	32	0.874	0.0253				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2_small	exact, averages	32	0.10759	0.021797				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2	exact, true prior	32	0.80757	0.028154				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	slope	exact, true prior	32	1.0081	0.016556				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2_svs	exact, true prior	32	0.91937	0.022901				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2_small	exact, true prior	32	0.13015	0.024374				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2	exact, true prior - exact, averages	32	0.038994	0.008315				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.050735	0.011834				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2_svs	exact, true prior - exact, averages	32	0.045375	0.010019				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.051917	0.012142				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2_small	exact, true prior - exact, averages	32	0.022556	0.0070464				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2	exact, annotations - exact, averages	32	0.037778	0.0081366				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.049153	0.0116				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2_svs	exact, annotations - exact, averages	32	0.047109	0.010305				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.053901	0.012584				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EAS	all	r2_small	exact, annotations - exact, averages	32	0.012069	0.005235				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2	exact, annotations	32	0.89665	0.011978				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	slope	exact, annotations	32	1.0171	0.013551				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2_svs	exact, annotations	32	0.97071	0.0051894				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2_small	exact, annotations	32	0.20639	0.022627				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2	exact, averages	32	0.87532	0.014834				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	slope	exact, averages	32	1.0269	0.015981				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2_svs	exact, averages	32	0.94754	0.0098936				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2_small	exact, averages	32	0.18674	0.023248				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2	exact, true prior	32	0.89783	0.011786				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	slope	exact, true prior	32	1.0159	0.013407				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2_svs	exact, true prior	32	0.96986	0.0054455				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2_small	exact, true prior	32	0.21809	0.02474				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2	exact, true prior - exact, averages	32	0.022509	0.0043003				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2 per r2_base	exact, true prior - exact, averages	32	0.025716	0.0052326				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2_svs	exact, true prior - exact, averages	32	0.022322	0.0057696				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.023558	0.0062712				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2_small	exact, true prior - exact, averages	32	0.031353	0.0098043				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2	exact, annotations - exact, averages	32	0.021328	0.0043539				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2 per r2_base	exact, annotations - exact, averages	32	0.024366	0.0052585				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2_svs	exact, annotations - exact, averages	32	0.023169	0.005729				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.024451	0.0062446				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	EUR	all	r2_small	exact, annotations - exact, averages	32	0.01965	0.0067566				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2	exact, annotations	32	0.86013	0.017204				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	slope	exact, annotations	32	1.0139	0.013307				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2_svs	exact, annotations	32	0.91571	0.012896				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2_small	exact, annotations	32	0.14882	0.019723				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2	exact, averages	32	0.83988	0.021447				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	slope	exact, averages	32	1.0243	0.013974				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2_svs	exact, averages	32	0.8944	0.018196				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2_small	exact, averages	32	0.13285	0.019942				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2	exact, true prior	32	0.86109	0.017269				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	slope	exact, true prior	32	1.0127	0.013379				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2_svs	exact, true prior	32	0.9148	0.013042				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2_small	exact, true prior	32	0.16458	0.022911				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2	exact, true prior - exact, averages	32	0.021206	0.0072056				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.025249	0.0089483				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2_svs	exact, true prior - exact, averages	32	0.020403	0.0086948				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.022812	0.0099789				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2_small	exact, true prior - exact, averages	32	0.031731	0.008918				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2	exact, annotations - exact, averages	32	0.020244	0.0072679				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.024103	0.0090049				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2_svs	exact, annotations - exact, averages	32	0.021312	0.0086354				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.023829	0.0099362				0		a173cbb7
+share, SVs tenfold	0.05	EUR	10000	SAS	all	r2_small	exact, annotations - exact, averages	32	0.015969	0.0052899				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2	exact, annotations	32	0.87718	0.013741				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	slope	exact, annotations	32	0.99332	0.0083125				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2_svs	exact, annotations	32	0.96369	0.0049972				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2_small	exact, annotations	32	0.14502	0.018123				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2	exact, averages	32	0.85337	0.015866				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	slope	exact, averages	32	0.98395	0.0086622				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2_svs	exact, averages	32	0.93719	0.0080744				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2_small	exact, averages	32	0.13038	0.017518				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2	exact, true prior	32	0.87951	0.013695				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	slope	exact, true prior	32	0.99213	0.0080468				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2_svs	exact, true prior	32	0.96387	0.0052721				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2_small	exact, true prior	32	0.16174	0.019901				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2	exact, true prior - exact, averages	32	0.026141	0.0034074				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2 per r2_base	exact, true prior - exact, averages	32	0.030632	0.0044067				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2_svs	exact, true prior - exact, averages	32	0.026678	0.0038652				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.028466	0.0043278				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2_small	exact, true prior - exact, averages	32	0.031363	0.0048504				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2	exact, annotations - exact, averages	32	0.023809	0.0030523				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2 per r2_base	exact, annotations - exact, averages	32	0.0279	0.0039758				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2_svs	exact, annotations - exact, averages	32	0.0265	0.0039163				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.028276	0.0043892				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	all	all	r2_small	exact, annotations - exact, averages	32	0.014641	0.0041599				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2	exact, annotations	32	0.85335	0.017049				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	slope	exact, annotations	32	0.98786	0.0096942				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2_svs	exact, annotations	32	0.95815	0.0063674				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2_small	exact, annotations	32	0.12389	0.014169				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2	exact, averages	32	0.82862	0.019306				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	slope	exact, averages	32	0.97393	0.010293				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2_svs	exact, averages	32	0.93009	0.010307				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2_small	exact, averages	32	0.10453	0.012878				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2	exact, true prior	32	0.85627	0.017052				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	slope	exact, true prior	32	0.9873	0.0098659				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2_svs	exact, true prior	32	0.95839	0.0069336				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2_small	exact, true prior	32	0.13767	0.015622				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2	exact, true prior - exact, averages	32	0.027653	0.0050532				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.033373	0.0065409				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.028297	0.0056905				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.030424	0.0063673				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.033144	0.0047969				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2	exact, annotations - exact, averages	32	0.024731	0.0043129				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.029846	0.0056376				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.028056	0.0051985				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.030165	0.0058675				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AFR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.019359	0.0047109				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2	exact, annotations	32	0.88113	0.013188				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	slope	exact, annotations	32	0.99941	0.0091923				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2_svs	exact, annotations	32	0.96873	0.0043757				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2_small	exact, annotations	32	0.16439	0.021467				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2	exact, averages	32	0.86087	0.015201				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	slope	exact, averages	32	0.99758	0.0088563				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2_svs	exact, averages	32	0.94684	0.0070911				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2_small	exact, averages	32	0.15213	0.02126				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2	exact, true prior	32	0.88398	0.012848				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	slope	exact, true prior	32	0.99882	0.0090007				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2_svs	exact, true prior	32	0.96932	0.0044853				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2_small	exact, true prior	32	0.18004	0.022897				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2	exact, true prior - exact, averages	32	0.023116	0.0033314				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.026852	0.0042318				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.022484	0.0036961				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.023747	0.0040481				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.027912	0.005883				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2	exact, annotations - exact, averages	32	0.020266	0.0028157				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.023541	0.0035906				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.021897	0.0037016				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.023126	0.0040529				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	AMR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.012262	0.004792				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2	exact, annotations	32	0.83975	0.019811				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	slope	exact, annotations	32	0.99589	0.01219				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2_svs	exact, annotations	32	0.95233	0.0087969				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2_small	exact, annotations	32	0.14437	0.020741				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2	exact, averages	32	0.80609	0.02456				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	slope	exact, averages	32	0.96227	0.013802				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2_svs	exact, averages	32	0.91124	0.016776				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2_small	exact, averages	32	0.1365	0.020138				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2	exact, true prior	32	0.84384	0.019797				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	slope	exact, true prior	32	0.99387	0.011896				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2_svs	exact, true prior	32	0.95324	0.0087827				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2_small	exact, true prior	32	0.1687	0.022503				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2	exact, true prior - exact, averages	32	0.03775	0.0076602				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.046831	0.01053				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2_svs	exact, true prior - exact, averages	32	0.041997	0.010677				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.046088	0.012423				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2_small	exact, true prior - exact, averages	32	0.032203	0.0077631				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2	exact, annotations - exact, averages	32	0.033659	0.0069088				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.041756	0.0095342				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2_svs	exact, annotations - exact, averages	32	0.041087	0.010064				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.04509	0.011747				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EAS	all	r2_small	exact, annotations - exact, averages	32	0.0078687	0.0049792				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2	exact, annotations	32	0.89107	0.012433				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	slope	exact, annotations	32	0.99808	0.0084429				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2_svs	exact, annotations	32	0.96957	0.0047922				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2_small	exact, annotations	32	0.17661	0.022012				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2	exact, averages	32	0.87515	0.013882				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	slope	exact, averages	32	0.9946	0.0093402				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2_svs	exact, averages	32	0.952	0.0069247				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2_small	exact, averages	32	0.16369	0.021658				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2	exact, true prior	32	0.89358	0.01216				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	slope	exact, true prior	32	0.99652	0.0082303				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2_svs	exact, true prior	32	0.97018	0.0048502				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2_small	exact, true prior	32	0.1921	0.023426				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2	exact, true prior - exact, averages	32	0.018431	0.0030905				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2 per r2_base	exact, true prior - exact, averages	32	0.021061	0.0037445				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2_svs	exact, true prior - exact, averages	32	0.018175	0.0034961				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.019091	0.0037734				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2_small	exact, true prior - exact, averages	32	0.028406	0.0073446				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2	exact, annotations - exact, averages	32	0.015919	0.0027618				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2 per r2_base	exact, annotations - exact, averages	32	0.01819	0.0033297				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2_svs	exact, annotations - exact, averages	32	0.017569	0.0036162				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.018455	0.0038958				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	EUR	all	r2_small	exact, annotations - exact, averages	32	0.012916	0.0057243				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2	exact, annotations	32	0.90974	0.011109				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	slope	exact, annotations	32	0.99271	0.0088508				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2_svs	exact, annotations	32	0.97067	0.0047335				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2_small	exact, annotations	32	0.15091	0.020229				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2	exact, averages	32	0.88503	0.013271				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	slope	exact, averages	32	0.99364	0.0087144				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2_svs	exact, averages	32	0.94479	0.007857				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2_small	exact, averages	32	0.13634	0.020047				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2	exact, true prior	32	0.91011	0.011129				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	slope	exact, true prior	32	0.99074	0.0083203				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2_svs	exact, true prior	32	0.96965	0.005128				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2_small	exact, true prior	32	0.16988	0.022903				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2	exact, true prior - exact, averages	32	0.025084	0.0042989				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.028343	0.0051267				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2_svs	exact, true prior - exact, averages	32	0.024859	0.0046183				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.026312	0.0050571				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2_small	exact, true prior - exact, averages	32	0.033537	0.0064442				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2	exact, annotations - exact, averages	32	0.024712	0.0044291				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.027923	0.0052657				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2_svs	exact, annotations - exact, averages	32	0.025872	0.0048248				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.027384	0.0052911				0		a173cbb7
+share, SVs tenfold	0.007	all	99999	SAS	all	r2_small	exact, annotations - exact, averages	32	0.014566	0.0044469				0		a173cbb7
+size	0.05	all	10000	all	all	r2	exact, annotations	32	0.78617	0.017856				0		a173cbb7
+size	0.05	all	10000	all	all	slope	exact, annotations	32	1.0097	0.010042				0		a173cbb7
+size	0.05	all	10000	all	all	r2_svs	exact, annotations	32	0.94914	0.010826				0		a173cbb7
+size	0.05	all	10000	all	all	r2_small	exact, annotations	32	0.54079	0.034916				0		a173cbb7
+size	0.05	all	10000	all	all	r2	exact, averages	32	0.75677	0.020389				0		a173cbb7
+size	0.05	all	10000	all	all	slope	exact, averages	32	1.017	0.014115				0		a173cbb7
+size	0.05	all	10000	all	all	r2_svs	exact, averages	32	0.90217	0.018234				0		a173cbb7
+size	0.05	all	10000	all	all	r2_small	exact, averages	32	0.51337	0.034363				0		a173cbb7
+size	0.05	all	10000	all	all	r2	exact, true prior	32	0.79615	0.018371				0		a173cbb7
+size	0.05	all	10000	all	all	slope	exact, true prior	32	1.0066	0.0090242				0		a173cbb7
+size	0.05	all	10000	all	all	r2_svs	exact, true prior	32	0.94957	0.010836				0		a173cbb7
+size	0.05	all	10000	all	all	r2_small	exact, true prior	32	0.56527	0.033263				0		a173cbb7
+size	0.05	all	10000	all	all	r2	exact, true prior - exact, averages	32	0.039372	0.0049868				0		a173cbb7
+size	0.05	all	10000	all	all	r2 per r2_base	exact, true prior - exact, averages	32	0.052026	0.0073889				0		a173cbb7
+size	0.05	all	10000	all	all	r2_svs	exact, true prior - exact, averages	32	0.047394	0.011164				0		a173cbb7
+size	0.05	all	10000	all	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.052533	0.013203				0		a173cbb7
+size	0.05	all	10000	all	all	r2_small	exact, true prior - exact, averages	32	0.051897	0.0083801				0		a173cbb7
+size	0.05	all	10000	all	all	r2	exact, annotations - exact, averages	32	0.029391	0.0044959				0		a173cbb7
+size	0.05	all	10000	all	all	r2 per r2_base	exact, annotations - exact, averages	32	0.038837	0.0066396				0		a173cbb7
+size	0.05	all	10000	all	all	r2_svs	exact, annotations - exact, averages	32	0.046969	0.010647				0		a173cbb7
+size	0.05	all	10000	all	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.052062	0.012644				0		a173cbb7
+size	0.05	all	10000	all	all	r2_small	exact, annotations - exact, averages	32	0.027416	0.0058455				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2	exact, annotations	32	0.73392	0.021992				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	slope	exact, annotations	32	1.013	0.012962				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2_svs	exact, annotations	32	0.95657	0.0094327				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2_small	exact, annotations	32	0.47368	0.039825				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2	exact, averages	32	0.70499	0.024851				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	slope	exact, averages	32	1.019	0.017466				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2_svs	exact, averages	32	0.90564	0.020859				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2_small	exact, averages	32	0.44781	0.03912				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2	exact, true prior	32	0.74434	0.023017				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	slope	exact, true prior	32	1.004	0.011253				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2_svs	exact, true prior	32	0.95732	0.0099591				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2_small	exact, true prior	32	0.49738	0.038975				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2	exact, true prior - exact, averages	32	0.039344	0.0062449				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.055807	0.0097938				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.051672	0.016124				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.057055	0.018779				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.049566	0.0074097				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2	exact, annotations - exact, averages	32	0.028922	0.0053714				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.041024	0.0085315				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.050925	0.014709				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.056231	0.017267				0		a173cbb7
+size	0.05	all	10000	AFR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.025866	0.005067				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2	exact, annotations	32	0.80333	0.016323				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	slope	exact, annotations	32	1.0098	0.01126				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2_svs	exact, annotations	32	0.96031	0.0087014				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2_small	exact, annotations	32	0.56221	0.033127				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2	exact, averages	32	0.77974	0.017887				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	slope	exact, averages	32	1.0193	0.013901				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2_svs	exact, averages	32	0.91954	0.015373				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2_small	exact, averages	32	0.53938	0.033051				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2	exact, true prior	32	0.81262	0.016345				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	slope	exact, true prior	32	1.0079	0.010422				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2_svs	exact, true prior	32	0.95967	0.0088586				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2_small	exact, true prior	32	0.58259	0.03233				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2	exact, true prior - exact, averages	32	0.032884	0.0041771				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.042174	0.0058632				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.040125	0.0092837				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.043636	0.010681				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.043209	0.0094131				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2	exact, annotations - exact, averages	32	0.023597	0.0035076				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.030263	0.0048848				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.040769	0.010268				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.044336	0.011739				0		a173cbb7
+size	0.05	all	10000	AMR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.022831	0.0065616				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2	exact, annotations	32	0.78297	0.02223				0		a173cbb7
+size	0.05	all	10000	EAS	all	slope	exact, annotations	32	1.012	0.01425				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2_svs	exact, annotations	32	0.94458	0.01719				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2_small	exact, annotations	32	0.54018	0.041677				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2	exact, averages	32	0.75875	0.02314				0		a173cbb7
+size	0.05	all	10000	EAS	all	slope	exact, averages	32	1.0161	0.020789				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2_svs	exact, averages	32	0.8926	0.022959				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2_small	exact, averages	32	0.52719	0.042351				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2	exact, true prior	32	0.79882	0.02104				0		a173cbb7
+size	0.05	all	10000	EAS	all	slope	exact, true prior	32	1.0202	0.015408				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2_svs	exact, true prior	32	0.94539	0.018352				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2_small	exact, true prior	32	0.56801	0.039608				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2	exact, true prior - exact, averages	32	0.040066	0.0067942				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.052805	0.0097338				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2_svs	exact, true prior - exact, averages	32	0.052791	0.017113				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.059143	0.019989				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2_small	exact, true prior - exact, averages	32	0.040825	0.010501				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2	exact, annotations - exact, averages	32	0.024216	0.0050205				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.031915	0.0069364				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2_svs	exact, annotations - exact, averages	32	0.051975	0.015166				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.058229	0.017894				0		a173cbb7
+size	0.05	all	10000	EAS	all	r2_small	exact, annotations - exact, averages	32	0.012997	0.0043014				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2	exact, annotations	32	0.81694	0.0171				0		a173cbb7
+size	0.05	all	10000	EUR	all	slope	exact, annotations	32	1.0072	0.011579				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2_svs	exact, annotations	32	0.95339	0.011509				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2_small	exact, annotations	32	0.58323	0.034215				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2	exact, averages	32	0.79297	0.018924				0		a173cbb7
+size	0.05	all	10000	EUR	all	slope	exact, averages	32	1.0125	0.013406				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2_svs	exact, averages	32	0.91187	0.018231				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2_small	exact, averages	32	0.56327	0.032897				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2	exact, true prior	32	0.82695	0.016673				0		a173cbb7
+size	0.05	all	10000	EUR	all	slope	exact, true prior	32	1.0062	0.01159				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2_svs	exact, true prior	32	0.9533	0.011193				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2_small	exact, true prior	32	0.6043	0.033382				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2	exact, true prior - exact, averages	32	0.033978	0.0048809				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2 per r2_base	exact, true prior - exact, averages	32	0.042849	0.0067719				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2_svs	exact, true prior - exact, averages	32	0.041437	0.011355				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.045443	0.013129				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2_small	exact, true prior - exact, averages	32	0.041022	0.0096226				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2	exact, annotations - exact, averages	32	0.023969	0.004447				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2 per r2_base	exact, annotations - exact, averages	32	0.030226	0.005996				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2_svs	exact, annotations - exact, averages	32	0.041522	0.011555				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.045535	0.013337				0		a173cbb7
+size	0.05	all	10000	EUR	all	r2_small	exact, annotations - exact, averages	32	0.019956	0.0079656				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2	exact, annotations	32	0.82733	0.016656				0		a173cbb7
+size	0.05	all	10000	SAS	all	slope	exact, annotations	32	1.0036	0.011303				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2_svs	exact, annotations	32	0.94198	0.013717				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2_small	exact, annotations	32	0.55584	0.037279				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2	exact, averages	32	0.78998	0.021074				0		a173cbb7
+size	0.05	all	10000	SAS	all	slope	exact, averages	32	1.01	0.012946				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2_svs	exact, averages	32	0.8956	0.019834				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2_small	exact, averages	32	0.52478	0.035816				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2	exact, true prior	32	0.83387	0.01739				0		a173cbb7
+size	0.05	all	10000	SAS	all	slope	exact, true prior	32	1.001	0.0099122				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2_svs	exact, true prior	32	0.94196	0.013616				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2_small	exact, true prior	32	0.57712	0.037269				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2	exact, true prior - exact, averages	32	0.043891	0.008824				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.055559	0.012052				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2_svs	exact, true prior - exact, averages	32	0.046356	0.011467				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.05176	0.013627				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2_small	exact, true prior - exact, averages	32	0.052344	0.013825				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2	exact, annotations - exact, averages	32	0.037353	0.0083354				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.047284	0.011384				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2_svs	exact, annotations - exact, averages	32	0.046378	0.011395				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.051784	0.013541				0		a173cbb7
+size	0.05	all	10000	SAS	all	r2_small	exact, annotations - exact, averages	32	0.031063	0.010461				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2	exact, annotations	32	0.72358	0.024169				0		a173cbb7
+size	0.05	EUR	10000	all	all	slope	exact, annotations	32	1.0266	0.01272				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2_svs	exact, annotations	32	0.9217	0.011599				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2_small	exact, annotations	32	0.449	0.039037				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2	exact, averages	32	0.70226	0.02422				0		a173cbb7
+size	0.05	EUR	10000	all	all	slope	exact, averages	32	1.0438	0.017339				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2_svs	exact, averages	32	0.88765	0.019439				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2_small	exact, averages	32	0.42915	0.035763				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2	exact, true prior	32	0.72951	0.023766				0		a173cbb7
+size	0.05	EUR	10000	all	all	slope	exact, true prior	32	1.0248	0.013874				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2_svs	exact, true prior	32	0.92134	0.011705				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2_small	exact, true prior	32	0.46098	0.038987				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2	exact, true prior - exact, averages	32	0.02725	0.0056761				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2 per r2_base	exact, true prior - exact, averages	32	0.038803	0.0084526				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2_svs	exact, true prior - exact, averages	32	0.033688	0.011391				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.037951	0.013419				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2_small	exact, true prior - exact, averages	32	0.031834	0.0079866				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2	exact, annotations - exact, averages	32	0.021316	0.0057251				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2 per r2_base	exact, annotations - exact, averages	32	0.030353	0.0083536				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2_svs	exact, annotations - exact, averages	32	0.034047	0.01116				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.038356	0.01318				0		a173cbb7
+size	0.05	EUR	10000	all	all	r2_small	exact, annotations - exact, averages	32	0.019853	0.0074372				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2	exact, annotations	32	0.61928	0.032099				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	slope	exact, annotations	32	1.0304	0.013249				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, annotations	32	0.91981	0.01801				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, annotations	32	0.31413	0.039562				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2	exact, averages	32	0.59376	0.030876				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	slope	exact, averages	32	1.0517	0.019438				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, averages	32	0.88548	0.02365				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, averages	32	0.29259	0.033611				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2	exact, true prior	32	0.62219	0.031895				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	slope	exact, true prior	32	1.0231	0.015109				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, true prior	32	0.91956	0.018123				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, true prior	32	0.31933	0.039643				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2	exact, true prior - exact, averages	32	0.028431	0.011225				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.047883	0.019258				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.034081	0.01307				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.038489	0.015313				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.026737	0.011967				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2	exact, annotations - exact, averages	32	0.025519	0.011413				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.042978	0.019483				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.034328	0.01276				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.038768	0.014983				0		a173cbb7
+size	0.05	EUR	10000	AFR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.021544	0.011909				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2	exact, annotations	32	0.78384	0.019417				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	slope	exact, annotations	32	1.0246	0.013598				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, annotations	32	0.95346	0.0089852				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, annotations	32	0.53415	0.035763				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2	exact, averages	32	0.76448	0.019178				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	slope	exact, averages	32	1.041	0.017999				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, averages	32	0.92237	0.014803				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, averages	32	0.51501	0.033713				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2	exact, true prior	32	0.79208	0.018385				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	slope	exact, true prior	32	1.0237	0.014353				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, true prior	32	0.95301	0.0092975				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, true prior	32	0.54934	0.035909				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2	exact, true prior - exact, averages	32	0.027603	0.0046794				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.036107	0.0064432				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.030641	0.010193				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.033219	0.011416				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.034328	0.0072682				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2	exact, annotations - exact, averages	32	0.019366	0.0048934				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.025332	0.0064801				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.031087	0.010057				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.033704	0.011286				0		a173cbb7
+size	0.05	EUR	10000	AMR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.019141	0.0065657				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2	exact, annotations	32	0.72098	0.029732				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	slope	exact, annotations	32	1.0477	0.019207				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2_svs	exact, annotations	32	0.92396	0.018643				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2_small	exact, annotations	32	0.44654	0.046323				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2	exact, averages	32	0.69838	0.031431				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	slope	exact, averages	32	1.0574	0.025718				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2_svs	exact, averages	32	0.87219	0.028861				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2_small	exact, averages	32	0.43541	0.047007				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2	exact, true prior	32	0.72793	0.02947				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	slope	exact, true prior	32	1.0501	0.020473				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2_svs	exact, true prior	32	0.92323	0.018836				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2_small	exact, true prior	32	0.45802	0.04686				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2	exact, true prior - exact, averages	32	0.029541	0.0074949				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.042299	0.011517				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2_svs	exact, true prior - exact, averages	32	0.051034	0.018034				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.058513	0.021996				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2_small	exact, true prior - exact, averages	32	0.022613	0.0064994				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2	exact, annotations - exact, averages	32	0.0226	0.0067805				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.03236	0.010253				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2_svs	exact, annotations - exact, averages	32	0.051766	0.018061				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.059351	0.022063				0		a173cbb7
+size	0.05	EUR	10000	EAS	all	r2_small	exact, annotations - exact, averages	32	0.011131	0.0047651				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2	exact, annotations	32	0.84757	0.01528				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	slope	exact, annotations	32	1.0204	0.012585				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2_svs	exact, annotations	32	0.96742	0.0063362				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2_small	exact, annotations	32	0.6338	0.035157				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2	exact, averages	32	0.83088	0.015495				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	slope	exact, averages	32	1.0363	0.016481				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2_svs	exact, averages	32	0.93753	0.013428				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2_small	exact, averages	32	0.61741	0.034792				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2	exact, true prior	32	0.85701	0.014167				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	slope	exact, true prior	32	1.0205	0.013629				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2_svs	exact, true prior	32	0.96725	0.0064507				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2_small	exact, true prior	32	0.65522	0.034568				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2	exact, true prior - exact, averages	32	0.026134	0.0040388				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2 per r2_base	exact, true prior - exact, averages	32	0.031454	0.0051426				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2_svs	exact, true prior - exact, averages	32	0.029713	0.0098044				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.031692	0.010795				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2_small	exact, true prior - exact, averages	32	0.037813	0.0081419				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2	exact, annotations - exact, averages	32	0.016697	0.0037462				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2 per r2_base	exact, annotations - exact, averages	32	0.020096	0.0045774				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2_svs	exact, annotations - exact, averages	32	0.029884	0.0096171				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.031875	0.010604				0		a173cbb7
+size	0.05	EUR	10000	EUR	all	r2_small	exact, annotations - exact, averages	32	0.016388	0.0059777				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2	exact, annotations	32	0.77838	0.025077				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	slope	exact, annotations	32	1.0169	0.012833				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2_svs	exact, annotations	32	0.88885	0.020468				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2_small	exact, annotations	32	0.51037	0.0432				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2	exact, averages	32	0.76043	0.026188				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	slope	exact, averages	32	1.0368	0.016197				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2_svs	exact, averages	32	0.85979	0.027872				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2_small	exact, averages	32	0.49364	0.041191				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2	exact, true prior	32	0.78467	0.025155				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	slope	exact, true prior	32	1.0201	0.012516				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2_svs	exact, true prior	32	0.88848	0.020436				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2_small	exact, true prior	32	0.527	0.042993				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2	exact, true prior - exact, averages	32	0.024237	0.0047275				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.031873	0.0066149				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2_svs	exact, true prior - exact, averages	32	0.028691	0.011999				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.033369	0.014615				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2_small	exact, true prior - exact, averages	32	0.033353	0.008236				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2	exact, annotations - exact, averages	32	0.017947	0.0040173				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.023601	0.0056009				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2_svs	exact, annotations - exact, averages	32	0.029056	0.011634				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.033794	0.014215				0		a173cbb7
+size	0.05	EUR	10000	SAS	all	r2_small	exact, annotations - exact, averages	32	0.016728	0.0066822				0		a173cbb7
+size	0.007	all	99999	all	all	r2	exact, annotations	32	0.81398	0.015623				0		a173cbb7
+size	0.007	all	99999	all	all	slope	exact, annotations	32	0.99961	0.0076592				0		a173cbb7
+size	0.007	all	99999	all	all	r2_svs	exact, annotations	32	0.96303	0.0063536				0		a173cbb7
+size	0.007	all	99999	all	all	r2_small	exact, annotations	32	0.59757	0.030556				0		a173cbb7
+size	0.007	all	99999	all	all	r2	exact, averages	32	0.79061	0.017102				0		a173cbb7
+size	0.007	all	99999	all	all	slope	exact, averages	32	1.0037	0.0098712				0		a173cbb7
+size	0.007	all	99999	all	all	r2_svs	exact, averages	32	0.92956	0.012363				0		a173cbb7
+size	0.007	all	99999	all	all	r2_small	exact, averages	32	0.57338	0.030767				0		a173cbb7
+size	0.007	all	99999	all	all	r2	exact, true prior	32	0.82589	0.015393				0		a173cbb7
+size	0.007	all	99999	all	all	slope	exact, true prior	32	1.0006	0.0069107				0		a173cbb7
+size	0.007	all	99999	all	all	r2_svs	exact, true prior	32	0.96339	0.006296				0		a173cbb7
+size	0.007	all	99999	all	all	r2_small	exact, true prior	32	0.62887	0.027867				0		a173cbb7
+size	0.007	all	99999	all	all	r2	exact, true prior - exact, averages	32	0.035275	0.0033377				0		a173cbb7
+size	0.007	all	99999	all	all	r2 per r2_base	exact, true prior - exact, averages	32	0.044617	0.0048449				0		a173cbb7
+size	0.007	all	99999	all	all	r2_svs	exact, true prior - exact, averages	32	0.033837	0.0082454				0		a173cbb7
+size	0.007	all	99999	all	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.036402	0.0092562				0		a173cbb7
+size	0.007	all	99999	all	all	r2_small	exact, true prior - exact, averages	32	0.055481	0.005792				0		a173cbb7
+size	0.007	all	99999	all	all	r2	exact, annotations - exact, averages	32	0.023372	0.0029745				0		a173cbb7
+size	0.007	all	99999	all	all	r2 per r2_base	exact, annotations - exact, averages	32	0.029562	0.004149				0		a173cbb7
+size	0.007	all	99999	all	all	r2_svs	exact, annotations - exact, averages	32	0.033472	0.0083735				0		a173cbb7
+size	0.007	all	99999	all	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.036008	0.0093827				0		a173cbb7
+size	0.007	all	99999	all	all	r2_small	exact, annotations - exact, averages	32	0.024184	0.0037207				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2	exact, annotations	32	0.77332	0.019384				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	slope	exact, annotations	32	0.99892	0.011635				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2_svs	exact, annotations	32	0.96581	0.0065464				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2_small	exact, annotations	32	0.55141	0.034552				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2	exact, averages	32	0.74866	0.021188				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	slope	exact, averages	32	0.99984	0.01304				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2_svs	exact, averages	32	0.92694	0.014067				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2_small	exact, averages	32	0.52757	0.034383				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2	exact, true prior	32	0.78725	0.019541				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	slope	exact, true prior	32	0.99583	0.010839				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2_svs	exact, true prior	32	0.96716	0.0062995				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2_small	exact, true prior	32	0.58178	0.033678				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2	exact, true prior - exact, averages	32	0.038588	0.0043774				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.051542	0.0066374				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.040222	0.010899				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.043392	0.012295				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.054212	0.0061255				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2	exact, annotations - exact, averages	32	0.024653	0.0036823				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.03293	0.0054815				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.038869	0.010256				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.041932	0.011583				0		a173cbb7
+size	0.007	all	99999	AFR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.023847	0.004243				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2	exact, annotations	32	0.82893	0.013849				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	slope	exact, annotations	32	1.0048	0.0087417				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2_svs	exact, annotations	32	0.97173	0.0041352				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2_small	exact, annotations	32	0.61411	0.029682				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2	exact, averages	32	0.81057	0.014453				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	slope	exact, averages	32	1.01	0.010165				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2_svs	exact, averages	32	0.94522	0.010515				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2_small	exact, averages	32	0.59314	0.030263				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2	exact, true prior	32	0.84037	0.013172				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	slope	exact, true prior	32	1.0051	0.007565				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2_svs	exact, true prior	32	0.97201	0.004161				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2_small	exact, true prior	32	0.64285	0.027965				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2	exact, true prior - exact, averages	32	0.029806	0.0025967				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2 per r2_base	exact, true prior - exact, averages	32	0.036772	0.0036087				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2_svs	exact, true prior - exact, averages	32	0.026791	0.0082072				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.028343	0.0089338				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2_small	exact, true prior - exact, averages	32	0.049709	0.0050355				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2	exact, annotations - exact, averages	32	0.018366	0.002528				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2 per r2_base	exact, annotations - exact, averages	32	0.022658	0.0032645				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2_svs	exact, annotations - exact, averages	32	0.026516	0.0083445				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.028052	0.0090734				0		a173cbb7
+size	0.007	all	99999	AMR_admixed	all	r2_small	exact, annotations - exact, averages	32	0.020969	0.0036291				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2	exact, annotations	32	0.79832	0.021624				0		a173cbb7
+size	0.007	all	99999	EAS	all	slope	exact, annotations	32	1.0007	0.010685				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2_svs	exact, annotations	32	0.94828	0.011094				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2_small	exact, annotations	32	0.57786	0.040408				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2	exact, averages	32	0.77725	0.023497				0		a173cbb7
+size	0.007	all	99999	EAS	all	slope	exact, averages	32	0.99456	0.014815				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2_svs	exact, averages	32	0.90629	0.022403				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2_small	exact, averages	32	0.56571	0.040025				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2	exact, true prior	32	0.81432	0.01894				0		a173cbb7
+size	0.007	all	99999	EAS	all	slope	exact, true prior	32	1.0133	0.012711				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2_svs	exact, true prior	32	0.94546	0.011815				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2_small	exact, true prior	32	0.60929	0.03675				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2	exact, true prior - exact, averages	32	0.037078	0.0074472				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.047704	0.010582				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2_svs	exact, true prior - exact, averages	32	0.039166	0.016104				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.043215	0.018456				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2_small	exact, true prior - exact, averages	32	0.043588	0.0089034				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2	exact, annotations - exact, averages	32	0.021078	0.0048609				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.027119	0.0066536				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2_svs	exact, annotations - exact, averages	32	0.041988	0.017334				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.046329	0.019863				0		a173cbb7
+size	0.007	all	99999	EAS	all	r2_small	exact, annotations - exact, averages	32	0.01215	0.0044315				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2	exact, annotations	32	0.84161	0.014403				0		a173cbb7
+size	0.007	all	99999	EUR	all	slope	exact, annotations	32	1.002	0.0079936				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2_svs	exact, annotations	32	0.97495	0.0038088				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2_small	exact, annotations	32	0.61757	0.032876				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2	exact, averages	32	0.82565	0.014758				0		a173cbb7
+size	0.007	all	99999	EUR	all	slope	exact, averages	32	1.0061	0.0092471				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2_svs	exact, averages	32	0.95422	0.0096713				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2_small	exact, averages	32	0.59913	0.032441				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2	exact, true prior	32	0.85295	0.013413				0		a173cbb7
+size	0.007	all	99999	EUR	all	slope	exact, true prior	32	1.0021	0.0074302				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2_svs	exact, true prior	32	0.97492	0.0038803				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2_small	exact, true prior	32	0.64618	0.02958				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2	exact, true prior - exact, averages	32	0.0273	0.0028397				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2 per r2_base	exact, true prior - exact, averages	32	0.033065	0.0037921				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2_svs	exact, true prior - exact, averages	32	0.020706	0.0073932				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.0217	0.0079118				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2_small	exact, true prior - exact, averages	32	0.047044	0.0051561				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2	exact, annotations - exact, averages	32	0.015959	0.0027711				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2 per r2_base	exact, annotations - exact, averages	32	0.019329	0.0034415				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2_svs	exact, annotations - exact, averages	32	0.020734	0.0075718				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.021729	0.008097				0		a173cbb7
+size	0.007	all	99999	EUR	all	r2_small	exact, annotations - exact, averages	32	0.018438	0.0045141				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2	exact, annotations	32	0.84813	0.014493				0		a173cbb7
+size	0.007	all	99999	SAS	all	slope	exact, annotations	32	0.99519	0.0094528				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2_svs	exact, annotations	32	0.95636	0.012333				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2_small	exact, annotations	32	0.59248	0.035679				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2	exact, averages	32	0.81937	0.016618				0		a173cbb7
+size	0.007	all	99999	SAS	all	slope	exact, averages	32	1.0058	0.012288				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2_svs	exact, averages	32	0.92196	0.016303				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2_small	exact, averages	32	0.56534	0.035367				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2	exact, true prior	32	0.85557	0.014475				0		a173cbb7
+size	0.007	all	99999	SAS	all	slope	exact, true prior	32	0.99814	0.0088411				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2_svs	exact, true prior	32	0.95673	0.011934				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2_small	exact, true prior	32	0.62243	0.032401				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2	exact, true prior - exact, averages	32	0.036209	0.0058319				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2 per r2_base	exact, true prior - exact, averages	32	0.044192	0.0076014				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2_svs	exact, true prior - exact, averages	32	0.034762	0.0077966				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2_svs per r2_svs_base	exact, true prior - exact, averages	32	0.037705	0.0089265				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2_small	exact, true prior - exact, averages	32	0.057088	0.0098923				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2	exact, annotations - exact, averages	32	0.028769	0.0054327				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2 per r2_base	exact, annotations - exact, averages	32	0.035111	0.0070127				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2_svs	exact, annotations - exact, averages	32	0.034397	0.0078394				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.037308	0.0089438				0		a173cbb7
+size	0.007	all	99999	SAS	all	r2_small	exact, annotations - exact, averages	32	0.027138	0.0074781				0		a173cbb7
+share	0.05	all	10000	all	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0			0.02				not measured	
+share	0.05	all	10000	all	all	r2	every weight tried, useless - every weight tried, none	0			-0.0005				not measured	
+share, 200 cases	0.05	all	10000	all	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0			0.0				not measured	
+share, 1000 cases	0.05	all	10000	all	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0			0.01				not measured	
+share, 5000 cases	0.05	all	10000	all	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0			0.02				not measured	
+share	0.05	all	10000	all	all	r2 per r2_base	every weight tried, three annotations - every weight tried, none	0			0.015				not measured	
+share	0.05	all	10000	all	all	r2 per r2_base	every weight tried, class of SVs - every weight tried, none	0			0.04				not measured	
+share	0.05	all	10000	all	all	r2 per r2_base	every weight tried, three annotations and class of SVs - every weight tried, three annotations	0			0.03				not measured	
+share	0.05	all	10000	all	all	r2 per r2_base	density by length, none - main, none	0			0.025				not measured	
+share	0.05	all	10000	all	all	r2 per r2_base	density by length, three annotations - main, three annotations	0			0.02				not measured	
