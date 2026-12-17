@@ -110,6 +110,14 @@ def test_people_in_several_stretches_are_added_in_one_order():
     np.testing.assert_allclose(found, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
     np.testing.assert_allclose(shared.back(left, left.sum(axis=0)), expected, rtol=0, atol=1e-12 * np.abs(expected).max())
     np.testing.assert_array_equal(shared.back(left[:, 65:67]), found[:, 65:67])
+    right, image, two, dense_image = rng.standard_normal((950, 70)), np.zeros((17_000, 70)), np.zeros((17_000, 2)), np.zeros((17_000, 70))
+    shared.accumulate(right, image)
+    shared.accumulate(right[:, 65:67], two)
+    dense.accumulate(right, dense_image)
+    np.testing.assert_allclose(image, dense_image, rtol=0, atol=1e-12 * np.abs(dense_image).max())
+    np.testing.assert_array_equal(two, image[:, 65:67])
+    turns, _room = shared._turns(shared._tiles(70), int(shared._part.ahead[-1]), image.size)
+    assert len(turns) > 1  # so the columns went in turns
     try:
         for threads in range(1, workers):
             numba.set_num_threads(threads)
