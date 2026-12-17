@@ -61,7 +61,7 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None):
 
 def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_ones(tmp_path: Path) -> None:
     _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    moments = moment_starts(statistics, prior)
+    moments = moment_starts(statistics, [prior])
     start = initial_hyperparameters(prior, moments[0].mean_variance)
     oracle = _FullDataMeanField(gaussian, statistics, [prior], DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
     (point,) = oracle([start])

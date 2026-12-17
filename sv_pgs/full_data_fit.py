@@ -70,9 +70,13 @@ from sv_pgs.scale_mixture_ep import (
     derived_lattice,
     fit_hyperparameters,
     fit_place,
+    fit_slope,
     initial_hyperparameters,
     embed_hyperparameters,
     on_lattice,
+    scale_mixture_prior,
+    AnnotationGroup,
+    FREQUENCY_SLOPE,
     without_annotations,
     log_scale,
     moment_start,
@@ -112,9 +116,9 @@ def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64A
     return tuple(np.split(np.argsort(block, kind="stable"), np.cumsum(np.bincount(block, minlength=len(blocks)))[:-1]))
 
 
-def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, rows: I64Array | None = None) -> list[MomentStart]:
+def moment_starts(statistics: GenotypeSufficientStatistics, priors: Sequence[ScaleMixturePrior], rows: I64Array | None = None) -> list[MomentStart]:
     """Each target's EB start (``scale_mixture_ep.moment_start``) from Stage 0's statistics, with u_j = e^(o_j) the
-    start's relative prior variances. y'y after the covariates comes from the target and covariate Grams; ||X'y||^2
+    relative prior variances its own of ``priors`` starts from. y'y after the covariates comes from the target and covariate Grams; ||X'y||^2
     from the projected scores; tr G, sum_j u_j G_jj, sum_j u_j ||G e_j||^2 and ||G||_F^2 from the projected Grams,
     within each block and with its neighbours (the LD Stage 0 keeps; farther pairs enter as zero, which only moves
     the start). The Gram sums are Stage 0's (``LdGramStore.square_columns`` and its kin): each block's float32 Gram
@@ -128,8 +132,9 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     ld = statistics.ld
     # A group's prior variance is its members' sum (tie_members): u_g = sum_j u_j.
     ties = TieGroups.from_tie_map(statistics.tie_map)
-    weights = np.zeros(ties.group_count)
-    np.add.at(weights, ties.group, np.exp(prior.log_variance_offset))
+    weights = np.zeros((len(priors), ties.group_count))
+    for own, prior in zip(weights, priors):
+        np.add.at(own, ties.group, np.exp(prior.log_variance_offset))
     covariate_count = statistics.covariate_rank
     fitted = statistics.covariate_target.T @ statistics.covariate_gram_pseudo_inverse @ statistics.covariate_target
     target_square = np.diag(statistics.target_gram) - np.diag(fitted)
@@ -138,7 +143,7 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     column_square, near = np.zeros(ties.group_count), np.zeros(ties.group_count)
     gram_trace = 0.0
     gram_square = 0.0
-    weighted_diagonal = 0.0
+    weighted_diagonal = [0.0] * len(priors)
     stored_diagonal = (np.asarray(ld.ld_diagonal(), dtype=np.float64) * statistics.sample_count).astype(np.float32).astype(np.float64)
     previous_columns, previous_trace = None, 0.0
     for block_index in range(ld.block_count):
@@ -149,7 +154,8 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
         block_trace = float(diagonal.sum())
         gram_trace += block_trace
         near[columns] += block_trace
-        weighted_diagonal += float(weights[columns] @ diagonal)
+        for target, own in enumerate(weights):
+            weighted_diagonal[target] += float(own[columns] @ diagonal)
         column_square[columns] += ld.square_columns(block_index)
         gram_square += ld.square_sum(block_index)
         if ld.has_adjacent(block_index):
@@ -159,15 +165,14 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
             near[previous_columns] += block_trace
             near[columns] += previous_trace
         previous_columns, previous_trace = columns, block_trace
-    weighted_square = float(weights @ column_square)
     spread = stored_diagonal * near / statistics.sample_count
 
     def start(target: int, count: int) -> MomentStart:
         share = count / statistics.sample_count
         return moment_start(
             target_square=float(target_square[target]), residual_dimension=float(count - covariate_count), score_square=float(score_square[target]),
-            gram_trace=share * gram_trace, weighted_diagonal=share * weighted_diagonal,
-            weighted_square=share * share * weighted_square + share * (1.0 - share) * float(weights @ spread),
+            gram_trace=share * gram_trace, weighted_diagonal=share * weighted_diagonal[target],
+            weighted_square=share * share * float(weights[target] @ column_square) + share * (1.0 - share) * float(weights[target] @ spread),
             gram_square=share * share * gram_square + share * (1.0 - share) * float(spread.sum()),
         )
 
@@ -184,6 +189,14 @@ def moments_on_log_odds(moment: MomentStart, sites: BernoulliSites) -> MomentSta
     prevalence = training_prevalence(sites.labels[sites.training])
     genetic = min(moment.heritability / (prevalence * (1.0 - prevalence)), np.pi**2 / 3.0)
     return replace(moment, genetic_variance=genetic, noise=1.0, mean_variance=moment.mean_variance * genetic / moment.genetic_variance)
+
+
+def _starts(
+    statistics: GenotypeSufficientStatistics, priors: Sequence[ScaleMixturePrior], rows: I64Array, sites: Sequence[BernoulliSites | None],
+) -> list[MomentStart]:
+    """``moment_starts``, a yes/no trait's on its log odds."""
+    moments = moment_starts(statistics, priors, rows)
+    return [moment if entry is None else moments_on_log_odds(moment, entry) for moment, entry in zip(moments, sites, strict=True)]
 
 
 def covariate_residual_variance(targets: F64Array, training: F64Array, covariates: F64Array) -> F64Array:
@@ -1775,6 +1788,46 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
     return fits
 
 
+def frequency_slopes(
+    *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, log_genotype_variance: F64Array, start_noise: F64Array,
+    highest: float, draw_count: int, working_bytes: int, seed: int, sites: Sequence[BernoulliSites | None],
+) -> F64Array:
+    """Each model's slope of an effect's log prior variance per allele over log Var(genotype), learned with one variance for every effect
+    (``scale_mixture_ep.fit_slope``): the measure its empirical Bayes starts from. ``offsets`` are one variance per allele's.
+
+    The full search can move from one variance per allele to a slope only by releasing a penalty weight, a step it often has no certified
+    evidence for, and in strong LD the densities learned first then hold effects of the wrong records. The slope learned here is a number of the
+    start: it frees no weight, and the annotated prior's frequency function is over it.
+
+    With one variance for every effect the classes are one, so this prior has one class and log Var(genotype) as its only annotation."""
+    count, tolerance = gaussian.model_count, 0.5 / draw_count
+    shift = FREQUENCY_SLOPE[0] * log_genotype_variance
+    measure = offsets + shift - shift.max()
+    lattices = [
+        stage0_lattice(statistics, target, float(start_noise[target]), measure, tolerance, highest, int(gaussian.training_counts[target])) for target in range(count)
+    ]
+    nodes, floor, top = lattices[0]
+    shared = scale_mixture_prior(
+        class_index=np.zeros(measure.shape[0], dtype=np.int64), log_variance_offset=measure, annotation_design=log_genotype_variance[:, None],
+        annotation_groups=(AnnotationGroup(columns=np.zeros(1, dtype=np.int64), penalty=np.zeros((1, 1))),), nodes=nodes, floor=floor, top=top,
+    )
+    priors = [on_lattice(shared, *lattice) for lattice in lattices]
+    moments = _starts(statistics, priors, gaussian.training_counts, sites)
+    noise = np.array([1.0 if entry is not None else moment.noise for entry, moment in zip(sites, moments)])
+    oracle = _FullDataMeanField(gaussian, statistics, priors, draw_count, working_bytes, seed, noise, sites=list(sites))
+    oracle.pass_allowance = np.full(count, EB_PASSES, dtype=np.int64)
+    timed = TimedOracle(oracle)
+    try:
+        with device_scope(gaussian.array_module):
+            slopes = FREQUENCY_SLOPE[0] + np.array(fit_slope(priors, [moment.mean_variance for moment in moments], timed, working_bytes, tolerance))
+        log("frequency slope: the prior variance of an allele's effect starts from Var(genotype) to the power " + ", ".join(f"{slope:.3f}" for slope in slopes))
+        return slopes
+    finally:
+        timed.close()
+        # The fit's oracle forms its own.
+        oracle._panel_grams.clear()
+
+
 def fit_full_data(**problem: Any) -> FullDataFit:
     """``fit_empirical_bayes`` and every model's mode search."""
     return fit_empirical_bayes(**problem).search(range(problem["gaussian"].model_count))
@@ -1826,10 +1879,9 @@ def fit_empirical_bayes(
     # solve's iterations grow with the prior signal per sample, which a start at the lattice centre puts far past it.
     if statistics.target_gram.shape[0] != gaussian.model_count:
         raise ValueError("Stage 0's targets must be the models, in order")
-    moments = moment_starts(statistics, priors[0], gaussian.training_counts)
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
+    moments = _starts(statistics, priors, gaussian.training_counts, model_sites)
     binary = np.array([entry is not None for entry in model_sites])
-    moments = [moment if entry is None else moments_on_log_odds(moment, entry) for moment, entry in zip(moments, model_sites)]
     # ``band``: the Gram-space route (``_GramMeanField``: the band's sweeps, the far field refined from the samples).
     gram_route = band is not None
     if gram_route and binary.any():
@@ -1925,7 +1977,10 @@ def fit_empirical_bayes(
         bases = list(priors)
         if annotated:
             plain = without_annotations(priors[0])
-            bases = [on_lattice(plain, prior.log_variance_grid, prior.kernel_floor, prior.kernel_top) for prior in priors]
+            bases = [
+                replace(on_lattice(plain, prior.log_variance_grid, prior.kernel_floor, prior.kernel_top), log_variance_offset=prior.log_variance_offset)
+                for prior in priors
+            ]
         own = [initial_hyperparameters(base, moment.mean_variance) for base, moment in zip(bases, moments, strict=True)]
         if binary.any():
             # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
@@ -2083,16 +2138,14 @@ def _searched_fit(
 
 
 def _ridge_mean(
-    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, moments: Sequence[MomentStart], draw_count: int,
+    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, priors: Sequence[ScaleMixturePrior], moments: Sequence[MomentStart], draw_count: int,
     noise: F64Array | None = None,
 ) -> F64Array:
-    """The members' posterior means under the prior's Gaussian member, beta_j ~ N(0, v u_j) with v ``moment_starts``' mean variance: one column of conjugate
+    """The members' posterior means under each prior's Gaussian member, beta_j ~ N(0, v u_j) with v ``moment_starts``' mean variance: one column of conjugate
     gradients per model, D Xt' (I + Xt D Xt')^-1 y, off by at most 1 / sqrt(``draw_count``) in the posterior precision's norm. Tied members split their
     group's mean by their prior variances. ``noise`` replaces the moment start's (a binary model's known 1)."""
     ties = TieGroups.from_tie_map(statistics.tie_map)
-    offsets = np.exp(np.asarray(prior.log_variance_offset, dtype=np.float64))
-    variances = np.array([float(moment.mean_variance) for moment in moments])
-    precision = 1.0 / (offsets[:, None] * variances[None, :])
+    precision = np.column_stack([1.0 / (np.exp(prior.log_variance_offset) * float(moment.mean_variance)) for prior, moment in zip(priors, moments)])
     shift = np.zeros_like(precision)
     xp, columns = gaussian.array_module, len(moments)
     group_variance = xp.asarray(1.0 / group_sites(ties, precision, shift)[0])
@@ -2254,7 +2307,7 @@ def _mode_mixture(
         ridge = type(main)(
             gaussian, statistics, priors, draw_count, working_bytes, seed, main.noise.copy(), **main._siblings,
             start_mean=_ridge_mean(
-                gaussian, statistics, priors[0], moments, draw_count,
+                gaussian, statistics, priors, moments, draw_count,
                 np.where([model_sites is not None for model_sites in main.sites], 1.0, [float(moment.noise) for moment in moments]),
             ),
             sites=list(main.sites),
