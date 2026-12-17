@@ -314,7 +314,7 @@ _STEP_CACHE: contextvars.ContextVar[dict | None] = contextvars.ContextVar("step_
 # than threading it through every caller.
 _DEVICE: contextvars.ContextVar[ModuleType] = contextvars.ContextVar("device", default=np)
 
-# The passes a plan has left and those it was given (``PLAN_PASSES`` at most), as a list; None outside a plan of the outer loop.
+# The passes a plan has left (``PLAN_PASSES``), as a list of one number; None outside a plan of the outer loop.
 _PASSES_LEFT: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar("passes_left", default=None)
 
 
@@ -762,7 +762,7 @@ def _host_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Ca
 
 
 class PlanTooLong(Exception):
-    """A model's plan spent the passes it was given and has no new fixed point. No numerical error, so nothing in a plan that goes on
+    """A model's plans took ``PLAN_PASSES`` passes with no new fixed point. No numerical error, so nothing in a plan that goes on
     after one of those, with another start or a shorter step, goes on after this."""
 
 
@@ -771,9 +771,9 @@ def _spend_pass() -> None:
     if left is not None:
         left[0] -= 1
         if left[0] < 0:
-            raise PlanTooLong(f"its plan took {left[1]} passes over the records")
+            raise PlanTooLong(f"its plan took {PLAN_PASSES} passes over the records (``PLAN_PASSES``)")
         if left[0] % (PLAN_PASSES // 10) == 0:
-            log(f"eb plan: {left[1] - left[0]:,} of at most {left[1]:,} passes over the records")
+            log(f"eb plan: {PLAN_PASSES - left[0]:,} of at most {PLAN_PASSES:,} passes over the records")
 
 
 @recorded

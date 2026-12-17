@@ -154,18 +154,18 @@ def fixed_points(oracle, hyperparameters: list[MixtureHyperparameters]) -> np.nd
     return np.array(oracle.elbo, dtype=np.float64)
 
 
-def given_prior(prior, starts, oracle, _working_bytes, tolerance, _passes, _courses) -> list[OuterFit]:
+def given_prior(prior, starts, oracle, _working_bytes, tolerance, _courses) -> list[OuterFit]:
     fixed_points(oracle, list(starts))
     return [settled(start, tolerance) for start in starts]
 
 
-def best_gaussian(moments, prior, starts, oracle, working_bytes, tolerance, _passes, _courses) -> list[OuterFit]:
+def best_gaussian(moments, prior, starts, oracle, working_bytes, tolerance, _courses) -> list[OuterFit]:
     """Each model's one Gaussian variance at the ELBO's maximum over the lattice, by golden sections, all models at once.
     The search begins below ``moments``, the log variances of the engine's moment estimates, and goes above only where the
     ELBO still rises: at a variance far too large one mean-field solve takes hundreds of sweeps.
     A start that is a density already is kept."""
     if any(np.any(start.coefficients) for start in starts):
-        return given_prior(prior, starts, oracle, working_bytes, tolerance, _passes, _courses)
+        return given_prior(prior, starts, oracle, working_bytes, tolerance, _courses)
     nodes = np.asarray(prior.log_variance_grid)
 
     def at(level: np.ndarray) -> list[MixtureHyperparameters]:

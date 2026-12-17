@@ -83,11 +83,6 @@ EB_PASSES = 3_000
 """The most sweeps one model's empirical Bayes may use over a fit's stages. The outer loop's own stopping rule bounds no
 work; past this the model is refused every new trial and returns its best state, uncertified. A solve gets what is left of them."""
 
-SAMPLED_PASSES = 3_000
-"""The most passes over the records that one search for the prior of a trait whose posterior is sampled may take, all its plans together. The trials
-of the penalty weights can go round at a place where nothing is left to gain; past this the search ends there, uncertified, and the
-posterior is sampled at that prior."""
-
 SOLVE_PASSES = EB_PASSES
 """The most sweeps of a solve that no allowance ends: a stage's first one, and the one that puts the oracle back at the state a fit returns."""
 
@@ -2092,11 +2087,10 @@ def _timed(search: Callable[..., Any], prior: ScaleMixturePrior, starts: Sequenc
 
 
 def _timed_hyperparameters(
-    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], oracle: Callable, working_bytes: int, tolerance: float, passes: Sequence[int | None],
-    courses: Sequence[Course],
+    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], oracle: Callable, working_bytes: int, tolerance: float, courses: Sequence[Course],
 ) -> list:
     """``fit_hyperparameters``, timed."""
-    return _timed(fit_hyperparameters, prior, starts, oracle, working_bytes, tolerance, courses, passes)
+    return _timed(fit_hyperparameters, prior, starts, oracle, working_bytes, tolerance, courses)
 
 
 def _with_courses(search: Callable[..., Any], courses: Sequence[Course], tell: Callable[[Sequence[Course]], None], *given: Any) -> Any:
@@ -2213,8 +2207,6 @@ def fit_empirical_bayes(
     moments = moment_starts(own_statistics, prior.log_variance_offset if places is None else places.offsets, gaussian.training_counts)
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
     binary = np.array([entry is not None for entry in model_sites])
-    # The models whose posterior is sampled at their prior (``posterior_chains``); the others' solutions are averaged.
-    sampling = ~binary & (device is np)
     moments = [moment if entry is None else moments_on_log_odds(moment, entry) for moment, entry in zip(moments, model_sites)]
     # Each model's sweeps left for its empirical Bayes over this fit's stages (``EB_PASSES``), and whether a stage spent
     # them.
@@ -2280,7 +2272,6 @@ def fit_empirical_bayes(
             with device_scope(device), gaussian.source.apart():
                 fits = gaussian.source.elsewhere(
                     _with_courses, _timed_hyperparameters, courses, heard, model_prior, starts, oracle, working_bytes, 0.5 / draw_count,
-                    [SAMPLED_PASSES if sampled else None for sampled in sampling],
                 )
                 return ended(model_prior, oracle.restore_best(fits, 0.5 / draw_count))
         except (FloatingPointError, np.linalg.LinAlgError) as error:
@@ -2346,6 +2337,7 @@ def fit_empirical_bayes(
     def search(models: Sequence[int]) -> FullDataFit:
         started, read = time.perf_counter(), gaussian.count.passes
         posteriors: list[Posterior | None] = [None] * gaussian.model_count
+        sampling = ~binary & (gaussian.array_module is np)
         averaged, measured, without = [model for model in models if not sampling[model]], [model for model in models if sampling[model]], []
         for model in measured:
             draws = _filed((prior.variant_count, draw_count), np.float32, folder)
