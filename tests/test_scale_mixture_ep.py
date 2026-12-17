@@ -950,7 +950,8 @@ def test_the_profiled_determinant_and_its_slopes_hold_for_weights_far_apart(infi
         error = float(abs(Decimal(found.log_determinant) - exact))
         print(f"error {error:.2g}, bound {found.rounding:.2g}")
         assert error <= found.rounding < 1e-4
-        slopes = -unit.shares(view, np.eye(unit.rows.shape[1]) - found.penalized_weight)
+        slopes = -unit.shares(view, found.data_share)
+        np.testing.assert_allclose(found.data_share, np.eye(unit.rows.shape[1]) - found.penalized_weight, atol=1e-8)
         for position in range(len(weights)):
             step = np.where(np.arange(len(weights)) == position, 2.0**-10, 0.0)
             measured = float(reference(weights + step) - reference(weights - step)) / 2.0**-9
