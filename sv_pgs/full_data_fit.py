@@ -8,8 +8,8 @@ groups from there. The first start from each trait's residual variance split int
 Haseman-Elston moments (``moment_starts``), so the genetic variance never starts above the phenotypic. A stage that ends with
 less evidence than a start without penalty is taken back to that start (``restore_best``): between no effect and a weak signal the evidence has
 a valley, which a richer prior's steps can cross downwards but not back. Its ``search`` then averages over the fixed points that coordinate
-ascent has at the fitted prior (``_mode_mixture``), each place of the genome with weights of its own (``place_weights``). A yes/no trait's evidence often can't
-tell the learned prior from one variance for every effect, so its average goes over both and over each one's overall variance
+ascent has at the fitted prior (``_mode_mixture``), each place of the genome with weights of its own (``place_weights``). The evidence often can't tell the learned prior
+from one variance for every effect, nor one overall variance from another, so the average goes over both and over each one's overall variance
 (``_average_priors``). With K draws at scoring, everything is solved to 1 / (2K) nats, the draws' own resolution.
 
 A binary model (``binary_likelihood``) has a quadratic per sample as its likelihood: at fixed sites the weighted Gaussian
@@ -50,11 +50,12 @@ from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_blo
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_journal import Apart, Gone, OtherCourse, arrived, branch, kept, named, once, pause, recorded, tell
 from sv_pgs.host_kernels import launch, product as host_product, row_sums
+from sv_pgs.linked_effects import DETERMINED, linked_effects
 from sv_pgs.mean_field import tilted_laws
 from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker, device_pool, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, part, timing
-from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, resumed, swept_bytes
+from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, held_tables, resumed, swept_bytes
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
 from sv_pgs.prior_average import VALUE_SPACINGS, expected_heritability, heritability_prior, variance_walk
@@ -1365,6 +1366,22 @@ class _FullDataMeanField:
         """The visiting order as pieces (``piece_sweeps``)."""
         return Pieces(self.member_blocks)
 
+    @cached_property
+    def _correlations(self) -> tuple[np.ndarray, ...]:
+        return held_tables(self.gaussian.source, self.pieces, self.ties.group)
+
+    def weigh(self, component: "_Component", model: int, coefficients: F64Array, log_factor: float) -> "_Component":
+        """``component``, a solution of ``model`` under the prior of these ``coefficients`` with all variances times exp(``log_factor``), with what its ELBO leaves out for its
+        linked effects (``linked_effects``). Without it an average over variances leans on those that are too small: 90 percent intervals held 80 percent of the people.
+        A yes/no trait's solutions go by their ELBO alone; what the term does there isn't measured yet."""
+        if self.sites[model] is None:
+            prior = replace(self.prior, log_variance_offset=self.prior.log_variance_offset + log_factor)
+            variance, = self._law_moments(coefficients, component.omega, component.shift, ("variance",), prior)
+            shares, tables = np.minimum(variance * component.omega, DETERMINED), self._correlations
+            with self.gaussian.source.apart():
+                component.linked = linked_effects(tables, self.pieces, shares, int(self.residual_dimension[model]), None, 0.5 / self.draw_count).term
+        return component
+
     def _part(self, requests: dict[int, MixtureHyperparameters]) -> Part:
         """The models of ``requests`` for their next sweep over pieces: as the last one left them, whichever models were beside them there, or as they stand here
         where it had another prior."""
@@ -2253,7 +2270,7 @@ def fit_empirical_bayes(
         allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
 
     def one_variance(model_prior: ScaleMixturePrior) -> tuple[Any, list[MixtureHyperparameters]]:
-        """The oracle at each model's one log-normal, and that (``fit_place``): what a yes/no trait's fitted prior is averaged
+        """The oracle at each model's one log-normal, and that (``fit_place``): what a trait's fitted prior is averaged
         with. It asks for no response, so nothing is factored."""
         oracle = oracle_on(model_prior, noise, None, model_sites)
         try:
@@ -2355,23 +2372,21 @@ def fit_empirical_bayes(
         )
         searched, before, read = time.perf_counter(), read, gaussian.count.passes
         timing("mode_search", searched - started, models=len(models), reads=read - before, reads_before=before)
-        averaged, without = [model for model in models if binary[model]], []
-        if averaged:
-            # The place of one variance has the sweeps of a fit of its own.
-            allowance[:], allowance_spent[:] = EB_PASSES, False
-            peaks = [_Peak("fitted", hyperparameters, [average.priors[0].held for average in mixture.averages], fixed_points.sites)]
-            try:
-                place, laws = one_variance(prior)
-            except FloatingPointError as error:
-                without = [f"model {model}: the average over its priors is without one variance for every effect: {error}" for model in averaged]
-            else:
-                def alone(model: int) -> _Held:
-                    return _Held(once("component", lambda: _Component.of(place, fixed_points, model), whole=True), 1, folder)
+        # The place of one variance has the sweeps of a fit of its own.
+        allowance[:], allowance_spent[:] = EB_PASSES, False
+        peaks, without = [_Peak("fitted", hyperparameters, [average.priors[0].held for average in mixture.averages], fixed_points.sites)], []
+        try:
+            place, laws = one_variance(prior)
+        except FloatingPointError as error:
+            without = [f"model {model}: the average over its priors is without one variance for every effect: {error}" for model in models]
+        else:
+            def alone(model: int) -> _Held:
+                return _Held(once("component", lambda: _Component.of(place, fixed_points, model), whole=True), 1, folder)
 
-                peaks.append(_Peak("one variance", laws, [alone(model) for model in range(gaussian.model_count)], place.sites))
-                del place
-            mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks, places)
-            timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
+            peaks.append(_Peak("one variance", laws, [alone(model) for model in range(gaussian.model_count)], place.sites))
+            del place
+        mixture = _average_priors(fixed_points, statistics, seed, mixture, models, peaks, places)
+        timing("prior_average", time.perf_counter() - searched, models=len(models), reads=gaussian.count.passes - read)
         return _searched_fit(
             gaussian, fixed_points, fits, hyperparameters, courses, unresolved, (*refusals, *without, *mixture.refusals),
             mixture, draw_count, working_bytes,
@@ -2513,7 +2528,8 @@ class _Mixture:
 @dataclass
 class _Component(Apart):
     """One solution of a mode search, a model's column of an oracle at its fixed point: each member's law by its shift and omega, its ``image`` Xp m in the main fixed point's
-    metric, its ELBO and the number of effects its data determine there.
+    metric, its ELBO and the number of effects its data determine there; and what its ELBO leaves out for its ``linked`` effects, once it is weighed against solutions under
+    other priors (``_FullDataMeanField.weigh``).
 
     A law is held in single precision, which rounds a shift h and an omega by at most 6e-8 of themselves. With z = h sqrt(v), v the variance at the widest node, that moves
     a mean by about 6e-8 z (1 + z^2) of its standard deviation, 6e-5 at z = 10; far above, the widest node has all the weight and 6e-8 z remains."""
@@ -2526,6 +2542,11 @@ class _Component(Apart):
     noise_gain: float
     noise: float
     effective: float
+    linked: float = 0.0
+
+    @property
+    def evidence(self) -> float:
+        return self.elbo + self.linked
 
     def apart(self, other: "_Component | F64Array") -> float:
         """How far it is from ``other`` or a state with that image, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
@@ -2836,7 +2857,7 @@ def _over_variances(
 ) -> tuple[list[tuple[float, float, list[_Component]]], list[str]]:
     """One prior averaged over a factor on all its variances: each log factor with its log mass and the solutions there, and what had no fixed point.
 
-    ``held`` are its solutions at the fitted variance. ``variance_walk`` chooses the factors and weighs them by the evidence of the highest mode and by
+    ``held`` are its solutions at the fitted variance, weighed (``_FullDataMeanField.weigh``). ``variance_walk`` chooses the factors and weighs them by the evidence of the highest mode and by
     ``heritability_prior`` at the heritability the prior expects there, of the model's own records where ``main``'s are a group's (``own``). At each that holds more than 1 / (2K) of the average every solution is solved
     again from where it stands at the fitted variance. All of these solves together have the sweeps of a fit's empirical
     Bayes (``EB_PASSES``): once they are used no other variance is tried, and the average is over those solved."""
@@ -2844,12 +2865,13 @@ def _over_variances(
     lattice = np.asarray(prior.log_variance_grid, dtype=np.float64)
     step = VALUE_SPACINGS * float(lattice[1] - lattice[0])
     refused: list[str] = []
-    ranked = sorted(held.components, key=lambda point: -point.elbo)
+    ranked = sorted(held.components, key=lambda point: -point.evidence)
     penalty = -main._less_penalty(0.0, given.log_smoothing, given.coefficients)
     expected = expected_heritability(prior, given.coefficients, own)
+    beside = float(np.log(main.noise[model] if main.sites[model] is None else LOGISTIC_VARIANCE))
 
     def odds(at: float) -> float:
-        return expected(at - float(np.log(LOGISTIC_VARIANCE)))
+        return expected(at - beside)
 
     def oracle_at(point: _Component) -> "_FullDataMeanField":
         start = np.zeros((prior.variant_count, main.model_count))
@@ -2874,14 +2896,15 @@ def _over_variances(
         left -= int(oracle.model_passes[model]) - before
         if point is None:
             refused.append(f"model {model}: no fixed point with its prior variances times {np.exp(at):.3g}, and the average over them is without it")
-        return point
+            return None
+        return main.weigh(point, model, given.coefficients, at)
 
     first = step
     # Above a fit near no effect, the first variance with any of the prior below it.
     while heritability_prior(odds(first)) <= tolerance:
         first += step
     highest = float(np.max(_log_sum_exp(class_log_density(prior, given.coefficients) + lattice, axis=1)))
-    walk = variance_walk((ranked[0].elbo - penalty, odds(0.0)), min(float(lattice[0]) - highest, -step), first, step, tolerance)
+    walk = variance_walk((ranked[0].evidence - penalty, odds(0.0)), min(float(lattice[0]) - highest, -step), first, step, tolerance)
     solved: dict[float, _Held] = {0.0: held}
     oracle, at = oracle_at(ranked[0]), next(walk)
     while True:
@@ -2889,7 +2912,7 @@ def _over_variances(
         if point is not None:
             solved[at] = _Held(point, len(ranked), held.folder)
         try:
-            at = walk.send(None if point is None else (point.elbo - penalty, odds(at)))
+            at = walk.send(None if point is None else (point.evidence - penalty, odds(at)))
         except StopIteration as ended:
             masses = ended.value
             break
@@ -2898,10 +2921,10 @@ def _over_variances(
     del oracle
     total = np.logaddexp.reduce(list(masses.values()))
     kept = sorted((at for at in masses if at != 0.0 and masses[at] - total > np.log(tolerance)), key=lambda at: (at > 0.0, abs(at)))
-    best = {0.0: ranked[0].elbo} | {at: solved[at].components[0].elbo for at in kept}
+    best = {0.0: ranked[0].evidence} | {at: solved[at].components[0].evidence for at in kept}
     # The other modes at the same variances: an average with one mode there would lean on it.
     for other in ranked[1:]:
-        if other.elbo - best[0.0] <= np.log(tolerance) or not kept:
+        if other.evidence - best[0.0] <= np.log(tolerance) or not kept:
             continue
         oracle = oracle_at(other)
         for at in kept:
@@ -2911,7 +2934,7 @@ def _over_variances(
         oracle._panel_grams.clear()
         del oracle
     return [
-        (at, masses[at] + float(np.logaddexp.reduce([point.elbo - best[at] for point in solved[at].components])), solved[at].components)
+        (at, masses[at] + float(np.logaddexp.reduce([point.evidence - best[at] for point in solved[at].components])), solved[at].components)
         for at in (0.0, *kept)
     ], refused
 
@@ -2934,7 +2957,7 @@ def _average_priors(
     The prior on the class densities can have several such peaks. One is where their search ended, ``peaks[0]``, whose solutions ``mixture`` holds. Another
     is its edge with one variance for every effect (``fit_place``: a log-normal one lattice step wide, every penalty weight at infinity). With few cases
     they are often within a nat of each other while their scores differ several times in size or one of them is nothing, and neither is the better one
-    in general. Each has the same share beforehand, and its evidence is its ELBO less its smoothness penalty, averaged over the factor
+    in general. Each has the same share beforehand, and its evidence is its solutions' (``_Component.evidence``) less its smoothness penalty, averaged over the factor
     (``_over_variances``). Under each prior the solutions have their weights by place. A model whose priors' scores lie further from their average than
     that is from nothing says so (``model_acceptance.SIZE_OPEN``)."""
     tolerance = 0.5 / main.draw_count
@@ -2944,7 +2967,7 @@ def _average_priors(
         owner: list[int] = []
         for index, peak in enumerate(peaks):
             # A peak's average can't be above its highest value: one far below what is there already isn't asked for.
-            best = max(point.elbo for point in peak.held[model].components)
+            best = max(main.weigh(point, model, peak.given[model].coefficients, 0.0).evidence for point in peak.held[model].components)
             if parts and best - np.logaddexp.reduce([part.share for part in parts]) <= np.log(tolerance):
                 continue
             given, held = peak.given[model], peak.held[model]

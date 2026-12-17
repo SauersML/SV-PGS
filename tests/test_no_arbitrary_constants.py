@@ -292,7 +292,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('full_data_fit.py', '_over_variances'): ('derived', frozenset({4.0}), "merging two components moves their average by at most half their distance: (sqrt(4 / K) / 2)^2 = 1 / K, the draws' resolution"),
     ('full_data_fit.py', '_average_priors'): ('derived', frozenset({4.0}), "merging two components moves their average by at most half their distance: (sqrt(4 / K) / 2)^2 = 1 / K, the draws' resolution"),
     ('stage2_wiring.py', 'fit_places'): ('derived', frozenset({4}), "a quarter of each memory is for the curvatures and decides how many of them share a product: it changes the time and the last digits alone"),
-    ('stage2_wiring.py', 'kept_orders'): ('derived', frozenset({3}), "a yes/no trait holds its solutions at the fitted prior and again over the variances of each of the two priors it is averaged over"),
+    ('stage2_wiring.py', 'kept_orders'): ('derived', frozenset({3}), "a trait holds its solutions at the fitted prior and again over the variances of each of the two priors it is averaged over"),
     ('draw_laws.py', 'PRIOR_STREAM'): ('definitional', frozenset({3}), "the number of the random stream a draw's prior comes from, after those of the members, the components and the weights"),
     ('prior_average.py', 'HERITABILITY_STEP'): ('derived', frozenset({0.25}), "the trapezoid rule's error in the integral over log u is of the order exp(-pi^2 / step), and a record shared by two scales has its variance off by at most step^2 / 8"),
     ('binary_likelihood.py', 'LOGISTIC_VARIANCE'): ('math', frozenset({3.0}), 'the variance of the standard logistic law, pi^2 / 3'),

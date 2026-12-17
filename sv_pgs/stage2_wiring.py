@@ -311,10 +311,10 @@ def require_memory(size: FitSize | None, orders: int, budget: ComputeBudget) -> 
         require(size, orders, budget.host_bytes, on_card=budget.device_kind == "cuda")
 
 
-def kept_orders(orders: int, binary: bool) -> int:
-    """The orders whose solutions a model weighs together, and so has their moves over the people at once. A yes/no trait has them at its fitted prior and again over the variances of each of the two
+def kept_orders(orders: int) -> int:
+    """The orders whose solutions a model weighs together, and so has their moves over the people at once: it has them at its fitted prior and again over the variances of each of the two
     priors it is averaged over."""
-    return 3 * (2 + orders) - 2 if binary else orders
+    return 3 * (2 + orders) - 2
 
 
 def _share(budget: ComputeBudget, size: FitSize) -> int:
@@ -572,7 +572,7 @@ def _fit_group(
     _fill_resident(source)
     seats, room, orders_beside, turns = 1, share, 1, 1
     orders = MODE_ORDERS if mode_orders is None else mode_orders
-    kept_solutions = kept_orders(orders, binary)
+    kept_solutions = kept_orders(orders)
     if budget.device_kind == "cpu":
         memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_solutions)]
         seats, room, orders_beside, _turns = fit_places(memories, len(missing), orders)
@@ -850,7 +850,7 @@ def fit_models(
     there = np.array([Unit(restart / "models" / str(model), identity).record() is not None for model in range(training.shape[1])])
     left = [group for group in groups if np.any(now[group] & ~there[group])]
     size = request_size(store, store_columns, covariate_columns, training, held, left, log_reliability, budget) if left else None
-    require_memory(size, kept_orders(MODE_ORDERS if mode_orders is None else mode_orders, TraitType.BINARY in trait_types), budget)
+    require_memory(size, kept_orders(MODE_ORDERS if mode_orders is None else mode_orders), budget)
     fits: list[ModelFit | None] = [None] * training.shape[1]
     fitted_groups: list[tuple[I64Array, I64Array]] = []
     for index, group in enumerate(groups):

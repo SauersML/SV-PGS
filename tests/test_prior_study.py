@@ -409,14 +409,12 @@ def test_the_learned_share_doesnt_depend_on_the_weights_of_the_other_records():
 def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
     # gone, or that the engine no longer calls, fails. The line integrals
-    # that ``svs_given`` replaces are taken only where the Laplace form fails, which this small problem may not need: they have a test of their own. So does ``_average_priors``, which only a
-    # yes/no trait calls.
+    # that ``svs_given`` replaces are taken only where the Laplace form fails, which this small problem may not need: they have a test of their own.
     replaced, names = arms.replaced, []
 
     def required(module, required=True, **values):
         names.extend(values)
-        needed = not {"_lines", "_average_priors"} & set(values)
-        return replaced(module, required=needed, **values)
+        return replaced(module, required="_lines" not in values, **values)
 
     monkeypatch.setattr(arms, "replaced", required)
     scenario = "sv_30" if arm == "svs_given" else "infinitesimal"

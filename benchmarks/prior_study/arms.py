@@ -377,7 +377,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
         replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, prior_over=simple_prior, fit_empirical_bayes=fit_given),
         replaced(stage2_wiring, required=False, lattice_check=lambda *_arguments: unmoved),  # a failed fit is not checked
         replaced(full_data_fit, moment_starts=keep_moments, _timed_hyperparameters=learn),
-        # The arm's prior alone: a yes/no trait isn't averaged with another one.
+        # The arm's prior alone: a trait isn't averaged with another one.
         replaced(full_data_fit, required=False, _average_priors=lambda _main, _statistics, _seed, mixture, *_peaks: mixture),
     ):
         yield
