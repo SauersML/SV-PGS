@@ -70,3 +70,5 @@ larger_44	0.005	all	10000	all	r2	leaning - together	-0.003	-0.01	0.001
 larger_11	0.05	all	10000	all	r2	leaning - together	0	-0.002	0.001	
 larger_11	0.005	all	10000	all	r2	leaning - together	-0.003	-0.01	0.001	
 share_quantitative_176	0.05	all	10000	all	r2	leaning - together	.05	.03	.07	
+sv_10_often_176	0.05	all	10000	all	r2	leaning - together	.055	.04	.07	
+sv_1_176	0.05	all	10000	all	r2	leaning - together	0	-.002	.001	

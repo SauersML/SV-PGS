@@ -61,6 +61,9 @@ If `own` - `together` is above .03 by more than two standard errors, the gain of
 16 traits of `sv_1` (heritability .05, seeds 0 to 15) are also fitted by the package, with and without a class of the SVs' own (`prior_sv_class`).
 There SVs are like the other records, as in `alike` with 176 variants, so the same is expected: `own` - `together` -.002 (-.006 to .001), `either` - `together` 0 (-.001 to .001).
 
+The 32 traits of `sv_10_often` (heritability .05, seeds 0 to 31) are fitted by the package as well. They are `apart` with 176 variants, and `own` is known to gain about .054 over `together` on the first 24.
+So `leaning` - `together` is expected to be .055 (.04 to .07) there, and on `sv_1` 0 (-.002 to .001).
+
 ## Leaning by degrees
 
 *Added after the first 12 seeds at heritability .005 were in, and before any at .05.* There `own` cost .012 to .024 in r2 where the class is like the others, more than expected.
