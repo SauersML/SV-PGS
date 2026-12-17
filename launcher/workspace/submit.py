@@ -213,11 +213,12 @@ def agreed(settings: dict, most_usd: float) -> bool:
     fits = [name for name in again if name.rpartition("/")[2] == "fit"] + lost
     if not settings["REFIT"] and not (fits and any(why[name] for name in shown if name in {*PREPARED, *fits})):
         return False
+    question = f"A fit of {run} would have to be run again from the start, and every step after it."
     if lost:
-        print(f"{run} has begun {', '.join(lost)} with {begun_with(cloud, run)}. Only that one can finish it.")
-    print(f"A fit of {run} would have to be run again from the start, and every step after it.", flush=True)
+        question = f"{run} has begun {', '.join(lost)} with {begun_with(cloud, run)}. Only that one can finish it. {question}"
     if not sys.stdin.isatty():
-        raise RoundError("Only a person at a terminal says yes to that; nothing is submitted.")
+        raise RoundError(f"{question} Only a person at a terminal says yes to that; nothing is submitted.")
+    print(question, flush=True)
     if input("Type yes to go on: ").strip() != "yes":
         raise RoundError("Nothing is submitted.")
     return True
