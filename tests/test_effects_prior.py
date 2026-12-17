@@ -21,8 +21,8 @@ from tests.workspace import BUDGET, _bindings, _Recorder, before_the_fit, fittin
 
 def test_the_effects_step_reads_what_a_full_data_fit_learned(fitting, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """The real fitter (``fit_model.fit``: ``fit_full_data``'s empirical Bayes at its default, mean-field inference),
-    saved and read back by ``artifact``: what each model's prior expects of a record is what the fit's own prior expects at
-    its fitted hyperparameters, times one number for all records of a measured trait, and the effects step has rows from every model. A single split, as the All of Us
+    saved and read back by ``artifact``: what a yes/no model's prior expects of a record goes with what the fit's own prior expects at
+    its fitted hyperparameters, a measured trait's law expects something of every record, and the effects step has rows from every model. A single split, as the All of Us
     runs are: each trait's one model is the one read. The export rule's threshold is 1, so every value shows."""
     for module in (effects_step, output_tables, phenotypes):
         monkeypatch.setattr(module, "MINIMUM_REPORTED_PARTICIPANTS", 1)
@@ -32,7 +32,8 @@ def test_the_effects_step_reads_what_a_full_data_fit_learned(fitting, monkeypatc
 
     def recorded(fit, statistics, trait_types, seed, records, folder):
         models = scoring_models(fit, statistics, trait_types, seed, records, folder)
-        learned.extend((np.asarray(model.coefficients), prior_second_moment(fit.prior, fit.hyperparameters[index])[records]) for index, model in enumerate(models))
+        if fit.prior is not None:
+            learned.extend((np.asarray(model.coefficients), prior_second_moment(fit.prior, fit.hyperparameters[index])[records]) for index, model in enumerate(models))
         return models
 
     monkeypatch.setattr(stage2_wiring, "scoring_models", recorded)
@@ -51,11 +52,9 @@ def test_the_effects_step_reads_what_a_full_data_fit_learned(fitting, monkeypatc
     for folder in folders:
         fitted = artifact.load_model(folder)
         for scoring in fitted.scoring:
-            (expected,) = [expected for means, expected in learned if np.array_equal(means, scoring.coefficients)]
+            (expected,) = [expected for means, expected in learned if np.array_equal(means, scoring.coefficients)] if scoring.trait_type is TraitType.BINARY else [1.0]
             size = scoring.posterior_draws.prior_variance / expected
             assert np.all(np.isfinite(size) & (size > 0.0))
-            if scoring.trait_type is TraitType.QUANTITATIVE:
-                np.testing.assert_allclose(size, size[0], rtol=1e-12)
 
     lines = output_tables.read_table(run / "effects" / output_tables.POSTERIOR_ENRICHMENT.name)
     assert {(line["arm"], line["trait"]) for line in lines} == {(arm, trait) for arm in ARMS for trait in reported}

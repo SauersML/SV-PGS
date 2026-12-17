@@ -1,5 +1,7 @@
 """Each group of models fitted on the full data, and their scoring models.
 
+A measured trait's law of effects is learned from samples of them (``learned_fit``). What follows is a yes/no trait's fit.
+
 ``fit_empirical_bayes`` learns each model's prior (``prior_search.fit_hyperparameters``: its evidence, gradient and
 curvature, and the outer steps) from the mean-field fixed points of ``_FullDataMeanField``: the product
 q = prod_j q_j of ``mean_field`` by coordinate ascent on the ELBO, one pass over the genotypes per sweep, with the
@@ -49,6 +51,7 @@ from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, shared_genetic_variance, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares, whitened_regressions
+from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_journal import Apart, Gone, OtherCourse, arrived, branch, kept, named, once, pause, recorded, tell
 from sv_pgs.host_kernels import launch, product as host_product, row_sums
@@ -63,6 +66,7 @@ from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
 from sv_pgs.posterior_chains import Posterior, sample_posterior
 from sv_pgs.prior_average import VALUE_SPACINGS, expected_heritability, heritability_prior, variance_walk
 from sv_pgs.progress import log
+from sv_pgs.settled import Verdict
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
@@ -251,13 +255,44 @@ class FitCertificate:
     untried_weights: np.ndarray
     refused_releases: I64Array
     fell: F64Array
+    # What ``settled.Verdict`` says of a law that was learned from samples (``LAW_TERMS``), NaN for a model without one. ``prior_settled`` and ``outer_criterion_met`` are then its verdict.
+    law_apart: F64Array
+    law_apart_error: F64Array
+    law_evidence: F64Array
+    law_chance: F64Array
+    law_drift: F64Array
+
+    @classmethod
+    def without_search(
+        cls, draw_count: int, settled: bool, notes: tuple[str, ...], state: np.ndarray, verdict: Verdict | None = None, chains_error: float = np.nan, effective: float = np.nan,
+    ) -> FitCertificate:
+        """That of one model without a search for its prior, which leaves nothing of a search to report. ``verdict``: on the law it learned from samples. ``effective``: how many effects its data
+        determine, where that is known."""
+        zero, none, met = np.zeros(1), np.zeros(1, dtype=np.int64), np.array([settled])
+        return cls(
+            remaining_gain=zero, newton_decrement=zero, smoothing_gradient=zero, stationarity_steps=(np.zeros(0),), stationarity_errors=(np.zeros(0),), mean_move=zero,
+            draw_tolerance=np.full(1, 1.0 / draw_count), noise_gain=zero, effective_effects=np.array([effective]), prediction_move=zero, prediction_tolerance=zero, fell=zero,
+            outer_iterations=none, halvings=none, unresolved=none, budget_unresolved=none, mixture_components=none, best_other=np.full(1, np.nan), open_stages=none, penalty_weights=none, never_tried=none,
+            refused_releases=none, untried_weights=np.array([""]), refusals=notes, outer_history=((),), refreshes=0, passes=0, prior_settled=met, outer_criterion_met=met,
+            sampled=np.array([not np.isnan(chains_error)]), chains_error=np.array([chains_error]), restored_best=np.zeros(1, dtype=bool), state_digest=state[None, :],
+            **law_terms([verdict]),
+        )
+
+
+LAW_TERMS = {"law_apart": "apart", "law_apart_error": "error", "law_evidence": "evidence", "law_chance": "chance", "law_drift": "drift"}
+"""The certificate's terms of a learned law, and which numbers of its ``Verdict`` they are."""
+
+
+def law_terms(verdicts: Sequence[Verdict | None]) -> dict[str, F64Array]:
+    return {term: np.array([np.nan if verdict is None else getattr(verdict, name) for verdict in verdicts], dtype=np.float64) for term, name in LAW_TERMS.items()}
 
 
 @dataclass(frozen=True)
 class FullDataFit:
     gaussian: DualGaussian
-    prior: ScaleMixturePrior
-    hyperparameters: tuple[MixtureHyperparameters, ...]
+    # None where the law was learned from samples, and then ``hyperparameters`` are that law's.
+    prior: ScaleMixturePrior | None
+    hyperparameters: tuple[MixtureHyperparameters | SavedLaw, ...]
     noise_variance: F64Array
     certificate: FitCertificate
     # Each member's mean, and the covariate coefficients there.
@@ -779,17 +814,19 @@ class _FullDataMeanField:
     (``device_sweep.PanelGrams``)."""
 
     def __init__(
-        self, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
+        self, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior | None, draw_count: int, working_bytes: int, seed: int,
         noise: F64Array, order_seed: int | None = None, start_mean: F64Array | None = None,
         sites: Sequence[BernoulliSites | None] | None = None, metric_of: "_FullDataMeanField | None" = None,
     ) -> None:
-        """``metric_of``: the fit's oracle whose sites these are. What it made of them, which nobody changes, is this one's too until its sites move."""
+        """``prior``: None for models whose effects are only sampled, which then have nothing solved here. ``metric_of``: the fit's oracle whose sites these are. What it made of them, which nobody
+        changes, is this one's too until its sites move."""
         self.gaussian = gaussian
         self.prior = prior
         self.draw_count = int(draw_count)
         self.working_bytes = int(working_bytes)
         self.ties = statistics.ties
-        if prior.variant_count != self.ties.member_count:
+        count = self.ties.member_count
+        if prior is not None and prior.variant_count != count:
             raise ValueError("the prior must be over Stage 0's active rows (the tie members), in their order")
         self.statistics = statistics
         self.member_blocks = (
@@ -823,7 +860,7 @@ class _FullDataMeanField:
         if self._broker is not None:
             regressed = 0 if gaussian.array_module is np else int(gaussian.covariates.shape[1])
             own = metric_of is None or self.metric_key is not None  # where sites move, a metric of its own follows
-            lease = self._broker.reserve(HOST, model_count * state_bytes(self.sample_count, prior.variant_count, regressed, own), "the mean-field oracle's state")
+            lease = self._broker.reserve(HOST, model_count * state_bytes(self.sample_count, count, regressed, own), "the mean-field oracle's state")
             lease.release_with(self)
         self._training_targets = np.asarray(to_host(gaussian.targets), dtype=np.float64).copy() if metric_of is None else metric_of._training_targets
         # A binary model's column squares and regressions per sites key: (its sites, weakly, those, their cache lease or None
@@ -847,10 +884,9 @@ class _FullDataMeanField:
         self.residual_dimension = self.training_counts - self.covariate_rank
         if np.any(self.residual_dimension <= 0):
             raise ValueError("a model's training rows do not outnumber its covariates' rank")
-        self.class_index = np.asarray(prior.class_index, dtype=np.int64)
+        self.class_index = None if prior is None else np.asarray(prior.class_index, dtype=np.int64)
         self.noise = np.array(noise, dtype=np.float64, copy=True)
         self.noise[[model for model, model_sites in enumerate(self.sites) if model_sites is not None]] = 1.0
-        count = prior.variant_count
         # These three and the residuals are out of date for the models in ``_swept``: ``_fetch_moments`` before reading or moving them.
         self._arrays: dict[str, Any] = {name: np.zeros((count, model_count)) for name in _MODEL_STATE_ARRAYS[:-1]}
         self._arrays["residual"] = [self.projected_targets[model].copy() for model in range(model_count)]
@@ -2442,6 +2478,7 @@ def _searched_fit(
             untried_weights=np.array([", ".join(names) for names in untried]),
             refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),
             fell=np.array([course.fell for course in courses], dtype=np.float64),
+            **law_terms([None] * model_count),
         ),
     )
 

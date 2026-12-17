@@ -98,7 +98,7 @@ def test_a_fit_reads_the_store_before_stage_0_and_never_again(tmp_path: Path, mo
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     monkeypatch.setattr(fit_model, "DRAW_COUNT", 16)
     training = np.arange(store.n_samples) < store.n_samples * 4 // 5
-    read_codes, stage0, group_fit, engine = dosage_store.DosageStore.read_codes, stage2_wiring._stage0, stage2_wiring._fit_group, stage2_wiring.fit_empirical_bayes
+    read_codes, stage0, group_fit, engine = dosage_store.DosageStore.read_codes, stage2_wiring._stage0, stage2_wiring._fit_group, stage2_wiring.fit_from_samples
     phase, reads = ["before"], []
 
     def counted(self, *arguments, **keywords):
@@ -124,10 +124,10 @@ def test_a_fit_reads_the_store_before_stage_0_and_never_again(tmp_path: Path, mo
         return fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / f"{name} work", seed=5, restart_dir=tmp_path / name))
 
     whole = fit("whole")
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", lambda *arguments, **keywords: (_ for _ in ()).throw(InterruptedError))
+    monkeypatch.setattr(stage2_wiring, "fit_from_samples", lambda *arguments, **keywords: (_ for _ in ()).throw(InterruptedError))
     with pytest.raises(InterruptedError):
         fit("stopped")
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", engine)
+    monkeypatch.setattr(stage2_wiring, "fit_from_samples", engine)
     again = fit("stopped")
     assert reads.count("before") >= 3 and "fit" not in reads
     np.testing.assert_array_equal(again.scoring[0].coefficients, whole.scoring[0].coefficients)

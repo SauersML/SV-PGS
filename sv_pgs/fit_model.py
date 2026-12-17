@@ -31,13 +31,12 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.fit_memory import FitSize, peak_bytes
 from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.related_traits import with_relatives
 from sv_pgs.progress import log
 from sv_pgs import stage2_wiring
-from sv_pgs.stage2_wiring import fit_models, held_out, model_groups, request_size, store_log_reliability
+from sv_pgs.stage2_wiring import Needed, fit_models, held_out, model_groups, request_needs, store_log_reliability
 from sv_pgs.units import remove_tree
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
@@ -232,31 +231,31 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     return identity
 
 
-def _memory(request: FitRequest) -> tuple[FitSize | None, int]:
-    """What decides the memory of ``request``'s fits, and the most orders whose solutions one of them has to have room for."""
+def _memory(request: FitRequest) -> list[Needed]:
+    """What decides the memory of ``request``'s fits."""
     groups = model_groups(request.targets, request.training, request.trait_types)
     adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
-    size = request_size(request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, reliability, request.budget)
-    return size, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders))
+    return request_needs(
+        request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
+        reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget,
+    )
 
 
 def require_memory(request: FitRequest) -> None:
     """TooLittleMemory where the budget doesn't hold ``request``'s fits, as ``fit`` says it before it begins."""
-    size, kept = _memory(request)
-    stage2_wiring.require_memory(size, kept, request.budget)
+    for needed in _memory(request):
+        stage2_wiring.require_memory(needed.size, needed.orders, needed.budget, needed.learning)
 
 
 def needed_memory(request: FitRequest) -> int | None:
     """The host's bytes that ``request``'s fits take one after the other, the least that ``fit`` begins with; None where no record can be fitted."""
-    size, kept = _memory(request)
-    return None if size is None else peak_bytes(size, kept, on_card=request.budget.device_kind == "cuda")
+    return max((stage2_wiring.least_bytes(needed.size, needed.orders, needed.budget, needed.learning) for needed in _memory(request)), default=None)
 
 
 def memory_report(request: FitRequest) -> str:
     """What ``fit`` says of ``request`` as it begins (``stage2_wiring.forecast``)."""
-    size, kept = _memory(request)
-    return "no record of the store can be fitted" if size is None else "\n".join(stage2_wiring.forecast(size, request.model_count, kept, request.budget))
+    return "\n".join(line for needed in _memory(request) for line in stage2_wiring.forecast(*needed)) or "no record of the store can be fitted"
 
 
 def fit(request: FitRequest) -> FittedModel | None:
