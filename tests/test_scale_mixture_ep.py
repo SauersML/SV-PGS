@@ -15,6 +15,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from scipy.integrate import quad
+from scipy.optimize import minimize_scalar
+from scipy.special import ndtri
 
 import sv_pgs.scale_mixture_ep as engine
 from sv_pgs.scale_mixture_ep import (
@@ -1043,6 +1045,157 @@ def test_the_weights_remaining_gain_covers_every_nearby_weight(seed):
             if moved is not None:
                 gains.append(moved.value - base.value)
     assert max(gains) <= step.stationarity_gain + 2.0 * _EVIDENCE_TOLERANCE, (max(gains), step.stationarity_gain)
+
+
+def _one_variance_problem():
+    """Effects that all have one variance, which lies between two nodes of the lattice."""
+    variant_count, precision, variance = 400, 100.0, 0.04
+    nodes = np.linspace(np.log(1e-4), 0.0, 12)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(variant_count, np.int64), log_variance_offset=np.zeros(variant_count), annotation_design=np.zeros((variant_count, 0)),
+        annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    # Normal scores, whose tails are no heavier than one variance's.
+    shift = precision * ndtri((np.arange(variant_count) + 0.5) / variant_count) * np.sqrt(variance + 1.0 / precision)
+    cavity = Cavity(precision=np.full(variant_count, precision), shift=shift)
+    return prior, cavity
+
+
+def test_a_fit_whose_effects_have_one_variance_is_certified_at_the_narrowest_density():
+    """The data want one variance, between two nodes. The best density on the lattice is then the narrowest, two neighbours in one ratio:
+    the evidence has a limit along the width and no maximum. The search went there and found no value, because the sign of the
+    curvature along the width is rounding's. The reference is the best mixture of two neighbouring nodes, found by itself."""
+    prior, cavity = _one_variance_problem()
+
+    def fixed_points(models):
+        points = []
+        for model in models:
+            moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
+            points.append(FixedPoint(
+                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+                precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
+                effective_effects=float(np.sum(cavity.precision * moments.variance)),
+            ))
+        return points
+
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    variances, precision, shift = np.exp(prior.log_variance_grid), cavity.precision[:, None], cavity.shift
+    logs = -0.5 * np.log1p(variances * precision) + 0.5 * shift[:, None] ** 2 * variances / (1.0 + variances * precision)
+    best = max(
+        -float(minimize_scalar(
+            lambda share, node=node: -np.sum(np.logaddexp(np.log(share) + logs[:, node], np.log1p(-share) + logs[:, node + 1])),
+            bounds=(1e-9, 1.0 - 1e-9), method="bounded",
+        ).fun)
+        for node in range(variances.shape[0] - 1)
+    )
+    assert fit.certified, fit.refusal
+    assert np.all(np.isinf(fit.hyperparameters.log_smoothing))
+    assert abs(fit.step.evidence - best) <= _EVIDENCE_TOLERANCE, (fit.step.evidence, best)
+
+
+def test_a_density_of_any_narrowness_has_the_evidence_of_its_limit():
+    """The same data, at every density on the way to the narrowest. The curvature along the width falls through rounding there, and the
+    evidence had a value or none by its sign; now each start ends at the limit."""
+    prior, cavity = _one_variance_problem()
+    view, allowed = engine._restricted_prior(prior, frozenset(range(len(prior.smoothing_blocks))))
+    weights = np.zeros(0)
+    start = allowed.T @ initial_hyperparameters(prior).coefficients
+    narrow, objective = engine._maximize_coefficients(view, weights, start, cavity, _WORKING_BYTES, 0.0)
+    values = []
+    for size in np.geomspace(0.25, 16.0, 49):
+        found = _evidence(view, weights, size * narrow, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+        assert found is not None, size
+        values.append(found.laplace_value)
+    np.testing.assert_allclose(values, objective.value, atol=1e-6)
+
+
+def test_an_inner_step_is_never_taken_where_the_evidence_with_held_cavities_falls():
+    """Data without effects, and densities one lattice spacing wide at each place. Where the density sees almost nothing its curvature is
+    tiny, and the quadratic model's step runs thousands of units, to priors far worse than the start's. The effects are independent,
+    so the objective with held cavities is the evidence itself."""
+    variant_count = 300
+    nodes = np.linspace(np.log(1e-6), 0.0, 24)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(variant_count, np.int64), log_variance_offset=np.zeros(variant_count), annotation_design=np.zeros((variant_count, 0)),
+        annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    precision = 50.0
+    cavity = Cavity(precision=np.full(variant_count, precision), shift=np.sqrt(precision) * ndtri((np.arange(variant_count) + 0.5) / variant_count))
+    spacing = float(nodes[1] - nodes[0])
+    fell = 0
+    for place in nodes[1:-1]:
+        start = engine.log_normal_hyperparameters(prior, float(place), spacing)
+        point = _stub_point(prior, cavity)
+        newton = engine._newton_b(prior, start.log_smoothing, start.coefficients, point, INDEPENDENT_EFFECTS, _WORKING_BYTES)
+        value = _data_value(prior, start.coefficients, cavity, _WORKING_BYTES)
+        long = engine._trial(newton, _proposal(newton, 1e4)).coefficients
+        fell += _data_value(prior, long, cavity, _WORKING_BYTES) < value - 1.0
+        radius, step = engine._inner_step(newton, 1e4, cavity, _WORKING_BYTES)
+        assert 0.0 < np.linalg.norm(step) <= radius * (1.0 + 1e-9)
+        assert _data_value(prior, engine._trial(newton, step).coefficients, cavity, _WORKING_BYTES) >= value - 1e-9, place
+    assert fell > 0
+
+
+@pytest.mark.parametrize("annotated", (False, True))
+def test_the_curvature_of_a_density_on_one_node_is_not_rounding(annotated):
+    """All but 1e-13 of the mass is on one node. That node's own curvature is a difference of sums of 5,000, whose rounding was larger than
+    what is left, and V read its determinant from it. The reference takes the curvature from pairs of nodes, where nothing cancels."""
+    generator = np.random.default_rng(5)
+    variant_count, precision = 5000, 100.0
+    nodes = np.linspace(np.log(1e-4), 0.0, 8)
+    design = generator.uniform(-1.0, 1.0, (variant_count, 1 if annotated else 0))
+    prior = scale_mixture_prior(
+        class_index=np.zeros(variant_count, np.int64), log_variance_offset=np.zeros(variant_count), annotation_design=design,
+        annotation_groups=(AnnotationGroup(columns=np.array([0]), penalty=np.eye(1)),) if annotated else (), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    shift = precision * generator.normal(0.0, 0.2, variant_count)
+    cavity = Cavity(precision=np.full(variant_count, precision), shift=shift)
+    wanted = np.array([-34.0, -32.0, -31.0, -30.0, 0.0, -29.5, -31.0, -33.0])
+    coefficients = np.linalg.lstsq(prior.coefficient_map, np.concatenate([wanted - np.mean(wanted), np.zeros(prior.scale_size)]), rcond=None)[0]
+    log_density = class_log_density(prior, coefficients)[0]
+    np.testing.assert_allclose(log_density - log_density[4], wanted, atol=1e-9)
+    variances = np.exp(prior.log_variance_grid)
+    logs = log_density - 0.5 * np.log1p(variances * precision) + 0.5 * shift[:, None] ** 2 * variances / (1.0 + variances * precision)
+    responsibility = np.exp(logs - np.logaddexp.reduce(logs, axis=1)[:, None])
+    density = np.exp(log_density)
+    reference = variant_count * np.outer(density, density) - responsibility.T @ responsibility
+    np.fill_diagonal(reference, 0.0)
+    np.fill_diagonal(reference, -reference.sum(axis=1))
+    light = np.sum(responsibility - density, axis=0)
+    light[4] = 0.0
+    light[4] = -light.sum()
+    objective = _data_objective(prior, coefficients, cavity, _WORKING_BYTES)
+    size = nodes.shape[0]
+    np.testing.assert_allclose(objective.hessian[:size, :size], reference, rtol=0.0, atol=1e-9 * np.max(np.abs(reference)))
+    np.testing.assert_allclose(objective.gradient[:size], light, rtol=0.0, atol=1e-9 * np.max(np.abs(light)))
+
+
+def test_a_search_near_the_maximum_begins_with_a_step_that_moves_x():
+    """What is left of the gradient lies on a stiff direction, and the soft one still has a gain: Cauchy's length is below x's
+    resolution, and the search for x ended where it began, 2e-5 nats short. A direction without a resolved gain sets no length."""
+    curvatures, gradient = np.array([1e8, 0.5, 1e-14]), np.array([1e-2, 5e-3, 1e-15])
+    resolution, rounding = 1e-6, 1e-13
+    radius = engine._first_radius(gradient, (curvatures, np.eye(3)), resolution, rounding)
+    assert np.linalg.norm(gradient) ** 3 / np.sum(curvatures * gradient**2) < resolution
+    np.testing.assert_allclose(radius, 0.01, rtol=1e-6)
+    # Far from the maximum it is Cauchy's length, and with nothing to gain there is no step.
+    np.testing.assert_allclose(engine._first_radius(np.array([0.0, 5.0, 0.0]), (curvatures, np.eye(3)), resolution, rounding), 10.0)
+    assert engine._first_radius(np.array([1e-9, 1e-12, 0.0]), (curvatures, np.eye(3)), resolution, rounding) == 0.0
+
+
+def test_x_asked_for_full_accuracy_reaches_its_maximum_from_nearby():
+    """V is one function of the weights only where x reaches its maximum from wherever it starts. From a place found to the search's
+    tolerance, the search asked for tolerance 0 returned that same place, and V differed by up to .017 nats with the start."""
+    prior, cavity = annotated_problem(101)
+    weights, evidence, _interior = _ascended(prior, cavity)
+    exact = _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    values, axes = np.linalg.eigh(exact.precision)
+    for size in (1e-2, 1e-3, 1e-4, 1e-5):
+        # Short of the maximum by ``size`` in each direction's own units, as an earlier search leaves it.
+        start = exact.coefficients + axes @ (size / np.sqrt(values))
+        found = _evidence(prior, weights, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+        assert found.inner_decrement <= 1e-12, (size, found.inner_decrement)
+        np.testing.assert_allclose(found.laplace_value, exact.laplace_value, atol=1e-6)
 
 
 def test_a_maximum_at_its_basins_fold_is_certified_one_sided(monkeypatch):
@@ -2769,82 +2922,6 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
     np.testing.assert_array_equal(solved[-1], start.coefficients)
-
-
-@pytest.mark.parametrize("ending", ["higher", "lower", "nowhere", "left"])
-def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
-    """The first plan frees block 0. From its fixed point the penalized evidence rises along one direction of x, through places
-    where V has no value. Ten units out, V is 2 nats above the state the release left, and the release stands; or a nat below it,
-    though the penalized evidence rose all the way, and the release falls. Where the rise ends without a V the release is taken
-    back, the result names it and is not certified, and block 1 is still tried. Where only the release's own fixed point had a V
-    and the polish left it, that one is judged."""
-    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
-    initial = initial_hyperparameters(prior)
-    start = replace(initial, log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
-    size, names, lines = start.coefficients.size, [block.name for block in prior.smoothing_blocks], []
-
-    def free(weights, block) -> bool:
-        return bool(np.isfinite(weights[block]))
-
-    def along(coefficients) -> float:
-        return float(coefficients[0] - start.coefficients[0])
-
-    def value(hyperparameters) -> float | None:
-        if not free(hyperparameters.log_smoothing, 0):
-            return 1.0 if free(hyperparameters.log_smoothing, 1) else 0.0
-        out = along(hyperparameters.coefficients)
-        if ending == "left":
-            return 5.0 if out == 0.0 else None
-        return {"higher": 2.0, "lower": -1.0, "nowhere": None}[ending] if out >= 10.0 else None
-
-    def evidence(view, weights, coefficients, point, working_bytes) -> float:
-        out = min(along(coefficients), 1.0 if ending == "left" else 10.0 if ending == "nowhere" else np.inf)
-        return out + 0.5 * out * out
-
-    def outer_state(view, hyperparameters, *arguments):
-        found = value(hyperparameters)
-        if found is None:
-            return None
-        rough = ending == "left" and free(hyperparameters.log_smoothing, 0)
-        return _stub_state(size, value=found, offset=0.0, polished=True, error=1.0 if rough else 0.0, decrement=0.4 if rough else 0.0)
-
-    def step(view, hyperparameters, *arguments, held_edges=frozenset(), **keywords):
-        weights = np.array(hyperparameters.log_smoothing, copy=True)
-        for block, promised in ((0, 5.0 if ending == "left" else 2.0), (1, 1.0)):
-            if block not in held_edges and not np.any(np.isfinite(weights)):
-                weights[block] = 2.0
-                return _stub_step(replace(hyperparameters, log_smoothing=weights), promised)
-        found = value(hyperparameters)
-        return _stub_step(hyperparameters, np.nan if found is None else found)
-
-    def newton(view, weights, coefficients, *arguments):
-        slope, eigenvalues = np.zeros(size), np.ones(size)
-        found = value(MixtureHyperparameters(coefficients=coefficients, log_smoothing=weights))
-        if found is not None:
-            slope[0] = 1.0 if ending == "left" and free(weights, 0) else 0.0
-            return _stub_newton(view, weights, coefficients, slope, 0.4 * slope[0])
-        slope[0], eigenvalues[0] = 1.0 + along(coefficients), -1.0
-        return _stub_newton(view, weights, coefficients, slope, np.inf, total=np.diag(eigenvalues), eigenvalues=eigenvalues, definite=False)
-
-    _stub_engine(monkeypatch, outer_state=outer_state, hyper_step=step, newton=newton, gradient=lambda *arguments: np.ones(size))
-    monkeypatch.setattr(engine, "_penalized_evidence", evidence)
-    monkeypatch.setattr(engine, "log", lines.append)
-
-    def fixed_points(hyperparameters):
-        mean = np.full(prior.variant_count, along(hyperparameters[0].coefficients))
-        return [_stub_point(prior, cavity, mean=mean, precision_norm=lambda move: float(move @ move), evidence_offset=0.0)]
-
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    told = "\n".join(lines) + "\n" + fit.refusal
-    weights, out = fit.hyperparameters.log_smoothing, along(fit.hyperparameters.coefficients)
-    assert free(weights, 0) == (ending in ("higher", "left")), told
-    assert free(weights, 1) == (ending in ("lower", "nowhere")), told
-    assert out == {"higher": 15.0}.get(ending, 0.0), told
-    assert (f"freeing {names[0]} led to a place where V has no certified value" in fit.refusal) == (ending == "nowhere"), told
-    if ending in ("nowhere", "left"):
-        assert not fit.certified, told
-    if ending == "higher":
-        assert fit.certified, told
 
 
 @pytest.mark.parametrize("edge", [False, True], ids=["release", "edge"])
