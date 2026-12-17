@@ -127,6 +127,19 @@ def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_c
     )
 
 
+class DenseMoves:
+    """``CavityMoves`` whose Y and W are given."""
+
+    def __init__(self, means: NDArray[np.float64], variances: NDArray[np.float64]) -> None:
+        self.means, self.variances = means, variances
+
+    def sums(self, weight: NDArray[np.float64], by_mean: NDArray[np.float64], by_variance: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        return self.means.T @ (weight[:, None] * self.means), by_mean @ self.means + by_variance @ self.variances
+
+    def columns(self, combinations: NDArray[np.float64], weight: NDArray[np.float64], out: NDArray[np.float64]) -> None:
+        out[:, : combinations.shape[1]] = weight[:, None] * (self.means @ combinations)
+
+
 def independent_curvature(_moves: CavityMoves, count: int, _relative_tolerance: float) -> tuple[NDArray[np.float64], float]:
     """Independent effects (orthogonal design, normal means): the cavities do not move with the prior, so B is the fixed-cavity
     curvature."""
@@ -202,8 +215,7 @@ def dense_mean_field_curvature(likelihood_precision: NDArray[np.float64], moment
 
     def curvature(moves: CavityMoves, count: int, _tolerance: float) -> tuple[NDArray[np.float64], float]:
         mean = np.empty((apart.shape[0], count))
-        for rows, means, _variances in moves(np.eye(count)):
-            mean[rows] = means
+        moves.columns(np.eye(count), np.ones(apart.shape[0]), mean)
         return mean.T @ apart @ np.linalg.solve(whole, mean), 0.0
 
     return curvature
