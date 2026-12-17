@@ -69,7 +69,7 @@ def _one_trait(root: Path):
 @pytest.fixture
 def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every fit ends at its starts' fixed point: the wiring around the fit is under test, not the empirical Bayes loop."""
-    def ended(prior, starts, oracle, working_bytes, tolerance, courses):
+    def ended(prior, starts, oracle, working_bytes, tolerance, passes, courses):
         assert all(point is not None for point in oracle(list(starts)))
         return full_data_fit._ended_fits(oracle, tolerance)
 
@@ -1013,7 +1013,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
     stages: list[tuple[bool, int]] = []
     tried: list[int] = []
 
-    def stage(prior, starts, oracle, working_bytes, tolerance, courses):
+    def stage(prior, starts, oracle, working_bytes, tolerance, passes, courses):
         assert all(point is not None for point in oracle(list(starts)))
         densities = not prior.annotation_groups
         met = len(stages) != gives_up
