@@ -38,16 +38,29 @@ def test_the_loadings_and_the_matrix_between_the_directions_are_those_of_one_bas
         np.testing.assert_array_equal(middle, middle.T)
 
 
-def test_a_block_with_nothing_off_the_covariates_has_no_directions() -> None:
+def test_the_directions_of_a_block_with_nothing_off_the_covariates_hold_nothing() -> None:
     bounds = [(0, 20), (20, 24), (24, 50)]
     design, covariates = _cohort(200, bounds, 7)
     design[:, 20:24] = 0.0
     directions = cohort_directions(DenseDualSource(design, bounds), covariates, [0], 3)
-    assert [part.shape for part in directions.loadings[1:2]] == [(4, 0)] and directions.loadings[2].shape[1] > 0
+    assert not np.any(directions.loadings[1]) and np.all(np.any(directions.loadings[2], axis=1))
     omega, right = np.sum(np.square(design), axis=0), np.eye(50)
     solved = ThinPreparation(directions.loadings, directions.middles, np.full(50, 100.0), omega).solve(right)
     np.testing.assert_allclose(solved[20:24], right[20:24] / 100.0, rtol=1e-12)
     assert np.linalg.eigvalsh(0.5 * (solved + solved.T))[0] > 0.0
+
+
+def test_copies_of_records_take_nothing_from_the_directions() -> None:
+    """Twenty columns three times over have fewer independent directions than are asked for: all of the block is held, and nothing more than it."""
+    single, covariates = _cohort(400, [(0, 20)], 11)
+    design = np.tile(single, 3)
+    part = cohort_directions(DenseDualSource(design, [(0, 60)]), covariates, [0], 3).loadings[0].astype(np.float64)
+    assert part.shape[1] == direction_count(400, 60) > 20
+    basis = np.linalg.qr(covariates[:, :3])[0]
+    off = design - basis @ (basis.T @ design)
+    whole = off.T @ off
+    left = np.linalg.eigvalsh(whole - part @ part.T)
+    assert np.max(np.abs(left)) <= 1e-5 * np.linalg.eigvalsh(whole)[-1]
 
 
 def test_the_directions_hold_what_stands_out_of_a_block() -> None:
