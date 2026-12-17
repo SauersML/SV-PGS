@@ -9,7 +9,7 @@ import pytest
 from benchmarks.averages import learn_on_genotypes
 from sv_pgs.effect_law import TRAIT
 from sv_pgs.law_learning import learn
-from sv_pgs.settled import DRIFT, LOSS, NATS, Explained, Verdict, verdict
+from sv_pgs.settled import DRIFT, LOSS, NATS, Explained, OnLogOdds, Verdict, _apart, verdict
 from tests.stores import SAMPLES
 from tests.test_learn_on_genotypes import cohort  # noqa: F401
 
@@ -60,6 +60,60 @@ def test_what_two_starts_are_apart_is_what_new_people_lose(shares: tuple[float, 
     apart, lost, error = np.array(found).T
     print("apart", apart.round(4), "lost", lost.round(4), "error", error.round(4))
     assert abs(apart.mean() - lost.mean()) < 0.1 * lost.mean() + 3.0 * np.sqrt(np.mean(error**2) / len(found))
+
+
+class YesNo:
+    """A yes/no trait on unlinked records, one normal law for all effects, ``size`` the variance they give the log odds together. Its posterior is drawn by elliptical slices (Murray et al. 2010)."""
+
+    def __init__(self, seed: int, size: float, level: float) -> None:
+        self.random, self.level = np.random.default_rng(seed), level
+        columns, beyond = (self.random.standard_normal((people, RECORDS)) / np.sqrt(RECORDS) for people in (PEOPLE, 2_000))
+        self.labels = (self.random.logistic(size=PEOPLE) < level + columns @ self.random.standard_normal(RECORDS) * np.sqrt(size)).astype(np.float64)
+        alike = columns @ columns.T
+        self.root, self.further = np.linalg.cholesky(alike), beyond @ columns.T @ np.linalg.inv(alike)
+
+    def chains(self, size: float) -> np.ndarray:
+        """The people's log odds [reads, chains, people]."""
+        signs, odds, reads = 2.0 * self.labels - 1.0, np.zeros((CHAINS, PEOPLE)), []
+
+        def height(at: np.ndarray) -> np.ndarray:
+            return -np.logaddexp(0.0, -signs * (self.level + at)).sum(axis=1)
+
+        for step in range(40 * (READS + 8)):
+            other, least = np.sqrt(size) * self.random.standard_normal((CHAINS, PEOPLE)) @ self.root.T, height(odds) - self.random.exponential(size=CHAINS)
+            angle = self.random.uniform(0.0, 2.0 * np.pi, CHAINS)
+            low, high, moving = angle - 2.0 * np.pi, angle.copy(), np.ones(CHAINS, dtype=bool)
+            while moving.any():
+                found = np.cos(angle)[:, None] * odds + np.sin(angle)[:, None] * other
+                moving = height(found) < least
+                low, high = np.where(moving & (angle < 0.0), angle, low), np.where(moving & (angle >= 0.0), angle, high)
+                angle = np.where(moving, self.random.uniform(low, high), angle)
+            odds = found
+            if step >= 320 and step % 40 == 39:
+                reads.append(self.level + odds)
+        return np.array(reads)
+
+
+@pytest.mark.parametrize("level", [0.0, -2.5])
+def test_a_yes_no_trait_s_scores_without_a_person_s_own_label_are_those_of_new_people(level: float) -> None:
+    """In how far two laws are apart, and in the genetic variance that each expects."""
+    sizes, found = (4.0, 0.5), []
+    for seed in range(8):
+        trait = YesNo(seed, 2.0, level)
+        reads, explained = [trait.chains(size) for size in sizes], OnLogOdds(trait.labels, np.ones((PEOPLE, 1)), np.ones(PEOPLE, dtype=bool), 2, CHAINS)
+        for read in zip(*reads):
+            explained.add(np.concatenate(read))
+        scores, genetic = explained.unseen()
+        new = [(own - level) @ trait.further.T for own in reads]
+        # A new person's effects beyond what the people of the fit span have the law's own variance.
+        rest = 1.0 - np.mean(np.sum(np.square(trait.further @ trait.root), axis=1))
+        expected = [np.mean(np.square(own)) + size * rest for own, size in zip(new, sizes)]
+        means = [own.mean(axis=0) for own in new]
+        found.append((_apart(*scores)[0] / PEOPLE, _apart(*means)[0] / means[0].shape[1], *(genetic / PEOPLE), *expected))
+    apart, lost, *found_sizes = np.array(found).T
+    print("apart", apart.round(3), "new people", lost.round(3), "genetic", np.mean(found_sizes, axis=1).round(3))
+    assert abs(apart.mean() - lost.mean()) < 0.1 * lost.mean() + 3.0 * np.std(apart - lost) / np.sqrt(len(found))
+    assert np.allclose(np.mean(found_sizes[:2], axis=1), np.mean(found_sizes[2:], axis=1), rtol=0.05)
 
 
 def test_starts_of_the_same_law_are_apart_by_chance_alone_and_the_error_says_how_much() -> None:
