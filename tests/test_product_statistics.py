@@ -71,6 +71,24 @@ def test_products_give_the_statistics_of_the_grams(tmp_path: Path) -> None:
     store.close()
 
 
+def test_the_statistics_of_some_of_the_people_are_those_they_have_alone(tmp_path: Path) -> None:
+    store, training, covariates, targets = _problem(tmp_path / "store", 5)
+    rows, counted = np.arange(store.n_variants), np.random.default_rng(8).random(TRAINING) < 0.6
+    covariates[~counted], targets[~counted] = np.nan, np.nan  # nobody else's are read
+    found = compute_product_statistics(store, TrainingCodes(store, rows, training), covariates, targets, tmp_path / "among", 1, counted)
+    alone = compute_product_statistics(store, TrainingCodes(store, rows, training[counted]), covariates[counted], targets[counted], tmp_path / "alone", 1)
+    assert found.sample_count == alone.sample_count == np.count_nonzero(counted)
+    for name in ("active_rows", "means", "scales", "block_of_reduced"):
+        np.testing.assert_array_equal(getattr(found, name), getattr(alone, name))
+    for name in ("kept_indices", "original_to_reduced", "signs"):
+        np.testing.assert_array_equal(getattr(found.tie_map, name), getattr(alone.tie_map, name))
+    np.testing.assert_allclose(found.ld.ld_diagonal(), alone.ld.ld_diagonal(), rtol=1e-12)
+    for index in range(found.ld.block_count):
+        np.testing.assert_allclose(found.ld.block(index).projected_score, alone.ld.block(index).projected_score, atol=1e-9)
+        np.testing.assert_allclose(found.ld.square_columns(index), alone.ld.square_columns(index), rtol=1e-9)
+    store.close()
+
+
 def test_a_record_that_varies_only_as_the_covariates_do_is_left_out(tmp_path: Path) -> None:
     """Every carrier is in one group and everyone in it is a carrier, so its effect and the group's can't be told apart. The birth year
     and its square are nearly one covariate beside the intercept, and no other record is lost by that."""
@@ -138,11 +156,11 @@ def test_a_copy_may_count_its_alleles_another_way() -> None:
     held = SharedCodes.of(codes)
     sums, variances = held.sums, 300 * held.squares - held.sums**2
     standardized = (codes - sums[:, None] / 300) / (np.sqrt(variances[:, None]) / 300)
-    representative, sign = _copies(held, np.arange(6), sums, variances, standardized @ rng.standard_normal(300), np.full(6, 1e-9))
+    representative, sign = _copies(held, np.arange(6), sums, variances, standardized @ rng.standard_normal(300), np.full(6, 1e-9), np.ones(300, dtype=bool))
     np.testing.assert_array_equal(representative, [0, 1, 1, 1, 1, 5])
     np.testing.assert_array_equal(sign, [1, 1, 1, -1, 1, 1])
     # records that only look alike to the random column are compared and stay apart
-    np.testing.assert_array_equal(_copies(held, np.arange(6), sums, variances, np.ones(6), np.zeros(6))[0], representative)
+    np.testing.assert_array_equal(_copies(held, np.arange(6), sums, variances, np.ones(6), np.zeros(6), np.ones(300, dtype=bool))[0], representative)
 
 
 def test_borders_are_at_most_the_width_apart_and_never_inside_a_group() -> None:

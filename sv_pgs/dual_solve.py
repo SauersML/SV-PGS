@@ -44,6 +44,7 @@ from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
 from sv_pgs.column_space import column_space
 from sv_pgs.memory_broker import HOST, current_broker, to_host
+from sv_pgs.shared_covariates import Adjusted
 
 _SAMPLE_ARRAYS = ("training", "targets", "sample weights")
 """``DualGaussian``'s samples x models arrays for its lifetime."""
@@ -403,22 +404,26 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount,
 def _column_squares(source: DualTileSource, wanted: list[tuple[DualModels, F64Array | None]]) -> BlockWork:
     xp = source.array_module
     own_weights = [models.weights for models, _regressions in wanted]
-    weights, factor = joined(xp, own_weights), joined(xp, [models.covariate_factor for models, _regressions in wanted], axis=0)
+    # The models may adjust for different covariates, so each has its own number of columns among the weighted ones.
+    factors = [models.covariate_factor[model] for models, _regressions in wanted for model in range(models.model_count)]
+    ends = np.cumsum([factor.shape[0] for factor in factors]).tolist()
+    weights = joined(xp, own_weights)
     weighted_covariates = joined(xp, [models.weights[:, model : model + 1] * models.covariates for models, _regressions in wanted for model in range(models.model_count)])
     squares = np.empty((source.variant_count, int(weights.shape[1])))
-    rounding = (source.sample_count + int(factor.shape[1])) * np.finfo(np.float64).eps
+    rounding = xp.asarray([source.sample_count + factor.shape[0] for factor in factors]) * np.finfo(np.float64).eps
 
     def block(start: int, stop: int, tile: DualTile, shared: dict, _rows: dict) -> None:
-        factor = shared["factor"]
-        cross = tile.rmatmat(shared["weighted_covariates"]).reshape(stop - start, *factor.shape[:2])
-        whitened = xp.einsum("vma,mab->vmb", cross, factor)
-        whole, spanned = tile.weighted_column_squares(shared["weights"]), xp.sum(whitened * whitened, axis=2)
+        cross = tile.rmatmat(shared["weighted_covariates"])
+        whitened = [xp.einsum("va,ab->vb", cross[:, end - factor.shape[0] : end], shared[str(model)]) for model, (factor, end) in enumerate(zip(factors, ends))]
+        whole, spanned = tile.weighted_column_squares(shared["weights"]), xp.stack([xp.sum(own * own, axis=1) for own in whitened], axis=1)
         squares[start:stop] = to_host(xp.where(whole - spanned > rounding * whole, whole - spanned, 0.0))
-        for (_models, regressions), own in zip(wanted, shares(whitened, own_weights), strict=True):
+        first = 0
+        for models, regressions in wanted:
             if regressions is not None:
-                regressions[start:stop] = to_host(own)
+                regressions[start:stop] = to_host(xp.stack(whitened[first : first + models.model_count], axis=1))
+            first += models.model_count
 
-    shared = {"weights": weights, "factor": factor, "weighted_covariates": weighted_covariates}
+    shared = {"weights": weights, "weighted_covariates": weighted_covariates, **{str(model): factor for model, factor in enumerate(factors)}}
     return BlockWork(block=block, shared=shared, answers=lambda: shares(xp.asarray(squares), own_weights))
 
 
@@ -531,7 +536,8 @@ class DualGaussian:
 
     A model is a quantitative trait on a training set: `training` (n, M) is 1 on its training rows, `targets` is
     (n, M) (a target off its model's rows is never read, so it may be missing: NaN, as in cohort.Cohort.targets), and
-    the covariates are profiled out in its metric W = training / sigma^2.
+    the covariates are profiled out in its metric W = training / sigma^2. They are (n, k), or a model's own among those of others that
+    are fitted beside it (``shared_covariates.Adjusted``).
 
     ``sample_weights`` (n, M), zero off the training rows, are the likelihood's weights per unit noise, so that
     W = sample_weights / sigma^2: the training mask itself (the default) for a quantitative model, and a binary model's
@@ -541,12 +547,13 @@ class DualGaussian:
 
     def __init__(self, *, source: DualTileSource, training: Any, targets: Any, covariates: Any, sample_weights: Any = None) -> None:
         array_module = source.array_module
+        self.adjusted = covariates if isinstance(covariates, Adjusted) else Adjusted.alone(covariates)
         broker = current_broker()
         if broker is not None and array_module is np:
             # Its own host arrays for its lifetime, charged to the shared ledger before they are formed (on a device the
             # ledger's allocator meters them): over the samples (``_SAMPLE_ARRAYS``), and the column squares.
             sample_count, model_count = np.shape(training)
-            regressed = int(np.shape(covariates)[1]) if sample_weights is None else 0
+            regressed = self.adjusted.columns.shape[0] if sample_weights is None else 0
             broker.reserve(HOST, model_count * likelihood_bytes(sample_count, source.variant_count, regressed), "the likelihood's arrays").release_with(self)
         self.source = source
         self.array_module = array_module
@@ -556,7 +563,7 @@ class DualGaussian:
             raise ValueError("every target on a model's training rows must be finite.")
         # Zero weight times a missing target is NaN, not zero: the rows off the mask take target 0.
         self.targets = array_module.where(self.training == 0.0, 0.0, targets)
-        self.covariates = array_module.asarray(covariates, dtype=array_module.float64)
+        self.covariates = array_module.asarray(self.adjusted.own, dtype=array_module.float64)
         self.model_count = int(self.training.shape[1])
         self.training_counts = to_host(self.training.sum(axis=0))
         self.count = PassCount()

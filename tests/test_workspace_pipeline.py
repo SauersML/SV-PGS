@@ -562,9 +562,10 @@ def test_the_diseases_of_a_fold_reserve_the_same_families_and_are_fitted_togethe
         for disease in range(1, diseases):
             both, model = observed[:, disease], disease * (fold_count + 1) + fold
             np.testing.assert_array_equal(calibration[both, fold], calibration[both, model])
-    for trait_type, expected in ((TraitType.QUANTITATIVE, [[0, 3], [1, 4], [2, 5], [6], [7], [8]]), (TraitType.BINARY, [[0, 3, 6], [1, 4, 7], [2, 5, 8]])):
+    expected = [[0, 3, 6], [1, 4, 7], [2, 5, 8]]
+    for trait_type in (TraitType.QUANTITATIVE, TraitType.BINARY):
         groups = model_groups(
-            np.ones((model_traits.shape[0], 1), dtype=bool), np.where(observed, 0.0, np.nan)[:, model_traits], training & ~calibration, (trait_type,) * model_traits.shape[0],
+            np.where(observed, 0.0, np.nan)[:, model_traits], training & ~calibration, (trait_type,) * model_traits.shape[0],
         )
         assert [group.tolist() for group in groups] == expected
 

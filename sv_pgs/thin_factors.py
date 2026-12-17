@@ -39,10 +39,12 @@ _TOGETHER = 8
 class CohortDirections:
     """``loadings`` N_b [p_b, r_b], float32, by the source's blocks; ``middles``: the consecutive blocks between which there is LD to
     carry, a chromosome's, each time with Z'Z over their directions. ``remainders``: for each record that was strong in some solve
-    X_b'x_j - N_b N_b[j]', what its block's directions leave of its products there, float32: made once, for every trait."""
+    X_b'x_j - N_b N_b[j]', what its block's directions leave of its products there, float32: made once, for every trait. ``covariates``: those of all the
+    traits, whose part is out of the products, so that what is left is never more than a trait's own."""
 
     loadings: tuple[np.ndarray, ...]
     middles: tuple[tuple[tuple[int, ...], F64Array], ...]
+    covariates: Any = field(compare=False)
     remainders: dict[int, np.ndarray] = field(default_factory=dict, compare=False)
 
     @cached_property
@@ -113,13 +115,13 @@ def cohort_directions(source: Any, covariates: Any, group_starts: Sequence[int],
             del people
             if broker is not None:
                 lease.release()
-    found = CohortDirections(tuple(loadings), tuple(middles))
+    found = CohortDirections(tuple(loadings), tuple(middles), covariates)
     timing("directions", time.perf_counter() - started, directions=found.count, blocks=len(loadings), groups=len(middles), **spent)
     return found
 
 
 def with_strong_records(
-    directions: CohortDirections, source: Any, covariates: Any, scale: float, precision: F64Array, omega: F64Array,
+    directions: CohortDirections, source: Any, scale: float, precision: F64Array, omega: F64Array,
 ) -> tuple[list[tuple[np.ndarray, ...]], list[tuple[tuple[int, ...], F64Array]], int]:
     """The loadings and middles that prepare R = diag(t) + Xp'Xp / sigma^2 (``band_solve.ThinPreparation``), and how many records are strong.
 
@@ -135,7 +137,7 @@ def with_strong_records(
         if broker is not None:
             size = sum((stop - start) * int(np.count_nonzero((missing >= start) & (missing < stop))) for start, stop in bounds)
             broker.reserve(HOST, size * np.dtype(np.float32).itemsize, "the strong records' products").release_with(directions)
-        directions.remainders.update(source.together(_remainders, (directions, covariates, missing)))
+        directions.remainders.update(source.together(_remainders, (directions, missing)))
     loadings: list[tuple[np.ndarray, ...]] = []
     for (start, stop), part in zip(bounds, directions.loadings):
         own = strong[(strong >= start) & (strong < stop)]
@@ -158,15 +160,16 @@ def with_strong_records(
     return loadings, middles, strong.size
 
 
-def _remainders(source: Any, wanted: list[tuple[CohortDirections, Any, np.ndarray]]) -> BlockWork:
-    """For each (directions, covariates, records): the records' ``CohortDirections.remainders``. One read, there and back in each block."""
+def _remainders(source: Any, wanted: list[tuple[CohortDirections, np.ndarray]]) -> BlockWork:
+    """For each (directions, records): the records' ``CohortDirections.remainders``. One read, there and back in each block."""
     found: list[dict[int, np.ndarray]] = [{} for _request in wanted]
     places = {start: index for index, (start, _stop) in enumerate(source.block_bounds)}
     module = source.array_module
-    bases = {str(number): module.asarray(covariates) @ covariate_whitener(module, module.asarray(covariates)) for number, (_directions, covariates, _records) in enumerate(wanted)}
+    held = [module.asarray(directions.covariates) for directions, _records in wanted]
+    bases = {str(number): covariates @ covariate_whitener(module, covariates) for number, covariates in enumerate(held)}
 
     def block(start: int, stop: int, tile: Any, shared: dict, _rows: dict) -> None:
-        for number, (directions, _covariates, records) in enumerate(wanted):
+        for number, (directions, records) in enumerate(wanted):
             asked = records[(records >= start) & (records < stop)] - start
             # Which of them other fits have asked for before follows from the free memory: beside any others, a record's are the same to the bit.
             for first in range(0, asked.size, _TOGETHER):

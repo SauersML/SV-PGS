@@ -36,6 +36,7 @@ def part_of(problem, model: int, pieces: Pieces, mean=None, residual=None, nodes
     members = problem["group"].shape[0]
     return entering(
         pieces, masks=problem["masks"][[model]], residuals=(problem["residuals"][model] if residual is None else residual)[None].copy(), factors=[problem["factors"][model]],
+        columns=np.arange(problem["covariates"].shape[1]), classes=problem["classes"],
         log_density=problem["log_density"][[model], :, :nodes], grid=problem["grid"][[model], :, :nodes], log_scale=problem["log_scale"][:, [model]],
         squares=problem["squares"][:, [model]], mean=(np.zeros(members) if mean is None else mean)[:, None],
         shift=np.zeros((members, 1)),
@@ -43,7 +44,7 @@ def part_of(problem, model: int, pieces: Pieces, mean=None, residual=None, nodes
 
 
 def sweeps_of(problem, parts, source=None) -> PieceSweeps:
-    return PieceSweeps(source or Source(), problem["group"], problem["sign"], problem["classes"], problem["covariates"], parts)
+    return PieceSweeps(source or Source(), problem["group"], problem["sign"], problem["covariates"], np.arange(problem["covariates"].shape[1]), parts)
 
 
 def swept(sweeps, problem, models):
@@ -214,6 +215,36 @@ def test_a_fixed_point_of_the_dense_sweep_is_one_here() -> None:
         moments = sweeps.moments()
         for name in MOMENTS:
             np.testing.assert_allclose(moments[name][order, 0], state[name], atol=1e-9 * np.max(np.abs(state[name])), err_msg=name)
+
+
+def test_models_with_their_own_covariates_and_classes_sweep_side_by_side_as_they_do_alone() -> None:
+    """The first model has no use for the last covariate, the second none for the first but one of its own, and the third has all and other classes."""
+    problem = made(11)
+    generator, (samples, count) = np.random.default_rng(5), problem["covariates"].shape
+    covariates = np.column_stack([problem["covariates"], generator.standard_normal(samples)])
+    columns = [np.arange(count - 1), np.arange(1, count + 1), np.arange(count + 1)]
+    pieces, classes = Pieces(problem["member_blocks"]), [problem["classes"], problem["classes"], problem["classes"].max() - problem["classes"]]
+    parts = []
+    for model, own in enumerate(columns):
+        design = problem["masks"][model][:, None] * covariates[:, own]
+        values, vectors = np.linalg.eigh(np.linalg.pinv(design.T @ design))
+        factor = vectors * np.sqrt(np.maximum(values, 0.0))
+        residual = problem["residuals"][model] - design @ (factor @ (factor.T @ (design.T @ problem["residuals"][model])))
+        parts.append(dataclasses.replace(
+            part_of(problem, model, pieces, residual=residual), columns=(own,), factors=(factor,), classes=classes[model][pieces.members][None].astype(np.uint8),
+        ))
+    common, source = np.arange(1, count - 1), Source()
+
+    def swept_twice(chosen):
+        sweeps = PieceSweeps(source, problem["group"], problem["sign"], covariates, common, [parts[model] for model in chosen])
+        for _sweep in range(2):
+            residuals, totals = swept(sweeps, problem, chosen)
+        return [(residuals[row], totals[row], sweeps.moments(slice(row, row + 1))) for row in range(len(chosen))]
+
+    for model, found in enumerate(swept_twice([0, 1, 2])):
+        assert_same(found, swept_twice([model])[0])
+        design = problem["masks"][model][:, None] * covariates[:, columns[model]]
+        assert np.max(np.abs(design.T @ found[0])) < 1e-8 * np.linalg.norm(design)
 
 
 def assert_same(found, expected) -> None:

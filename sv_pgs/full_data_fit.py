@@ -592,7 +592,8 @@ def _begun_in_pieces(source: Any, asked: list[tuple["_FullDataMeanField", dict[i
     goes_on = all(swept is not None and swept.sweeps is held[0].sweeps and swept.goes_on(requests) for swept, (_oracle, requests) in zip(held, asked))
     if not goes_on or held[0].sweeps.model_count != ends[-1]:
         parts = [oracle._part(requests) for oracle, requests in asked]
-        sweeps = PieceSweeps(source, oracles[0].ties.group, oracles[0].sign, oracles[0].class_index, oracles[0].gaussian.covariates, parts)
+        adjusted = oracles[0].gaussian.adjusted  # among those of every fit on these genotypes
+        sweeps = PieceSweeps(source, oracles[0].ties.group, oracles[0].sign, adjusted.values, adjusted.common, parts)
         held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
     # As in ``_begun_together``: a sweep that fails leaves the oracles as they were.
     for oracle in oracles:
@@ -1048,7 +1049,7 @@ class _FullDataMeanField:
         source, xp = self.gaussian.source, self.gaussian.array_module
         # The model's mean weight: of a mask, the share of the people it trains on.
         scale = float(np.mean(np.square(root[:, model]))) / noise
-        loadings, middles, strong = with_strong_records(self.directions, source, self.gaussian.covariates, scale, split.group_precision, group_omega)
+        loadings, middles, strong = with_strong_records(self.directions, source, scale, split.group_precision, group_omega)
         prepared = ThinPreparation(loadings, middles, split.group_precision, group_omega)
         factored = time.perf_counter()
         leases: list[Lease] = []
@@ -1124,7 +1125,7 @@ class _FullDataMeanField:
         densities = np.stack([class_log_density(self.prior, own) for own in coefficients])
         return entering(
             self.pieces, masks=self.root[:, models].T, residuals=np.stack([self.residual[model] for model in models]),
-            factors=[self.regressions[model][1] for model in models], log_density=densities, grid=np.broadcast_to(self.prior.log_variance_grid, densities.shape),
+            columns=self.gaussian.adjusted.columns, factors=[self.regressions[model][1] for model in models], classes=self.class_index, log_density=densities, grid=np.broadcast_to(self.prior.log_variance_grid, densities.shape),
             log_scale=np.column_stack([log_scale(self.prior, own) for own in coefficients]), squares=self.member_squares[:, models], mean=self.mean[:, models],
             shift=self.shift[:, models],
         )
@@ -1612,19 +1613,19 @@ class _FullDataMeanField:
 
     def covariate_coefficients(self, model: int, mean: F64Array | None = None) -> F64Array:
         """alpha = (C'WC)^+ C'W (y - X m) on the training rows, for the scoring model (m this fixed point's mean, or
-        ``mean``: the mixture's), with C'X from Stage 0; a binary model's, in its metric (W = diag(omega) and y its
+        ``mean``: the mixture's), with the groups' regressions F'C'WX, F F' = (C'WC)^+; a binary model's, in its metric (W = diag(omega) and y its
         working response z), takes a read of the store."""
         xp = self.gaussian.array_module
         covariates = self.weights[:, model:model + 1] * np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
         grouped = self._group_values(self.mean[:, model] if mean is None else np.asarray(mean, dtype=np.float64))
         right = covariates.T @ self.targets[:, model]
+        explained = np.zeros(right.shape[0])
         if self.sites[model] is None:
-            for index in range(self._ld.block_count):
-                block = self._ld.block(index)
-                right -= block.covariate_cross.T @ grouped[block.reduced_columns]
+            regressions, factor = self.regressions[model]
+            explained = np.asarray(to_host(factor), dtype=np.float64) @ (regressions.T @ grouped)
         else:
             right -= covariates.T @ np.asarray(to_host(_times(self.gaussian.source, grouped[:, None])), dtype=np.float64)[:, 0]
-        return np.asarray(to_host(self.models.covariate_solve(xp.asarray(right[:, None]), xp.asarray([model]))), dtype=np.float64)[:, 0]
+        return np.asarray(to_host(self.models.covariate_solve(xp.asarray(right[:, None]), xp.asarray([model]))), dtype=np.float64)[:, 0] - explained
 
 
 def state_digest(parts: Sequence[F64Array]) -> np.ndarray:
@@ -1699,6 +1700,7 @@ def fit_empirical_bayes(
     mode_orders: int | None = None,
     orders_beside: int = 1,
     courses: Sequence[Course] = (),
+    own: tuple[GenotypeSufficientStatistics, ScaleMixturePrior] | None = None,
 ) -> EmpiricalBayesFit:
     """The prior of each model of ``gaussian``, learned from ``prior`` on (see the module docstring). ``seed`` draws the
     orders of the mode search.
@@ -1710,6 +1712,8 @@ def fit_empirical_bayes(
     - ``directions``: the cohort's (``fitted_directions``), made here where the caller has none to share between fits.
     - ``mixture_start``, ``mode_orders``, ``orders_beside``: where the mode search starts, how many orders it tries and how many of them at a time
       (``_mode_mixture``).
+    - ``own``: the statistics of the models' own people and covariates and the prior over their records, where ``statistics`` and ``prior`` are over the
+      records of a group they share their reads with. The moments (``moment_starts``) come from these.
 
     Every search ends at the best place it knows (``restore_best``), and what follows starts there. The certificate describes the returned
     state: where that isn't the one the outer loop ended at, the loop's terms are withheld (NaN) and its outer criterion is unmet. A fit from the prior whose outer
@@ -1720,9 +1724,10 @@ def fit_empirical_bayes(
     device = gaussian.array_module
     # EB starts where each trait's genetic variance fits inside its phenotypic variance: the first mean
     # solve's iterations grow with the prior signal per sample, which a start at the lattice centre puts far past it.
-    if statistics.target_gram.shape[0] != gaussian.model_count:
+    own_statistics, own_prior = (statistics, prior) if own is None else own
+    if own_statistics.target_gram.shape[0] != gaussian.model_count:
         raise ValueError("Stage 0's targets must be the models, in order")
-    moments = moment_starts(statistics, prior, gaussian.training_counts)
+    moments = moment_starts(own_statistics, own_prior, gaussian.training_counts)
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
     binary = np.array([entry is not None for entry in model_sites])
     moments = [moment if entry is None else moments_on_log_odds(moment, entry) for moment, entry in zip(moments, model_sites)]
@@ -2218,9 +2223,10 @@ def _mode_mixture(
 
 
 def scoring_models(
-    fit: FullDataFit, prior: ScaleMixturePrior, statistics: GenotypeSufficientStatistics, trait_types: Sequence[TraitType], draw_count: int, seed: int
+    fit: FullDataFit, prior: ScaleMixturePrior, statistics: GenotypeSufficientStatistics, trait_types: Sequence[TraitType], draw_count: int, seed: int,
+    records: I64Array | None = None,
 ) -> list[ScoringModel]:
-    """One ``fast_scoring.ScoringModel`` per model over every active store row: each tie member's own posterior mean
+    """One ``fast_scoring.ScoringModel`` per model over every active store row, or those at ``records`` among them, the ones that say something about it: each tie member's own posterior mean
     and the law of its K posterior draws, and the covariate coefficients. Tied members are equal on the training samples
     only, so each keeps its effect.
 
@@ -2232,22 +2238,23 @@ def scoring_models(
     binary model's anchor_c - (C'WC)^+ C'W X b_k in the metric W of the draw's own component c (``BinaryComponent``), from the
     draws' X b_k, one read of the store for all."""
     ties = TieGroups.from_tie_map(statistics.tie_map)
-    mean, alpha = fit.member_mean, fit.covariate_coefficients
-    class_index = np.asarray(prior.class_index, dtype=np.int64)
+    records = np.arange(ties.member_count) if records is None else records
+    ties = TieGroups(group=ties.group[records], sign=ties.sign[records], group_count=ties.group_count)
+    mean, alpha = np.asarray(fit.member_mean)[records], fit.covariate_coefficients
+    class_index = np.asarray(prior.class_index, dtype=np.int64)[records]
     models = []
     covariates = np.asarray(to_host(fit.gaussian.covariates), dtype=np.float64)
     for model, trait_type in enumerate(trait_types):
         model_alpha = alpha[:, model]
-        covariate_covariance = fit.noise_variance[model] * statistics.covariate_gram_pseudo_inverse
         shift_value = 0.0
         parts = fit.member_components or ((fit.member_shift, fit.member_omega),)
         weights = np.ones(len(parts)) / len(parts) if fit.component_weights is None else fit.component_weights[:, model]
         coefficients = fit.hyperparameters[model].coefficients
         law = ProductMixtureDraws(
-            class_index=class_index, log_scale=log_scale(prior, coefficients), log_density=class_log_density(prior, coefficients),
+            class_index=class_index, log_scale=log_scale(prior, coefficients)[records], log_density=class_log_density(prior, coefficients),
             log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
-            shift=np.stack([np.asarray(shift, dtype=np.float64)[:, model] for shift, _omega in parts]),
-            omega=np.stack([np.asarray(omega, dtype=np.float64)[:, model] for _shift, omega in parts]),
+            shift=np.stack([np.asarray(shift, dtype=np.float64)[records, model] for shift, _omega in parts]),
+            omega=np.stack([np.asarray(omega, dtype=np.float64)[records, model] for _shift, omega in parts]),
             weights=np.asarray(weights, dtype=np.float64) / float(np.sum(weights)), key=seed_key(seed), draw_count=draw_count,
         )
         binary = [part[model] for part in fit.binary_components] if fit.binary_components else []
@@ -2262,15 +2269,17 @@ def scoring_models(
                 loaded[:, columns] = component.covariance @ ((component.weights[:, None] * covariates).T @ predictors[:, columns])
             model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
         else:
-            crosses = [statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)]
-            conditional_loading = statistics.covariate_gram_pseudo_inverse @ np.concatenate(crosses, axis=0).T
+            # (C'C)^+ C'X at the model's own people: F F' and F F'C'X.
+            factor = np.asarray(to_host(fit.gaussian.unit_factor[model]), dtype=np.float64)
+            covariate_covariance = fit.noise_variance[model] * (factor @ factor.T)
+            conditional_loading = factor @ fit.gaussian.unit_regressions[:, model].T
             for piece, drawn in _draw_tiles(law, 0, ties.member_count, fit.working_bytes):
                 loaded += (conditional_loading[:, ties.group[piece]] * ties.sign[None, piece]) @ (drawn - mean[piece, model, None])
             covariate_draws = alpha[:, model, None] - loaded
         models.append(ScoringModel(
-            store_rows=np.asarray(statistics.active_rows, dtype=np.int64),
-            signed_means=np.asarray(statistics.means, dtype=np.float64),
-            signed_scales=np.asarray(statistics.scales, dtype=np.float64),
+            store_rows=np.asarray(statistics.active_rows, dtype=np.int64)[records],
+            signed_means=np.asarray(statistics.means, dtype=np.float64)[records],
+            signed_scales=np.asarray(statistics.scales, dtype=np.float64)[records],
             coefficients=mean[:, model].copy(),
             posterior_draws=law,
             alpha=model_alpha,

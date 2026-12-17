@@ -45,12 +45,13 @@ sqrt(2 / PROBES), and with r equal eigenvalues of G of sqrt(2 / (PROBES r)). Onl
 
 
 @compiled(nogil=True)
-def _product(codes, first, second, people):
-    """The sum over the people of the products of two records' signed codes."""
+def _product(codes, first, second, counted):
+    """The sum over the people who are ``counted`` of the products of two records' signed codes."""
+    people = counted.shape[0]
     mine, other = stretch(codes, first, 0, people, np.empty(people, np.int8)), stretch(codes, second, 0, people, np.empty(people, np.int8))
     total = np.int64(0)
     for i in range(people):
-        total += np.int64(np.int32(mine[i]) * np.int32(other[i]))
+        total += np.int64(np.int32(mine[i]) * np.int32(other[i])) * np.int64(counted[i])
     return total
 
 
@@ -71,13 +72,15 @@ def block_borders(tiles: DosageStoreTileSource) -> dict[str, NDArray[np.int64]]:
 
 def _copies(
     codes: SharedCodes, active: NDArray[np.int64], sums: NDArray[np.int64], variances: NDArray[np.int64], projection: NDArray[np.float64], tolerance: NDArray[np.float64],
+    counted: NDArray[np.bool_],
 ) -> tuple[NDArray[np.int64], NDArray[np.float32]]:
-    """The representative of each of the records ``active`` of ``codes``, the first one it is a copy of, and its sign to it: +1, or -1
-    for a negated copy.
+    """The representative of each of the records ``active`` of ``codes``, the first one it is a copy of at the people ``counted``, and its sign to it:
+    +1, or -1 for a negated copy.
 
     Two standardized records are equal or opposite exactly if N_jk^2 = N_jj N_kk for N = n S - u u', with their ``sums`` u and N's
     diagonal ``variances``, decided in Python's integers. Only records whose products with one random column, ``projection``, agree
     in size to within their rounding, ``tolerance``, can be, so only those are compared."""
+    count = int(np.count_nonzero(counted))
     representative, sign = np.arange(active.shape[0], dtype=np.int64), np.ones(active.shape[0], dtype=np.float32)
     size = np.abs(projection)
     order = np.argsort(size, kind="stable")
@@ -86,7 +89,7 @@ def _copies(
         firsts: list[int] = []
         for record in np.sort(run).tolist() if run.shape[0] > 1 else ():
             for first in firsts:
-                product = codes.people * int(_product(codes.arrays, active[record], active[first], codes.people)) - int(sums[record]) * int(sums[first])
+                product = count * int(_product(codes.arrays, active[record], active[first], counted)) - int(sums[record]) * int(sums[first])
                 if product * product == int(variances[record]) * int(variances[first]):
                     representative[record], sign[record] = first, 1.0 if product > 0 else -1.0
                     break
@@ -97,21 +100,27 @@ def _copies(
 
 def compute_product_statistics(
     store: DosageStore, codes: TrainingCodes, covariates: NDArray[np.float64], targets: NDArray[np.float64], out_dir: Path, seed: int,
+    counted: NDArray[np.bool_] | None = None,
 ) -> GenotypeSufficientStatistics:
-    """Stage 0 for one training set whose fit reads the samples: the people and records of ``codes``, whose sites ``store`` has.
-    ``covariates`` [n, k], intercept included, and ``targets`` [n, T] follow the people. The files in ``out_dir`` hold no Gram. The
-    random columns are those of ``seed``."""
+    """Stage 0 for one training set whose fit reads the samples: the people of ``codes`` who are ``counted`` (None: all) and its records, whose sites
+    ``store`` has. ``covariates`` [n, k], intercept included, and ``targets`` [n, T] follow the people of ``codes``; nobody else's are read. So the
+    statistics are those of the counted people alone, whoever else the codes hold. The files in ``out_dir`` hold no Gram. The random columns are those
+    of ``seed``."""
     started = time.perf_counter()
     covariates, targets = np.asarray(covariates, dtype=np.float64), np.asarray(targets, dtype=np.float64)
-    if not covariates.shape[0] == targets.shape[0] == codes.people:
+    counted = np.ones(codes.people, dtype=bool) if counted is None else np.asarray(counted, dtype=bool)
+    if not covariates.shape[0] == targets.shape[0] == counted.shape[0] == codes.people:
         raise ValueError("covariates and targets must have one row per training sample")
-    count, width, target_count = codes.people, covariates.shape[1], targets.shape[1]
+    covariates, targets = covariates[counted], targets[counted]
+    count, width, target_count = covariates.shape[0], covariates.shape[1], targets.shape[1]
     covariate_gram, covariate_target = covariates.T @ covariates, covariates.T @ targets
     basis, singular, directions = column_space(covariates)
     rank, basis_target = singular.shape[0], basis.T @ targets
     rng = np.random.default_rng(seed)
     probe = rng.standard_normal(count)
-    operand = np.column_stack([basis, targets, probe])
+    # Whoever isn't counted has 0 in every column that multiplies the codes.
+    operand = np.zeros((codes.people, rank + target_count + 1))
+    operand[counted] = np.column_stack([basis, targets, probe])
     # A product's rounding before its division by the scale: a sum of n terms, each at most MAXIMUM_CODE |v| for a column v, less half
     # of that times v's own sum, so at most (n + 6) 1.5 MAXIMUM_CODE sum |v| roundings of eps / 2; this is over twice as much.
     rounding = 2.0 * MAXIMUM_CODE * count * np.finfo(np.float64).eps * np.abs(operand).sum(axis=0)
@@ -123,10 +132,19 @@ def compute_product_statistics(
     writer = _LdGramWriter(out_dir, count, target_count, width)
     summaries: dict[tuple[str, int], tuple[int, _BlockSummary]] = {}
     held: list[tuple[NDArray[np.int64], dict[str, NDArray]]] = []
-    image = np.zeros((count, PROBES))
+    image = np.zeros((codes.people, PROBES))
+
+    def code_sums(first: int, last: int) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+        """The sums of these records' signed codes and of their squares: whole numbers, which double precision adds exactly."""
+        if count == codes.people:
+            return codes.sums[first:last], codes.squares[first:last]
+        plain = CodeBlockTile.from_rows(codes, np.arange(first, last), np.zeros(last - first), np.ones(last - first))
+        ones = counted[:, None].astype(np.float64)
+        return tuple(np.rint(values[:, 0]).astype(np.int64) for values in (plain.rmatmat(ones), plain.weighted_column_squares(ones)))
+
     for (name, start), (first, last) in zip(keys, spans):
-        sums = codes.sums[first:last]
-        variances = count * codes.squares[first:last] - sums * sums
+        sums, squares = code_sums(first, last)
+        variances = count * squares - sums * sums
         means, scales = sums / count, np.sqrt(variances.astype(np.float64)) / count
         varies = np.flatnonzero(variances > 0)
         products = CodeBlockTile.from_rows(codes, first + varies, means[varies], scales[varies]).rmatmat(operand)
@@ -134,7 +152,7 @@ def compute_product_statistics(
         inside = products[:, :rank]
         seen = count - np.square(inside).sum(axis=1) > 2.0 * np.abs(inside) @ rounding[:rank] / scales[varies]
         active, products = varies[seen], products[seen]
-        representative, sign = _copies(codes, first + active, sums[active], variances[active], products[:, -1], rounding[-1] / scales[active])
+        representative, sign = _copies(codes, first + active, sums[active], variances[active], products[:, -1], rounding[-1] / scales[active], counted)
         own = np.flatnonzero(representative == np.arange(active.shape[0]))
         chosen, loading, score = active[own], products[own, :rank], products[own, rank:-1]
         if chosen.size:
@@ -147,7 +165,9 @@ def compute_product_statistics(
             active=np.isin(np.arange(last - first), active), means=means, scales=scales, representative=representative, sign=sign, reduced_count=int(chosen.size),
         )
     first_pass = time.perf_counter() - started
-    image -= host_kernels.product(basis, host_kernels.cross(basis, image))
+    own_image = image[counted]
+    image[~counted] = 0.0
+    image[counted] = own_image - host_kernels.product(basis, host_kernels.cross(basis, own_image))
     for (name, start), (first, _last), (chosen, arrays) in zip(keys, spans, held):
         summary, sizes = summaries[name, start][1], np.zeros(0)
         if chosen.size:

@@ -29,9 +29,9 @@ def test_the_effects_step_reads_the_scales_a_full_data_fit_learned(fitting, monk
     learned: list[tuple[np.ndarray, np.ndarray]] = []
     scoring_models = stage2_wiring.scoring_models
 
-    def recorded(fit, prior, statistics, trait_types, draw_count, seed):
-        models = scoring_models(fit, prior, statistics, trait_types, draw_count, seed)
-        learned.extend((np.asarray(model.coefficients), log_scale(prior, fit.hyperparameters[index].coefficients)) for index, model in enumerate(models))
+    def recorded(fit, prior, statistics, trait_types, draw_count, seed, records):
+        models = scoring_models(fit, prior, statistics, trait_types, draw_count, seed, records)
+        learned.extend((np.asarray(model.coefficients), log_scale(prior, fit.hyperparameters[index].coefficients)[records]) for index, model in enumerate(models))
         return models
 
     monkeypatch.setattr(stage2_wiring, "scoring_models", recorded)

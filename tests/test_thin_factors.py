@@ -112,7 +112,7 @@ def test_the_preparation_is_exact_in_a_strong_record_s_block() -> None:
     source, covariates, total, precision, strong = _strong_problem(0.8)
     directions = cohort_directions(source, covariates, [0, 120], 3)
     omega = np.diagonal(total) - precision
-    loadings, middles, count = with_strong_records(directions, source, covariates, 1.0 / 0.8, precision, omega)
+    loadings, middles, count = with_strong_records(directions, source, 1.0 / 0.8, precision, omega)
     assert count == strong.size and [parts[1].shape[1] for parts in loadings] == [int(np.sum(strong < 120)), int(np.sum(strong >= 120))]
     assert all(parts[0] is part for parts, part in zip(loadings, directions.loadings))
     inverse = ThinPreparation(loadings, middles, precision, omega).solve
@@ -135,7 +135,7 @@ def test_strong_records_as_directions_save_products_and_leave_the_form_alone() -
     products = []
     for loadings, middles in (
         ([(part,) for part in directions.loadings], [(blocks, middle / 0.8) for blocks, middle in directions.middles]),
-        with_strong_records(directions, source, covariates, 1.0 / 0.8, precision, omega)[:2],
+        with_strong_records(directions, source, 1.0 / 0.8, precision, omega)[:2],
     ):
         found = inverse_form(lambda values: total @ values, ThinPreparation(loadings, middles, precision, omega).solve, right, 1e-6)
         assert np.linalg.norm(found.form - dense) <= 1e-5 * np.linalg.norm(dense)
@@ -147,15 +147,15 @@ def test_a_strong_record_s_products_are_read_once_for_every_trait() -> None:
     source, covariates, total, precision, strong = _strong_problem(0.8)
     directions = cohort_directions(source, covariates, [0, 120], 3)
     omega, source.reads = np.diagonal(total) - precision, 0
-    first = with_strong_records(directions, source, covariates, 1.0 / 0.8, precision, omega)
+    first = with_strong_records(directions, source, 1.0 / 0.8, precision, omega)
     assert source.reads == 1 and sorted(directions.remainders) == strong.tolist()
-    again = with_strong_records(directions, source, covariates, 1.0 / 0.8, precision, omega)
+    again = with_strong_records(directions, source, 1.0 / 0.8, precision, omega)
     fewer = np.where(np.arange(260) < 100, precision, 5_000.0 / 0.8)  # another trait, its strong records among them
-    with_strong_records(directions, source, covariates, 0.5 / 0.8, 0.5 * fewer, 0.5 * omega)
+    with_strong_records(directions, source, 0.5 / 0.8, 0.5 * fewer, 0.5 * omega)
     assert source.reads == 1
     for one, two in zip(first[0], again[0]):
         np.testing.assert_array_equal(one[1], two[1])
-    loadings, middles, count = with_strong_records(directions, source, covariates, 1.0 / 0.8, np.full(260, 1e6), omega)
+    loadings, middles, count = with_strong_records(directions, source, 1.0 / 0.8, np.full(260, 1e6), omega)
     assert source.reads == 1 and count == 0 and all(len(parts) == 1 for parts in loadings)
     for (blocks, middle), (own, plain) in zip(middles, directions.middles):
         assert blocks == own
