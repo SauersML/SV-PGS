@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from benchmarks.evolve import GROUPS, power_of, shape
-from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, by_type, law_of
+from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, bar_rows, by_type, law_of
 
 
 def test_power_of_finds_the_power_of_the_effects_it_was_given():
@@ -66,3 +66,18 @@ def test_the_shape_is_flat_where_effects_do_not_depend_on_the_frequency():
     (power, _), *classes = shape(regions, "some", structural=False)
     assert abs(power) < 0.03
     assert all(abs(value - 1) < max(5 * error, 0.05) for value, error in classes)
+
+
+def test_the_bar_counts_losses_against_the_better_run_and_a_failed_fit_as_zero():
+    def line(seed, method, r2, failed=None):
+        return {"plan": "main", "strength": "weak", "seed": seed, "trait": "some_evolved", "method": method} | ({"failed": failed} if failed else {"scored": {"European": {"r2": r2}}})
+
+    scores = {0: (0.50, 0.52, 0.10), 1: (0.40, 0.10, 0.44), 2: (0.30, 0.20, 0.10)}
+    lines = [line(seed, method, r2) for seed, values in scores.items() for method, r2 in zip(("svpgs", "megaprs", "megaprs_rare"), values)]
+    lines += [line(3, "svpgs", None, failed="ValueError"), line(3, "megaprs", 0.2), line(3, "megaprs_rare", 0.1), line(3, "ridge", 0.1)]
+    rows = {row["against"]: row for row in bar_rows(lines)}
+    better = rows["megaprs_better"]
+    assert (better["traits"], better["regions"], better["losses"]) == (4, 4, 2)  # .02 behind isn't a loss, .04 is, and so is the fit that failed
+    assert abs(better["difference"] - (-0.02 - 0.04 + 0.10 - 0.20) / 4) < 1e-12
+    assert better["worst"] == "some 3: -0.200"
+    assert rows["ridge"]["traits"] == 1 and rows["ridge"]["se"] is None

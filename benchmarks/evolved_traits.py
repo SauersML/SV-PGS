@@ -671,6 +671,39 @@ def effect_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, obj
                     yield about | {"type": TYPES[kind], "frequency": f"{edges[bin_]}-{edges[bin_ + 1]}"} | {part: values[place] for part, values in line["by_type"].items()} | {"records": int(count)}
 
 
+LOSS = 0.03
+"""An r2 so far below MegaPRS is a loss."""
+BAR_COLUMNS = ("plan", "strength", "form", "against", "traits", "regions", "svpgs", "other", "difference", "se", "losses", "worst")
+
+
+def bar_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
+    """SV-PGS beside every other score in held-out Europeans, for each plan, strength and form of trait: the mean r2 of both, the mean difference
+    with its standard error over regions (the traits of a region aren't independent), how many traits it loses (``LOSS``) and the seed and trait
+    of the worst. ``megaprs_better`` is the better of MegaPRS' two runs for each trait. A fit that failed has an r2 of 0."""
+    found: dict[tuple, dict[tuple, dict[str, float]]] = {}
+    for line in lines:
+        if line["method"] is not None:
+            trait, _, form = str(line["trait"]).partition("_")
+            scores = found.setdefault((line["plan"], line["strength"], form or trait), {}).setdefault((line["seed"], trait), {})
+            scores[str(line["method"])] = 0.0 if line.get("failed") else line["scored"][HOME]["r2"]
+    for (plan, strength, form), traits in sorted(found.items()):
+        for scores in traits.values():
+            if {"megaprs", "megaprs_rare"} <= set(scores):
+                scores["megaprs_better"] = max(scores["megaprs"], scores["megaprs_rare"])
+        for other in sorted({method for scores in traits.values() for method in scores} - {"svpgs"}):
+            pairs = {key: (scores["svpgs"], scores[other]) for key, scores in sorted(traits.items()) if {"svpgs", other} <= set(scores)}
+            if not pairs:
+                continue
+            gains = {key: mine - theirs for key, (mine, theirs) in pairs.items()}
+            regions = {seed: np.mean([gain for (of, _), gain in gains.items() if of == seed]) for seed, _ in gains}
+            worst = min(gains, key=gains.__getitem__)
+            yield {
+                "plan": plan, "strength": strength, "form": form, "against": other, "traits": len(pairs), "regions": len(regions), "svpgs": np.mean([mine for mine, _ in pairs.values()]),
+                "other": np.mean([theirs for _, theirs in pairs.values()]), "difference": np.mean(list(gains.values())), "se": np.std(list(regions.values()), ddof=1) / np.sqrt(len(regions)) if len(regions) > 1 else None,
+                "losses": sum(gain < -LOSS for gain in gains.values()), "worst": f"{worst[1]} {worst[0]}: {gains[worst]:.3f}",
+            }
+
+
 def table(arguments: argparse.Namespace) -> None:
     from benchmarks.summarize import FITS, table_text
 
@@ -682,6 +715,7 @@ def table(arguments: argparse.Namespace) -> None:
     chosen = [lines[key] for key in sorted(lines, key=str)]
     (arguments.out / "fits.tsv").write_text(table_text((*FITS, *OWN_COLUMNS), rows(chosen)))
     (arguments.out / "effects.tsv").write_text(table_text(EFFECT_COLUMNS, effect_rows(chosen)))
+    (arguments.out / "bar.tsv").write_text(table_text(BAR_COLUMNS, bar_rows(chosen)))
 
 
 def main() -> None:
@@ -700,7 +734,7 @@ def main() -> None:
     command.add_argument("--keep", type=Path, help="an existing folder for each fit's effects and log")
     command.add_argument("--out", type=Path)
     command.set_defaults(run=fit)
-    command = commands.add_parser("table", help="the fits as fits.tsv and effects.tsv")
+    command = commands.add_parser("table", help="the fits as fits.tsv, effects.tsv and bar.tsv")
     command.add_argument("fits", type=Path, nargs="+")
     command.add_argument("--out", type=Path, required=True, help="an existing folder")
     command.set_defaults(run=table)
