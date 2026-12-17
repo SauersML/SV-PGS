@@ -56,6 +56,9 @@ all-of-us = "all_of_us.cli:main"
 [tool.setuptools.packages.find]
 include = ["sv_pgs*", "all_of_us*", "benchmarks*"]
 
+[tool.setuptools.package-data]
+sv_pgs = ["cuda/*.cu", "cuda/*.h"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
@@ -73,4 +76,6 @@ dev = [
     # on synthetic OMOP tables: sqlglot transpiles it to DuckDB.
     "duckdb>=1.1",
     "sqlglot>=30",
+    # NVIDIA's compiler, without a card or CuPy: tests/test_kernels_compile.py.
+    "nvidia-cuda-nvrtc-cu12; sys_platform == 'linux'",
 ]

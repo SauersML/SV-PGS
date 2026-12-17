@@ -333,7 +333,7 @@ def rows_of(kinds: list[tuple[str, np.ndarray]], name: str, seed: int, arm: str,
     return [{
         "scenario": name, "heritability": HERITABILITY, "seed": seed, "trained": "all", "people": 99_999, "records": COPIES * 10_000, "variants": "all",
         "method": arm, "scored": f"{cases} cases", "r2": float(np.mean((truth**2 / (scores * genetic))[members])),
-        "slope": float(truth[members].sum() / scores[members].sum()), "diseases": int(members.sum()), "python": platform.python_version(), "commit": commit,
+        "slope": float(truth[members].sum() / scores[members].sum()), "diseases": int(members.sum()), "score_size": float(scores[members].sum()), "python": platform.python_version(), "commit": commit,
     } for cases, members in kinds]
 
 
@@ -434,17 +434,19 @@ def forecast(folder: Path, name: str, related: np.ndarray, kinds: list[tuple[str
 
 
 def report(rows: list[dict[str, object]], out: Path) -> None:
-    """Writes the rows and prints r2 and slope, and the change of r2 against the first arm with its standard error over the parts."""
-    out.write_text(table_text((*FITS, "diseases"), rows))
+    """Writes the rows and prints r2, the slope of the whole score, which is the sum of the parts' scores, the mean of the parts' own slopes, and the change
+    of r2 against the first arm with its standard error over the parts."""
+    out.write_text(table_text((*FITS, "diseases", "score_size"), rows))
     table = {}
     for row in rows:
-        table.setdefault((row["scenario"], row["method"]), {}).setdefault(row["scored"].removesuffix(" cases"), {})[row["seed"]] = (row["r2"], row["slope"])
+        table.setdefault((row["scenario"], row["method"]), {}).setdefault(row["scored"].removesuffix(" cases"), {})[row["seed"]] = (row["r2"], row["slope"], row["score_size"])
     for (name, arm), cells in table.items():
         base = next(own for (scenario, _arm), own in table.items() if scenario == name)
         line = []
         for scored, some in cells.items():
-            gains = [r2 - base[scored][seed][0] for seed, (r2, _slope) in some.items()]
-            line.append(f"{scored}: {np.mean([r2 for r2, _slope in some.values()]):.4f} ({np.mean([slope for _r2, slope in some.values()]):.2f}; {np.mean(gains):+.4f} +- {np.std(gains, ddof=1) / np.sqrt(len(gains)) if len(gains) > 1 else np.nan:.4f})")
+            r2, slope, size = np.array(list(some.values())).T
+            gains = r2 - np.array([base[scored][seed][0] for seed in some])
+            line.append(f"{scored}: {np.mean(r2):.4f} ({np.average(slope, weights=size):.2f}, parts {np.mean(slope):.2f}; {np.mean(gains):+.4f} +- {np.std(gains, ddof=1) / np.sqrt(len(gains)) if len(gains) > 1 else np.nan:.4f})")
         print(name, arm, ", ".join(line), flush=True)
 
 

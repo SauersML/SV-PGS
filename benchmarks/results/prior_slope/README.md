@@ -1,11 +1,11 @@
 # Can a fit learn how effect sizes change with allele frequency before anything else?
 
-*The rules below were written before any fit was read. The slope is not in the package.*
+*Not settled outside strong LD. An earlier version of this page said that there is nothing to gain there; that claimed more than these fits show (see "What the 82 traits can't decide").*
 
-**Answer.** It can, but outside strong LD it gains nothing, so it stays out. Over 68 simulated traits r2 changes by -.003 (95% interval -.009 to +.003). For the 58 measured ones among them
-it is +.000 (-.003 to +.003), and yes/no traits with 5% cases lose .050 on average (five traits, -.141 to +.041). In strong LD r2 does rise: by .008 (.003 to .014) where effects depend on allele frequency as they do on
-average in 25 real traits (a slope of -.38), by .027 (.014 to .041) at -.7, which fits stronger selection, and by .074 (.058 to .090) only at -1, which takes more selection than is
-estimated for real traits.
+**Answer.** In strong LD it can: r2 rises by .008 (95% interval .003 to .014) where effects depend on allele frequency as they do on average in 25 real traits (a slope of -.38), by .027
+(.014 to .041) at -.7, which fits stronger selection, and by .074 (.058 to .090) only at -1, which takes more selection than is estimated for real traits. Outside strong LD it isn't settled. On 58
+simulated measured traits r2 changed by +.000 (-.003 to +.003), and on ten yes/no traits by -.023 (-.064 to +.018). The rule written before wasn't met, but with so few traits it would mostly
+have failed with a small true gain too. So far the slope is not in the package. It will be decided on new traits.
 
 ## The question
 
@@ -116,9 +116,59 @@ The two versions with one way to fit, without and with the slope. Both runs were
 - **The unfinished fits speak against the slope, not for it.** For five traits (`sv_10_often` 2, 15, 24, 29 and `sv_per_base` 3) `base` took two to six minutes, and with the slope the fit was still running
   after more than 70. `sv_10_often` 3, 9 and 16, `infinitesimal` 0 and `classes` 3 have only the fit of `base`, which took most of the time itself; `sv_10_often` 7, 20 and 30 and `classes` 4 have none.
 - **Long fits are not the slope's doing.** 14 of 75 fits of `base` took over 25 minutes, and 15 of 73 with the slope, mostly for other traits. In 18 of the 24 that ended, the search over the prior had come back to a place it had already planned from, in both versions.
-- **What is lost with 5% cases** comes mostly from one trait, whose r2 falls from .194 to .017. The evidence for its two ends differs by about a tenth of a nat, so 500 cases can't tell them apart.
+- **What is lost with 5% cases in this comparison** comes mostly from one trait, whose r2 falls from .194 to .017. The evidence for its two ends differs by about a tenth of a nat, so 500 cases can't tell them apart.
 
-The comparison is made once more when that search is repaired, on the same 82 traits and by the same rules. That one is final.
+### What the 82 traits can't decide
+
+*Written after the result, on 17 December 2026.*
+
+- **The rule could hardly be met.** No kind of trait was allowed to be more than .002 lower, but with three to five traits a kind the standard errors go up to .013 for measured traits and are .033 for
+  5% cases. Had the slope gained .005 in every kind, rule 1 would have held in 24 of 100 such comparisons, and in 43 with a gain of .010. For measured traits alone it is 41 and 66. So a failed rule doesn't
+  say that there is no gain. This should have been worked out before the rule was written.
+- **The loss with 5% cases depends on the version.** An older pair of versions, one of those the rule was first written for, has 38 of the same traits. There the same five traits change by -.003 (standard error .005) and not
+  by -.050, and all 38 by +.0016 (.0013), 17 up and 8 down by more than .002. These rows are `base, older` and `learned, older` in `fits.tsv`; their measured traits were fitted over the band.
+- **Another series of simulations finds a gain,** in smaller studies outside strong LD, and no loss on a few hundred yes/no traits. It isn't on a page of its own yet, so it is only mentioned here.
+- **All versions compared here share a fault:** the criterion V can come out far too high in places, and a search that finds such a place stays there. It was found after these fits.
+
+So the slope is compared again once V is repaired, by the rule below.
+
+## The comparison that decides
+
+*Written on the morning of 17 December 2026, before any of its fits.* Two versions of the package with the repaired V, without and with the learned slope, on 456 traits on which no version with the learned slope has been fitted
+(10,000 people, 10,000 records, heritability .05):
+
+| Group | Traits | Seeds |
+|---|---|---|
+| measured, 120 | the eight kinds of the table above | 40 to 52 |
+| | SVs often have an effect (`sv_10_often`) | 64 to 79 |
+| yes/no, 336 | 20% cases: `binary_20` | 40 to 63 |
+| | 10%: `sv_10_often_binary_10` | 0 to 71 |
+| | 5%: `binary_5`, `sparse_binary_5`, `infinitesimal_binary_5` | 40 to 63 |
+| | 2%: `sparse_binary_2`, `infinitesimal_binary_2` | 40 to 63 |
+| | 2%: `sv_10_often_binary_2` | 0 to 71 |
+| | 1%: `sparse_binary_1`, `infinitesimal_binary_1` | 40 to 63 |
+
+Every trait is fitted by itself. Its two fits run one after the other on the same single core, for every other trait the one with the slope first. A fit gets six hours.
+
+The slope goes into the package if all of this holds:
+
+1. **Measured traits gain:** the 95% interval of the mean change in r2 lies above 0.
+2. **Yes/no traits don't lose:** the lower end of that interval lies above -.01.
+3. **No kind loses clearly:** none of the 19 has a 99.5% interval wholly below 0.
+4. **Convergence:** over all traits, the share of converged fits falls by at most 5 points. A fit stopped after six hours counts as not converged.
+5. **Time:** at most 1.25 times the sweeps and at most 1.25 times the seconds, summed over all traits.
+6. **Lost traits:** a trait is lost to a version if its fit is stopped, FAILS, or has r2 below .01 where the other version has over .05. Of the traits lost to one version only, those lost with the slope aren't
+   significantly more than the others (one-sided sign test, 5%: five to none, seven to one, nine to two). A trait that FAILS only with the slope is looked into, and its cause repaired, before anything goes in.
+7. **Strong LD:** rules 3 and 4 from above hold again on seeds 48 to 63.
+
+The means of 1 to 3 are over traits with both fits, since a stopped fit has no r2; they are also given with 0 for a stopped or FAILED fit. All lost traits are named. If yes/no traits fail, the slope doesn't go in for
+measured ones alone: first the reason is looked for.
+
+**Can the rule be met?** With the spread of the fits so far (.012 for a measured trait's change, .055 for a yes/no trait's), condition 1 holds with probability .80 if measured traits truly gain .003, .47 if .002 and .02 if
+nothing. Condition 2 holds with .92 if yes/no traits don't change, and with .02 if they lose .01. All seven together hold with about .55 at a true gain of .003 for measured traits and none for yes/no traits, and about .7 at .005
+(taking them as independent).
+
+A third version, which learns more numbers in the same step (what an SV's own variance is, and what annotations add), may be fitted on the same traits. Its rule will be written here before its first fit, and it doesn't change this one.
 
 `fits.tsv` has these fits too (10,000 people, 10,000 records, one core each). In a checkout of each of the two commits named there, with the cohort `wide` for `sv_10_often` and `small` for all others:
 
