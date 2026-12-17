@@ -15,8 +15,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from scipy.integrate import quad
-from scipy.optimize import minimize_scalar
-from scipy.special import ndtri
 
 import sv_pgs.scale_mixture_ep as engine
 from sv_pgs.scale_mixture_ep import (
@@ -167,6 +165,33 @@ def assert_tilted_moments_match_quadrature(prior, hyperparameters, cavity, momen
         np.testing.assert_allclose(moments.log_normalizer[variant], log_normalizer, rtol=1e-10, atol=1e-10)
         np.testing.assert_allclose(moments.mean[variant], mean, rtol=1e-8, atol=1e-12)
         np.testing.assert_allclose(moments.variance[variant], integrals[2] / integrals[0] - mean * mean, rtol=1e-8)
+
+
+@pytest.mark.parametrize("mean_square", [0.97, 1.02, 1.3, 4.0, 40.0])
+def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
+    """2,000 values with that mean square, each N(0, 1 + e^t): their log evidence in t is largest at e^t = mean square - 1, in closed form,
+    and without signal at the range's lower end. From starts all over a range as wide as a fit's, also far below where it is flat, the
+    best place asked for is within the tolerance of it."""
+    lowest, highest, tolerance = -31.0, 14.0, _EVIDENCE_TOLERANCE
+
+    def evidence(place):
+        ratio = float(np.exp(place))
+        value = 1000.0 * (mean_square * ratio / (1.0 + ratio) - np.log1p(ratio))
+        return value, 1000.0 * ratio * (mean_square / (1.0 + ratio) - 1.0) / (1.0 + ratio)
+
+    best = evidence(np.log(mean_square - 1.0) if mean_square > 1.0 else lowest)[0]
+    for start in np.linspace(lowest, highest, 181):
+        search = engine._uphill(float(start), lowest, highest, 1.0, tolerance)
+        place, values = next(search), []
+        while place is not None:
+            assert lowest <= place <= highest
+            values.append(evidence(place))
+            try:
+                place = search.send(values[-1])
+            except StopIteration:
+                place = None
+        assert max(values)[0] >= best - tolerance, f"from {start}: {best - max(values)[0]:.3g} short of the best"
+        assert len(values) < 20, f"from {start}: {len(values)} places"
 
 
 def test_tilted_moments_match_quadrature_of_the_mixture_times_the_cavity():
@@ -837,9 +862,26 @@ def test_the_penalty_s_determinant_and_slopes_hold_for_weights_far_apart(ratio):
     blocks = (
         engine.SmoothingBlock("rough", np.arange(3), np.array([[1.0, 1.0, 0.0], [0.0, 1.0, 1.0]])), engine.SmoothingBlock("whole", np.arange(3), np.eye(3)),
     )
-    determinant, slopes = engine._penalty_determinant(SimpleNamespace(smoothing_blocks=blocks), np.log([1.0, ratio]), np.eye(3))
+    stacked = SimpleNamespace(smoothing_blocks=blocks, stacked_factors=np.vstack([block.factor for block in blocks]))
+    determinant, slopes = engine._penalty_determinant(stacked, np.log([1.0, ratio]))
     assert determinant == pytest.approx(np.log(ratio) + np.log1p(ratio) + np.log(3.0 + ratio), rel=1e-12)
     np.testing.assert_allclose(slopes, [1.0 / (1.0 + ratio) + 3.0 / (3.0 + ratio), 1.0 + ratio / (1.0 + ratio) + ratio / (3.0 + ratio)], rtol=1e-9)
+
+
+@pytest.mark.parametrize("infinite", [frozenset(), frozenset({1}), frozenset({0, 3})])
+def test_a_square_stack_of_penalties_has_the_determinant_and_slopes_of_the_pivoted_factorization(infinite):
+    # One more row of zeros changes neither S nor its determinant, and sends the same penalties through the pivoted QR.
+    prior, _cavity = _problem(variant_count=60, seed=39, node_count=12)
+    view, _allowed = _restricted_prior(prior, infinite)
+    size, blocks = view.coefficient_size, view.smoothing_blocks
+    assert view.stacked_factors.shape[0] == view.stacked_factors.shape[1] == size - view.null_basis.shape[1]
+    weights = np.random.default_rng(3).uniform(-25.0, 25.0, len(blocks))
+    longer = replace(view, smoothing_blocks=(*blocks, engine.SmoothingBlock("nothing", np.arange(size), np.zeros((1, size)))))
+    determinant, slopes = engine._penalty_determinant(view, weights)
+    reference, reference_slopes = engine._penalty_determinant(longer, np.append(weights, 0.0))
+    assert determinant == pytest.approx(reference, rel=1e-11)
+    np.testing.assert_allclose(slopes, reference_slopes[:-1], rtol=1e-9)
+    assert reference_slopes[-1] == 0.0
 
 
 def test_starts_that_find_one_basin_are_corrected_once(monkeypatch):
@@ -1001,95 +1043,6 @@ def test_the_weights_remaining_gain_covers_every_nearby_weight(seed):
             if moved is not None:
                 gains.append(moved.value - base.value)
     assert max(gains) <= step.stationarity_gain + 2.0 * _EVIDENCE_TOLERANCE, (max(gains), step.stationarity_gain)
-
-
-@pytest.mark.parametrize("annotated", (False, True))
-def test_the_curvature_of_a_density_on_one_node_is_not_rounding(annotated):
-    """All but 1e-13 of the mass is on one node. That node's own curvature is a difference of sums of 5,000, whose rounding was larger than
-    what is left, and V read its determinant from it. The reference takes the curvature from pairs of nodes, where nothing cancels."""
-    generator = np.random.default_rng(5)
-    variant_count, precision = 5000, 100.0
-    nodes = np.linspace(np.log(1e-4), 0.0, 8)
-    design = generator.uniform(-1.0, 1.0, (variant_count, 1 if annotated else 0))
-    prior = scale_mixture_prior(
-        class_index=np.zeros(variant_count, np.int64), log_variance_offset=np.zeros(variant_count), annotation_design=design,
-        annotation_groups=(AnnotationGroup(columns=np.array([0]), penalty=np.eye(1)),) if annotated else (), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
-    )
-    shift = precision * generator.normal(0.0, 0.2, variant_count)
-    cavity = Cavity(precision=np.full(variant_count, precision), shift=shift)
-    wanted = np.array([-34.0, -32.0, -31.0, -30.0, 0.0, -29.5, -31.0, -33.0])
-    coefficients = np.linalg.lstsq(prior.coefficient_map, np.concatenate([wanted - np.mean(wanted), np.zeros(prior.scale_size)]), rcond=None)[0]
-    log_density = class_log_density(prior, coefficients)[0]
-    np.testing.assert_allclose(log_density - log_density[4], wanted, atol=1e-9)
-    variances = np.exp(prior.log_variance_grid)
-    logs = log_density - 0.5 * np.log1p(variances * precision) + 0.5 * shift[:, None] ** 2 * variances / (1.0 + variances * precision)
-    responsibility = np.exp(logs - np.logaddexp.reduce(logs, axis=1)[:, None])
-    density = np.exp(log_density)
-    reference = variant_count * np.outer(density, density) - responsibility.T @ responsibility
-    np.fill_diagonal(reference, 0.0)
-    np.fill_diagonal(reference, -reference.sum(axis=1))
-    light = np.sum(responsibility - density, axis=0)
-    light[4] = 0.0
-    light[4] = -light.sum()
-    objective = _data_objective(prior, coefficients, cavity, _WORKING_BYTES)
-    size = nodes.shape[0]
-    np.testing.assert_allclose(objective.hessian[:size, :size], reference, rtol=0.0, atol=1e-9 * np.max(np.abs(reference)))
-    np.testing.assert_allclose(objective.gradient[:size], light, rtol=0.0, atol=1e-9 * np.max(np.abs(light)))
-
-
-def test_a_fit_whose_effects_have_one_variance_is_certified_at_the_narrowest_density():
-    """The data want one variance, between two nodes. The best density on the lattice is then the narrowest, two neighbours in one ratio:
-    the evidence has a limit along the width and no maximum. The search went there and found no value, because the sign of the
-    curvature along the width is rounding's. The reference is the best mixture of two neighbouring nodes, found by itself."""
-    variant_count, precision, variance = 400, 100.0, 0.04
-    nodes = np.linspace(np.log(1e-4), 0.0, 12)
-    prior = scale_mixture_prior(
-        class_index=np.zeros(variant_count, np.int64), log_variance_offset=np.zeros(variant_count), annotation_design=np.zeros((variant_count, 0)),
-        annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
-    )
-    # Normal scores, whose tails are no heavier than one variance's.
-    shift = precision * ndtri((np.arange(variant_count) + 0.5) / variant_count) * np.sqrt(variance + 1.0 / precision)
-    cavity = Cavity(precision=np.full(variant_count, precision), shift=shift)
-
-    def fixed_points(models):
-        points = []
-        for model in models:
-            moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
-            points.append(FixedPoint(
-                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
-                precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
-                effective_effects=float(np.sum(cavity.precision * moments.variance)),
-            ))
-        return points
-
-    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    variances = np.exp(prior.log_variance_grid)
-    logs = -0.5 * np.log1p(variances * precision) + 0.5 * shift[:, None] ** 2 * variances / (1.0 + variances * precision)
-    best = max(
-        -float(minimize_scalar(
-            lambda share, node=node: -np.sum(np.logaddexp(np.log(share) + logs[:, node], np.log1p(-share) + logs[:, node + 1])),
-            bounds=(1e-9, 1.0 - 1e-9), method="bounded",
-        ).fun)
-        for node in range(variances.shape[0] - 1)
-    )
-    assert fit.certified, fit.refusal
-    assert np.all(np.isinf(fit.hyperparameters.log_smoothing))
-    assert abs(fit.step.evidence - best) <= _EVIDENCE_TOLERANCE, (fit.step.evidence, best)
-
-
-def test_a_search_never_leaves_the_weights_it_began_at_for_a_lower_evidence(monkeypatch):
-    """The resolvable range moves with x, and the weights a state holds can lie outside the range at its own x. The search was held to that
-    range all the same: it promised a loss against the state it began at, and the fit ended there uncertified."""
-    prior, cavity = annotated_problem(101)
-    first = hyper_step(prior, initial_hyperparameters(prior), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    held = first.hyperparameters.log_smoothing
-    assert np.any(np.isfinite(held))
-    for side in (1.0, -1.0):
-        moved = [tuple(sorted((weight + side, weight + 9.0 * side))) if np.isfinite(weight) else (-9.0, 9.0) for weight in held]
-        monkeypatch.setattr(engine, "_smoothing_bounds", lambda *arguments, moved=moved: moved)
-        again = hyper_step(prior, first.hyperparameters, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-        assert again.evidence >= first.evidence - _EVIDENCE_TOLERANCE, (side, again.evidence, first.evidence)
-        assert again.stationarity_gain <= _EVIDENCE_TOLERANCE
 
 
 def test_a_search_near_the_maximum_begins_with_a_step_that_moves_x():

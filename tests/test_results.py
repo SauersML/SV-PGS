@@ -128,6 +128,18 @@ def test_a_named_folder_is_made_without_the_others_modules(tmp_path: Path, monke
         summarize.made_files(tmp_path, "spede")
 
 
+def test_a_method_s_rows_show_its_seconds_and_how_many_converged(tmp_path: Path) -> None:
+    _write(tmp_path, "compare.tsv", summarize.COMPARE, [{"first": "with", "second": "without", "measure": "r2", "per": ""}])
+    fits = [_fit(seed, method, 0.5, seconds=seconds, converged=converged) for method in ("with", "without")
+            for seed, seconds, converged in ((0, 10, "yes"), (1, 90, "no"), (2, 20, "yes"), (3, "", "yes"))]
+    _write(tmp_path, "fits.tsv", summarize.FITS, [*fits, _fit(4, "with", "", seconds=500, converged="no")])
+    rows = _rows(tmp_path)
+    # The fit without an r2 is in neither.
+    assert (rows["all", "r2", "with"]["median_seconds"], rows["all", "r2", "with"]["converged"]) == (20, 0.75)
+    assert (rows["converged", "r2", "with"]["median_seconds"], rows["converged", "r2", "with"]["converged"]) == (15, 1)
+    assert rows["all", "r2", "with - without"]["median_seconds"] is None
+
+
 def test_a_repeated_fit_is_compared_with_the_first(tmp_path: Path) -> None:
     _write(tmp_path, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5), _fit(1, "with", 0.6)])
     _write(tmp_path, "repeated.tsv", summarize.FITS, [_fit(1, "with", 0.601)])

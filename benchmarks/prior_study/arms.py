@@ -43,7 +43,7 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.stats import mannwhitneyu, norm
 
-from benchmarks.prior_study import traits
+from benchmarks.prior_study import genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
@@ -73,6 +73,8 @@ ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "svs_
 SPARSE_SHARE = 0.01
 """``full_sparse_start``: the share of records that hold all but 1% of the prior variance."""
 INTERVAL = 0.9
+HIDDEN_PART = {"own": genes.GENE, "genes": genes.VARIANT}
+"""``--measurement`` in a cohort of ``genes.py``: what the fit doesn't see."""
 ALL = "all"
 """``--train-group``: people of every ancestry group train."""
 RECORD = "record"
@@ -299,6 +301,7 @@ class Cohort:
     """What a fit may see, and who trains and who is held out."""
 
     root: Path
+    measurement: str
     codes: np.ndarray
     table: dict
     variants: dict
@@ -319,9 +322,11 @@ class Cohort:
         codes = np.load(root / f"observed_{'measured' if measured else 'truth'}.npy", mmap_mode="c")
         if measurement == "without_svs":
             codes[variants["cls"] == 3] = 0
+        elif measurement in HIDDEN_PART:
+            codes[table["part"] == HIDDEN_PART[measurement]] = 0
         age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
         return cls(
-            root=root, codes=codes, table=table, variants=variants,
+            root=root, measurement=measurement, codes=codes, table=table, variants=variants,
             quality=np.load(root / "imputation_measured.npz")["info"] if measured else np.ones(table["class_index"].size),
             covariates=np.column_stack([np.ones(age.size), samples["sex"], age, samples["batch"], np.load(root / "pcs_truth.npz")["pcs"]]),
             training=np.sort(training), test=np.flatnonzero(samples["is_test"]),
@@ -431,6 +436,8 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
     trait_types = [TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE for values in phenotypes.T]
     truth = dict(np.load(folders[0] / "truth.npz"))
+    if cohort.measurement in HIDDEN_PART:
+        truth |= dict(np.load(folders[0] / f"prior_{cohort.measurement}.npz"))
     annotations = {"quality": cohort.quality}
     if arm.startswith("full"):
         annotations |= {name: cohort.table[name].astype(np.float64) for name in traits.FIT_ANNOTATIONS}
@@ -635,6 +642,9 @@ def assess(cohort: Cohort, result: dict) -> dict:
             "curve_correlation": float(np.corrcoef(log_true, log_learned)[0, 1]) if min(log_true.std(), log_learned.std()) > 1e-9 else None,
             "curve_error": float(np.std(log_true - log_learned)),
         }
+    if "part" in cohort.table:
+        # The last class holds the variants that break or double a gene and the genes' own records.
+        record["genes"] = genes.carriers(cohort, values[:, -1], means[:, -1])
     return record
 
 
@@ -698,10 +708,10 @@ def main() -> None:
     fit = commands.add_parser("fit")
     fit.add_argument("--cohort", type=Path, required=True)
     fit.add_argument("--arm", choices=ARMS, required=True)
-    fit.add_argument("--measurement", choices=("truth", "measured", "without_svs"), default="truth")
+    fit.add_argument("--measurement", choices=("truth", "measured", "without_svs", *HIDDEN_PART), default="truth")
     fit.add_argument("--train", type=int, required=True)
     fit.add_argument("--train-group", default=ALL, help="one ancestry group of the cohort (samples.npz, group_names) to train on")
-    fit.add_argument("--scenarios", nargs="+", choices=traits.SCENARIOS, required=True)
+    fit.add_argument("--scenarios", nargs="+", choices=(*traits.SCENARIOS, *genes.SCENARIOS), required=True)
     fit.add_argument("--heritabilities", nargs="+", type=float, default=list(traits.HERITABILITIES))
     fit.add_argument("--seeds", nargs="+", type=int, default=list(range(5)))
     fit.add_argument("--band", action="store_true", help="pin the band route")
@@ -711,13 +721,13 @@ def main() -> None:
     if args.command == "table":
         table(args.out)
         return
-    if args.arm == "exact_gaussian" and any(name.startswith("binary") for name in args.scenarios):
+    if args.arm == "exact_gaussian" and any(name.startswith("binary") or "cases" in name for name in args.scenarios):
         parser.error("exact_gaussian is a linear model: it takes no binary scenario")
     if args.arm == "svs_given" and not set(args.scenarios) <= set(traits.SV_SCENARIOS) - {"sv_0"}:
         parser.error(f"svs_given takes only {', '.join(name for name in traits.SV_SCENARIOS if name != 'sv_0')}: the truth of the others has no class of SVs with effects")
     cohort = Cohort.open(args.cohort, args.measurement, args.train, args.train_group)
     # A given prior is one scenario's at one heritability. The engine fits every binary trait alone.
-    binary = [name for name in args.scenarios if name.startswith("binary")]
+    binary = [name for name in args.scenarios if name.startswith("binary") or "cases" in name]
     linear = [name for name in args.scenarios if name not in binary]
     together = [([name], [value]) for name in linear for value in args.heritabilities] if args.arm in ("oracle", "svs_given") else [(linear, args.heritabilities)] if linear else []
     each = [scenario_folders(args.cohort, *pair, args.seeds) for pair in together]

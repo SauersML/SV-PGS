@@ -39,26 +39,44 @@ From searches on 16 December 2026, abstracts and excerpts only:
 
 - **People:** the 120,000 simulated people of `sv_gain`, 20,001 of them held out. Their 10,000 records of 5 Mb stay and carry a
   heritability of 0.05, as in `sv_gain`.
-- **Genes:** 100 genes with rare variants that break or double them, drawn anew: numbers and frequencies as in public data, each new variant
-  in one ancestry group, and a quarter of them SVs. Some have no carrier in training.
+- **Genes:** 100 genes with rare variants that break or double them, drawn anew. Numbers and frequencies follow
+  [gnomAD 2.1.1](https://gnomad.broadinstitute.org/downloads#v2-constraint): half of the genes have at most 11 loss-of-function variants, one
+  in twenty has 55 or more, and a typical variant has 1.5 carriers in 100,000 people. A quarter of the variants are SVs. Each variant is found in
+  one ancestry group only, and many have no carrier in training. Beside this main design stands one in which all groups share a fifth of
+  the variants.
 - **Shared part:** `b_j = sqrt(rho) c_g + sqrt(1 - rho) d_j`, both drawn from the same density with a tenth of them not 0, so a single
   variant's effect has the same variance whatever rho is. rho is 0, 0.3, 0.7 and 1. In a fifth case rho is 0.7 and an added copy acts
-  against a lost one.
-- **Strength:** the genes' people x explained variance, per gene with an effect, is 10 (easy) or 1 (about what 100,000 people give for a
-  real trait). With 10,000 people in training, and with 99,999 for some traits, because rare variants have more carriers then.
+  against a lost one. In a sixth, rho is 0.7 and a variant's own part is not 0 only where its gene's is, as if it acted through the
+  gene's expression; the fit takes the two parts for independent all the same.
+- **Strength:** the genes' people x explained variance, per gene with an effect, is 1 (about what 100,000 people give for a
+  real trait) or 10 (easy). The realistic one is reported first, with what a variant's own part adds to genes only at each strength.
+  10,000 people train, and 99,999 for some traits, because rare variants have more carriers then.
 - **Traits:** quantitative, and yes/no with 1,000 and with 200 cases.
 - **Three scores from the same people:** own effects only, genes only, both. Each with the true prior and with the learned one.
 - **Scored** in all held-out people, by ancestry group, and in those who carry a variant that breaks one of the genes, apart for variants
   without a carrier in training.
 
+**A second set of genes.** All traits of a design share one draw of 100 genes. Its few common genes weigh in every one of them, and more
+traits don't average that out. For the main case, realistic strength and rho 0.7, a second set of genes is therefore drawn, with as many
+traits as the first. Both are shown side by side. If the differences between the scores agree within two standard errors they are pooled.
+If not, the spread between the two sets is the uncertainty that is given, not the one over traits. This was written on 16 December 2026
+while the first fits were running, before anybody had read a gain.
+
 ## The rule, fixed before the first trait
 
-Differences are paired by trait, in r2 with the true genetic value, or with the liability for yes/no traits, over at least 16 traits per case.
+Differences are paired by trait, in r2 with the true genetic value, or with the liability for yes/no traits, over 32 traits per case at the
+realistic strength and 16 at the strong one.
 Gene columns come into the package if all of this holds with the *learned* prior:
 
-1. At rho = 0, both is not worse than own effects only by more than 0.001.
+1. At rho = 0, both is not worse than own effects only by more than the limit below.
 2. At rho = 0.7, both is better than own effects only by more than two standard errors, in everybody and in the carriers.
-3. In no case is both worse than the better of the other two by more than 0.002.
+3. In no case is both worse than the better of the other two by more than the limit.
 4. A whole fit takes at most 2% longer.
+
+**The limit is 2 / (people x heritability of the whole trait)**, for yes/no traits with the number of people that would say as much about a
+quantitative one. Here it is 0.0033 for 10,000 people and a heritability of 0.06. A first version said 0.001 and 0.002. It was changed on
+16 December 2026, before any trait was drawn, because an exact calculation showed that it could fail with nothing wrong: learning the two
+densities from 100 genes costs about 1 / (people x heritability), however well it's done. These traits have an eighth of a genome's
+heritability, so the same cost weighs eight times as much here. For a heritability of 0.5 the limit is 0.0004.
 
 If this holds with the true prior but not with the learned one, the learning is what has to be repaired, and the columns wait for that.
