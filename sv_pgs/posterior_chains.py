@@ -19,7 +19,7 @@ import numpy as np
 from sv_pgs._typing import F32Array, F64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_chains import SUMS, PieceChains, chain_bytes, chains_of
+from sv_pgs.piece_chains import SUMS, PieceChains, averaging_bytes, chains_bytes, chains_of
 from sv_pgs.piece_sweeps import Part
 from sv_pgs.prior_average import size_prior
 from sv_pgs.progress import log
@@ -32,9 +32,10 @@ _HALVES = 2
 """The chains add up in two halves: how far these lie apart is the average's error."""
 
 
-def sampling_bytes(members: int, samples: int, nodes: int) -> int:
-    """The host's bytes that a model's sampling holds beside its fixed point: the chains, their halves' sums and one of their signs. The draws lie in a file."""
-    return CHAINS * chain_bytes(members, samples, nodes) + np.dtype(np.float64).itemsize * (_HALVES * len(SUMS) + 1) * members
+def sampling_bytes(chains: int, members: int, samples: int, nodes: int) -> int:
+    """The host's bytes that a model's sampling holds beside its fixed point: the ``chains``, one sum of their signs, and their halves' sums, which at the end stand beside their averages
+    and the visits they are divided by. The draws lie in a file."""
+    return chains_bytes(chains, members, samples, nodes) + averaging_bytes(_HALVES, members) + np.dtype(np.float64).itemsize * members
 
 
 def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, seed: int, kind: type[PieceChains] = PieceChains) -> PieceChains:
@@ -95,7 +96,7 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
     """The posterior of ``model`` at ``hyperparameters`` with any overall size, from its fixed point in ``main``. ``draws`` [members, K] takes its draws. ``own``: the trait's own records where
     ``main``'s are a group's."""
     part, broker = main._part({model: hyperparameters}), current_broker()
-    nbytes = sampling_bytes(draws.shape[0], main.sample_count, part.grid.shape[-1])
+    nbytes = sampling_bytes(CHAINS, draws.shape[0], main.sample_count, part.grid.shape[-1])
     with broker.reserve(HOST, nbytes, "a posterior's chains") if broker is not None else nullcontext():
         return _sampled(main, model, part, size_prior(main.prior, hyperparameters.coefficients, own), draws, seed)
 
@@ -126,6 +127,7 @@ def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float],
             first = number * CHAINS
             draws[:, first : first + CHAINS] = moving.states()[: draw_count - first].T
     averages = moving.averages()
+    del moving  # nothing below needs the chains, and they are most of what this holds
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
     mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
     spread, positive = variance + np.maximum(square - np.square(mean), 0.0), above / (READS * CHAINS)
