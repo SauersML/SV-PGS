@@ -1,5 +1,9 @@
 """People of real haplotypes, and the bias of the report by how strongly variants are linked: made-up haplotypes and numbers."""
+import io
+import json
+
 import numpy as np
+import pandas as pd
 import pytest
 
 from benchmarks import drivers, panel_people, sv_grid, variant_effects
@@ -109,3 +113,28 @@ def test_a_grid_studys_traits_differ_only_in_what_its_svs_do(panel, tmp_path, mo
     assert links["sv"].nunique() == 10 and links["training"].abs().max() > 0.9
     best = sv_grid.best_scores(studies[:2], structural, 2)
     assert all(-1 <= row["slope"] <= 5 and 0 <= row["r2"] <= 1 for rows in best.values() for row in rows)
+
+
+def test_the_grid_is_judged_by_the_pages_rules(tmp_path):
+    rng, lines, said = np.random.default_rng(2), [], []
+    for study in range(8):
+        entries = {name: [] for name in ("package", "without_svs", "best", "best_without")}
+        for trait, (share, _times, _acting) in enumerate(sv_grid.traits()):
+            without = 0.4 + rng.normal(0, 0.02)
+            for name, r2 in (("without_svs", without), ("package", without + 0.5 * share + rng.normal(0, 0.0005)), ("best_without", without), ("best", without + 0.7 * share)):
+                entries[name].append({"r2": r2, "slope": 1.0, "converged": "yes", "seconds": 5.0, "peak_gb": 1.0, "log": {"rounds": 3}})
+            said += [{"score": score, "study": study, "trait": trait, "rule": rule, "gain": part * share} for score in ("package", "best") for rule, part in (("simple", 0.5), ("neighbour", 0.72))]
+            said.append({"score": "best", "study": study, "trait": trait, "rule": "calculated", "gain": 0.7 * share})
+        lines.append(json.dumps({"study": study, "cell": sv_grid.CELLS[0], "set": study, "traits": sv_grid.traits(), "records": 100, "svs": 40, "failed": {}, "cores": 8, "commit": "c", "python": "3", "processor": "p", **entries}))
+    lines[0] = json.dumps({key: value for key, value in json.loads(lines[0]).items() if key != "package"} | {"failed": {"package": {"why": "Stopped: at the limit"}}})
+    (tmp_path / "fits.jsonl").write_text("\n".join(lines))
+    for name, table in sv_grid.read(tmp_path / "fits.jsonl").items():
+        table.to_csv(tmp_path / name, sep="\t", index=False)
+    pd.DataFrame(said).to_csv(tmp_path / "predicted.tsv", sep="\t", index=False)
+    summary, rules = (pd.read_csv(io.StringIO(text), sep="\t").set_index(keys) for text, keys in zip(sv_grid.tables(tmp_path).values(), (["score", "share", "times"], ["score", "rule"])))
+    one, cells = summary.loc[("package", 0.4, 10)], len(sv_grid.traits()) - 1
+    assert (one["sets"], one["left_out"], one["unconverged"]) == (7, 1, 0) and summary.loc[("best", 0.4, 10), "sets"] == 8
+    assert one["per_share"] == pytest.approx(0.5, abs=0.01) and summary.loc[("package", 0.0, 0), "simple is"] == "right"
+    assert rules.loc[("package", "simple"), "right"] == cells and rules.loc[("package", "neighbour"), "wrong"] == cells and ("package", "calculated") not in rules.index
+    assert rules.loc[("best", "neighbour"), "right"] == rules.loc[("best", "calculated"), "right"] == cells and rules.loc[("best", "neighbour"), "more_than_simple"] < 0
+    assert np.isnan(rules.loc[("best", "calculated"), "more_than_simple"])

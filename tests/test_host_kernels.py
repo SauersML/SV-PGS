@@ -12,7 +12,7 @@ import pytest
 from sv_pgs import host_kernels
 from sv_pgs.host_kernels import HostCodes, row_kernel
 from sv_pgs.packed_codes import PackedCodes
-from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_rows
+from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_sums
 
 
 def test_kernel_schedule_is_measured_cached_and_restores_worker_mask(monkeypatch):
@@ -74,14 +74,10 @@ def test_worker_scheduling_preserves_likelihood_rows_bitwise(rows):
     assert row_kernel(_moving_line_rows, rows * steps.size * grid.size, *args, actual) == bad
     np.testing.assert_array_equal(actual, expected)
 
-    def outputs():
-        return (np.empty((rows, grid.size + 1)), np.empty((rows, grid.size + 1)), np.empty(rows), np.empty(rows))
-
-    expected_outputs, actual_outputs = outputs(), outputs()
-    args = (density[0], np.exp(density[0]), grid, scales, precision, shift)
-    bad = _objective_rows(*args, *expected_outputs)
-    assert row_kernel(_objective_rows, rows * grid.size, *args, *actual_outputs) == bad
-    for actual, expected in zip(actual_outputs, expected_outputs):
+    density -= np.logaddexp.reduce(density, axis=1)[:, None]
+    args = (1, density, np.exp(density), grid, np.arange(rows), scales, precision, shift, rng.normal(size=(rows, 3)), True)
+    numbers = _objective_sums(*args)
+    for actual, expected in zip(row_kernel(_objective_sums, rows * grid.size, *args), numbers, strict=True):
         np.testing.assert_array_equal(actual, expected)
 
 
@@ -153,6 +149,33 @@ def test_code_products_equal_exact_integer_arithmetic(monkeypatch, shape, column
 def test_code_products_are_exact_one_row_past_a_block(monkeypatch, side):
     # The sides of 512 KiB and 2 MiB second-level caches, whichever this machine has.
     _assert_products_are_exact(monkeypatch, (side + 1, 2 * side + 1), 5, side)
+
+
+@pytest.mark.parametrize("side", [8, None])
+@pytest.mark.parametrize("columns", [0, 1, 3, 5, 8])
+def test_products_of_shared_codes_are_exact(monkeypatch, columns, side):
+    monkeypatch.setattr(HostCodes, "share", True)
+    _assert_products_are_exact(monkeypatch, (37, 1001), columns, side)
+
+
+@pytest.mark.parametrize("shape", [(5, 32), (70, 4097), (600, 1500)])
+def test_a_column_of_shared_codes_products_is_the_same_whichever_stand_beside_it(shape):
+    rng = np.random.default_rng(shape)
+    variants, samples = shape
+    block = _block(rng, variants, samples)
+    block.share = True
+    left, right = _operand(rng, samples, 40), _operand(rng, variants, 40)
+
+    def products(chosen):
+        image = np.zeros((samples, len(chosen)))
+        block.accumulate(right[:, chosen], image)
+        return block.back(left[:, chosen]), block.back_squared(np.abs(left[:, chosen])), image
+
+    whole = products(range(40))
+    for first, count in ((0, 1), (7, 1), (1, 2), (5, 3), (2, 4), (9, 5), (3, 7), (0, 9), (11, 18), (1, 39)):
+        chosen = list(range(first, first + count))
+        for own, together in zip(products(chosen), whole):
+            np.testing.assert_array_equal(own, together[:, chosen])
 
 
 def _assert_products_are_exact(monkeypatch, shape, columns, side):

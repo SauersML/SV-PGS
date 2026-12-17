@@ -32,7 +32,7 @@ from sv_pgs.stage2_wiring import UNIT_VERSIONS
 from sv_pgs.units import RECORD
 from tests.budgets import cpu_budget
 from tests.stores import trait_request, trait_store
-from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, make_workspace
+from tests.workspace import BUDGET, _Recorder, _bindings, make_workspace
 from tests.test_workspace_plain_vcf import split_glimpse2
 
 RECORDED = Path(__file__).parent / "data/step_outputs.json"
