@@ -114,29 +114,29 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     np.testing.assert_allclose(oracle.covariate_coefficients(0), alpha, rtol=1e-8, atol=1e-10)
 
 
-@pytest.mark.parametrize("off", [1.0, -1.0])
-def test_a_solve_ends_the_same_with_carried_sums_that_are_off_by_a_nat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off: float) -> None:
+@pytest.mark.parametrize("seed", [5, 7])
+def test_a_solve_ends_the_same_whatever_its_carried_sums_are_off_by(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int) -> None:
     """Single precision's sums on a card (``wide_sweeps``) are off by a part that stays, and every update of the sites starts from an exact value. The
-    sweep after it neither loses nor gains by that part: finding it once costs one more round of sweeps, and the solve ends where it did."""
-    ends = []
-    for wrong in (0.0, off):
-        folder = tmp_path / str(wrong)
+    sweep after it neither loses nor gains by that part: a nat too much and a nat too little take the same sweeps to the same end."""
+    sweeps, ends = _FullDataMeanField._sweeps, []
+    for off in (0.0, 1.0, -1.0):
+        folder = tmp_path / str(off)
         folder.mkdir()
-        _store, _covariate, _labels_, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(folder, 5)
+        _store, _covariate, _labels_, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(folder, seed)
         oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
-        if wrong:
-            sweeps = _FullDataMeanField._sweeps
 
-            def carried(self, requests):
-                self._exact = sweeps(self, requests)
-                return {model: (divergence + off, *others) for model, (divergence, *others) in self._exact.items()}
+        def carried(self, requests, off=off):
+            self._exact = sweeps(self, requests)
+            return {model: (divergence + off, *others) for model, (divergence, *others) in self._exact.items()}
 
+        if off:
             monkeypatch.setattr(_FullDataMeanField, "_sweeps", carried)
         (point,) = oracle([initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)])
         assert point is not None and oracle.reweights > 1 and oracle.mean_move[0] <= 1.0 / DRAWS
         ends.append((float(oracle.elbo[0]), int(oracle.model_passes[0])))
-    (elbo, passes), (other, more) = ends
-    assert abs(other - elbo) <= 0.5 / DRAWS and more <= passes + 4
+    (plain, passes), (low, low_passes), (high, high_passes) = ends
+    assert low_passes == high_passes <= passes + 4  # what they are off by is found once
+    assert low == pytest.approx(high, rel=1e-10) and abs(low - plain) <= 0.5 / DRAWS
 
 
 @pytest.mark.parametrize("apart", [1e-2, 1e-5])

@@ -140,3 +140,31 @@ def test_a_hyper_step_of_many_records_is_certified():
     prior, cavity, hyperparameters = _plain_problem()
     step = engine.hyper_step(prior, hyperparameters, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1.0 / 128.0)
     assert step is not None and np.isfinite(step.evidence)
+
+
+class _NoDevice:
+    """An array module none of whose functions may be called."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"the condensed records went to the device, to its {name}")
+
+
+def test_the_condensed_records_stay_on_the_host_in_a_fit_on_a_device():
+    # Their weights are the host's: rows formed on the device ended every device fit without annotations with a TypeError.
+    prior, cavity, hyperparameters = _plain_problem()
+    x = hyperparameters.coefficients
+    directions = np.random.default_rng(64).standard_normal((x.shape[0], 2))
+
+    def passes():
+        objective = engine._data_objective(prior, x, cavity, _WORKING_BYTES)
+        lines = engine._lines(prior, hyperparameters.log_smoothing, x, directions, cavity, _WORKING_BYTES)({0: np.array([-0.5, 1.0]), 1: np.array([0.3])})
+        return [
+            engine._data_value(prior, x, cavity, _WORKING_BYTES), objective.value, objective.gradient, objective.hessian,
+            engine._curvature_trace_gradient(prior, x, cavity, np.eye(x.shape[0]), _WORKING_BYTES), lines[0], lines[1],
+        ]
+
+    expected = passes()
+    with engine.device_scope(_NoDevice()):
+        found = passes()
+    for value, wanted in zip(found, expected, strict=True):
+        np.testing.assert_array_equal(value, wanted)
