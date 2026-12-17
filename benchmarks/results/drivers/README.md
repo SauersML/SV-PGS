@@ -55,7 +55,9 @@ For each, a smooth model over all knobs is fitted with `gamfit`: a curve for eac
 
 - **A knob matters** if shuffling it makes the model's error in left-out studies larger by at least 1% of the number's variance, and by
   more than two standard errors.
-- **Two knobs matter only together** if their surface improves the prediction of left-out studies by at least 1% of the variance.
+- **Two knobs matter only together** if their surface improves the prediction of left-out studies by at least 1% of the variance, and by
+  more than two standard errors. Of 66 pairs about one passes by chance, as it did on made-up studies with known causes. So a pair just above the
+  limit is a hint, not a finding.
 - **Chance** is what still differs between traits of one study, and between 64 studies and their repeats with other people. No model can
   explain it.
 
