@@ -8,7 +8,7 @@
 ``prepare`` gives the simulated people, records and traits the form every method of ``benchmarks/methods.py`` reads, and
 ``COHORT.small`` the same without structural variants and repeats, ``COHORT.no_svs`` without the structural variants only. ``benchmarks/expression.py`` does this with measured
 gene expression. ``fit`` keeps each method's scores, seconds and memory, and skips what it finds in RESULTS; a method
-that fails is recorded as such. ``table`` computes every measure from the scores, so that all fits have the same. It gives, over all scenarios of one heritability, each method's paired difference
+that fails is recorded as such, and SV-PGS's whole log stays beside its result. ``table`` computes every measure from the scores, so that all fits have the same. It gives, over all scenarios of one heritability, each method's paired difference
 from the first and what structural variants and repeats add to it, with 95% intervals, and then every scenario.
 
 The main measure, fixed before any comparison, is ``genetic_r2``: the squared correlation of the score with the true
@@ -22,12 +22,14 @@ import csv
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
+from functools import partial
 from itertools import chain, product
 from pathlib import Path
 from queue import SimpleQueue
@@ -198,6 +200,7 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
             result, found = result | measured, measures(cohort, target)
         for log in Path(scratch).glob("work.*/fit.log"):
             result |= profile_log.row(log.read_text())
+            put(target.with_suffix(".log"), partial(shutil.copy, log))
     put(target, lambda path: path.write_text(json.dumps(result, indent=1)))
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {value:.4f}" for key in MEASURES if (value := {**result, **found}.get(key)) is not None)), flush=True)
 
