@@ -112,3 +112,21 @@ $$\mathrm{Var}(\eta)=\tfrac1K\sum_d\big(c'(\alpha_d-\hat\alpha)+x'(b_d-E\beta)\b
 A quantitative trait's predictive variance adds $\sigma^2$. A binary trait's risk is
 $E\,\mathrm{logit}^{-1}(\eta+a)$, $\eta$ Gaussian with those moments; $a$ matches the training prevalence and, for case-control
 data, adds $\mathrm{logit}\,K_{\rm pop}-\mathrm{logit}\,K_{\rm sample}$ (`fast_scoring`, `artifact`).
+
+**Draws of all effects together** (`posterior_sweeps`, `sv-pgs draws`). The mixture $q$ is a product over the records and takes the
+prior and the noise as known, so its $\mathrm{Var}(\eta)$ misses what LD and those two add. On a saved model the $b_d$ can come from the
+posterior itself. The prior keeps its fitted shape, and each type $c$ of variants gets a level of its own,
+
+$$\beta_j\mid k\sim N(0,e^{d_c}V_{jk}),\qquad d\sim N(m\mathbf 1,\,4\cdot\mathbf 1\mathbf 1'+I),\qquad p(\sigma^2)\propto1/\sigma^2,$$
+
+with $m$ where the genetic variance is a tenth of the noise. The levels' prior is wide, so that the data that learned $V$ hardly count
+twice, and proper, so that a type about which they say nothing keeps the prior's width. Gibbs sampling draws, with
+$P$ the projection off the covariates (weighted for a binary trait), $g_c=X_c\beta_c$, $r=y-X\beta$ and $n_c$ records of type $c$:
+
+- each effect with its node given all others; and near copies trade effects and nodes, by Metropolis;
+- $d_c$ with $\beta_ce^{-d_c/2}$ held: density $\propto p(d_c'\mid d_{-c})\exp\{(t\,g_c'P(r+g_c)-\tfrac12t^2g_c'Pg_c)/\sigma^2\}$, $t=e^{(d_c'-d_c)/2}$;
+- $d_c$ with $\beta_c$ held: density $\propto p(d_c\mid d_{-c})\exp\{-\tfrac12n_cd_c-\tfrac12e^{-d_c}\sum_j\beta_j^2/V_{jk_j}\}$;
+- $\sigma^2=r'Pr/\chi^2_{n-\mathrm{rank}\,C}$. A binary trait has the quadratic of its likelihood at $q$'s predictor, and $\sigma^2=1$.
+
+The score stays $x'E\beta$ under $q$, so $\mathrm{Var}(\eta)$ also counts the distance between it and the draws' mean. The shape of the
+prior stays fixed: where the truth has another shape, these intervals are too narrow too.
