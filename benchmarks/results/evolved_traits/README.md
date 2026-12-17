@@ -87,7 +87,7 @@ The genetic value counts every variant, also those too rare to be given to a met
 - **The traits:** as they evolved; `shuffled`, the same effects dealt out again among the records of the same type, which breaks only the
   relation to frequency; and `drawn`, as our other simulations set them (1% of the variants and 10% of the SVs act, an SV with ten times the
   variance).
-- **The scores:** SV-PGS; the same without SVs; SV-PGS with the true relation given; ridge regression; LDpred2 and MegaPRS, each as usual on variants with a frequency of 1% or more and once more on all; and the best possible
+- **The scores:** SV-PGS; the same without SVs; SV-PGS with the true relation given; ridge regression; LDpred2, as usual on variants with a frequency of 1% or more and once more on all; MegaPRS twice on those from .5% on (see the correction below); and the best possible
   score, the exact posterior mean under the true relation, once with and once without its dependence on frequency. The true relation comes from
   the other regions, never from the one scored.
 - **Trained on** 10,000 Europeans, and for the middle strength also on 5,000, on 30,000, and on 2,500 of each group. Scored in people held
@@ -135,6 +135,12 @@ Ten of the 13 said that they had converged. Those at `middle` were fitted at com
 **The test set** for repairs is these 13 and 6 of the other 29, drawn at random (`random.Random(17).sample` from the list sorted by strength, seed and
 trait) before any result of a repair was seen: `middle` 13, 16 and 20 `few`, `middle` 21 `some`, `strong` 12 `some` and `strong` 13 `few`.
 
+**A correction to MegaPRS, 17 December.** This page said that MegaPRS had run once on variants from 1% on and once on all. Both runs had the variants
+from .5% on: the first by our choice of its default, the second because LDAK leaves out the rarer ones by itself unless told otherwise. So the two
+are nearly the same calculation done twice, and still they differ by more than .03 in 13 of the 42 traits, by up to .55 (`strong` 6 `few`). "The better of
+its two runs" therefore picks the luckier one. The bar was written with that choice and stays missed. SV-PGS was given variants down to
+.1%, which MegaPRS never saw here; how much it gains from them is being measured.
+
 ## `harsh`, fixed before its first fit
 
 Written on 17 December, before any fit of a `harsh` trait. The 24 regions are new, seeds 24 to 47, so that no version was tuned on their genes; the
@@ -143,10 +149,10 @@ true relation comes from the 47 other `harsh` regions. Three traits each, 72 in 
 - **Versions of SV-PGS:** main at 6e4ae5e7, 781b3d2c (the search that tries every weight) and 9258a8a8 (the same, climbing until its objective has a
   value). None is exchanged for a newer one afterwards. The last two have red tests and are not on main.
 - **Beside them:** the true relation given, the best possible score with and without frequency, SV-PGS without SVs, ridge regression, LDpred2 and
-  MegaPRS. MegaPRS appears as two rows, on variants from 1% on and on all, each fixed for every trait. The better of the two for each trait
-  favours it, because nobody can choose that in practice; it is shown only to connect with the numbers above.
-- **What is compared:** the mean difference in r2 from MegaPRS on all variants, with an error from leaving out one region at a time, and the number of
-  traits more than .03 behind it. A fit that ends without a result, unconverged or out of time counts as it is, out of time as r2 0.
+  MegaPRS. MegaPRS appears as two rows: on variants from .5% on, its default, and on all, with its own frequency filter switched off. Each is run three
+  times for each trait, and the mean of the three counts.
+- **What is compared:** the mean difference in r2 from the MegaPRS row that is better on average over all 72 traits, with an error from leaving out
+  one region at a time, and the number of traits more than .03 behind it. A fit that ends without a result, unconverged or out of time counts as it is, out of time as r2 0.
 - **No bar**, because the study's bar was missed and gets no successor.
 
-Guesses for the mean r2: main .33, 781b3d2c .37, 9258a8a8 .37, the true relation given .39, the best possible .40, MegaPRS .20 from 1% on and .27 on all.
+Guesses for the mean r2: main .33, 781b3d2c .37, 9258a8a8 .37, the true relation given .39, the best possible .40, MegaPRS .20 from .5% on and .27 on all.
