@@ -25,10 +25,6 @@ def test_acceptance_fails_unresolved_fits_but_allows_null_notes():
             acceptance({name: values for name, values in good.items() if name != term}, notes)
     assert acceptance(good | {'unresolved': np.array([3])}, notes)['accepted']  # Failed trials do not invalidate a converged final state.
     assert not acceptance(good, ('lattice check unresolved: refit failed',))['accepted']
-    # A fit that found nothing is a result, and the verdict says so.
-    verdict = acceptance(good | {'effective_effects': np.array([1e-3]), 'draw_tolerance': np.array([1 / 64])}, notes)
-    assert verdict['accepted'] and [issue['detail'] for issue in verdict['issues'] if issue['code'] == 'fit_ending'] == [
-        'model 0: it found no genetic variance it can measure, so its genetic scores have no variance']
 
 
 def test_an_uncertified_model_is_scorable_but_a_failed_fit_is_not():

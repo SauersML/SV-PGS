@@ -26,7 +26,7 @@ columns under "Where the time went, and is it right?".
 
 | Column | Meaning |
 |---|---|
-| `scenario`, `heritability`, `seed` | The simulated trait. Fits with the same seed are compared as pairs. The heritability also counts genetic differences between ancestries, so it is not the most that a score measured beyond the ancestry components can reach. |
+| `scenario`, `heritability`, `seed` | The simulated trait. Fits with the same seed are compared as pairs. |
 | `trained`, `people` | Who the score was trained on (`all` or an ancestry group), and how many they were. |
 | `records`, `variants` | How many variants the method was given, and which: `all`, `without SVs`, `with errors`. |
 | `method` | The method or the setting compared. In `compare.tsv` and `summary.tsv` its name has the variants behind it where they aren't `all`: `ldpred2, without SVs`. |
@@ -54,7 +54,7 @@ These come from the fit's own log and its saved model. `benchmarks.profile_log.r
 | `seconds_curvature`, `seconds_means`, `seconds_prior` | The rounds of the fit: solving for the prior's curvature, solving for the effects' means, and the rest, which is the prior's own work. The average over the prior's overall variance, after the search, counts as the prior's. |
 | `seconds_modes` | The search for other solutions. A log from before 62c9cb66 names only its solves, and they are counted; empty there if the fit was stopped. |
 | `seconds_closing` | Building the scoring models after the search. Empty before 62c9cb66. |
-| `seconds_unnamed` | The rest, for which no line speaks. In a fit that was stopped, this includes all the time since its last finished round. |
+| `seconds_unnamed` | The rest, for which no line speaks. |
 | `rounds`, `sweeps`, `products` | How often the objective was evaluated, the sweeps over the records in all solves for the means, and the products with the genotypes. `products` is empty before 62c9cb66. |
 | `open_gain` | What the last check still saw to gain, in nats. |
 | `best_other` | How far the best other solution that the search found lies above the fit's own, in nats. Above 0 the fit had stopped at a worse one. Empty if it found no other. |

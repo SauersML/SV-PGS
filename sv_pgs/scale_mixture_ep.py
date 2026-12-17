@@ -116,7 +116,7 @@ import numpy as np
 from scipy import sparse
 from scipy.interpolate import make_interp_spline
 from scipy.linalg import qr, solve_triangular
-from scipy.optimize import brentq
+from scipy.optimize import brentq, minimize_scalar
 from scipy.special import log_ndtr
 
 from sv_pgs import engine_kernels
@@ -260,15 +260,24 @@ class ScaleMixturePrior:
 
     @functools.cached_property
     def stacked_factors(self) -> F64Array:
-        """The blocks' factors R_i one below the other, over the ``penalized_directions``."""
-        directions = self.penalized_directions
-        return np.vstack([np.zeros((0, directions.shape[1])), *(block.factor @ directions[block.coordinates] for block in self.smoothing_blocks)])
+        """The blocks' factors R_i over x, one below the other."""
+        stack = np.zeros((self.factor_blocks.shape[0], self.coefficient_size))
+        for position, block in enumerate(self.smoothing_blocks):
+            stack[np.ix_(self.factor_blocks == position, block.coordinates)] = block.factor
+        return stack
 
     @functools.cached_property
-    def stacked_log_determinant(self) -> float:
-        """log|M'M| of square ``stacked_factors`` M, each row at unit length: the rows' own scales can be far apart."""
-        lengths = np.linalg.norm(self.stacked_factors, axis=1)
-        return 2.0 * float(np.linalg.slogdet(self.stacked_factors / lengths[:, None])[1] + np.sum(np.log(lengths)))
+    def factor_blocks(self) -> I64Array:
+        """The block each row of ``stacked_factors`` belongs to."""
+        return np.repeat(np.arange(len(self.smoothing_blocks)), np.array([block.factor.shape[0] for block in self.smoothing_blocks], dtype=np.int64))
+
+    @functools.cached_property
+    def factors_inverse(self) -> F64Array:
+        """(R C)^-1, with R the ``stacked_factors`` and C the ``penalized_directions``, where R C is square. Its rows are
+        first brought to unit length: their own scales can be far apart."""
+        square = self.stacked_factors @ self.penalized_directions
+        lengths = np.linalg.norm(square, axis=1)
+        return np.linalg.inv(square / lengths[:, None]) / lengths
 
 
 @dataclass(frozen=True)
@@ -1704,13 +1713,58 @@ def _penalized(
 ) -> tuple[float, F64Array, F64Array]:
     """The penalized objective, its gradient and Hessian in x, less the local model's C term where the prior has an
     anchor (``_Anchor``; ``penalty`` stays S alone)."""
-    mapping = prior.coefficient_map
     penalty_value, penalty_gradient = _penalty_value(prior, log_smoothing, coefficients)
     anchor_value, anchor_gradient = _anchor_value(prior, coefficients)
-    hessian = mapping.T @ objective.hessian @ mapping - penalty
-    if prior.anchor is not None:
-        hessian = hessian - prior.anchor.matrix
-    return objective.value - penalty_value - anchor_value, mapping.T @ objective.gradient - penalty_gradient - anchor_gradient, hessian
+    gradient = prior.coefficient_map.T @ objective.gradient - penalty_gradient - anchor_gradient
+    return objective.value - penalty_value - anchor_value, gradient, -_unpenalized_curvature(prior, objective) - penalty
+
+
+def _unpenalized_curvature(prior: ScaleMixturePrior, objective: _Objective) -> F64Array:
+    """-H in x without the penalty: the data's part, and the local model's C where the prior has an anchor (``_Anchor``)."""
+    curvature = -(prior.coefficient_map.T @ objective.hessian @ prior.coefficient_map)
+    return curvature if prior.anchor is None else curvature + prior.anchor.matrix
+
+
+def _curvature_rounding(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, objective: _Objective, weight: F64Array) -> float:
+    """What the rounding of the data's curvature moves log|B + S| - log|N'BN| by, to first order: sum_ij |W_ij| e_ij, W the ``weight``
+    of ``_Profiled`` on the log densities and the scales, e_ij the error of the Hessian's entry. An estimate of its size, not a strict
+    bound: each sum counts as known to eps of its terms' sizes, without the growth with their number.
+
+    Between two nodes of a class of n variants the entry is n g_i g_j - sum_v r_vi r_vj, g the class's masses and r the variants' own: two
+    sums of positive terms, known to eps |log g_i| more for each mass they hold. A diagonal entry is the negative sum of its
+    row's others (``_balance``), and so is the heaviest node's with a scale: they have those entries' errors, summed.
+
+    With a scale, the entry of node k is sum_v r_vk (f_vk - f_v) d_v, f the slope of the variant's log kernel in its log scale, f_v its mean
+    and d the scale's design. |f| is at most A_v = 1/2 (1 + h_v^2 / (4 P_v)), so the terms sum to at most 2 sum_v r_vk A_v |d_v|, which
+    the largest A_v |d_v| and Cauchy and Schwarz each bound from sum_v r_vk alone. Two scales' entry holds f's variance and its slope's
+    mean, at most 2 A_v^2 + A_v."""
+    scales = slice(prior.density_size, prior.density_size + prior.scale_size)
+    errors = np.zeros_like(objective.hessian)
+    if prior.scale_size:
+        design, steepest = np.abs(prior.scale_design), np.empty(prior.variant_count)
+        positive = cavity.precision > 0.0
+        steepest[positive] = 0.5 + 0.5 * np.square(0.5 * cavity.shift[positive]) / cavity.precision[positive]
+        # Where a cavity's precision is not positive, |f| grows with the variance and is largest at the top node, as its slope's factor is.
+        top = np.exp(log_scale(prior, coefficients)[~positive] + prior.log_variance_grid[-1])
+        ratio = top * cavity.precision[~positive]
+        steepest[~positive] = 0.5 * (np.square(cavity.shift[~positive] / (1.0 + ratio)) * top + np.abs(ratio / (1.0 + ratio))) * (2.0 / (1.0 + ratio) - 1.0)
+        errors[scales, scales] = design.T @ ((steepest * (2.0 * steepest + 1.0))[:, None] * design)
+    for class_position, (rows, log_masses) in enumerate(zip(prior.class_rows, class_log_density(prior, coefficients))):
+        span = slice(class_position * prior.grid_size, (class_position + 1) * prior.grid_size)
+        masses, logs = np.exp(log_masses), np.abs(log_masses)
+        between = (2.0 * rows.shape[0] * np.outer(masses, masses) - objective.hessian[span, span]) * (1.0 + np.add.outer(logs, logs))
+        np.fill_diagonal(between, 0.0)
+        np.fill_diagonal(between, np.sum(between, axis=1))
+        errors[span, span] = between
+        if prior.scale_size:
+            held = np.maximum(objective.gradient[span] + rows.shape[0] * masses, 0.0)[:, None]
+            slopes = steepest[rows, None] * design[rows]
+            beside = 2.0 * (1.0 + logs)[:, None] * np.minimum(held * np.max(slopes, axis=0, initial=0.0), np.sqrt(held * np.sum(np.square(slopes), axis=0)))
+            heaviest = int(np.argmax(log_masses))
+            beside[heaviest] = 0.0
+            beside[heaviest] = np.sum(beside, axis=0)
+            errors[span, scales], errors[scales, span] = beside, beside.T
+    return _EPSILON * float(np.sum(np.abs(prior.coefficient_map @ weight @ prior.coefficient_map.T) * errors))
 
 
 def _resolved_spectrum(spectrum: tuple[F64Array, F64Array]) -> tuple[F64Array, F64Array]:
@@ -3535,48 +3589,81 @@ def _corrected(
     )
 
 
-def _penalty_determinant(prior: ScaleMixturePrior, log_smoothing: F64Array) -> tuple[float, F64Array]:
-    """log|S|_+ and its rho-gradient, lambda_i tr(S^+ S_i) per weight, on S's range, the ``penalized_directions``.
+@dataclass(frozen=True)
+class _UnitPenalty:
+    """The penalty S in coordinates where it is the identity: ``directions`` T with T'ST = I, spanning with the null space
+    N all of x.
 
-    S = M'LM there, with M the blocks' ``stacked_factors`` and L each row's weight. Where M is square, |S| = |M'M| prod L: a
-    weight's slope is its number of rows, and only the product moves with the weights. That is so wherever no direction is
-    penalized twice over: every prior ``scale_mixture_prior`` makes whose annotation groups share no column, and each of its views.
+    With ``weighted`` = L^1/2 R, L the rows' weights and R the ``stacked_factors``, S is weighted'weighted, and ``rows`` =
+    weighted T has orthonormal columns. Block i's part of T'ST is rows_i'rows_i: rows_i's squared norm is
+    lambda_i tr(S^+ S_i), the slope of log|S|_+ in rho_i."""
 
-    Otherwise, with the stack L^1/2 M = Q T, S = T'T, and block i's rows of Q have the squared norm lambda_i tr(S^+ S_i). S itself
-    loses a weight below eps times another on the same coordinates; the stack, its rows sorted by size and its columns
-    pivoted, keeps each row's own relative accuracy (Cox and Higham 1998)."""
-    blocks, stack = prior.smoothing_blocks, prior.stacked_factors
-    counts = np.array([block.factor.shape[0] for block in blocks], dtype=np.int64)
-    if not stack.shape[1]:
-        return 0.0, np.zeros(len(blocks))
-    if stack.shape[0] == stack.shape[1]:
-        return prior.stacked_log_determinant + float(counts @ log_smoothing), counts.astype(np.float64)
-    stack = np.repeat(np.exp(0.5 * np.asarray(log_smoothing)), counts)[:, None] * stack
-    owner = np.repeat(np.arange(len(blocks)), counts)
-    order = np.argsort(-np.max(np.abs(stack), axis=1), kind="stable")
-    rows, triangle, _columns = qr(stack[order], mode="economic", pivoting=True)
-    shares = np.bincount(owner[order], weights=np.sum(rows * rows, axis=1), minlength=len(blocks))
-    return 2.0 * float(np.sum(np.log(np.abs(np.diag(triangle))))), shares
+    directions: F64Array
+    rows: F64Array
+    weighted: F64Array
+
+    def leak(self, null_basis: F64Array) -> F64Array:
+        """What rounding leaves of S outside the identity, at most: |rows' weighted [N, T] - [0, I]|, entry by entry."""
+        basis = np.hstack([null_basis, self.directions])
+        left = self.rows.T @ (self.weighted @ basis)
+        left[:, null_basis.shape[1] :] -= np.eye(self.directions.shape[1])
+        # Two products over at most x's coordinates and the rows: that many roundings of the terms' sizes.
+        return np.abs(left) + _EPSILON * sum(self.weighted.shape) * (np.abs(self.rows.T) @ (np.abs(self.weighted) @ np.abs(basis)))
+
+    def shares(self, prior: ScaleMixturePrior, weight: F64Array) -> F64Array:
+        """lambda_i tr(T'S_i T ``weight``) for each block i: the trace of the block's penalty against a matrix over T."""
+        return np.bincount(prior.factor_blocks, weights=np.sum((self.rows @ weight) * self.rows, axis=1), minlength=len(prior.smoothing_blocks))
+
+
+def _unit_penalty(prior: ScaleMixturePrior, log_smoothing: F64Array) -> _UnitPenalty:
+    """``_UnitPenalty`` at the weights exp(``log_smoothing``).
+
+    With C the ``penalized_directions``, T = C (R C)^-1 L^-1/2 where R C is square, and only the lengths move with the weights.
+    That is so wherever no direction is penalized twice over: every prior ``scale_mixture_prior`` makes whose annotation
+    groups share no column, and each of its views. Otherwise L^1/2 R C = Q U and T = C U^-1. S itself loses a weight below
+    eps times another on the same coordinates; the stack, its rows sorted by size and its columns pivoted, keeps each
+    row's own relative accuracy (Cox and Higham 1998)."""
+    complement = prior.penalized_directions
+    lengths = np.exp(0.5 * np.asarray(log_smoothing))[prior.factor_blocks]
+    weighted = lengths[:, None] * prior.stacked_factors
+    if weighted.shape[0] == complement.shape[1]:
+        rows, solved = np.eye(weighted.shape[0]), prior.factors_inverse / lengths
+    else:
+        stack = weighted @ complement
+        order = np.argsort(-np.max(np.abs(stack), axis=1), kind="stable")
+        orthonormal, triangle, columns = qr(stack[order], mode="economic", pivoting=True)
+        rows, solved = np.empty_like(orthonormal), np.empty_like(triangle)
+        rows[order] = orthonormal
+        solved[columns] = solve_triangular(triangle, np.eye(triangle.shape[0]))
+    return _UnitPenalty(directions=complement @ solved, rows=rows, weighted=weighted)
 
 
 @dataclass(frozen=True)
 class _Profiled:
-    """A positive definite M with the null space N profiled, from one Cholesky factor in the basis [N, C]:
-    ``schur_log_determinant`` = log|M| - log|N'MN|, ``weight`` W = M^-1 - N (N'MN)^-1 N', ``inverse`` M^-1, and
-    ``rounding``, a bound on the Schur log-determinant's rounding error.
+    """B + S with the null space N of S profiled, from one Cholesky factor in the basis Q = [N, T] in which S is [0, I]
+    (``_UnitPenalty``): ``log_determinant`` = log|B + S| - log|N'BN| - log|S|_+, ``weight`` W = (B + S)^-1 - N (N'BN)^-1 N',
+    ``penalized_weight`` W over T, ``data_share`` I - W there, ``inverse`` (B + S)^-1, and ``rounding``, a bound on the
+    log-determinant's rounding error.
 
-    With Q'MQ = L L' (Q = [N, C]), the Schur complement's factor is L's trailing block, and L^-1's trailing rows
-    G give W = Q G'G Q': the N block cancels by structure, never by subtracting two inverses. So a direction of N
-    that the data barely curve (the profiled location and width where the density's mass has no kernel to see it)
-    costs nothing: rounding reaches the complement only through M_CN M_NN^-1 M_NC, at second order.
-    The computed factor is exact for M + E with |E_ij| <= (n + 1) eps sqrt(M_ii M_jj) in the basis it is computed in
-    (Demmel 1989, componentwise, since each row of L has norm sqrt(M_ii)), which moves the Schur log-determinant by
-    |tr(W E)| <= (n + 1) eps sum_ij |W_ij| sqrt(M_ii M_jj): that is ``rounding``. It follows the scaled condition
-    number, so penalties of disparate scale on different coordinates cost nothing.
+    Only B is formed in Q; the identity is added to it exactly. So a weight that outgrows the data by more than double
+    precision holds, B's own digits are never added to S's, and the log-determinant falls to 0 with B's share of the
+    direction as a weight goes to infinity. With Q'(B + S)Q = L L', the Schur complement's factor is L's trailing block,
+    and L^-1's trailing rows G give W = Q G'G Q': the N block cancels by structure, never by subtracting two inverses.
+    ``data_share`` is W_TT C, C = B_TT - B_TN B_NN^-1 B_NT: under a strong penalty W_TT is the identity to rounding, and C is not.
+    So a direction of N that the data barely curve (the profiled location and width where the density's mass has no
+    kernel to see it) costs nothing: rounding reaches the complement only through its products with N, at second order.
+
+    An error E of Q'(B + S)Q moves the log-determinant by tr(Q^-1 W Q'^-1 E) at first order. ``rounding`` sums it over
+    three errors, entry by entry: the factor's, (n + 1) eps sqrt(M_ii M_jj) for M = Q'(B + S)Q (Demmel 1989: each row of L has
+    norm sqrt(M_ii)); the two products' that form Q'BQ, 2 n eps |Q|'|B||Q|; and S's leak F out of the identity, which acts
+    as the basis Q (I - F) would. The last is 2 tr(W Q'BQ F), less the tr((I - W_TT) F_TT) that log|S|_+ takes along, and W Q'BQ,
+    whose two factors mostly cancel, is taken as what it is: -(N'BN)^-1 N'BT over I, times ``data_share``. B's own error is not in it (``_curvature_rounding``).
     """
 
-    schur_log_determinant: float
+    log_determinant: float
     weight: F64Array
+    penalized_weight: F64Array
+    data_share: F64Array
     inverse: F64Array
     rounding: float
 
@@ -3596,33 +3683,44 @@ def _null_complement(null_basis: F64Array) -> F64Array:
     return complement
 
 
-def _profiled_factor(matrix: F64Array, null_basis: F64Array, complement: F64Array) -> _Profiled:
-    """``_Profiled`` for M; raises LinAlgError when M is not resolvably positive definite: an eigenvalue within the
-    eigendecomposition's rounding of zero (eps times the dimension times the largest magnitude) is a direction flat
-    to double precision, whose sign the factorization cannot resolve (on a weak-data verification case it sat at
-    +-1e-14 and V came out as a value or None by its coin toss), and a point with one is not a strict maximum."""
-    basis = np.hstack([null_basis, complement])
-    rotated = basis.T @ matrix @ basis
-    symmetric = 0.5 * (rotated + rotated.T)
-    if not np.all(np.isfinite(symmetric)):
+def _profiled_factor(curvature: F64Array, null_basis: F64Array, penalty: _UnitPenalty) -> _Profiled:
+    """``_Profiled`` for B = ``curvature``; raises LinAlgError when B + S is not resolvably positive definite: with every
+    coordinate of Q at unit curvature, an eigenvalue within the eigendecomposition's rounding of zero (eps times the
+    dimension times the largest) is a direction flat to double precision, whose sign the factorization cannot resolve
+    (on a weak-data verification case it sat at +-1e-14 and V came out as a value or None by its coin toss), and a point
+    with one is not a strict maximum."""
+    basis = np.hstack([null_basis, penalty.directions])
+    size, profiled = basis.shape[1], null_basis.shape[1]
+    data = basis.T @ curvature @ basis
+    data = 0.5 * (data + data.T)
+    if not np.all(np.isfinite(data)):
         # eigvalsh and cholesky pass a nan through without raising, and the test below is False for a nan eigenvalue
         # [sim-only, grid-window low_heritability n10000 replicate 1, sample-route refit]
         raise np.linalg.LinAlgError("the profiled curvature is not finite")
-    eigenvalues = np.linalg.eigvalsh(symmetric)
-    if float(eigenvalues[0]) <= _EPSILON * eigenvalues.shape[0] * max(float(np.max(np.abs(eigenvalues))), np.finfo(np.float64).tiny):
+    total = data + np.diag(np.repeat([0.0, 1.0], [profiled, size - profiled]))
+    if float(np.min(np.diag(total))) <= 0.0:
+        raise np.linalg.LinAlgError("the profiled curvature is not positive definite")
+    root = np.sqrt(np.diag(total))
+    scales = np.outer(root, root)
+    eigenvalues = np.linalg.eigvalsh(total / scales)
+    if float(eigenvalues[0]) <= _EPSILON * size * float(eigenvalues[-1]):
         raise np.linalg.LinAlgError("the profiled curvature is not resolvably positive definite: a direction is flat to rounding")
-    factor = np.linalg.cholesky(symmetric)
-    inverse_factor = solve_triangular(factor, np.eye(factor.shape[0]), lower=True)
-    profiled = null_basis.shape[1]
+    factor = np.linalg.cholesky(total)
+    inverse_factor = solve_triangular(factor, np.eye(size), lower=True)
     trailing = inverse_factor[profiled:]
-    rotated_weight = trailing.T @ trailing
-    weight = basis @ rotated_weight @ basis.T
-    root = np.sqrt(np.diag(rotated))
+    weight = trailing.T @ trailing
+    beside = factor[profiled:, :profiled]
+    share = weight[profiled:, profiled:] @ (data[profiled:, profiled:] - beside @ beside.T)
+    # A leak between N and T enters twice, one within T once.
+    moved = np.vstack([2.0 * solve_triangular(factor[:profiled, :profiled], beside.T, lower=True, trans="T"), np.eye(size - profiled)]) @ share
+    errors = _EPSILON * ((size + 1) * scales + 2 * basis.shape[0] * (np.abs(basis.T) @ np.abs(curvature) @ np.abs(basis)))
     return _Profiled(
-        schur_log_determinant=2.0 * float(np.sum(np.log(np.diag(factor)[profiled:]))),
-        weight=weight,
+        log_determinant=2.0 * float(np.sum(np.log(np.diag(factor)[profiled:]))),
+        weight=basis @ weight @ basis.T,
+        penalized_weight=weight[profiled:, profiled:],
+        data_share=share,
         inverse=basis @ (inverse_factor.T @ inverse_factor) @ basis.T,
-        rounding=_EPSILON * (matrix.shape[0] + 1) * float(np.sum(np.abs(rotated_weight) * np.outer(root, root))),
+        rounding=float(np.sum(np.abs(weight) * errors) + np.sum(np.abs(moved) * penalty.leak(null_basis).T)),
     )
 
 
@@ -3668,7 +3766,7 @@ def _evidence_once(
     envelope). Every step is still accepted on V itself.
     """
     penalty = _penalty_matrix(prior, log_smoothing)
-    complement = prior.penalized_directions
+    unit_penalty = _unit_penalty(prior, log_smoothing)
     # F - P is at most the data objective's ceiling (Z_j <= sup l_j for every prior), so an objective above it owes the
     # rest to the anchor's quadratic alone. Where S + C is indefinite the quadratic has no upper bound, and the ascent
     # from such a point runs outwards without end: it is left there. The point is refused below either way, so this only
@@ -3699,7 +3797,7 @@ def _evidence_once(
         if not np.isfinite(beyond):
             return None
         try:
-            fixed = _profiled_factor(-hessian, null_basis, complement)
+            fixed = _profiled_factor(_unpenalized_curvature(prior, objective), null_basis, unit_penalty)
         except np.linalg.LinAlgError:
             narrowed = _narrowed(prior, log_smoothing, coefficients, -hessian, value, rounding, reached, cavity, working_bytes) if maximize else None
             if narrowed is None:
@@ -3724,7 +3822,6 @@ def _evidence_once(
         # Never below the objective's rounding: a decrement under it is unresolvable, and the maximizer asked for one
         # ran 425 iterations to a tolerance of 4e-14 on ENSG00000274602.5 [real] (6.7 s a start) before its own stops.
         inner_tolerance = max(2.0 * tolerance * tolerance / sensitivity, rounding)
-    penalty_log_determinant, penalty_shares = _penalty_determinant(prior, log_smoothing)
     # B + S at x_rho: the fixed-cavity A + S there plus the cavities' response held at the fixed point; a relative residual
     # e of that response moves 1/2 log|B + S| by about D e / 2, charged below at the residual the solve reached
     # (``CurvatureCorrection.resolution``: its rounding where the posterior is exact, 0 for a correction given whole).
@@ -3737,12 +3834,14 @@ def _evidence_once(
         profiled_total = fixed
     else:
         try:
-            profiled_total = _profiled_factor(-hessian + correction.on(prior.coefficient_map), null_basis, complement)
+            profiled_total = _profiled_factor(_unpenalized_curvature(prior, objective) + correction.on(prior.coefficient_map), null_basis, unit_penalty)
         except np.linalg.LinAlgError:
             return None
-    # V is certified to ``tolerance`` only where its determinant is resolved (``_Profiled.rounding``); where that
-    # bound exceeds the tolerance (B + S near-singular off the profiled space), the point is not a certified maximum.
-    if tolerance > 0.0 and 0.5 * profiled_total.rounding > tolerance:
+    # V is certified to ``tolerance`` only where its determinant is resolved, as a calculation (``_Profiled.rounding``) and in what
+    # the data's curvature is known to; where that bound exceeds the tolerance (B + S near-singular off the profiled space), the
+    # point is not a certified maximum.
+    determinant_error = 0.5 * (profiled_total.rounding + _curvature_rounding(prior, coefficients, cavity, objective, profiled_total.weight))
+    if tolerance > 0.0 and determinant_error > tolerance:
         return None
     if prior.anchor is not None:
         # The local model's C term is a second-order model of E about x_k, and E itself is bounded above by the data
@@ -3754,7 +3853,7 @@ def _evidence_once(
         if abs(_anchor_value(prior, coefficients)[0]) > refused - objective.value:
             return None
     total_covariance = profiled_total.inverse
-    evidence_value = value + 0.5 * penalty_log_determinant - 0.5 * profiled_total.schur_log_determinant
+    evidence_value = value - 0.5 * profiled_total.log_determinant
     if screen is not None and evidence_value <= screen:
         return None
     # V's own rho-gradient: W_B = (B + S)^-1 - N (N'(B + S)N)^-1 N' carries both determinants' dependence on rho,
@@ -3766,7 +3865,10 @@ def _evidence_once(
         _curvature_trace_gradient(prior, coefficients, cavity, total_weight, working_bytes) if prior.smoothing_blocks else np.zeros(coefficients.shape[0])
     )
     evidence_gradient = np.empty(len(prior.smoothing_blocks))
-    effective_degrees = np.empty(len(prior.smoothing_blocks))
+    # N'S_i = 0, so tr((B + S)^-1 S_i) = tr(W_B S_i). It and log|S|_+'s slope are both taken where S is the identity: in x a
+    # weight far above the data's curvature multiplies W_B's rounding.
+    effective_degrees = unit_penalty.shares(prior, profiled_total.penalized_weight)
+    determinant_slopes = unit_penalty.shares(prior, profiled_total.data_share)
     penalty_sizes = np.empty(len(prior.smoothing_blocks))
     responses = np.empty((coefficients.shape[0], len(prior.smoothing_blocks)))
     for position, (block, log_weight) in enumerate(zip(prior.smoothing_blocks, log_smoothing)):
@@ -3777,20 +3879,17 @@ def _evidence_once(
         pull[coordinates] = lambda_weight * (block.factor.T @ residual)
         # dx/drho_i = -(-H)^-1 pull, so -1/2 d tr through x is +1/2 grad . (-H)^-1 pull; N' S_i N = 0.
         responses[:, position] = -(covariance @ pull)
-        # N' S_i = 0, so tr((B + S)^-1 S_i) = tr(W_B S_i), which the profiled factor resolves.
-        effective_degrees[position] = lambda_weight * float(np.sum(profiled_total.weight[np.ix_(coordinates, coordinates)] * block.matrix))
         penalty_sizes[position] = lambda_weight * float(residual @ residual)
         evidence_gradient[position] = (
             -0.5 * lambda_weight * float(residual @ residual)
-            + 0.5 * penalty_shares[position]
-            - 0.5 * lambda_weight * float(np.sum(total_weight[np.ix_(coordinates, coordinates)] * block.matrix))
+            + 0.5 * determinant_slopes[position]
             + 0.5 * float(total_curvature_gradient @ (covariance @ pull))
         )
     return _Evidence(
         value=evidence_value,
         laplace_value=evidence_value,
         # The inner maximizer, the determinant's rounding, and B's response at the residual its solve reached.
-        error=inner_error + 0.5 * profiled_total.rounding + 0.5 * coefficients.shape[0] * correction.resolution,
+        error=inner_error + determinant_error + 0.5 * coefficients.shape[0] * correction.resolution,
         gradient=evidence_gradient,
         coefficients=coefficients,
         responses=responses,
@@ -4037,6 +4136,100 @@ def _edge_evidence(
     return None if evidence is None else (allowed, evidence)
 
 
+def _promised_gains(
+    prior: ScaleMixturePrior, weights: F64Array, infinite: frozenset[int], asked: Sequence[int], coefficients: F64Array, cavity: Cavity, working_bytes: int,
+    lower: F64Array, upper: F64Array,
+) -> list[float]:
+    """How much freeing each weight in ``asked``, all of them at infinity, promises to raise V. ``coefficients`` is the certified maximum
+    with ``infinite`` at infinity, the other weights at ``weights``.
+
+    The quadratic model of the objective there gives V over the weight's whole range in closed form, and one evaluation serves every
+    weight. Let B and g be the objective's curvature and gradient on the block's penalized directions with all that stays free profiled
+    out, in coordinates where the block's penalty is lambda I, and b_k and c_k B's eigenvalues and g along its axes. Then
+        V(lambda) - V(infinity) = 1/2 sum_k c_k^2 / (b_k + lambda) - 1/2 sum_k log(1 + b_k / lambda).
+    Where some b_k < -lambda inside the range, the model has no maximum and promises an infinite gain.
+
+    It decides which weights need no trial, not what a trial finds: a density's x moves far beyond where the model holds. Without LD (412
+    weights in 144 problems of 600 records, V at 17 places over each range [sim-only]) V rose by more than 1/128 nat somewhere for 239
+    weights. The model promised no more than that for 16 of them, whose V rose by .016 at most, and for 123 of the 173 others."""
+    finite = [position for position in range(weights.shape[0]) if position not in infinite]
+    free = replace(prior, smoothing_blocks=tuple(prior.smoothing_blocks[position] for position in finite))
+    objective = _data_objective(prior, coefficients, cavity, working_bytes)
+    _value, gradient, hessian = _penalized(free, objective, weights[finite], _penalty_matrix(free, weights[finite]), coefficients)
+    # The entries of the data's curvature are differences of sums as large as a class, and a unit direction adds up at most
+    # one per node of them. Where the density stands on one node, nothing but their rounding is left.
+    rounding = _EPSILON * prior.variant_count * prior.grid_size
+    promises = []
+    for position in asked:
+        view, allowed = _restricted_prior(prior, infinite - {position})
+        block = view.smoothing_blocks[sum(other < position for other in finite)]
+        curvature, slope = -(allowed.T @ hessian @ allowed), allowed.T @ gradient
+        _left, sizes, right = np.linalg.svd(block.factor)
+        rank = int(np.sum(sizes > _EPSILON * max(block.factor.shape) * sizes[0]))
+        penalized, kept = right[:rank].T / sizes[:rank], right[rank:].T
+        # The free directions follow the penalized ones, but for those that only rounding curves.
+        curvatures, directions = np.linalg.eigh(kept.T @ curvature @ kept)
+        followed = kept @ directions[:, curvatures > rounding]
+        moves = penalized - (followed / curvatures[curvatures > rounding]) @ (followed.T @ curvature @ penalized)
+        values, axes = np.linalg.eigh(moves.T @ curvature @ moves)
+        slopes, lengths = axes.T @ (moves.T @ slope), np.linalg.norm(moves @ axes, axis=0)
+        values[np.abs(values) <= rounding * np.square(lengths)] = 0.0
+        squares = np.where(np.abs(slopes) <= rounding * lengths, 0.0, np.square(slopes))
+
+        def gain(log_weight: float) -> float:
+            total = values + np.exp(log_weight)
+            return 0.5 * float(np.sum(squares / total) - np.sum(np.log(total) - log_weight)) if np.all(total > 0.0) else -np.inf
+
+        # One unit of a log weight is a factor of e, the scale on which each term changes; between two of them the maximum is searched.
+        places = np.append(np.arange(upper[position], lower[position], -1.0), lower[position])
+        gains = [gain(place) for place in places]
+        best = int(np.argmax(gains))
+        promised = gains[best]
+        if gains[-1] == -np.inf:
+            promised = np.inf
+        else:
+            around = minimize_scalar(lambda log_weight: -gain(log_weight), bounds=(places[min(best + 1, len(places) - 1)], places[max(best - 1, 0)]), method="bounded")
+            promised = max(promised, -float(around.fun))
+        promises.append(promised)
+    return promises
+
+
+def _edge_promises(
+    view: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int,
+) -> list[float]:
+    """For each weight of ``view`` what V's Laplace form gains if it goes to infinity, with x where the quadratic model of the objective at
+    ``coefficients`` has its maximum there. ``coefficients`` is a certified maximum at ``weights``.
+
+    With y = lambda^1/2 R x the block's penalized part, C = lambda R (B + S)^-1 R' and E = lambda R S^+ R' (the identity where no
+    direction is penalized twice over),
+        V(infinity) - V(lambda) = 1/2 log|E| - 1/2 log|C| - 1/2 y' C^-1 y,
+    the determinants' gain less what the objective loses where R x = 0. The model has the loss wrong where x moves far, so it only says where
+    x goes, and the loss is the objective's own there: one value a weight. A search from that x can only lose less, and B changes on the way.
+    Of 85 comparisons in 11 fits [sim-only] three gained more than 1/128 nat; the promise left out 78 of them, with 95 % of their seconds,
+    and among these one that gained .025."""
+    objective = _data_objective(view, coefficients, cavity, working_bytes)
+    data, unit = _unpenalized_curvature(view, objective), _unit_penalty(view, weights)
+    null_basis = _split_null(view, coefficients, data + _penalty_matrix(view, weights))[0]
+    fixed = _profiled_factor(data, null_basis, unit)
+    total = fixed if view.anchor is not None else _profiled_factor(data + correction.on(view.coefficient_map), null_basis, unit)
+
+    def less_penalties(value: float, place: F64Array) -> float:
+        return value - _penalty_value(view, weights, place)[0] - _anchor_value(view, place)[0]
+
+    here, promises = less_penalties(objective.value, coefficients), []
+    for position in range(len(view.smoothing_blocks)):
+        own = view.factor_blocks == position
+        rows, pull = unit.rows[own], unit.weighted[own]
+        penalized = pull @ coefficients
+        there = coefficients - fixed.inverse @ (pull.T @ np.linalg.solve(rows @ fixed.penalized_weight @ rows.T, penalized))
+        determinants = 0.5 * float(np.linalg.slogdet(rows @ rows.T)[1] - np.linalg.slogdet(rows @ total.penalized_weight @ rows.T)[1])
+        try:
+            promises.append(determinants + less_penalties(_data_value(view, there, cavity, working_bytes), there) - here)
+        except FloatingPointError:
+            promises.append(np.inf)  # a cavity is improper at the model's x, which says nothing about the edge
+    return promises
+
+
 def _maximize_evidence(
     prior: ScaleMixturePrior,
     start_weights: F64Array,
@@ -4113,12 +4306,14 @@ def _maximize_evidence(
         current_value = evidence.value
         moved = False
         # Every finite weight is compared with its infinity edge, not only one the gradient points to: the certified V
-        # can prefer an edge the Laplace gradient does not see. The best edge that raises V past the tolerance is taken.
+        # can prefer an edge the Laplace gradient does not see. The best edge that raises V past the tolerance is taken. A weight is
+        # passed over where its promise (``_edge_promises``) and the line integrals' whole loss here, which may be this block's, together
+        # stay within the tolerance.
         best_edge = None
-        for position in (int(index) for index in finite):
-            if position in held_finite:
-                # The outer loop measured this block's move to its edge at its own fixed point and it lost.
-                continue
+        # A held block's move to its edge lost at its own fixed point, where the outer loop measured it.
+        compared = [index for index, position in enumerate(finite) if int(position) not in held_finite]
+        promises = _edge_promises(view, finite_weights, evidence.coefficients, cavity, correction, working_bytes) if compared else []
+        for position in (int(finite[index]) for index in compared if not promises[index] + max(evidence.laplace_value - evidence.value, 0.0) <= tolerance):
             trial_infinite = infinite | {position}
             trial = _edge_evidence(prior, weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
             if trial is not None and trial[1].value > current_value + tolerance and (best_edge is None or trial[1].value > best_edge[1][1].value):
@@ -4141,9 +4336,10 @@ def _maximize_evidence(
             # lowering elsewhere), so a trial whose Laplace V sits within such a correction below
             # the edge is missed, and the fit ends at the edge with its certificate as a local one. What the screen
             # buys: on ENSG00000274602.5 [real] the corrections are 59% of a 412 s fit.
-            for position in sorted(edges):
-                if position in released_once:
-                    continue
+            # A weight whose release the quadratic model at the edge promises no more than the tolerance for isn't tried.
+            asked = sorted(edges - released_once)
+            promises = _promised_gains(prior, weights, infinite, asked, coefficients, cavity, working_bytes, lower, upper) if asked else []
+            for position in (position for position, promised in zip(asked, promises) if promised > tolerance):
                 trial_infinite = infinite - {position}
                 trial_weights = weights.copy()
                 trial_weights[position] = 0.5 * (lower[position] + upper[position])
