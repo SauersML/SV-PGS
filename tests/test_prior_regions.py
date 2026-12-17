@@ -13,7 +13,12 @@ from benchmarks.prior_regions import (
     true_law,
 )
 from sv_pgs.annotation_design import annotation_design
-from sv_pgs.scale_mixture_ep import log_scale, prior_second_moment, scale_mixture_prior
+from sv_pgs.scale_mixture_ep import (
+    class_log_density,
+    log_scale,
+    prior_second_moment,
+    scale_mixture_prior,
+)
 
 
 def test_a_sampled_record_has_the_prior_it_has_among_all():
@@ -64,6 +69,12 @@ def test_the_true_law_has_the_variance_of_the_effects_that_are_drawn():
         groups = {"": kind * 2 + in_exon, "frequency": kind * 2 + in_exon, "exons": kind}.get(without, np.zeros(4_000, dtype=np.int64))
         found, expected = np.bincount(groups, variance), np.bincount(groups, squares)
         assert np.allclose(found, expected, rtol=0.1)
+    _prior, whole_law = true_law(whole, kind, in_exon, frequency, trait, 0.1, "")
+    for acting in (0.003, 0.03):
+        prior, law = true_law(whole, kind, in_exon, frequency, trait, 0.1, "flat", acting)
+        assert np.isclose(prior_second_moment(prior.prior, law).sum(), prior_second_moment(_prior.prior, whole_law).sum(), rtol=1e-6)
+        weights = np.exp(class_log_density(prior.prior, law.coefficients))
+        assert np.allclose(weights[:, -1], acting) and np.allclose(weights.sum(axis=1), 1.0)
 
 
 def test_numbers_learned_on_a_sample_give_its_records_the_variances_they_had_there():

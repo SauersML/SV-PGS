@@ -11,7 +11,8 @@ SHARE:DRAW:svs draws regions with a chance in proportion to their structural var
 how far two scores are apart by chance. ``normal:PLACE:WIDTH`` learns nothing and gives all records
 that one log-normal, the only form the package's search leaves while every weight is switched off. ``law`` learns nothing either and solves with the law that the trait's effects were drawn from; ``law:exons`` is that law
 with every exon's higher chance of an effect averaged into its class, ``law:classes`` with all classes averaged too, ``law:frequency`` is the law with one variance per
-allele at every frequency, and ``law:flat`` has none of the three parts. All explain the same variance in all. ``law:PART:again`` has other random orders. What a part of the law is worth in r2 is the step between two of them.
+allele at every frequency, and ``law:flat`` has none of the three parts. All explain the same variance in all.
+``mixture:SHARE`` is ``law:flat`` with SHARE of the records acting, at the same variance explained. ``law:PART:again`` has other random orders. What a part of the law is worth in r2 is the step between two of them.
 
 FORM is how the prior is learned: ``package`` as the package does, ``open`` with the annotated search begun at the weight OPEN for the classes' own
 place and width and for each annotation's linear part, where the package begins with all of them switched off. A package that learns plain numbers for its
@@ -56,7 +57,9 @@ from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.scale_mixture_ep import (
     MixtureHyperparameters,
     ScaleMixturePrior,
+    class_log_density,
     log_normal_hyperparameters,
+    log_scale,
     prior_second_moment,
     scale_mixture_prior,
     transfer_hyperparameters,
@@ -254,8 +257,9 @@ def whole_prior(problem: Problem, seed: int) -> Whole:
     return Whole(kept["prior"], seen["rows"], seen["deviations"], kept.get("columns"))
 
 
-def true_law(whole: Whole, kind: np.ndarray, in_exon: np.ndarray, frequency: np.ndarray, trait: Trait, scale: float, without: str) -> tuple[Whole, MixtureHyperparameters]:
-    """The prior that ``simulate.causal_effects`` draws from, over the records of ``whole``, less the parts ``without`` names (the module's text)."""
+def true_law(whole: Whole, kind: np.ndarray, in_exon: np.ndarray, frequency: np.ndarray, trait: Trait, scale: float, without: str, acting: float | None = None) -> tuple[Whole, MixtureHyperparameters]:
+    """The prior that ``simulate.causal_effects`` draws from, over the records of ``whole``, less the parts ``without`` names (the module's text), and
+    with the share ``acting`` of all records in place of the true one."""
     weight = simulate.causal_weight(kind, in_exon)
     chance = np.minimum(1.0, trait.causal * weight / weight.sum())[whole.rows]
     kind, power = kind[whole.rows], (2.0 * frequency * (1.0 - frequency))[whole.rows] ** simulate.FREQUENCY_POWER
@@ -267,6 +271,8 @@ def true_law(whole: Whole, kind: np.ndarray, in_exon: np.ndarray, frequency: np.
         chance = (np.bincount(kind, chance) / np.maximum(np.bincount(kind), 1))[kind]
     if without in ("frequency", "flat"):
         power = np.ones(kind.size)
+    if acting is not None:
+        chance = np.full(kind.size, acting)
     # Without a part of the law, the records still explain as much in all: only where it lies is unknown.
     size = size * (explained / np.sum(chance * size * power * np.square(whole.deviations)))
     log_variance = np.log(size * power * scale**2) + 2.0 * np.log(whole.deviations)
@@ -385,8 +391,10 @@ def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: i
     }
 
 
-def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparameters, orders: int, seed: int) -> dict:
-    """All records with the prior held, and how well the people outside the fit are predicted."""
+def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparameters, orders: int, seed: int, solution: Path) -> dict:
+    """All records with the prior held, and how well the people outside the fit are predicted. ``solution`` gets the prior and the effects:
+    a record of class c has the variance exp(log_scale + nodes) with the chances exp(log_density[c]), for its effect per standard deviation in
+    the training people; ``mean`` (first solution) and ``mean_averaged`` are the effects in the same unit."""
     begin, search, single = stage2_wiring.fit_empirical_bayes, full_data_fit._mode_mixture, {}
 
     def built(*, nodes, **_arguments) -> ScaleMixturePrior:
@@ -422,6 +430,11 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
     effects, scores = np.stack([single["mean"], scoring.coefficients]), np.zeros((2, problem.test.size))
     for part, codes in codes_of(problem.store, np.asarray(scoring.store_rows), problem.test):
         scores += (effects[:, part] / scoring.signed_scales[part]) @ (codes - ZERO_CODE)
+    prior = whole.prior
+    np.savez(
+        solution, store_rows=np.asarray(scoring.store_rows), mean=single["mean"], mean_averaged=scoring.coefficients, signed_scales=scoring.signed_scales, noise=fit.noise_variance[0], bound=single["bound"],
+        nodes=prior.log_variance_grid, log_density=class_log_density(prior, hyperparameters.coefficients), class_index=prior.class_index, log_scale=log_scale(prior, hyperparameters.coefficients),
+    )
     covariates = problem.covariates[problem.test]
     truth, outcome = beyond(covariates, problem.genetic[problem.test]), beyond(covariates, problem.values[problem.test])
     own = [score_beyond(covariates, score) for score in scores]
@@ -431,7 +444,7 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
 
     return {
         "r2": r2(own[1], truth), "r2_single": r2(own[0], truth), "r2_trait": r2(own[1], outcome), "slope": float(own[1] @ truth / (own[1] @ own[1])) if own[1].any() else float("nan"),
-        "bound": single["bound"], "noise": float(fit.noise_variance[0]), "solutions": int(fit.certificate.mixture_components[0]), "seconds_last_solve": seconds,
+        "expected_variance": float(prior_second_moment(prior, hyperparameters).sum()), "bound": single["bound"], "noise": float(fit.noise_variance[0]), "solutions": int(fit.certificate.mixture_components[0]), "seconds_last_solve": seconds,
     }
 
 
@@ -453,16 +466,16 @@ def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people
                     whole = whole_prior(problem, SEED)
                     print("WHOLE", json.dumps({"records": int(whole.rows.size), "nodes": whole.prior.grid_size, "seconds": time.perf_counter() - begun, "groups": [group.name for group in whole.prior.annotation_groups]}), flush=True)
                 prior = whole
-                if share == "law":
+                if share in ("law", "mixture"):
                     scale = problem.effect_scale()
-                    prior, hyperparameters = true_law(whole, problem.kind, problem.records["in_exon"], problem.records["frequency"], problem.trait, scale, draw)
+                    prior, hyperparameters = true_law(whole, problem.kind, problem.records["in_exon"], problem.records["frequency"], problem.trait, scale, *((draw, None) if share == "law" else ("flat", float(draw))))
                     seed = SEED + 1 if "again" in how else SEED
                     row |= {"scale": scale}
                 elif share == "normal":
                     hyperparameters = log_normal_hyperparameters(whole.prior, float(draw), float(how[0]))
                 elif "again" in how:
                     kept = np.load(prior_file)
-                    prior = whole.on(kept["offset"], kept["nodes"], float(kept["reach"][0]), float(kept["reach"][1]))
+                    prior = whole.on(kept["offset"], kept["nodes"], float(kept["reach"][0]), float(kept["reach"][1])) if "offset" in kept.files else whole
                     hyperparameters, seed = MixtureHyperparameters(kept["coefficients"], kept["log_smoothing"]), SEED + 1
                 else:
                     rows = np.arange(problem.kind.size) if int(share) == 1 else sampled(problem.kind, int(share), int(draw), "svs" in how)
@@ -476,7 +489,7 @@ def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people
                         **{f"shift_{group.name}": (whole.prior.scale_design[:, group.columns] @ theta[group.columns]).astype(np.float32) for group in whole.prior.annotation_groups},
                     )
                     print("LEARNED", json.dumps(row), flush=True)
-                row |= solved(problem, prior, hyperparameters, orders, seed)
+                row |= solved(problem, prior, hyperparameters, orders, seed, row_file.with_name(f"{row_file.stem}-solution.npz"))
                 row_file.write_text(json.dumps(row))
             except (ValueError, ArithmeticError, np.linalg.LinAlgError, RuntimeError, MemoryError) as error:  # an arm without a result is a row too, and the others go on
                 traceback.print_exc()
