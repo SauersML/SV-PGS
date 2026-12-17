@@ -192,6 +192,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('compute_budget.py', 'LIBRARIES_BYTES'): ('derived', frozenset({215_000_000}), 'a third of the 645 MB outside the pool with which three fits side by side ran out of their count on an H100; it decides how many traits go side by side and nothing else'),
     ('band_solve.py', 'RANK'): ('derived', frozenset({150}), 'measured: so many independent directions had the 700 coefficients of a class density; it decides how many traits go side by side and nothing else'),
     ('wide_sweeps.py', '_PEOPLE_A_BLOCK'): ('derived', frozenset({5_000}), 'the 20,000 people of that measurement over its four blocks: what unrelated records correlate by chance goes with records over people'),
+    ('card_sampler.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, a power of two as the kernels\' sums over a block need; no result depends on it'),
     ('card_sweep.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, a power of two as the kernels\' sums over a block need; no result depends on it'),
     ('card_sweep.py', '_DIRECTLY'): ('derived', frozenset({12}), 'where the two ways to multiply should take equally long on an A100: calculated from measured rates of memory and arithmetic, not measured itself. Both end at the same solution'),
     ('card_sweep.py', 'CardSweeps.seat'): ('definitional', frozenset({3, 4, 5}), 'a group\'s four sums, the three whole numbers kept of each disease, and the five numbers of a walked law'),
