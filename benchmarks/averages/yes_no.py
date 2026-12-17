@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.averages.learn_law import SHARES, SPREAD, Products
+from benchmarks.averages.learn_law import SHARES, SPREAD, Law, Mixture, Products
 from benchmarks.law_test import Trait, pieces
 from sv_pgs.compiled import compiled
 
@@ -176,19 +176,30 @@ def both(bend_j, bend_k, pull_j, pull_k, shift_j, shift_k, link, far_j, far_k):
     return 0.5 * (first + second)
 
 
+def parts_of(chance: np.ndarray, middle: np.ndarray, width: float, small: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``learn_law.Law`` as each part's variance and weight for every record, and how far its log variance goes with the log width. The first part is for records that don't act."""
+    along = np.concatenate([[0.0], width * SPREAD])
+    return np.exp(np.column_stack([small, middle[:, None] + along[1:]])), np.column_stack([1.0 - chance, chance[:, None] * SHARES]), along
+
+
+def laid(omega: np.ndarray, near: float, variance: np.ndarray, weight: np.ndarray, along: np.ndarray) -> tuple:
+    """A law of such parts as ``sampled`` takes it, for records with the information ``omega`` whose likelihoods have no peak beyond ``near`` standard errors."""
+    size = variance * omega[:, None]
+    far, apart = points(near, max(near, LAST * float(np.sqrt(size.max()))))
+    return far, omega, 1.0 - weight[:, 0], along, *on_points(far, apart, size, weight, along), size, np.log(np.maximum(weight, 1e-300)) - 0.5 * np.log(size)
+
+
 @compiled(nogil=True, error_model="numpy")
-def on_points(far, apart, omega, chance, middle, width, small):
-    """The wide parts of the law of each record's effect as weights of the points ``far``, and the slopes of these weights in the law's four numbers; and each part's variance and log weight."""
-    count, size, grid = omega.shape[0], SPREAD.shape[0] + 1, far.shape[0]
-    variance, log_weight, mass, parts = np.empty((count, size)), np.empty((count, size)), np.zeros((count, grid)), np.zeros((count, 4, grid))
+def on_points(far, apart, variance, weight, along):
+    """The wide parts of the law of each record's effect as weights of the points ``far``, and the slopes of these weights in the law's four numbers."""
+    count, size, grid = variance.shape[0], variance.shape[1], far.shape[0]
+    mass, parts = np.zeros((count, grid)), np.zeros((count, 4, grid))
     for j in range(count):
         for m in range(size):
-            spread = np.exp(small[j] if m == 0 else middle[j] + width * SPREAD[m - 1]) * omega[j]
-            weight = 1.0 - chance[j] if m == 0 else chance[j] * SHARES[m - 1]
-            variance[j, m], log_weight[j, m] = spread, np.log(weight) - 0.5 * np.log(spread)
+            spread = variance[j, m]
             if spread <= NARROW:
                 continue
-            scale = weight / np.sqrt(2.0 * np.pi * spread)
+            scale = weight[j, m] / np.sqrt(2.0 * np.pi * spread)
             for k in range(grid // 2 + 1):
                 square = far[k] * far[k] / spread
                 here = scale * np.exp(-0.5 * square) * apart[k]
@@ -201,13 +212,13 @@ def on_points(far, apart, omega, chance, middle, width, small):
                     else:
                         parts[j, 0, at] += here
                         parts[j, 1, at] += slope
-                        parts[j, 2, at] += slope * SPREAD[m - 1] * width
-    return mass, parts, variance, log_weight
+                        parts[j, 2, at] += slope * along[m]
+    return mass, parts
 
 
 @compiled(nogil=True, error_model="numpy")
-def sampled(gram, products, scores, noise, pairs, bend, far, omega, chance, width, mass, parts, variance, log_weight, effect, sweeps, burn, seed):
-    """``learn_law.sampled`` with each record's own likelihood from ``bend`` and its law from ``on_points``; ``scores`` are the products over the noise at the effects that ``bend`` is about."""
+def sampled(gram, products, scores, noise, pairs, bend, far, omega, chance, along, mass, parts, variance, log_weight, effect, sweeps, burn, seed):
+    """``learn_law.sampled`` with each record's own likelihood from ``bend`` and its law from ``laid``; ``scores`` are the products over the noise at the effects that ``bend`` is about."""
     np.random.seed(seed)
     count, size, grid, root, own = omega.shape[0], variance.shape[1], far.shape[0], np.sqrt(omega), np.empty(far.shape[0])
     field, height, mean, slopes, kept = np.empty(count, np.float32), np.empty(grid), np.zeros(count), np.zeros((2, 4, count)), sweeps - burn
@@ -256,7 +267,7 @@ def sampled(gram, products, scores, noise, pairs, bend, far, omega, chance, widt
                         else:
                             first += narrow[m]
                             second += slope
-                            third += slope * SPREAD[m - 1] * width
+                            third += slope * along[m]
                 mean[j] += centre / (total * root[j])
                 slopes[half, 0, j] += first / total - chance[j]
                 slopes[half, 1, j] += second / total
@@ -353,11 +364,18 @@ class YesNo(Products):
     def per_deviation(self) -> np.ndarray:
         return super().per_deviation() + 2.0 * np.log(self.weight)
 
-    def prior(self, at: int, chance: np.ndarray, middle: np.ndarray, width: float, small: np.ndarray) -> tuple:
+    def prior(self, at: int, *law) -> tuple:
+        return self.mixed(at, *parts_of(*law))
+
+    def mixed(self, at: int, variance: np.ndarray, weight: np.ndarray, along: np.ndarray) -> tuple:
         rows = self.stretches[at]
-        omega, near = np.maximum(np.diag(self.gram)[rows].astype(np.float64), 1e-9) / self.noise(np.zeros(1)), self.strongest[rows].max() + BEYOND
-        far, apart = points(near, max(near, LAST * float(np.exp(0.5 * (np.maximum(middle + width * SPREAD[-1], small) + np.log(omega)).max()))))
-        return far, omega, chance, width, *on_points(far, apart, omega, chance, middle, width, small)
+        return laid(np.maximum(np.diag(self.gram)[rows].astype(np.float64), 1e-9) / self.noise(np.zeros(1)), self.strongest[rows].max() + BEYOND, variance, weight, along)
+
+    def priors(self, law: Law | Mixture) -> Callable[[int], tuple]:
+        if isinstance(law, tuple):
+            return super().priors(law)
+        to_code, rows, along = np.exp(self.per_deviation())[:, None], self.stretches, np.zeros(law.weight.shape[1])
+        return lambda at: self.mixed(at, law.variance[rows[at]] * to_code[rows[at]], law.weight[rows[at]], along)
 
     def step(self, at: int, gram: np.ndarray, products: np.ndarray, noise: float, prior: tuple, effect: np.ndarray, sweeps: int, burn: int, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         rows = self.stretches[at]

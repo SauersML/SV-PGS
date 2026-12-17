@@ -136,10 +136,9 @@ def test_linked_records_have_an_effect_equally_often_however_small_it_is_where_t
     gram = 1000.0 * np.eye(count, dtype=np.float32)
     gram[0, 1] = gram[1, 0] = 950.0
     products[:2], small[1] = 3.0 * np.sqrt(1000.0), -24.0
-    (far, apart), omega, chance = yes_no.points(20.0, 20.0), np.full(count, 1000.0), np.full(count, 0.1)
-    prior = yes_no.on_points(far, apart, omega, chance, np.full(count, np.log(0.009)), 0.5, small)
+    prior = yes_no.laid(np.full(count, 1000.0), 20.0, *yes_no.parts_of(np.full(count, 0.1), np.full(count, np.log(0.009)), 0.5, small))
     bend = np.ones((count, yes_no.KNOTS), dtype=np.float32)
-    slopes, _field, _means = yes_no.sampled(gram, products, products, 1.0, np.array([[0, 1]]), bend, far, omega, chance, 0.5, *prior, np.zeros(count), 41_000, 1_000, 5)
+    slopes, _field, _means = yes_no.sampled(gram, products, products, 1.0, np.array([[0, 1]]), bend, *prior, np.zeros(count), 41_000, 1_000, 5)
     acting = 0.1 + slopes[:, 0, :2].mean(axis=0)
     assert acting.min() > 0.2
     assert abs(acting[0] - acting[1]) < 0.05
@@ -157,9 +156,8 @@ def test_means_and_slopes_are_right_for_small_effects_and_for_a_law_much_wider_t
     width, chance = 1.5, np.full(count, 0.3)
     for place, little in ((-13.0, 1e-9), (-5.0, 1e-5), (1.0, 1e-3)):
         middle, small = place - np.log(omega), np.log(little) - np.log(omega)
-        far, apart = yes_no.points(20.0, 5.0 * float(np.exp(0.5 * (place + width * learn_law.SPREAD[-1]))) + 20.0)
-        prior = yes_no.on_points(far, apart, omega, chance, middle, width, small)
-        slopes, _field, means = yes_no.sampled(gram, scores, scores, noise, np.zeros((0, 2), dtype=np.int64), bend, far, omega, chance, width, *prior, np.zeros(count), 20, 0, 5)
+        prior = yes_no.laid(omega, 20.0, *yes_no.parts_of(chance, middle, width, small))
+        slopes, _field, means = yes_no.sampled(gram, scores, scores, noise, np.zeros((0, 2), dtype=np.int64), bend, *prior, np.zeros(count), 20, 0, 5)
         even = np.arange(-9.0, 9.0001, 0.01)
         for record in range(count):
             shares, total, centre, turned = np.concatenate([[0.7], 0.3 * learn_law.SHARES]), 0.0, 0.0, np.zeros(2)
@@ -170,3 +168,15 @@ def test_means_and_slopes_are_right_for_small_effects_and_for_a_law_much_wider_t
                 turned[int(part > 0)] += here @ (0.5 * (even**2 - 1.0))
             assert abs(means[record] * root[record] - centre / total) < 0.01 * max(abs(centre / total), 0.1 * np.exp(0.5 * place), 1e-4)
             np.testing.assert_allclose(slopes[:, [3, 1], record].mean(axis=0), turned / total, atol=0.01)
+
+
+def test_a_given_law_of_many_parts_is_sampled_like_the_same_one_in_four_numbers(tmp_path):
+    codes, _values, _design = _cohort(tmp_path, 1200)
+    gram, trait, count = np.load(tmp_path / "gram.npy"), law_test.Trait(tmp_path, "ill"), len(codes)
+    law = np.full(count, 0.5), np.full(count, -9.0), 0.7, np.full(count, -12.0)
+    variance, weight, _along = yes_no.parts_of(*law)
+    law_test.write_law(tmp_path / "given.npz", weight[:1], np.zeros(count, dtype=np.int64), variance[0], 127.0**2 * 1200 / np.diag(gram).astype(float), "trait")
+    with ThreadPoolExecutor(1) as pool:
+        products = yes_no.YesNo.read(tmp_path, trait, gram, 1, pool)
+        own, given = (learn_law.means_of(products, [one], 40, 5, pool) for one in (law, learn_law.true_law(tmp_path / "given.npz", trait, products)))
+    np.testing.assert_allclose(given, own, rtol=1e-3, atol=1e-3 * np.abs(own).max())

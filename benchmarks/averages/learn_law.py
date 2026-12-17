@@ -38,6 +38,7 @@ from pathlib import Path
 import numpy as np
 from scipy.special import log_ndtr
 
+from benchmarks import law_test
 from benchmarks.averages.law_slopes import placed
 from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CODES_PER_ALLELE
@@ -150,6 +151,15 @@ def sampled(gram, products, omega, noise, chance, middle, width, small, pairs, e
 
 Law = tuple[np.ndarray, np.ndarray, float, np.ndarray]
 """Every record's chance to act, middle of the log variance per standard deviation if it does, its width, and every record's small one."""
+
+
+@dataclass(frozen=True)
+class Mixture:
+    """A given law of any parts: their weights and their variances per standard deviation, for every record."""
+
+    weight: np.ndarray
+    variance: np.ndarray
+    """[records, parts] both"""
 
 
 @dataclass(frozen=True)
@@ -366,7 +376,7 @@ def swept(products: Products, prior: Callable[[int], tuple], effect: np.ndarray,
     return [found[at] for at in moving], means
 
 
-def means_of(products: Products, laws: Sequence[Law], rounds: int, seed: int, pool: ThreadPoolExecutor, start: np.ndarray | None = None) -> np.ndarray:
+def means_of(products: Products, laws: Sequence[Law | Mixture], rounds: int, seed: int, pool: ThreadPoolExecutor, start: np.ndarray | None = None) -> np.ndarray:
     """The effects' means, averaged over the laws, per code. The ``rounds`` are shared out evenly, and a fifth of each law's is for settling. ``start`` holds the first effects, none if not given.
     A tenth as many rounds come before with the first law. They count for nothing but the effects that the likelihood is then written about."""
     effect, explained, total = np.zeros(len(products.gram)) if start is None else start.astype(np.float64), np.zeros(len(products.stretches)), np.zeros(len(products.gram))
@@ -528,14 +538,17 @@ def summed(height: np.ndarray) -> list[float]:
     return [round(float(value), 1) for value in (each_one.sum(), each_one.std(ddof=1) * np.sqrt(each_one.size), np.sqrt(np.square((height[0] - height[1]) / 2.0).sum()))]
 
 
-def true_law(file: Path, trait: Trait, products: Products) -> Law | None:
-    """``law_test``'s true law of a trait, per standard deviation in the trait's own unit; None for one of more parts than acting or not, whose r2 ``law_test test`` gives."""
-    kept = np.load(file)
-    if kept["share"].shape != (len(products.gram), 2):
+def true_law(file: Path, trait: Trait, products: Products) -> Law | Mixture | None:
+    """``law_test``'s true law of a trait, per standard deviation in the trait's own unit; None for a measured trait's with more parts than acting or not, whose r2 ``law_test test`` gives."""
+    law = law_test.Law(file, trait.cases, trait.slope)
+    size = np.maximum(law.scale / CODES_PER_ALLELE**2 * np.diag(products.gram) / products.people, 1e-30)
+    if trait.cases is not None:
+        variance = law.variance * size[:, None]
+        return Mixture(law.share[law.kind], np.maximum(variance, np.maximum(np.exp(-16.0) * variance.max(axis=1, keepdims=True), 1e-30)))
+    if law.share.shape != (len(products.gram), 2):
         return None
-    size = kept["scale"] * (trait.slope**2 if str(kept["unit"]) == "liability" else 1.0) / CODES_PER_ALLELE**2 * np.diag(products.gram) / products.people
-    middle = np.log(np.maximum(size, 1e-30))
-    return np.clip(kept["share"][:, 1], 1e-12, 1.0 - 1e-12), middle, 1e-3, middle - 16.0
+    middle = np.log(size)
+    return np.clip(law.share[:, 1], 1e-12, 1.0 - 1e-12), middle, 1e-3, middle - 16.0
 
 
 def factors(found: dict) -> np.ndarray:
@@ -609,7 +622,7 @@ def main() -> None:
     parser.add_argument("--sweeps", type=int, default=40)
     parser.add_argument("--last", type=int, default=100)
     parser.add_argument("--laws", type=int, default=20, help="drawn from the numbers' posterior for the averaged means, for each of two chains")
-    parser.add_argument("--starts", nargs="+", default=["few", "many", "wide"])
+    parser.add_argument("--starts", nargs="*", default=["few", "many", "wide"], help="none: only the effects' means under the true law, a yes/no trait's of any parts")
     parser.add_argument("--bend", type=float, default=RARE_VARIANCE, help="the genotype's variance below which an effect's size hardly depends on frequency; 0: a straight line in the logarithms")
     parser.add_argument("--acting", type=float, default=ACTING, help="the prior's middle for the share of records that act")
     parser.add_argument("--known", type=Path, help="priors from other traits, for each trait (``known_of``)")
@@ -635,7 +648,7 @@ def main() -> None:
             products = products_of(1)
             if given.walk:
                 truth = true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products)
-                if truth is None:
+                if not isinstance(truth, tuple):
                     raise ValueError(f"{name}: a walk needs a true law in which a record acts or doesn't")
                 middle = np.where(offset == STILL, STILL - 20.0, truth[1])
                 truth = truth[0], middle, 0.05, middle - 16.0
@@ -659,7 +672,7 @@ def main() -> None:
                 continue
             learned_on = products if given.take == 1 else products_of(given.take)
 
-            def judged(*chains: Sequence[Law]) -> tuple[list[float], np.ndarray]:
+            def judged(*chains: Sequence[Law | Mixture]) -> tuple[list[float], np.ndarray]:
                 """r2 and ``lost`` of two chains together, and the r2 of each, from the laws of each; and the genetic score of both together for everybody held out, in the trait's own unit."""
                 means = [means_of(products, laws, given.last, 7_000_000 * copy, pool) for copy, laws in enumerate(chains, 1)]
                 scores = [mean.astype(np.float32) @ held for mean in (0.5 * (means[0] + means[1]), *means)]
@@ -667,7 +680,10 @@ def main() -> None:
                 return [round(value, 5) for value in (*together, *(one[0] for one in alone))], scores[0]
 
             law = true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products)
-            truth = None if law is None else judged([law], [law])[0]
+            truth, score = (None, None) if law is None else judged([law], [law])
+            (given.out / "scores").mkdir(parents=True, exist_ok=True)
+            if score is not None:
+                np.savez(given.out / "scores" / f"{name}.true.npz", genetic_mean=score, commit=commit())
             print("TRUE", name, json.dumps({"r2, lost, chains": truth, "noise": round(trait.noise, 5)}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
             for begin, (rounds, share) in product(given.starts, given.rounds):
                 kept = given.out / (f"{name}.{begin}.npz" if len(given.rounds) == 1 else f"{name}.{begin}.{rounds}of{share}.npz")
@@ -677,7 +693,6 @@ def main() -> None:
                 (own, alone), middle = judged(one, one), time.perf_counter()
                 averaged, score = judged(drawn[::2], drawn[1::2])
                 lasted = round(time.perf_counter() - middle, 1)
-                (given.out / "scores").mkdir(parents=True, exist_ok=True)
                 np.savez(given.out / "scores" / kept.name, genetic_mean=score, genetic_mean_of_one_law=alone, commit=commit(), seconds=found["seconds"] + lasted,
                          peak_gb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 / 1e9, 1), cores=len(os.sched_getaffinity(0)), processor=processor())
                 write(kept, found, names, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (f", bend {given.bend:g}" if given.bend != RARE_VARIANCE else "") + (f", acting {given.acting:g}" if given.acting != ACTING else "") + (", priors from other traits" if given.known else ""), own[0])
