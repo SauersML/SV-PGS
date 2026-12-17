@@ -19,15 +19,15 @@ import pytest
 from sv_pgs import fit_model
 from sv_pgs.artifact import cohort_digest, load_model, offset_digest, predict, save_model, sites_digest, store_digest
 from sv_pgs.cli import main
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, OuterFit
 from sv_pgs.units import Unit
+from tests.budgets import cpu_budget
 from tests.oracles import normal_law
-from tests.test_dosage_store import _write_store
+from tests.stores import write_store
 
 _SAMPLES = 60
 _VARIANTS = 25
@@ -35,15 +35,9 @@ _COHORT = 48
 _DRAWS = 4
 
 
-def _budget() -> ComputeBudget:
-    return ComputeBudget(
-        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 28, cpu_threads=1
-    )
-
-
 def _request(store_root: Path, arguments: dict[str, Any], work_dir: Path, seed: int) -> fit_model.FitRequest:
     work_dir.mkdir(parents=True, exist_ok=True)
-    return fit_model.FitRequest(store=DosageStore.open(store_root), **arguments, budget=_budget(), work_dir=work_dir, seed=seed)
+    return fit_model.FitRequest(store=DosageStore.open(store_root), **arguments, budget=cpu_budget(), work_dir=work_dir, seed=seed)
 
 
 def _certificate(model_count: int, generator: np.random.Generator) -> FitCertificate:
@@ -64,8 +58,7 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
         else:
             values[field.name] = generator.uniform(size=model_count)
     values.update(outer_criterion_met=np.arange(model_count) != 1, unresolved=np.zeros(model_count, dtype=np.int64),
-                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool),
-                  far_field=np.zeros(model_count))
+                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool))
     return FitCertificate(**values)
 
 
@@ -175,7 +168,7 @@ def _cohort(generator: np.random.Generator) -> _Cohort:
 @pytest.fixture
 def store_root(tmp_path: Path) -> Path:
     root = tmp_path / "store"
-    _write_store(root, [{"chr22": np.random.default_rng(3).integers(0, 2001, size=(_VARIANTS, _SAMPLES))}])
+    write_store(root, [{"chr22": np.random.default_rng(3).integers(0, 2001, size=(_VARIANTS, _SAMPLES))}])
     return root
 
 
@@ -392,7 +385,7 @@ def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path
             linear = standardized.T @ scoring.coefficients + scoring.alpha[0] + cohort.covariates[held_out] @ scoring.alpha[1:]
             rounding = np.finfo(np.float64).eps * (np.abs(standardized.T) @ np.abs(scoring.coefficients) + np.abs(linear)) * _VARIANTS
             np.testing.assert_allclose(scores["linear_predictor"][:, index], linear, rtol=0.0, atol=float(np.max(rounding)))
-    expected = predict(model, DosageStore.open(store_root), cohort.store_columns[held_out], cohort.covariates[held_out], _budget())
+    expected = predict(model, DosageStore.open(store_root), cohort.store_columns[held_out], cohort.covariates[held_out], cpu_budget())
     with np.load(tmp_path / "scores.npz") as scores:
         # The command's blocks follow the machine's threads and this call's its budget's, so a binary mean, which reads
         # the draws' variance, agrees to its sums' rounding: eps per variant of the size the sum reaches.
@@ -438,7 +431,7 @@ def test_a_work_folder_that_cannot_be_removed_does_not_cost_the_finished_model(
         raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
 
     monkeypatch.setattr(os, "rmdir", busy)
-    fit_model.write_model(store_root, tmp_path / "cohort.npz", tmp_path / "model", _budget())
+    fit_model.write_model(store_root, tmp_path / "cohort.npz", tmp_path / "model", cpu_budget())
     assert load_model(tmp_path / "model").model_names == cohort.model_names
     assert "could not remove" in capsys.readouterr().err
 

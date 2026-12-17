@@ -19,12 +19,20 @@ for all records (``one_density``) and the true prior (``oracle``). Written is wh
   their reach. A score whose error is e holds 1 - cov(g, e) / var(g) of it: 0 without the SVs, 1 with a perfect score. That
   needs the LD the prediction was learned in: outside the training group it isn't 0 without the SVs either.
 
-``tables`` makes two more files from these two alone:
+``tables`` makes three more files from these two alone:
 
 - ``recovered.tsv``: the recovered part by kind, frequency, R2 from the other records and strength, in the training
   group: groups of SVs pooled, with a jackknife error over the seeds.
 - ``groups.tsv``: the gain in r2 per share of the genetic variance in SVs, in each scored group less in the training group,
   on the same traits, with a jackknife error over the seeds.
+- ``learned.tsv``: does what a fit learned of an SV's own effect hold in every group? Of what the other records' weights from the
+  training group leave of the SVs, the fit without them holds a (``recovered_without``) and the fit with them r
+  (``recovered_with``). ``learned_share`` is 1 - (1 - r) / (1 - a). Those weights cancel in it, and if learning happens once,
+  in the training group, it is the same number wherever the score is used. Only SVs above ``COMMON`` in both groups count.
+  ``forecast_per_share`` is the fall of the squared error per SV share that the training group alone would foretell:
+  its learned share by class of ``r2_trained``, times what the training group's weights leave of each SV in the scored group.
+  ``error_per_share`` is that fall as measured. ``uncarried_share`` is the part of the SVs' variance in SVs that nobody in the
+  training group carries, and ``recovered_uncarried`` what the fit with SVs holds of them.
 
 ``tagging.npz`` is ``tagging``'s: the SVs' rows in the cohort (``row``) and their dosages predicted from the other records
 in the held-out people, learned in others (``predicted``, or in Europeans only ``predicted_european``; [SVs, people]).
@@ -65,6 +73,12 @@ SV_COLUMNS = (
 CELL = "scenario", "heritability", "trained", "people"
 RECOVERED_COLUMNS = *CELL, "method", "variants", "group", "value", "svs", "recovered", "se"
 GROUPS_COLUMNS = *CELL, "method", "scored", "traits", "gain_per_sv_share", "se", "less_training_group", "less_training_group_se"
+LEARNED_COLUMNS = (
+    *CELL, "method", "scored", "traits", "svs", "recovered_without", "recovered_with", "learned_share", "se", "less_training_group", "less_training_group_se",
+    "forecast_per_share", "error_per_share", "error_per_share_se", "uncarried_share", "recovered_uncarried", "recovered_uncarried_se",
+)
+COMMON = 0.001
+"""The frequency of the rarer allele from which an SV counts in ``learned_share``: below it a group holds too few carriers to measure on."""
 Rows = list[dict[str, str]]
 
 
@@ -236,9 +250,56 @@ def recovered_rows(svs: Rows) -> Iterator[list]:
                         yield [*cell, arm, variants, name, label, int(members.sum()), *pooled_ratio((weight * part)[members], weight[members], value["seed"][members])]
 
 
+def learned_rows(svs: Rows, fits: Rows) -> Iterator[list]:
+    errors = {(*(row[name] for name in (*CELL, "method", "seed", "scored", "variants")),): (float(row["error"]), float(row["sv_share"])) for row in fits if row["error"]}
+    at_home = {(*(row[name] for name in (*TRAIT, "record")),): row for row in svs if row["scored"] == row["trained"]}
+    cells: dict[tuple, Rows] = {}
+    for row in svs:
+        cells.setdefault(tuple(row[name] for name in CELL), []).append(row)
+    for cell, every_row in cells.items():
+        trained, edges = cell[CELL.index("trained")], GROUPS["r2_from_snps"]
+        for arm in ARMS:
+            fitted = {row["seed"] for row in every_row if all((*cell, arm, row["seed"], trained, variants) in errors for variants in VARIANTS.values())}
+            rows = [row for row in every_row if row["seed"] in fitted]
+            if not rows:
+                continue
+            home = [at_home[(*(row[name] for name in (*TRAIT, "record")),)] for row in rows]
+            seed, scored = np.array([int(row["seed"]) for row in rows]), np.array([row["scored"] for row in rows])
+            share, r2, frequency, without, with_svs = (np.array([float(row[name] or "nan") for row in rows]) for name in (
+                "share", "r2_trained", "frequency", f"recovered {arm}, without SVs", f"recovered {arm}, all"))
+            r2_home, frequency_home = (np.array([float(row[name] or "nan") for row in home]) for name in ("r2_trained", "frequency"))
+            weight, carried = share * (1.0 - r2), (frequency_home > 0.0) & (frequency_home < 1.0)
+            measured = np.isfinite(weight + without + with_svs)
+            common = measured & (np.minimum(frequency, 1.0 - frequency) >= COMMON) & (np.minimum(frequency_home, 1.0 - frequency_home) >= COMMON)
+            missed_without, missed_with = weight * (1.0 - without), weight * (1.0 - with_svs)
+
+            def learned(members: np.ndarray) -> float:
+                return 1.0 - missed_with[members].sum() / missed_without[members].sum()
+
+            kind = np.searchsorted(edges, r2_home, side="right")
+            with np.errstate(divide="ignore", invalid="ignore"):
+                by_kind = np.array([learned(common & (scored == trained) & (kind == one)) for one in range(len(edges) + 1)])
+            for group in dict.fromkeys(scored):
+                here = scored == group
+                members, uncarried = here & common, here & measured & ~carried
+                foretold = here & carried & np.isfinite(weight + r2_home)
+                pairs = np.array([[errors[(*cell, arm, one, group, variants)] for variants in ("without SVs", "all")] for one in sorted(fitted, key=int)])
+                yield [
+                    *cell, arm, group, len(fitted), int(members.sum()),
+                    *(pooled_ratio((weight * part)[members], weight[members], seed[members])[0] for part in (without, with_svs)),
+                    *jackknife(lambda kept: learned(members & kept), seed),
+                    *jackknife(lambda kept: learned(members & kept) - learned(common & (scored == trained) & kept), seed),
+                    float((weight[foretold] * by_kind[kind[foretold]]).sum() / np.nansum(share[here])),
+                    *pooled_ratio(pairs[:, 0, 0] - pairs[:, 1, 0], pairs[:, 1, 1], np.arange(len(pairs))),
+                    float(share[uncarried].sum() / np.nansum(share[here])),
+                    *pooled_ratio((weight * with_svs)[uncarried], weight[uncarried], seed[uncarried]),
+                ]
+
+
 def tables(folder: Path) -> dict[str, str]:
     """What this experiment has beside the paired summary, from the two files in its folder."""
     return {
+        "learned.tsv": table(LEARNED_COLUMNS, learned_rows(read(folder / "svs.tsv"), read(folder / "fits.tsv"))),
         "recovered.tsv": table(RECOVERED_COLUMNS, recovered_rows(read(folder / "svs.tsv"))),
         "groups.tsv": table(GROUPS_COLUMNS, group_rows(read(folder / "fits.tsv"))),
     }

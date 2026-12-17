@@ -1,20 +1,22 @@
 """Makes every ``summary.tsv`` in ``benchmarks/results``, the overview in ``benchmarks/README.md`` and the tables in
 ``docs/when_svs_help.md`` from the fits' rows.
 
-    python -m benchmarks.summarize
+    python -m benchmarks.summarize [FOLDER ...]
 
-It prints the files it changed. ``benchmarks/results/README.md`` says what an experiment's folder holds.
+It prints the files it changed. Named folders are made alone, with the overview, which is quicker and needs only what their
+tables need. ``benchmarks/results/README.md`` says what an experiment's folder holds.
 """
 from __future__ import annotations
 
 import csv
 import math
 import re
+import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from importlib import import_module
 from pathlib import Path
-from statistics import fmean, stdev
+from statistics import fmean, median, stdev
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 CELL = ("scenario", "heritability", "trained", "people", "scored")
@@ -24,10 +26,12 @@ FITS = ("scenario", "heritability", "seed", "trained", "people", "records", "var
         "seconds", "peak_gb", "cores", "commit", "tool", "python", "processor", "note")
 COMPARE = ("first", "second", "measure", "per")
 PREDICTED = (*CELL, "measure", "what", "predicted", "commit")
-SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted", "left_out", "why", "commits")
+SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted", "median_seconds", "converged", "left_out", "why", "commits")
 REPEATED = ", repeated"
-OWN_TABLES = {"expression": "benchmarks.expression_gain", "contest": "benchmarks.contest", "sv_gain": "benchmarks.prior_study.sv_gain",
-              "theory": "benchmarks.theory_score"}
+OWN_TABLES = {
+    "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest", "expression": "benchmarks.expression_gain", "speed_100k": "benchmarks.speed",
+    "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain", "theory": "benchmarks.theory_score",
+}
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
 EUROPEANS = "Trained on Europeans, 10% of the SVs causal, scored in "
@@ -130,7 +134,7 @@ def summary_rows(folder: Path) -> Iterator[dict[str, object]]:
                 sides = [methods[name] for name in (first, second) if name]
                 if converged and not any(row["converged"] == "no" for side in sides for row in side.values()):
                     continue
-                numbers, weights, reasons, commits = [], [], Counter(), {}
+                numbers, weights, reasons, commits, counted = [], [], Counter(), {}, []
                 tried = sides[:1] if first == second + REPEATED else sides
                 for seed in dict.fromkeys(seed for side in tried for seed in side):
                     values = [value_of(side.get(seed), measure, converged) for side in sides]
@@ -140,9 +144,12 @@ def summary_rows(folder: Path) -> Iterator[dict[str, object]]:
                     numbers.append(values[0] - values[1] if second else values[0])
                     commits |= dict.fromkeys(side[seed]["commit"][:8] for side in sides)
                     weights.append(float(sides[0][seed][per]) if per else 1.0)
+                    counted.append(sides[0][seed])
                 what = f"{first} - {second}" if second else first
+                seconds, verdicts = ([row[name] for row in counted if row[name] and not second] for name in ("seconds", "converged"))
                 line = {
                     **dict(zip(CELL, cell)), "fits": "converged" if converged else "all", "what": what, "seeds": len(numbers),
+                    "median_seconds": median(map(float, seconds)) if seconds else None, "converged": fmean(answer == "yes" for answer in verdicts) if verdicts else None,
                     "left_out": reasons.total(), "why": "; ".join(f"{count} {reason}" for reason, count in reasons.items()), "commits": " ".join(filter(None, commits)),
                 }
                 for label, (mean, error) in ((measure, mean_error(numbers)), *([(f"{measure} per {per}", pooled_ratio(numbers, weights))] if per else [])):
@@ -155,7 +162,7 @@ def summary_rows(folder: Path) -> Iterator[dict[str, object]]:
 def gain_table(folder: Path) -> str:
     """What SVs add in each of ``GAIN_CASES`` that has fits, on the traits that a method was fitted to with and without them."""
     fits = read_fits(folder, ("sv_share", "strength_per_causal"))
-    lines = ["| Case | Like a genome with | Traits | Share of the genetic variance in SVs | $r^2$ without SVs | Gain (standard error) | Gain per share (standard error) | Gain with one density per class |",
+    lines = ["| Case | Like a genome with | Traits | Share of the genetic variance in SVs | $r^2$ without SVs | Gain (standard error) | Gain per share (standard error) | Gain with the package's default prior |",
              "|---|---|---|---|---|---|---|---|"]
     for case, cell in GAIN_CASES.items():
         gains = {}
@@ -193,17 +200,20 @@ def filled(page: str, mark: str, table: str) -> str:
     return f"{before}<!-- {mark} -->\n{table}<!-- /{mark} -->\n" + rest.split(f"<!-- /{mark} -->\n")[1]
 
 
-def made_files(repository: Path) -> dict[Path, str]:
-    """Every file this script makes, with its text."""
+def made_files(repository: Path, *names: str) -> dict[Path, str]:
+    """Every file this script makes, with its text, or only the overview and what comes from the folders ``names``."""
     folders = sorted(path.parent for path in (repository / "benchmarks" / "results").glob("*/README.md"))
+    if unknown := set(names) - {folder.name for folder in folders}:
+        raise ValueError(f"no folder with a README.md in benchmarks/results: {', '.join(sorted(unknown))}")
+    chosen = [folder for folder in folders if not names or folder.name in names]
     made = {}
-    for folder in folders:
+    for folder in chosen:
         own = import_module(OWN_TABLES[folder.name]).tables(folder) if folder.name in OWN_TABLES else {}
         if "summary.tsv" not in own and (folder / "fits.tsv").exists():
             own["summary.tsv"] = table_text(SUMMARY, summary_rows(folder))
         made |= {folder / name: text for name, text in own.items()}
     page, gain = repository / "benchmarks" / "README.md", repository / "docs" / "when_svs_help.md"
-    for folder in folders:
+    for folder in chosen:
         if folder.name == "sv_gain" and (folder / "fits.tsv").exists():
             text = filled(gain.read_text(encoding="utf-8"), "sv_gain", gain_table(folder))
             made[gain] = filled(text, "sv_gain strength", import_module(OWN_TABLES["sv_gain"]).strength_table(folder))
@@ -211,7 +221,7 @@ def made_files(repository: Path) -> dict[Path, str]:
 
 
 def main() -> None:
-    for path, text in made_files(REPOSITORY).items():
+    for path, text in made_files(REPOSITORY, *sys.argv[1:]).items():
         if not path.exists() or path.read_text(encoding="utf-8") != text:
             path.write_text(text, encoding="utf-8")
             print(path.relative_to(REPOSITORY))

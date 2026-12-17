@@ -129,21 +129,21 @@ def trait_rows(folder: Path) -> list[Row]:
     own: dict[tuple, dict[tuple[str, str], dict[int, float]]] = {}
     for row in read_table(folder / "predicted.tsv", ("trained", "records", "prediction", "seed", "quantity", "value")):
         seed = int(row["seed"])
+        if seed > SETS[1][1] and row["prediction"] in AT_FIRST:  # not a prediction for these traits
+            continue
         cell = {"scenario": scenario_of(row), **{name: row[name] for name in (*CELL[1:], "records", "scored")}, "prediction": row["prediction"] + (OTHERS if seed > SETS[-1][1] else "")}
         if seed > SETS[-1][1]:
             own.setdefault(tuple(cell.items()), {}).setdefault((row["quantity"], row["method"]), {})[seed] = float(row["value"])
             continue
-        for method in (row["method"],) if row["method"] else ("full", "one_density") if row["quantity"] == "r2_without_svs" else ("",):
-            what = gain_of(method) if row["quantity"] == "gain" else f"{method}, {WITHOUT}" if method else ""
-            rows.append({**cell, **written_down(seed, row["prediction"]), "seed": seed, "measure": named[row["quantity"]], "what": what, "predicted": float(row["value"])})
+        what = {"gain": gain_of(row["method"]), "r2_without_svs": WITHOUT, "sv_share": ""}[row["quantity"]]
+        rows.append({**cell, **written_down(seed, row["prediction"]), "seed": seed, "measure": named[row["quantity"]], "what": what, "predicted": float(row["value"])})
     for cell, found in own.items():
         values = {name: np.array([by_seed[seed] for seed in sorted(by_seed)]) for name, by_seed in found.items()}
         share, count = values["sv_share", ""], values["sv_share", ""].size
-        expected = [("sv_share", "", jackknife(lambda stay: share[stay].mean(), count))]
+        expected = [("sv_share", "", jackknife(lambda stay: share[stay].mean(), count)), (GAIN, WITHOUT, jackknife(lambda stay: values["r2_without_svs", ""][stay].mean(), count))]
         for method in ("full", "one_density"):
             gain = values["gain", method]
             expected.append((PER_SHARE, gain_of(method), jackknife(lambda stay: gain[stay].sum() / share[stay].sum(), count)))
-            expected.append((GAIN, f"{method}, {WITHOUT}", jackknife(lambda stay: values["r2_without_svs", ""][stay].mean(), count)))
         rows += [{**dict(cell), **written_down(SETS[-1][1] + 1, str(dict(cell)["prediction"])), "measure": measure, "what": what, "predicted": value, "se": error} for measure, what, (value, error) in expected]
     return rows
 
@@ -183,8 +183,9 @@ def judged(table: dict[tuple[str, int, str], dict[str, str]], seeds: Sequence[in
     calculated = {"oracle": "full"}.get(method, method)
 
     def predictions(group: str, measure: str, what: str) -> list[dict[str, str]]:
-        """Those for this group. The ones by hand and from trees don't tell the priors apart."""
-        return [row for row in known if (row["scored"], row["measure"]) == (group, measure) and row["what"] in {what.replace(method, calculated), what.replace(method, "full") if row["prediction"] in (HAND, TREES) else ""}]
+        """Those for this group. The ones by hand and from trees don't tell the priors apart, and no r2 without SVs does."""
+        same = {what.replace(method, calculated), *([WITHOUT] if what == f"{method}, {WITHOUT}" else [])}
+        return [row for row in known if (row["scored"], row["measure"]) == (group, measure) and row["what"] in same | ({what.replace(method, "full")} if row["prediction"] in (HAND, TREES) else set())]
 
     def by_trait(group: str, measure: str, what: str) -> dict[str, tuple[str, np.ndarray]]:
         """Prediction -> what had been seen, and its value for each of the traits."""

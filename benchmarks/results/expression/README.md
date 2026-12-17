@@ -11,8 +11,8 @@ MAGE's 66 covariates (`benchmarks/expression.py`). Each gene is fitted twice wit
 Repeats and small indels are in both.
 
 **Which genes.** 369 of the 419 in `expression.py`. The other fifty are kept for the final comparison of `CONTEST.md` and stay
-out. The 369 stand in an order fixed by a hash of their names, so the first of them are a fair sample of all. The first 192 are fitted: the two
-fits of a gene take about 40 minutes on four processors. This number was set before anyone had looked at a score.
+out. The 369 are fitted in an order fixed by a hash of their names, so whatever is finished is a fair sample. For half an hour this page
+said that only the first 192 would be fitted, because an older version of SV-PGS was slower. Nobody had looked at a score when either was written.
 
 **Answer.** Not known yet.
 
@@ -58,7 +58,7 @@ The first two fetch the public files and check them against the ones used here. 
 its kind, length, frequency and how well the other records predict it.
 
 ```
-run benchmarks.contest fit --cohort $(run benchmarks.expression_gain genes COHORTS --first 192) --methods svpgs --commit COMMIT --traits 'expression_s*' --limit 2400 --workers 4 --out FITS
+run benchmarks.contest fit --cohort $(run benchmarks.expression_gain genes COHORTS) --methods svpgs --commit COMMIT --traits 'expression_s*' --limit 2400 --workers 4 --out FITS
 run benchmarks.expression_gain read COHORTS FITS --mage MAGE --vcf $PANEL --ped $PED
 ```
 

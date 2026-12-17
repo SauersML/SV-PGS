@@ -43,7 +43,8 @@ The sweeps replace the average only if all of these hold:
 - A trait without effects gets no larger score.
 - No other kind of trait loses more than .002 on average.
 
-The last one failed. The rule was written before the runs, but in working notes and not in a commit, so this repository can't show its date.
+The last one failed. The second was first judged in mixed units, see below. In log odds the mean slope went from 1.71 to 1.76 with 100 sweeps, so the
+sweeps didn't bring it nearer to 1. The rule was written before the runs, but in working notes and not in a commit, so this repository can't show its date.
 
 ## What this can't show
 
@@ -51,9 +52,18 @@ The last one failed. The rule was written before the runs, but in working notes 
 - Much about traits without effects. Four of the five fits ended in time, and their scores were zero with and without sweeps.
 - What sweeps do after a change to the prior. With the noise and the whole prior free as well, r2 in strong LD rises by .051 (.006) instead of .022, so
   there the learned prior costs about as much as the average over solutions.
+- How costly the sweeps are. Several traits ran at once, and where the whole prior moves each of them took threads for all processors. Alone on 5 cores the
+  1600 sweeps of `effects_noise_prior_1600` took 7 seconds in place of the 593 in the table. The processor was not recorded.
+- The r2 of `effects_noise_prior_*` to better than about .01. Somebody else repeated the trait with seed 11 in strong LD: 14 of its 16 rows agree in all six
+  digits, but `effects_noise_prior_400` gave .608 in place of .616, and `effects_noise_prior_1600` .638 in place of .637.
 - Anything about 100,000 people, other chromosomes or real traits. The people are mosaics of public haplotypes, and the traits are simulated.
 
 The mean `slope` of `wrong` says nothing: in the trait with seed 1 the score is almost zero.
+
+The traits of `binary_20` are drawn on the liability scale and their scores are log odds. Until 16 December 2026 their `slope` compared the two as they
+were, and a value near 1 looked right by chance. It now counts one unit of liability as 1.795 in log odds, the best logistic slope of the drawn risk. The
+package's five traits have 1.29, 4.43, 0.98, 0.86 and 1.01: right in most, and far too small a score in the trait with seed 1. `coverage` had the same
+fault and is empty for these traits. r2 has no unit and stays.
 
 ## Do it again
 
@@ -83,7 +93,7 @@ And those in strong LD, which need no files:
 The last number is how many traits run at once. Each command took up to two hours on 16 processors with 64 to 80 GB of memory; `null` takes longer than that.
 Three of the fits are being repeated from this repository alone; `repeated.tsv` will hold them.
 
-Each fit writes a JSON file to `OUT` with one entry for each method. A row of `fits.tsv` is one entry; its `r2`, `slope`, `coverage`, `score_variance` and
+Each fit writes a JSON file with one entry for each method: `after_fit.py` to `OUT/full`, the other two to `OUT`. A row of `fits.tsv` is one entry; its `r2`, `slope`, `coverage`, `score_variance` and
 `seconds` are the row's. The entries are called:
 
 | `method` | In the JSON file |
