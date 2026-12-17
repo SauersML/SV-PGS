@@ -13,6 +13,7 @@ import os
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, NamedTuple
@@ -243,7 +244,7 @@ class Starts:
 
     def go_on(self, chains: dict[str, Any], noise: np.ndarray, total: np.ndarray, visits: np.ndarray, seconds: float) -> None:
         self.moving.go_on(**chains)
-        self.noise, self.seconds, self._total[:], self._visits[:] = noise, seconds, total, visits
+        self.noise, self.seconds, self._total[:], self._visits[:] = np.array(noise), seconds, total, visits
 
 
 @dataclass
@@ -307,9 +308,9 @@ class _Rounds:
             return
         self._starts.go_on(**standing.starts)
         for update, own in zip(self._updates, standing.updates, strict=True):
-            vars(update).update(own)
+            vars(update).update(deepcopy(own))
         if self._explained is not None:
-            vars(self._explained).update(standing.explained)
+            vars(self._explained).update(deepcopy(standing.explained))
         self.ways, self._began = standing.ways, time.perf_counter() - standing.seconds
         self._starts.hold_at([update.before[0] for update in self._updates])  # the laws of the last round
 

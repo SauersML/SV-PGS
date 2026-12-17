@@ -1461,7 +1461,7 @@ class _FullDataMeanField:
         those of other fits among them (``_sweep_each``). The batched pass is one read of the store (``passes``) and one pass
         of each of its models (``model_passes``)."""
         models = sorted(requests)
-        if (standing := arrived()) is not None:
+        if (standing := arrived(shared)) is not None:
             self._swept = self.gaussian.source.together(_standing, (self, requests, standing))
         # Models that are neither in the sweeps nor at a state are nowhere but here, and so are a device's moments before a solve's end.
         elif self._kernels is None and self._swept is not None and self._swept.goes_on(requests) and all(
