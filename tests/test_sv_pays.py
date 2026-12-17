@@ -100,8 +100,8 @@ def test_each_expectation_gets_the_verdict_of_the_rule_on_the_page():
 
 def test_an_sv_weighs_as_much_as_its_part_of_the_trait():
     cell = {"scenario": "sv_10_often", "heritability": "0.05", "trained": "EUR", "people": 10000, "variants": "all", "method": "one_density", "scored": "EUR"}
-    svs = [{**cell, "seed": seed, "strength": strength, "share": share, "recovered": held / 2, "held": held} for seed, strength, share, held in ((0, 40.0, 0.3, 1.0), (1, 90.0, 0.1, 0.2), (1, 30.0, 0.1, 0.2), (1, 2.0, 0.5, 0.0))]
+    svs = [{**cell, "seed": seed, "strength": strength, "share": share, "held": held} for seed, strength, share, held in ((0, 40.0, 0.3, 1.0), (1, 90.0, 0.1, 0.2), (1, 30.0, 0.1, 0.2), (1, 2.0, 0.5, 0.0), (1, 3.0, 0.0, float("nan")))]
     weak, strong, other = pooled([*svs, {**svs[0], "scenario": "sv_10_often_binary_2"}])
     assert other["scenario"] == "sv_10_often_binary_2" and other["svs"] == 1
     assert (weak["strength"], weak["svs"], weak["held"]) == ("0 to 5", 1, 0.0)
-    assert (strong["strength"], strong["traits"], strong["svs"]) == ("above 30", 2, 3) and strong["held"] == pytest.approx(0.68) and strong["recovered"] == pytest.approx(0.34)
+    assert (strong["strength"], strong["traits"], strong["svs"]) == ("above 30", 2, 3) and strong["held"] == pytest.approx(0.68)

@@ -11,8 +11,7 @@ many of the people are cases of a yes/no trait (``traits.SV_CASES``).
 
 ``predict`` writes ``predicted.tsv`` before any fit. ``rows`` writes ``fits.tsv`` in the common form with the SVs' share of the
 genetic variance (``sv_share``) and where the time went if the fit's ``log`` lies beside its result. ``held.tsv`` has how much of
-the causal SVs' part of the trait the scores hold, by the SVs' strength (people times variance): of all of it (``held``) and of
-what the other records don't predict (``recovered``), pooled over traits and SVs.
+the causal SVs' part of the trait the scores hold, by the SVs' strength (people times variance), pooled over traits and SVs.
 
 The expectation for misread SVs. Let the other records predict an SV with squared correlation T, and its calls have q. If the
 errors ignore the neighbours, the calls and the neighbours together leave (1 - q)(1 - T) / (1 - q T) of the SV's variance unknown,
@@ -48,7 +47,7 @@ TAGS = (0.0, 0.5, 0.8, 0.9, 0.95, 0.99, 1.0)
 HALF, STEEPNESS = 15.0, 1.5
 """``learned``: half of an SV's own part is learned at this people x variance share. Read off ``sv_gain``'s table by eye."""
 TRAIT = ("scenario", "heritability", "seed", "trained", "people")
-HELD = ("scenario", "heritability", "trained", "people", "variants", "method", "scored", "strength", "traits", "svs", "share", "recovered", "held")
+HELD = ("scenario", "heritability", "trained", "people", "variants", "method", "scored", "strength", "traits", "svs", "share", "held")
 STRENGTHS = ((0.0, 5.0), (5.0, 30.0), (30.0, np.inf))
 """Hardly to be found, around the rule's limit, and above it."""
 PREDICTED_COLUMNS = (*CELL, "measure", "what", "predicted", "commit")
@@ -136,15 +135,15 @@ def case_predictions(folders: Sequence[Path]) -> Iterator[dict[str, object]]:
 
 
 def pooled(svs: Sequence[dict[str, object]]) -> Iterator[dict[str, object]]:
-    """``held.tsv``: the SVs of all traits together, each with the weight of its part of the trait."""
+    """``held.tsv``: the SVs of all traits together, each with the weight of its part of the trait. One that nobody in the group carries has none."""
     for cell in dict.fromkeys(tuple(row[name] for name in HELD[:7]) for row in svs):
         for low, high in STRENGTHS:
-            members = [row for row in svs if tuple(row[name] for name in HELD[:7]) == cell and low <= row["strength"] < high]
+            members = [row for row in svs if tuple(row[name] for name in HELD[:7]) == cell and low <= row["strength"] < high and row["share"] > 0]
             if not members:
                 continue
             share = np.array([row["share"] for row in members])
             yield {**dict(zip(HELD, cell)), "strength": f"{low:g} to {high:g}" if np.isfinite(high) else f"above {low:g}", "traits": len({row["seed"] for row in members}), "svs": len(members),
-                   "share": share.sum(), **{name: (share * [row[name] for row in members]).sum() / share.sum() for name in ("recovered", "held")}}
+                   "share": share.sum(), "held": (share * [row["held"] for row in members]).sum() / share.sum()}
 
 
 def rows(root: Path, results: Path, tagging: dict[str, np.ndarray]) -> tuple[list[list], list[dict[str, object]]]:
@@ -166,9 +165,9 @@ def rows(root: Path, results: Path, tagging: dict[str, np.ndarray]) -> tuple[lis
                          if values[FIT_COLUMNS.index("scored")] in (ALL, "EUR", ABROAD)]
                 if record.get("failed") or variants == "without SVs" or "+" in trained:
                     continue
-                recovered, held = trait.recovered(folder), trait.recovered(folder, whole=True)
-                svs += [{**dict(zip(TRAIT, trait.key)), "variants": variants, "method": record["arm"], "scored": scored, "strength": float(strength), "share": float(share), "recovered": float(own), "held": float(every)}
-                        for (scored, _row, _kind, _frequency, strength, share, _tagged, _tagged_all), own, every in zip(trait.svs, recovered, held) if scored in (home, ABROAD)]
+                held = trait.recovered(folder, whole=True)
+                svs += [{**dict(zip(TRAIT, trait.key)), "variants": variants, "method": record["arm"], "scored": scored, "strength": float(strength), "share": float(share), "held": float(part)}
+                        for (scored, _row, _kind, _frequency, strength, share, _tagged, _tagged_all), part in zip(trait.svs, held) if scored in (home, ABROAD)]
     return fits, svs
 
 
