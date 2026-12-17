@@ -20,6 +20,8 @@ concurrency:
 
 env:
   UV_PYTHON: "3.12"
+  OPENBLAS_NUM_THREADS: 1
+  NUMBA_CACHE_DIR: ${{ github.workspace }}/kernels
   UV_PYTHON_PREFERENCE: only-managed  # as on the machines of the real runs, whose Python lacks what older systems lack
 
 jobs:
@@ -62,19 +64,13 @@ jobs:
       - name: Run the smallest fits
         id: smallest
         if: ${{ !cancelled() }}
-        env:
-          OPENBLAS_NUM_THREADS: 1
         run: |
-          export NUMBA_CACHE_DIR="$PWD/kernels"
           uv sync --locked
           uv run pytest -q -x -rf --durations=0 tests/test_smallest_fits.py
 
       - name: Fit a measured and a yes/no trait
         if: ${{ !cancelled() && steps.smallest.outcome == 'success' }}
-        env:
-          OPENBLAS_NUM_THREADS: 1
         run: |
-          export NUMBA_CACHE_DIR="$PWD/kernels"
           uv run --with msprime==1.3.4 --with numpy==1.26.4 python - <<'TWO_FITS'
           from pathlib import Path
 
@@ -84,16 +80,16 @@ jobs:
           print("Both have a score.")
           TWO_FITS
 
+      - name: Run the tests that take seconds, on the source and on what this check itself uses
+        if: ${{ !cancelled() && steps.smallest.outcome == 'success' }}
+        run: uv run pytest -q -rf --durations=15 tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py tests/test_compiled.py tests/test_correctness.py::test_the_package_with_the_true_prior_is_the_independent_posterior_at_the_true_variance
+
       # After a red run too, or the next one compiles them again.
       - uses: actions/cache/save@v4
         if: ${{ !cancelled() }}
         with:
           path: kernels
           key: kernels-${{ env.DAY }}-${{ hashFiles('sv_pgs/**/*.py') }}
-
-      - name: Run the tests that take seconds, on the source and on what this check itself uses
-        if: ${{ !cancelled() && steps.smallest.outcome == 'success' }}
-        run: uv run pytest -q -rf tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py tests/test_compiled.py tests/test_correctness.py::test_the_package_with_the_true_prior_is_the_independent_posterior_at_the_true_variance
 
       - name: Name the commits since the last green run
         if: failure()
