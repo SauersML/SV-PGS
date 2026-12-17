@@ -12,7 +12,7 @@ from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Part, Pieces
-from sv_pgs.posterior_chains import rescaled
+from sv_pgs.posterior_chains import _factor, rescaled
 from sv_pgs.shared_covariates import Adjusted, shared_covariates
 from tests.test_piece_sweeps import Source, made, part_of
 
@@ -147,6 +147,13 @@ def test_the_overall_size_is_drawn_with_the_effects() -> None:
         error = values.std(axis=0, ddof=1) / np.sqrt(count)
         assert np.all(np.abs(values.mean(axis=0) - wanted[name]) <= 5.0 * error + 2e-3 * np.max(np.abs(wanted[name]))), (name, values.mean(axis=0), wanted[name], error)
         assert np.max(error) < 0.1 * np.max(np.abs(wanted[name])), (name, error)
+
+
+def test_a_size_without_a_density_ends_the_draw() -> None:
+    """A comparison with NaN is never true, so the draw would go on for ever."""
+    for nothing in (np.nan, -np.inf):
+        with pytest.raises(FloatingPointError, match="log density"):
+            _factor(lambda _size: nothing, np.random.default_rng(1))
 
 
 def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -> None:

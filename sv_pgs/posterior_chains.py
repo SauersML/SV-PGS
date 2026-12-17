@@ -49,6 +49,8 @@ def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, se
 def _factor(log_density: Callable[[float], float], random: np.random.Generator) -> float:
     """The log of a factor drawn from ``log_density``, starting at 0 (slice sampling)."""
     level = log_density(0.0) - random.exponential()
+    if not np.isfinite(level):
+        raise FloatingPointError(f"the overall size of the effects has a log density of {level} where its chain stands.")
     low = -random.random()
     high = low + 1.0
     while log_density(low) > level:

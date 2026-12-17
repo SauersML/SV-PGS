@@ -47,6 +47,8 @@ def expected_heritability(prior: ScaleMixturePrior, coefficients: F64Array, own:
         scales = prior.log_variance_offset + scales
     else:
         scales, classes = own.offsets + scales[own.places], classes[own.places]
+    if not (scales.size and np.all(np.isfinite(scales))):
+        raise FloatingPointError(f"no heritability is expected of {scales.size} records, {np.count_nonzero(~np.isfinite(scales))} of them without a finite prior variance.")
     # The records of each class by their log scale, each shared by the two nearest of values one step apart.
     place = (scales - scales.min()) / HERITABILITY_STEP
     left = place.astype(np.int64)
