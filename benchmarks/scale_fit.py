@@ -201,7 +201,8 @@ def keep_rounds(folder: Path) -> None:
             super().close()
 
     def resumed(prior, starts, oracle, *given):
-        kind = "annotated" if prior.annotation_groups else "base"
+        # A newer loop takes a prior for each model; a fit here has one.
+        kind = "annotated" if (prior[0] if isinstance(prior, (list, tuple)) else prior).annotation_groups else "base"
         counts[kind] = counts.get(kind, 0) + 1
         current.clear()
         current.update(name=f"{kind}{counts[kind]}", oracle=oracle, height=-np.inf)
@@ -225,6 +226,26 @@ def keep_rounds(folder: Path) -> None:
     scale_mixture_ep._outer_state = read
     full_data_fit.TimedOracle = Kept
     full_data_fit._timed_hyperparameters = resumed
+
+
+def search_from(file: Path) -> None:
+    """The fit that follows is one search alone: over the prior with annotations, from the place in ``file`` (``keep_rounds``), with
+    nothing before or after it. The place's first V must be the one it was kept at: the coefficients mean the same prior only on the
+    same lattice and basis."""
+    from sv_pgs import stage2_wiring
+
+    place, whole = pickle.loads(file.read_bytes()), stage2_wiring.fit_empirical_bayes
+
+    def searched(**problem):
+        found = whole(**(problem | {"starts": [place["hyperparameters"]], "start_noise": np.array([place["noise"]]), "start_mean": np.asarray(place["mean"])[:, None]}))
+        weights = np.asarray(found.hyperparameters[0].log_smoothing)
+        print("SEARCHED", json.dumps({
+            "certified": bool(found.certified[0]), "finite_weights": {int(at): round(float(weights[at]), 4) for at in np.flatnonzero(np.isfinite(weights))},
+            "noise": float(found.noise[0]), "notes": [str(note) for note in found.courses[0].open],
+        }), flush=True)
+        raise SystemExit(0)
+
+    stage2_wiring.fit_empirical_bayes = searched
 
 
 def keep_orders() -> dict:
@@ -372,7 +393,7 @@ def watch_saddles() -> None:
 
 
 def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None, width: float | None = None,
-        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False, thin: int = 1, seed_model: Path | None = None, orders: int | None = None, cases: float | None = None, every_order: bool = False, plans_from: float = 0.0) -> None:
+        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False, thin: int = 1, seed_model: Path | None = None, orders: int | None = None, cases: float | None = None, every_order: bool = False, plans_from: float = 0.0, place: Path | None = None) -> None:
     from threadpoolctl import ThreadpoolController
 
     from sv_pgs import fit_model, full_data_fit, scale_mixture_ep, stage2_wiring, warm_seeds
@@ -467,6 +488,8 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     explain_factors()
     if rounds is not None:
         keep_rounds(rounds)
+    if place is not None:
+        search_from(place)
     if saddles:
         watch_saddles()
     if thin > 1:
@@ -578,6 +601,7 @@ if __name__ == "__main__":
     fitting.add_argument("--save-plans", type=Path)
     fitting.add_argument("--plans-from", type=float, default=0.0, help="keep only the plans that took this many seconds or longer")
     fitting.add_argument("--rounds", type=Path)
+    fitting.add_argument("--place", type=Path, help="run the search with annotations alone, from this place that --rounds kept, and stop at its end")
     fitting.add_argument("--saddles", action="store_true")
     fitting.add_argument("--thin", type=int, default=1)
     fitting.add_argument("--seed-model", type=Path)
@@ -591,6 +615,6 @@ if __name__ == "__main__":
     if given.command == "cohort":
         cohort(given.folder, given)
     elif given.command == "fit":
-        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles, given.thin, given.seed_model, given.orders, given.cases, given.keep_orders, given.plans_from)
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles, given.thin, given.seed_model, given.orders, given.cases, given.keep_orders, given.plans_from, given.place)
     else:
         compare(given.left, given.right)
