@@ -1,5 +1,6 @@
 """Resident-code eviction releases unread blocks while a consumer holds its current tile."""
 import numpy as np
+from sv_pgs import store_block_source
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 
 
@@ -48,7 +49,7 @@ def test_resident_eviction_frees_unread_blocks_while_the_iterator_is_paused(monk
     np.testing.assert_array_equal(tile, np.ones(8, dtype=np.int8))
 
 
-def test_resident_eviction_clears_a_keep_allocations_list_alias():
+def test_resident_eviction_clears_a_keep_allocations_list_alias(monkeypatch) -> None:
     import weakref
 
     source = object.__new__(StoreGenotypeBlockSource)
@@ -60,16 +61,13 @@ def test_resident_eviction_clears_a_keep_allocations_list_alias():
     source._pool = "device0"
     source._block_rows = [np.arange(8) for _ in references]
 
-    class Slot:
-        def __getitem__(self, rows):
-            return self
+    def packed(_cupy, codes):
+        source._drop_resident()
+        # _keep still owns the list while the allocator retries the packed codes.
+        assert alias == [] and all(reference() is None for reference in references)
+        return codes
 
-        def copy(self):
-            source._drop_resident()
-            # _keep still owns the list while the allocator retries this copy.
-            assert alias == [] and all(reference() is None for reference in references)
-            return np.ones(8, dtype=np.int8)
-
-    source._signed = [Slot()]
+    monkeypatch.setattr(store_block_source, "ResidentCodes", packed)
+    source._cupy, source._signed = object(), [np.ones((8, 8), dtype=np.int8)]
     source._keep(0, 0)
     assert source._resident is None and not source._resident_complete

@@ -3,7 +3,7 @@
 One read visits every LD block once. On the host a tile's products read the packed codes where they lie. A device takes signed
 codes: the host unpacks a block into one of two slots while the block before computes, and each slot is uploaded on its own
 stream, so the unpacking of block b + 2, the upload of b + 1 and the products of b overlap. A device that has room keeps every
-block's codes after the first read."""
+block's codes, packed (``resident_codes``), after the first read, and unpacks each into a slot for the later ones."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, device_pool, meter_device
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
+from sv_pgs.resident_codes import ResidentCodes, resident_bytes
 from sv_pgs.training_codes import TrainingCodes
 
 
@@ -94,7 +95,7 @@ class StoreGenotypeBlockSource:
         self._resident_complete = False
         self._evictions = 0
         self._refused = False
-        self.resident_codes_bytes = sum(_aligned(int(rows.shape[0])) * self._padded_samples for rows in self._block_rows)
+        self.resident_codes_bytes = sum(resident_bytes(self._padded_samples, codes.fractions[rows]) for rows in self._positions)
         self._broker = None
         if self._cupy is not None:
             device_id = int(self._cupy.cuda.runtime.getDevice())
@@ -157,29 +158,24 @@ class StoreGenotypeBlockSource:
         return self.resident_complete
 
     def _keep(self, block_index: int, slot: int) -> None:
-        """Copy block ``block_index``'s signed codes into the resident set (on the first read), or drop the set if the
+        """Pack block ``block_index``'s signed codes into the resident set (on the first read), or drop the set if the
         device cannot hold it after all."""
         resident = self._resident
         if resident is None:
             return
-        rows = _aligned(int(self._block_rows[block_index].shape[0]))
         try:
-            copy = self._signed[slot][:rows].copy()
+            packed = ResidentCodes(self._cupy, self._signed[slot][: self._block_rows[block_index].shape[0]])
         except self._cupy.cuda.memory.OutOfMemoryError:
             for lease in [lease for lease in self._broker.leases if lease.evict == self._drop_resident]:
                 lease.release()
             self._drop_resident()
             return
         if self._resident is resident:
-            resident[block_index] = copy
+            resident[block_index] = packed
 
-    def _resident_tile(self, block_index: int, codes: Any) -> CodeBlockTile:
-        rows = int(self._block_rows[block_index].shape[0])
-        offset = slice(int(self._offsets[block_index]), int(self._offsets[block_index + 1]))
-        return CodeBlockTile.from_aligned(
-            codes, rows, self._samples, self._means[offset], self._scales[offset],
-            self._scale_spreads[block_index], self.array_module, self._workspace_bytes,
-        )
+    def _resident_tile(self, block_index: int, packed: ResidentCodes) -> CodeBlockTile:
+        packed.unpack(self._signed[0][: self._block_rows[block_index].shape[0]])
+        return self._tile(block_index, 0)
 
     @classmethod
     def from_statistics(
@@ -202,7 +198,12 @@ class StoreGenotypeBlockSource:
         return self._block_variant_indices
 
     def _tile(self, block_index: int, slot: int) -> CodeBlockTile:
-        return self._resident_tile(block_index, self._signed[slot][: _aligned(int(self._block_rows[block_index].shape[0]))])
+        rows = int(self._block_rows[block_index].shape[0])
+        offset = slice(int(self._offsets[block_index]), int(self._offsets[block_index + 1]))
+        return CodeBlockTile.from_aligned(
+            self._signed[slot][: _aligned(rows)], rows, self._samples, self._means[offset], self._scales[offset],
+            self._scale_spreads[block_index], self.array_module, self._workspace_bytes,
+        )
 
     def _uploaded(self, block_index: int, slot: int) -> CodeBlockTile:
         """The block's tile on the codes just uploaded, which join the resident set once each variant's add up to Stage 0's
@@ -254,7 +255,8 @@ class StoreGenotypeBlockSource:
         cupy = self._cupy
         compute = cupy.cuda.get_current_stream()
         copied = [cupy.cuda.Event() for _ in range(2)]
-        computed = [cupy.cuda.Event() for _ in range(2)]
+        # What is queued already may be a tile's products, in either slot.
+        computed = [compute.record() for _ in range(2)]
         count = len(self._block_rows)
         broker = current_broker()
         lease = None if broker is None else broker.reserve(HOST, sum(int(slot.nbytes) for slot in self._signed), "the block source's upload slots")

@@ -47,7 +47,7 @@ def test_the_codes_come_back_from_the_smallest_form(packed: tuple[PackedCodes, n
     assert set(form.kind.tolist()) == {0, 2, 8}
     named = np.diff(form.lists)[:, 0]
     assert np.array_equal(-(-people * form.kind.astype(np.int64) // 8) + 4 * named, sizes.min(axis=0))
-    assert form.nbytes <= sizes.min(axis=0).sum() + 64 * most.size + 58 * most.size
+    assert form.nbytes <= sizes.min(axis=0).sum() + 64 * most.size + 66 * most.size
 
 
 def test_a_stretch_begins_and_ends_anywhere(packed: tuple[PackedCodes, np.ndarray]) -> None:
@@ -64,6 +64,7 @@ def test_the_sums_are_those_of_the_signed_codes(packed: tuple[PackedCodes, np.nd
     signed = codes.astype(np.int64) - 127
     assert np.array_equal(form.sums, signed.sum(axis=1)) and np.array_equal(form.squares, (signed**2).sum(axis=1))
     assert np.array_equal(form.homozygotes, np.stack([(codes == 0).sum(axis=1), (codes == 254).sum(axis=1)], axis=1))
+    assert np.array_equal(form.fractions, np.sum(codes % 127 != 0, axis=1))
 
 
 def test_missing_codes_other_people_and_too_many_records_are_refused() -> None:
