@@ -11,7 +11,8 @@ The draws are those of ``correctness.py`` with strong LD, an effect in every rec
 ``near_start``  begun at one narrow bell with the variance that an exact normal model learns from the same people
 
 ``evidence`` is what the package compares two ends of a search by: ``bound``, its bound on the log evidence, less the penalty on the prior's
-shape. ``python -m benchmarks.summarize wrong_priors`` makes ``cures.tsv``: the share of the lost r2 that each method wins back."""
+shape. ``linked`` is what the bound leaves out because it treats linked records as independent (``linked_part``): for normal effects their sum is the
+exact evidence. ``python -m benchmarks.summarize wrong_priors`` makes ``cures.tsv``: the share of the lost r2 that each method wins back."""
 from __future__ import annotations
 
 import argparse
@@ -41,7 +42,9 @@ ORDINARY = (0, 2, 3, 5, 6, 7, 8, 9, 10, 11)
 ARMS = {"own": "full", "true_prior": "oracle", "near_start": "full_near_start"}
 BASE, BEST = "main", "main, true_prior"
 """The methods between whose r2 a cure is placed."""
-MEASURES = ("bound", "evidence", "learned_variance", "people_genetic", "widest", "people_variance")
+REACH = {"linked": None, "linked_128": 128, "linked_32": 32}
+"""Which pairs of records count: all, or only those at most so many records apart."""
+MEASURES = ("bound", "evidence", *REACH, "exact", "learned_variance", "people_genetic", "widest", "people_variance")
 SECONDS = 900
 RARE = 0.01
 
@@ -57,12 +60,49 @@ def widest(prior: dict) -> float:
     return float((scale * rare[kinds]).sum() / (scale * worth.sum(axis=1)[kinds]).sum())
 
 
+def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
+    """-1/2 log|I + V^1/2 C V^1/2| in nats: V the effects' posterior variances, C the genotypes' products over the noise with 0 on the diagonal, the
+    covariates taken out. None where a cut matrix isn't positive definite, and for a law of several components."""
+    law, mean = scoring.posterior_draws, np.asarray(scoring.coefficients, dtype=np.float64)
+    if len(law.weights) > 1:
+        return dict.fromkeys(REACH)
+    genotypes = correctness.beyond_covariates(draw, draw.dosage[np.asarray(scoring.store_rows), : correctness.TRAINED])
+    genotypes /= np.linalg.norm(genotypes, axis=1, keepdims=True)
+    known = np.sqrt(law.marginal_summary(0, mean.size, mean)[0] * np.asarray(law.omega)[0])
+    whole = known[:, None] * (genotypes @ genotypes.T) * known
+    np.fill_diagonal(whole, 1.0)
+    apart = np.abs(np.subtract.outer(np.arange(mean.size), np.arange(mean.size)))
+    found: dict[str, float | None] = {}
+    for name, reach in REACH.items():
+        try:
+            found[name] = -float(np.log(np.diag(np.linalg.cholesky(whole if reach is None else np.where(apart <= reach, whole, 0.0)))).sum())
+        except np.linalg.LinAlgError:
+            found[name] = None
+    return found
+
+
+def exact_evidence(draw: correctness.Draw, noise: float) -> float:
+    """The log evidence of the true prior, whose effects are normal, at this noise, with flat covariates; a constant of the data is left out."""
+    genotypes, trait = (correctness.beyond_covariates(draw, values[..., : correctness.TRAINED]) for values in (draw.dosage, draw.trait))
+    weighted = np.exp(0.5 * (draw.log_scale + draw.nodes[-1]))[:, None] * genotypes
+    precision = np.eye(correctness.RECORDS) + weighted @ weighted.T / noise
+    seen = weighted @ trait / noise
+    freedom = correctness.TRAINED - draw.covariates.shape[1]
+    return float(-0.5 * (freedom * np.log(2.0 * np.pi * noise) + np.linalg.slogdet(precision)[1] + trait @ trait / noise - seen @ np.linalg.solve(precision, seen)))
+
+
 def one(out: Path, method: str, commit: str, arm: str, seed: int) -> None:
     """One fit in this process, with the package of the working directory."""
     sys.path.insert(0, os.getcwd())
     from benchmarks.prior_study import arms
+    from sv_pgs import stage2_wiring
 
     draw, fit_arm, judged, kept = correctness.drawn(correctness.SETTINGS[SETTING], seed), arms.fit_arm, correctness.judged, {}
+    fit_models = stage2_wiring.fit_models
+
+    def keeping_fit(*arguments, **options):
+        kept["fitted"] = fit_models(*arguments, **options)
+        return kept["fitted"]
 
     def keeping(*arguments, **options) -> list[dict]:
         found = fit_arm(*arguments, **options)
@@ -81,10 +121,13 @@ def one(out: Path, method: str, commit: str, arm: str, seed: int) -> None:
     signal.alarm(SECONDS)
     began = time.time()
     try:
-        with patch.object(arms, "fit_arm", keeping), patch.object(correctness, "judged", with_people):
+        with patch.object(arms, "fit_arm", keeping), patch.object(correctness, "judged", with_people), patch.object(stage2_wiring, "fit_models", keeping_fit):
             found = correctness.by_the_package(draw, ARMS[arm])
         meta, prior = kept["result"]["meta"], kept["result"]["prior"]
         found |= {"bound": meta["bounds"][-1], "evidence": meta["evidence"][-1], "people_genetic": kept.get("people"), "widest": widest(prior) if prior else None}
+        found |= linked_part(draw, kept["fitted"].scoring[0])
+        if arm == "true_prior":
+            found["exact"] = exact_evidence(draw, float(kept["fitted"].noise_variance[0]))
     except Exception as error:  # noqa: BLE001 - whatever ends a fit is its row
         found = {"note": f"no score: {type(error).__name__}: {error}"[:200]}
     signal.alarm(0)
