@@ -19,14 +19,17 @@ pytestmark = pytest.mark.cuda
 
 
 DRAWS = 256
+LEFT = 0.5 / DRAWS  # nats that a fit may still have to gain when it ends
 
 
-def _scores(store, covariates, targets, budget, work_dir: Path, trait_types=(TraitType.QUANTITATIVE, TraitType.BINARY), draws: int = DRAWS):
-    models = len(trait_types)
-    training = np.zeros((SAMPLES, models), dtype=bool)
-    training[:TRAINING] = True
+def _scores(store, covariates, targets, budget, work_dir: Path, trait_types=(TraitType.QUANTITATIVE, TraitType.BINARY), draws: int = DRAWS, covariate_columns=None):
+    """Everybody's scores. Who has no target counts for no fit of that trait, and the people after the first ``TRAINING`` are held out from all."""
+    if covariate_columns is None:
+        covariate_columns = np.ones((len(trait_types), covariates.shape[1]), dtype=bool)
+    training = np.isfinite(targets)
+    training[TRAINING:] = False
     fitted = stage2_wiring.fit_models(
-        store=store, store_columns=np.arange(SAMPLES), covariates=covariates, covariate_columns=np.ones((models, 2), dtype=bool), targets=targets,
+        store=store, store_columns=np.arange(SAMPLES), covariates=covariates, covariate_columns=covariate_columns, targets=targets,
         training=training, trait_types=trait_types, log_variance_offset=None, budget=budget, work_dir=work_dir,
         seed=1, draw_count=draws,
     )
@@ -61,6 +64,29 @@ def test_traits_side_by_side_with_just_their_room_on_a_card_are_each_the_trait_t
 
 
 @pytest.mark.slow
+def test_traits_with_their_own_people_and_covariates_are_each_on_a_card_the_trait_they_are_alone(tmp_path: Path) -> None:
+    """Two yes/no traits, each with a covariate that moves it strongly and that the other isn't adjusted for, and with people the other doesn't count."""
+    store, covariate, _quantitative, genetic = trait_store(tmp_path / "store", 7)
+    generator = np.random.default_rng(11)
+    covariates = np.column_stack([np.ones(SAMPLES), covariate, generator.standard_normal(SAMPLES)])
+    own = np.array([[True, True, False], [True, False, True]])
+    odds = 1.5 * covariates[:, 1:] + 2.0 * genetic[:, None] - [0.0, 1.0]
+    traits = (generator.random(odds.shape) < expit(odds)).astype(np.float64)
+    traits[:TRAINING][generator.random((TRAINING, 2)) > [0.9, 0.7]] = np.nan
+    kinds, card = (TraitType.BINARY,) * 2, _cuda_budget(1)
+    together = _scores(store, covariates, traits, card, tmp_path / "together", kinds, covariate_columns=own)
+    for trait in range(2):
+        alone, host = (
+            _scores(store, covariates, traits[:, [trait]], budget, tmp_path / f"{name}{trait}", (TraitType.BINARY,), covariate_columns=own[[trait]])
+            for name, budget in (("alone", card), ("host", cpu_budget()))
+        )
+        # The host stops elsewhere within its tolerance, as in the next test, where the bound is derived.
+        for other, near, near_variance in ((alone, 1e-3, 1e-3), (host, 2.0 * np.sqrt(2.0 * LEFT), 4.0 * np.sqrt(LEFT))):
+            assert np.max(np.abs(together.means[:, trait] - other.means[:, 0]) / np.sqrt(other.variances[:, 0])) < near
+            np.testing.assert_allclose(together.variances[:, trait], other.variances[:, 0], rtol=near_variance)
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize("devices", [1, pytest.param(2, marks=pytest.mark.cuda(2))])
 def test_a_fit_on_cuda_devices_gives_the_host_s_scores(tmp_path: Path, capsys: pytest.CaptureFixture[str], devices: int) -> None:
     """The host sweeps in pieces, one card in some pieces at once and two in panels: three ways to the same optimum, and each fit stops where its tolerance
@@ -77,9 +103,8 @@ def test_a_fit_on_cuda_devices_gives_the_host_s_scores(tmp_path: Path, capsys: p
     assert "resident genotype codes are held on every device" in log and "uploaded_read" not in log and "evicted" not in log
     assert np.all(host.means.std(axis=0) > 0.0)
     # A difference counts against what the fit itself leaves open: the posterior standard deviation of a person's score.
-    # Each fit ends with at most g = 0.5 / draws nats to gain. That is half its squared distance to the optimum in posterior deviations, so no
+    # Each fit ends with at most g = LEFT nats to gain. That is half its squared distance to the optimum in posterior deviations, so no
     # score is further than 1 / sqrt(draws) from there, and about a quarter of the square of a variance's relative error. Two fits can be twice
     # as far from each other. Panels and one card's way were 0.0086 deviations apart on one processor, and 0.023 of a variance.
-    left = 0.5 / DRAWS
-    assert np.max(np.abs(device.means - host.means) / np.sqrt(host.variances)) < 2.0 * np.sqrt(2.0 * left)
-    np.testing.assert_allclose(device.variances, host.variances, rtol=4.0 * np.sqrt(left))
+    assert np.max(np.abs(device.means - host.means) / np.sqrt(host.variances)) < 2.0 * np.sqrt(2.0 * LEFT)
+    np.testing.assert_allclose(device.variances, host.variances, rtol=4.0 * np.sqrt(LEFT))
