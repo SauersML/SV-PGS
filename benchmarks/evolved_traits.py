@@ -410,7 +410,6 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     """One fit of the package. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``. With the true
     ``effects`` of a measured trait, also what the report on types of variants makes of the fit (``reported``)."""
     from all_of_us.effects import variant_effects
-    from benchmarks.prior_study.arms import law_variance
     from sv_pgs.artifact import predict, save_model
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
@@ -453,9 +452,9 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
             log_file.write_bytes(gzip.compress(told.encode()))
         written.unlink()
     scoring = model.scoring[0]
-    found = variant_effects(scoring, np.full(count, float(CODES_PER_ALLELE)), MEMORY)
+    found = variant_effects(scoring, np.full(count, float(CODES_PER_ALLELE)))
     per_record = {name: np.zeros(count) for name in ("mean", "square", "prior")}
-    for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", law_variance(scoring.posterior_draws) * np.square(found.unit))):
+    for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", scoring.posterior_draws.prior_variance * np.square(found.unit))):
         per_record[name][found.store_rows] = values
     report = {} if effects is None else {"report": None if found_nothing(model.certificate)[0] else reported(people, effects, scoring), "settled": bool(model.certificate["prior_settled"][0])}
     return {"effects": per_record, **report, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),

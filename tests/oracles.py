@@ -12,10 +12,11 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.special import ndtr
 
 from all_of_us.phenotype_measurement import LevelPosterior, OccasionModelFit, Occasions, _averaged, _Model, _State
 from sv_pgs.code_products import DIGIT_BITS
-from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws
 from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds
 from sv_pgs.line_integrals import _line_log_integrals, _lines
 from sv_pgs.prior_curvature import CavityCoupling, CavityCurvature, CavityMoves, CurvatureCorrection, curvature_correction
@@ -101,14 +102,20 @@ def quadrature_majorant_ratio(
     return total
 
 
-def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_count: int) -> ProductMixtureDraws:
-    """A model's draw law where each member's effect is normal with this ``mean`` and standard ``deviation``: one
-    component, whose lattice is the one node at which the prior alone has that variance."""
-    members = mean.shape[0]
-    return ProductMixtureDraws(
-        class_index=np.zeros(members, dtype=np.int64), log_scale=2.0 * np.log(deviation), log_density=np.zeros((1, 1)), log_variance_grid=np.zeros(1),
-        shift=(mean / np.square(deviation))[None, :], omega=np.zeros((1, members)), weights=np.ones((1, 1)), place=np.zeros(members, dtype=np.int64), key=(1, 2), draw_count=draw_count,
-    )
+def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_count: int) -> SampledDraws:
+    """A model's draws where each member's effect is normal with this ``mean`` and standard ``deviation``, which its prior has too."""
+    drawn = mean[:, None] + deviation[:, None] * np.random.default_rng(20261217).standard_normal((mean.size, draw_count))
+    variance = np.square(deviation)
+    return SampledDraws(effects=drawn.astype(np.float32), mean=np.array(mean), variance=variance, positive=ndtr(mean / deviation), prior_variance=variance, key=(1, 2))
+
+
+def draws_of(law: ProductMixtureDraws) -> SampledDraws:
+    """The draws of ``law``, which has one prior, as a model holds them, with the law's own moments."""
+    members = law.shape[0]
+    (square, positive), (about_one, _positive) = (law.marginals(0, members, np.full(members, center)) for center in (0.0, 1.0))
+    mean = 0.5 * (square - about_one + 1.0)
+    prior = np.exp(law.log_scale) * (np.exp(law.log_density) @ np.exp(law.log_variance_grid))[law.class_index]
+    return SampledDraws(effects=law.tile(0, members).astype(np.float32), mean=mean, variance=square - np.square(mean), positive=positive, prior_variance=prior, key=law.key)
 
 
 class DenseMoves:

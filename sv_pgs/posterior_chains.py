@@ -23,7 +23,7 @@ from sv_pgs.piece_chains import SUMS, PieceChains, chain_bytes, chains_of
 from sv_pgs.piece_sweeps import Part
 from sv_pgs.prior_average import size_prior
 from sv_pgs.progress import log
-from sv_pgs.scale_mixture import OwnPlaces
+from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
 
 CHAINS, PASSES, BURN, READS = 32, 10, 2, 8
 """Chains, passes over a piece at each read of the genotypes, the reads before anything is averaged and those after."""
@@ -80,11 +80,13 @@ def rescaled(moving: PieceChains, target: F64Array, noise: F64Array, beside: F64
 
 @dataclass(frozen=True)
 class Posterior:
-    """A model's posterior: its effects' ``mean``, ``variance`` and how often each was ``positive`` [members], ``draws`` of all of them together [members, K], and the average ``noise`` variance."""
+    """A model's posterior: its effects' ``mean``, ``variance``, how often each was ``positive`` and its variance under the learned prior [members], ``draws`` of all of them together
+    [members, K], and the average ``noise`` variance."""
 
     mean: F64Array
     variance: F64Array
     positive: F64Array
+    prior_variance: F64Array
     draws: F32Array
     noise: float
 
@@ -93,12 +95,14 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
     """The posterior of ``model`` at ``hyperparameters`` with any overall size, from its fixed point in ``main``. ``draws`` [members, K] takes its draws. ``own``: the trait's own records where
     ``main``'s are a group's."""
     part, broker = main._part({model: hyperparameters}), current_broker()
+    prior, expected = size_prior(main.prior, hyperparameters.coefficients, own), prior_second_moment(main.prior, hyperparameters)
     nbytes = sampling_bytes(draws.shape[0], main.sample_count, part.grid.shape[-1])
     with broker.reserve(HOST, nbytes, "a posterior's chains") if broker is not None else nullcontext():
-        return _sampled(main, model, part, size_prior(main.prior, hyperparameters.coefficients, own), draws, seed)
+        return _sampled(main, model, part, prior, expected, draws, seed)
 
 
-def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float], draws: F32Array, seed: int) -> Posterior:
+def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float], expected: F64Array, draws: F32Array, seed: int) -> Posterior:
+    """``expected``: each effect's variance under the prior at a size of 0."""
     moving = chains_from(main, part, CHAINS, _HALVES, PASSES, seed)
     random, noise, degrees = np.random.default_rng([seed, model]), np.full(CHAINS, float(main.noise[model])), float(main.residual_dimension[model])
     draw_count, noises, sizes, above = draws.shape[1], [], [], np.zeros(len(draws), dtype=np.int64)
@@ -133,4 +137,6 @@ def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float],
         f"variances times {np.exp(np.mean(sizes)):.3g}, {np.std(sizes):.2g} either way in the log; "
         f"the chains' error is {wrong / whole if whole else 0.0:.3g} of the score's variance"
     )
-    return Posterior(mean=mean, variance=spread, positive=positive, draws=draws, noise=float(np.mean(noises)))
+    return Posterior(
+        mean=mean, variance=spread, positive=positive, prior_variance=expected * float(np.mean(np.exp(sizes))), draws=draws, noise=float(np.mean(noises)),
+    )

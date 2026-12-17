@@ -447,9 +447,9 @@ def learn(folder: Path, store_folder: Path, name: str, out: Path, label: str) ->
         kept.update(rows=np.array(statistics.active_rows, dtype=np.int64), deviations=np.array(statistics.scales) / CODES_PER_ALLELE)
         return statistics
 
-    def scored(searched, prior, *arguments, **options):
-        kept["prior"] = prior
-        return score(searched, prior, *arguments, **options)
+    def scored(searched, *arguments, **options):
+        kept["prior"] = searched.prior
+        return score(searched, *arguments, **options)
 
     training, held = np.flatnonzero(trait.training), np.flatnonzero(~trait.training)
     design, values = np.column_stack([np.ones(training.size), covariates[training]]), trait.values[training][:, None]

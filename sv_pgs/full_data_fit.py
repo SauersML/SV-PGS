@@ -47,7 +47,7 @@ from sv_pgs.band_solve import RANK, InverseForm, inverse_form, mean_field_curvat
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, shared_genetic_variance, training_prevalence
-from sv_pgs.draw_laws import DrawLaw, ProductMixtureDraws, SampledDraws, seed_key
+from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares, whitened_regressions
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_journal import Apart, Gone, OtherCourse, arrived, branch, kept, named, once, pause, recorded, tell
@@ -73,7 +73,7 @@ from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyp
 from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, MomentStart, OwnPlaces, PriorRecords, ScaleMixturePrior, _log_sum_exp, _penalty_value,
     class_log_density, derived_lattice, embed_hyperparameters, initial_hyperparameters, kind_log_density, log_scale, moment_start,
-    prior_over, prior_records, without_annotations,
+    prior_over, prior_records, prior_second_moment, without_annotations,
 )
 from sv_pgs.tilted_laws import Cavity, device_scope, noise_gain, tilted_moments
 
@@ -250,6 +250,7 @@ class FitCertificate:
 @dataclass(frozen=True)
 class FullDataFit:
     gaussian: DualGaussian
+    prior: ScaleMixturePrior
     hyperparameters: tuple[MixtureHyperparameters, ...]
     noise_variance: F64Array
     certificate: FitCertificate
@@ -257,22 +258,11 @@ class FullDataFit:
     member_mean: F64Array
     covariate_coefficients: F64Array
     working_bytes: int
-    # Per model the components of its mean-field mixture (``_mode_mixture``): each member's q_j at each fixed point by its
-    # pseudo-likelihood (shift, omega), components x members, omega in the component's own metric; their weights at each
-    # place of the genome (components x places) and each member's place: a scorer's draw picks a component for every
-    # place (``draw_laws.ProductMixtureDraws``), and ``member_mean`` is their weighted average, for a quantitative
-    # model that under its fitted prior alone (``_average_priors``).
-    member_components: tuple[tuple[F32Array, F32Array], ...]
-    component_weights: tuple[F64Array, ...]
-    member_places: tuple[I64Array, ...]
     # Per model: a binary one's covariate terms and training-row predictor moments, None for a quantitative one.
     binary_components: tuple[BinaryComponent | None, ...]
-    # Per model: the priors it is averaged over (``_average_priors``), None for the fitted one alone. Under each it has places of its own
-    # (``member_places``: priors x members).
-    component_priors: tuple[AveragedPriors | None, ...]
-    # Per model: a measured trait's sampled posterior (``posterior_chains``), None for a yes/no trait and on cards, where the posterior is the mixture. ``member_mean`` and
-    # ``noise_variance`` are its own then, and the draws are its states.
-    posteriors: tuple[Posterior | None, ...]
+    # Per model: its posterior with K draws of it, what a sampled trait's chains left (``posterior_chains``) or draws of the average that the others have
+    # (``_drawn_posterior``). ``member_mean`` and ``noise_variance`` are its own.
+    posteriors: tuple[Posterior, ...]
 
 
 @dataclass(frozen=True)
@@ -408,9 +398,9 @@ def _variance_sums(source: Any, wanted: list[tuple[F64Array, Any, Any, F64Array]
     )
 
 
-def _draw_tiles(law: DrawLaw, first: int, last: int, working_bytes: int) -> Iterator[tuple[slice, F64Array]]:
-    """The members from ``first`` to ``last`` a piece at a time, each with its effects in every draw (members x draws)."""
-    broker, row_bytes = current_broker(), law.tile_row_bytes() + _FLOAT_BYTES * law.draw_count
+def _draw_tiles(law: SampledDraws | ProductMixtureDraws, first: int, last: int, working_bytes: int, beside: int = 0) -> Iterator[tuple[slice, F64Array]]:
+    """The members from ``first`` to ``last`` a piece at a time, each with its effects in every draw (members x draws). ``beside``: a member's working bytes besides its draws."""
+    broker, row_bytes = current_broker(), beside + _FLOAT_BYTES * law.draw_count
     step = piece_rows(np, row_bytes, last - first, working_bytes)
     with (broker.reserve(HOST, min(step, last - first) * row_bytes, "a tile of posterior draws") if broker is not None else contextlib.nullcontext()):
         for start in range(first, last, step):
@@ -424,8 +414,8 @@ def _block_runs(ties: TieGroups, starts: Sequence[int]) -> list[int]:
     return [*np.searchsorted(np.maximum.accumulate(ties.group), starts).tolist(), ties.member_count]
 
 
-def _draw_predictors(source: Any, wanted: list[tuple[DrawLaw, TieGroups, int]]) -> BlockWork:
-    """X b (n x draws) for the draws b of each (law, tie groups, working bytes), which are made where their block is read."""
+def _draw_predictors(source: Any, wanted: list[tuple[SampledDraws, TieGroups, int]]) -> BlockWork:
+    """X b (n x draws) for the draws b of each (law, tie groups, working bytes)."""
     ends = np.cumsum([law.draw_count for law, _ties, _working_bytes in wanted]).tolist()
     starts = np.array([start for start, _stop in source.block_bounds])
     runs = [_block_runs(ties, starts) for _law, ties, _working_bytes in wanted]
@@ -443,7 +433,7 @@ def _draw_predictors(source: Any, wanted: list[tuple[DrawLaw, TieGroups, int]]) 
     )
 
 
-def _draw_covariates(source: Any, wanted: list[tuple[DrawLaw, TieGroups, F64Array, Any, int]]) -> BlockWork:
+def _draw_covariates(source: Any, wanted: list[tuple[SampledDraws, TieGroups, F64Array, Any, int]]) -> BlockWork:
     """C'W X (b - m) (covariates x draws) for the draws b of each (law, tie groups, the members' means m, weighted covariates W C, working bytes). A block's draws and
     its records' products with the covariates are formed together and dropped again: over all records they would be a fit's largest arrays."""
     weighted, starts = [own for _law, _ties, _means, own, _working_bytes in wanted], [start for start, _stop in source.block_bounds]
@@ -2364,7 +2354,7 @@ def fit_empirical_bayes(
 
     def search(models: Sequence[int]) -> FullDataFit:
         started, read = time.perf_counter(), gaussian.count.passes
-        posteriors: list[Posterior | None] = [None] * gaussian.model_count
+        posteriors: dict[int, Posterior] = {}
         sampling = ~binary & (gaussian.array_module is np)
         averaged, measured, without = [model for model in models if not sampling[model]], [model for model in models if sampling[model]], []
         for model in measured:
@@ -2394,9 +2384,14 @@ def fit_empirical_bayes(
                 del place
             mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks, places)
             timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
+        for model in range(gaussian.model_count):
+            if model not in posteriors:
+                posteriors[model] = _drawn_posterior(
+                    prior, hyperparameters[model], mixture.averages[model], mixture.mean[:, model], float(mixture.noise[model]), draw_count, seed, places, working_bytes, folder,
+                )
         return _searched_fit(
             gaussian, fixed_points, fits, hyperparameters, courses, unresolved, (*refusals, *without, *mixture.refusals),
-            mixture, posteriors, draw_count, working_bytes,
+            mixture, [posteriors[model] for model in range(gaussian.model_count)], draw_count, working_bytes,
         )
 
     return EmpiricalBayesFit(
@@ -2408,13 +2403,10 @@ def fit_empirical_bayes(
 
 def _searched_fit(
     gaussian: DualGaussian, fixed_points: Any, fits: Sequence[OuterFit], hyperparameters: tuple[MixtureHyperparameters, ...],
-    courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", posteriors: Sequence[Posterior | None], draw_count: int, working_bytes: int,
+    courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", posteriors: Sequence[Posterior], draw_count: int, working_bytes: int,
 ) -> FullDataFit:
-    """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its sampled ``posteriors`` and, for the models without one, its mode ``mixture``."""
-    mean, noise = mixture.mean.copy(), mixture.noise.copy()
-    for model, posterior in enumerate(posteriors):
-        if posterior is not None:
-            mean[:, model], noise[model] = posterior.mean, posterior.noise
+    """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its models' ``posteriors``; ``mixture`` is the average of those that no chains sampled."""
+    mean, noise = np.column_stack([posterior.mean for posterior in posteriors]), np.array([posterior.noise for posterior in posteriors])
     blocks = fixed_points.prior.smoothing_blocks
     infinite = [{block.name for block, weight in zip(blocks, fitted.log_smoothing) if weight == np.inf} for fitted in hyperparameters]
     untried = [sorted(names - course.tried) for names, course in zip(infinite, courses)]
@@ -2426,22 +2418,15 @@ def _searched_fit(
     digests = np.stack([
         state_digest(
             [mean[:, model], hyperparameters[model].coefficients, np.atleast_1d(hyperparameters[model].log_smoothing),
-             np.array([float(noise[model])])]
-            + list(mixture.components[model])
-            + [mixture.weights[model].ravel(), mixture.places[model], covariate_coefficients[:, model]]
-            + ([] if (posterior := posteriors[model]) is None else [posterior.draws])
-            + ([] if (several := mixture.priors[model]) is None else [several.shares, *(np.append(coefficients, factor) for coefficients, factor in several.laws)])
+             np.array([float(noise[model])]), covariate_coefficients[:, model], posteriors[model].variance, posteriors[model].draws]
         )
         for model in range(model_count)
     ])
     return FullDataFit(
         gaussian=gaussian,
+        prior=fixed_points.prior,
         member_mean=mean,
-        member_components=mixture.components,
         binary_components=mixture.binaries,
-        component_weights=mixture.weights,
-        member_places=mixture.places,
-        component_priors=mixture.priors,
         posteriors=tuple(posteriors),
         covariate_coefficients=covariate_coefficients,
         working_bytes=int(working_bytes),
@@ -2513,16 +2498,12 @@ problems was .0010 (standard error .0003) below that of 64 orders with 8, and .0
 
 @dataclass(frozen=True)
 class _Mixture:
-    """``_mode_mixture``'s result: the weighted mean (members x models), per model its components' (shift h, omega), components x
-    members, their weights (components x places) and each member's place, its noise variance, its ``BinaryComponent`` (None for a quantitative one), its count of
+    """``_mode_mixture``'s result: the weighted mean (members x models), per model its noise variance, its ``BinaryComponent`` (None for a quantitative one), its count of
     components, the largest mean move and noise gain over its components (each at
     its own fixed point), how many of its solves ended at their budget and what they leave to be said, its number of effects the data determine,
-    the priors it is averaged over (``FullDataFit.component_priors``), and all of that as each model's ``_Average``."""
+    and its ``_Average``."""
 
     mean: F64Array
-    components: tuple[tuple[F32Array, F32Array], ...]
-    weights: tuple[F64Array, ...]
-    places: tuple[I64Array, ...]
     noise: F64Array
     binaries: tuple[BinaryComponent | None, ...]
     counts: I64Array
@@ -2531,7 +2512,6 @@ class _Mixture:
     unresolved: I64Array
     refusals: tuple[str, ...]
     effective: F64Array
-    priors: tuple[AveragedPriors | None, ...]
     averages: tuple[_Average, ...]
 
 
@@ -2753,7 +2733,7 @@ class _Prior(NamedTuple):
 
 class _Average(NamedTuple):
     """One model's solutions averaged over its ``priors``: the mean, their laws (shift and omega, components x members), the weights (components x places) and
-    each member's place, the noise variance, ``BinaryComponent``, the number of effects the data determine, and what a scorer needs to know of
+    each member's place, the noise variance, ``BinaryComponent``, the number of effects the data determine, and what its draws need to know of
     several priors."""
 
     priors: Sequence[_Prior]
@@ -2776,9 +2756,6 @@ def _mixed(averages: Sequence[_Average], unresolved: I64Array, refusals: Sequenc
     components = [average.components for average in averages]
     return _Mixture(
         mean=np.column_stack([average.mean for average in averages]),
-        components=tuple(average.laws for average in averages),
-        weights=tuple(average.weights for average in averages),
-        places=tuple(average.place for average in averages),
         noise=np.array([average.noise for average in averages]),
         binaries=tuple(average.binary for average in averages),
         counts=np.array([len(own) for own in components], dtype=np.int64),
@@ -2787,7 +2764,6 @@ def _mixed(averages: Sequence[_Average], unresolved: I64Array, refusals: Sequenc
         unresolved=unresolved,
         refusals=tuple(refusals),
         effective=np.array([average.effective for average in averages]),
-        priors=tuple(average.several for average in averages),
         averages=tuple(averages),
     )
 
@@ -3009,32 +2985,56 @@ def _average_priors(
     return mixed
 
 
-def _law_priors(prior: ScaleMixturePrior, fitted: F64Array, given: AveragedPriors | None, records: I64Array | slice = slice(None), folder: Path | None = None) -> dict[str, Any]:
-    """A draw law's ``log_scale``, ``log_density``, ``prior`` and ``shares`` (``draw_laws.ProductMixtureDraws``) at ``records``: the ``fitted``
-    prior's, or those of the ``given``."""
-    if given is None:
-        return {"log_scale": log_scale(prior, fitted)[records], "log_density": class_log_density(prior, fitted)}
-    return {
-        "log_scale": _stacked(
-            (len(given.laws), *prior.log_variance_offset[records].shape), (log_scale(prior, coefficients)[records] + factor for coefficients, factor in given.laws), np.float64, folder,
-        ),
-        "log_density": np.stack([class_log_density(prior, coefficients) for coefficients, _factor in given.laws]),
-        "prior": given.owner, "shares": given.shares,
+def _rows_of(values: np.ndarray, rows: I64Array, working_bytes: int, folder: Path | None) -> np.ndarray:
+    """``values[rows]`` in a file of its own (``_filed``)."""
+    own, step = _filed((rows.size, values.shape[1]), values.dtype, folder), max(1, working_bytes // (values.itemsize * values.shape[1]))
+    for start in range(0, rows.size, step):
+        own[start : start + step] = values[rows[start : start + step]]
+    return own
+
+
+def _drawn_posterior(
+    prior: ScaleMixturePrior, fitted: MixtureHyperparameters, average: _Average, mean: F64Array, noise: float, draw_count: int, seed: int, places: OwnPlaces | None,
+    working_bytes: int, folder: Path | None,
+) -> Posterior:
+    """A model's ``average`` over its solutions, and over its priors where there are several beside the ``fitted`` one, with K draws of it (``draw_laws.ProductMixtureDraws``) and
+    its variance about the ``mean`` that is scored. The draws are made at the model's own records (``places``; None: all) and by their number among these, so a trait has the same
+    ones in a group as alone; the other records have none."""
+    count, whole = prior.variant_count, places is None
+    records = np.arange(count) if whole else places.places
+    laws, shares = ([(fitted.coefficients, 0.0)], np.ones(1)) if average.several is None else (average.several.laws, average.several.shares)
+
+    def at_records(rows: Sequence[np.ndarray], dtype: Any) -> np.ndarray:
+        return _stacked((len(rows), records.size), (row[records] for row in rows), dtype, folder)
+
+    scales = at_records([log_scale(prior, coefficients) + factor for coefficients, factor in laws], np.float64)
+    densities = np.stack([class_log_density(prior, coefficients) for coefficients, _factor in laws])
+    shift, omega = average.laws if whole else (at_records(own, np.float32) for own in average.laws)
+    place = average.place if whole else at_records(np.atleast_2d(average.place), np.int64)
+    learned = {"log_scale": scales[0], "log_density": densities[0], "place": place.reshape(-1)} if average.several is None else {
+        "log_scale": scales, "log_density": densities, "place": place, "prior": average.several.owner, "shares": shares,
     }
+    law = ProductMixtureDraws(
+        **learned, class_index=np.asarray(prior.class_index, dtype=np.int64)[records], log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
+        shift=shift, omega=omega, weights=average.weights, key=seed_key(seed), draw_count=draw_count,
+    )
+    draws, variance, positive = _filed((count, draw_count), np.float32, folder), np.zeros(count), np.zeros(count)
+    for piece, drawn in _draw_tiles(law, 0, records.size, working_bytes, law.tile_row_bytes()):
+        here = piece if whole else records[piece]
+        draws[here] = drawn
+        variance[here], positive[here] = law.marginals(piece.start, piece.stop, mean[here])
+    expected = sum(share * np.exp(factor) * prior_second_moment(prior, replace(fitted, coefficients=coefficients)) for share, (coefficients, factor) in zip(shares.tolist(), laws))
+    return Posterior(mean=mean, variance=variance, positive=positive, prior_variance=expected, draws=draws, noise=noise)
 
 
 def scoring_models(
-    fit: FullDataFit, prior: ScaleMixturePrior, statistics: GenotypeSufficientStatistics, trait_types: Sequence[TraitType], draw_count: int, seed: int,
-    records: I64Array | None = None,
-    folder: Path | None = None,
+    fit: FullDataFit, statistics: GenotypeSufficientStatistics, trait_types: Sequence[TraitType], seed: int, records: I64Array | None = None, folder: Path | None = None,
 ) -> list[ScoringModel]:
     """One ``fast_scoring.ScoringModel`` per model over every active store row, or those at ``records`` among them, the ones that say something about it: each tie member's own posterior mean
-    and the law of its K posterior draws, and the covariate coefficients. Tied members are equal on the training samples
+    and K posterior draws, and the covariate coefficients. Tied members are equal on the training samples
     only, so each keeps its effect.
 
-    A measured trait's draws are the states its chains left (``draw_laws.SampledDraws``). A yes/no trait's are a law (``draw_laws.ProductMixtureDraws``: the mixture's components, weights and
-    lattice, O(components x members), each draw's component drawn from the weights), drawn a tile of rows at a time
-    when scored or exported; nothing of the size members x draws is formed here. The covariate coefficients'
+    The covariate coefficients'
     conditional means per draw take one read of the store: a quantitative model's alpha - (C'WC)^+ C'W X (b_k - m), W its training mask and m its means; a
     binary model's anchor - (C'WC)^+ C'W X b_k in the metric W of its ``BinaryComponent``."""
     ties = statistics.ties
@@ -3043,32 +3043,19 @@ def scoring_models(
     whole = np.array_equal(records, every)
     ties = replace(ties, group=ties.group[records], sign=ties.sign[records])
     mean, alpha = np.asarray(fit.member_mean)[records], fit.covariate_coefficients
-    class_index = np.asarray(prior.class_index, dtype=np.int64)[records]
     models = []
     covariates = np.asarray(to_host(fit.gaussian.covariates), dtype=np.float64)
-
-    def at_records(values: np.ndarray) -> np.ndarray:
-        if whole or values.ndim == 1:
-            return values[..., slice(None) if whole else records]
-        return _stacked((len(values), records.size), (row[records] for row in values), values.dtype, folder)
 
     for model, trait_type in enumerate(trait_types):
         model_alpha = alpha[:, model]
         shift_value = genetic_variance = 0.0
-        (shift, omega), posterior = fit.member_components[model], fit.posteriors[model]
-        learned = {
-            "class_index": class_index, **_law_priors(prior, fit.hyperparameters[model].coefficients, fit.component_priors[model], records, folder),
-            "log_variance_grid": np.asarray(prior.log_variance_grid, dtype=np.float64), "key": seed_key(seed),
-        }
-        law: DrawLaw = ProductMixtureDraws(
-            **learned, shift=at_records(shift), omega=at_records(omega), weights=fit.component_weights[model], place=at_records(fit.member_places[model]), draw_count=draw_count,
-        ) if posterior is None else SampledDraws(
-            **learned, effects=posterior.draws if whole else posterior.draws[records], mean=posterior.mean[records], variance=posterior.variance[records], positive=posterior.positive[records],
-        )
+        posterior = fit.posteriors[model]
+        effects = posterior.draws if whole else _rows_of(posterior.draws, records, fit.working_bytes, folder)
+        law = SampledDraws(effects=effects, key=seed_key(seed), **{name: getattr(posterior, name)[records] for name in ("mean", "variance", "positive", "prior_variance")})
         binary = fit.binary_components[model]
         if binary is not None:
             predictors = to_host(fit.gaussian.source.together(_draw_predictors, (law, ties, fit.working_bytes)))
-            fit.gaussian.count.note(draw_count, "draws")
+            fit.gaussian.count.note(law.draw_count, "draws")
             model_alpha, covariate_spread = binary.alpha, covariance_root(binary.covariance)
             covariate_draws = binary.anchor[:, None] - binary.covariance @ ((binary.weights[:, None] * covariates).T @ predictors)
             genetic_variance = shared_genetic_variance(binary.predictor_variance, binary.covariate_variance)

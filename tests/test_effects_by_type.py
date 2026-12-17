@@ -13,6 +13,7 @@ from sv_pgs.effects_by_type import (
     ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn, finding,
     partners, quantities, record_lengths, variant_types, verdict,
 )
+from tests.oracles import draws_of
 
 DRAWS, PEOPLE, RECORDS = 40, 300, 900
 
@@ -34,7 +35,7 @@ def study() -> dict[str, np.ndarray]:
     return {
         "types": variant_types(classes, length), "chromosome": np.repeat([1, 2], RECORDS // 2), "position": np.concatenate([np.sort(rng.integers(0, 10**6, RECORDS // 2)) for _ in range(2)]),
         "frequency": rng.uniform(0.001, 0.999, RECORDS), "length": length, "codes": codes / codes.std(axis=1, keepdims=True), "unit": rng.uniform(1, 5, RECORDS),
-        "law": law,
+        "law": draws_of(law),
     }
 
 

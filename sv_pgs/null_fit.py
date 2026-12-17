@@ -10,7 +10,7 @@ from sv_pgs._typing import F64Array
 from sv_pgs.binary_likelihood import fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import column_space, covariance_root
 from sv_pgs.config import TraitType
-from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate, state_digest
 from sv_pgs.model_acceptance import FIT_FAILED
@@ -65,9 +65,8 @@ def null_genetic_model(covariate_fit: CovariateFit, draw_count: int, reason: str
         signed_means=np.zeros(0),
         signed_scales=np.zeros(0),
         coefficients=np.zeros(0),
-        posterior_draws=ProductMixtureDraws(
-            class_index=np.zeros(0, dtype=np.int64), log_scale=np.zeros(0), log_density=np.zeros((0, 1)), log_variance_grid=np.zeros(1),
-            shift=np.zeros((1, 0)), omega=np.zeros((1, 0)), weights=np.ones((1, 1)), place=np.zeros(0, dtype=np.int64), key=(0, 0), draw_count=draw_count,
+        posterior_draws=SampledDraws(
+            effects=np.zeros((0, draw_count), dtype=np.float32), mean=np.zeros(0), variance=np.zeros(0), positive=np.zeros(0), prior_variance=np.zeros(0), key=(0, 0),
         ),
         alpha=covariate_fit.alpha,
         trait_type=TraitType.QUANTITATIVE,
