@@ -19,6 +19,7 @@ Windows with an even number are swept side by side, then those with an odd one, 
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Sequence
 
@@ -34,8 +35,10 @@ from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import to_host
 from sv_pgs.phase_timer import timing
 
-WINDOW = 2048
-"""Records of a window at most: its records' products with each other then fit a core's share of the third-level cache."""
+WINDOW = 1024
+"""Records of a window at most."""
+_PEOPLE = 8192
+"""People the windows' directions are made from, at most: chance correlation between two records is then .011."""
 _SHARED = 1.0
 """A window keeps the directions in which its records vary by more than this many records' worth: no direction that is left out joins more."""
 _WIDE = 0.25
@@ -69,41 +72,61 @@ class CohortWindows:
         return tuple(np.concatenate([[0], np.cumsum(sizes)]) for sizes in (widths * self.ranks, self.ranks, before))
 
 
+def _directions(columns: F64Array) -> tuple[np.ndarray, np.ndarray]:
+    """For a window's columns [people, records]: each record's part in the directions the window keeps, of a record of length one, and the directions
+    [people, r], orthonormal."""
+    sizes = np.sqrt(np.einsum("ij,ij->j", columns, columns))
+    columns = columns / np.where(sizes > 0.0, sizes, 1.0)
+    values, vectors = np.linalg.eigh(columns.T @ columns)
+    kept = values > _SHARED
+    roots = np.sqrt(values[kept])
+    return (vectors[:, kept] * roots).astype(np.float32), (columns @ (vectors[:, kept] / roots)).astype(np.float32)
+
+
 def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) -> CohortWindows:
-    """The windows of ``source``'s records in one read; a group of blocks begins at each of ``group_starts`` (a chromosome's)."""
-    started = time.perf_counter()
-    basis = np.asarray(covariates) @ covariate_whitener(np, np.asarray(covariates))
-    firsts, edges, ranks, loadings, overlaps, joined, squares, left = set(map(int, group_starts)), [0], [], [], [], [], [], []
-    before: np.ndarray | None = None
-    for start, stop, tile in source.blocks():
-        pieces = np.linspace(0, stop - start, -(-(stop - start) // WINDOW) + 1).astype(np.int64)
-        if start in firsts:
-            before = None
-        for low, high in zip(pieces[:-1], pieces[1:]):
-            columns = np.asarray(tile.columns(np.arange(low, high)), dtype=np.float64)
-            columns -= host_kernels.product(basis, host_kernels.cross(basis, columns))
-            gram = host_kernels.cross(columns, columns)
-            values, vectors = np.linalg.eigh(gram)
-            kept = values > max(_SHARED * float(np.trace(gram)) / gram.shape[0], 0.0)
-            roots = np.sqrt(values[kept])
-            own = (vectors[:, kept] * roots).astype(np.float32)
-            people = host_kernels.product(columns, vectors[:, kept] / roots).astype(np.float32)
-            overlap = np.zeros((0, own.shape[1]), dtype=np.float32) if before is None else before.T @ people
-            size = np.diag(gram).copy()
-            held = np.einsum("ij,ij->i", own, own, dtype=np.float64)
-            edges.append(start + int(high))
-            ranks.append(own.shape[1])
-            joined.append(overlap.shape[0])
-            loadings.append(own.ravel())
-            overlaps.append(overlap.ravel())
-            squares.append(size)
-            left.append(np.clip(1.0 - held / np.where(size > 0.0, size, 1.0), 0.0, 1.0))
-            before = people
-    found = CohortWindows(
-        np.array(edges), np.array(ranks), np.concatenate(loadings), np.concatenate(overlaps), np.array(joined), np.concatenate(squares), np.concatenate(left),
+    """The windows of ``source``'s records in one read; a group of blocks begins at each of ``group_starts`` (a chromosome's).
+
+    The directions come from at most ``_PEOPLE`` of the people, evenly spread: they only steer a round, whose read is everybody's."""
+    started, covariates = time.perf_counter(), np.asarray(covariates, dtype=np.float64)
+    samples = covariates.shape[0]
+    people = np.linspace(0, samples - 1, min(samples, _PEOPLE)).astype(np.int64)
+    whole, basis = (values @ covariate_whitener(np, values) for values in (covariates, covariates[people]))
+    firsts, edges, squares = set(map(int, group_starts)), [0], []
+    parts: list[np.ndarray] = []
+
+    def made(tile: Any, low: int, high: int) -> tuple[np.ndarray, np.ndarray]:
+        rows = np.arange(low, high)
+        columns = ((np.asarray(tile.codes_of(rows))[:, people] - np.asarray(tile.means)[rows, None]) / np.asarray(tile.scales)[rows, None]).T
+        return _directions(columns - basis @ (basis.T @ columns))
+
+    overlaps, before = [], None
+    with ThreadPoolExecutor(numba.get_num_threads()) as pool:
+        for start, stop, tile in source.blocks():
+            bounds = np.linspace(0, stop - start, -(-(stop - start) // WINDOW) + 1).astype(np.int64)
+            covered = np.asarray(tile.rmatmat(whole))
+            squares.append(np.maximum(np.asarray(tile.weighted_column_squares(np.ones((samples, 1))))[:, 0] - np.einsum("ij,ij->i", covered, covered), 0.0))
+            with host_kernels._blas().limit(limits=1):
+                found = list(pool.map(lambda piece: made(tile, *piece), zip(bounds[:-1].tolist(), bounds[1:].tolist())))
+                neighbours = [None if start in firsts else before, *(directions for _part, directions in found[:-1])]
+                overlaps += pool.map(
+                    lambda pair: np.zeros((0, pair[1].shape[1]), dtype=np.float32) if pair[0] is None else pair[0].T @ pair[1],
+                    zip(neighbours, (directions for _part, directions in found)),
+                )
+            before = found[-1][1]
+            parts += [part for part, _directions_of in found]
+            edges += (start + bounds[1:]).tolist()
+    square = np.concatenate(squares)
+    held = np.concatenate([np.einsum("ij,ij->i", part, part, dtype=np.float64) for part in parts])
+    loadings = np.concatenate([(part * np.sqrt(square[low:high, None]).astype(np.float32)).ravel() for part, low, high in zip(parts, edges[:-1], edges[1:])])
+    windows = CohortWindows(
+        np.array(edges), np.array([part.shape[1] for part in parts]), loadings, np.concatenate([overlap.ravel() for overlap in overlaps]),
+        np.array([overlap.shape[0] for overlap in overlaps]), square, np.clip(1.0 - held, 0.0, 1.0),
     )
-    timing("windows", time.perf_counter() - started, windows=len(ranks), directions=int(found.ranks.sum()), left=float(found.left.mean()))
-    return found
+    timing(
+        "windows", time.perf_counter() - started, windows=len(parts), directions=int(windows.ranks.sum()), left=float(windows.left.mean()), people=people.size,
+        gb=(loadings.nbytes + windows.beside.nbytes) / 1e9,
+    )
+    return windows
 
 
 def wide_rows(source: Any, wanted: list[tuple[CohortWindows, Any, np.ndarray]]) -> BlockWork:
