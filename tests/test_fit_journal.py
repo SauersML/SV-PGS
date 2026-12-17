@@ -15,7 +15,7 @@ from sv_pgs import fit_journal
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.fit_journal import Gone, Journal, OtherCourse, keeping, kept, named, once, pause, recorded, tell
 from sv_pgs.full_data_fit import _Component, fit_empirical_bayes
-from sv_pgs.saved_fit import encode
+from sv_pgs.saved_values import encode
 from tests.stores import DRAWS, trait_problem
 from tests.test_binary_streamed import _problem
 
@@ -57,7 +57,7 @@ def stopped_at_every_save(folder: Path, run: Callable[[], Any], monkeypatch: pyt
 
 
 def _large(values: np.ndarray) -> _Component:
-    return _Component(shift=values, omega=values, image=values, elbo=0.0, mean_move=0.0, noise_gain=0.0)
+    return _Component(shift=values, omega=values, image=values, elbo=0.0, mean_move=0.0, noise_gain=0.0, noise=0.0, effective=0.0)
 
 
 class _Counter:

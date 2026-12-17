@@ -27,7 +27,7 @@ import numpy as np
 
 from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
-from sv_pgs.saved_fit import decode, encode, read, write
+from sv_pgs.saved_values import decode, encode, read, write
 from sv_pgs.units import Unit, discard, empty
 
 SHARE = 0.01
