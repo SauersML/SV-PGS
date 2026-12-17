@@ -232,6 +232,15 @@ def paired_delta_auc(
     return comparison_from_estimate(estimate, clustered_standard_error(influence, clusters, 1))
 
 
+def power_weights(expected_z: NDArray) -> NDArray:
+    """Pre-registered panel weights: proportional to each trait's expected z, never negative."""
+    clipped = np.clip(np.asarray(expected_z, dtype=np.float64), 0.0, None)
+    total = float(clipped.sum())
+    if total <= 0.0:
+        raise ValueError("every trait has non-positive expected z; the panel has no power")
+    return clipped / total
+
+
 def influence_correlation(per_trait_influence: Sequence[NDArray], clusters: NDArray | None) -> NDArray:
     """The correlation of per-trait statistics, from the covariance of their influences summed within each family. All
     traits are scored on the same people (an unobserved person's influence is 0), so this needs no bootstrap."""

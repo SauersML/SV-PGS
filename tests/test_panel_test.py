@@ -33,6 +33,7 @@ def test_the_panel_z_is_stouffers_for_independent_traits_and_refuses_negative_we
     assert comparison.panel_z(np.full(3, 2.0), np.ones(3), np.ones((3, 3))) == pytest.approx(2.0)
     with pytest.raises(ValueError, match="non-negative"):
         comparison.panel_z(z, np.array([1.0, -1.0, 1.0]), np.eye(3))
+    np.testing.assert_allclose(comparison.power_weights(np.array([2.0, -1.0, 2.0])), [0.5, 0.0, 0.5])
 
 
 def test_the_influences_give_each_statistics_standard_error():

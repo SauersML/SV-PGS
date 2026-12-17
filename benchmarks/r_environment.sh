@@ -4,7 +4,7 @@ set -euo pipefail
 folder=$1
 [ -e "$folder/complete" ] && exit
 work=$(mktemp -d)
-curl -fsSL --retry 5 https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C "$work" bin/micromamba
+curl -fsSL --retry 5 --retry-all-errors https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C "$work" bin/micromamba
 MAMBA_ROOT_PREFIX=$work/mamba "$work/bin/micromamba" create -y -q -p "$folder" -c conda-forge \
   r-base=4.4 r-bigsnpr=1.12.21 r-bigstatsr=1.6.2 r-data.table r-stringi r-bh r-rcppeigen r-rcpparmadillo cxx-compiler make
 export PATH="$folder/bin:$PATH"

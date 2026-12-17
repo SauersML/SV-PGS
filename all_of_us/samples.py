@@ -20,6 +20,7 @@ from sv_pgs.content_identity import bytes_digest
 from sv_pgs.dosage_store import HalfSamples
 from sv_pgs.sample_crosswalk import SampleCrosswalk, store_research_ids
 
+
 def header_samples(path: Path) -> tuple[str, ...]:
     reader = VCF(str(path))
     try:

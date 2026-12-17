@@ -58,6 +58,7 @@ from sv_pgs.store_converter import (
 from sv_pgs.units import sync
 
 
+
 @dataclass(frozen=True, slots=True)
 class _DecodeTask:
     half: int
