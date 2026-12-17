@@ -256,6 +256,21 @@ def test_ridge_is_the_dense_mixed_model_at_its_heritability(capsys, standardized
     np.testing.assert_allclose(means, dosages.mean(axis=0), rtol=1e-6)
 
 
+def test_a_quantitative_prediction_fits_the_covariates_beside_the_score(tmp_path):
+    rng = np.random.default_rng(8)
+    covariates = rng.normal(size=(200, 3))
+    codes = 127 * rng.binomial(2, 1 / (1 + np.exp(-covariates[:, 0])), size=(30, 200)).astype(np.uint8)  # the first covariate moves every record
+    outcome = codes[:5].sum(axis=0) / 127 + covariates @ [1.0, -2.0, 0.5] + 3 + rng.normal(size=200)
+    np.save(tmp_path / "codes.npy", np.tile(codes, 2))  # the people held out are the training people again
+    np.savez(tmp_path / "records.npz", position=np.arange(30))
+    np.savez(tmp_path / "people.npz", training=np.arange(400) < 200, covariates=np.tile(covariates, (2, 1)))
+    np.savez(tmp_path / "traits.npz", trait=np.tile(outcome, 2))
+    scores = methods.fit_and_score("ridge", "trait", tmp_path, 1)
+    left = outcome - scores["predictive_mean"]
+    np.testing.assert_allclose(np.column_stack([np.ones(200), covariates]).T @ left, 0, atol=1e-8)
+    assert left.var() < 0.8 * compare_commits.beyond(covariates, outcome).var()
+
+
 @pytest.mark.parametrize("method", ["ridge", "gblup"])
 def test_a_record_that_is_the_same_for_all_training_people_has_no_effect(tmp_path, method):
     rng = np.random.default_rng(5)

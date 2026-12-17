@@ -91,6 +91,10 @@ Written on 16 December 2026, before any of these traits was drawn. The aim is th
 - **Cost:** the other methods need about 17 minutes on 8 cores for a trait, so about 600 core-hours for the 264 open traits. SV-PGS needs about as much for each version that is tried, and the final test the same again for both.
 - **Expected** is in `results/contest_few_cases/predicted.tsv`.
 
+## Three sizes
+
+SV-PGS and eight other tools at 10,000, 30,000 and 100,000 people, measured and yes/no traits, few and many acting variants: design, bar and expectation are in `results/contest_sizes/README.md`, written before a trait was drawn.
+
 ## Sizes
 
 1. 10,000 training people at heritability 5%, where every method runs.

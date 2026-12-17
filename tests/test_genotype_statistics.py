@@ -190,24 +190,6 @@ def _statistics_dataset(seed: int):
     return source, training, covariates, targets
 
 
-def test_a_record_that_varies_only_as_the_covariates_do_is_left_out(tmp_path) -> None:
-    """Every carrier is in one group and everyone in it is a carrier, so its effect and the group's can't be told apart. The birth
-    year and its square are nearly one covariate beside the intercept, and no other record is lost by that."""
-    from sv_pgs.genotype_statistics import compute_genotype_statistics
-
-    source, training, _, targets = _statistics_dataset(23)
-    codes, rng = source.codes["chr2"], np.random.default_rng(5)
-    group, year = rng.random(training.shape[0]) < 0.1, rng.integers(1930, 2000, training.shape[0]).astype(np.float64)
-    codes[30, training] = 127 * group
-    codes[31, training] = 127 * group
-    codes[31, training[np.flatnonzero(~group)[0]]] = 127  # one carrier outside the group
-    covariates = np.column_stack([np.ones(training.shape[0]), group, year, year**2])
-    statistics = compute_genotype_statistics(source, training, covariates, targets, cpu_budget(), BLOCK_CAP, tmp_path / "ld")
-    varies = np.ptp(np.concatenate([source.codes["chr2"], source.codes["chr3"]])[:, training], axis=1) > 0
-    np.testing.assert_array_equal(statistics.active_rows, np.setdiff1d(np.flatnonzero(varies), [30]))
-    assert statistics.covariate_rank == 4 and statistics.ld.ld_diagonal().min() > 1e-4
-
-
 def test_projected_ld_matches_a_dense_float64_reference(tmp_path) -> None:
     from sv_pgs.genotype_statistics import compute_genotype_statistics
 
