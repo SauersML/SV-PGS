@@ -6,7 +6,14 @@ The model is ``benchmarks/ancestry.py``'s: variant j has the effects b_j (one sh
 x (b_j0 + p @ b_j[1:]) from it. All of b_j have one variance v_j, times ``ratio`` for the ancestries' own; v_j comes from a lattice whose weights are
 learned, with zero in it. So a variant that acts may act differently everywhere, and one that doesn't has no effect anywhere. The posterior is a product over the
 variants, exact within each (coordinate ascent on the evidence bound). After every sweep the weights and ``ratio`` are the best ones for the likelihoods that the sweep
-left each variant, which have the same fixed points as the bound. ``shared_effects`` is the same fit without the ancestries' own effects, so the two differ in nothing else.
+left each variant, which have the same fixed points as the bound. The methods:
+
+- ``shared_effects``: without the ancestries' own effects.
+- ``own_effects``: the model above.
+- ``unlinked_effects``: every product of a variant and an ancestry's proportion is a variant of its own, in a class with its own weights, so nothing says that a variant
+  which acts is the one whose effects differ.
+- ``own_after_shared``: ``shared_effects`` first. Then the own effects of variant j on what is left, with a variance of (what the first fit expects of v_j) times a factor
+  from a lattice with learned weights.
 """
 from __future__ import annotations
 
@@ -31,12 +38,13 @@ QUIET = 5
 SMALLEST_STEP = 1.05
 """The ratio moves by factors, from 2 down to this one."""
 SWEEPS = 1000
+METHODS = ("shared_effects", "own_effects", "unlinked_effects", "own_after_shared")
 
 
 @numba.njit(nogil=True, fastmath={"reassoc", "contract"})
-def sweep(design, grams, residual, means, noise, variances, weights, scales, cavities):
-    """One pass over the variants. ``design`` [variants, effects, people]; ``grams`` [variants, effects, effects]. Writes to ``cavities`` what the
-    data say of each variant's effects beside the others'. Returns the sum of trace(gram x posterior covariance) and the variants' part of the bound.
+def sweep(design, grams, residual, means, noise, variances, weights, scales, classes, sizes, cavities):
+    """One pass over the variants. ``design`` [variants, effects, people]; ``grams`` [variants, effects, effects]. A variant's nodes have the
+    variances ``sizes`` [variants] * ``variances`` and the ``weights`` [classes, nodes] of its class. Writes to ``cavities`` what the data say of each variant's effects beside the others'. Returns the sum of trace(gram x posterior covariance) and the variants' part of the bound.
 
     Along the eigenvectors of a variant's scaled information its effects have one prior variance v and independent likelihoods, so every node is a few divisions."""
     variants, effects, people = design.shape
@@ -54,11 +62,11 @@ def sweep(design, grams, residual, means, noise, variances, weights, scales, cav
         cavities[variant] = shift + own @ means[variant]
         turned = axes.T @ (root * cavities[variant])
         for node in range(nodes):
-            log_weight[node] = np.log(weights[node])
+            log_weight[node], variance = np.log(weights[classes[variant], node]), sizes[variant] * variances[node]
             for axis in range(effects):
-                narrowed[node, axis] = variances[node] / (1.0 + variances[node] * information[axis])
+                narrowed[node, axis] = variance / (1.0 + variance * information[axis])
                 centres[node, axis] = turned[axis] * narrowed[node, axis]
-                log_weight[node] += 0.5 * (turned[axis] * centres[node, axis] - np.log1p(variances[node] * information[axis]))
+                log_weight[node] += 0.5 * (turned[axis] * centres[node, axis] - np.log1p(variance * information[axis]))
         peak = log_weight.max()
         share = np.exp(log_weight - peak)
         total = share.sum()
@@ -82,7 +90,7 @@ def sweep(design, grams, residual, means, noise, variances, weights, scales, cav
 
 
 @numba.njit(nogil=True, fastmath={"reassoc", "contract"})
-def likelihoods(grams, cavities, noise, variances, scales):
+def likelihoods(grams, cavities, noise, variances, scales, sizes):
     """The log likelihood of each node's variance for each variant [variants, nodes], from what a sweep left it."""
     variants, effects = cavities.shape
     found, root = np.empty((variants, variances.size)), np.sqrt(scales)
@@ -90,10 +98,10 @@ def likelihoods(grams, cavities, noise, variances, scales):
         information, axes = np.linalg.eigh(root.reshape(-1, 1) * (grams[variant] / noise) * root)
         turned = axes.T @ (root * cavities[variant])
         for node in range(variances.size):
-            total = 0.0
+            total, variance = 0.0, sizes[variant] * variances[node]
             for axis in range(effects):
-                wider = 1.0 + variances[node] * information[axis]
-                total += turned[axis] ** 2 * variances[node] / wider - np.log(wider)
+                wider = 1.0 + variance * information[axis]
+                total += turned[axis] ** 2 * variance / wider - np.log(wider)
             found[variant, node] = 0.5 * total
     return found
 
@@ -110,36 +118,67 @@ def best_weights(logs: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, flo
     return np.maximum(weights, 1e-12), float(np.log(values @ weights).sum() + peak.sum())
 
 
-def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int, name: str) -> tuple[np.ndarray, dict]:
-    """The effects' posterior means [variants, effects] and what was learned."""
+def best_prior(logs: np.ndarray, weights: np.ndarray, classes: np.ndarray) -> tuple[np.ndarray, float]:
+    """``best_weights`` of every class, and their total."""
+    found = [best_weights(logs[classes == number], own) for number, own in enumerate(weights)]
+    return np.array([own / own.sum() for own, _ in found]), sum(value for _, value in found)
+
+
+def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int, name: str, classes: np.ndarray | None = None, sizes: np.ndarray | None = None,
+        linked: bool = True) -> tuple[np.ndarray, np.ndarray, dict]:
+    """The effects' posterior means [variants, effects], the variance expected of each variant, and what was learned. ``linked``: a variant's
+    first effect is the shared one, and the others have the learned ``ratio`` to it. Else they are all alike."""
     (variants, effects, _people), grams = design.shape, np.ascontiguousarray(grams)
-    typical = grams[:, 0, 0].mean()  # sum of squares of a typical variant
-    total = float(outcome @ outcome) / degrees
-    variances = np.concatenate([[0.0], total * degrees / typical * np.logspace(-7, -0.5, NODES - 1)])
-    weights, scales, noise, step = np.full(NODES, 1.0 / NODES), np.full(effects, 0.2), total, 2.0
-    scales[0] = 1.0  # the shared effect's stays 1, since the lattice carries the size
+    classes = np.zeros(variants, dtype=np.int64) if classes is None else classes
+    total, linked = float(outcome @ outcome) / degrees, linked and effects > 1
+    if sizes is None:
+        typical = grams[:, 0, 0].mean()  # sum of squares of a typical variant
+        sizes, variances = np.ones(variants), np.concatenate([[0.0], total * degrees / typical * np.logspace(-7, -0.5, NODES - 1)])
+    else:
+        variances = np.concatenate([[0.0], np.logspace(-4, 1, NODES - 1)])
+    weights, scales, noise, step = np.full((classes.max() + 1, NODES), 1.0 / NODES), np.full(effects, 0.2 if linked else 1.0), total, 2.0
+    scales[0] = 1.0  # the first effect's stays 1, since the lattice carries the size
     residual, means, cavities = outcome.astype(np.float32), np.zeros((variants, effects)), np.empty((variants, effects))
     started, bounds = time.perf_counter(), []
     for round_ in range(SWEEPS):
-        spread, bound = sweep(design, grams, residual, means, noise, variances, weights, scales, cavities)
+        spread, bound = sweep(design, grams, residual, means, noise, variances, weights, scales, classes, sizes, cavities)
         left = float(np.dot(residual.astype(np.float64), residual))
         bounds.append(bound - 0.5 * degrees * np.log(2 * np.pi * noise) - (left + spread) / (2 * noise))
-        settled = effects == 1 or step <= SMALLEST_STEP
-        if settled and len(bounds) > QUIET and np.abs(np.diff(bounds[-QUIET - 1 :])).max() < SETTLED:
+        if (not linked or step <= SMALLEST_STEP) and len(bounds) > QUIET and np.abs(np.diff(bounds[-QUIET - 1 :])).max() < SETTLED:
             break
         tried = []
-        for factor in (1.0,) if effects == 1 else (1.0, step, 1.0 / step):
+        for factor in (1.0, step, 1.0 / step) if linked else (1.0,):
             other = np.concatenate([[1.0], scales[1:] * factor])
-            tried.append((*best_weights(likelihoods(grams, cavities, noise, variances, other), weights), other))
+            tried.append((*best_prior(likelihoods(grams, cavities, noise, variances, other, sizes), weights, classes), other))
         weights, _, scales = max(tried, key=lambda one: one[1])
-        if effects > 1 and scales is tried[0][2]:
+        if linked and scales is tried[0][2]:
             step = max(np.sqrt(step), SMALLEST_STEP)
-        weights = weights / weights.sum()
         noise = (left + spread) / degrees
-    learned = {"seconds": time.perf_counter() - started, "sweeps": round_ + 1, "converged": round_ + 1 < SWEEPS, "ratio": float(scales[-1]) if effects > 1 else 0.0,
-               "acting": float(1 - weights[0]), "noise": float(noise), "bound": bounds[-1]}
+    logs = likelihoods(grams, cavities, noise, variances, scales, sizes) + np.log(weights[classes])
+    shares = np.exp(logs - logs.max(axis=1, keepdims=True))
+    expected = sizes * (shares @ variances) / shares.sum(axis=1)
+    learned = {"seconds": time.perf_counter() - started, "sweeps": round_ + 1, "converged": round_ + 1 < SWEEPS, "ratio": float(scales[-1]) if linked else None,
+               "acting": (1 - weights[:, 0]).tolist(), "size": (weights @ variances).tolist(), "noise": float(noise), "bound": bounds[-1]}
     print(f"{name}: {json.dumps(learned)}", flush=True)
-    learned["bounds"] = bounds
+    return means, expected, learned | {"bounds": bounds}
+
+
+def fitted(method: str, design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int, name: str) -> tuple[np.ndarray, dict]:
+    """The posterior means [variants, 1 + ancestries] by one of ``METHODS``."""
+    variants, effects, people = design.shape
+    if method == "own_effects":
+        means, _, learned = fit(design, grams, outcome, degrees, name)
+        return means, learned
+    if method == "unlinked_effects":
+        squares = np.einsum("vaa->va", grams).reshape(-1, 1, 1)
+        means, _, learned = fit(design.reshape(-1, 1, people), squares, outcome, degrees, name, classes=np.tile((np.arange(effects) > 0).astype(np.int64), variants))
+        return means.reshape(variants, effects), learned
+    shared, expected, learned = fit(design[:, :1], grams[:, :1, :1], outcome, degrees, name)
+    means = np.concatenate([shared, np.zeros((variants, effects - 1))], axis=1)
+    if method == "own_after_shared":
+        left = outcome - np.einsum("vp,v->p", design[:, 0], shared[:, 0].astype(np.float32), optimize=True)
+        means[:, 1:], _, second = fit(design[:, 1:], grams[:, 1:, 1:], left, degrees, name, sizes=expected, linked=False)
+        learned = second | {"seconds": learned["seconds"] + second["seconds"], "converged": learned["converged"] and second["converged"], "shared": learned}
     return means, learned
 
 
@@ -148,6 +187,7 @@ def main() -> None:
     parser.add_argument("--cohort", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--traits", nargs="+", required=True, help="patterns of measured traits")
+    parser.add_argument("--methods", nargs="+", choices=METHODS, default=METHODS)
     parser.add_argument("--workers", type=int, default=1)
     arguments = parser.parse_args()
     cohort = arguments.cohort
@@ -171,21 +211,20 @@ def main() -> None:
         target = arguments.out / cohort.name / name / f"{method}.json"
         if target.exists():
             return
-        effects = 1 if method == "shared_effects" else len(axes)
         outcome = traits_of[name] - basis @ (basis.T @ traits_of[name])
-        means, learned = fit(design[:, :effects], grams[:, :effects, :effects], outcome, trained - basis.shape[1], f"{name} {method}")
+        means, learned = fitted(method, design, grams, outcome, trained - basis.shape[1], f"{name} {method}")
         score = np.zeros(training.size - trained)
         for start in range(0, codes.shape[0], 512):
             part = slice(start, start + 512)
             dosages = codes[part, trained:].astype(np.float32) / np.float32(CODES_PER_DOSAGE) - centres[part, None]
-            score += np.einsum("vp,vp->p", dosages, means[part] @ axes[:effects, trained:])
+            score += np.einsum("vp,vp->p", dosages, means[part] @ axes[:, trained:])
         target.parent.mkdir(parents=True, exist_ok=True)
         save(target.with_suffix(".npz"), genetic_mean=score, effects=means)
         target.write_text(json.dumps(learned | {"commit": commit, "processor": contest.processor(), "cores": 1}))
 
     traits_of = {name: traits[name][:trained] for name in names}
     with ThreadPoolExecutor(arguments.workers) as pool:
-        list(pool.map(one, [(name, method) for name in names for method in ("shared_effects", "own_effects")]))
+        list(pool.map(one, [(name, method) for name in names for method in arguments.methods]))
 
 
 if __name__ == "__main__":
