@@ -4193,28 +4193,37 @@ def _promised_gains(
 
 def _edge_promises(
     view: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int,
-) -> list[tuple[float, float, F64Array]]:
-    """For each weight of ``view`` what V's Laplace form gains if it goes to infinity: the most it can, its gain in the quadratic model of the
-    objective at ``coefficients``, and the model's x there. ``coefficients`` is a certified maximum at ``weights``.
+) -> list[float]:
+    """For each weight of ``view`` what V's Laplace form gains if it goes to infinity, with x where the quadratic model of the objective at
+    ``coefficients`` has its maximum there. ``coefficients`` is a certified maximum at ``weights``.
 
     With y = lambda^1/2 R x the block's penalized part, C = lambda R (B + S)^-1 R' and E = lambda R S^+ R' (the identity where no
     direction is penalized twice over),
         V(infinity) - V(lambda) = 1/2 log|E| - 1/2 log|C| - 1/2 y' C^-1 y,
-    the determinants' gain less what the objective loses where R x = 0. Its maximum there is never above the one at lambda, however far x
-    moves, so the determinants' gain is the most V can gain but for B's own change on the way."""
+    the determinants' gain less what the objective loses where R x = 0. The model has the loss wrong where x moves far, so it only says where
+    x goes, and the loss is the objective's own there: one value a weight. A search from that x can only lose less, and B changes on the way.
+    Of 85 comparisons in 11 fits [sim-only] three gained more than 1/128 nat; the promise left out 78 of them, with 95 % of their seconds,
+    and among these one that gained .025."""
     objective = _data_objective(view, coefficients, cavity, working_bytes)
     data, unit = _unpenalized_curvature(view, objective), _unit_penalty(view, weights)
     null_basis = _split_null(view, coefficients, data + _penalty_matrix(view, weights))[0]
     fixed = _profiled_factor(data, null_basis, unit)
     total = fixed if view.anchor is not None else _profiled_factor(data + correction.on(view.coefficient_map), null_basis, unit)
-    promises = []
+
+    def less_penalties(value: float, place: F64Array) -> float:
+        return value - _penalty_value(view, weights, place)[0] - _anchor_value(view, place)[0]
+
+    here, promises = less_penalties(objective.value, coefficients), []
     for position in range(len(view.smoothing_blocks)):
         own = view.factor_blocks == position
         rows, pull = unit.rows[own], unit.weighted[own]
         penalized = pull @ coefficients
-        held = np.linalg.solve(rows @ fixed.penalized_weight @ rows.T, penalized)
-        most = 0.5 * float(np.linalg.slogdet(rows @ rows.T)[1] - np.linalg.slogdet(rows @ total.penalized_weight @ rows.T)[1])
-        promises.append((most, most - 0.5 * float(penalized @ held), coefficients - fixed.inverse @ (pull.T @ held)))
+        there = coefficients - fixed.inverse @ (pull.T @ np.linalg.solve(rows @ fixed.penalized_weight @ rows.T, penalized))
+        determinants = 0.5 * float(np.linalg.slogdet(rows @ rows.T)[1] - np.linalg.slogdet(rows @ total.penalized_weight @ rows.T)[1])
+        try:
+            promises.append(determinants + less_penalties(_data_value(view, there, cavity, working_bytes), there) - here)
+        except FloatingPointError:
+            promises.append(np.inf)  # a cavity is improper at the model's x, which says nothing about the edge
     return promises
 
 
@@ -4295,13 +4304,13 @@ def _maximize_evidence(
         moved = False
         # Every finite weight is compared with its infinity edge, not only one the gradient points to: the certified V
         # can prefer an edge the Laplace gradient does not see. The best edge that raises V past the tolerance is taken. A weight is
-        # passed over where the determinants' gain (``_edge_promises``) and the line integrals' whole loss here, which may be this
-        # block's, together stay within the tolerance.
+        # passed over where its promise (``_edge_promises``) and the line integrals' whole loss here, which may be this block's, together
+        # stay within the tolerance.
         best_edge = None
         # A held block's move to its edge lost at its own fixed point, where the outer loop measured it.
         compared = [index for index, position in enumerate(finite) if int(position) not in held_finite]
         promises = _edge_promises(view, finite_weights, evidence.coefficients, cavity, correction, working_bytes) if compared else []
-        for position in (int(finite[index]) for index in compared if promises[index][0] + max(evidence.laplace_value - evidence.value, 0.0) > tolerance):
+        for position in (int(finite[index]) for index in compared if not promises[index] + max(evidence.laplace_value - evidence.value, 0.0) <= tolerance):
             trial_infinite = infinite | {position}
             trial = _edge_evidence(prior, weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
             if trial is not None and trial[1].value > current_value + tolerance and (best_edge is None or trial[1].value > best_edge[1][1].value):
