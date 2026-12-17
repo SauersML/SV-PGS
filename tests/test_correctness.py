@@ -43,9 +43,14 @@ def test_the_closed_form_finds_the_variance_of_the_highest_evidence(monkeypatch:
 
 def test_the_package_with_the_true_prior_is_the_independent_posterior_at_the_true_variance() -> None:
     """The same draw fitted and in closed form: a score, a variance or an effect read in the wrong unit, or draws taken for
-    deviations, would show here."""
+    deviations, would show here. What the fit replaces is put back: later fits in this process score as before."""
+    from benchmarks.prior_study import arms, traits
+    from sv_pgs import stage2_wiring
+
+    replaced = arms.engine_scores, traits.FIT_ANNOTATIONS, stage2_wiring.pass_costs
     draw = correctness.drawn(correctness.SETTINGS["strong_ld_1_causal_h0.2"], 1000)
     fitted, known = correctness.by_the_package(draw, "oracle"), correctness.closed_form(draw, None, "independent")
+    assert (arms.engine_scores, traits.FIT_ANNOTATIONS, stage2_wiring.pass_costs) == replaced
     assert abs(fitted["r2"] - known["r2"]) < 0.01 and abs(fitted["slope"] - known["slope"]) < 0.05
     assert abs(fitted["error_ratio"] / known["error_ratio"] - 1.0) < 0.1 and abs(fitted["people_variance"] - known["people_variance"]) < 0.05
     assert abs(fitted["common"] - known["common"]) < 0.05
