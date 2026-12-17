@@ -1,0 +1,14 @@
+first	second	measure	per
+imputed	snvs	r2	
+package	imputed	r2	
+naive	imputed	r2	
+package	naive	r2	
+true	imputed	r2	
+package	imputed	r2_trait	
+package	naive	sv_share_learned	
+package	naive	clear	
+package	naive	membership_r2	
+package	naive	stated_r2_paired	
+package	naive	true_r2_paired	
+package	naive	stated_r2_alone	
+package	naive	true_r2_alone	

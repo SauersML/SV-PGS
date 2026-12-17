@@ -167,6 +167,33 @@ def assert_tilted_moments_match_quadrature(prior, hyperparameters, cavity, momen
         np.testing.assert_allclose(moments.variance[variant], integrals[2] / integrals[0] - mean * mean, rtol=1e-8)
 
 
+@pytest.mark.parametrize("mean_square", [0.97, 1.02, 1.3, 4.0, 40.0])
+def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
+    """2,000 values with that mean square, each N(0, 1 + e^t): their log evidence in t is largest at e^t = mean square - 1, in closed form,
+    and without signal at the range's lower end. From starts all over a range as wide as a fit's, also far below where it is flat, the
+    best place asked for is within the tolerance of it."""
+    lowest, highest, tolerance = -31.0, 14.0, _EVIDENCE_TOLERANCE
+
+    def evidence(place):
+        ratio = float(np.exp(place))
+        value = 1000.0 * (mean_square * ratio / (1.0 + ratio) - np.log1p(ratio))
+        return value, 1000.0 * ratio * (mean_square / (1.0 + ratio) - 1.0) / (1.0 + ratio)
+
+    best = evidence(np.log(mean_square - 1.0) if mean_square > 1.0 else lowest)[0]
+    for start in np.linspace(lowest, highest, 181):
+        search = engine._uphill(float(start), lowest, highest, 1.0, tolerance)
+        place, values = next(search), []
+        while place is not None:
+            assert lowest <= place <= highest
+            values.append(evidence(place))
+            try:
+                place = search.send(values[-1])
+            except StopIteration:
+                place = None
+        assert max(values)[0] >= best - tolerance, f"from {start}: {best - max(values)[0]:.3g} short of the best"
+        assert len(values) < 20, f"from {start}: {len(values)} places"
+
+
 def test_tilted_moments_match_quadrature_of_the_mixture_times_the_cavity():
     prior, cavity = _problem(variant_count=12, seed=1, node_count=9)
     hyperparameters = _hyperparameters(prior, 2)
@@ -835,9 +862,26 @@ def test_the_penalty_s_determinant_and_slopes_hold_for_weights_far_apart(ratio):
     blocks = (
         engine.SmoothingBlock("rough", np.arange(3), np.array([[1.0, 1.0, 0.0], [0.0, 1.0, 1.0]])), engine.SmoothingBlock("whole", np.arange(3), np.eye(3)),
     )
-    determinant, slopes = engine._penalty_determinant(SimpleNamespace(smoothing_blocks=blocks), np.log([1.0, ratio]), np.eye(3))
+    stacked = SimpleNamespace(smoothing_blocks=blocks, stacked_factors=np.vstack([block.factor for block in blocks]))
+    determinant, slopes = engine._penalty_determinant(stacked, np.log([1.0, ratio]))
     assert determinant == pytest.approx(np.log(ratio) + np.log1p(ratio) + np.log(3.0 + ratio), rel=1e-12)
     np.testing.assert_allclose(slopes, [1.0 / (1.0 + ratio) + 3.0 / (3.0 + ratio), 1.0 + ratio / (1.0 + ratio) + ratio / (3.0 + ratio)], rtol=1e-9)
+
+
+@pytest.mark.parametrize("infinite", [frozenset(), frozenset({1}), frozenset({0, 3})])
+def test_a_square_stack_of_penalties_has_the_determinant_and_slopes_of_the_pivoted_factorization(infinite):
+    # One more row of zeros changes neither S nor its determinant, and sends the same penalties through the pivoted QR.
+    prior, _cavity = _problem(variant_count=60, seed=39, node_count=12)
+    view, _allowed = _restricted_prior(prior, infinite)
+    size, blocks = view.coefficient_size, view.smoothing_blocks
+    assert view.stacked_factors.shape[0] == view.stacked_factors.shape[1] == size - view.null_basis.shape[1]
+    weights = np.random.default_rng(3).uniform(-25.0, 25.0, len(blocks))
+    longer = replace(view, smoothing_blocks=(*blocks, engine.SmoothingBlock("nothing", np.arange(size), np.zeros((1, size)))))
+    determinant, slopes = engine._penalty_determinant(view, weights)
+    reference, reference_slopes = engine._penalty_determinant(longer, np.append(weights, 0.0))
+    assert determinant == pytest.approx(reference, rel=1e-11)
+    np.testing.assert_allclose(slopes, reference_slopes[:-1], rtol=1e-9)
+    assert reference_slopes[-1] == 0.0
 
 
 def test_starts_that_find_one_basin_are_corrected_once(monkeypatch):

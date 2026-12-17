@@ -1,0 +1,89 @@
+# How much does each type of variant matter, and does the fit know how sure it is?
+
+*Written before the first fit for this question.*
+
+**Question.** A fit gives every variant an effect and says how sure it is of it. What does that say about types of variants: how much of a trait's genetic
+variance is in deletions, does a structural variant (SV, 50 bp or more) do more than a small one, do a few variants carry most of it? And are the
+intervals right? Until they are, whatever the package reports about this is experimental.
+
+**Answer.** Not known yet.
+
+## The definitions
+
+$b_j$ is the effect of one more allele of variant $j$, in standard deviations of the trait, or of the liability of a yes/no trait. $x_j$ is the genotype, and
+$g=\sum_jx_jb_j$ a person's genetic value. The types are SNVs, short insertions and deletions, those in repeats, and each class of SVs. "All SVs" is
+given beside them. $g_c$ is the part of $g$ that comes from type $c$. Variances are over the people in training.
+
+| Quantity | Definition | It is about |
+|---|---|---|
+| **1. Share of the genetic variance** | $\mathrm{Cov}(g_c,g)/\mathrm{Var}(g)$ | this genome |
+| The part of it that is shared with other types | $\mathrm{Cov}(g_c,g-g_c)/\mathrm{Var}(g)$ | this genome |
+| Share per variant | the share over the type's share of the variants | this genome |
+| **2. Effect against small variants** | mean $b_j^2$ of the type over mean $b_k^2$ of its partners: for each of its variants the 20 nearest SNVs and short indels in the same bin of minor allele frequency | the source |
+| **3. How many variants hold half, and 80%** | the fewest variants whose $b_j^2\mathrm{Var}(x_j)$ add up to that part of the type's sum | this genome |
+| Share of variants with an effect above .01, .03 and .1 | the share with $\lvert b_j\rvert$ above it | this genome |
+| **4. Slope with frequency** | of the log of the mean $b_j^2$ on the log of $2p(1-p)$, over bins of frequency | the source |
+| Slope with length | of the same on the log10 of the length, SVs only | the source |
+
+**Variance shared through LD.** If a deletion and an SNV are often inherited together and both raise the trait, part of the variance belongs to neither
+alone. Half of it is counted for each. So the shares always add up to exactly 1. A share can be below 0 if a type's effects mostly work against
+those of its neighbours. The second row says how much of a share is of this kind.
+
+**This genome or the source.** The share asks what the variants in these people do. Whether SVs matter more than SNVs *as a kind* is another question.
+If both kinds get their effects from the same source, one large deletion can still give SVs twice the mean square by luck, and a fit that
+finds this is right about the genome and wrong about the kind. So the interval of a source quantity also has to hold the luck of which
+variants were hit.
+
+**Copy numbers** have no allele. They count in 1 and 3, not in 2 and 4.
+
+**Yes/no traits.** The fit's effects are log odds. All ratios, shares, counts and slopes are the same on both scales as long as effects are small. Only the fixed sizes
+need the liability: one unit of log odds is $K(1-K)/\varphi(\Phi^{-1}(1-K))$ of it, with $K$ the share of cases in the population.
+
+**Badly measured genotypes** hide variance. The own part of a variant's variance is divided by the reliability of its genotype where that is known. Where it isn't, the
+share is that of the genotypes as measured, and the report says so.
+
+## The estimate and its interval
+
+Every quantity is a function of the effects. It's worked out in many draws of all effects from the fit's posterior. The estimate is the mean over the draws,
+and the 90% interval goes from their 5% to their 95% point. For a source quantity, each variant also gets a random weight in each draw (exponential, a Bayesian bootstrap).
+This needs no second fit.
+
+The learned prior itself isn't used: its variance is up to three times the true one (`docs/model.md`).
+
+**"The data can't tell"** stands instead of a verdict where the interval holds both half and twice the neutral value: a share equal to the type's share of the
+variants, a ratio of 1. For a slope it's both -.5 and .5, and for a count an upper end more than four times the lower one. An interval "before the data" to compare
+with doesn't exist, because the model leaves the overall size of the effects open.
+
+## How it will be judged
+
+The studies of `drivers` are used: 1,024 settings of twelve knobs, with known effects. Their fits are kept, so nothing is fitted for this but one more case, 128 of the same
+studies with **SVs that get their effects exactly like small variants of the same frequency**. The truth of a genome quantity comes from the effects that were
+drawn, that of a source quantity from the law they were drawn from.
+
+1. **Coverage:** of the 90% intervals, 87 to 93% hold the truth, for each type and each third of the studies by strength (people x heritability / causal variants). A true share of exactly 0 is
+   counted apart: there the upper end is what matters.
+2. **Bias:** the mean estimate is within 10% of the mean truth, in the same groups.
+3. **SVs just like small variants:** the ratio is 1 on average, and at most 5% of the traits have an interval wholly above 1.
+4. **What fools it,** each read from its knob: errors in SV genotypes, near copies, ancestry and few cases; and hidden SVs, from the fits that didn't get them. Each is
+   corrected or named as a limit.
+5. **Beside other tools** on the same studies: GREML with one component per type, stratified LD score regression, and SBayesS or SBayesRC.
+
+The report stays experimental until 1 to 3 hold.
+
+## What is expected
+
+`predicted.tsv`. In words:
+
+- **The estimates are fair for the share, the intervals too narrow.** The posterior treats variants as independent and takes the learned prior as known. I expect about 60% of the 90%
+  intervals to hold the true share, not 90%.
+- **Large differences come out too small.** Where SVs carry much of the variance, the fit has learned too little about them so far, so their share comes out too low.
+- **SVs just like small variants** come out near 1, but too often "certainly" above it.
+- **Half of the variance can be counted, 80% hardly.** The last part sits in effects too small to see, where the fit repeats its prior. The variants that hold 95% are
+  worked out as well, to show this; I don't expect the package to report them.
+- **For more than half of the traits** the answer to "do SVs do more?" is that the data can't tell.
+
+## What it can't show
+
+- Near copies can't be told apart. A count of variants is a count of signals as far as the people resolve them.
+- An SV that isn't in the data acts through its neighbours, and its variance is counted for them.
+- These are regions of simulated genomes with at most 6,000 variants and 8,000 people.

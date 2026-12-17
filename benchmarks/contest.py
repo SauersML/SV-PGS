@@ -52,6 +52,7 @@ variances are those of the genetic value in the test people: what a quantitative
 ones are against each person's true risk, and ``log_loss_saved`` is what the score takes off the log loss of the covariates
 alone. ``score_size`` is the score's standard deviation beyond the covariates over that of the true genetic value."""
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
+"""What the table shows: four for accuracy, then the fit's own."""
 RECORDS = {"": ("all", 4), ".small": ("without SVs and repeats", 2), ".no_svs": ("without SVs", 3)}
 """The cohorts of the same people: what their folder's name ends in, what the table calls them, and the study's first class that they lack."""
 
@@ -101,6 +102,22 @@ def prepare(source: Path, measurement: str, training: int, seed: int, out: Path)
                  covariates[people], ["sex", "age", "batch", *[f"pc{k + 1}" for k in range(components.shape[1])]], training, traits)
 
 
+def score_on_the_log_odds(covariates: np.ndarray, scores: Mapping[str, np.ndarray]) -> np.ndarray:
+    """The genetic score beyond the covariates at the size it has in the predicted log odds; zero where there is none."""
+    score = compare_commits.score_beyond(covariates, scores["genetic_mean"])
+    if not score.any():
+        return score
+    predicted = np.log(scores["predictive_mean"]) - np.log1p(-scores["predictive_mean"])
+    return score * (compare_commits.beyond(covariates, predicted) @ score / (score @ score))
+
+
+def slope_of_the_log_odds(covariates: np.ndarray, score: np.ndarray, outcome: np.ndarray) -> float:
+    """The slope of the log odds of a yes/no outcome, or of the true risks, on a score, with the covariates beside it. The
+    slope on the whole prediction would be mostly that of the covariates, which say more than most scores."""
+    design = np.column_stack([methods.covariate_basis(covariates), score])
+    return float(methods.logistic_mode(design, outcome, None, 0.0, np.zeros(design.shape[1]), np.zeros(outcome.size))[0][-1])
+
+
 def against_the_risk(risk: np.ndarray, covariates: np.ndarray, scores: Mapping[str, np.ndarray], alone: np.ndarray) -> dict[str, float]:
     """What a yes/no trait's AUC, log loss and slope would be on average over the cases that people with these true risks
     could have become; with few cases the drawn ones say little. The slope is that of the genetic score on the log odds.
@@ -114,11 +131,10 @@ def against_the_risk(risk: np.ndarray, covariates: np.ndarray, scores: Mapping[s
     found = {"expected_auc": float(cases @ (np.cumsum(controls) - controls / 2) / (cases.sum() * controls.sum()))}
     if "predictive_mean" in scores:
         predicted, true = (np.log(mean) - np.log1p(-mean) for mean in (scores["predictive_mean"], risk))
-        beyond = compare_commits.score_beyond(covariates, predicted) if score.any() else np.zeros(risk.size)
+        beyond = score_on_the_log_odds(covariates, scores)
         found |= {"expected_log_loss": loss(predicted), "log_loss_saved": loss(alone) - loss(predicted), "score_size": float(beyond.std() / compare_commits.beyond(covariates, true).std())}
         if beyond.any():
-            design = np.column_stack([methods.covariate_basis(covariates), beyond])
-            found["expected_slope"] = float(methods.logistic_mode(design, risk, None, 0.0, np.zeros(design.shape[1]), np.zeros(risk.size))[0][-1])
+            found["expected_slope"] = slope_of_the_log_odds(covariates, beyond, risk)
     return found
 
 
@@ -127,7 +143,9 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
     trait = result.parent.name
     with np.load(result.with_suffix(".npz")) as scores, np.load(cohort / "traits.npz") as traits, np.load(cohort / "people.npz") as people:
         found = compare_commits.evaluate(cohort, trait, dict(scores))
-        kind, _, genetic, covariates = compare_commits.trait_of(cohort, trait)
+        kind, outcome, genetic, covariates = compare_commits.trait_of(cohort, trait)
+        if kind == "binary" and found.pop("calibration_slope", None) is not None and (score := score_on_the_log_odds(covariates, scores)).any():
+            found["calibration_slope"] = slope_of_the_log_odds(covariates, score, outcome)
         if (known := f"genetic_risk_{trait}") in traits:
             training = people["training"]
             alone = methods.covariates_alone(people["covariates"][training], traits[trait][training])
@@ -140,6 +158,12 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
         for name in ("calibration_slope", "score_size"):
             found.pop(name, None)
     return found
+
+
+def finished(cohort: Path, result: Path) -> dict:
+    """What a fit's file says and how accurate its scores are. Older files hold numbers for accuracy too; they are dropped."""
+    run = json.loads(result.read_text())
+    return run if "failed" in run else {key: value for key, value in run.items() if key not in MEASURES[:4]} | measures(cohort, result)
 
 
 def processor() -> str:
@@ -249,8 +273,7 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
     for cohort, (ending, (kind, _)) in product(folders, RECORDS.items()):
         for path in sorted(path for path in (out / f"{cohort.name}{ending}").glob("*/*.json") if any(fnmatch(path.parent.name, pattern) for pattern in patterns)):
             scenario, seed = path.parent.name.rsplit("_s", 1)
-            run = json.loads(path.read_text())
-            runs.setdefault((kind, scenario, path.stem), {})[seed, cohort] = run if "failed" in run else run | measures(cohort.with_name(f"{cohort.name}{ending}"), path)
+            runs.setdefault((kind, scenario, path.stem), {})[seed, cohort] = finished(cohort.with_name(f"{cohort.name}{ending}"), path)
             fits.setdefault((kind, scenario), set()).add((seed, cohort))
     commits = {run["commit"] for (_, _, name), found in runs.items() if name == "svpgs" for run in found.values()}
     if len(commits) > 1:
@@ -332,9 +355,8 @@ def rows(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) 
         for path in sorted((out / cohort.name).glob("*/*.json")):
             if path.stem not in names or not any(fnmatch(path.parent.name, pattern) for pattern in patterns):
                 continue
-            run = json.loads(path.read_text())
+            run = finished(cohort, path)
             reason = run.get("failed", "").strip()
-            run |= {} if reason else measures(cohort, path)
             outcome = traits[path.parent.name][training]
             name, _, seed = path.parent.name.rpartition("_s")
             scenario, _, heritability = name.rpartition("_h") if "_h" in name else (cohort.name, "", None)  # a gene's expression has its own cohort
