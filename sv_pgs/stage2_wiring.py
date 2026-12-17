@@ -56,7 +56,7 @@ from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
 from sv_pgs.phase_timer import timing
-from sv_pgs.progress import log
+from sv_pgs.progress import log, quiet_stacks
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
@@ -1065,7 +1065,7 @@ def fit_models(
             group_targets = np.asarray(targets[np.ix_(rows, group)], dtype=np.float64)
             # One ledger per group's fit: its host leases and every device allocation.
             try:
-                with memory_scope(budget):
+                with memory_scope(budget), quiet_stacks():
                     group_fits = _fit_group(
                         store,
                         np.asarray(store_columns[rows], dtype=np.int64),

@@ -1587,6 +1587,8 @@ def _spend_pass() -> None:
         left[0] -= 1
         if left[0] < 0:
             raise PlanTooLong(f"its plan took {PLAN_PASSES} passes over the records (``scale_mixture_ep.PLAN_PASSES``)")
+        if left[0] % (PLAN_PASSES // 10) == 0:
+            log(f"eb plan: {PLAN_PASSES - left[0]:,} of at most {PLAN_PASSES:,} passes over the records")
 
 
 def _data_objective(
