@@ -49,13 +49,13 @@ class Room:
 
 
 class Source:
-    """The first ``records`` records on the card, number i the base's i modulo ``BASE``, as the sweeps read them (``CardCodes``)."""
+    """The first ``records`` records on the card, number i the one of ``codes`` whose number is i modulo their count, as the sweeps read them (``CardCodes``)."""
 
-    def __init__(self, cupy: Any, codes: SharedCodes, records: int, means: np.ndarray, scales: np.ndarray) -> None:
-        self.array_module, self.codes, self.order = cupy, codes, np.arange(records) % BASE
+    def __init__(self, cupy: Any, codes: SharedCodes, records: int, means: np.ndarray, scales: np.ndarray, ledger: Any = Room()) -> None:
+        self.array_module, self.codes, self.order = cupy, codes, np.arange(records) % codes.records
         self.bounds = [(first, min(first + BLOCK, records)) for first in range(0, records, BLOCK)]
         self.source = SimpleNamespace(
-            packed=PackedGenotypes(cupy, Room(), codes, self.order, np.array([0, *(stop for _start, stop in self.bounds)])), means=means[self.order], scales=scales[self.order])
+            packed=PackedGenotypes(cupy, ledger, codes, self.order, np.array([0, *(stop for _start, stop in self.bounds)])), means=means[self.order], scales=scales[self.order])
 
     def blocks(self):
         cupy = self.array_module

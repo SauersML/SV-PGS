@@ -20,6 +20,7 @@ results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does
 | Do structural variants raise accuracy in All of Us? | `bench_real/` | a finished run of the biobank pipeline, inside the workspace |
 | How much genetic variance does the fit of a yes/no trait learn? | `polygenic_binary.py` | simulated |
 | Is the fit close to the exact posterior? | `gibbs.py`, which `tests/test_exact_posterior.py` runs | simulated |
+| What does the solve of a curvature cost on a card, in seconds and in memory? | `card_curvature.py` | simulated (`card_sweeps.py`) |
 | Where did a run spend its time? | `profile_log.py`, `round_timeline.py` | the run's progress log |
 
 ## Results
