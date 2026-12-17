@@ -6,12 +6,12 @@ from sv_pgs import band_solve, fit_model, full_data_fit
 from sv_pgs.artifact import predict
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.full_data_fit import MemberSplit, _FullDataMeanField, _times
+from sv_pgs.full_data_fit import MemberSplit, _FullDataMeanField, _GramMeanField, _times
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
 from tests.stores import made_up_trait, trait_request, write_store
 
-real, solved_plainly, solve_plainly, mixture_plainly = band_solve.inverse_form, _FullDataMeanField._solved, _FullDataMeanField._solve_models, full_data_fit._mode_mixture
+real, solved_plainly, mixture_plainly = band_solve.inverse_form, _FullDataMeanField._solved, full_data_fit._mode_mixture
 seen, now = [], dict(modes=False, tight=False, inside=False, measure=True, tol=1.0)
 
 
@@ -52,23 +52,25 @@ def solved(self, hyperparameters, solving):
         state, passes, last, draws, need, calls = self._state(model), self.model_passes.copy(), self._last_pass.copy(), self.draw_count, self._cold_need.copy(), self._cold_calls.copy()
         global tol; tol = 0.5 / draws; known = self.sites[model] is not None
         end, stated = float(self.elbo[model]), (float(self.mean_move[model]) / 2 + float(self.noise_gain[model])) / tol
-        try: left, _step, products, _down, least = check(self, not known)
+        try: left, _step, products, _down, least = (np.nan, None, 0, 0, np.nan) if isinstance(self, _GramMeanField) else check(self, not known)
         except Exception as error: left, products, least = np.nan, 0, np.nan; seen.append(("note", f"{type(error).__name__}: {error}"[:150]))
         def predictor(): return np.asarray(_times(self.gaussian.source, self._group_values(self.mean[:, model])[:, None]))[:, 0]
         before = predictor(); self._last_pass[:], self.draw_count, now["inside"] = 10**9, draws * 100_000, True
-        try: (refusal,) = solve_plainly(self, [model], list(hyperparameters), [None])
+        try: (refusal,) = self._solve_models([model], list(hyperparameters), [None])
         finally: now["inside"] = False
         sweeps = int(self.model_passes[model] - passes[model]); top = float(self.elbo[model]); move = predictor() - before
         self._swept = None; self._restore_state(state, model); self.model_passes[:], self._last_pass[:], self.draw_count, self._cold_need[:], self._cold_calls[:] = passes, last, draws, need, calls
-        seen.append(("mode" if now["modes"] else "search", (top - end) / tol, stated, left / tol, products, least, sweeps, float(np.std(move) / max(np.std(before), 1e-300)), refusal is not None))
+        seen.append((("mode" if now["modes"] else "search") + (", gram" if isinstance(self, _GramMeanField) else ""), (top - end) / tol, stated, left / tol, products, least, sweeps, float(np.std(move) / max(np.std(before), 1e-300)), refusal is not None))
     return done
 
 
-def solve_models(self, models, hyperparameters, budgets):
-    if not (now["modes"] and now["tight"]) or now["inside"]: return solve_plainly(self, models, hyperparameters, budgets)
-    draws, self.draw_count = self.draw_count, self.draw_count * 100
-    try: return solve_plainly(self, models, hyperparameters, budgets)
-    finally: self.draw_count = draws
+def tighter(plainly):
+    def solve_models(self, models, hyperparameters, budgets):
+        if not (now["modes"] and now["tight"]) or now["inside"]: return plainly(self, models, hyperparameters, budgets)
+        draws, self.draw_count, now["inside"] = self.draw_count, self.draw_count * 100, True
+        try: return plainly(self, models, hyperparameters, budgets)
+        finally: self.draw_count, now["inside"] = draws, False
+    return solve_models
 
 
 def mode_mixture(*arguments, **named):
@@ -79,7 +81,8 @@ def mode_mixture(*arguments, **named):
 
 def measure(root, cohorts, minutes):
     people, records, stop, out = 2500, 3000, time.time() + 60 * minutes, []
-    _FullDataMeanField._solved, _FullDataMeanField._solve_models, full_data_fit._mode_mixture = solved, solve_models, mode_mixture
+    _FullDataMeanField._solved, full_data_fit._mode_mixture = solved, mode_mixture
+    for kind in (_FullDataMeanField, _GramMeanField): kind._solve_models = tighter(kind._solve_models)
     for cohort in cohorts:
         generator = np.random.default_rng(300 + cohort); codes = mosaic_codes(generator, people, records); place = root / str(cohort)
         write_store(place / "store", [{"chr21": np.rint(codes / 127.0 * 1000.0).astype(np.int64)}])
