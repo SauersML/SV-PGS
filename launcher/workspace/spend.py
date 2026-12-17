@@ -20,7 +20,7 @@ import re
 import subprocess
 
 PRICES_SOURCE = (
-    "us-central1 list prices of Cyclenerd's google-cloud-pricing-cost-calculator pricing.yml (generated 2026-10-15), "
+    "us-central1 list prices of Cyclenerd's google-cloud-pricing-cost-calculator pricing.yml (generated 2026-12-17), "
     "a copy of Google's Cloud Billing catalog, which the workspace cannot read"
 )
 MACHINE_USD_PER_HOUR = {
@@ -29,26 +29,29 @@ MACHINE_USD_PER_HOUR = {
     "a2-highgpu-2g": (7.34677, 4.40802),
     "a2-highgpu-4g": (14.69354, 8.81604),
     "a2-highgpu-8g": (29.38708, 17.63208),
-    "a2-ultragpu-1g": (5.068798, 3.038823),
-    "a2-ultragpu-2g": (10.137596, 6.077646),
-    "n2d-standard-8": (0.337968, 0.163504),
-    "n2d-standard-16": (0.675936, 0.327008),
-    "n2d-standard-32": (1.351872, 0.654016),
-    "n2d-standard-48": (2.027808, 0.981024),
-    "n2d-standard-64": (2.703744, 1.308032),
-    "n2d-standard-80": (3.37968, 1.63504),
-    "n2d-standard-96": (4.055616, 1.962048),
-    "n2d-standard-128": (5.407488, 2.616064),
-    "n2d-standard-224": (9.463104, 4.578112),
-    "n2d-highmem-8": (0.45592, 0.220528),
-    "n2d-highmem-16": (0.91184, 0.441056),
-    "n2d-highmem-32": (1.82368, 0.882112),
-    "n2d-highmem-48": (2.73552, 1.323168),
-    "n2d-highmem-64": (3.64736, 1.764224),
-    "n2d-highmem-80": (4.5592, 2.20528),
-    "n2d-highmem-96": (5.47104, 2.646336),
+    "a2-ultragpu-1g": (5.068798, 3.041135),
+    "a2-ultragpu-2g": (10.137596, 6.08227),
+    "n2d-standard-8": (0.337968, 0.178432),
+    "n2d-standard-16": (0.675936, 0.356864),
+    "n2d-standard-32": (1.351872, 0.713728),
+    "n2d-standard-48": (2.027808, 1.070592),
+    "n2d-standard-64": (2.703744, 1.427456),
+    "n2d-standard-80": (3.37968, 1.78432),
+    "n2d-standard-96": (4.055616, 2.141184),
+    "n2d-standard-128": (5.407488, 2.854912),
+    "n2d-standard-224": (9.463104, 4.996096),
+    "n2d-highmem-8": (0.45592, 0.240704),
+    "n2d-highmem-16": (0.91184, 0.481408),
+    "n2d-highmem-32": (1.82368, 0.962816),
+    "n2d-highmem-48": (2.73552, 1.444224),
+    "n2d-highmem-64": (3.64736, 1.925632),
+    "n2d-highmem-80": (4.5592, 2.40704),
+    "n2d-highmem-96": (5.47104, 2.888448),
+    "c3d-highmem-30": (1.83705, 0.46344),
+    "c3d-highmem-60": (3.6741, 0.92688),
+    "c3d-highmem-90": (5.51115, 1.39032),
 }
-"""The machine shapes the study runs (A2 for fits; N2D for the store fan-out, measurement and LDpred2), from PRICES_SOURCE."""
+"""The machine shapes the study runs (A2, N2D and C3D for fits; N2D for the store fan-out, measurement and LDpred2), from PRICES_SOURCE."""
 DISK_USD_PER_GIB_MONTH = {
     # disk type: (with a STANDARD VM, with a SPOT VM)
     "pd-standard": (0.04, 0.04),

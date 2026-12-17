@@ -15,7 +15,6 @@ NDArray: TypeAlias = npt.NDArray[Any]
 
 F32Array: TypeAlias = npt.NDArray[np.float32]
 F64Array: TypeAlias = npt.NDArray[np.float64]
-I32Array: TypeAlias = npt.NDArray[np.int32]
 I64Array: TypeAlias = npt.NDArray[np.int64]
 U8Array: TypeAlias = npt.NDArray[np.uint8]
 U16Array: TypeAlias = npt.NDArray[np.uint16]

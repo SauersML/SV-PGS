@@ -9,27 +9,60 @@
 // out is at most (d / 2)^4 / 24 times a fifth cumulant of numbers in (0, 1): 3e-6 at |d| = .3, 4e-4 at |d| = 1.
 struct Law { float at, share, second, third, fourth, log_normalizer; };  // the law at a = ``at``: c1 to c4 and log Z
 
-// One walk over the nodes, about 25 operations each. ``odds`` is u P > 0; the top node has the largest share.
-__device__ __forceinline__ Law law_at(const float a, const float odds, const float* density, const float* node_exp, const int nodes)
+// The exponent of the top node, which has the largest share.
+__device__ __forceinline__ float peak_at(const float a, const float odds, const float* node_exp, const int nodes)
 {
-    const float top = odds * node_exp[nodes - 1], peak = 0.5f * a * (top / (1.0f + top));
+    const float top = odds * node_exp[nodes - 1];
+    return 0.5f * a * (top / (1.0f + top));
+}
+
+// A walk over every ``apart``-th node from ``from`` on, about 25 operations each: the sums of the weights times the shares' powers 0 to 4.
+__device__ __forceinline__ void walk(
+    const float a, const float odds, const float peak, const float* density, const float* node_exp, const int nodes, const int from, const int apart, float* const sums)
+{
     float total = 0.0f, one = 0.0f, two = 0.0f, three = 0.0f, four = 0.0f;
-    for (int k = 0; k < nodes; ++k) {
+    for (int k = from; k < nodes; k += apart) {
         const float ratio = odds * node_exp[k], root = rsqrtf(1.0f + ratio), share = ratio * root * root;
         const float weight = density[k] * root * expf(0.5f * a * share - peak);
         const float first = weight * share, second = first * share, third = second * share;
         total += weight; one += first; two += second; three += third; four += third * share;
     }
-    const float inverse = 1.0f / total;
-    one *= inverse; two *= inverse; three *= inverse; four *= inverse;
+    sums[0] = total; sums[1] = one; sums[2] = two; sums[3] = three; sums[4] = four;
+}
+
+__device__ __forceinline__ Law law_of(const float a, const float peak, const float* const sums)
+{
+    const float inverse = 1.0f / sums[0], one = sums[1] * inverse, two = sums[2] * inverse, three = sums[3] * inverse, four = sums[4] * inverse;
     Law law;
     law.at = a;
     law.share = one;
     law.second = two - one * one;
     law.third = three - one * (3.0f * two - 2.0f * one * one);
     law.fourth = four - 4.0f * one * three - 3.0f * two * two + 12.0f * one * one * two - 6.0f * one * one * one * one;
-    law.log_normalizer = logf(total) + peak;
+    law.log_normalizer = logf(sums[0]) + peak;
     return law;
+}
+
+// The law at a by one thread. ``odds`` is u P > 0.
+__device__ __forceinline__ Law law_at(const float a, const float odds, const float* density, const float* node_exp, const int nodes)
+{
+    const float peak = peak_at(a, odds, node_exp, nodes);
+    float sums[5];
+    walk(a, odds, peak, density, node_exp, nodes, 0, 1, sums);
+    return law_of(a, peak, sums);
+}
+
+// The same by a whole warp, the same bits in each lane: the others would only wait for the one.
+__device__ __forceinline__ Law law_by_warp(const float a, const float odds, const float* density, const float* node_exp, const int nodes)
+{
+    const float peak = peak_at(a, odds, node_exp, nodes);
+    float sums[5];
+    walk(a, odds, peak, density, node_exp, nodes, threadIdx.x % 32, 32, sums);
+    #pragma unroll
+    for (int apart = 16; apart > 0; apart /= 2)
+        #pragma unroll
+        for (int i = 0; i < 5; ++i) sums[i] += __shfl_xor_sync(0xFFFFFFFFu, sums[i], apart);
+    return law_of(a, peak, sums);
 }
 
 // E[s] and Var[s] at an a near the law's own: ten operations.

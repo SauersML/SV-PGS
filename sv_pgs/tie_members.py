@@ -18,27 +18,32 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from sv_pgs._typing import F64Array, I64Array
-from sv_pgs.data import TieMap
+from sv_pgs._typing import F64Array, I64Array, NDArray
 from sv_pgs.host_kernels import cross, row_sums
 
 
 @dataclass(frozen=True)
 class TieGroups:
     """``group[j]`` is member j's reduced column and ``sign[j]`` its sign (+1 a copy, -1 a negated copy), over the
-    active rows in their order; ``group_count`` reduced columns."""
+    active rows in their order; ``kept[g]`` is the member whose codes stand for column g."""
 
+    kept: I64Array
     group: I64Array
     sign: F64Array
-    group_count: int
 
     @classmethod
-    def from_tie_map(cls, tie_map: TieMap) -> TieGroups:
-        group = np.asarray(tie_map.original_to_reduced, dtype=np.int64)
-        if np.any(group < 0):
-            raise ValueError("every member must be active: the tie map covers the active rows")
-        sign = np.asarray(tie_map.signs, dtype=np.float64)
-        return cls(group=group, sign=sign, group_count=int(np.asarray(tie_map.kept_indices).shape[0]))
+    def of_representatives(cls, representative: I64Array, sign: NDArray) -> TieGroups:
+        """The groups of members that each name the one that stands for them, itself where it is that one, and their sign to it.
+        Linear, in NumPy: a genome has nearly one group for every member."""
+        stands = representative == np.arange(representative.shape[0])
+        if np.any(representative < 0) or not np.all(stands[representative]):
+            raise ValueError("every member needs a representative that represents itself (its group's own member)")
+        column = np.cumsum(stands, dtype=np.int64) - 1
+        return cls(kept=np.flatnonzero(stands), group=column[representative], sign=np.asarray(sign, dtype=np.float64))
+
+    @property
+    def group_count(self) -> int:
+        return int(self.kept.shape[0])
 
     @property
     def member_count(self) -> int:

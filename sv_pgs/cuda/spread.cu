@@ -46,9 +46,9 @@ extern "C" __global__ void gather(
     spread[((long long)first + blockIdx.y) * people + person] += found;
 }
 
-// moments [disease][COVARIATES][COVARIATES] = A + sum of v b b' over all records; the threads share out the lower triangle's entries.
+// moments [disease][COVARIATES][COVARIATES], A at first, += sum of v b b' over these records; the threads share out the lower triangle's entries.
 extern "C" __global__ void moments(
-    const double* const variance, const float* const regressions, const double* const inverses, const int records, const int diseases, double* const out)
+    const double* const variance, const float* const regressions, const int records, const int diseases, double* const out)
 {
     const int disease = blockIdx.x;
     const long long start = (long long)disease * COVARIATES * COVARIATES;
@@ -60,7 +60,7 @@ extern "C" __global__ void moments(
             const long long at = (long long)record * diseases + disease;
             sum += variance[at] * (double)regressions[at * COVARIATES + row] * (double)regressions[at * COVARIATES + column];
         }
-        out[start + row * COVARIATES + column] = out[start + column * COVARIATES + row] = inverses[start + row * COVARIATES + column] + sum;
+        out[start + row * COVARIATES + column] = out[start + column * COVARIATES + row] = out[start + row * COVARIATES + column] + sum;
     }
 }
 

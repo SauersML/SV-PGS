@@ -5,10 +5,10 @@ import pytest
 from scipy.interpolate import BSpline
 from scipy.integrate import quad
 
-from sv_pgs.annotation_design import FREQUENCY, annotation_design, frequency_annotation, smooth_shift_record, spline_basis
+from sv_pgs.annotation_design import FREQUENCY, annotation_design, frequency_annotation, smooth_shift_record, spline_basis, structural_records
 from sv_pgs.memory_broker import HOST_PIECE_BYTES
 from sv_pgs.scale_mixture_ep import (
-    Cavity, _sum_to_zero_basis, _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, fit_hyperparameters,
+    Cavity, _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, fit_hyperparameters,
     hyper_step, initial_hyperparameters, scale_mixture_prior, without_annotations,
 )
 from tests.oracles import INDEPENDENT_EFFECTS, normal_means_point
@@ -232,9 +232,7 @@ def test_the_level_basis_is_orthonormal_sums_to_zero_and_gathers_rows() -> None:
         basis = _sum_to_zero_rows(np.arange(size), size)
         np.testing.assert_allclose(basis.T @ basis, np.eye(size - 1), atol=1e-14)
         np.testing.assert_allclose(basis.sum(axis=0), 0.0, atol=1e-14)
-        # the same column space as the lattice's decomposed basis: the vectors that sum to zero
-        lattice = _sum_to_zero_basis(size)
-        np.testing.assert_allclose(basis @ basis.T, lattice @ lattice.T, atol=1e-13)
+        np.testing.assert_allclose(basis @ basis.T, np.eye(size) - 1.0 / size, atol=1e-13)  # all of them
         rows = np.array([size - 1, 0, size // 2])
         np.testing.assert_array_equal(_sum_to_zero_rows(rows, size), basis[rows])
 
@@ -394,3 +392,10 @@ def test_the_fit_log_records_each_class_length_curve_by_decade() -> None:
     rows = (classes == 1) & np.isfinite(unknown)
     parts = dict(part.split(" [") for part in smooth_shift_record(prior.scale_design, prior.annotation_groups, theta, "sv_length", classes, unknown, _LABELS).split("; "))
     assert parts["deletion"] == ", ".join(f"1e{value}: {shift[rows & (decade == value)].mean():+.3g}" for value in np.unique(decade[rows])) + "]"
+
+
+def test_structural_records_are_long_or_symbolic_and_never_repeats() -> None:
+    labels, index = ["snv", "deletion", "str_vntr_repeat", "inversion", "copy_number"], np.array([0, 1, 1, 2, 3, 4, 4])
+    lengths = np.array([1.0, 49.0, 50.0, 400.0, np.nan, 40.0, 5_000.0])
+    assert structural_records(labels, index, lengths).tolist() == [False, False, True, False, True, False, True]
+    assert structural_records(labels, index, None).tolist() == [False, False, False, False, True, True, True]
