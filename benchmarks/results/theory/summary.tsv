@@ -787,6 +787,156 @@ sv_10_often	0.05	EUR	10000	10000	9 to 13	one_density	all	SAS	sv_share	5		0.46281
 sv_10_often	0.05	EUR	10000	10000	9 to 13	one_density	all	AFR_admixed	r2 per sv_share, over Europeans	5		0.46433	0.19056	-0.064752	0.99341	by hand	no fit	1.2	0.9	1.6			not decided
 sv_10_often	0.05	EUR	10000	10000	9 to 13	one_density	all	AFR_admixed	r2 per sv_share, over Europeans	5		0.46433	0.19056	-0.064752	0.99341	simulated trees	no fit	1.8642	1.6	2.4			wrong
 sv_10_often	0.05	EUR	10000	10000	9 to 13	one_density	all	AFR_admixed	r2 per sv_share, less Europeans	5		-0.16636	0.080314	-0.38935	0.056625								
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	all	r2 per sv_share	16		0.040846	0.01983										
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	all	r2, without SVs	16		0.24344	0.016061										
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	all	sv_share	16		0.13848	0.018194										
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EUR	r2 per sv_share	16		0.052353	0.02489			all neighbours, other weights counted, from other traits	no fit	0.083891			-0.031538	0.045304	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EUR	r2 per sv_share	16		0.052353	0.02489			background, from other traits	no fit	0.1546			-0.10225	0.062047	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EUR	r2 per sv_share	16		0.052353	0.02489			all neighbours, other weights counted	no fit	0.058334			-0.005981	0.015652	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EUR	r2 per sv_share	16		0.052353	0.02489			background	no fit	0.21222			-0.15987	0.039893	wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EUR	r2, without SVs	16		0.38706	0.020057			all neighbours, other weights counted, from other traits	no fit	0.2023			0.18476	0.024331	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EUR	r2, without SVs	16		0.38706	0.020057			background, from other traits	no fit	0.38376			0.0033013	0.024186	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EUR	r2, without SVs	16		0.38706	0.020057			all neighbours, other weights counted	no fit	0.21503			0.17203	0.014369	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EUR	r2, without SVs	16		0.38706	0.020057			background	no fit	0.39856			-0.011496	0.011271	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EUR	sv_share	16		0.11549	0.019999			all neighbours, other weights counted, from other traits	no fit	0.10661			0.0088794	0.025739	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EUR	sv_share	16		0.11549	0.019999			background, from other traits	no fit	0.10661			0.0088794	0.025739	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EUR	sv_share	16		0.11549	0.019999			all neighbours, other weights counted	no fit	0.11506			0.00042994	0.0017047	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EUR	sv_share	16		0.11549	0.019999			background	no fit	0.11506			0.00042994	0.0017047	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	r2 per sv_share	16		0.037215	0.017518			all neighbours, other weights counted, from other traits	no fit	0.021914			0.015301	0.01927	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	r2 per sv_share	16		0.037215	0.017518			background, from other traits	no fit	0.050287			-0.013072	0.034334	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	r2 per sv_share	16		0.037215	0.017518			all neighbours, other weights counted	no fit	0.047462			-0.010247	0.012579	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	r2 per sv_share	16		0.037215	0.017518			background	no fit	0.1194			-0.082181	0.023223	wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	r2, without SVs	16		0.14258	0.01337			all neighbours, other weights counted, from other traits	no fit	0.076347			0.066234	0.015404	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	r2, without SVs	16		0.14258	0.01337			background, from other traits	no fit	0.12728			0.015301	0.015225	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	r2, without SVs	16		0.14258	0.01337			all neighbours, other weights counted	no fit	0.084045			0.058537	0.0096631	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	r2, without SVs	16		0.14258	0.01337			background	no fit	0.13737			0.0052086	0.0070269	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	sv_share	16		0.16107	0.021881			all neighbours, other weights counted, from other traits	no fit	0.16008			0.00098562	0.030939	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	sv_share	16		0.16107	0.021881			background, from other traits	no fit	0.16008			0.00098562	0.030939	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	sv_share	16		0.16107	0.021881			all neighbours, other weights counted	no fit	0.15987			0.0011989	0.0024768	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	sv_share	16		0.16107	0.021881			background	no fit	0.15987			0.0011989	0.0024768	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AMR_admixed	r2 per sv_share	16		0.056869	0.032024			all neighbours, other weights counted, from other traits	no fit	0.047141			0.0097283	0.035894	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AMR_admixed	r2 per sv_share	16		0.056869	0.032024			background, from other traits	no fit	0.10638			-0.049511	0.056342	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AMR_admixed	r2 per sv_share	16		0.056869	0.032024			all neighbours, other weights counted	no fit	0.062859			-0.0059898	0.023132	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AMR_admixed	r2 per sv_share	16		0.056869	0.032024			background	no fit	0.19517			-0.1383	0.03247	wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AMR_admixed	r2, without SVs	16		0.30004	0.019848			all neighbours, other weights counted, from other traits	no fit	0.1641			0.13594	0.02352	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AMR_admixed	r2, without SVs	16		0.30004	0.019848			background, from other traits	no fit	0.29768			0.002363	0.022464	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AMR_admixed	r2, without SVs	16		0.30004	0.019848			all neighbours, other weights counted	no fit	0.17202			0.12803	0.013833	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AMR_admixed	r2, without SVs	16		0.30004	0.019848			background	no fit	0.30623			-0.0061833	0.0094834	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AMR_admixed	sv_share	16		0.12488	0.017432			all neighbours, other weights counted, from other traits	no fit	0.11942			0.0054607	0.023077	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AMR_admixed	sv_share	16		0.12488	0.017432			background, from other traits	no fit	0.11942			0.0054607	0.023077	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AMR_admixed	sv_share	16		0.12488	0.017432			all neighbours, other weights counted	no fit	0.1229			0.0019818	0.0016627	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AMR_admixed	sv_share	16		0.12488	0.017432			background	no fit	0.1229			0.0019818	0.0016627	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EAS	r2 per sv_share	16		0.034126	0.025783			all neighbours, other weights counted, from other traits	no fit	0.033008			0.0011178	0.028725	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EAS	r2 per sv_share	16		0.034126	0.025783			background, from other traits	no fit	0.037737			-0.0036112	0.029287	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EAS	r2 per sv_share	16		0.034126	0.025783			all neighbours, other weights counted	no fit	0.030463			0.0036626	0.01825	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EAS	r2 per sv_share	16		0.034126	0.025783			background	no fit	0.14734			-0.11321	0.03342	wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EAS	r2, without SVs	16		0.25677	0.017792			all neighbours, other weights counted, from other traits	no fit	0.11773			0.13904	0.020207	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EAS	r2, without SVs	16		0.25677	0.017792			background, from other traits	no fit	0.21746			0.039309	0.021785	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EAS	r2, without SVs	16		0.25677	0.017792			all neighbours, other weights counted	no fit	0.13997			0.1168	0.015907	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EAS	r2, without SVs	16		0.25677	0.017792			background	no fit	0.24952			0.00725	0.010737	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EAS	sv_share	16		0.12811	0.020935			all neighbours, other weights counted, from other traits	no fit	0.12372			0.0043904	0.028927	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EAS	sv_share	16		0.12811	0.020935			background, from other traits	no fit	0.12372			0.0043904	0.028927	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EAS	sv_share	16		0.12811	0.020935			all neighbours, other weights counted	no fit	0.12471			0.0034007	0.0038471	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	EAS	sv_share	16		0.12811	0.020935			background	no fit	0.12471			0.0034007	0.0038471	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	SAS	r2 per sv_share	16		0.032802	0.016093			all neighbours, other weights counted, from other traits	no fit	0.050178			-0.017376	0.025896	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	SAS	r2 per sv_share	16		0.032802	0.016093			background, from other traits	no fit	0.10071			-0.067908	0.051367	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	SAS	r2 per sv_share	16		0.032802	0.016093			all neighbours, other weights counted	no fit	0.049804			-0.017002	0.010906	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	SAS	r2 per sv_share	16		0.032802	0.016093			background	no fit	0.18404			-0.15124	0.044231	wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	SAS	r2, without SVs	16		0.2785	0.01905			all neighbours, other weights counted, from other traits	no fit	0.14777			0.13073	0.022205	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	SAS	r2, without SVs	16		0.2785	0.01905			background, from other traits	no fit	0.27427			0.0042258	0.022934	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	SAS	r2, without SVs	16		0.2785	0.01905			all neighbours, other weights counted	no fit	0.15822			0.12027	0.013543	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	SAS	r2, without SVs	16		0.2785	0.01905			background	no fit	0.28445			-0.0059511	0.0098903	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	SAS	sv_share	16		0.12036	0.016584			all neighbours, other weights counted, from other traits	no fit	0.10755			0.01281	0.023458	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	SAS	sv_share	16		0.12036	0.016584			background, from other traits	no fit	0.10755			0.01281	0.023458	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	SAS	sv_share	16		0.12036	0.016584			all neighbours, other weights counted	no fit	0.11749			0.0028709	0.0024423	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	SAS	sv_share	16		0.12036	0.016584			background	no fit	0.11749			0.0028709	0.0024423	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	r2 per sv_share, over Europeans	16		0.71084	0.21681	0.24873	1.173								
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	all	AFR_admixed	r2 per sv_share, less Europeans	16		-0.015138	0.014221	-0.045449	0.015173								
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	all	r2 per sv_share	15	1	0.043988	0.021296										
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	all	r2, without SVs	15	1	0.24651	0.016854										
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	all	sv_share	15	1	0.13678	0.019365										
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EUR	r2 per sv_share	15	1	0.054229	0.025973			all neighbours, other weights counted, from other traits	no fit	0.083891			-0.029662	0.045908	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EUR	r2 per sv_share	15	1	0.054229	0.025973			background, from other traits	no fit	0.1546			-0.10037	0.062489	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EUR	r2 per sv_share	15	1	0.054229	0.025973			all neighbours, other weights counted	no fit	0.059481			-0.0052518	0.016281	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EUR	r2 per sv_share	15	1	0.054229	0.025973			background	no fit	0.21864			-0.16441	0.040464	wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EUR	r2, without SVs	15	1	0.38755	0.021436			all neighbours, other weights counted, from other traits	no fit	0.2023			0.18525	0.025479	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EUR	r2, without SVs	15	1	0.38755	0.021436			background, from other traits	no fit	0.38376			0.003786	0.025341	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EUR	r2, without SVs	15	1	0.38755	0.021436			all neighbours, other weights counted	no fit	0.21788			0.16967	0.015152	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EUR	r2, without SVs	15	1	0.38755	0.021436			background	no fit	0.3973			-0.009758	0.011905	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EUR	sv_share	15	1	0.11846	0.021143			all neighbours, other weights counted, from other traits	no fit	0.10661			0.011851	0.026638	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EUR	sv_share	15	1	0.11846	0.021143			background, from other traits	no fit	0.10661			0.011851	0.026638	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EUR	sv_share	15	1	0.11846	0.021143			all neighbours, other weights counted	no fit	0.11856			-0.0001036	0.0017308	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EUR	sv_share	15	1	0.11846	0.021143			background	no fit	0.11856			-0.0001036	0.0017308	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2 per sv_share	15	1	0.040401	0.018889			all neighbours, other weights counted, from other traits	no fit	0.021914			0.018487	0.020524	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2 per sv_share	15	1	0.040401	0.018889			background, from other traits	no fit	0.050287			-0.0098861	0.035053	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2 per sv_share	15	1	0.040401	0.018889			all neighbours, other weights counted	no fit	0.050825			-0.010424	0.013716	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2 per sv_share	15	1	0.040401	0.018889			background	no fit	0.12827			-0.087871	0.024067	wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2, without SVs	15	1	0.14627	0.013738			all neighbours, other weights counted, from other traits	no fit	0.076347			0.069926	0.015724	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2, without SVs	15	1	0.14627	0.013738			background, from other traits	no fit	0.12728			0.018993	0.015549	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2, without SVs	15	1	0.14627	0.013738			all neighbours, other weights counted	no fit	0.085884			0.060388	0.010139	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2, without SVs	15	1	0.14627	0.013738			background	no fit	0.14013			0.0061379	0.0074461	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	sv_share	15	1	0.158	0.023162			all neighbours, other weights counted, from other traits	no fit	0.16008			-0.0020753	0.031858	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	sv_share	15	1	0.158	0.023162			background, from other traits	no fit	0.16008			-0.0020753	0.031858	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	sv_share	15	1	0.158	0.023162			all neighbours, other weights counted	no fit	0.1582			-0.0001918	0.002191	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	sv_share	15	1	0.158	0.023162			background	no fit	0.1582			-0.0001918	0.002191	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2 per sv_share	15	1	0.059115	0.03338			all neighbours, other weights counted, from other traits	no fit	0.047141			0.011974	0.037108	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2 per sv_share	15	1	0.059115	0.03338			background, from other traits	no fit	0.10638			-0.047265	0.057123	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2 per sv_share	15	1	0.059115	0.03338			all neighbours, other weights counted	no fit	0.064864			-0.0057486	0.024144	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2 per sv_share	15	1	0.059115	0.03338			background	no fit	0.20236			-0.14324	0.032855	wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2, without SVs	15	1	0.30097	0.021196			all neighbours, other weights counted, from other traits	no fit	0.1641			0.13687	0.024668	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2, without SVs	15	1	0.30097	0.021196			background, from other traits	no fit	0.29768			0.0032925	0.023663	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2, without SVs	15	1	0.30097	0.021196			all neighbours, other weights counted	no fit	0.17433			0.12664	0.014713	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2, without SVs	15	1	0.30097	0.021196			background	no fit	0.30502			-0.0040508	0.0098786	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AMR_admixed	sv_share	15	1	0.12784	0.018365			all neighbours, other weights counted, from other traits	no fit	0.11942			0.0084205	0.023789	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AMR_admixed	sv_share	15	1	0.12784	0.018365			background, from other traits	no fit	0.11942			0.0084205	0.023789	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AMR_admixed	sv_share	15	1	0.12784	0.018365			all neighbours, other weights counted	no fit	0.12593			0.0019075	0.0017757	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AMR_admixed	sv_share	15	1	0.12784	0.018365			background	no fit	0.12593			0.0019075	0.0017757	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EAS	r2 per sv_share	15	1	0.037822	0.028564			all neighbours, other weights counted, from other traits	no fit	0.033008			0.0048141	0.031246	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EAS	r2 per sv_share	15	1	0.037822	0.028564			background, from other traits	no fit	0.037737			8.513e-05	0.031763	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EAS	r2 per sv_share	15	1	0.037822	0.028564			all neighbours, other weights counted	no fit	0.032592			0.00523	0.020375	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EAS	r2 per sv_share	15	1	0.037822	0.028564			background	no fit	0.16101			-0.12318	0.034715	wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EAS	r2, without SVs	15	1	0.26235	0.018059			all neighbours, other weights counted, from other traits	no fit	0.11773			0.14462	0.020443	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EAS	r2, without SVs	15	1	0.26235	0.018059			background, from other traits	no fit	0.21746			0.044895	0.022003	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EAS	r2, without SVs	15	1	0.26235	0.018059			all neighbours, other weights counted	no fit	0.14408			0.11827	0.016932	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EAS	r2, without SVs	15	1	0.26235	0.018059			background	no fit	0.25373			0.0086287	0.011384	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EAS	sv_share	15	1	0.12301	0.021708			all neighbours, other weights counted, from other traits	no fit	0.12372			-0.0007056	0.029491	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EAS	sv_share	15	1	0.12301	0.021708			background, from other traits	no fit	0.12372			-0.0007056	0.029491	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EAS	sv_share	15	1	0.12301	0.021708			all neighbours, other weights counted	no fit	0.1207			0.0023148	0.0039455	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	EAS	sv_share	15	1	0.12301	0.021708			background	no fit	0.1207			0.0023148	0.0039455	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	SAS	r2 per sv_share	15	1	0.036033	0.017645			all neighbours, other weights counted, from other traits	no fit	0.050178			-0.014145	0.026888	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	SAS	r2 per sv_share	15	1	0.036033	0.017645			background, from other traits	no fit	0.10071			-0.064677	0.051874	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	SAS	r2 per sv_share	15	1	0.036033	0.017645			all neighbours, other weights counted	no fit	0.052691			-0.016659	0.011961	right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	SAS	r2 per sv_share	15	1	0.036033	0.017645			background	no fit	0.19832			-0.16229	0.046012	wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	SAS	r2, without SVs	15	1	0.28356	0.019634			all neighbours, other weights counted, from other traits	no fit	0.14777			0.13579	0.022708	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	SAS	r2, without SVs	15	1	0.28356	0.019634			background, from other traits	no fit	0.27427			0.0092862	0.023421	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	SAS	r2, without SVs	15	1	0.28356	0.019634			all neighbours, other weights counted	no fit	0.16107			0.12249	0.014282	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	SAS	r2, without SVs	15	1	0.28356	0.019634			background	no fit	0.29018			-0.0066271	0.010548	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	SAS	sv_share	15	1	0.11617	0.017154			all neighbours, other weights counted, from other traits	no fit	0.10755			0.0086209	0.023864	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	SAS	sv_share	15	1	0.11617	0.017154			background, from other traits	no fit	0.10755			0.0086209	0.023864	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	SAS	sv_share	15	1	0.11617	0.017154			all neighbours, other weights counted	no fit	0.11506			0.0011143	0.001814	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	SAS	sv_share	15	1	0.11617	0.017154			background	no fit	0.11506			0.0011143	0.001814	
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2 per sv_share, over Europeans	15	1	0.74501	0.22502	0.26239	1.2276								
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2 per sv_share, less Europeans	15	1	-0.013828	0.014565	-0.045068	0.017412								
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	EUR	r2 per sv_share							all neighbours, other weights counted, from other traits	no fit	0.083891					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	EUR	r2 per sv_share							background, from other traits	no fit	0.1546					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	EUR	r2 per sv_share							all neighbours, other weights counted	no fit	0.058334					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	EUR	r2 per sv_share							background	no fit	0.21222					wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	AFR_admixed	r2 per sv_share							all neighbours, other weights counted, from other traits	no fit	0.021914					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	AFR_admixed	r2 per sv_share							background, from other traits	no fit	0.050287					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	AFR_admixed	r2 per sv_share							all neighbours, other weights counted	no fit	0.047462					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	AFR_admixed	r2 per sv_share							background	no fit	0.1194					wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	AMR_admixed	r2 per sv_share							all neighbours, other weights counted, from other traits	no fit	0.047141					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	AMR_admixed	r2 per sv_share							background, from other traits	no fit	0.10638					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	AMR_admixed	r2 per sv_share							all neighbours, other weights counted	no fit	0.062859					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	AMR_admixed	r2 per sv_share							background	no fit	0.19517					wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	EAS	r2 per sv_share							all neighbours, other weights counted, from other traits	no fit	0.033008					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	EAS	r2 per sv_share							background, from other traits	no fit	0.037737					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	EAS	r2 per sv_share							all neighbours, other weights counted	no fit	0.030463					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	EAS	r2 per sv_share							background	no fit	0.14734					wrong
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	SAS	r2 per sv_share							all neighbours, other weights counted, from other traits	no fit	0.050178					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	SAS	r2 per sv_share							background, from other traits	no fit	0.10071					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	SAS	r2 per sv_share							all neighbours, other weights counted	no fit	0.049804					right
+sv_10_often	0.05	EUR	10000	72508	200 to 215	one_density	both	SAS	r2 per sv_share							background	no fit	0.18404					wrong
 sv_10_often	0.05	EUR	10000	72508	200 to 215	oracle	all	all	r2 per sv_share	16		0.1246	0.049181										
 sv_10_often	0.05	EUR	10000	72508	200 to 215	oracle	all	all	r2, without SVs	16		0.27488	0.015999										
 sv_10_often	0.05	EUR	10000	72508	200 to 215	oracle	all	all	sv_share	16		0.13848	0.018194										
@@ -852,6 +1002,252 @@ sv_10_often	0.05	EUR	10000	72508	200 to 215	oracle	all	SAS	sv_share	16		0.12036	
 sv_10_often	0.05	EUR	10000	72508	200 to 215	oracle	all	SAS	sv_share	16		0.12036	0.016584			background	no fit	0.11749			0.0028709	0.0024423	
 sv_10_often	0.05	EUR	10000	72508	200 to 215	oracle	all	AFR_admixed	r2 per sv_share, over Europeans	16		0.63931	0.17117	0.27448	1.0041								
 sv_10_often	0.05	EUR	10000	72508	200 to 215	oracle	all	AFR_admixed	r2 per sv_share, less Europeans	16		-0.054376	0.038516	-0.13647	0.02772								
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	all	r2 per sv_share	16		0.026449	0.019266			all neighbours, other weights counted, from other traits	no fit	0.055082			-0.028633	0.026726	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	all	r2 per sv_share	16		0.026449	0.019266			background, from other traits	no fit	0.1559			-0.12945	0.048922	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	all	r2 per sv_share	16		0.026449	0.019266			all neighbours, other weights counted	no fit	0.080253			-0.053805	0.019212	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	all	r2 per sv_share	16		0.026449	0.019266			background	no fit	0.18118			-0.15474	0.033513	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	all	r2, without SVs	16		0.28796	0.018289			all neighbours, other weights counted, from other traits	no fit	0.15437			0.13359	0.02138	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	all	r2, without SVs	16		0.28796	0.018289			background, from other traits	no fit	0.28989			-0.00193	0.020814	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	all	r2, without SVs	16		0.28796	0.018289			all neighbours, other weights counted	no fit	0.16032			0.12764	0.01028	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	all	r2, without SVs	16		0.28796	0.018289			background	no fit	0.29506			-0.0070975	0.0094064	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	all	sv_share	16		0.13848	0.018194			all neighbours, other weights counted, from other traits	no fit	0.13478			0.0036957	0.024165	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	all	sv_share	16		0.13848	0.018194			background, from other traits	no fit	0.13478			0.0036957	0.024165	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	all	sv_share	16		0.13848	0.018194			all neighbours, other weights counted	no fit	0.13668			0.0017983	0.0017869	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	all	sv_share	16		0.13848	0.018194			background	no fit	0.13668			0.0017983	0.0017869	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EUR	r2 per sv_share	16		0.022351	0.023878			all neighbours, other weights counted, from other traits	no fit	0.044424			-0.022073	0.032691	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EUR	r2 per sv_share	16		0.022351	0.023878			background, from other traits	no fit	0.12765			-0.1053	0.062773	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EUR	r2 per sv_share	16		0.022351	0.023878			all neighbours, other weights counted	no fit	0.05858			-0.036229	0.022841	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EUR	r2 per sv_share	16		0.022351	0.023878			background	no fit	0.18302			-0.16067	0.044502	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EUR	r2, without SVs	16		0.34063	0.019945			all neighbours, other weights counted, from other traits	no fit	0.1747			0.16593	0.024397	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EUR	r2, without SVs	16		0.34063	0.019945			background, from other traits	no fit	0.32778			0.012849	0.023709	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EUR	r2, without SVs	16		0.34063	0.019945			all neighbours, other weights counted	no fit	0.18814			0.15249	0.012096	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EUR	r2, without SVs	16		0.34063	0.019945			background	no fit	0.33751			0.0031206	0.010518	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EUR	sv_share	16		0.11549	0.019999			all neighbours, other weights counted, from other traits	no fit	0.10661			0.0088794	0.025739	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EUR	sv_share	16		0.11549	0.019999			background, from other traits	no fit	0.10661			0.0088794	0.025739	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EUR	sv_share	16		0.11549	0.019999			all neighbours, other weights counted	no fit	0.11506			0.00042994	0.0017047	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EUR	sv_share	16		0.11549	0.019999			background	no fit	0.11506			0.00042994	0.0017047	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	r2 per sv_share	16		0.023426	0.015072			all neighbours, other weights counted, from other traits	no fit	0.060047			-0.036621	0.023841	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	r2 per sv_share	16		0.023426	0.015072			background, from other traits	no fit	0.18511			-0.16168	0.050451	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	r2 per sv_share	16		0.023426	0.015072			all neighbours, other weights counted	no fit	0.097698			-0.074272	0.020983	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	r2 per sv_share	16		0.023426	0.015072			background	no fit	0.17434			-0.15091	0.036869	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	r2, without SVs	16		0.22925	0.02103			all neighbours, other weights counted, from other traits	no fit	0.12972			0.099531	0.024846	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	r2, without SVs	16		0.22925	0.02103			background, from other traits	no fit	0.24305			-0.013799	0.023169	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	r2, without SVs	16		0.22925	0.02103			all neighbours, other weights counted	no fit	0.12911			0.10014	0.011591	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	r2, without SVs	16		0.22925	0.02103			background	no fit	0.2471			-0.017844	0.0091794	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	sv_share	16		0.16107	0.021881			all neighbours, other weights counted, from other traits	no fit	0.16008			0.00098562	0.030939	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	sv_share	16		0.16107	0.021881			background, from other traits	no fit	0.16008			0.00098562	0.030939	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	sv_share	16		0.16107	0.021881			all neighbours, other weights counted	no fit	0.15987			0.0011989	0.0024768	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	sv_share	16		0.16107	0.021881			background	no fit	0.15987			0.0011989	0.0024768	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AMR_admixed	r2 per sv_share	16		0.032286	0.01828			all neighbours, other weights counted, from other traits	no fit	0.042525			-0.010239	0.024245	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AMR_admixed	r2 per sv_share	16		0.032286	0.01828			background, from other traits	no fit	0.14672			-0.11443	0.056425	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AMR_admixed	r2 per sv_share	16		0.032286	0.01828			all neighbours, other weights counted	no fit	0.078874			-0.046588	0.025635	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AMR_admixed	r2 per sv_share	16		0.032286	0.01828			background	no fit	0.18478			-0.1525	0.035264	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AMR_admixed	r2, without SVs	16		0.30488	0.019981			all neighbours, other weights counted, from other traits	no fit	0.16548			0.1394	0.023829	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AMR_admixed	r2, without SVs	16		0.30488	0.019981			background, from other traits	no fit	0.31188			-0.0069975	0.023835	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AMR_admixed	r2, without SVs	16		0.30488	0.019981			all neighbours, other weights counted	no fit	0.17074			0.13414	0.011839	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AMR_admixed	r2, without SVs	16		0.30488	0.019981			background	no fit	0.30479			8.875e-05	0.0095133	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AMR_admixed	sv_share	16		0.12488	0.017432			all neighbours, other weights counted, from other traits	no fit	0.11942			0.0054607	0.023077	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AMR_admixed	sv_share	16		0.12488	0.017432			background, from other traits	no fit	0.11942			0.0054607	0.023077	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AMR_admixed	sv_share	16		0.12488	0.017432			all neighbours, other weights counted	no fit	0.1229			0.0019818	0.0016627	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AMR_admixed	sv_share	16		0.12488	0.017432			background	no fit	0.1229			0.0019818	0.0016627	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EAS	r2 per sv_share	16		0.030535	0.024955			all neighbours, other weights counted, from other traits	no fit	0.053797			-0.023262	0.034654	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EAS	r2 per sv_share	16		0.030535	0.024955			background, from other traits	no fit	0.095467			-0.064932	0.045718	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EAS	r2 per sv_share	16		0.030535	0.024955			all neighbours, other weights counted	no fit	0.064352			-0.033817	0.02461	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EAS	r2 per sv_share	16		0.030535	0.024955			background	no fit	0.19542			-0.16488	0.042922	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EAS	r2, without SVs	16		0.33505	0.021151			all neighbours, other weights counted, from other traits	no fit	0.164			0.17105	0.023372	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EAS	r2, without SVs	16		0.33505	0.021151			background, from other traits	no fit	0.30755			0.027501	0.025525	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EAS	r2, without SVs	16		0.33505	0.021151			all neighbours, other weights counted	no fit	0.18254			0.15251	0.016238	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EAS	r2, without SVs	16		0.33505	0.021151			background	no fit	0.33642			-0.0013713	0.011631	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EAS	sv_share	16		0.12811	0.020935			all neighbours, other weights counted, from other traits	no fit	0.12372			0.0043904	0.028927	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EAS	sv_share	16		0.12811	0.020935			background, from other traits	no fit	0.12372			0.0043904	0.028927	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EAS	sv_share	16		0.12811	0.020935			all neighbours, other weights counted	no fit	0.12471			0.0034007	0.0038471	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	EAS	sv_share	16		0.12811	0.020935			background	no fit	0.12471			0.0034007	0.0038471	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	SAS	r2 per sv_share	16		0.026104	0.022714			all neighbours, other weights counted, from other traits	no fit	0.05311			-0.027006	0.03334	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	SAS	r2 per sv_share	16		0.026104	0.022714			background, from other traits	no fit	0.12874			-0.10264	0.065452	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	SAS	r2 per sv_share	16		0.026104	0.022714			all neighbours, other weights counted	no fit	0.067977			-0.041873	0.025121	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	SAS	r2 per sv_share	16		0.026104	0.022714			background	no fit	0.17668			-0.15058	0.038135	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	SAS	r2, without SVs	16		0.30374	0.017256			all neighbours, other weights counted, from other traits	no fit	0.16209			0.14165	0.020736	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	SAS	r2, without SVs	16		0.30374	0.017256			background, from other traits	no fit	0.3233			-0.019556	0.022343	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	SAS	r2, without SVs	16		0.30374	0.017256			all neighbours, other weights counted	no fit	0.17054			0.13321	0.0103	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	SAS	r2, without SVs	16		0.30374	0.017256			background	no fit	0.30975			-0.0060056	0.009519	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	SAS	sv_share	16		0.12036	0.016584			all neighbours, other weights counted, from other traits	no fit	0.10755			0.01281	0.023458	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	SAS	sv_share	16		0.12036	0.016584			background, from other traits	no fit	0.10755			0.01281	0.023458	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	SAS	sv_share	16		0.12036	0.016584			all neighbours, other weights counted	no fit	0.11749			0.0028709	0.0024423	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	SAS	sv_share	16		0.12036	0.016584			background	no fit	0.11749			0.0028709	0.0024423	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	r2 per sv_share, over Europeans	16		1.0481	18.174	-37.688	39.784								
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	all	AFR_admixed	r2 per sv_share, less Europeans	16		0.0010755	0.015641	-0.032261	0.034412								
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	all	r2 per sv_share	13	3	0.027432	0.024021			all neighbours, other weights counted, from other traits	no fit	0.055082			-0.02765	0.030333	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	all	r2 per sv_share	13	3	0.027432	0.024021			background, from other traits	no fit	0.1559			-0.12847	0.050982	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	all	r2 per sv_share	13	3	0.027432	0.024021			all neighbours, other weights counted	no fit	0.067494			-0.040062	0.013905	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	all	r2 per sv_share	13	3	0.027432	0.024021			background	no fit	0.19377			-0.16634	0.038966	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	all	r2, without SVs	13	3	0.29613	0.021288			all neighbours, other weights counted, from other traits	no fit	0.15437			0.14176	0.023995	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	all	r2, without SVs	13	3	0.29613	0.021288			background, from other traits	no fit	0.28989			0.0062369	0.023492	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	all	r2, without SVs	13	3	0.29613	0.021288			all neighbours, other weights counted	no fit	0.16542			0.1307	0.011663	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	all	r2, without SVs	13	3	0.29613	0.021288			background	no fit	0.30275			-0.0066185	0.01095	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	all	sv_share	13	3	0.13768	0.019953			all neighbours, other weights counted, from other traits	no fit	0.13478			0.0029038	0.025515	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	all	sv_share	13	3	0.13768	0.019953			background, from other traits	no fit	0.13478			0.0029038	0.025515	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	all	sv_share	13	3	0.13768	0.019953			all neighbours, other weights counted	no fit	0.13755			0.00013708	0.0016665	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	all	sv_share	13	3	0.13768	0.019953			background	no fit	0.13755			0.00013708	0.0016665	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EUR	r2 per sv_share	13	3	0.024143	0.027785			all neighbours, other weights counted, from other traits	no fit	0.044424			-0.020281	0.035645	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EUR	r2 per sv_share	13	3	0.024143	0.027785			background, from other traits	no fit	0.12765			-0.10351	0.064361	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EUR	r2 per sv_share	13	3	0.024143	0.027785			all neighbours, other weights counted	no fit	0.041453			-0.01731	0.011846	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EUR	r2 per sv_share	13	3	0.024143	0.027785			background	no fit	0.19458			-0.17044	0.049712	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EUR	r2, without SVs	13	3	0.34445	0.023941			all neighbours, other weights counted, from other traits	no fit	0.1747			0.16975	0.02776	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EUR	r2, without SVs	13	3	0.34445	0.023941			background, from other traits	no fit	0.32778			0.016675	0.027157	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EUR	r2, without SVs	13	3	0.34445	0.023941			all neighbours, other weights counted	no fit	0.1964			0.14806	0.01302	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EUR	r2, without SVs	13	3	0.34445	0.023941			background	no fit	0.34053			0.0039269	0.012097	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EUR	sv_share	13	3	0.12302	0.02334			all neighbours, other weights counted, from other traits	no fit	0.10661			0.016408	0.028413	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EUR	sv_share	13	3	0.12302	0.02334			background, from other traits	no fit	0.10661			0.016408	0.028413	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EUR	sv_share	13	3	0.12302	0.02334			all neighbours, other weights counted	no fit	0.12326			-0.00023815	0.0019711	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EUR	sv_share	13	3	0.12302	0.02334			background	no fit	0.12326			-0.00023815	0.0019711	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2 per sv_share	13	3	0.022449	0.018981			all neighbours, other weights counted, from other traits	no fit	0.060047			-0.037598	0.026487	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2 per sv_share	13	3	0.022449	0.018981			background, from other traits	no fit	0.18511			-0.16266	0.051753	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2 per sv_share	13	3	0.022449	0.018981			all neighbours, other weights counted	no fit	0.089949			-0.067501	0.023446	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2 per sv_share	13	3	0.022449	0.018981			background	no fit	0.18109			-0.15865	0.037064	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2, without SVs	13	3	0.23795	0.024755			all neighbours, other weights counted, from other traits	no fit	0.12972			0.10823	0.028069	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2, without SVs	13	3	0.23795	0.024755			background, from other traits	no fit	0.24305			-0.0051023	0.026596	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2, without SVs	13	3	0.23795	0.024755			all neighbours, other weights counted	no fit	0.13125			0.1067	0.013102	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2, without SVs	13	3	0.23795	0.024755			background	no fit	0.25555			-0.017607	0.011031	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	sv_share	13	3	0.15598	0.021904			all neighbours, other weights counted, from other traits	no fit	0.16008			-0.0040993	0.030956	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	sv_share	13	3	0.15598	0.021904			background, from other traits	no fit	0.16008			-0.0040993	0.030956	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	sv_share	13	3	0.15598	0.021904			all neighbours, other weights counted	no fit	0.15775			-0.0017701	0.0020184	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	sv_share	13	3	0.15598	0.021904			background	no fit	0.15775			-0.0017701	0.0020184	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2 per sv_share	13	3	0.034546	0.02162			all neighbours, other weights counted, from other traits	no fit	0.042525			-0.0079793	0.026853	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2 per sv_share	13	3	0.034546	0.02162			background, from other traits	no fit	0.14672			-0.11217	0.057594	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2 per sv_share	13	3	0.034546	0.02162			all neighbours, other weights counted	no fit	0.059305			-0.024759	0.012955	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2 per sv_share	13	3	0.034546	0.02162			background	no fit	0.1923			-0.15775	0.04063	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2, without SVs	13	3	0.30869	0.023759			all neighbours, other weights counted, from other traits	no fit	0.16548			0.14321	0.027075	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2, without SVs	13	3	0.30869	0.023759			background, from other traits	no fit	0.31188			-0.0031938	0.02708	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2, without SVs	13	3	0.30869	0.023759			all neighbours, other weights counted	no fit	0.17745			0.13124	0.012625	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AMR_admixed	r2, without SVs	13	3	0.30869	0.023759			background	no fit	0.30669			0.0019938	0.011241	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AMR_admixed	sv_share	13	3	0.13142	0.019535			all neighbours, other weights counted, from other traits	no fit	0.11942			0.012	0.024703	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AMR_admixed	sv_share	13	3	0.13142	0.019535			background, from other traits	no fit	0.11942			0.012	0.024703	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AMR_admixed	sv_share	13	3	0.13142	0.019535			all neighbours, other weights counted	no fit	0.12968			0.0017358	0.0019482	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AMR_admixed	sv_share	13	3	0.13142	0.019535			background	no fit	0.12968			0.0017358	0.0019482	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EAS	r2 per sv_share	13	3	0.034706	0.032251			all neighbours, other weights counted, from other traits	no fit	0.053797			-0.019091	0.040228	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EAS	r2 per sv_share	13	3	0.034706	0.032251			background, from other traits	no fit	0.095467			-0.060761	0.050075	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EAS	r2 per sv_share	13	3	0.034706	0.032251			all neighbours, other weights counted	no fit	0.056483			-0.021777	0.026409	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EAS	r2 per sv_share	13	3	0.034706	0.032251			background	no fit	0.21388			-0.17917	0.048838	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EAS	r2, without SVs	13	3	0.34454	0.024201			all neighbours, other weights counted, from other traits	no fit	0.164			0.18054	0.026164	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EAS	r2, without SVs	13	3	0.34454	0.024201			background, from other traits	no fit	0.30755			0.036994	0.028105	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EAS	r2, without SVs	13	3	0.34454	0.024201			all neighbours, other weights counted	no fit	0.18843			0.15612	0.019789	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EAS	r2, without SVs	13	3	0.34454	0.024201			background	no fit	0.34618			-0.0016408	0.012937	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EAS	sv_share	13	3	0.12323	0.024403			all neighbours, other weights counted, from other traits	no fit	0.12372			-0.00048831	0.031528	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EAS	sv_share	13	3	0.12323	0.024403			background, from other traits	no fit	0.12372			-0.00048831	0.031528	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EAS	sv_share	13	3	0.12323	0.024403			all neighbours, other weights counted	no fit	0.12092			0.0023148	0.0045726	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	EAS	sv_share	13	3	0.12323	0.024403			background	no fit	0.12092			0.0023148	0.0045726	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	SAS	r2 per sv_share	13	3	0.027124	0.028323			all neighbours, other weights counted, from other traits	no fit	0.05311			-0.025986	0.037388	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	SAS	r2 per sv_share	13	3	0.027124	0.028323			background, from other traits	no fit	0.12874			-0.10162	0.067603	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	SAS	r2 per sv_share	13	3	0.027124	0.028323			all neighbours, other weights counted	no fit	0.046829			-0.019705	0.011298	right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	SAS	r2 per sv_share	13	3	0.027124	0.028323			background	no fit	0.19379			-0.16667	0.042615	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	SAS	r2, without SVs	13	3	0.3166	0.018548			all neighbours, other weights counted, from other traits	no fit	0.16209			0.15451	0.021823	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	SAS	r2, without SVs	13	3	0.3166	0.018548			background, from other traits	no fit	0.3233			-0.0067023	0.023355	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	SAS	r2, without SVs	13	3	0.3166	0.018548			all neighbours, other weights counted	no fit	0.17679			0.13981	0.010992	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	SAS	r2, without SVs	13	3	0.3166	0.018548			background	no fit	0.32333			-0.0067331	0.010752	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	SAS	sv_share	13	3	0.11948	0.018732			all neighbours, other weights counted, from other traits	no fit	0.10755			0.01193	0.025023	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	SAS	sv_share	13	3	0.11948	0.018732			background, from other traits	no fit	0.10755			0.01193	0.025023	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	SAS	sv_share	13	3	0.11948	0.018732			all neighbours, other weights counted	no fit	0.11862			0.00086015	0.0020951	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	SAS	sv_share	13	3	0.11948	0.018732			background	no fit	0.11862			0.00086015	0.0020951	
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2 per sv_share, over Europeans	13	3	0.92982	4.0803	-7.9604	9.82								
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	converged	AFR_admixed	r2 per sv_share, less Europeans	13	3	-0.0016943	0.017317	-0.039424	0.036036								
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	all	r2 per sv_share							all neighbours, other weights counted, from other traits	no fit	0.055082					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	all	r2 per sv_share							background, from other traits	no fit	0.1559					wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	all	r2 per sv_share							all neighbours, other weights counted	no fit	0.080253					not decided
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	all	r2 per sv_share							background	no fit	0.18118					wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	EUR	r2 per sv_share							all neighbours, other weights counted, from other traits	no fit	0.044424					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	EUR	r2 per sv_share							background, from other traits	no fit	0.12765					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	EUR	r2 per sv_share							all neighbours, other weights counted	no fit	0.05858					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	EUR	r2 per sv_share							background	no fit	0.18302					wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	AFR_admixed	r2 per sv_share							all neighbours, other weights counted, from other traits	no fit	0.060047					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	AFR_admixed	r2 per sv_share							background, from other traits	no fit	0.18511					wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	AFR_admixed	r2 per sv_share							all neighbours, other weights counted	no fit	0.097698					wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	AFR_admixed	r2 per sv_share							background	no fit	0.17434					wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	AMR_admixed	r2 per sv_share							all neighbours, other weights counted, from other traits	no fit	0.042525					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	AMR_admixed	r2 per sv_share							background, from other traits	no fit	0.14672					not decided
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	AMR_admixed	r2 per sv_share							all neighbours, other weights counted	no fit	0.078874					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	AMR_admixed	r2 per sv_share							background	no fit	0.18478					wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	EAS	r2 per sv_share							all neighbours, other weights counted, from other traits	no fit	0.053797					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	EAS	r2 per sv_share							background, from other traits	no fit	0.095467					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	EAS	r2 per sv_share							all neighbours, other weights counted	no fit	0.064352					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	EAS	r2 per sv_share							background	no fit	0.19542					wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	SAS	r2 per sv_share							all neighbours, other weights counted, from other traits	no fit	0.05311					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	SAS	r2 per sv_share							background, from other traits	no fit	0.12874					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	SAS	r2 per sv_share							all neighbours, other weights counted	no fit	0.067977					right
+sv_10_often	0.05	all	10000	72508	200 to 215	one_density	both	SAS	r2 per sv_share							background	no fit	0.17668					wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	all	r2 per sv_share	16		0.21443	0.033406			all neighbours, other weights counted, from other traits	no fit	0.18895			0.025483	0.041532	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	all	r2 per sv_share	16		0.21443	0.033406			background, from other traits	no fit	0.32407			-0.10964	0.056239	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	all	r2 per sv_share	16		0.21443	0.033406			all neighbours, other weights counted	no fit	0.2254			-0.010962	0.024316	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	all	r2 per sv_share	16		0.21443	0.033406			background	no fit	0.34194			-0.12751	0.031027	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	all	r2, without SVs	16		0.32815	0.017397			all neighbours, other weights counted, from other traits	no fit	0.15437			0.17378	0.020622	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	all	r2, without SVs	16		0.32815	0.017397			background, from other traits	no fit	0.28989			0.038258	0.020035	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	all	r2, without SVs	16		0.32815	0.017397			all neighbours, other weights counted	no fit	0.16032			0.16783	0.010023	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	all	r2, without SVs	16		0.32815	0.017397			background	no fit	0.29506			0.03309	0.0061256	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	all	sv_share	16		0.13848	0.018194			all neighbours, other weights counted, from other traits	no fit	0.13478			0.0036957	0.024165	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	all	sv_share	16		0.13848	0.018194			background, from other traits	no fit	0.13478			0.0036957	0.024165	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	all	sv_share	16		0.13848	0.018194			all neighbours, other weights counted	no fit	0.13668			0.0017983	0.0017869	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	all	sv_share	16		0.13848	0.018194			background	no fit	0.13668			0.0017983	0.0017869	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EUR	r2 per sv_share	16		0.17229	0.041087			all neighbours, other weights counted, from other traits	no fit	0.19101			-0.018721	0.062099	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EUR	r2 per sv_share	16		0.17229	0.041087			background, from other traits	no fit	0.26059			-0.088301	0.069838	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EUR	r2 per sv_share	16		0.17229	0.041087			all neighbours, other weights counted	no fit	0.19285			-0.020563	0.040119	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EUR	r2 per sv_share	16		0.17229	0.041087			background	no fit	0.32055			-0.14826	0.045882	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EUR	r2, without SVs	16		0.37566	0.019659			all neighbours, other weights counted, from other traits	no fit	0.1747			0.20096	0.024164	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EUR	r2, without SVs	16		0.37566	0.019659			background, from other traits	no fit	0.32778			0.047882	0.023469	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EUR	r2, without SVs	16		0.37566	0.019659			all neighbours, other weights counted	no fit	0.18814			0.18752	0.013181	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EUR	r2, without SVs	16		0.37566	0.019659			background	no fit	0.33751			0.038154	0.0076683	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EUR	sv_share	16		0.11549	0.019999			all neighbours, other weights counted, from other traits	no fit	0.10661			0.0088794	0.025739	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EUR	sv_share	16		0.11549	0.019999			background, from other traits	no fit	0.10661			0.0088794	0.025739	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EUR	sv_share	16		0.11549	0.019999			all neighbours, other weights counted	no fit	0.11506			0.00042994	0.0017047	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EUR	sv_share	16		0.11549	0.019999			background	no fit	0.11506			0.00042994	0.0017047	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	r2 per sv_share	16		0.21533	0.042673			all neighbours, other weights counted, from other traits	no fit	0.18772			0.027611	0.048629	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	r2 per sv_share	16		0.21533	0.042673			background, from other traits	no fit	0.37519			-0.15986	0.061579	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	r2 per sv_share	16		0.21533	0.042673			all neighbours, other weights counted	no fit	0.25124			-0.035907	0.035207	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	r2 per sv_share	16		0.21533	0.042673			background	no fit	0.31627			-0.10093	0.02843	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	r2, without SVs	16		0.27242	0.019285			all neighbours, other weights counted, from other traits	no fit	0.12972			0.1427	0.023387	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	r2, without SVs	16		0.27242	0.019285			background, from other traits	no fit	0.24305			0.029373	0.021596	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	r2, without SVs	16		0.27242	0.019285			all neighbours, other weights counted	no fit	0.12911			0.14332	0.010734	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	r2, without SVs	16		0.27242	0.019285			background	no fit	0.2471			0.025328	0.0058065	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	sv_share	16		0.16107	0.021881			all neighbours, other weights counted, from other traits	no fit	0.16008			0.00098562	0.030939	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	sv_share	16		0.16107	0.021881			background, from other traits	no fit	0.16008			0.00098562	0.030939	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	sv_share	16		0.16107	0.021881			all neighbours, other weights counted	no fit	0.15987			0.0011989	0.0024768	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	sv_share	16		0.16107	0.021881			background	no fit	0.15987			0.0011989	0.0024768	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AMR_admixed	r2 per sv_share	16		0.23083	0.038125			all neighbours, other weights counted, from other traits	no fit	0.1768			0.05403	0.047776	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AMR_admixed	r2 per sv_share	16		0.23083	0.038125			background, from other traits	no fit	0.30264			-0.07181	0.063983	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AMR_admixed	r2 per sv_share	16		0.23083	0.038125			all neighbours, other weights counted	no fit	0.22728			0.0035542	0.034224	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AMR_admixed	r2 per sv_share	16		0.23083	0.038125			background	no fit	0.36645			-0.13562	0.032254	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AMR_admixed	r2, without SVs	16		0.34048	0.019023			all neighbours, other weights counted, from other traits	no fit	0.16548			0.175	0.023032	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AMR_admixed	r2, without SVs	16		0.34048	0.019023			background, from other traits	no fit	0.31188			0.028601	0.023037	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AMR_admixed	r2, without SVs	16		0.34048	0.019023			all neighbours, other weights counted	no fit	0.17074			0.16974	0.011179	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AMR_admixed	r2, without SVs	16		0.34048	0.019023			background	no fit	0.30479			0.035687	0.0064376	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AMR_admixed	sv_share	16		0.12488	0.017432			all neighbours, other weights counted, from other traits	no fit	0.11942			0.0054607	0.023077	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AMR_admixed	sv_share	16		0.12488	0.017432			background, from other traits	no fit	0.11942			0.0054607	0.023077	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AMR_admixed	sv_share	16		0.12488	0.017432			all neighbours, other weights counted	no fit	0.1229			0.0019818	0.0016627	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AMR_admixed	sv_share	16		0.12488	0.017432			background	no fit	0.1229			0.0019818	0.0016627	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EAS	r2 per sv_share	16		0.21897	0.058555			all neighbours, other weights counted, from other traits	no fit	0.2057			0.013266	0.065539	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EAS	r2 per sv_share	16		0.21897	0.058555			background, from other traits	no fit	0.30115			-0.082184	0.086814	not decided
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EAS	r2 per sv_share	16		0.21897	0.058555			all neighbours, other weights counted	no fit	0.18872			0.03025	0.029757	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EAS	r2 per sv_share	16		0.21897	0.058555			background	no fit	0.37699			-0.15803	0.039514	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EAS	r2, without SVs	16		0.37615	0.019954			all neighbours, other weights counted, from other traits	no fit	0.164			0.21215	0.022295	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EAS	r2, without SVs	16		0.37615	0.019954			background, from other traits	no fit	0.30755			0.068599	0.024543	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EAS	r2, without SVs	16		0.37615	0.019954			all neighbours, other weights counted	no fit	0.18254			0.19361	0.014596	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EAS	r2, without SVs	16		0.37615	0.019954			background	no fit	0.33642			0.039727	0.0081899	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EAS	sv_share	16		0.12811	0.020935			all neighbours, other weights counted, from other traits	no fit	0.12372			0.0043904	0.028927	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EAS	sv_share	16		0.12811	0.020935			background, from other traits	no fit	0.12372			0.0043904	0.028927	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EAS	sv_share	16		0.12811	0.020935			all neighbours, other weights counted	no fit	0.12471			0.0034007	0.0038471	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	EAS	sv_share	16		0.12811	0.020935			background	no fit	0.12471			0.0034007	0.0038471	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	SAS	r2 per sv_share	16		0.24579	0.036318			all neighbours, other weights counted, from other traits	no fit	0.17059			0.075203	0.046576	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	SAS	r2 per sv_share	16		0.24579	0.036318			background, from other traits	no fit	0.23359			0.012203	0.083702	not decided
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	SAS	r2 per sv_share	16		0.24579	0.036318			all neighbours, other weights counted	no fit	0.2076			0.038198	0.032878	right
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	SAS	r2 per sv_share	16		0.24579	0.036318			background	no fit	0.37333			-0.12754	0.040493	wrong
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	SAS	r2, without SVs	16		0.34427	0.018771			all neighbours, other weights counted, from other traits	no fit	0.16209			0.18218	0.022013	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	SAS	r2, without SVs	16		0.34427	0.018771			background, from other traits	no fit	0.3233			0.020974	0.023533	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	SAS	r2, without SVs	16		0.34427	0.018771			all neighbours, other weights counted	no fit	0.17054			0.17374	0.011765	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	SAS	r2, without SVs	16		0.34427	0.018771			background	no fit	0.30975			0.034524	0.0066993	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	SAS	sv_share	16		0.12036	0.016584			all neighbours, other weights counted, from other traits	no fit	0.10755			0.01281	0.023458	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	SAS	sv_share	16		0.12036	0.016584			background, from other traits	no fit	0.10755			0.01281	0.023458	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	SAS	sv_share	16		0.12036	0.016584			all neighbours, other weights counted	no fit	0.11749			0.0028709	0.0024423	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	SAS	sv_share	16		0.12036	0.016584			background	no fit	0.11749			0.0028709	0.0024423	
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	r2 per sv_share, over Europeans	16		1.2498	0.34187	0.52115	1.9785								
+sv_10_often	0.05	all	10000	72508	200 to 215	oracle	all	AFR_admixed	r2 per sv_share, less Europeans	16		0.043043	0.048993	-0.061382	0.14747								
 sv_10_often	0.008	EUR	10000	72508	200 to 215	one_density	all	all	r2 per sv_share	16		0.0016708	0.00099217										
 sv_10_often	0.008	EUR	10000	72508	200 to 215	one_density	all	all	r2, without SVs	16		0.082786	0.011634										
 sv_10_often	0.008	EUR	10000	72508	200 to 215	one_density	all	all	sv_share	16		0.13848	0.018194										
