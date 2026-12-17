@@ -289,7 +289,7 @@ def by_the_package(draw: Draw, arm: str) -> dict:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         np.savez(Path(folder) / "truth.npz", phenotype=draw.trait, log_scale=draw.log_scale, nodes=draw.nodes, weights=draw.weights, class_index=draw.is_sv.astype(np.int64))
         cohort = arms.Cohort(
-            root=Path(folder), codes=(draw.dosage * CODES_PER_DOSAGE).astype(np.uint8), quality=np.ones(RECORDS), covariates=draw.covariates,
+            root=Path(folder), measurement="truth", codes=(draw.dosage * CODES_PER_DOSAGE).astype(np.uint8), quality=np.ones(RECORDS), covariates=draw.covariates,
             table={"class_names": kinds[draw.is_sv.astype(np.int64)], "class_index": draw.is_sv.astype(np.int64), "class_labels": np.array(["snv", "sv"])},
             variants={"pos": position, "ref_len": length, "alt_len": np.ones(RECORDS, dtype=np.int64), "cm": position / 1e6},
             training=np.arange(TRAINED), test=np.arange(TRAINED, TRAINED + SCORED),

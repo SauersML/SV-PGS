@@ -57,7 +57,10 @@ A second program, written independently and with its own draws, gives the same n
    between neighbours' effects are missing; single effects stay too narrow.
 5. So with strong LD `package` can look right by accident: a variance that is too small and a spread that is too wide cancel. That is why the score's
    error stands beside its coverage.
-6. For yes/no traits the same directions. For few large effects there is no closed form: the same directions, and less of them.
+6. For yes/no traits the same directions.
+7. For few large effects there is no closed form. In small exact examples the posterior's variance of a single effect was .39 to .81 of its real squared
+   error, and that of a person's score .72 to 1.35: too wide within one solution and too narrow between several, which can cancel. So 90% of the scores
+   held would not show that the posterior is right there; the single effects decide, `strongest` above all, and `true_prior` falls short of them too.
 
 ## How it will be judged
 
