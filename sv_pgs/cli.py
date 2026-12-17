@@ -13,7 +13,7 @@ from pathlib import Path
 from sv_pgs.artifact import write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.data import InputError
-from sv_pgs.fit_model import write_model
+from sv_pgs.fit_model import cohort_request, memory_report, write_model
 from sv_pgs.function_annotations import TABLES, annotate_store
 from sv_pgs.gpu_guard import is_cuda_error
 
@@ -29,6 +29,13 @@ def build_parser() -> argparse.ArgumentParser:
     fit_parser.add_argument("store", help="Dosage store directory.")
     fit_parser.add_argument("cohort", help="NPZ of the people, their covariates and targets, and the models (docs/formats.md).")
     fit_parser.add_argument("model", help="New fitted model directory; never overwritten.")
+
+    memory_parser = subparsers.add_parser(
+        "memory",
+        help="Say how much memory the fit of a cohort file takes, without fitting anything.",
+    )
+    memory_parser.add_argument("store", help="Dosage store directory.")
+    memory_parser.add_argument("cohort", help="NPZ of the people, their covariates and targets, and the models (docs/formats.md).")
 
     score_parser = subparsers.add_parser(
         "score",
@@ -90,11 +97,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
         print(f"sv-pgs {pkg_ver} commit {git_sha}")
         return 0
 
-    if args.command in ("fit", "score", "annotate"):
+    if args.command in ("fit", "memory", "score", "annotate"):
         try:
             if args.command == "annotate":
                 annotate_store(args.store, args.sites, args.tables, args.genes)
                 print("genes\t" + str(args.genes))
+            elif args.command == "memory":
+                budget = detect_compute_budget()
+                print(memory_report(cohort_request(args.store, args.cohort, Path(), budget), budget.host_bytes))
             elif args.command == "fit":
                 failed = write_model(args.store, args.cohort, args.model, detect_compute_budget())
                 print("model\t" + str(args.model))
