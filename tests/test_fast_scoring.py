@@ -133,7 +133,7 @@ def two_fold_models(codes: np.ndarray, random_generator: np.random.Generator, dr
                 trait_type=TraitType.QUANTITATIVE,
                 predictive_intercept_shift=0.0,
                 covariate_draws=np.repeat(np.array([0.3 * fold - 0.1, 0.5, -0.25])[:, None], draw_count, axis=1),
-                covariate_covariance=np.zeros((3, 3)),
+                covariate_spread=np.zeros((3, 3)),
             )
         )
     return models
@@ -234,7 +234,7 @@ def test_a_binary_model_without_posterior_draws_is_rejected():
             coefficients=np.zeros(2),
             posterior_draws=normal_law(np.zeros(2), np.ones(2), 0),
             covariate_draws=np.zeros((1, 0)),
-            covariate_covariance=np.zeros((1, 1)),
+            covariate_spread=np.zeros((1, 1)),
                 alpha=np.array([0.0]),
             trait_type=TraitType.BINARY,
             predictive_intercept_shift=0.0,
@@ -356,7 +356,7 @@ def test_a_product_mixture_law_scores_to_the_dense_reference_of_its_own_draws():
     law = ProductMixtureDraws(
         class_index=np.zeros(rows, dtype=np.int64), log_scale=np.full(rows, -4.0), omega=np.outer([40.0, 20.0], np.ones(rows)),
         log_density=np.log(np.full((1, 5), 0.2)), log_variance_grid=np.linspace(-4.0, 2.0, 5),
-        shift=random_generator.normal(size=(2, rows)), weights=np.array([0.5, 0.5]), key=(3, 4), draw_count=6,
+        shift=random_generator.normal(size=(2, rows)), weights=np.array([[0.5, 0.2], [0.5, 0.8]]), place=np.arange(rows) % 2, key=(3, 4), draw_count=6,
     )
     model = replace(base, posterior_draws=law, covariate_draws=np.repeat(base.alpha[:, None], 6, axis=1))
     plan = ScoringPlan.from_models([model])

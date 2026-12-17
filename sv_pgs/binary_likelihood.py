@@ -19,18 +19,23 @@ is not a bound, so L is evaluated at every solve and a step that lowers it is re
 solve has nothing before it to be compared with, so its sites are a bound (``BernoulliSites.start``).
 
 **The covariates** add k/2 log(2 pi) - 1/2 log pdet(C'WC), k their rank, to the projected Gaussian value
-(``covariate_evidence``). Labels that they separate make the posterior improper (``assert_no_separation``)."""
+(``covariate_evidence``).
+
+**The weak prior.** Beside the log likelihood each of the n training rows has -(eta_i - logit p)^2 / (2 n pi^2 / 3), p the labels' prevalence:
+the people's log odds spread about the prevalence's by the logistic law's own variance, a statement worth one observation in all. Every
+direction of alpha then has a proper posterior, also one along which the covariates separate the labels, as they do by chance where cases
+are few. It is a quadratic, so the sites hold it exactly, and no row's weight falls to zero."""
 
 from __future__ import annotations
 
 import hashlib
 import math
 from dataclasses import dataclass, field
-from typing import Any, Callable, NamedTuple, Sequence
+from typing import Any, Callable, NamedTuple
 
 import numpy as np
 from scipy import stats
-from scipy.optimize import brentq, linprog
+from scipy.optimize import brentq
 from scipy.special import expit, logit, ndtr
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
@@ -41,37 +46,12 @@ _EPSILON = float(np.finfo(np.float64).eps)
 _INVERSE_ROOT_TWO_PI = 1.0 / math.sqrt(2.0 * math.pi)
 
 
-class SeparatedLabels(ValueError):
-    """The covariates alone (quasi-)separate the labels, so the flat-prior posterior is improper."""
+class OneLabel(ValueError):
+    """A trait's training labels are all the same."""
 
 
-def assert_no_separation(covariates: F64Array, labels: F64Array) -> None:
-    """Raise ``SeparatedLabels`` if some direction a with C a != 0 has (2 y_i - 1) c_i'a >= 0 for every sample. A linear program
-    maximizes sum_i (2 y_i - 1) q_i'a over the unit box, Q an orthonormal basis of C's columns. Its feasibility tolerance t raises
-    the maximum by at most t sum_i lambda_i, lambda the constraints' multipliers; more than that and the sum's rounding is a
-    separation."""
-    outcome = np.asarray(labels, dtype=np.float64)
-    if not np.all((outcome == 0.0) | (outcome == 1.0)):
-        raise ValueError("labels must be 0/1.")
-    basis, singular, right = column_space(covariates)
-    if not singular.size:
-        return
-    # Rows of order one, the scale the solver's tolerances are set for.
-    signed = (2.0 * outcome - 1.0)[:, None] * basis * np.sqrt(basis.shape[0])
-    feasibility = float(np.sqrt(_EPSILON))
-    result = linprog(
-        c=-signed.sum(axis=0), A_ub=-signed, b_ub=np.zeros(signed.shape[0]), bounds=[(-1.0, 1.0)] * signed.shape[1],
-        method="highs", options={"primal_feasibility_tolerance": feasibility},
-    )
-    if result.status != 0:
-        raise ArithmeticError(f"the separation linear program did not solve: {result.message}")
-    slack = feasibility * float(np.sum(np.abs(result.ineqlin.marginals))) + signed.shape[0] * _EPSILON * float(np.sum(np.abs(signed)))
-    if -result.fun > slack:
-        direction = right @ (result.x / singular)
-        raise SeparatedLabels(
-            f"the covariates (quasi-)separate the labels along direction {direction.tolist()};"
-            " restrict the cohort to the at-risk group or drop the separating covariate."
-        )
+LOGISTIC_VARIANCE = math.pi**2 / 3.0
+"""The variance of the standard logistic law, the spread of a yes/no trait's liability that nothing explains."""
 
 
 _TRUNCATION = float(stats.norm.isf(0.5 * _EPSILON))
@@ -250,14 +230,24 @@ class BernoulliSites(Apart):
         miss, weights, loss = np.where(training, logistic_expectations(away * center, spread), 0.0)
         pull = weights * center - away * miss
         intercept = 0.5 * weights * (center * center + spread) - pull * center - loss
-        return cls(outcome, training, weights, pull, intercept)
+        return cls._with_the_weak_prior(outcome, training, weights, pull, intercept)
+
+    @classmethod
+    def _with_the_weak_prior(cls, outcome: F64Array, training: BoolArray, weights: F64Array, pull: F64Array, intercept: F64Array) -> "BernoulliSites":
+        """The sites of the log likelihood with those of the weak prior (module docstring) added, on the training rows."""
+        level, weak = float(logit(training_prevalence(outcome[training]))), 1.0 / (np.count_nonzero(training) * LOGISTIC_VARIANCE)
+        return cls(outcome, training, *(
+            np.where(training, values + own, 0.0) for values, own in ((weights, weak), (pull, weak * level), (intercept, -0.5 * weak * level * level))
+        ))
 
     @classmethod
     def below(cls, labels: F64Array, training: BoolArray, mean: F64Array, variance: F64Array) -> "BernoulliSites":
         """The best sites that lie below the log likelihood at every eta, at the predictor moments ``mean`` and ``variance`` (n,)
         (Jaakkola and Jordan 2000): with xi^2 = m^2 + s,
 
-            log p(y | eta) >= (y - 1/2) eta - omega eta^2 / 2 + a,   omega = tanh(xi / 2) / (2 xi).
+            log p(y | eta) >= (y - 1/2) eta - omega eta^2 / 2 + a,   omega = tanh(xi / 2) / (2 xi),
+
+        and the weak prior beside it.
 
         A solve at them ends no lower in L than it began in their own objective, whatever the prior."""
         outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, variance))
@@ -265,7 +255,7 @@ class BernoulliSites(Apart):
         # tanh(xi / 2) / (2 xi) goes to 1 / 4 at xi = 0.
         weights = np.divide(np.tanh(0.5 * xi), 2.0 * xi, out=np.full_like(xi, 0.5**2), where=xi > 0.0)
         intercept = 0.5 * weights * xi * xi - np.logaddexp(0.5 * xi, -0.5 * xi)
-        return cls(outcome, training, *(np.where(training, values, 0.0) for values in (weights, outcome - 0.5, intercept)))
+        return cls._with_the_weak_prior(outcome, training, weights, outcome - 0.5, intercept)
 
     @classmethod
     def start(cls, labels: F64Array, training: BoolArray | None = None) -> "BernoulliSites":
@@ -283,7 +273,7 @@ class BernoulliSites(Apart):
 
     @property
     def response(self) -> F64Array:
-        """z_i = b_i / omega_i on the training rows, 0 elsewhere, where every training row has weight."""
+        """z_i = b_i / omega_i on the training rows, 0 elsewhere."""
         return np.divide(self.pull, self.weights, out=np.zeros_like(self.pull), where=self.training)
 
     def constant(self) -> float:
@@ -295,9 +285,7 @@ class BernoulliSites(Apart):
         return float(np.sum(np.abs(self.intercept) + 0.5 * self.pull * self.response))
 
     def rounding(self) -> float:
-        """The constant's rounding bound: without bound where a row has no weight, as a predictor some 745 from zero leaves none."""
-        if not np.all(self.weights[self.training] > 0.0):
-            return np.inf
+        """The constant's rounding bound."""
         return (self.labels.shape[0] + 1) * _EPSILON * self.constant_size()
 
     def updated(self, mean: F64Array, variance: F64Array) -> tuple["BernoulliSites", F64Array, float]:
@@ -311,10 +299,7 @@ class BernoulliSites(Apart):
         change = new.weights - self.weights
         slope = new.pull - self.pull - change * center
         correction = new.intercept - self.intercept + (new.pull - self.pull) * center - 0.5 * change * (center * center + spread)
-        weights = new.weights[rows]
-        if not np.all(weights > 0.0):
-            return new, correction, np.inf
-        pending = float(np.sum(0.5 * slope[rows] ** 2 / weights + 0.25 * change[rows] ** 2 / weights * spread[rows]))
+        pending = float(np.sum((0.5 * slope[rows] ** 2 + 0.25 * change[rows] ** 2 * spread[rows]) / new.weights[rows]))
         return new, correction, pending
 
     def toward(self, other: "BernoulliSites", correction: F64Array, length: float) -> "BernoulliSites":
@@ -487,10 +472,9 @@ def bernoulli_ascent(step: Callable[[BernoulliSites], GaussianStep], sites: Bern
 
 
 def fit_binary_covariates(covariates: F64Array, labels: F64Array, tolerance: float) -> tuple[GaussianStep, SiteAscent]:
-    """The null genetic model: q(alpha) = N((C'WC)^+ C'W z, (C'WC)^+) at its joint fixed point with the sites, after the
-    separation check. The step's ``detail`` is q(alpha)'s mean and covariance."""
+    """The null genetic model: q(alpha) = N((C'WC)^+ C'W z, (C'WC)^+) at its joint fixed point with the sites. The step's ``detail`` is
+    q(alpha)'s mean and covariance."""
     design = np.asarray(covariates, dtype=np.float64)
-    assert_no_separation(design, labels)
 
     def step(sites: BernoulliSites) -> GaussianStep:
         root = np.sqrt(sites.weights)
@@ -516,15 +500,15 @@ LARGEST_LOG_ODDS = math.log(1.0 / _EPSILON)
 def training_prevalence(labels: F64Array) -> float:
     prevalence = float(np.mean(np.asarray(labels, dtype=np.float64)))
     if not 0.0 < prevalence < 1.0:
-        raise ValueError("a binary model's training labels need both cases and controls.")
+        raise OneLabel("a binary model's training labels need both cases and controls.")
     return prevalence
 
 
 @dataclass(frozen=True)
 class BinaryComponent:
-    """One component of a binary model's mixture in its own metric W, the ``weights`` of the people at its final sites. Given effects b
+    """A binary model's covariates and predictor under its posterior, in the metric W of its sites, the ``weights`` of the people. Given effects b
     the covariates' mean is ``anchor`` - (C'WC)^+ C'W X b, with ``anchor`` (C'WC)^+ C'W z and ``covariance`` (C'WC)^+; ``alpha`` is
-    that mean at the component's own effects, and the predictor moments are on the training rows, with their labels. Nothing here is as
+    that mean at the posterior's mean effects, and the predictor moments are on the training rows, with their labels. Nothing here is as
     long as the records."""
 
     alpha: F64Array
@@ -534,21 +518,3 @@ class BinaryComponent:
     predictor_mean: F64Array
     predictor_variance: F64Array
     labels: F64Array
-
-
-def mixture_covariates(
-    components: Sequence[BinaryComponent], weights: F64Array, chosen: I64Array, loaded: F64Array,
-) -> tuple[F64Array, F64Array, F64Array, float]:
-    """A binary mixture's covariate terms and predictive shift: alpha's mean, each draw's anchor_c - ``loaded[:, k]`` for the
-    component c = ``chosen[k]`` it came from (``loaded[:, k]`` = (C'WC)^+ C'W X b in its metric), the within-component covariance's mean
-    (the spread between components is the draws'), and the intercept shift that puts the mean predictive over the
-    training rows at their prevalence under the mixture's predictor moments."""
-
-    def average(name: str) -> F64Array:
-        return np.tensordot(weights, np.array([getattr(component, name) for component in components]), axes=1)
-
-    draws = np.array([component.anchor for component in components])[chosen].T - loaded
-    mean = average("predictor_mean")
-    between = np.tensordot(weights, (np.array([component.predictor_mean for component in components]) - mean) ** 2, axes=1)
-    shift = predictive_intercept_shift(mean, average("predictor_variance") + between, components[0].labels)
-    return average("alpha"), draws, average("covariance"), shift

@@ -1,5 +1,5 @@
 """The mean-field sweep on dense projected columns, a member at a time: the reference of the sweeps that read a panel's codes
-(``device_sweep``) or a Gram (``gram_space``)."""
+(``host_sweep``, ``device_sweep``)."""
 from __future__ import annotations
 
 import numba

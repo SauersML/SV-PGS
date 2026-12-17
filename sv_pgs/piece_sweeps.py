@@ -1,7 +1,8 @@
 """Mean-field sweeps of many models side by side on the host, a piece of ``PIECE`` neighbouring members at a time.
 
 One product with the genotypes gives every model x_j'u for a piece's members, u = W (z - X m - C g) its weighted residual. Inside the piece a model
-visits the members in its own turns, and each step is taken off the products of all members by one table of correlations, the same for every model.
+visits the members in its own turns, and each step is taken off the products of all members by one table of correlations, the same for every model. It goes
+over them again while that gains more in its time than the visit has so far (``_PRODUCTS``), as each model finds for itself.
 One product then moves every u by the steps as they were made. So the table has no part in what a solve ends at, where every step is 0, and the exact
 change of a model's objective over the piece is known. A model whose people have other correlations than all goes only a part of its way where the
 whole of it might raise the objective, so no piece makes a model worse.
@@ -63,6 +64,10 @@ _NO_PRECISION = np.sqrt(np.finfo(np.float64).tiny)
 
 _ROUNDS = 1.5 * 2.0**52
 """Added to a small number it leaves the nearest whole one in the lowest bits."""
+
+_PRODUCTS = 10.0
+"""What the products with a piece's genotypes take, in passes over its members, at 100,000 people. After p passes a visit has taken ``_PRODUCTS`` + p, and what it has gained in
+that time is what the next piece can be expected to gain: a model goes on to it once a pass gains less than its share of that."""
 
 _KL, _SIZE, _MEAN, _VARIANCE, _SHIFT, _THIRD, _FOURTH = range(7)
 """What a law leaves per member, on the second axis of the laws held. ``_SIZE`` is that of the KL term's pieces."""
@@ -187,6 +192,24 @@ class _Tables:
         return self._made[piece]
 
 
+def _tables(source: Any, pieces: Pieces) -> _Tables:
+    """The tables of ``pieces``, one set for as long as ``source`` lives."""
+    kept, name = source.kept(), (_Tables, pieces.key)
+    if name not in kept:
+        kept[name] = _Tables(pieces)
+    return kept[name]
+
+
+def held_tables(source: Any, pieces: Pieces, group: np.ndarray, covariates: np.ndarray) -> tuple[np.ndarray, ...]:
+    """The correlations of each piece's members, on the columns ``group``, in ``_UNIT``: those that sweeps over ``pieces`` go by, made here where none has come yet."""
+    tables, basis, found = _tables(source, pieces), np.ascontiguousarray(column_space(covariates)[0]), []
+    for (start, _stop, tile), count in zip(source.blocks(), pieces.of_block, strict=True):
+        for number in range(len(found), len(found) + count):
+            rows = group[pieces.members[slice(*pieces.bounds[number : number + 2])]] - start
+            found.append(tables.of(number, tile.host_codes, rows, basis).table)
+    return tuple(found)
+
+
 @compiled(nogil=True, fastmath={"contract"})
 def _exponentials(values, powers):
     """values = e^values for values of at most 0, or not much more. With n the nearest whole number to value / log 2 the rest is at most log 2 / 2, where the terms
@@ -266,8 +289,8 @@ def _add_row(step, row, out):
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
 def _walk(products, record, signs, table, turns, begins, ends, models, classes, squares, log_scale, log_density, grid, node_counts, noise, held, steps, laws, sums):
-    """Each of ``models``' members in its turns ``begins`` to ``ends``: their laws given the members before, beside the ``held`` ones, their ``steps``, and in
-    ``sums`` C, S, Q~ and the size of the terms of C."""
+    """Each of ``models``' members in its turns ``begins`` to ``ends``, as often as it pays: their laws given all others, beside the ``held`` ones, their ``steps``
+    from those, and in ``sums`` C, S, Q~ and the size of the terms of C. A step d to a law of variance v gains d^2 / (2 v), to the second order."""
     for one in numba.prange(models.shape[0]):
         k = np.int64(one)
         model = models[k]
@@ -277,24 +300,36 @@ def _walk(products, record, signs, table, turns, begins, ends, models, classes, 
         change = square = foreseen = size = 0.0
         steps[k] = 0.0
         for turn in range(begins[k], ends[k]):
-            j = turns[k, turn]
-            own, mean = squares[model, j], held[model, _MEAN, j]
-            omega, root, product = own / s, signs[j] * np.sqrt(own), signs[j] * products[record[j], k]
-            h = (product - root * np.float64(moved[j]) + own * mean) / s
-            _nodes(omega, log_scale[model, j], log_density[model, classes[j], :count], grid[model, classes[j], :count], scratch)
-            log_normalizer, m, v, third, fourth = _law(h, omega, scratch)
-            step = m - mean
-            steps[k, j] = step
-            _add_row(np.float32(root * step * _UNIT), table[j], moved)
-            pull, shrink = h * m, 0.5 * omega * (m * m + v)
-            kl, along = pull - shrink - log_normalizer, step * product / s
-            laws[k, _KL, j], laws[k, _SIZE, j] = kl, abs(pull) + shrink + abs(log_normalizer)
-            laws[k, _MEAN, j], laws[k, _VARIANCE, j], laws[k, _SHIFT, j], laws[k, _THIRD, j], laws[k, _FOURTH, j] = m, v, h, third, fourth
-            change += kl - held[model, _KL, j] + 0.5 * omega * (v - held[model, _VARIANCE, j]) - along
-            square += omega * step * step
-            size += laws[k, _SIZE, j] + abs(along)
+            laws[k, _MEAN, turns[k, turn]] = held[model, _MEAN, turns[k, turn]]
+        gained, taken, before = 0.0, _PRODUCTS, np.inf
+        while True:
+            gain = terms = 0.0
+            for turn in range(begins[k], ends[k]):
+                j = turns[k, turn]
+                own, mean = squares[model, j], laws[k, _MEAN, j]
+                omega, root, product = own / s, signs[j] * np.sqrt(own), signs[j] * products[record[j], k]
+                h = (product - root * np.float64(moved[j]) + own * mean) / s
+                _nodes(omega, log_scale[model, j], log_density[model, classes[j], :count], grid[model, classes[j], :count], scratch)
+                log_normalizer, m, v, third, fourth = _law(h, omega, scratch)
+                step = m - mean
+                _add_row(np.float32(root * step * _UNIT), table[j], moved)
+                pull, shrink = h * m, 0.5 * omega * (m * m + v)
+                laws[k, _KL, j], laws[k, _SIZE, j] = pull - shrink - log_normalizer, abs(pull) + shrink + abs(log_normalizer)
+                laws[k, _MEAN, j], laws[k, _VARIANCE, j], laws[k, _SHIFT, j], laws[k, _THIRD, j], laws[k, _FOURTH, j] = m, v, h, third, fourth
+                gain += 0.5 * step * step / v
+                terms += laws[k, _SIZE, j]
+            gained, taken = gained + gain, taken + 1.0
+            if not (gain * taken > gained and _SINGLE * terms < gain < before):  # passes that gain more and more have no end by this table
+                break
+            before = gain
         for turn in range(begins[k], ends[k]):
             j = turns[k, turn]
+            omega, step = squares[model, j] / s, laws[k, _MEAN, j] - held[model, _MEAN, j]
+            along = step * signs[j] * products[record[j], k] / s
+            steps[k, j] = step
+            change += laws[k, _KL, j] - held[model, _KL, j] + 0.5 * omega * (laws[k, _VARIANCE, j] - held[model, _VARIANCE, j]) - along
+            square += omega * step * step
+            size += laws[k, _SIZE, j] + abs(along)
             foreseen += signs[j] * np.sqrt(squares[model, j]) * steps[k, j] * np.float64(moved[j]) / s
         sums[k, 0], sums[k, 1], sums[k, 2], sums[k, 3] = change, square, foreseen, size
 
@@ -490,10 +525,7 @@ class PieceSweeps:
             raise ValueError("models that share a sweep need the same pieces")
         self._models = _joined(parts)
         members = self._pieces.members
-        kept, name = source.kept(), (_Tables, self._pieces.key)
-        if name not in kept:
-            kept[name] = _Tables(self._pieces)
-        self._tables: _Tables = kept[name]
+        self._tables = _tables(source, self._pieces)
         self._rows, self._signs = np.asarray(group, dtype=np.int64)[members], np.asarray(sign, dtype=np.float64)[members]
         self._classes = np.asarray(class_index, dtype=np.int64)[members]
         self._covariates = np.ascontiguousarray(covariates, dtype=np.float64)

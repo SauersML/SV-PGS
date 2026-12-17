@@ -90,7 +90,7 @@ too; 0 keeps it out of the panel's joint test.
 | `cross_fit` | true (the default): a model per fold and one on everybody, for each trait and arm. False: one model, tested on one fold |
 | `calibration_fraction` | the share of families kept back to turn a disease's score into a probability |
 | `disease_likelihood` | `gaussian_working` (the default) or `bernoulli` |
-| `fit_memory_gb` | `{"host": GB, "card": GB}`, what a fit plans with of the machine's memory and of each graphics card's. No fit starts without it, and it stays the same for the whole study, because the fit depends on it |
+| `fit_memory_gb` | `{"host": GB, "card": GB}`, what a fit may take of the machine's memory, and what it plans with of each graphics card's. `all-of-us memory --config run_config.json` says what the fits need, once the steps before the fit are finished. No fit starts without it, and it stays the same for the whole study, because the fit depends on it |
 | `codec` | `zstd` or `raw`, how the store keeps its genotypes |
 | `panel` | null, or a test planned in advance: `{"primary_fold", "weights"}` with a weight for every disease and trait |
 | `export` | the report files that may leave the workspace, by name |

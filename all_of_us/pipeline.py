@@ -31,7 +31,7 @@ from all_of_us.bucket import Remote
 from all_of_us.config import ARMS, REGIONS_DIRECTORY, WorkspaceBindings, WorkspaceConfig
 from all_of_us.direct_sv import direct_sv_inputs, direct_sv_step
 from all_of_us.effects import CONFIDENCE_LEVEL, JACKKNIFE_BLOCKS, arm_done, effects_step
-from all_of_us.fit import fit_budget, fit_step
+from all_of_us.fit import fit_memory, fit_ready, fit_step
 from all_of_us.measurement import measurement_step
 from all_of_us.mirror import fetch_units, supersede
 from all_of_us.output_tables import EXPORTABLE_FILE, exportable_tables
@@ -238,7 +238,7 @@ _STEPS = (
         None if config.fit_variant_sites is None else bytes_digest(Path(config.fit_variant_sites)), config.fit_region,
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
         *(() if config.fit_memory_gb is None else (("fit_memory_gb", config.fit_memory_gb),)),
-    ), fit_step, if_finished=_refit_cost, ready=lambda run: fit_budget(run.config, run.budget)),
+    ), fit_step, if_finished=_refit_cost, ready=fit_ready),
     Step("score", ("cohort", "fit"), lambda config: None, score_step),
     # The report reads no effects, so the held-out comparison is there before the per-record tables are written.
     Step("report", ("cohort", "score"), report_inputs, report_step),
@@ -329,6 +329,8 @@ def run_pipeline(
     store_shard: int | None = None,
     # Make only these of ARMS, and finish the run if the others' parts are then there (``_arms_now``).
     fit_arms: Sequence[str] | None = None,
+    # Make only these diseases' and traits' models, and end with the fit step.
+    fit_first: Sequence[str] = (),
     # Set a finished fit aside and fit again, where the run would stop (``_stop_before_repeating``).
     refit: bool = False,
     # This run's copy in the workspace bucket, and those of the runs it is based on, each looked through for finished steps.
@@ -348,14 +350,19 @@ def run_pipeline(
     config.run_directory.mkdir(parents=True, exist_ok=True)
     if fit_arms is not None and (not fit_arms or not set(fit_arms) <= set(ARMS)):
         raise ValueError(f"fit_arms names some of {ARMS}; got {fit_arms}.")
+    if unknown := sorted(set(fit_first) - {*config.diseases, *config.traits}):
+        raise ValueError(f"fit_first names some of the config's diseases and traits; {unknown} are none of them.")
     if fit_arms is not None and config.marker_directory is not None:
         # The run's two jobs mark apart, so what each did, and which one failed, is read from its own directory.
         config = replace(config, marker_directory=config.marker_directory / "+".join(arm for arm in ARMS if arm in fit_arms))
     run = Run(
         config, bindings, budget, {}, None if store_shard is None else (config.chromosomes[store_shard],),
-        arms=tuple(arm for arm in ARMS if fit_arms is None or arm in fit_arms), repeats=frozenset({"fit"} if refit else ()), mirror=mirror, bases=tuple(bases),
+        arms=tuple(arm for arm in ARMS if fit_arms is None or arm in fit_arms), first_traits=tuple(fit_first), repeats=frozenset({"fit"} if refit else ()),
+        mirror=mirror, bases=tuple(bases),
     )
     before, later = ([step for step in _STEPS if (step.name in CARRIED) == shared] for shared in (True, False))
+    if fit_first:
+        later = [step for step in later if step.name == "fit"]
     summaries = _steps(run, before, through)
     if through in CARRIED or len(summaries) < len(before):
         return summaries
@@ -373,6 +380,19 @@ def run_pipeline(
     return summaries
 
 
+def memory_report(config: WorkspaceConfig, bindings: WorkspaceBindings, budget: ComputeBudget) -> str:
+    """How much memory the fits of ``config`` take, counted from the steps before the fit in its run directory (``fit_memory``). Nothing is made."""
+    run = Run(config, bindings, budget, {})
+    for step in CARRIED:
+        if run.record(step) is None:
+            return f"the {step} step isn't finished in {config.run_directory}, and the fits' memory is counted from what it makes"
+    if config.fit_regions is None:
+        return fit_memory(run)
+    # Every region reads the shared steps, so none needs a directory of its own here.
+    regions = [(name, replace(config, fit_region=region.fit_region, fit_regions=None)) for name, region in config.region_runs()]
+    return "\n".join(f"{name}: {fit_memory(Run(region, bindings, budget, {}))}" for name, region in regions)
+
+
 def region_run(shared: Run, config: WorkspaceConfig) -> Run:
     """The run of one region's fit and the steps after it (``WorkspaceConfig.region_runs``) in its own directory. The shared run's
     steps before the fit are linked there under their own keys, so no region makes them again."""
@@ -384,6 +404,6 @@ def region_run(shared: Run, config: WorkspaceConfig) -> Run:
         if not link.is_symlink():
             link.symlink_to(os.path.relpath(shared.config.run_directory / name, config.run_directory), target_is_directory=True)
     return Run(
-        config, shared.bindings, shared.budget, dict(shared.keys), arms=shared.arms, repeats=shared.repeats,
+        config, shared.bindings, shared.budget, dict(shared.keys), arms=shared.arms, first_traits=shared.first_traits, repeats=shared.repeats,
         mirror=None if shared.mirror is None else shared.mirror.within(f"{REGIONS_DIRECTORY}/{config.run_directory.name}/"), shared=shared,
     )

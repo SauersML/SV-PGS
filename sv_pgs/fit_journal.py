@@ -112,6 +112,9 @@ class Journal:
         error = None
         try:
             value = compute()
+        except MemoryError:
+            # No answer: a fit that goes on elsewhere may have the room.
+            raise
         except Exception as raised:
             error = raised
         finally:
@@ -284,8 +287,7 @@ _CURRENT: ContextVar[Journal | None] = ContextVar("fit_journal", default=None)
 
 
 def _error(error: Exception) -> list[str]:
-    kind = MemoryError if isinstance(error, MemoryError) else type(error)
-    return [kind.__module__, kind.__qualname__, str(error)]
+    return [type(error).__module__, type(error).__qualname__, str(error)]
 
 
 def _calculation(name: str) -> Callable[..., Any]:

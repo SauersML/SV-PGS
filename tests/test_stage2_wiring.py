@@ -12,7 +12,6 @@ import errno
 import os
 import re
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -33,11 +32,13 @@ from sv_pgs.dosage_store import (
     write_dosage_store,
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+from sv_pgs.fit_memory import FitSize, once_bytes
 from sv_pgs.full_data_fit import fit_bytes, order_bytes
-from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-from sv_pgs.memory_broker import HOST_PIECE_BYTES
+from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
+from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.stage2_wiring import fit_places
+from sv_pgs.training_codes import TrainingCodes
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import trait_request, trait_store, write_store
@@ -219,7 +220,29 @@ def test_the_covariates_covariance_covers_every_direction_of_their_coefficients(
     inverse = np.linalg.inv(np.linalg.qr(covariates, mode="r"))
     assert fit.degrees == 397
     # Either side's relative error is the condition number, about 1e9, times eps and the dimensions.
-    np.testing.assert_allclose(fit.gram_pseudo_inverse[1:, 1:], (inverse @ inverse.T)[1:, 1:], rtol=1e-4)
+    np.testing.assert_allclose((fit.spread @ fit.spread.T)[1:, 1:], (inverse @ inverse.T)[1:, 1:], rtol=1e-4)
+
+
+@pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])
+@pytest.mark.parametrize("unit", [1e-3, 1.0, 1e3])
+def test_a_covariate_that_hardly_varies_is_worth_what_it_is_in_another_unit(tmp_path: Path, one_fixed_point: None, trait_type: TraitType, unit: float) -> None:
+    """7 + 1e-9 x made C'C and its inverse lose every digit of the target's own square, so the start's variance came out below zero and the fit ended."""
+    generator = np.random.default_rng(31)
+    people, binary = 88, trait_type == TraitType.BINARY
+    milli = (generator.binomial(2, 0.3, size=(60, people)) * 1000).astype(np.int64)
+    write_store(tmp_path / "store", [{"chr22": milli}])
+    covariate, values = generator.standard_normal(people), generator.normal(size=people)
+    values += milli[3] / 1000 + covariate
+    targets = (values > np.median(values)).astype(float) if binary else unit * values
+    found = []
+    for name, given in (("plain", covariate), ("narrow", 7.0 + 1e-9 * covariate)):
+        work = tmp_path / name
+        fitted = _fit(DosageStore.open(tmp_path / "store"), given, targets[:, None], np.ones((people, 1), dtype=bool), work, 1, trait_types=(trait_type,))
+        (scoring,), design = fitted.scoring, np.column_stack([np.ones(people), given])
+        assert scoring.store_rows.size
+        found.append((scoring.coefficients, design @ scoring.alpha, np.sum(np.square(design @ scoring.covariate_spread), axis=1), fitted.noise_variance))
+    for plain, narrow in zip(*found, strict=True):
+        np.testing.assert_allclose(narrow, plain, rtol=0, atol=1e-4 * np.max(np.abs(plain)))
 
 
 def _made(path: Path) -> Path:
@@ -314,9 +337,8 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     candidates = stage2_wiring.stage0_candidates(store, columns, np.zeros(records))
     polymorphic = int(np.sum(np.ptp(milli, axis=1) > 0))
     assert candidates.shape[0] == polymorphic  # only the monomorphic records go
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), cpu_budget(), 256, tmp_path / "ld"
-    )
+    codes = TrainingCodes(store, everything, columns)
+    statistics = compute_product_statistics(store, codes, np.ones((samples, 1)), generator.normal(size=(samples, 1)), 1, cpu_budget(), 1 << 28)
     np.testing.assert_array_equal(np.asarray(statistics.active_rows), candidates)
     assert candidates.shape[0] < records
 
@@ -399,9 +421,34 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
         assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, True, False]
         assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
         for disease, expected in alone.items():
-            for name in ("coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
+            for name in ("coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
                 own = getattr(together.scoring[disease], name)
                 np.testing.assert_allclose(own, getattr(expected, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
+
+
+def test_a_model_fitted_first_is_kept_and_the_others_follow_on_the_same_stage_0(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
+    """Two traits of the same people are one group, and a third of fewer people is another. The second is fitted first and alone."""
+    store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
+    targets = np.column_stack([trait, genetic + np.random.default_rng(3).standard_normal(store.n_samples), trait])
+    training = np.ones(targets.shape, dtype=bool)
+    training[::4, 2] = False
+    keep, stage0, kept, passes = stage2_wiring._keep, stage2_wiring.compute_product_statistics, [], []
+    monkeypatch.setattr(stage2_wiring, "_keep", lambda unit, fit: (kept.append(unit.place.name), keep(unit, fit)))
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *arguments, **keywords: (passes.append(1), stage0(*arguments, **keywords))[1])
+
+    def fit(name: str, **changes):
+        return _fit(store, covariate, targets, training, tmp_path / name, 5, **{"identity": {"store": "store"}, **changes})
+
+    for _again in range(2):  # the second has nothing left to do
+        assert fit("parts", first=[1]) is None and kept == ["1"] and len(passes) == 1
+    parts = fit("parts")
+    assert sorted(kept) == ["0", "1", "2"] and len(passes) == 2
+    assert [path.name for path in (tmp_path / "parts/restart").iterdir()] == ["models"]
+    for own, expected in zip(parts.scoring, fit("together").scoring):
+        for name in ("coefficients", "alpha", "covariate_draws"):
+            np.testing.assert_allclose(getattr(own, name), getattr(expected, name), rtol=1e-6, atol=1e-9, err_msg=name)
+    with pytest.raises(ValueError, match="without an identity no model is kept"):
+        fit("nothing", identity=None, first=[1])
 
 
 def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
@@ -432,10 +479,10 @@ def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Pat
 
 
 def test_the_hosts_genotypes_take_nothing_of_a_cards_memory() -> None:
-    codes = SimpleNamespace(nbytes=3 << 30)
-    assert stage2_wiring._share(cpu_budget(4 << 30), codes, 0) == 1 << 29
-    assert stage2_wiring._share(cpu_budget(4 << 30), codes, 1 << 18) == 1 << 28  # 2 kB a record for the correlations within pieces
-    assert stage2_wiring._share(cuda_budget(1 << 30, host_bytes=4 << 30), codes, 1 << 18) == 1 << 29
+    size = FitSize(people=1_000, covariates=2, genotypes=3 << 30, table=1 << 20, annotations=9, chromosomes=(1 << 18,), threads=2)
+    host = once_bytes(size) + (1 << 30)
+    assert stage2_wiring._share(cpu_budget(host), size) == 1 << 29
+    assert stage2_wiring._share(cuda_budget(1 << 30, host_bytes=host), size) == 1 << 29
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
@@ -459,16 +506,51 @@ def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkey
 
 
 @pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])
-def test_a_trait_whose_blocks_have_no_room_is_refused_before_anything_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait_type: TraitType) -> None:
-    """It gets no smaller blocks, which would be another fit: its reason says how much is needed and how much is free."""
+def test_a_machine_that_is_too_small_ends_the_request_before_anything_is_made(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait_type: TraitType) -> None:
+    """With one sentence: what is needed, what is free and what would do. On a machine of the size it names, the same request is fitted, and what an
+    earlier run finished is still there."""
     store, covariate, targets, training = _one_trait(tmp_path / "store")
     if trait_type is TraitType.BINARY:
         targets = (targets > np.median(targets)).astype(np.float64)
-    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *arguments, **keywords: pytest.fail("Stage 0 was begun"))
-    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, trait_types=(trait_type,), budget=cpu_budget(100_000))
-    (reason,) = failures(fitted.certificate.refusals, 1)
-    assert re.search(rf"{training.sum():,} people and {store.n_variants:,} records need 0\.\d+ GB of memory, and 0\.000 GB are free", reason), reason
-    assert fitted.scoring[0].store_rows.size == 0
+    keep = {"restart": tmp_path / "restart", "identity": {"store": "made up"}, "trait_types": (trait_type,)}
+    with monkeypatch.context() as patched:
+        patched.setattr(stage2_wiring, "_fit_group", lambda *arguments, **keywords: pytest.fail("a fit was begun"))
+        with pytest.raises(TooLittleMemory) as refusal:
+            _fit(store, covariate, targets, training, tmp_path / "work", 5, budget=cpu_budget(100_000_000), **keep)
+    said = re.fullmatch(
+        rf"{training.sum():,} people and [\d,]+ records need (\d+\.\d) GB of memory for a trait, and 0\.1 GB are free\. What would fit: a machine with (\d+) GB free",
+        str(refusal.value))
+    assert said and float(said[1]) <= int(said[2])
+    roomy = cpu_budget(int(said[2]) * 10**9)
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, budget=roomy, **keep)
+    assert not any(failures(fitted.certificate.refusals, 1)) and fitted.scoring[0].store_rows.size
+    again = _fit(store, covariate, targets, training, tmp_path / "work", 5, budget=cpu_budget(100_000_000), **keep)  # nothing is left to fit
+    np.testing.assert_array_equal(again.scoring[0].coefficients, fitted.scoring[0].coefficients)
+
+
+def test_too_little_memory_in_one_fit_ends_the_request_and_keeps_the_finished_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
+    """The model that had no room isn't kept as a failed one, so the same request fits it on a larger machine and reads the first one back."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    training = np.column_stack([np.arange(store.n_samples) >= 5, np.arange(store.n_samples) >= 10])
+    keep = {"restart": tmp_path / "restart", "identity": {"store": "made up"}}
+    engine, begun = stage2_wiring.fit_empirical_bayes, []
+
+    def watched(room: bool):
+        def fit(**arguments):
+            people = np.asarray(arguments["gaussian"].targets).shape[0]
+            begun.append(people)
+            if people == store.n_samples - 10 and not room:
+                raise TooLittleMemory("the curvature needs 90.0 GB")
+            return engine(**arguments)
+        return fit
+
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched(room=False))
+    with pytest.raises(TooLittleMemory, match="90.0 GB"):
+        _fit(store, covariate, np.column_stack([trait] * 2), training, tmp_path / "work", 5, **keep)
+    assert begun == [store.n_samples - 5, store.n_samples - 10]
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched(room=True))
+    fitted = _fit(store, covariate, np.column_stack([trait] * 2), training, tmp_path / "work", 5, **keep)
+    assert set(begun[2:]) == {store.n_samples - 10} and all(scoring.store_rows.size for scoring in fitted.scoring)
 
 
 def test_an_error_without_text_fails_its_trait_all_the_same(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -697,7 +779,7 @@ def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(tmp_path: Path, t
         fits.append(_fit(source, people, np.column_stack([outcomes, outcomes]), training, tmp_path / name, 5, trait_types=(trait_type,) * 2))
     (other, fold), (other_changed, fold_changed) = (fit.scoring for fit in fits)
     assert not np.array_equal(other.coefficients, other_changed.coefficients)
-    for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance"):
+    for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread"):
         np.testing.assert_array_equal(getattr(fold, name), getattr(fold_changed, name), err_msg=name)
     assert fits[0].noise_variance[1] == fits[1].noise_variance[1]
 

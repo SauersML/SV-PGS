@@ -99,6 +99,11 @@ def _release_held(lease: weakref.ref[Lease]) -> None:
         held.release()
 
 
+class TooLittleMemory(MemoryError):
+    """The machine is too small for what was asked. Its message says what is needed, what is free and what would do. It ends the whole request and not one
+    model, so that the same request goes on from its finished models on a larger machine."""
+
+
 @dataclass
 class MemoryBroker:
     """Capacities per pool, the meters of the metered (device) pools, and the live leases (the module docstring states
@@ -444,35 +449,6 @@ def memory_scope(budget: ComputeBudget) -> Iterator[MemoryBroker]:
         _CURRENT.reset(token)
         if cupy is not None:
             cupy.cuda.set_allocator(previous)
-
-
-@contextmanager
-def transient_device_arrays(array_module: Any) -> Iterator[None]:
-    """Device arrays made inside bypass CuPy's pool: each is reserved from the device on its own, charged first, and
-    returned when freed. In the pool, a small later array can take part of a large freed block and keep the rest from
-    being returned. Nothing changes on the host or outside a scope."""
-    broker = current_broker()
-    if broker is None or not hasattr(array_module, "cuda"):
-        yield
-        return
-    cupy = array_module
-
-    def allocate(size: int) -> Any:
-        name = device_pool(int(cupy.cuda.runtime.getDevice()))
-        if name in broker.capacities:
-            rounded = -(-int(size) // _CUPY_ALLOCATION_ALIGNMENT) * _CUPY_ALLOCATION_ALIGNMENT
-            broker.held(name)
-            try:
-                broker.make_room(name, rounded, "a transient device array")
-            except MemoryError as error:
-                raise cupy.cuda.memory.OutOfMemoryError(rounded, broker.held(name), broker.capacities[name]) from error
-        pointer = cupy.cuda.memory.MemoryPointer(cupy.cuda.memory.Memory(size), 0)
-        if name in broker.capacities:
-            broker.held(name)
-        return pointer
-
-    with cupy.cuda.using_allocator(allocate):
-        yield
 
 
 def broker_for(budget: ComputeBudget) -> MemoryBroker:
