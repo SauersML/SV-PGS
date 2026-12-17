@@ -14,6 +14,7 @@ from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import _block_side, row_kernel
+from sv_pgs.looked_up_moves import LookedUpMoves
 from sv_pgs.looked_up_records import LookedUpRecords
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, grantable, piece_rows, to_host
 from sv_pgs.phase_timer import part
@@ -359,17 +360,26 @@ def _moving_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Arr
     return values
 
 
-def _looked_up_lines(prior: ScaleMixturePrior, table: LookedUpRecords, origin: F64Array, directions: F64Array) -> _DataLines:
-    """``_DataLines`` without an anchor, where the sums over the moves are zero: every step of every line is a place in the records' table."""
+def _looked_up_lines(
+    prior: ScaleMixturePrior, table: LookedUpRecords, start: LookedUpMoves | None, origin: F64Array, directions: F64Array
+) -> _DataLines:
+    """``_DataLines`` with every step of every line a place in the records' table. Without an anchor's ``start`` the sums over the moves are zero."""
     density, scale_origin = _density_and_scale(prior, origin)
     along = [_density_and_scale(prior, direction) for direction in directions.T]
+    if start is not None:
+        assert prior.anchor is not None
+        steps_z = prior.coefficient_map @ directions
+        first = start.first_moves(np.column_stack([prior.coefficient_map @ origin - prior.anchor.center, steps_z]))
 
     def values(requests: dict[int, F64Array]) -> dict[int, F64Array]:
         ends = np.cumsum([0] + [steps.shape[0] for steps in requests.values()])
         out = np.zeros((_LINE_ROWS, ends[-1]))
-        if ends[-1]:
-            log_densities = [_log_normalized(density[None] + steps[:, None, None] * along[column][0][None], axis=2) for column, steps in requests.items()]
-            thetas = [scale_origin[None] + steps[:, None] * along[column][1][None] for column, steps in requests.items()]
+        log_densities = [_log_normalized(density[None] + steps[:, None, None] * along[column][0][None], axis=2) for column, steps in requests.items()]
+        thetas = [scale_origin[None] + steps[:, None] * along[column][1][None] for column, steps in requests.items()]
+        if start is not None:
+            for at, column in enumerate(requests):
+                out[:, ends[at] : ends[at + 1]] = start.along(log_densities[at], thetas[at], np.ascontiguousarray(first[:, [0, 1 + column]]))
+        elif ends[-1]:
             out[0] = table.values(np.concatenate(log_densities), np.concatenate(thetas))[0]
         return {column: out[:, ends[at] : ends[at + 1]] for at, column in enumerate(requests)}
 
@@ -377,10 +387,11 @@ def _looked_up_lines(prior: ScaleMixturePrior, table: LookedUpRecords, origin: F
 
 
 def _data_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Array, cavity: Cavity, working_bytes: int) -> _DataLines:
-    # an anchor's sums over the moves visit every record, and its log Z comes with them
-    table = _looked_up(prior, origin, cavity) if prior.anchor is None else None
+    start = None if prior.anchor is None else prior.anchor.start()
+    looked_up = start if isinstance(start, LookedUpMoves) else None
+    table = looked_up.table if looked_up is not None else _looked_up(prior, origin, cavity) if start is None else None
     if table is not None:
-        return _looked_up_lines(prior, table, origin, directions)
+        return _looked_up_lines(prior, table, looked_up, origin, directions)
     return (_moving_lines if prior.scale_size else _fixed_lines)(prior, origin, directions, cavity, working_bytes)
 
 

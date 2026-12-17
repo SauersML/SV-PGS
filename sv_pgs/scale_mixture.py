@@ -45,7 +45,7 @@ with no point mass at zero.
   coefficient exactly 1 by derivation: the prior is on the raw effect per
   unit of the true genotype, and a standardized column carries sd(D_j) of it.
   To it a fit adds two numbers, each learned before anything else of the
-  prior (``fit_shift``): the slope over log Var(G_j), where 0 is one variance
+  prior (``fit_shift``): the slope over log Var(G_j) among common variants, where 0 is one variance
   per allele and -1 one per standardized genotype, and the structural
   variants' own log variance.
 - d_j is the annotation row centred within its class; theta splits into
@@ -68,6 +68,7 @@ from scipy.optimize import brentq
 from sv_pgs._typing import F64Array, I64Array
 
 if TYPE_CHECKING:
+    from sv_pgs.looked_up_moves import LookedUpMoves
     from sv_pgs.prior_curvature import CurvatureCorrection, _Start
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -769,7 +770,7 @@ class _Anchor:
 
     __slots__ = ("correction", "center", "start", "_coefficient_map", "_blocks")
 
-    def __init__(self, correction: CurvatureCorrection, center: F64Array, start: Callable[[], _Start], coefficient_map: F64Array) -> None:
+    def __init__(self, correction: CurvatureCorrection, center: F64Array, start: Callable[[], _Start | LookedUpMoves], coefficient_map: F64Array) -> None:
         self.correction, self.center, self.start, self._coefficient_map = correction, center, start, coefficient_map
         self._blocks: F64Array | None = None
 
