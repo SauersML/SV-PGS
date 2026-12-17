@@ -5,7 +5,8 @@ import copy
 import os
 import pickle
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,7 +20,7 @@ from benchmarks.averages.solvers import Problem
 def _watched(held: dict):
     """What of a fit is judged here, kept as it passes: its scoring model, a searched prior's main solution and average, or a learned trait's starts, verdict and chains. Also on a commit
     before measured traits were learned."""
-    from sv_pgs import full_data_fit, law_learning, learned_fit, stage2_wiring
+    from sv_pgs import full_data_fit, stage2_wiring
 
     held["search"] = 0.0
 
@@ -47,10 +48,14 @@ def _watched(held: dict):
     def sampled(arguments, result, seconds: float) -> None:
         held.update(starts=arguments[0], noise=result.noise, search=held["search"] + seconds)
 
-    with (
-        kept(full_data_fit, "_mode_mixture", averaged, one_solution), kept(law_learning, "learn", lambda _given, result, _seconds: held.update(learned=result)),
-        kept(learned_fit, "sample_further", sampled), kept(stage2_wiring, "scoring_models", lambda _given, result, _seconds: held.update(scoring=result)),
-    ):
+    with ExitStack() as watching:
+        watching.enter_context(kept(full_data_fit, "_mode_mixture", averaged, one_solution))
+        watching.enter_context(kept(stage2_wiring, "scoring_models", lambda _given, result, _seconds: held.update(scoring=result)))
+        if find_spec("sv_pgs.learned_fit") is not None:
+            from sv_pgs import law_learning, learned_fit
+
+            watching.enter_context(kept(law_learning, "learn", lambda _given, result, _seconds: held.update(learned=result)))
+            watching.enter_context(kept(learned_fit, "sample_further", sampled))
         yield
 
 
