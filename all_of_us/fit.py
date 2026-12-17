@@ -147,8 +147,8 @@ def arm_log_reliability(table: VariantTable, log_reliability: F64Array, arm: str
 
 
 FIT_TRAIT_TYPE = TraitType.QUANTITATIVE
-"""A disease's likelihood unless ``disease_likelihood`` is bernoulli: Gaussian, with coefficients in units of the observed 0/1
-status, neither log odds nor liability."""
+"""A quantitative trait's likelihood, and a disease's where ``disease_likelihood`` is gaussian_working: Gaussian, a disease's coefficients then in
+units of the observed 0/1 status, neither log odds nor liability."""
 
 
 def _likelihood(config: WorkspaceConfig, trait_type: TraitType) -> TraitType:
