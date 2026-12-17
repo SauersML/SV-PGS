@@ -10,7 +10,8 @@ main, it learns 0.5 to 1.5 and gains 0.007 ± 0.004 and 0.0005 ± 0.0002, which 
 
 5,000 people in training and 10,000 others to score; 3,000 variants without linkage disequilibrium, all of them causal with normal effects; genetic
 variance 1 on the scale of the log odds, which is a heritability of 0.23 there. `r2` is the squared correlation of the score with the true genetic
-value on that scale, `slope` the calibration slope of the log odds, `learned_variance` the posterior mean of the sum of squared effects.
+value on that scale, `learned_variance` the posterior mean of the sum of squared effects. `slope` in these rows is the calibration slope of the whole
+prediction, with the covariate in it, which has a variance of 0.09 there; the script now gives the slope of the genetic score alone.
 `quantitative` fits the zeros and ones as numbers. A method's name has the commit it was fitted with, and what was set differently, if anything:
 
 | Commit | What it is | In main |
