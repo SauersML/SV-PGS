@@ -1,7 +1,7 @@
 """Genes with rare variants that break or double them, added to a cohort of the study, and traits in which such variants
 share a part of their effect (benchmarks/results/gene_sharing).
 
-    python -m benchmarks.prior_study.genes --base <cohort> --out <cohort of its own> --seeds 16
+    python -m benchmarks.prior_study.genes --base <cohort/chr22> --out <cohort of its own> --seeds 16
 
 The base cohort's records and people stay as they are. Behind the last record come the genes: for each of them the copies a
 person has lost and the copies added, as two records of their own, then its rare variants. An effect per allele is

@@ -14,7 +14,7 @@ normal, so a Gibbs sampler that keeps exact zeros is fast: only a causal record'
 Traits come from ``traits``' folders, or are drawn here from the same prior (``--draw``). A trait at another heritability
 is the same trait with its genetic values and its noise rescaled.
 
-    python -m benchmarks.prior_study.ceiling --cohort <cohort> --tagging <tagging/tagging.npz> --draw 32 --ratios 10 \
+    python -m benchmarks.prior_study.ceiling --cohort <cohort/chr22> --tagging <tagging/tagging.npz> --draw 32 --ratios 10 \
         --people 10000 --heritabilities 0.05 --out <ceilings.jsonl>
 """
 from __future__ import annotations

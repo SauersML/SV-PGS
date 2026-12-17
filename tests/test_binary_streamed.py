@@ -89,9 +89,9 @@ def test_the_weighted_dual_solve_matches_dense_algebra(tmp_path: Path) -> None:
 
 def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_ones(tmp_path: Path) -> None:
     _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    moments = moment_starts(statistics, prior)
+    moments = moment_starts(statistics, [prior])
     start = initial_hyperparameters(prior, moments[0].mean_variance)
-    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    oracle = _FullDataMeanField(gaussian, statistics, [prior], DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
     (point,) = oracle([start])
     assert point is not None
     assert oracle.noise[0] == 1.0 and oracle.reweights >= 1
@@ -123,7 +123,7 @@ def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly
     variant but ``apart`` leaves them within the rounding of those sums, and that far below what a site update's gain is
     read to."""
     *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5, apart)
-    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    oracle = _FullDataMeanField(gaussian, statistics, [prior], DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
     rows = sites.training
     weights, x = sites.weights[rows], standardized[rows]
     root = np.sqrt(weights)[:, None]
@@ -168,7 +168,7 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         return [lease for lease in broker.leases if lease.purpose == purpose]
 
     with memory_scope(cpu_budget()) as broker:
-        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        oracle = _FullDataMeanField(gaussian, statistics, [prior], DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
         entries = len(held(broker))
         first, second = moved(), moved()
         before = reads()

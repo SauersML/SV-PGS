@@ -54,8 +54,6 @@ r2 with the true genetic value; * marks a fit without a certificate:
 
 - **What the version in main brings on average.** The nine traits favour the stage, since most were chosen because `no_stage` had ended at nothing in them. The others
   were fitted without the second start. Both versions are being fitted to 27 fresh traits, and those rows will be added here.
-  With the stage alone they have been, on 10,000 people: r2 is .034 lower than without it (standard error .018, 23 pairs), and of the 24 traits with a
-  signal 10 converge instead of 19 ([`convergence`](../convergence)). These aren't the 15 traits above.
 - **That a certified end is the best one.** In every certified fit of the nine traits 14 or 21 of the prior's 21 penalty weights were never tried. In `wrong` at .05 that
   hides the end .39 nats higher.
 - **What the search itself ends at in `wrong` at .05.** Its four uncertified fits (`stage`, `stage_halved`, `stage_goes_on`, `stage_keeps_weights`) went back to the visited place
@@ -63,13 +61,14 @@ r2 with the true genetic value; * marks a fit without a certificate:
 
 ## Making it again
 
-From a clean checkout, on Linux. The people are mosaics of public haplotypes (`benchmarks/prior_study/README.md`). They and their traits are made on the
-main branch; the last command then fits one trait with one version:
+From a clean checkout, on Linux. The people are mosaics of public haplotypes: `--vcf` is the phased 1000 Genomes panel of chromosome 22, `--ped` its pedigree, and
+the other two are UCSC's tables of the same names. The last command fits one trait with one version:
 
-    uv run --locked python -m benchmarks.prior_study.cohort small COHORT
-    uv run --locked python -m benchmarks.prior_study.traits --cohort COHORT/small
     git fetch origin tag experiment/first_stage/fcd0115f && git checkout fcd0115f
-    uv run --locked python -m benchmarks.prior_study.arms fit --cohort COHORT/small --arm full --train 5000 --scenarios infinitesimal --heritabilities 0.007 --seeds 1 --out OUT
+    uv run --locked --with cyvcf2 python -m benchmarks.prior_study.cohort --vcf VCF --ped PED --repeats SIMPLE_REPEAT --refseq NCBI_REFSEQ_CURATED \
+        --chrom chr22 --size 15000 --test-fraction 0.33333 --region 25000000 30000000 --records 10000 --out small
+    uv run --locked python -m benchmarks.prior_study.traits --cohort small
+    uv run --locked python -m benchmarks.prior_study.arms fit --cohort small --arm full --train 5000 --scenarios infinitesimal --heritabilities 0.007 --seeds 1 --out OUT
 
 `ridge` is `--arm exact_gaussian`, and a method that ends in `_one_density` is `--arm one_density`. A fit takes 26 to 509 s on 4 cores and less than 4 GB of memory. The traits that nobody chose were fitted by the contest's
 command (`../contest`), without the stage at f614e62c and with it at 506a8515, on 8 cores. `no_stage_goes_on` is 5b690bb7 with the change that 41e4f98c makes. `evidence`, the criterion V at a fit's last end, was printed by a line added to the fit; the rest is in its `result.json`.

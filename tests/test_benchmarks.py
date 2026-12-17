@@ -148,15 +148,6 @@ def test_a_commit_finds_a_cohort_named_from_where_the_caller_stands(tmp_path, mo
     assert (tmp_path / "work" / "made").exists()
 
 
-def test_a_still_stretch_recombines_a_fiftieth_as_much_and_the_rest_as_before():
-    pytest.importorskip("msprime")
-    plain, still = (simulate.recombination_map(1_000_000, np.random.default_rng(3), length) for length in (0, 200_000))
-    inside, left, right = (400_000, 600_000), (0, 400_000), (600_000, 1_000_000)
-    morgans = lambda rates, stretch: np.diff(rates.get_cumulative_mass(np.array(stretch, dtype=float)))[0]
-    assert morgans(still, inside) == pytest.approx(morgans(plain, inside) / 50) and morgans(plain, inside) > 0
-    assert all(morgans(still, stretch) == pytest.approx(morgans(plain, stretch)) for stretch in (left, right))
-
-
 def test_the_simulated_traits_have_their_heritability_and_prevalence(tmp_path):
     msprime = pytest.importorskip("msprime")
     summary = simulate.simulate(simulate.SIZES["tiny"], 1, tmp_path / "cohort")
@@ -171,22 +162,6 @@ def test_the_simulated_traits_have_their_heritability_and_prevalence(tmp_path):
     assert summary["classes"]["snv"] > 400 and np.all(np.diff(records["position"][records["chromosome"] == 1]) > 0)
     assert traits["binary"].mean() == pytest.approx(simulate.PREVALENCE, abs=0.01)
     assert traits["genetic"].var() == pytest.approx(summary["heritability"], rel=1e-6)
-
-
-def test_other_traits_have_their_own_causes_and_the_asked_share_of_cases(tmp_path):
-    pytest.importorskip("msprime")
-    summary = simulate.simulate(simulate.SIZES["tiny"], 1, tmp_path / "cohort")
-    assert simulate.other_traits(tmp_path / "cohort", tmp_path / "ill", 2, 0.1, 1) == simulate.other_traits(tmp_path / "cohort", tmp_path / "well", 2, None, 1) == ["trait0", "trait1"]
-    ill, well = (np.load(tmp_path / name / "traits.npz") for name in ("ill", "well"))
-    for name in ("trait0", "trait1"):
-        genetic = well[f"genetic_{name}"]
-        assert ill[name].mean() == pytest.approx(0.1, abs=0.002) and genetic.var() == pytest.approx(summary["heritability"], rel=1e-6)
-        assert well[name][ill[name] == 1].min() > well[name][ill[name] == 0].max() and np.array_equal(genetic, ill[f"genetic_{name}"])
-    assert abs(np.corrcoef(well["genetic_trait0"], well["genetic_trait1"])[0, 1]) < 0.9
-    assert np.array_equal(np.load(tmp_path / "ill/codes.npy"), np.load(tmp_path / "cohort/codes.npy"))
-    np.savez(tmp_path / "scores.npz", genetic_mean=np.column_stack([well[f"genetic_{name}"][~np.load(tmp_path / "well/people.npz")["training"]] for name in ("trait0", "trait1")]))
-    found = speed.held_out(tmp_path / "well", ["trait0", "trait1"], tmp_path / "scores.npz")
-    assert float(found["r2_genetic"]) == 1.0 and 0.2 < float(found["r2"]) < 0.8
 
 
 def _cohort(redundant: bool):

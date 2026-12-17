@@ -1,6 +1,6 @@
 """The tables of benchmarks/results/ceilings: from the output of ``ceiling`` and, beside it, the package's fits in ``sv_gain``'s folder.
 
-    python -m benchmarks.prior_study.ceiling_tables --cohort <cohort> --ceilings <ceilings.jsonl>... --commit <their commit> \
+    python -m benchmarks.prior_study.ceiling_tables --cohort <cohort/chr22> --ceilings <ceilings.jsonl>... --commit <their commit> \
         --fits benchmarks/results/sv_gain --out benchmarks/results/ceilings
 
 - ``fits.tsv`` and ``compare.tsv`` in the form of benchmarks/results/README.md. ``exact`` is the best score, with all
