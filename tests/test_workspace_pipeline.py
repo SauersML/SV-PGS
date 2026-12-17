@@ -162,12 +162,12 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
             observed = np.isfinite(cohort["targets"][fit_rows, traits.index(trait)])
             used = {name for name, used in zip(names[1:], call.covariate_columns[model]) if used}
             assert used == (structure | own[trait]) - {"intercept"}
-            # The fit learns who is held out, never their target.
+            # The fit learns who is held out, never their target. The people of a fold are, also where the trait has no value for them.
             elsewhere = ~call.training[:, model]
-            np.testing.assert_array_equal(call.targets[elsewhere, model], np.where(observed, 0.0, np.nan)[elsewhere])
             # A fold model holds its fold out; the all-rows model trains on every row that observes its trait.
             held = folds == int(fold.removeprefix("fold")) if fold != "all" else np.zeros_like(observed)
             np.testing.assert_array_equal(call.training[:, model], observed & ~held)
+            np.testing.assert_array_equal(call.targets[elsewhere, model], np.where(held, 0.0, np.nan)[elsewhere])
         expected = np.where(structural, -np.inf, saved.log_reliability) if arm == "snv_indel" else saved.log_reliability
         np.testing.assert_array_equal(call.log_variance_offset, expected)
     # Both arms' fits have the run's seed and the same models in the same order: each group's probes and draws are

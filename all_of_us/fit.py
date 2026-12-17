@@ -343,7 +343,7 @@ def _agree_with_the_other_job(run: Run, offsets: Mapping[str, str]) -> None:
 
 def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict[str, dict[str, Any]]], arms: Sequence[str]) -> None:
     """Fit each of ``arms`` and keep every trait's models that ``saved`` lacks, adding their values there. An arm is one request, so
-    that models with the same training rows and covariates share their store passes; each trait's models are then a unit of their
+    that the models of a fold share their store passes; each trait's models are then a unit of their
     own (``saved_model``). A stopped fit goes on from restart/<arm>, outside this step's directory; work/<arm> is only its scratch."""
     # Before the store, which can take an hour to come here: a machine with too little memory is told so at once.
     budget = fit_budget(run.config, run.budget)

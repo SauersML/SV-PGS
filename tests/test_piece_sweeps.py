@@ -87,10 +87,9 @@ def test_pieces_hold_their_members_in_one_order_whatever_the_visits() -> None:
 
 
 @pytest.mark.parametrize("samples", [300, 2_500])
-@pytest.mark.parametrize("collinear", [0.0, 1e-6])
-def test_with_everybody_in_the_model_a_sweep_is_the_dense_one(samples: int, collinear: float) -> None:
+def test_with_everybody_and_no_covariate_in_the_model_a_sweep_is_the_dense_one(samples: int) -> None:
     """There the table is the model's own, but for the 16 bits of its entries."""
-    problem = made(3, samples=samples, collinear=collinear, everybody=True)
+    problem = made(3, samples=samples, everybody=True)
     order, pieces = np.concatenate(problem["member_blocks"]), Pieces(problem["member_blocks"])
     sweeps = sweeps_of(problem, [part_of(problem, model, pieces) for model in (0, 1)])
     states = [{name: np.zeros(order.size) for name in MOMENTS} for _model in range(2)]
@@ -100,7 +99,7 @@ def test_with_everybody_in_the_model_a_sweep_is_the_dense_one(samples: int, coll
         for model in range(2):
             divergence, weighted_variance, residual_square, sizes = host_reference(problem, model, order, states[model], dense_residuals[model])
             moments = sweeps.moments(slice(model, model + 1))
-            for name in MOMENTS if collinear == 0.0 else ():  # how two records that are nearly the same share an effect goes by the table's last bit
+            for name in MOMENTS:
                 expected = states[model][name]
                 # a third or fourth moment of a law near the edge between two nodes moves many times as far as its mean
                 within = 1e-2 if name in MOMENTS[3:] else 1e-4
@@ -117,14 +116,15 @@ TABLES = {
 }
 
 
-@pytest.mark.parametrize("table", sorted(TABLES))
+@pytest.mark.parametrize(("table", "collinear"), [*((table, 0.0) for table in sorted(TABLES)), ("own", 1e-6)])
 @pytest.mark.parametrize("model", [0, 2])
-def test_no_sweep_makes_a_model_worse_and_the_end_is_a_fixed_point_whatever_the_table(monkeypatch: pytest.MonkeyPatch, table: str, model: int) -> None:
+def test_no_sweep_makes_a_model_worse_and_the_end_is_a_fixed_point_whatever_the_table(monkeypatch: pytest.MonkeyPatch, table: str, collinear: float, model: int) -> None:
+    """``collinear``: a covariate is nearly one of the records, whose correlations in the table are then far from those beside the covariates."""
     made_of, shortened = piece_sweeps.correlations, []
-    monkeypatch.setattr(piece_sweeps, "correlations", lambda codes, basis: TABLES[table](made_of(codes, basis)))
+    monkeypatch.setattr(piece_sweeps, "correlations", lambda codes: TABLES[table](made_of(codes)))
     launched = piece_sweeps.launch
     monkeypatch.setattr(piece_sweeps, "launch", lambda kernel, *arguments: (shortened.append(kernel is piece_sweeps._shorten), launched(kernel, *arguments))[1])
-    problem = made(5)
+    problem = made(5, collinear=collinear)
     sweeps = sweeps_of(problem, [part_of(problem, model, Pieces(problem["member_blocks"]))])
     before = np.inf
     for _sweep in range(1_500):
@@ -150,7 +150,7 @@ def test_a_first_sweep_makes_no_model_worse_than_its_start(monkeypatch: pytest.M
             (residual,), (totals,) = swept(sweeps, problem, (model,))
         before = objective(problem, model, residual, totals)
         with monkeypatch.context() as patched:
-            patched.setattr(piece_sweeps, "correlations", lambda codes, basis: TABLES["opposite"](made_of(codes, basis)))
+            patched.setattr(piece_sweeps, "correlations", lambda codes: TABLES["opposite"](made_of(codes)))
             advance = PieceSweeps._advance
             patched.setattr(PieceSweeps, "_advance", lambda *arguments: (lengths.append(advance(*arguments)), lengths[-1])[1])
             again = sweeps_of(problem, [part_of(problem, model, pieces, mean=sweeps.moments()["mean"][:, 0], residual=residual)])
@@ -171,17 +171,18 @@ def test_two_members_never_raise_the_objective_be_it_within_the_table_s_rounding
     design = ((codes - means[:, None]) / scales[:, None]).T
     own = float(design[:, 0] @ design[:, 1]) / samples
     foreseen = own - 0.015
-    monkeypatch.setattr(piece_sweeps, "correlations", lambda _codes, _basis: np.rint(np.array([[1.0, foreseen], [foreseen, 1.0]]) / piece_sweeps._UNIT).astype(np.int16))
+    monkeypatch.setattr(piece_sweeps, "correlations", lambda _codes: np.rint(np.array([[1.0, foreseen], [foreseen, 1.0]]) / piece_sweeps._UNIT).astype(np.int16))
     odds, share = np.linspace(0.0, 4.0, 9), wide / (1.0 + wide)  # a model each: the log odds of the wide node when the table's turn comes to a member
     shift = np.sqrt(2.0 * (odds - rare + 0.5 * np.log1p(wide)) / share)
     products = np.stack([shift, shift + foreseen * shift * share / (1.0 + np.exp(-odds))])
     residuals, models, noise = (design @ np.linalg.solve([[1.0, own], [own, 1.0]], products)).T, odds.size, np.full(odds.size, float(samples))
     part = entering(
         Pieces([np.arange(2)]), masks=np.ones((models, samples)), residuals=residuals.copy(), factors=[np.full((1, 1), samples**-0.5)] * models,
+        columns=np.arange(1), classes=np.zeros(2, dtype=np.int64),
         log_density=np.tile([0.0, rare], (models, 1, 1)), grid=np.tile([-20.0, np.log(wide)], (models, 1, 1)), log_scale=np.zeros((2, models)),
         squares=np.full((2, models), float(samples)), mean=np.zeros((2, models)), shift=np.zeros((2, models)),
     )
-    sweeps, lengths, advance = PieceSweeps(Source(), np.arange(2), np.ones(2), np.zeros(2, dtype=np.int64), np.ones((samples, 1)), [part]), [], PieceSweeps._advance
+    sweeps, lengths, advance = PieceSweeps(Source(), np.arange(2), np.ones(2), np.ones((samples, 1)), [part]), [], PieceSweeps._advance
     monkeypatch.setattr(PieceSweeps, "_advance", lambda *arguments: (lengths.append(advance(*arguments)), lengths[-1])[1])
     sweeps.begin(noise)
     held = sweeps._models.held
@@ -199,11 +200,12 @@ def test_models_that_go_on_beside_others_take_no_more_than_was_asked_for(monkeyp
     zeros = np.zeros((members, models))
     part = entering(
         Pieces([np.arange(members)]), masks=np.ones((models, samples)), residuals=np.ones((models, samples)), factors=[np.ones((1, 1))] * models,
+        columns=np.arange(1), classes=np.zeros(members, dtype=np.int64),
         log_density=np.zeros((models, 1, 2)), grid=np.zeros((models, 1, 2)), log_scale=zeros, squares=zeros, mean=zeros, shift=zeros,
     )
 
     def sweeps(parts) -> PieceSweeps:
-        return PieceSweeps(source, np.arange(members), np.ones(members), np.zeros(members, dtype=np.int64), np.ones((samples, 1)), parts)
+        return PieceSweeps(source, np.arange(members), np.ones(members), np.ones((samples, 1)), parts)
 
     sweeps([part])  # the tables are the source's from here on
     tracemalloc.start()
@@ -213,7 +215,7 @@ def test_models_that_go_on_beside_others_take_no_more_than_was_asked_for(monkeyp
         taken = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    of_all = 2 * 8 * (4 * members + 4 * samples)  # each member's column, sign and class, and the covariates
+    of_all = 2 * 8 * (4 * members + 4 * samples)  # each member's column and sign, and the covariates
     assert 0.9 * models * swept_bytes(members, samples) < taken < models * swept_bytes(members, samples) + of_all
 
 
