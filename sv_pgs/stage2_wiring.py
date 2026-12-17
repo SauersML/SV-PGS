@@ -336,6 +336,10 @@ def _null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, 
     return dataclasses.replace(base, scoring=scoring, noise=1.0, certificate=certificate)
 
 
+_NO_FIT = (ArithmeticError, np.linalg.LinAlgError, MemoryError)
+"""What a model's fit raises where it has no solution or no room: it costs that model alone."""
+
+
 def _failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, reason: str) -> _ModelFit:
     """The place of a model whose fit failed, so that the request still returns one fit per model: no effect, not even the
     covariates', its outer criterion unmet and ``reason`` as its refusal, by which ``model_acceptance`` knows it. It is saved
@@ -594,10 +598,11 @@ def _fit_group(
     # Before the store is read: what the covariates alone leave, which decides whether there is anything to fit.
     covariate_fits = [_covariate_least_squares(covariates, targets[:, model]) for model in range(models.shape[0])]
     if covariate_fits[0].degrees <= 0:
-        raise ValueError(
+        return [_failed_model(
+            trait_type, covariates.shape[1], draw_count,
             f"{targets.shape[0]} training rows against covariates of rank {targets.shape[0] - covariate_fits[0].degrees} leave no "
-            "residual degrees of freedom, so the noise variance is not identified."
-        )
+            "residual degrees of freedom, so the noise variance is not identified",
+        ) for _model in models]
 
     def null_model(model: int, reason: str) -> _ModelFit:
         if binary:
@@ -902,6 +907,8 @@ def _fit_group(
         certified start. With none its fit failed, and the group's other models keep theirs."""
         model = genetic[column]
         for on_band in routes:
+            # What an attempt that ran out of memory held can be in cycles.
+            gc.collect()
             try:
                 return fitted([column], on_band, notes)
             except _NO_FIT as error:
@@ -926,7 +933,7 @@ def _fit_group(
     else:
         try:
             fitted(everyone, routes[0], ())
-        except FloatingPointError as error:
+        except _NO_FIT as error:
             if band is not None:
                 # Nothing after this reads the group's band (a model's own band-route fit has its own band, and the gate's
                 # refits run on the samples): its cache goes before the models' fits build theirs.
@@ -949,7 +956,7 @@ def _fit_group(
                 log(f"stage2 wiring: model {int(models[genetic[column]])}: its band-route fit would be quarantined ({', '.join(codes)}); fitted again alone on the sample route")
                 try:
                     fitted([column], False, (*noted[column], f"the band route's fit would be quarantined ({', '.join(codes)}), so it was fitted again alone on the sample route"))
-                except FloatingPointError as error:
+                except _NO_FIT as error:
                     # No sample-route fit either: the band-route fit stands, its fatal terms still quarantine this model
                     # alone, its refusals say the refit failed, and the group's other models keep their fits.
                     kept = results[genetic[column]]

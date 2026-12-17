@@ -1308,7 +1308,8 @@ class _FullDataMeanField:
         sweeps' measured remainder (the geometric extrapolation of the last two gains) plus the noise's pending gain is
         within the tolerance. A sweep after which the solve goes on gained more than its rounding or leaves a noise step worth
         more than the tolerance, and the ELBO is bounded (a binary model's where the covariates do not separate its labels:
-        ``assert_no_separation``), so the sweeps end.
+        ``assert_no_separation``), so the sweeps end. That says nothing about when: a solve is refused at its call's
+        last sweep (``_solved``).
         ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent.
 
         A generator: it yields where it needs its model's next sweep and is sent the sweep's (divergence, weighted
@@ -2207,7 +2208,9 @@ def fit_empirical_bayes(
                 failed = ""
                 try:
                     others, other_fits = solve(base, own, noise, None, model_sites)
-                except FloatingPointError as error:
+                except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
+                    # What it held can be in cycles, and the annotated stage needs the room.
+                    gc.collect()
                     taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
                     log(f"eb starts: the one from one variance stands alone{failed}")
                 else:
