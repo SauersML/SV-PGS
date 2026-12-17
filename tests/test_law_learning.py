@@ -183,6 +183,8 @@ def test_the_chains_that_learned_a_law_are_gone_before_others_go_on_from_there(t
         copies = 2
         sampling = starts.copied(copies * len(STARTS) * CHAINS, PASSES)
         now = {purpose: [lease.nbytes for lease in broker.leases if lease.purpose == purpose] for purpose in ("the chains of effects", "the laws that are learned")}
+        with pytest.raises(RuntimeError, match="gone on elsewhere already"):
+            starts.copied(copies * len(STARTS) * CHAINS, PASSES)
     assert held == [(None, [])]
     np.testing.assert_array_equal(sampling.effect, np.repeat(effect, copies, axis=0))
     people, records, nodes = SAMPLES, made.foreign.size, 1 + effect_law.SPREAD.size
