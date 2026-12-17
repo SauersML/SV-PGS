@@ -158,14 +158,18 @@ def _likelihood(config: WorkspaceConfig, trait_type: TraitType) -> TraitType:
 def _fit_problem(config: WorkspaceConfig, cohort: Cohort) -> dict[str, Any]:
     """The training problem that both arms fit, as ``FitRequest``'s fields: every trait's models, in the cohort's order, on the rows
     any of them trains on. A model adjusts for its own trait's covariates and the structure columns, and is given a row's target only
-    where it trains on it. Elsewhere it learns whether the row is held out, 0, or has no target, NaN (``stage2_wiring.model_groups``). Who is held out from one
-    trait's model of a fold is so from every trait's, also where the trait has no target: the models of a fold then have the same people's genotypes, whichever
-    are fitted."""
+    where it trains on it. Elsewhere it learns whether the row is held out, 0, or has no target, NaN (``stage2_wiring.model_groups``).
+    The people of a fold are held out from every trait's model of it, and those whom a disease reserves for its calibration from every
+    disease's, also where the trait has no target: the models of a fold then have the same people's genotypes, whichever are fitted.
+    Only diseases reserve people, and the measured traits train on them."""
     rows, traits = cohort.fit_rows, cohort.model_traits
     targets, training = cohort.targets[rows][:, traits], cohort.training[rows]
-    held_out = np.isfinite(targets) & ~training
+    diseases = np.array([cohort.trait_types[trait] == TraitType.BINARY for trait in traits.tolist()])
+    held_out = np.zeros_like(training)
     for fold in np.unique(cohort.model_folds):
-        held_out[:, cohort.model_folds == fold] = held_out[:, cohort.model_folds == fold].any(axis=1, keepdims=True)
+        models = cohort.model_folds == fold
+        held_out[:, models] = cohort.held_out[rows][:, models].any(axis=1, keepdims=True)
+        held_out[:, models & diseases] |= cohort.calibration[rows][:, models & diseases].any(axis=1, keepdims=True)
     return {
         "research_ids": tuple(np.asarray(cohort.research_ids)[rows].tolist()),
         "store_columns": cohort.store_columns[rows],

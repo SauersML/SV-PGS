@@ -21,7 +21,7 @@ from all_of_us.fit import fit_budget, fit_filtered, region_records, structural_r
 from all_of_us.held_out import evaluation_cells, write_baseline_scores
 from all_of_us.mirror import push
 from all_of_us.output_tables import check_exportable, read_table
-from all_of_us.people import development_calibration, read_cohort
+from all_of_us.people import Cohort, development_calibration, read_cohort
 from all_of_us.pipeline import _STEPS, _stop_before_repeating, run_pipeline
 from all_of_us.run import COMPLETE_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
@@ -568,6 +568,36 @@ def test_the_diseases_of_a_fold_reserve_the_same_families_and_are_fitted_togethe
             np.where(observed, 0.0, np.nan)[:, model_traits], training & ~calibration, (trait_type,) * model_traits.shape[0],
         )
         assert [group.tolist() for group in groups] == expected
+
+
+@pytest.mark.parametrize("likelihood", ["bernoulli", "gaussian_working"])
+def test_the_diseases_of_a_fold_are_one_group_and_its_measured_traits_another(likelihood: str) -> None:
+    from all_of_us.fit import _fit_problem
+    from all_of_us.people import _model_rows
+    from sv_pgs.stage2_wiring import model_groups
+
+    generator = np.random.default_rng(11)
+    rows, fold_count = 400, 2
+    families = generator.integers(0, 130, size=rows)
+    targets = np.column_stack([generator.integers(0, 2, size=(rows, 2)), generator.normal(size=(rows, 2))]).astype(np.float64)
+    targets[generator.random(targets.shape) < np.array([0.0, 0.2, 0.1, 0.3])] = np.nan
+    model_traits, model_folds = np.repeat(np.arange(4), fold_count + 1), np.tile(np.arange(fold_count + 1), 4)
+    config = SimpleNamespace(diseases=("d0", "d1"), calibration_fraction=0.2, seed=7, disease_likelihood=likelihood)
+    folds = families % fold_count
+    cohort = Cohort(
+        research_ids=tuple(str(1000 + row) for row in range(rows)), store_columns=np.arange(rows, dtype=np.int64), covariates=np.ones((rows, 1)),
+        covariate_names=("intercept",), covariate_columns=np.ones((4, 1), dtype=bool), targets=targets, folds=folds, families=families,
+        model_traits=model_traits, model_folds=model_folds, model_names=tuple(map(str, range(model_traits.size))),
+        trait_names=("d0", "d1", "m0", "m1"), trait_types=(TraitType.BINARY,) * 2 + (TraitType.QUANTITATIVE,) * 2,
+        ancestry=("eur",) * rows, half=("A",) * rows, **_model_rows(config, targets, folds, families, model_traits, model_folds),
+    )
+    problem = _fit_problem(config, cohort)
+    np.testing.assert_array_equal(problem["training"], cohort.training[cohort.fit_rows])
+    # Nobody whom a model holds out or reserves is only without a target for it.
+    unseen = (cohort.held_out | cohort.calibration)[cohort.fit_rows]
+    assert np.all(problem["targets"][unseen] == 0.0) and np.any(cohort.calibration)
+    groups = model_groups(problem["targets"], problem["training"], problem["trait_types"])
+    assert [group.tolist() for group in groups] == [[0, 3], [1, 4], [2, 5], [6, 9], [7, 10], [8, 11]]
 
 
 def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone(fitting) -> None:
