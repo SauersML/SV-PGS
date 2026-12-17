@@ -28,6 +28,7 @@ from sv_pgs._typing import F64Array
 from sv_pgs.dual_solve import BlockWork, covariate_whitener
 from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.phase_timer import timing
+from sv_pgs.window_rounds import CohortWindows, cohort_windows
 
 _EPSILON, _TINY = float(np.finfo(np.float64).eps), float(np.finfo(np.float64).tiny)
 _SINGLE = float(np.finfo(np.float32).eps)
@@ -42,6 +43,7 @@ class CohortDirections:
     loadings: tuple[np.ndarray, ...]
     middles: tuple[tuple[tuple[int, ...], F64Array], ...]
     remainders: dict[int, np.ndarray] = field(default_factory=dict, compare=False)
+    windows: CohortWindows | None = field(default=None, compare=False)
 
     @cached_property
     def held(self) -> F64Array:
@@ -105,7 +107,8 @@ def cohort_directions(source: Any, covariates: Any, group_starts: Sequence[int],
         beside = timed("between_s", _beside, people, own)
         middles[value] = np.block([[middles[value], beside], [beside.T, np.eye(own.shape[1])]])
         people.append(own.astype(np.float32))
-    found = CohortDirections(tuple(loadings), tuple((tuple(np.flatnonzero(group == value).tolist()), middle) for value, middle in middles.items()))
+    windows = cohort_windows(source, covariates, group_starts) if xp is np else None
+    found = CohortDirections(tuple(loadings), tuple((tuple(np.flatnonzero(group == value).tolist()), middle) for value, middle in middles.items()), windows=windows)
     timing("directions", time.perf_counter() - started, directions=found.count, blocks=len(loadings), groups=len(middles), **spent)
     return found
 

@@ -1,0 +1,358 @@
+"""Rounds of a mean-field solve on processors: sweeps over windows of linked records that touch no person, and one exact read of the genotypes.
+
+Coordinate ascent (``mean_field``) updates each q_j from x_j'r, r the residual without record j, and moves r by x_j dm_j: two passes over the
+people a record. A round takes both from a few directions instead. With a window's records X_w = Z L' + E, Z [people, r] orthonormal, a step dm_k
+takes l_j'l_k dm_k from the product of a record j of its window and l_j'(Z_w'Z_v) l_k dm_k from one of the next window, r numbers a record.
+What E has in common between two records is left out, but for the records whose posterior is so wide that it matters (``_WIDE``): theirs is exact.
+
+1. Every record's x_j'r is exact where the round begins.
+2. Sweeps over the windows move the means until they gain little more (``_SETTLED``).
+3. The genotypes are read there and back: X dm moves the residual, X'r is every record's product again. Both are exact.
+4. The slope of the ELBO along the round's move, exact at both ends, says whether it went too far; then it is shortened to where the slope is zero.
+
+So the directions decide how many rounds a solve takes and never where it ends: the ELBO of a round's state is its own to rounding, and a
+round that moves nothing is a fixed point of coordinate ascent. A yes/no trait weighs the people by W: x_j'W x_k stands as x_j'x_k times the
+root of both records' x'Wx / x'x, and the read makes good what that misses.
+
+Windows with an even number are swept side by side, then those with an odd one, so the numbers don't depend on the threads.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, NamedTuple, Sequence
+
+import numba
+import numpy as np
+
+from sv_pgs import host_kernels
+from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.compiled import compiled
+from sv_pgs.dual_solve import BlockWork, covariate_whitener
+from sv_pgs.host_kernels import launch
+from sv_pgs.mean_field import _node_term, law_moments
+from sv_pgs.memory_broker import to_host
+from sv_pgs.phase_timer import timing
+
+WINDOW = 2048
+"""Records of a window at most: its records' products with each other then fit a core's share of the third-level cache."""
+_SHARED = 1.0
+"""A window keeps the directions in which its records vary by more than this many records' worth: no direction that is left out joins more."""
+_WIDE = 0.25
+"""A record is wide where its posterior variance times what the directions leave of its x'x / noise is above this: its own products are then exact."""
+_SETTLED = 0.01
+"""The sweeps between two reads end where one gains less than this share of the first."""
+_PASSES, _SWEEPS = 4, 50
+"""At most so many passes over a window at a visit, and so many visits of all windows between two reads."""
+
+
+@dataclass
+class CohortWindows:
+    """A cohort's records in windows, made once for all its traits: ``edges`` their bounds in the records, ``loadings`` L [records, r] of every window one after
+    the other, ``ranks`` their r, ``beside`` Z_(w-1)'Z_w (without a row at a chromosome's first window), ``squares`` x_j'x_j without the covariates'
+    part, and ``left`` the share of it that a record's directions leave. ``remainders``: E'e_j over its window for each record that was
+    wide in some round."""
+
+    edges: I64Array
+    ranks: I64Array
+    loadings: np.ndarray
+    beside: np.ndarray
+    joined: I64Array
+    squares: F64Array
+    left: F64Array
+    remainders: dict[int, np.ndarray] = field(default_factory=dict)
+
+    @property
+    def starts(self) -> tuple[I64Array, I64Array, I64Array]:
+        """Where each window's loadings, directions and overlap begin in the flat arrays."""
+        widths, before = np.diff(self.edges), self.ranks * self.joined
+        return tuple(np.concatenate([[0], np.cumsum(sizes)]) for sizes in (widths * self.ranks, self.ranks, before))
+
+
+def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) -> CohortWindows:
+    """The windows of ``source``'s records in one read; a group of blocks begins at each of ``group_starts`` (a chromosome's)."""
+    started = time.perf_counter()
+    basis = np.asarray(covariates) @ covariate_whitener(np, np.asarray(covariates))
+    firsts, edges, ranks, loadings, overlaps, joined, squares, left = set(map(int, group_starts)), [0], [], [], [], [], [], []
+    before: np.ndarray | None = None
+    for start, stop, tile in source.blocks():
+        pieces = np.linspace(0, stop - start, -(-(stop - start) // WINDOW) + 1).astype(np.int64)
+        if start in firsts:
+            before = None
+        for low, high in zip(pieces[:-1], pieces[1:]):
+            columns = np.asarray(tile.columns(np.arange(low, high)), dtype=np.float64)
+            columns -= host_kernels.product(basis, host_kernels.cross(basis, columns))
+            gram = host_kernels.cross(columns, columns)
+            values, vectors = np.linalg.eigh(gram)
+            kept = values > max(_SHARED * float(np.trace(gram)) / gram.shape[0], 0.0)
+            roots = np.sqrt(values[kept])
+            own = (vectors[:, kept] * roots).astype(np.float32)
+            people = host_kernels.product(columns, vectors[:, kept] / roots).astype(np.float32)
+            overlap = np.zeros((0, own.shape[1]), dtype=np.float32) if before is None else before.T @ people
+            size = np.diag(gram).copy()
+            held = np.einsum("ij,ij->i", own, own, dtype=np.float64)
+            edges.append(start + int(high))
+            ranks.append(own.shape[1])
+            joined.append(overlap.shape[0])
+            loadings.append(own.ravel())
+            overlaps.append(overlap.ravel())
+            squares.append(size)
+            left.append(np.clip(1.0 - held / np.where(size > 0.0, size, 1.0), 0.0, 1.0))
+            before = people
+    found = CohortWindows(
+        np.array(edges), np.array(ranks), np.concatenate(loadings), np.concatenate(overlaps), np.array(joined), np.concatenate(squares), np.concatenate(left),
+    )
+    timing("windows", time.perf_counter() - started, windows=len(ranks), directions=int(found.ranks.sum()), left=float(found.left.mean()))
+    return found
+
+
+def wide_rows(source: Any, wanted: list[tuple[CohortWindows, Any, np.ndarray]]) -> BlockWork:
+    """For each (windows, covariates, records): the records' ``CohortWindows.remainders``, one read."""
+    found: list[dict[int, np.ndarray]] = [{} for _request in wanted]
+    bases = [np.asarray(covariates) @ covariate_whitener(np, np.asarray(covariates)) for _windows, covariates, _records in wanted]
+
+    def block(start: int, stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
+        for (windows, _covariates, records), basis, rows in zip(wanted, bases, found):
+            own = records[(records >= start) & (records < stop)]
+            if not own.size:
+                continue
+            columns = np.asarray(tile.columns(own - start), dtype=np.float64)
+            columns -= host_kernels.product(basis, host_kernels.cross(basis, columns))
+            products, begin = np.asarray(to_host(tile.rmatmat(columns)), dtype=np.float64), windows.starts[0]
+            for record, values in zip(own.tolist(), products.T):
+                window = int(np.searchsorted(windows.edges, record, side="right")) - 1
+                low, high = int(windows.edges[window]), int(windows.edges[window + 1])
+                part = windows.loadings[begin[window]:begin[window + 1]].reshape(high - low, -1)
+                rest = values[low - start:high - start] - part @ part[record - low].astype(np.float64)
+                rest[record - low] = 0.0
+                rows[record] = rest.astype(np.float32)
+
+    return BlockWork(block=block, answers=lambda: found)
+
+
+class Laws(NamedTuple):
+    """One model's product of laws, a value a member: the shift of each, its moments, and its log normalizer."""
+
+    shift: F64Array
+    mean: F64Array
+    variance: F64Array
+    third: F64Array
+    fourth: F64Array
+    normalizer: F64Array
+
+
+class Members(NamedTuple):
+    """The members (``tie_members``) in the order they are visited: ``order``, where each window's begin in it, and by member the record it lies on
+    and its sign there."""
+
+    order: I64Array
+    begins: I64Array
+    record: I64Array
+    sign: F64Array
+
+
+def members_of(windows: CohortWindows, blocks: Sequence[np.ndarray], record: I64Array, sign: F64Array) -> Members:
+    """``blocks``' members, each block's in its order, by windows."""
+    visited = np.concatenate([np.asarray(members, dtype=np.int64) for members in blocks])
+    window = np.searchsorted(windows.edges, record[visited], side="right") - 1
+    order = np.argsort(window, kind="stable")
+    begins = np.searchsorted(window[order], np.arange(windows.ranks.size + 1))
+    return Members(visited[order], begins, np.asarray(record, dtype=np.int64), np.asarray(sign, dtype=np.float64))
+
+
+class Problem(NamedTuple):
+    """One model's own part of a solve: its class densities, lattice and prior scales, the records' x'Wx in its metric, its noise."""
+
+    log_density: F64Array
+    grid: F64Array
+    log_scale: F64Array
+    classes: I64Array
+    squares: F64Array
+    noise: float
+
+
+@compiled(nogil=True, fastmath={"reassoc", "contract"})
+def _taken(row, directions):
+    total = np.float32(0.0)
+    for index in range(row.shape[0]):
+        total += row[index] * directions[index]
+    return np.float64(total)
+
+
+@compiled(nogil=True)
+def _give(row, step, directions):
+    for index in range(row.shape[0]):
+        directions[index] += np.float32(step) * row[index]
+
+
+@compiled(nogil=True, error_model="numpy")
+def _visit(
+    window, first, order, record, sign, loadings, directions, around, remainders, place, root, left, squares, noise, log_density, grid, log_scale, classes,
+    products, moved, pushed, shift, mean, variance, third, fourth, normalizer,
+):
+    """Passes over one window's members in order; the steps' part in its directions is added to ``directions``. The first pass's gain."""
+    count, nodes = order.shape[0], grid.shape[1]
+    base, conditional, weights = np.empty((count, nodes)), np.empty((count, nodes)), np.empty(nodes)
+    for at in range(count):
+        member = order[at]
+        row, omega = classes[member], squares[record[member]] / noise
+        for node in range(nodes):
+            log_variance = log_scale[member] + grid[row, node]
+            base[at, node], conditional[at, node] = _node_term(np.exp(log_variance), log_variance, omega, log_density[row, node])
+    seen, begun = around + directions, 0.0
+    for sweep in range(_PASSES):
+        gained = 0.0
+        for at in range(count):
+            member = order[at]
+            own = record[member]
+            local, square = own - first, squares[own]
+            taken = root[own] * _taken(loadings[local], seen) + left[own] * square * moved[own]
+            if place[own] >= 0:
+                rest = remainders[place[own] : place[own] + loadings.shape[0]]
+                for other in range(loadings.shape[0]):
+                    taken += root[own] * rest[other] * root[first + other] * moved[first + other]
+            else:
+                taken += pushed[own]
+            held = mean[member]
+            h = (sign[member] * (products[own] - taken) + square * held) / noise
+            normalizer[member], new, variance[member], third[member], fourth[member] = law_moments(h, base[at], conditional[at], weights)
+            shift[member], mean[member], step = h, new, sign[member] * (new - held)
+            if step != 0.0:
+                moved[own] += step
+                _give(loadings[local], root[own] * step, seen)
+                if place[own] >= 0:
+                    rest = remainders[place[own] : place[own] + loadings.shape[0]]
+                    for other in range(loadings.shape[0]):
+                        pushed[first + other] += root[own] * rest[other] * root[first + other] * step
+                gained += square * step * step / noise
+        if sweep == 0:
+            begun = gained
+        if not gained > _SETTLED * begun:
+            break
+    for index in range(directions.shape[0]):
+        directions[index] = seen[index] - around[index]
+    return begun
+
+
+@compiled(nogil=True, parallel=True, error_model="numpy")
+def _sweep(
+    colour, edges, ranks, loading_starts, direction_starts, beside_starts, loadings, beside, joined, order, begins, record, sign, remainders, place, root, left,
+    squares, noise, log_density, grid, log_scale, classes, products, directions, moved, pushed, shift, mean, variance, third, fourth, normalizer, gained,
+):
+    """The windows ``colour``, ``colour`` + 2, ... side by side, each given the steps of its neighbours."""
+    for task in numba.prange((ranks.shape[0] - colour + 1) // 2):
+        window = colour + 2 * np.int64(task)
+        rank, first, last = ranks[window], edges[window], edges[window + 1]
+        own = directions[direction_starts[window] : direction_starts[window + 1]]
+        around = np.zeros(rank, dtype=np.float32)
+        if joined[window]:
+            other = directions[direction_starts[window - 1] : direction_starts[window]]
+            overlap = beside[beside_starts[window] : beside_starts[window + 1]].reshape((joined[window], rank))
+            for index in range(overlap.shape[0]):
+                _give(overlap[index], other[index], around)
+        if window + 1 < ranks.shape[0] and joined[window + 1]:
+            other = directions[direction_starts[window + 1] : direction_starts[window + 2]]
+            overlap = beside[beside_starts[window + 1] : beside_starts[window + 2]].reshape((rank, ranks[window + 1]))
+            for index in range(rank):
+                around[index] += np.float32(_taken(overlap[index], other))
+        gained[window] = _visit(
+            window, first, order[begins[window] : begins[window + 1]], record, sign,
+            loadings[loading_starts[window] : loading_starts[window + 1]].reshape((last - first, rank)), own, around, remainders, place, root, left, squares, noise,
+            log_density, grid, log_scale, classes, products, moved, pushed, shift, mean, variance, third, fourth, normalizer,
+        )
+
+
+@compiled(nogil=True, parallel=True, error_model="numpy")
+def _laws_of_means(target, guess, record, squares, noise, log_density, grid, log_scale, classes, found):
+    """The laws whose means are ``target``: a mean rises with its shift, at the rate of its variance, so Newton's steps between two bounds
+    find it. ``found`` is (shift, mean, variance, third, fourth, normalizer) a member."""
+    nodes = grid.shape[1]
+    for task in numba.prange(target.shape[0]):
+        member = np.int64(task)
+        base, conditional, weights = np.empty(nodes), np.empty(nodes), np.empty(nodes)
+        row, omega = classes[member], squares[record[member]] / noise
+        for node in range(nodes):
+            log_variance = log_scale[member] + grid[row, node]
+            base[node], conditional[node] = _node_term(np.exp(log_variance), log_variance, omega, log_density[row, node])
+        low, high, h, wanted = -np.inf, np.inf, guess[member], target[member]
+        for _step in range(200):
+            normalizer, mean, variance, third, fourth = law_moments(h, base, conditional, weights)
+            if mean < wanted:
+                low = h
+            elif mean > wanted:
+                high = h
+            if abs(mean - wanted) <= 1e-14 * abs(wanted) or not variance > 0.0:
+                break
+            new = h + (wanted - mean) / variance
+            if not low < new < high:
+                new = 0.5 * (low + high) if np.isfinite(low) and np.isfinite(high) else (2.0 * h + np.sign(wanted - mean))
+            if new == h:
+                break
+            h = new
+        found[0, member], found[1, member], found[2, member] = h, mean, variance
+        found[3, member], found[4, member], found[5, member] = third, fourth, normalizer
+
+
+def wide_records(windows: CohortWindows, members: Members, problem: Problem, laws: Laws) -> I64Array:
+    """The records whose own products a round needs (``_WIDE``)."""
+    spread = np.bincount(members.record, weights=laws.variance, minlength=windows.squares.shape[0])
+    return np.flatnonzero(spread * problem.squares * windows.left > _WIDE * problem.noise)
+
+
+def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws, products: F64Array) -> tuple[Laws, F64Array, int]:
+    """The sweeps between two reads, from ``laws``' means with every record's product ``products`` there: the new laws, each record's move, and the visits."""
+    count, root = windows.squares.shape[0], np.sqrt(np.divide(problem.squares, windows.squares, out=np.zeros_like(problem.squares), where=windows.squares > 0.0))
+    loading_starts, direction_starts, beside_starts = windows.starts
+    moved, pushed, directions = np.zeros(count), np.zeros(count), np.zeros(int(direction_starts[-1]), dtype=np.float32)
+    wide = wide_records(windows, members, problem, laws).tolist()
+    place, sizes = np.full(count, -1, dtype=np.int64), [windows.remainders[record].shape[0] for record in wide]
+    place[wide] = np.concatenate([[0], np.cumsum(sizes)[:-1]]) if wide else []
+    remainders = np.concatenate([windows.remainders[record] for record in wide]) if wide else np.zeros(0, dtype=np.float32)
+    new, gained, first = Laws(*(values.copy() for values in laws)), np.zeros(windows.ranks.shape[0]), np.inf
+    for visit in range(1, _SWEEPS + 1):
+        for colour in range(2):
+            launch(
+                _sweep, colour, windows.edges, windows.ranks, loading_starts, direction_starts, beside_starts, windows.loadings, windows.beside, windows.joined,
+                members.order, members.begins, members.record, members.sign, remainders, place, root, windows.left, problem.squares, problem.noise,
+                problem.log_density, problem.grid, problem.log_scale, problem.classes, products, directions, moved, pushed, *new, gained,
+            )
+        total = float(gained.sum())
+        first = total if visit == 1 else first
+        if not total > _SETTLED * first:
+            break
+    return new, moved, visit
+
+
+def divergence(problem: Problem, laws: Laws, record: I64Array) -> tuple[float, float, float]:
+    """sum_j KL(q_j || p_j), sum_j x_j'x_j v_j, and the sizes of the first one's terms."""
+    square = problem.squares[record]
+    pull, shrink = laws.shift * laws.mean, 0.5 * square / problem.noise * (laws.mean**2 + laws.variance)
+    return float((pull - shrink - laws.normalizer).sum()), float(square @ laws.variance), float((np.abs(pull) + shrink + np.abs(laws.normalizer)).sum())
+
+
+def shortened(problem: Problem, members: Members, begin: Laws, end: Laws, before: F64Array, after: F64Array) -> tuple[float, Laws]:
+    """How far to go from ``begin``'s means to ``end``'s, and the laws there: the whole way where the ELBO still rises at its end, or else to where its slope
+    is zero. ``before`` and ``after`` are the records' products at both; between them they are a straight line."""
+    record, sign = members.record, members.sign
+    step, square = end.mean - begin.mean, problem.squares[members.record]
+
+    def slope(share: float, laws: Laws) -> float:
+        own = sign * ((1.0 - share) * before[record] + share * after[record])
+        return float(step @ ((own + square * laws.mean) / problem.noise - laws.shift))
+
+    if slope(1.0, end) >= 0.0:
+        return 1.0, end
+    low, high, laws, share = 0.0, 1.0, end, 1.0
+    for _halving in range(12):
+        share = 0.5 * (low + high)
+        found = np.empty((6, step.shape[0]))
+        launch(
+            _laws_of_means, begin.mean + share * step, laws.shift, record, problem.squares, problem.noise, problem.log_density, problem.grid,
+            problem.log_scale, problem.classes, found,
+        )
+        laws = Laws(*found)
+        if slope(share, laws) > 0.0:
+            low = share
+        else:
+            high = share
+    return share, laws
