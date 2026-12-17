@@ -47,7 +47,7 @@ has no eigenvalue above 1, and a window's matrix with E's own rows for the wide 
 _WIDE = 0.25
 """A record is wide where its posterior variance times what the directions leave of its x'x / noise is above this: its own products are then exact."""
 _SETTLED = 0.01
-"""The sweeps between two reads end where one gains less than this share of the first, or of what the solve may miss: below that they only turn over rounding."""
+"""The visits between two reads end where all that are still to come would gain less than this share of what the visits so far have, or of what the solve may miss."""
 _MEANS = 1e-9
 """The share of a mean by which the law found for it may miss it."""
 _ROUNDING = 1e-13
@@ -310,7 +310,7 @@ def _visit(
                     rest = remainders[place[own] : place[own] + loadings.shape[0]]
                     for other in range(loadings.shape[0]):
                         pushed[first + other] += root[own] * rest[other] * root[first + other] * step
-                gained += square * step * step / noise
+                gained += 0.5 * step * step / variance[member]
         if sweep == 0:
             begun = gained
         if not _SETTLED * begun < gained <= begun:  # settled, or growing: then the windows' matrix isn't positive definite here, and the read decides
@@ -424,7 +424,7 @@ def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws
     place, sizes = np.full(count, -1, dtype=np.int64), [windows.remainders[record].shape[0] for record in wide]
     place[wide] = np.concatenate([[0], np.cumsum(sizes)[:-1]]) if wide else []
     remainders = np.concatenate([windows.remainders[record] for record in wide]) if wide else np.zeros(0, dtype=np.float32)
-    new, gained, first = Laws(*(values.copy() for values in laws)), np.zeros(windows.ranks.shape[0]), np.inf
+    new, gained, gains = Laws(*(values.copy() for values in laws)), np.zeros(windows.ranks.shape[0]), []
     for visit in range(1, _SWEEPS + 1):
         for colour in range(2):
             launch(_messages, chains, windows.ranks, windows.joined, direction_starts, beside_starts, windows.beside, directions, around)
@@ -433,9 +433,10 @@ def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws
                 members.record, members.sign, remainders, place, root, windows.left, problem.squares, problem.noise, problem.log_density, problem.grid,
                 problem.log_scale, problem.classes, products, directions, around, moved, pushed, *new, gained,
             )
-        total = float(gained.sum())
-        first = total if visit == 1 else first
-        if not _SETTLED * max(first, tolerance) < total <= first:
+        # How windows share what they have in common can settle a thousandth at a visit: a small gain says nothing by itself, only with the one before it.
+        gains.append(float(gained.sum()))
+        rate = gains[-1] / gains[-2] if visit > 1 and gains[-2] > 0.0 else float(gains[-1] > 0.0)
+        if not gains[-1] <= gains[0] or rate < 1.0 and gains[-1] * rate / (1.0 - rate) <= _SETTLED * max(sum(gains), tolerance):
             break
     return new, moved, visit
 
