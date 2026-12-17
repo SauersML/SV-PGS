@@ -1,9 +1,10 @@
 """Store -> fitted models: Stage 0, the prior and the fit, once per group of models.
 
-Models that train on the same rows with the same covariates and likelihood are one group (``model_groups``). Stage 0's
-Grams, the LD blocks and the prior's schema depend on rows, covariates and records, never on a target, so a group shares
-them; each model keeps its own hyperparameters, noise, lattice check and certificate. Quantitative models also share every
-pass over the genotypes and the start lattice, which covers them all.
+Quantitative models that train on the same rows with the same covariates are one group (``model_groups``), and so are binary
+ones with the same covariates, each on its own of the group's rows. Stage 0's Grams, the LD blocks and the prior's schema depend
+on rows, covariates and records, never on a target, so a group shares them; each model keeps its own hyperparameters, noise,
+lattice check and certificate. Quantitative models also share every pass over the genotypes and the start lattice, which covers
+them all.
 
 Stage 0's pass keeps the training codes it reads (``training_codes``), so no later step reads the store while they are
 held. A group's binary models are fitted side by side (``side_by_side``), each on its quadratic sites (``binary_likelihood``),
@@ -549,6 +550,7 @@ def _fit_group(
     seed: int,
     draw_count: int,
     models: I64Array,
+    training: BoolArray,
     trait_type: TraitType = TraitType.QUANTITATIVE,
     annotated_prior: bool = True,
     units: Path | None = None,
@@ -558,8 +560,8 @@ def _fit_group(
     mode_orders: int | None = None,
 ) -> list[_ModelFit]:
     """One group (``model_groups``) of the request's ``models``, on the sorted store columns ``training_columns``, which its
-    covariates (intercept first) and targets [n, models] follow. A model with no genetic column to fit is the null genetic
-    model.
+    covariates (intercept first), targets and ``training`` [n, models] follow: who counts for which model, everybody for a
+    quantitative one. A model with no genetic column to fit is the null genetic model.
 
     On the band route, taken where a pass over the band is the cheaper (``pass_costs``), the band's fit is where the
     samples' starts. A group whose joint fit has no certified start is fitted model by model, and a model whose band
@@ -569,8 +571,9 @@ def _fit_group(
     A binary model's metric moves with its own sites, so each has a fit of its own, as it has alone; they share Stage 0, the codes
     and, as many as the memory holds (``binary_fit_bytes``), the passes over them. Each is saved in its unit of ``kept`` (one per
     model, or none) as soon as it is done, and one that is there already is not fitted again. One whose labels the covariates
-    separate has no fit. Stage 0 runs on the sites at the training prevalence p (every weight p (1 - p)), where the lattice and the
-    start of the empirical Bayes are exact.
+    separate has no fit. Stage 0 runs on the sites at the training prevalence p (every weight p (1 - p)). Its target for a row
+    that doesn't count for a model is what the covariates predict there, so that row's residual is zero and the model's scores
+    X'(I - H) y are those of its own rows; the records' means, scales and LD are the group's.
 
     - ``mode_orders``: every mode search is the seeded one, from the modes of ``mode_seeds`` (a sequence per model: saved fits of
       the trait, the same for both arms of a comparison), then the ridge start and that many orders (``full_data_fit._mode_mixture``).
@@ -587,15 +590,16 @@ def _fit_group(
         targets = np.zeros(labels.shape)
         for model in range(models.shape[0]):
             try:
-                assert_no_separation(covariates, labels[:, model])
+                assert_no_separation(covariates[training[:, model]], labels[training[:, model], model])
             except (SeparatedLabels, ArithmeticError) as error:
                 results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, str(error))
             else:
-                sites[model] = BernoulliSites.start(labels[:, model])
+                sites[model] = BernoulliSites.start(labels[:, model], training[:, model])
                 targets[:, model] = sites[model].response
     # Before the store is read: what the covariates alone leave, which decides whether there is anything to fit.
-    covariate_fits = [_covariate_least_squares(covariates, targets[:, model]) for model in range(models.shape[0])]
-    if covariate_fits[0].degrees <= 0:
+    covariate_fits = [_covariate_least_squares(covariates[own], targets[own, model]) for model, own in enumerate(training.T)]
+    targets = np.where(training, targets, covariates @ np.column_stack([fit.alpha for fit in covariate_fits]))
+    if not binary and covariate_fits[0].degrees <= 0:
         raise ValueError(
             f"{targets.shape[0]} training rows against covariates of rank {targets.shape[0] - covariate_fits[0].degrees} leave no "
             "residual degrees of freedom, so the noise variance is not identified."
@@ -603,11 +607,12 @@ def _fit_group(
 
     def null_model(model: int, reason: str) -> _ModelFit:
         if binary:
-            return _null_binary_model(covariates, labels[:, model], draw_count, reason)
+            return _null_binary_model(covariates[training[:, model]], labels[training[:, model], model], draw_count, reason)
         log(f"stage2 wiring: null genetic model ({reason}); the covariates alone, noise {covariate_fits[model].noise:.6g}")
         return _null_genetic_model(covariate_fits[model], draw_count, reason)
 
-    # (Never for a binary model: labels the covariates span exactly would separate, which the check refused.)
+    # (Never for a binary model: labels the covariates span exactly would separate, which the check refused, as it did where
+    # the rows are no more than the covariates.)
     for model, covariate_fit in enumerate(covariate_fits):
         if results[model] is None and covariate_fit.explained:
             results[model] = null_model(model, "the covariates explain every training target to working precision")
@@ -666,13 +671,11 @@ def _fit_group(
         exclude=RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS,
     )
     log(f"stage2 wiring: {annotations.design.shape[1]} annotation columns in {len(annotations.groups)} groups: {', '.join(annotations.names) or 'none'}")
-    # These are the group's models: rows outside its training set have zero likelihood
-    # weight. Keep only training rows in every iterative genotype product and
-    # sample-space buffer. Scoring still reads the original full store.
-    fitted_samples = training_columns.size
-    mask = np.ones((fitted_samples, count))
+    # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
+    # model has likelihood weight zero in it. Scoring still reads the original full store.
+    mask = training[:, genetic].astype(np.float64)
     # A binary model's start is the equal-weight problem, whose noise is 1 / (p (1 - p)) at training prevalence p.
-    start_noise = np.array([1.0 / entry.weights[0] for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
+    start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance) for target in range(count)]
 
@@ -985,14 +988,15 @@ def _keep(unit: Unit, fit: _ModelFit) -> None:
 
 def model_groups(store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, trait_types: Sequence[TraitType]) -> list[I64Array]:
     """The request's models as the groups with one Stage 0 (``_fit_group``), each in model order and the groups in the
-    order of their first models: the models whose training rows (as store columns), adjusted covariates and trait type
-    are the same. Stage 0's Grams and band, the candidates and the prior's schema read the rows, the covariates and the
-    records, never a target, so these models share them, and quantitative ones the dual solver's passes."""
+    order of their first models: the models whose adjusted covariates and trait type are the same and, for quantitative ones, whose
+    training rows (as store columns) are. Stage 0's Grams and band, the candidates and the prior's schema read the rows, the
+    covariates and the records, never a target, so these models share them, and quantitative ones the dual solver's passes.
+    A binary model's likelihood has a weight for every person, zero for one that doesn't count for it."""
     columns = np.asarray(store_columns, dtype=np.int64)
     groups: dict[tuple, list[int]] = {}
     for model, trait_type in enumerate(trait_types):
         key = (
-            np.sort(columns[np.asarray(training[:, model], dtype=bool)]).tobytes(),
+            np.sort(columns[np.asarray(training[:, model], dtype=bool)]).tobytes() if trait_type == TraitType.QUANTITATIVE else b"",
             np.asarray(covariate_columns[model], dtype=bool).tobytes(),
             trait_type,
         )
@@ -1041,11 +1045,11 @@ def fit_models(
     clean(restart)
     log_reliability = store_log_reliability(store, log_variance_offset)
     groups = model_groups(store_columns, covariate_columns, training, trait_types)
-    log(f"stage2 wiring: {training.shape[1]} models in {len(groups)} groups (models sharing training rows, covariates and likelihood)")
+    log(f"stage2 wiring: {training.shape[1]} models in {len(groups)} groups (models sharing covariates, likelihood and, if quantitative, training rows)")
     fits: list[_ModelFit | None] = [None] * training.shape[1]
     for index, group in enumerate(groups):
         first = int(group[0])
-        rows = np.flatnonzero(training[:, first])
+        rows = np.flatnonzero(training[:, group].any(axis=1))
         order = np.argsort(store_columns[rows], kind="stable")
         rows = rows[order]
         adjusted = np.asarray(covariate_columns[first], dtype=bool)
@@ -1083,6 +1087,7 @@ def fit_models(
                         seed,
                         draw_count,
                         group,
+                        np.asarray(training[np.ix_(rows, group)], dtype=bool),
                         trait_types[first],
                         annotated_prior,
                         units,

@@ -309,7 +309,7 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     assert candidates.shape[0] < records
 
 
-def test_models_with_the_same_rows_covariates_and_likelihood_form_one_group() -> None:
+def test_models_with_the_same_covariates_and_likelihood_form_one_group_and_quantitative_ones_need_the_same_rows() -> None:
     generator = np.random.default_rng(3)
     rows = 30
     store_columns = generator.permutation(rows + 10)[:rows].astype(np.int64)
@@ -318,8 +318,8 @@ def test_models_with_the_same_rows_covariates_and_likelihood_form_one_group() ->
     second[np.flatnonzero(first)[0]] = False
     covariates = np.array([True, False, True])
     # Models: two traits on the first rows, one on other rows, one on the first rows with other covariates, two binary
-    # models on the first rows, and a third trait on the first rows again.
-    training = np.column_stack([first, first, second, first, first, first, first])
+    # models, the second on other rows, and a third trait on the first rows again.
+    training = np.column_stack([first, first, second, first, first, second, first])
     covariate_columns = np.array([covariates, covariates, covariates, ~covariates, covariates, covariates, covariates])
     quantitative, binary = TraitType.QUANTITATIVE, TraitType.BINARY
     groups = stage2_wiring.model_groups(store_columns, covariate_columns, training, (quantitative, quantitative, quantitative, quantitative, binary, binary, quantitative))
@@ -387,6 +387,31 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
             for name in ("coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
                 own = getattr(together.scoring[disease], name)
                 np.testing.assert_allclose(own, getattr(expected, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
+
+
+def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
+    """Two diseases that leave out different people share Stage 0. What is noted for the people left out plays no part, and each
+    disease's scores are those of its fit on its own people alone, up to the records' means and scales, which are the group's."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    labels = np.column_stack([trait > np.median(trait), trait > np.quantile(trait, 0.7)]).astype(np.float64)
+    training = np.random.default_rng(4).random(labels.shape) < [0.9, 0.7]
+    passes: list[int] = []
+    stage0 = stage2_wiring.compute_genotype_statistics
+    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", lambda *arguments, **keywords: passes.append(1) or stage0(*arguments, **keywords))
+
+    def fit(name: str, noted: np.ndarray, models: list[int]):
+        fitted = _fit(store, covariate, noted[:, models], training[:, models], tmp_path / name, 5, trait_types=(TraitType.BINARY,) * len(models))
+        return fitted.scoring
+
+    together = fit("together", labels, [0, 1])
+    assert len(passes) == 1
+    otherwise = fit("otherwise", np.where(training, labels, np.nan), [0, 1])
+    for model in range(2):
+        for name in ("store_rows", "coefficients", "alpha", "covariate_covariance", "predictive_intercept_shift"):
+            np.testing.assert_array_equal(getattr(together[model], name), getattr(otherwise[model], name), err_msg=name)
+    alone = [fit(f"alone{model}", labels, [model])[0] for model in range(2)]
+    shared, own = (score_genetic(store, ScoringPlan.from_models(scorings), cpu_budget(), variances=False).means for scorings in (together, alone))
+    assert np.all(np.std(shared - own, axis=0) <= np.std(own, axis=0) / 8)
 
 
 def _three_traits(root: Path):
