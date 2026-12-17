@@ -40,7 +40,7 @@ def _watched(held: dict, sample: bool = False):
 
 def problem_of(held: dict, codes: np.ndarray, covariates: np.ndarray, dtype=np.float64) -> tuple[Problem, dict]:
     """``codes``: every record's store codes in all people, the trained ones first; ``covariates`` of the trained ones, the intercept among them."""
-    from sv_pgs.scale_mixture_ep import class_log_density, log_scale
+    from sv_pgs.scale_mixture import class_log_density, log_scale
 
     main, prior, (scoring,) = held["main"], held["prior"], held["scoring"]
     rows, trained = np.asarray(scoring.store_rows), covariates.shape[0]

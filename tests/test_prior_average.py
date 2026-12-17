@@ -20,14 +20,8 @@ from sv_pgs.full_data_fit import (
 )
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.prior_average import VALUE_SPACINGS, _prior_masses, expected_heritability, heritability_prior, variance_walk
-from sv_pgs.scale_mixture_ep import (
-    class_log_density,
-    fit_place,
-    initial_hyperparameters,
-    log_normal_hyperparameters,
-    log_scale,
-    scale_mixture_prior,
-)
+from sv_pgs.prior_search import fit_place
+from sv_pgs.scale_mixture import class_log_density, initial_hyperparameters, log_normal_hyperparameters, log_scale, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_store

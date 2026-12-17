@@ -7,10 +7,12 @@ from scipy.integrate import quad
 
 from sv_pgs.annotation_design import FREQUENCY, annotation_design, frequency_annotation, smooth_shift_record, spline_basis, structural_records
 from sv_pgs.memory_broker import HOST_PIECE_BYTES
-from sv_pgs.scale_mixture_ep import (
-    Cavity, _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, fit_hyperparameters,
-    hyper_step, initial_hyperparameters, scale_mixture_prior, without_annotations,
+from sv_pgs.prior_search import fit_hyperparameters, hyper_step
+from sv_pgs.scale_mixture import (
+    _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, initial_hyperparameters,
+    scale_mixture_prior, without_annotations,
 )
+from sv_pgs.tilted_laws import Cavity
 from tests.oracles import INDEPENDENT_EFFECTS, normal_means_point
 
 

@@ -21,7 +21,7 @@ its launches.
 
 The panel Grams depend on neither the prior nor the noise, so each is formed once per fit, and for a binary model once for each move of
 its weights (``PanelGrams``). Every quantity is float64 and the arithmetic is the host kernel's: the node terms with their overflow limits
-(``scale_mixture_ep._kernel_terms``), Var = E_w[c] + Var_w(h c), the third and fourth central moments, and the KL pieces
+(``tilted_laws._kernel_terms``), Var = E_w[c] + Var_w(h c), the third and fourth central moments, and the KL pieces
 the ELBO needs.
 """
 

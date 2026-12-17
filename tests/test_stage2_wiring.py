@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from threadpoolctl import threadpool_info, threadpool_limits
 
-from sv_pgs import fit_model, full_data_fit, scale_mixture_ep, stage2_wiring
+from sv_pgs import fit_model, full_data_fit, null_fit, prior_search, stage2_wiring, tilted_laws
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
@@ -40,6 +40,7 @@ from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.stage2_wiring import Memory, fit_places, host_beside_card, host_memory
 from sv_pgs.training_codes import TrainingCodes
 from sv_pgs.units import discard
+from tests.engine_support import patch_engine
 from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import trait_request, trait_store, write_store
 
@@ -88,12 +89,12 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
         return original_gaussian(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "DualGaussian", training_only_gaussian)
-    # The outer loop's log and each joint trial's start state (``scale_mixture_ep._path_gain``), in order.
+    # The outer loop's log and each joint trial's start state (``prior_search._path_gain``), in order.
 
     events: list = []
-    path_gain, engine_log = scale_mixture_ep._path_gain, scale_mixture_ep.log
-    monkeypatch.setattr(scale_mixture_ep, "_path_gain", lambda prior, start, end, move: (events.append(start), path_gain(prior, start, end, move))[1])
-    monkeypatch.setattr(scale_mixture_ep, "log", lambda message: (events.append(message), engine_log(message))[1])
+    path_gain, engine_log = prior_search._path_gain, prior_search.log
+    patch_engine(monkeypatch, "_path_gain", lambda prior, start, end, move: (events.append(start), path_gain(prior, start, end, move))[1])
+    patch_engine(monkeypatch, "log", lambda message: (events.append(message), engine_log(message))[1])
     model = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path))
     assert model.certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     # A plan that does not certify from a state whose x is not polished takes its joint trial only where the model
@@ -216,7 +217,7 @@ def test_the_covariates_covariance_covers_every_direction_of_their_coefficients(
     rng = np.random.default_rng(12)
     first = rng.standard_normal(400)
     covariates = np.column_stack([np.ones(400), first, first + 1e-9 * rng.standard_normal(400)])
-    fit = stage2_wiring._covariate_least_squares(covariates, rng.standard_normal(400))
+    fit = null_fit.covariate_least_squares(covariates, rng.standard_normal(400))
     inverse = np.linalg.inv(np.linalg.qr(covariates, mode="r"))
     assert fit.degrees == 397
     # Either side's relative error is the condition number, about 1e9, times eps and the dimensions.
@@ -626,15 +627,15 @@ def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: 
     """The search went round between two plans here on some machines, about 200 of them in half an hour, and ended on others.
     Fits that end by themselves needed up to 9 plans a model; one that goes round ends after EB_STALL_TRIALS turns of two."""
     plans = []
-    engine_log = scale_mixture_ep.log
+    engine_log = prior_search.log
 
     def counted(message: str) -> None:
         engine_log(message)
         if found := re.match(r"eb outer: model \d+ plan (\d+):", message):
             plans.append(int(found.group(1)))
-            assert plans[-1] <= 9 + 2 * scale_mixture_ep.EB_STALL_TRIALS, "the outer loop does not end"
+            assert plans[-1] <= 9 + 2 * prior_search.EB_STALL_TRIALS, "the outer loop does not end"
 
-    monkeypatch.setattr(scale_mixture_ep, "log", counted)
+    patch_engine(monkeypatch, "log", counted)
     store, covariates, targets = _founder_segments(tmp_path / "store")
     training = np.repeat(np.arange(store.n_samples)[:, None] < 480, 3, axis=1)
     budget = dataclasses.replace(cpu_budget(), cpu_threads=detect_compute_budget().cpu_threads)
@@ -667,8 +668,8 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
     together = _fit(store, covariate, model_targets, training, tmp_path / "together", 5)
     lines: list[str] = []
-    engine_log = scale_mixture_ep.log
-    monkeypatch.setattr(scale_mixture_ep, "log", lambda message: (lines.append(message), engine_log(message))[1])
+    engine_log = prior_search.log
+    patch_engine(monkeypatch, "log", lambda message: (lines.append(message), engine_log(message))[1])
     for model in (1, 4):  # another trait on each training set
         lines.clear()
         alone = _fit(store, covariate, model_targets[:, [model]], training[:, [model]], tmp_path / f"alone{model}", 5)
@@ -716,7 +717,7 @@ def test_a_failure_in_a_group_ends_no_other_models_fit(tmp_path: Path, monkeypat
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", learning)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda prior, *arguments: scale_mixture_ep.LatticeCheck(float(failing == "refit" and prior.grid_size < 80), 0.0, 0.0, 0.5))
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda prior, *arguments: tilted_laws.LatticeCheck(float(failing == "refit" and prior.grid_size < 80), 0.0, 0.0, 0.5))
     together = _fit(store, covariate, targets, rows, tmp_path / "together", 5)
     alone = _fit(store, covariate, targets[:, [0]], rows[:, [0]], tmp_path / "alone", 5)
     np.testing.assert_allclose(together.scoring[0].coefficients, alone.scoring[0].coefficients, rtol=1e-6, atol=1e-9)
@@ -799,7 +800,7 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
         assert work_dir.is_dir()
         fitted_groups.append(models.tolist())
         return [
-            stage2_wiring._null_genetic_model(stage2_wiring._covariate_least_squares(covariates, targets[:, model]), draw_count, "stand-in")
+            null_fit.null_genetic_model(null_fit.covariate_least_squares(covariates, targets[:, model]), draw_count, "stand-in")
             for model in range(targets.shape[1])
         ]
 
@@ -854,7 +855,7 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     def check(*arguments):
         # Two successful refits are allowed; an uncertified one must never reach the next check.
         refine = refit != "certified" or len(nodes) < 3
-        return scale_mixture_ep.LatticeCheck(float(refine), 0.0, 0.0, 0.5)
+        return tilted_laws.LatticeCheck(float(refine), 0.0, 0.0, 0.5)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
     monkeypatch.setattr(stage2_wiring, "lattice_check", check)
@@ -893,7 +894,7 @@ def test_a_refit_without_room_fails_the_trait(tmp_path: Path, monkeypatch: pytes
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *_arguments: scale_mixture_ep.LatticeCheck(1.0, 0.0, 0.0, 0.5))
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *_arguments: tilted_laws.LatticeCheck(1.0, 0.0, 0.0, 0.5))
     fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
     assert nodes[1] == 2 * nodes[0]
     (reason,) = failures(fitted.certificate.refusals, 1)
@@ -929,7 +930,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         ]
 
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3 + again), 0.0, 0.0, 0.5))
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: tilted_laws.LatticeCheck(float(len(stages) < 3 + again), 0.0, 0.0, 0.5))
     fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
     assert stages == [(False, stages[0][1])] * (1 + again) + [(True, stages[0][1]), (True, 2 * stages[0][1])]
     certificate = fitted.certificate

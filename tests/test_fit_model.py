@@ -22,7 +22,8 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.model_acceptance import FIT_FAILED
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, OuterFit
+from sv_pgs.prior_search import OuterFit
+from sv_pgs.scale_mixture import MixtureHyperparameters
 from sv_pgs.units import Unit
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law

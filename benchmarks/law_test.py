@@ -428,7 +428,7 @@ def learn(folder: Path, store_folder: Path, name: str, out: Path, label: str) ->
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.fit_model import DRAW_COUNT
-    from sv_pgs.scale_mixture_ep import class_log_density, log_scale
+    from sv_pgs.scale_mixture import class_log_density, log_scale
 
     trait, covariates, kept = Trait(folder, name), np.load(folder / "people.npz")["covariates"], {}
     load, score = stage2_wiring.load_statistics, stage2_wiring.scoring_models

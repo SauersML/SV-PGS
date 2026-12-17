@@ -29,7 +29,7 @@ from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
-from sv_pgs.scale_mixture_ep import _components
+from sv_pgs.tilted_laws import _components
 from sv_pgs.tie_members import TieGroups
 
 STRETCH = 512

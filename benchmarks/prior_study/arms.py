@@ -46,7 +46,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 from scipy.optimize import brentq
@@ -54,9 +54,10 @@ from scipy.special import expit, logit
 from scipy.stats import mannwhitneyu, norm
 
 from benchmarks import gibbs
+from benchmarks.engine_modules import ENGINE
 from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
-from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
+from sv_pgs import full_data_fit, line_integrals, scale_mixture, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
@@ -72,14 +73,8 @@ from sv_pgs.dosage_store import (
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
-from sv_pgs.scale_mixture_ep import (
-    HyperStep,
-    MixtureHyperparameters,
-    OuterFit,
-    ScaleMixturePrior,
-    prior_second_moment,
-    scale_mixture_prior,
-)
+from sv_pgs.prior_search import HyperStep, OuterFit
+from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, prior_second_moment, scale_mixture_prior
 from sv_pgs.store_converter import overlap_group_first
 from sv_pgs.warm_seeds import component_shares
 
@@ -108,10 +103,13 @@ GOLDEN = 0.5 * (np.sqrt(5.0) - 1.0)
 
 
 @contextlib.contextmanager
-def replaced(module, required: bool = True, **values: Callable) -> Iterator[None]:
-    """``module`` with these functions in place of its own. A ``required`` one that the block never calls is an error:
+def replaced(module: ModuleType | tuple[ModuleType, ...], required: bool = True, **values: Callable) -> Iterator[None]:
+    """``module``, or each of several that has the name, with these functions in place of its own. A ``required`` one that the block never calls is an error:
     the engine no longer reads that name, so the arm would be the production fit under another label."""
-    before, uncalled = {name: getattr(module, name) for name in values}, set(values)
+    modules, uncalled = module if isinstance(module, tuple) else (module,), set(values)
+    before = [(one, name, getattr(one, name)) for name in values for one in modules if hasattr(one, name)]
+    if absent := set(values) - {name for _one, name, _value in before}:
+        raise AttributeError(f"{', '.join(one.__name__ for one in modules)} have no {', '.join(sorted(absent))}")
 
     def watched(name: str, value: Callable) -> Callable:
         def call(*arguments, **options):
@@ -119,15 +117,15 @@ def replaced(module, required: bool = True, **values: Callable) -> Iterator[None
             return value(*arguments, **options)
         return call
 
-    for name, value in values.items():
-        setattr(module, name, watched(name, value))
+    for one, name, _value in before:
+        setattr(one, name, watched(name, values[name]))
     try:
         yield
     finally:
-        for name, value in before.items():
-            setattr(module, name, value)
+        for one, name, value in before:
+            setattr(one, name, value)
     if required and uncalled:
-        raise RuntimeError(f"{module.__name__} never called {', '.join(sorted(uncalled))}: this arm's prior was not used")
+        raise RuntimeError(f"{', '.join(one.__name__ for one in modules)} never called {', '.join(sorted(uncalled))}: this arm's prior was not used")
 
 
 def density_hyperparameters(prior: ScaleMixturePrior, weights: np.ndarray) -> MixtureHyperparameters:
@@ -266,7 +264,7 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
     The held density stands on two nodes: the lowest, where the kernel is flat and so no effect is seen, and the one nearest
     to the SVs' variances, which their offsets then meet exactly. The coefficients don't reach it: its rows of the
     coefficient map are zero, so no gradient, curvature or penalty of the SVs' class moves anything."""
-    built, parts, lines = scale_mixture_prior, scale_mixture_ep._density_and_scale, scale_mixture_ep._lines
+    built, parts, lines = scale_mixture_prior, scale_mixture._density_and_scale, line_integrals._lines
     line_start: list[np.ndarray | None] = [None]
 
     def effect_node(nodes: np.ndarray, offset: np.ndarray, svs: np.ndarray) -> int:
@@ -297,8 +295,8 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
             line_start[0] = None
 
     with (
-        replaced(stage2_wiring, scale_mixture_prior=prior_with_svs), replaced(scale_mixture_ep, _density_and_scale=density_and_scale),
-        replaced(scale_mixture_ep, required=False, scale_mixture_prior=prior_with_svs, _lines=lines_from),
+        replaced(stage2_wiring, scale_mixture_prior=prior_with_svs), replaced(ENGINE, _density_and_scale=density_and_scale),
+        replaced(ENGINE, required=False, scale_mixture_prior=prior_with_svs, _lines=lines_from),
     ):
         yield
 

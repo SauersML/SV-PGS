@@ -190,9 +190,9 @@ class ProductMixtureDraws:
         return np.asarray(self.shift[component, members], dtype=np.float64), np.asarray(self.omega[component, members], dtype=np.float64)
 
     def tile_row_bytes(self) -> int:
-        """A tile row's working bytes: the kernel rows' node-wide intermediates (``scale_mixture_ep._ROW_INTERMEDIATES``
+        """A tile row's working bytes: the kernel rows' node-wide intermediates (``tilted_laws._ROW_INTERMEDIATES``
         over the lattice) and the draw-wide ones (``_DRAW_INTERMEDIATES`` over K)."""
-        from sv_pgs.scale_mixture_ep import _ROW_INTERMEDIATES
+        from sv_pgs.tilted_laws import _ROW_INTERMEDIATES
 
         grid = int(np.shape(self.log_variance_grid)[0])
         return _FLOAT64_BYTES * (_ROW_INTERMEDIATES * grid + len(_DRAW_INTERMEDIATES) * int(self.draw_count))
@@ -200,7 +200,7 @@ class ProductMixtureDraws:
     def marginal_summary(self, start: int, stop: int, center: F64Array) -> tuple[F64Array, F64Array, F64Array]:
         """E[(beta - center)^2], P(beta > 0) and P(beta < 0) of the law itself, over every component and node."""
         from scipy.special import ndtr
-        from sv_pgs.scale_mixture_ep import _components
+        from sv_pgs.tilted_laws import _components
 
         rows = np.arange(start, stop, dtype=np.int64)
         center = np.asarray(center, dtype=np.float64)
@@ -230,7 +230,7 @@ class ProductMixtureDraws:
         the kernel rows' responsibilities and conditional variances, then each (row, draw)'s node and normal from its
         own counter."""
         from sv_pgs.mean_field import sample_nodes
-        from sv_pgs.scale_mixture_ep import _components
+        from sv_pgs.tilted_laws import _components
 
         rows = np.arange(int(start), int(stop), dtype=np.int64)
         count = int(self.draw_count)

@@ -29,7 +29,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.full_data_fit import covariate_residual_variance, fit_full_data, stage0_lattice
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
-from sv_pgs.scale_mixture_ep import ScaleMixturePrior, scale_mixture_prior
+from sv_pgs.scale_mixture import ScaleMixturePrior, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
