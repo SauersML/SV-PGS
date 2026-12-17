@@ -2,7 +2,8 @@
 they lie.
 
 The samples are taken in blocks of a size set by a core's second-level cache, never by the number of threads, and the blocks'
-sums are added in one order, so a sweep is the same to the bit on any number of threads. No kernel raises for a value: a model
+sums are added in one order, so a sweep is the same to the bit on any number of threads. Up to ``_FEW`` models go straight from the
+codes, each the same to the bit whichever share its sweep; more go as matrix products, each the same but for rounding. No kernel raises for a value: a model
 whose sums overflow or divide by zero gets infinities or NaN in its own totals, and the models swept with it are untouched.
 """
 from __future__ import annotations
@@ -30,6 +31,12 @@ def _project4(p, q, r, s, values):
         c += np.float64(r[i]) * value
         d += np.float64(s[i]) * value
     return a, b, c, d
+
+
+@compiled(nogil=True)
+def _read(codes, out):
+    for i in range(out.shape[0]):
+        out[i] = np.float64(codes[i])
 
 
 @compiled(nogil=True)
@@ -78,6 +85,59 @@ def _update(
             covariate_steps[index] += coupling[index, member] * steps[member]
 
 
+@compiled(nogil=True)
+def _few_models(codes, place, moving, coming, scaled, centre, covariate_steps, covariates, low, high, masks, residuals, partials, totals):
+    """``_panel_step`` on the samples from ``low`` to ``high``, four members at a time straight from their codes: past the panel's end
+    the last one's again, with a step of 0 or their products unread."""
+    line, last_moving, last_coming = np.empty(high - low), moving.shape[0] - 1, coming.shape[0] - 1
+    for model in range(residuals.shape[0]):
+        mask, residual, step = masks[model], residuals[model], scaled[model]
+        if moving.shape[0]:
+            line[:] = -centre[model]
+            for four in range(0, moving.shape[0], _FEW):
+                p, q = codes[place[moving[four]], low:high], codes[place[moving[min(four + 1, last_moving)]], low:high]
+                r, s = codes[place[moving[min(four + 2, last_moving)]], low:high], codes[place[moving[min(four + 3, last_moving)]], low:high]
+                _add4(line, p, q, r, s, step[four], step[four + 1], step[four + 2], step[four + 3], 0.0)
+            for index in range(covariates.shape[0]):
+                _add(-covariate_steps[model, index], covariates[index], line)
+            for i in range(high - low):
+                residual[i] -= mask[i] * line[i]
+        if coming.shape[0]:
+            totals[model] = _weigh(mask, residual, line)
+            for four in range(0, coming.shape[0], _FEW):
+                p, q = codes[place[coming[four]], low:high], codes[place[coming[min(four + 1, last_coming)]], low:high]
+                r, s = codes[place[coming[min(four + 2, last_coming)]], low:high], codes[place[coming[min(four + 3, last_coming)]], low:high]
+                products = _project4(p, q, r, s, line)
+                for member in range(four, min(four + _FEW, coming.shape[0])):
+                    partials[model, member] = products[member - four]
+
+
+@compiled(nogil=True)
+def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, covariates, low, high, masks, residuals, partials, totals):
+    """The same as two matrix products, for which the codes are converted once for all models."""
+    models, width, own = residuals.shape[0], high - low, covariates.shape[0]
+    held, lines = np.empty((max(moving.shape[0] + own, coming.shape[0]), width)), np.empty((models, width))
+    if moving.shape[0]:
+        for member in range(moving.shape[0]):
+            _read(codes[place[moving[member]], low:high], held[member])
+        for index in range(own):
+            held[moving.shape[0] + index] = covariates[index]
+        steps = np.empty((models, moving.shape[0] + own))
+        steps[:, : moving.shape[0]] = scaled[:, : moving.shape[0]]
+        steps[:, moving.shape[0] :] = -covariate_steps
+        np.dot(steps, held[: steps.shape[1]], lines)
+        for model in range(models):
+            mask, residual, line = masks[model], residuals[model], lines[model]
+            for i in range(width):
+                residual[i] -= mask[i] * (line[i] - centre[model])
+    if coming.shape[0]:
+        for member in range(coming.shape[0]):
+            _read(codes[place[coming[member]], low:high], held[member])
+        for model in range(models):
+            totals[model] = _weigh(masks[model], residuals[model], lines[model])
+        partials[:, : coming.shape[0]] = np.dot(lines, held[: coming.shape[0]].T)
+
+
 @compiled(parallel=True, nogil=True, error_model="numpy")
 def _panel_step(
     codes, place, means, scales, rows, signs, applied, projected, panel_first, size, covariates, masks, residuals, partials, totals, grams, couplings,
@@ -87,8 +147,6 @@ def _panel_step(
     ``projected`` updated in order (``_update``) from their products with M r; each of the two is (its first position, its width)."""
     models, samples = residuals.shape
     moving, coming = rows[applied[0] : applied[0] + applied[1]], rows[projected[0] : projected[0] + projected[1]]
-    # Four members at a time: past the end the last one's codes again, with a step of 0 or their products unread.
-    last_moving, last_coming = moving.shape[0] - 1, coming.shape[0] - 1
     scaled, centre = np.zeros((models, PANEL)), np.zeros(models)
     for model in range(models):
         for member in range(moving.shape[0]):
@@ -98,30 +156,20 @@ def _panel_step(
         block = np.int64(task)
         low = block * size
         high = min(low + size, samples)
-        line = np.empty(high - low)
-        for model in range(models):
-            mask, residual, step = masks[model, low:high], residuals[model, low:high], scaled[model]
-            if moving.shape[0]:
-                line[:] = -centre[model]
-                for four in range(0, moving.shape[0], _FEW):
-                    p, q = codes[place[moving[four]], low:high], codes[place[moving[min(four + 1, last_moving)]], low:high]
-                    r, s = codes[place[moving[min(four + 2, last_moving)]], low:high], codes[place[moving[min(four + 3, last_moving)]], low:high]
-                    _add4(line, p, q, r, s, step[four], step[four + 1], step[four + 2], step[four + 3], 0.0)
-                for index in range(covariates.shape[0]):
-                    _add(-covariate_steps[model, index], covariates[index, low:high], line)
-                for i in range(high - low):
-                    residual[i] -= mask[i] * line[i]
-            if coming.shape[0]:
-                totals[model, block] = _weigh(mask, residual, line)
-                for four in range(0, coming.shape[0], _FEW):
-                    p, q = codes[place[coming[four]], low:high], codes[place[coming[min(four + 1, last_coming)]], low:high]
-                    r, s = codes[place[coming[min(four + 2, last_coming)]], low:high], codes[place[coming[min(four + 3, last_coming)]], low:high]
-                    products = _project4(p, q, r, s, line)
-                    for member in range(four, min(four + _FEW, coming.shape[0])):
-                        partials[model, block, member] = products[member - four]
+        if models <= _FEW:
+            _few_models(
+                codes, place, moving, coming, scaled, centre, covariate_steps, covariates[:, low:high], low, high, masks[:, low:high], residuals[:, low:high],
+                partials[:, block], totals[:, block],
+            )
+        else:
+            _many_models(
+                codes, place, moving, coming, scaled, centre, covariate_steps, covariates[:, low:high], low, high, masks[:, low:high], residuals[:, low:high],
+                partials[:, block], totals[:, block],
+            )
     if coming.shape[0]:
         panel, last = panel_first // PANEL, projected[0] + projected[1]
-        for model in range(models):
+        for one in numba.prange(models):
+            model = np.int64(one)
             _update(
                 means, scales, coming, signs[projected[0] : last], projected[0], model, panel_first, partials[model], totals[model], grams[panel, model],
                 couplings[panel, model], noise[model], squares[:, model], nodes[model], base, conditional, steps[model], covariate_steps[model],
@@ -185,7 +233,7 @@ class CpuPanelKernels:
 
     def panel_step(self, device, state, codes, residuals, applied, projected, panel_first, grams, couplings) -> None:
         """As ``CudaPanelKernels.panel_step``, with every moment and ELBO piece of the members ``projected``."""
-        launch(
+        (launch if residuals.shape[0] <= _FEW else _launch_blas)(
             _panel_step, codes.codes, codes.place, codes.means, codes.scales, device.rows, device.signs, applied, projected, panel_first, state.threads,
             device.covariates_t, state.masks, residuals, state.partials, state.partial_totals, grams, couplings, state.noise, state.squares, state.nodes, state.base,
             state.conditional, state.steps, state.covariate_steps, state.mean, state.variance, state.shift, state.third, state.fourth, state.pieces,
