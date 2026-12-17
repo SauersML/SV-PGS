@@ -39,10 +39,10 @@ initialize() {
 	initializeRecombinationRate(asFloat(map.getValue("rate")), map.getValue("end"));
 }
 
-function (void)damaged(object<Mutation>$ mut, integer units, float damage) {
+function (void)damaged(object<Mutation>$ new, integer units, float damage) {
 	harm = min(sum(abs(damage) * HARM[units]), 0.5);
-	mut.setSelectionCoeff(-2 * harm);
-	mut.setValue("effects", asVector(matrixMult(matrix(damage, nrow=1), EFFECT[units, ])));
+	new.setSelectionCoeff(-2 * harm);
+	new.setValue("effects", c(matrixMult(matrix(damage, nrow=1), EFFECT[units, ])));
 }
 
 mutation(m1) {
@@ -67,8 +67,9 @@ mutation(m5) {
 		last = first;
 	} else {
 		do
-			size = asInteger(50 * runif(1) ^ (-1 / SV_TAIL[kind == 4 ? 0 else 1]));
-		while (size > LONGEST_SV);
+			long = 50 * runif(1) ^ (-1 / SV_TAIL[kind == 4 ? 0 else 1]);
+		while (long > LONGEST_SV);
+		size = asInteger(long);
 		first = mut.position + 1;
 		last = min(mut.position + size, LENGTH - 1);
 	}
@@ -108,6 +109,7 @@ function (void)grow(object<Subpopulation>$ p, float$ from, float$ to, integer$ s
 	defineConstant("LAST", BURN_IN + 5920);
 	defineConstant("BOOM", LAST - 205);
 	sim.addSubpop("p1", 7310);
+	sim.setValue("born", 0);
 	community.rescheduleScriptBlock(s1, start=LAST, end=LAST);
 }
 
@@ -173,8 +175,12 @@ late() {
 			p.individuals.fitnessScaling = fitness;
 		}
 	}
-	if ((LAST - now > 205 & now % 200 == 0) | (LAST - now <= 205 & now % 5 == 0))
+	born = sim.getValue("born") + sum(sim.subpopulations.individualCount);
+	if (born > 3000000) {
 		sim.treeSeqSimplify();
+		born = 0;
+	}
+	sim.setValue("born", born);
 	if (now % 5000 == 0 | LAST - now == 205)
 		catn("tick " + now + " of " + LAST + ", " + size(sim.mutations) + " mutations, " + format("%.0f", clock("mono")) + " s, " + format("%.0f", usage()) + " MB");
 }
@@ -182,7 +188,7 @@ late() {
 s1 1000000 late() {
 	kept = c(sim.mutationsOfType(m1), sim.mutationsOfType(m5));
 	lines = "id,position,kind,size,harm,few,some,many,age";
-	rows = sapply(kept, "e = applyValue.getValue('effects'); paste(c(applyValue.id, applyValue.position, applyValue.getValue('kind'), applyValue.getValue('size'), -applyValue.selectionCoeff / 2, e, LAST - applyValue.originTick), sep=',');");
+	rows = sapply(kept, "e = applyValue.getValue('effects'); paste(applyValue.id, applyValue.position, applyValue.getValue('kind'), applyValue.getValue('size'), -applyValue.selectionCoeff / 2, e, LAST - applyValue.originTick, sep=',');");
 	writeFile(FOLDER + "/mutations.csv", c(lines, rows));
 	sim.treeSeqOutput(FOLDER + "/evolved.trees");
 	catn("done after " + format("%.0f", clock("mono")) + " s, peak " + format("%.0f", usage("peak")) + " MB");
