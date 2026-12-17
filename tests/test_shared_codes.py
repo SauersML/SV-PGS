@@ -125,23 +125,23 @@ def test_any_stretch_of_people_is_read():
             np.testing.assert_array_equal(stretch(held.arrays, record, start, stop, np.empty(3000, np.int8)), codes[record, start:stop])
 
 
-@pytest.mark.parametrize("people", [1, 700, 1024, 2_333])
-def test_a_card_s_form_holds_every_code(people):
-    """Of records in any order, in runs and in none, the commonest code a fraction among them. What was in the arrays before is gone."""
+@pytest.mark.parametrize("people, start", [(1, 0), (700, 0), (1024, 0), (2_333, 0), (2_333, 512), (2_333, 1_536)])
+def test_a_card_s_form_holds_every_code(people, start):
+    """Of records in any order, in runs and in none, the commonest code a fraction among them, for all people or those from ``start`` on. What was in the arrays before is gone."""
     rng = np.random.default_rng(3)
     codes = _cohort(0.02, True)[:, :people]
     codes[5:40:7], codes[6] = 13, np.where(rng.random(people) < 0.01, 127, -100)
     held, order = SharedCodes.of(codes), rng.permutation(len(codes))
-    signed, side = codes[order].astype(np.int64), WARP * WORD
-    others, groups = signed % 127 != 0, -(-people // side)
+    signed, side, here = codes[order, start:].astype(np.int64), WARP * WORD, range(start, people)
+    others, groups = signed % 127 != 0, -(-len(here) // side)
+    np.testing.assert_array_equal(held.fractions_among(order, here), others.sum(axis=1))
     out = Places(
-        np.full(order.size + 1, 7), np.full((order.size, groups, WARP), 7, np.uint32), np.full((order.size, groups), 7, np.uint32), np.full(int(others.sum()), 7, np.int8),
+        np.concatenate([[0], np.cumsum(others.sum(axis=1))]), np.full((order.size, groups, WARP), 7, np.uint32), np.full((order.size, groups), 7, np.uint32), np.full(int(others.sum()), 7, np.int8),
     )
-    held.places(order, out)
-    found = (out.words[..., None] >> np.arange(0, 2 * WORD, 2, dtype=np.uint32) & 3).reshape(order.size, -1).astype(np.int64)[:, :people]
+    held.places(order, out, here)
+    found = (out.words[..., None] >> np.arange(0, 2 * WORD, 2, dtype=np.uint32) & 3).reshape(order.size, -1).astype(np.int64)[:, : len(here)]
     np.testing.assert_array_equal(found == 3, others)
     np.testing.assert_array_equal(found[~others] * 127 - 127, signed[~others])
     np.testing.assert_array_equal(out.others, signed[others])
-    np.testing.assert_array_equal(out.first, np.concatenate([[0], np.cumsum(others.sum(axis=1))]))
     for group in range(groups):
         np.testing.assert_array_equal(out.ahead[:, group], others[:, : group * side].sum(axis=1))

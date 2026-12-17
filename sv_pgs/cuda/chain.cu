@@ -264,7 +264,7 @@ extern "C" __global__ void propose(
 // correlation [WIDTH][WIDTH], in UNIT, of a block's records over all people, from the ``products`` of their tile's rows and these rows' ``sums``: it follows
 // from the genotypes alone, whoever counts for a disease and whatever it adjusts for. Records past the last, and those without variation, get zeros.
 extern "C" __global__ void correlate(
-    const float* const products, const float* const sums, const double people, const int records, short* const correlation)
+    const double* const products, const double* const sums, const double people, const int records, short* const correlation)
 {
     const int row = blockIdx.y, column = blockIdx.x * blockDim.x + threadIdx.x;
     if (column >= WIDTH) return;
@@ -275,8 +275,8 @@ extern "C" __global__ void correlate(
         bool varies = true;
         for (int i = 0; i < 3; ++i) {
             const int one = pairs[i][0], other = pairs[i][1];
-            const double whole = people * (double)products[(long long)one * records + other];
-            value[i] = whole - (double)sums[one] * (double)sums[other];
+            const double whole = people * products[(long long)one * records + other];
+            value[i] = whole - sums[one] * sums[other];
             varies = varies && (i == 0 || value[i] > SINGLE * whole);
         }
         if (varies) found = row == column ? 1.0f : (float)fmin(fmax(value[0] / sqrt(value[1] * value[2]), -1.0), 1.0);
