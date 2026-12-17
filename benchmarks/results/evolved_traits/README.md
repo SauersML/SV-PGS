@@ -49,6 +49,30 @@ So one power is too simple for small variants at `middle` and `strong`: up to a 
 beyond it fast. SVs fall more steeply than small variants at `middle` (by .38, error .10) and at `strong` (by .47, error .21). That rests on 72 to
 187 causal SVs a strength; about their curvature it says nothing.
 
+### Predicted before it was measured
+
+`benchmarks/evolved_law.py`, at the tag `experiment/evolved_traits/9bb1103e`, calculates these numbers without the simulation, from the history, the
+selection on the traits and the direct harm. The h where the curve turns and the power, both for small variants:
+
+| Strength | Predicted, 17 December | Turn, predicted | Turn, measured | Power, predicted | Power, measured |
+|---|---|---|---|---|---|
+| `weak` | 01:27 | .10 (.07 to .13) | .063 (.017) | -.29 | -.36 (.04) |
+| `middle` | 01:27 | .047 | .063 (.018) | -.41 | -.34 (.05) |
+| `strong` | 01:27 | .013 (.008 to .022) | .029 (.007) | -.63 | -.48 (.04) |
+| `harsh`, first | 02:58 | .0035 (.002 to .008) | not yet | -.85 (-.95 to -.73) | not yet |
+| `harsh`, second, which counts | 03:36 | .0024 (.0016 to .0047) | not yet | -.90 (-1.0 to -.82) | not yet |
+
+The second prediction for `harsh` uses the genes and elements of the regions themselves, seeds 0 to 23. It also gives the curvature, -.15 (-.23 to
+-.10), and the variance per allele in eight classes of frequency, from the rarest: 2.0, 1.5, .7, .5, .23, .06, .04 and .01; the first had 1.9, 1.3,
+.9, .6, .24, .12, .03 and .015. The regions of `harsh` had not been counted when either was written.
+
+If only the selection on the traits acted, the turn would be at .28, .20 and .13 for the first three and at .08 for `harsh`. The measured turns are far
+below that, so the direct harm of the variants makes most of the relation. The range for `strong` was wrong: it came from too few variants and left
+out how much a count of 24 regions scatters. Calculated again with the regions' own genes, after the measured values were known, 16% to 84% of the
+imitated counts have the turn at .074 to .161 for `weak`, .038 to .080 for `middle` and .015 to .027 for `strong`. So the standard error of .017 for
+`weak` is probably too small; the imitated counts give about .04. Between `weak` and `strong` the measured difference is smaller than the calculated
+one by 1.7 standard deviations, which neither shows nor rules out that something is missing.
+
 ## The heritability
 
 A trait with a heritability of .5 spread over 2,900 Mb has .00034 in 2 Mb. Nobody finds anything there with 10,000 people. What counts for a

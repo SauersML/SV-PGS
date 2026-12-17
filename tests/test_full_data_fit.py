@@ -6,6 +6,7 @@ and its held-out scores must carry the simulated signal.
 """
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, momen
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
+from tests.oracles import DenseDualSource
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_problem, trait_store
 
 
@@ -740,6 +742,57 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
         assert np.all(np.isfinite(mixture.mean[:, model]))
 
 
+def _arrays(values) -> list[np.ndarray]:
+    return [part for own in values for part in _arrays(own)] if isinstance(values, (list, tuple)) else [np.asarray(values)]
+
+
+def assert_the_same_mixture(found, expected) -> None:
+    """Every number of it, to the bit."""
+    for field in dataclasses.fields(expected):
+        own, other = getattr(found, field.name), getattr(expected, field.name)
+        if field.name == "binaries":
+            own, other = ([dataclasses.astuple(part) for row in rows for part in row if part is not None] for rows in (own, other))
+        elif field.name == "refusals":
+            assert own == other
+            continue
+        for left, right in zip(_arrays(own), _arrays(other), strict=True):
+            np.testing.assert_array_equal(left, right, err_msg=field.name)
+
+
+@pytest.fixture
+def reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The reads of the store, each by how many kinds of work it carried."""
+    made, read = [], StreamedDualSource.read
+    monkeypatch.setattr(StreamedDualSource, "read", lambda self, works: (made.append(len(works)), read(self, works))[1])
+    return made
+
+
+def test_the_orders_beside_each_other_give_the_mixture_they_give_one_after_another(tmp_path: Path, reads: list[int]) -> None:
+    """To the bit, whichever order ends first, and in fewer reads of the genotypes."""
+    from sv_pgs.full_data_fit import _mode_mixture
+
+    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    main = oracle_of([0, 1])
+    assert all(point is not None for point in main(list(starts)))
+    found, needed = {}, {}
+    for beside in (1, 2, DRAWS):
+        reads.clear()
+        found[beside] = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts), beside=beside)
+        needed[beside] = len(reads)
+    for beside in (2, DRAWS):
+        assert_the_same_mixture(found[beside], found[1])
+    assert needed[DRAWS] < needed[2] < needed[1] and needed[DRAWS] < 0.5 * needed[1]
+
+
+class _Unread:
+    """A likelihood whose genotypes nobody reads."""
+
+    source = DenseDualSource(np.zeros((1, 1)), [(0, 1)])
+
+    def on(self, _source) -> _Unread:
+        return self
+
+
 @pytest.mark.parametrize(("orders", "settled"), [
     ([(2.0, 0.0)], [True, True]),
     ([(4.0, 0.0)], [False, True]),
@@ -793,7 +846,7 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
             np.testing.assert_array_equal(predictor_move, move)
             return float(move @ move)
 
-    mixture = _mode_mixture(Oracle(), None, None, None, len(orders), 1 << 22, 13, (None, None))
+    mixture = _mode_mixture(Oracle(), _Unread(), None, None, len(orders), 1 << 22, 13, (None, None))
     assert calls == [(order, [0, 1]) for order in range(1, len(orders) + 1)]
     expected = np.asarray(settled)
     np.testing.assert_array_equal(mixture.settled, expected & (not charged or None not in orders))
@@ -857,7 +910,7 @@ def test_a_search_solves_every_start_before_its_orders() -> None:
     start = MixtureStart(
         means=tuple(np.array([[mean, 0.0]]) for mean in ends), noises=tuple(np.ones(2) for _mean in ends), counts=np.array([len(ends), 1]),
     )
-    mixture = _mode_mixture(Oracle(), None, None, None, draws, 1 << 22, 13, (None, None), start=start, orders=1)
+    mixture = _mode_mixture(Oracle(), _Unread(), None, None, draws, 1 << 22, 13, (None, None), start=start, orders=1)
     assert calls == [(None, [0, 1]), (None, [0]), (None, [0]), (None, [0]), (1, [0, 1])]
     assert mixture.counts.tolist() == [2, 1]
     # The main fixed point at evidence 0 and the new mode at 1.

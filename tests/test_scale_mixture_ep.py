@@ -963,7 +963,7 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
     base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
                       cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert base is not None
-    slopes, errors, _second = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
+    slopes, errors = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
     step = 0.02
     for position in np.flatnonzero(interior):
         unit = np.zeros(weights.shape[0])
@@ -1193,6 +1193,39 @@ def test_x_asked_for_full_accuracy_reaches_its_maximum_from_nearby():
         found = _evidence(prior, weights, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
         assert found.inner_decrement <= 1e-12, (size, found.inner_decrement)
         np.testing.assert_allclose(found.laplace_value, exact.laplace_value, atol=1e-6)
+
+
+@pytest.mark.parametrize("seed", [101, 103, 107])
+def test_the_curvature_of_a_check_is_that_of_the_evidence_itself(seed):
+    """V at distances of .1 to .4 along each weight, x at its maximum each time, against the parabola of the check's slope and curvature.
+    The corrections' second difference over 1e-4 stood in for their curvature: it was rounding, of either sign, and larger than V's own."""
+    prior, cavity = annotated_problem(seed)
+    weights, evidence, interior = _ascended(prior, cavity)
+    precise = 1e-2 * _EVIDENCE_TOLERANCE
+
+    def value(at, start):
+        found = _corrected(prior, at, _evidence(prior, at, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, precise)
+        assert found is not None
+        return found.value
+
+    # A search can stop beside a better place. Each one the check finds raises V by more than the tolerance, so this ends.
+    better = weights, evidence
+    while better is not None:
+        weights, evidence = better
+        base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, precise)
+        assert base is not None
+        check = engine._stationarity(prior, weights, base, interior, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+        better = check.better
+    assert np.any(interior)
+    for position in np.flatnonzero(interior):
+        rows = []
+        for step in (0.1, 0.2, 0.4):
+            unit = step * (np.arange(weights.shape[0]) == position)
+            ends = [value(weights + side * unit, base.coefficients + side * step * base.responses[:, position]) for side in (1.0, -1.0)]
+            rows.append((2.0 * base.value - ends[0] - ends[1]) / step**2)
+        # The three agree where V is a parabola this far; what they differ by is what a difference over a step leaves open.
+        spread = max(rows) - min(rows)
+        assert abs(check.curvature[position, position] - rows[1]) <= spread + 0.1 * abs(rows[1]) + 4.0 * precise / 0.2**2, (position, check.curvature[position, position], rows)
 
 
 def test_a_maximum_at_its_basins_fold_is_certified_one_sided(monkeypatch):
@@ -1887,9 +1920,9 @@ def _objective_from_components(prior, coefficients, cavity):
     return SimpleNamespace(value=value, magnitude=magnitude, gradient=gradient, hessian=hessian)
 
 
-def test_the_fused_host_objective_is_the_sum_of_the_components(monkeypatch):
-    """``_host_objective`` (one fused pass per row, the device kernel's host twin) against the dense components' sums,
-    value, gradient and Hessian, with an annotation scale design and in small chunks; and ``_data_value``'s fused
+def test_the_fused_host_objective_is_the_sum_of_the_components():
+    """``_host_objective`` (one pass over the records, the device kernel's host twin) against the dense components' sums,
+    value, gradient and Hessian, with an annotation scale design; and ``_data_value``'s fused
     pass against the rows' normalizers."""
     from sv_pgs.scale_mixture_ep import _host_objective, _data_value, _kernel_chunks, class_log_density, log_scale
 
@@ -1897,15 +1930,13 @@ def test_the_fused_host_objective_is_the_sum_of_the_components(monkeypatch):
     assert prior.scale_size
     hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
     expected = _objective_from_components(prior, hyperparameters.coefficients, cavity)
-    for piece in (1 << 25, 1 << 12):
-        monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
-        got = _host_objective(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES, True)
-        np.testing.assert_allclose(got.value, expected.value, rtol=1e-12)
-        np.testing.assert_allclose(got.magnitude, expected.magnitude, rtol=1e-12)
-        scale = float(np.max(np.abs(expected.gradient)))
-        np.testing.assert_allclose(got.gradient, expected.gradient, rtol=1e-12, atol=1e-12 * scale)
-        scale = float(np.max(np.abs(expected.hessian)))
-        np.testing.assert_allclose(got.hessian, expected.hessian, rtol=1e-12, atol=1e-12 * scale)
+    got = _host_objective(prior, hyperparameters.coefficients, cavity, True)
+    np.testing.assert_allclose(got.value, expected.value, rtol=1e-12)
+    np.testing.assert_allclose(got.magnitude, expected.magnitude, rtol=1e-12)
+    scale = float(np.max(np.abs(expected.gradient)))
+    np.testing.assert_allclose(got.gradient, expected.gradient, rtol=1e-12, atol=1e-12 * scale)
+    scale = float(np.max(np.abs(expected.hessian)))
+    np.testing.assert_allclose(got.hessian, expected.hessian, rtol=1e-12, atol=1e-12 * scale)
     log_density = class_log_density(prior, hyperparameters.coefficients)
     scales = log_scale(prior, hyperparameters.coefficients)
     held = sum(float(np.sum(rows.normalizers(log_density[c])[0])) for c, _r, rows in _kernel_chunks(prior, scales, cavity, _WORKING_BYTES))
@@ -2116,18 +2147,15 @@ def test_the_batched_lines_are_each_lines_own_values(monkeypatch):
             np.testing.assert_allclose(batched[column], alone, rtol=1e-13, atol=1e-13 * float(np.max(np.abs(alone))))
 
 
-def test_the_objective_rows_linear_sum_is_the_log_form():
-    # Every output of the host objective kernel's linear-term rows against the device's log-form row, at ordinary rows
-    # and at the edges handed to the log form: overflowing and underflowing scales, a v P of 1e142, a
-    # near-improper negative precision, a shift whose h^2 c / 2 dwarfs everything and -inf density nodes.
-    from sv_pgs.scale_mixture_ep import _objective_row_exact, _objective_rows
-
+def test_a_record_s_responses_are_the_components():
+    # What the annotated passes take from a record, against the dense components, at ordinary records and at the edges handed to the log
+    # form: overflowing and underflowing scales, a v P of 1e142, a near-improper negative precision, a shift whose h^2 c / 2 dwarfs
+    # everything and -inf density nodes.
     generator = np.random.default_rng(74)
     grid = np.linspace(-9.0, 4.0, 23)
     log_density = generator.normal(size=grid.shape[0])
     log_density[:3] = -np.inf
     log_density = engine._log_normalized(log_density, axis=0)
-    density = np.exp(log_density)
     rows = 40
     log_scales = generator.normal(scale=2.0, size=rows)
     precision = np.exp(generator.normal(scale=2.0, size=rows))
@@ -2136,13 +2164,16 @@ def test_the_objective_rows_linear_sum_is_the_log_form():
     precision[2] = 1e10
     precision[3], log_scales[3] = -0.9 * np.exp(-grid[-1]), 0.0
     shift[4] = 1e4
-    outputs = [np.empty((rows, grid.shape[0] + 1)), np.empty((rows, grid.shape[0] + 1)), np.empty(rows), np.empty(rows)]
-    expected = [np.empty_like(output) for output in outputs]
-    assert not _objective_rows(log_density, density, grid, log_scales, precision, shift, *outputs)
-    tiny = np.finfo(np.float64).tiny
+    responsibility, firsts, seconds, thirds = (np.empty((rows, grid.shape[0])) for _ in range(4))
+    log_normalizer = np.empty(rows)
     for row in range(rows):
-        assert not _objective_row_exact(row, log_density, density, grid, log_scales[row], precision[row], shift[row] ** 2, tiny, *expected)
-    for got, want in zip(outputs, expected):
+        log_normalizer[row], improper = engine._responses(
+            0, log_density[None, :], np.exp(log_density)[None, :], grid, np.exp(grid), log_scales[row], precision[row], shift[row] ** 2,
+            responsibility[row], np.empty(grid.shape[0]), firsts[row], seconds[row], thirds[row],
+        )
+        assert not improper
+    terms = engine._KernelRows(log_scales, grid, precision, shift).components(log_density)
+    for got, want in ((log_normalizer, terms.log_normalizer), (responsibility, terms.responsibility), (firsts, terms.first), (seconds, terms.second), (thirds, terms.third)):
         np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12 * float(np.max(np.abs(want))))
 
 
@@ -2769,18 +2800,39 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
         pytest.fail("a non-finite difference step must not integrate a line")
 
     monkeypatch.setattr(engine, "_line_log_integrals", no_integral)
-    slopes, errors, second = engine._correction_slopes(
+    slopes, errors = engine._correction_slopes(
         view, np.zeros(1), evidence, np.ones(1, dtype=bool), None, _WORKING_BYTES, np.array([step]),
     )
     np.testing.assert_array_equal(slopes, np.zeros(1))
     np.testing.assert_array_equal(errors, np.full(1, np.inf))
-    np.testing.assert_array_equal(second, np.zeros(1))
+
+
+def test_a_slope_with_a_fold_within_its_step_is_unmeasured_at_once(monkeypatch):
+    """The first weight's basin ends 1e-7 above the state. Its slope was taken over ever shorter steps, each a pass over every line, until one
+    fell short of the fold, and stated from there: on 10,560 records that took 678 s and left an error of 8e7."""
+    prior, cavity = annotated_problem(101)
+    weights, evidence, interior = _ascended(prior, cavity)
+    assert np.count_nonzero(interior) > 1
+    first, standardized, reached = int(np.flatnonzero(interior)[0]), engine._standardized, set()
+
+    def folded(view, at, *arguments):
+        length = float(at[first] - weights[first])
+        reached.add(abs(length))
+        return None if length > 1e-7 else standardized(view, at, *arguments)
+
+    monkeypatch.setattr(engine, "_standardized", folded)
+    slopes, errors = engine._correction_slopes(prior, weights, evidence, interior, cavity, _WORKING_BYTES, engine._coarse_targets(evidence, interior, _EVIDENCE_TOLERANCE))
+    assert slopes[first] == 0.0 and errors[first] == np.inf
+    assert np.all(np.isfinite(errors[np.flatnonzero(interior)[1:]]))
+    # The state itself, and one step to either side.
+    assert len(reached) == 2, sorted(reached)
 
 
 def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkeypatch):
     # Along a ray on which the objective only approaches its supremum, no request for x to double precision ends. The
-    # base falls back to the decrement it has; its sides asked for none, failed at every step, and the check raised
-    # that no basin was there. A request finer than the base's decrement is refused here, as it is on such a ray.
+    # base falls back to the decrement it has; its sides asked for more, failed at every step, and the check raised
+    # that no basin was there. A request for V finer than the tolerance is refused here, as it is on such a ray: the
+    # base's decrement, taken for an accuracy of V, is one.
     prior, cavity = annotated_problem(101)
     weights, ascended, interior = _ascended(prior, cavity)
     evidence = _corrected(
@@ -2791,12 +2843,11 @@ def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkey
     check = lambda: engine._stationarity(prior, weights, evidence, interior, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     resolved = check()
     solve = engine._evidence
-    monkeypatch.setattr(engine, "_evidence", lambda *arguments: None if arguments[6] < evidence.inner_decrement else solve(*arguments))
+    monkeypatch.setattr(engine, "_evidence", lambda *arguments: None if arguments[6] < _EVIDENCE_TOLERANCE else solve(*arguments))
     approached = check()
     assert approached.better is None and np.all(approached.steps[interior] > 0.0) and not np.any(approached.folds)
-    # A forward difference of step h = 2 (E / s)^(1/2) errs by at most 2 (E s)^(1/2), with E = s (2 decrement)^(1/2).
-    scale = 0.5 * (evidence.effective_degrees + evidence.penalty_sizes)
-    allowed = 2.0 * np.max(scale) * ((2.0 * evidence.inner_decrement) ** 0.25 + engine._HALF_PRECISION ** 0.5)
+    # A central difference of slopes known to E over a step h = (3 E / s)^(1/3) errs by at most 3 E / (2 h).
+    allowed = 1.5 * np.max((approached.error + resolved.error)[interior] / np.minimum(approached.steps, resolved.steps)[interior])
     inside = np.ix_(interior, interior)
     assert np.max(np.abs(approached.curvature[inside] - resolved.curvature[inside])) <= 2.0 * allowed
 
@@ -2818,7 +2869,7 @@ def test_a_nonfinite_stationarity_step_ends_before_a_side_is_evaluated(monkeypat
 
     monkeypatch.setattr(engine, "_evidence", at_base)
     monkeypatch.setattr(engine, "_corrected", lambda view, weights, value, *arguments: value)
-    monkeypatch.setattr(engine, "_full_gradient", lambda *arguments: (np.zeros(1), np.zeros(1), np.zeros(1)))
+    monkeypatch.setattr(engine, "_full_gradient", lambda *arguments: (np.zeros(1), engine._laplace_gradient_error(evidence)))
     with pytest.raises(FloatingPointError, match="stationarity step is not finite"):
         engine._stationarity(None, np.zeros(1), evidence, np.ones(1, dtype=bool), None, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert len(calls) == 1
