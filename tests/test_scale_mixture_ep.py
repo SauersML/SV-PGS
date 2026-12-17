@@ -2560,6 +2560,48 @@ def test_a_walk_that_never_held_a_certified_state_ascends_until_its_budget(monke
     np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
 
 
+@pytest.mark.parametrize("summit_has_value", [True, False], ids=["V at the maximum", "V nowhere"])
+def test_the_search_for_a_first_state_goes_on_where_the_radius_cut_its_step_short(monkeypatch, summit_has_value):
+    """No effect moves anywhere along x, and the evidence is one quadratic, a hundred times stiffer along one direction than along the
+    others. The first step is as long as the stiff direction lets it be, a third of the way to the maximum. V has a value only near
+    the maximum, where the fit then certifies, or nowhere: then the search ends there, on the first step that the radius didn't cut."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    size, solved = start.coefficients.size, []
+    curvature = np.append(np.full(size - 1, 0.01), 1.0)
+    summit = start.coefficients + 1e-3 / curvature
+
+    def away(coefficients):
+        return float(np.linalg.norm(coefficients - summit) / np.linalg.norm(start.coefficients - summit))
+
+    def slope(view, weights, coefficients, *arguments):
+        return curvature * (summit - coefficients) + 1e-9
+
+    def has_value(hyperparameters):
+        return summit_has_value and away(hyperparameters.coefficients) < 0.1
+
+    def fixed_points(hyperparameters):
+        solved.append(away(hyperparameters[0].coefficients))
+        return [_stub_point(prior, cavity, precision_norm=lambda direction: 0.0, evidence_offset=0.0)]
+
+    def step(_prior, hyperparameters, *arguments, **keywords):
+        if not has_value(hyperparameters):
+            raise FloatingPointError("no evaluated hyper step here")
+        return _stub_step(hyperparameters, 0.0)
+
+    _stub_engine(
+        monkeypatch, outer_state=lambda _prior, hyperparameters, *arguments: _stub_state(size, polished=True) if has_value(hyperparameters) else None,
+        hyper_step=step, gradient=slope,
+        newton=lambda view, weights, coefficients, *arguments: _stub_newton(
+            view, weights, coefficients, slope(view, weights, coefficients), 1.0, total=np.diag(curvature), eigenvalues=curvature,
+        ),
+    )
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert 0.5 < solved[1] < 0.9 and away(fit.hyperparameters.coefficients) < 0.1, solved
+    assert fit.certified == summit_has_value and len(solved) < engine.EB_STALL_TRIALS
+    assert summit_has_value or "fixed point unmoved outside every basin" in fit.refusal
+
+
 @pytest.mark.parametrize("fall", [3.0, 0.6 * _EVIDENCE_TOLERANCE], ids=["one long fall", "many small falls"])
 def test_a_walk_of_inner_steps_does_not_end_below_its_start(monkeypatch, fall):
     """E - P is sin(2 pi x) - fall x along the first coefficient and every Newton step from a whole x is one period: E
