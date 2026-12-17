@@ -79,8 +79,9 @@ extern "C" __global__ void draw(
     const int group, const int columns, const int traits, const int class_count, const int before, const int passes, const int turn, const unsigned long long seed)
 {
     __shared__ float t[WIDTH], m[WIDTH], roots[WIDTH], odds[WIDTH];
-    __shared__ float chance[WIDTH], given[WIDTH];  // a draw's uniform number and its normal one; then a trade's uniform number and the pair's correlation
-    __shared__ int pairs[WIDTH];
+    // One a thread, for the next 256 places or proposals: with less shared memory a block, more blocks run at once.
+    __shared__ float chance[256], given[256];  // a draw's uniform number and its normal one; then a trade's uniform number and the pair's correlation
+    __shared__ int pairs[256];
     __shared__ unsigned char nodes[WIDTH];
     #if ACTING
     __shared__ float chances[WIDTH];
@@ -131,18 +132,20 @@ extern "C" __global__ void draw(
         odds[record] = ratio;
     }
     for (int pass = 0; pass < before + passes; ++pass) {
-        for (int record = thread; record < count; record += 256) {
-            unsigned words[4] = {(unsigned)own_members[record], (unsigned)(turn + pass), (unsigned)names[2 * column], (unsigned)names[2 * column + 1]};
-            random_words(words, (unsigned)seed, (unsigned)(seed >> 32));
-            chance[record] = unit_of(words[0]);
-            given[record] = sqrtf(-2.0f * logf(unit_of(words[1]))) * cospif(2.0f * unit_of(words[2]));
-        }
-        __syncthreads();
         float coming[OWN];  // the next place's row, on its way from the card's memory while this place steps
         #pragma unroll
         for (int own = 0; own < OWN; ++own) coming[own] = (float)own_correlation[own * 256 + thread];
         float coming_law = sums_up && pass > before ? own_laws[0] : 0.0f;
         for (int place = 0; place < count; ++place) {
+            if (place % 256 == 0) {
+                if (place + thread < count) {
+                    unsigned words[4] = {(unsigned)own_members[place + thread], (unsigned)(turn + pass), (unsigned)names[2 * column], (unsigned)names[2 * column + 1]};
+                    random_words(words, (unsigned)seed, (unsigned)(seed >> 32));
+                    chance[thread] = unit_of(words[0]);
+                    given[thread] = sqrtf(-2.0f * logf(unit_of(words[1]))) * cospif(2.0f * unit_of(words[2]));
+                }
+                __syncthreads();
+            }
             float row[OWN];
             const long long next = min(place + 1, count - 1);
             #pragma unroll
@@ -202,7 +205,7 @@ extern "C" __global__ void draw(
                     one += __shfl_xor_sync(0xFFFFFFFFu, one, apart);
                     two += __shfl_xor_sync(0xFFFFFFFFu, two, apart);
                 }
-                const float all = __shfl_sync(0xFFFFFFFFu, reached, 31), target = chance[place] * all, below = reached - whole;
+                const float all = __shfl_sync(0xFFFFFFFFu, reached, 31), target = chance[place % 256] * all, below = reached - whole;
                 const int chosen = __ffs(__ballot_sync(0xFFFFFFFFu, reached >= target)) - 1;
                 __syncwarp();  // every lane has read what one of them now writes
                 if (lane == chosen) {
@@ -210,7 +213,7 @@ extern "C" __global__ void draw(
                     #pragma unroll
                     for (int own = LANE_NODES - 1; own >= 0; --own)
                         if (below + upto[own] >= target) pick = own;
-                    const float drawn = z * share[pick] + sqrtf(share[pick]) * given[place];
+                    const float drawn = z * share[pick] + sqrtf(share[pick]) * given[place % 256];
                     m[place] = drawn;
                     nodes[place] = (unsigned char)(pick * 32 + lane);
                     step_of = drawn - held;
@@ -233,66 +236,69 @@ extern "C" __global__ void draw(
             for (int own = 0; own < OWN; ++own) t[own * 256 + thread] -= row[own] * step;
             __syncthreads();
         }
-        for (int proposal = thread; proposal < count; proposal += 256) {  // the highest bit tells these random numbers from the draws'
-            unsigned words[4] = {(unsigned)own_members[proposal] | 0x80000000u, (unsigned)(turn + pass), (unsigned)names[2 * column], (unsigned)names[2 * column + 1]};
-            random_words(words, (unsigned)seed, (unsigned)(seed >> 32));
-            const int one = (int)__umulhi(words[0], (unsigned)count), from = bounds[start + one], among = bounds[start + one + 1] - from;
-            pairs[proposal] = -1;
-            if (among == 0) continue;
-            const int other = partners[from + (int)__umulhi(words[1], (unsigned)among)];
-            pairs[proposal] = one << 16 | other;
-            chance[proposal] = unit_of(words[2]);
-            given[proposal] = (float)own_correlation[(long long)one * WIDTH + other] * UNIT;
-        }
-        __syncthreads();
-        for (int proposal = 0;;) {
-            if (warp == 0) {
-                int taker = -1;
-                for (; taker < 0 && proposal < count; proposal += taker < 0 ? 32 : taker + 1) {
-                    const int own = proposal + lane, pair = own < count ? pairs[own] : -1, one = pair >> 16, other = pair & 0xFFFF;
-                    float step = 0.0f, other_step = 0.0f;
-                    bool taken = false;
-                    if (pair >= 0) {
-                        const float sign = given[own] > 0.0f ? 1.0f : -1.0f, held = m[one], other_held = m[other];
-                        const float to = sign * other_held * (roots[one] / roots[other]), other_to = sign * held * (roots[other] / roots[one]);
-                        const int node = nodes[one], other_node = nodes[other];
-                        const float *const of_one = densities + (long long)classes[own_members[one]] * NODES, *const of_other = densities + (long long)classes[own_members[other]] * NODES;
-                        step = to - held;
-                        other_step = other_to - other_held;
-                        float change = step * t[one] + other_step * t[other] - 0.5f * (step * step + other_step * other_step) - step * other_step * given[own];
-                        change -= 0.5f * (to * to / (odds[one] * lattice[other_node]) - other_held * other_held / (odds[other] * lattice[other_node]));
-                        change -= 0.5f * (other_to * other_to / (odds[other] * lattice[node]) - held * held / (odds[one] * lattice[node]));
-                        change += logf(of_one[other_node] / of_other[other_node]) + logf(of_other[node] / of_one[node]);
-                        #if ACTING
-                        if ((own_acts[node] > 0.0f) != (own_acts[other_node] > 0.0f)) {  // else the chances leave the ratio
-                            const int active = own_acts[node] > 0.0f ? one : other, still = own_acts[node] > 0.0f ? other : one;
-                            change += logf(chances[still] / chances[active]) + logf((1.0f - chances[active]) / (1.0f - chances[still]));
-                        }
-                        #endif
-                        taken = chance[own] <= expf(change);
-                    }
-                    taker = __ffs(__ballot_sync(0xFFFFFFFFu, taken)) - 1;
-                    __syncwarp();  // every lane has read what one of them now writes
-                    if (lane == taker) {
-                        const unsigned char node = nodes[one];
-                        m[one] += step;
-                        m[other] += other_step;
-                        nodes[one] = nodes[other];
-                        nodes[other] = node;
-                        step_of = step;
-                        other_step_of = other_step;
-                        traded = pair;
-                    }
+        for (int first = 0; first < count; first += 256) {
+            pairs[thread] = -1;
+            if (first + thread < count) {  // the highest bit tells these random numbers from the draws'
+                unsigned words[4] = {(unsigned)own_members[first + thread] | 0x80000000u, (unsigned)(turn + pass), (unsigned)names[2 * column], (unsigned)names[2 * column + 1]};
+                random_words(words, (unsigned)seed, (unsigned)(seed >> 32));
+                const int one = (int)__umulhi(words[0], (unsigned)count), from = bounds[start + one], among = bounds[start + one + 1] - from;
+                if (among > 0) {
+                    const int other = partners[from + (int)__umulhi(words[1], (unsigned)among)];
+                    pairs[thread] = one << 16 | other;
+                    chance[thread] = unit_of(words[2]);
+                    given[thread] = (float)own_correlation[(long long)one * WIDTH + other] * UNIT;
                 }
-                if (taker < 0 && lane == 0) traded = -1;
             }
             __syncthreads();
-            if (traded < 0) break;
-            const short *const row = own_correlation + (long long)(traded >> 16) * WIDTH, *const other_row = own_correlation + (long long)(traded & 0xFFFF) * WIDTH;
-            const float step = step_of * UNIT, other_step = other_step_of * UNIT;
-            #pragma unroll
-            for (int own = 0; own < OWN; ++own) t[own * 256 + thread] -= (float)row[own * 256 + thread] * step + (float)other_row[own * 256 + thread] * other_step;
-            __syncthreads();
+            for (int proposal = 0;;) {
+                if (warp == 0) {
+                    int taker = -1;
+                    for (; taker < 0 && proposal < 256; proposal += taker < 0 ? 32 : taker + 1) {
+                        const int own = proposal + lane, pair = own < 256 ? pairs[own] : -1, one = pair >> 16, other = pair & 0xFFFF;
+                        float step = 0.0f, other_step = 0.0f;
+                        bool taken = false;
+                        if (pair >= 0) {
+                            const float sign = given[own] > 0.0f ? 1.0f : -1.0f, held = m[one], other_held = m[other];
+                            const float to = sign * other_held * (roots[one] / roots[other]), other_to = sign * held * (roots[other] / roots[one]);
+                            const int node = nodes[one], other_node = nodes[other];
+                            const float *const of_one = densities + (long long)classes[own_members[one]] * NODES, *const of_other = densities + (long long)classes[own_members[other]] * NODES;
+                            step = to - held;
+                            other_step = other_to - other_held;
+                            float change = step * t[one] + other_step * t[other] - 0.5f * (step * step + other_step * other_step) - step * other_step * given[own];
+                            change -= 0.5f * (to * to / (odds[one] * lattice[other_node]) - other_held * other_held / (odds[other] * lattice[other_node]));
+                            change -= 0.5f * (other_to * other_to / (odds[other] * lattice[node]) - held * held / (odds[one] * lattice[node]));
+                            change += logf(of_one[other_node] / of_other[other_node]) + logf(of_other[node] / of_one[node]);
+                            #if ACTING
+                            if ((own_acts[node] > 0.0f) != (own_acts[other_node] > 0.0f)) {  // else the chances leave the ratio
+                                const int active = own_acts[node] > 0.0f ? one : other, still = own_acts[node] > 0.0f ? other : one;
+                                change += logf(chances[still] / chances[active]) + logf((1.0f - chances[active]) / (1.0f - chances[still]));
+                            }
+                            #endif
+                            taken = chance[own] <= expf(change);
+                        }
+                        taker = __ffs(__ballot_sync(0xFFFFFFFFu, taken)) - 1;
+                        __syncwarp();  // every lane has read what one of them now writes
+                        if (lane == taker) {
+                            const unsigned char node = nodes[one];
+                            m[one] += step;
+                            m[other] += other_step;
+                            nodes[one] = nodes[other];
+                            nodes[other] = node;
+                            step_of = step;
+                            other_step_of = other_step;
+                            traded = pair;
+                        }
+                    }
+                    if (taker < 0 && lane == 0) traded = -1;
+                }
+                __syncthreads();
+                if (traded < 0) break;
+                const short *const row = own_correlation + (long long)(traded >> 16) * WIDTH, *const other_row = own_correlation + (long long)(traded & 0xFFFF) * WIDTH;
+                const float step = step_of * UNIT, other_step = other_step_of * UNIT;
+                #pragma unroll
+                for (int own = 0; own < OWN; ++own) t[own * 256 + thread] -= (float)row[own * 256 + thread] * step + (float)other_row[own * 256 + thread] * other_step;
+                __syncthreads();
+            }
         }
     }
     for (int record = thread; record < count; record += 256) {
