@@ -19,8 +19,9 @@ from pathlib import Path
 import pytest
 
 from launcher.workspace import budget_guard
+from launcher.workspace.cloud import Contended, Unavailable
 from launcher.workspace import round as planner
-from tests.test_round import BUCKET, LAUNCHER, _arrays, _bucket, _ledger, _repository, _spec, cloud  # noqa: F401 - cloud is a fixture
+from tests.test_round import BUCKET, LAUNCHER, _bucket, _ledger, _repository, _spec, cloud  # noqa: F401 - cloud is a fixture
 
 MARK = "20261022T120000Z"
 """A marker time after every fixture job's creation (CREATED)."""
@@ -50,8 +51,8 @@ def _set(fake: Path, name: str, state: str, exits=(), hours: float = 0.0) -> Non
     (fake / "jobs" / f"{name}.tasks").write_text(json.dumps(tasks))
 
 
-def _mark(fake: Path, run: str, *events: str) -> None:
-    markers = fake / "gcs" / BUCKET / "svpgs" / run / "markers"
+def _mark(fake: Path, arm: str, *events: str) -> None:
+    markers = fake / "gcs" / BUCKET / "svpgs/aou-r7-l/markers" / arm
     markers.mkdir(parents=True, exist_ok=True)
     for event in events:
         (markers / f"{MARK}_{event}").write_text("")
@@ -82,9 +83,11 @@ def test_why_a_job_failed_is_batch_s_exit_first_then_the_task_s_and_the_driver_s
     assert planner.classify(record, [[1]], [f"{MARK}_task_exit-no-gpu"])[0] == "no-gpu"
     assert planner.classify(record, [[1]], [f"{MARK}_task_exit-push", f"{MARK}_task_exit-1"])[0] == "push"
     # A store fan-out's task markers carry its chromosome index.
-    assert planner.classify(record, [[0], [1]], [f"{MARK}_task_7-exit-restore"])[0] == "restore"
+    assert planner.classify(record, [[0], [1]], [f"{MARK}_task_7-exit-push"])[0] == "push"
+    # What the mirror did not give is worth another job; what the code or the machine cannot do is not.
+    assert planner.classify(record, [[1]], [f"{MARK}_fit_failed-DownloadFailed", f"{MARK}_task_exit-1"])[0] == "download" and "download" in planner.RESUBMITTED
     assert planner.classify(record, [[1]], [f"{MARK}_task_exit-install"])[0] == "install"
-    assert planner.classify(record, [[1]], [f"{MARK}_task_exit-memory"])[0] == "memory" and "memory" not in planner.RESUBMITTED
+    assert planner.classify(record, [[1]], [f"{MARK}_fit_failed-MemoryError"])[0] == "driver" and "driver" not in planner.RESUBMITTED
     assert planner.classify(record, [[2]], [])[0] == "unknown"
     # A driver the kernel killed is not resubmitted, though its last push failed after it.
     assert planner.classify(record, [[137]], [])[0] == "killed"
@@ -101,56 +104,58 @@ def test_a_preempted_fit_is_resubmitted_on_a_free_slot_and_a_driver_error_never(
     gcloud = planner.Gcloud(BUCKET, True)
     follower = planner.Follower(plan, gcloud, cloud, "p", "r", log=tmp_path / "follow.log")
     # snv_indel's job used its two attempts on preemptions; with_sv's driver ran out of memory.
-    _set(fake, "svpgs-aou-r7-l1-train-1", "FAILED", [50001, 50001], hours=2)
-    _set(fake, "svpgs-aou-r7-l2-train-1", "FAILED", [1], hours=3)
-    _mark(fake, "aou-r7-l2", "fit_failed-OutOfMemoryError", "task_exit-1")
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50001, 50001], hours=2)
+    _set(fake, "svpgs-aou-r7-l-train-2", "FAILED", [1], hours=3)
+    _mark(fake, "with_sv", "fit_failed-OutOfMemoryError", "task_exit-1")
     follower.forget()
     follower.resubmit()
     (resubmitted,) = _submitted(fake)
-    assert (resubmitted["RUN_ID"], resubmitted["BUDGET_SLOT"], resubmitted["FIT_ARMS"], resubmitted["PARTNER_RUN"]) == ("aou-r7-l1", "train-3", "snv_indel", "aou-r7-l2")
+    assert (resubmitted["RUN_ID"], resubmitted["BUDGET_SLOT"], resubmitted["FIT_ARMS"]) == ("aou-r7-l", "train-3", "snv_indel")
     assert {key: resubmitted[key] for key in ("MACHINE_TYPE", "STAGED_SOURCE", "MAX_RETRIES")} == {
         key: plan.jobs[0]["environment"][key] for key in ("MACHINE_TYPE", "STAGED_SOURCE", "MAX_RETRIES")}
-    chain = json.loads((fake / "gcs" / BUCKET / "svpgs/_rounds/r7/follow/chains/svpgs-aou-r7-l1-train-1.json").read_text())["jobs"]
-    assert [(job["name"], job["reason"]) for job in chain] == [("svpgs-aou-r7-l1-train-1", "planned"), ("svpgs-aou-r7-l1-train-3", "preempted")]
-    assert follower.ended["svpgs-aou-r7-l2-train-1"][0] == "FAILED" and "driver" in follower.ended["svpgs-aou-r7-l2-train-1"][1]
+    chain = json.loads((fake / "gcs" / BUCKET / "svpgs/_rounds/r7/follow/chains/svpgs-aou-r7-l-train-1.json").read_text())["jobs"]
+    assert [(job["name"], job["reason"]) for job in chain] == [("svpgs-aou-r7-l-train-1", "planned"), ("svpgs-aou-r7-l-train-3", "preempted")]
+    assert follower.ended["svpgs-aou-r7-l-train-2"][0] == "FAILED" and "driver" in follower.ended["svpgs-aou-r7-l-train-2"][1]
     logged = [json.loads(line) for line in (tmp_path / "follow.log").read_text().splitlines()]
     assert [line["action"] for line in logged] == ["submitted", "ended"] and "UTC" not in (tmp_path / "follow.log").read_text()
     assert (fake / "gcs" / BUCKET / "svpgs/_rounds/r7/follow/follow.log").read_text() == (tmp_path / "follow.log").read_text()
     # A later pass: the resubmission runs, nothing more is submitted, and the out-of-memory job stays ended.
-    _set(fake, "svpgs-aou-r7-l1-train-3", "RUNNING")
+    _set(fake, "svpgs-aou-r7-l-train-3", "RUNNING")
     follower.forget()
     follower.resubmit()
     assert len(_submitted(fake)) == 1 and follower.state(plan.jobs[0]) == "RUNNING"
     # A VM that stopped answering is given one more job; the second time, the chain ends.
-    _set(fake, "svpgs-aou-r7-l1-train-3", "FAILED", [50004], hours=1)
+    _set(fake, "svpgs-aou-r7-l-train-3", "FAILED", [50004], hours=1)
     follower.forget()
     follower.resubmit()
     assert _submitted(fake)[-1]["BUDGET_SLOT"] == "train-4"
-    _set(fake, "svpgs-aou-r7-l1-train-4", "FAILED", [50002], hours=1)
+    _set(fake, "svpgs-aou-r7-l-train-4", "FAILED", [50002], hours=1)
     follower.forget()
     follower.resubmit()
-    assert len(_submitted(fake)) == 2 and "again" in follower.ended["svpgs-aou-r7-l1-train-1"][1]
-    # Both fit chains ended failed without their arms' parts: the CPU merge is not submitted, and nothing waits.
-    assert planner.follow(plan, gcloud, cloud, "p", "r", follower) == [] and len(_submitted(fake)) == 2
-    assert follower.state(plan.finishes[0]) == "FAILED"
+    assert len(_submitted(fake)) == 2 and "again" in follower.ended["svpgs-aou-r7-l-train-1"][1]
+    # Both chains ended failed: nothing waits, and the trait is named as not finished.
+    assert planner.follow(follower) == [] and len(_submitted(fake)) == 2
+    assert follower.unfinished() == {"aou-r7-l": "ldl_cholesterol is not finished: its run holds no report"}
 
 
 @pytest.mark.parametrize("written, progress", [
-    ("run/fit/models/snv_indel/ldl/_COMPLETE.json", True), ("run/score/batches/a/values", True), ("run/effects/batches/a/handoff.json", True),
-    ("run/regions/apoe/fit/models/snv_indel/ldl/_COMPLETE.json", True), ("run/samples/samples.json", False),
+    ("run/fit/models/snv_indel/ldl/_COMPLETE.json", True), ("run/score/batches/snv_indel/a/values", True), ("run/effects/batches/snv_indel/done/_COMPLETE.json", True),
+    ("run/regions/apoe/fit/models/snv_indel/ldl/_COMPLETE.json", True), ("run/effects/_COMPLETE.json", True), ("run/samples/samples.json", False),
+    # The other arm's work is another job's.
+    ("run/fit/models/with_sv/ldl/_COMPLETE.json", False), ("run/restart/with_sv/models/0/_COMPLETE.json", False), ("run/fit/_KEY", False),
 ])
-def test_a_run_has_progressed_once_its_last_steps_hold_something_new(tmp_path, cloud, written, progress) -> None:  # noqa: F811
+def test_an_arm_s_job_has_progressed_once_its_parts_or_the_last_steps_hold_something_new(tmp_path, cloud, written, progress) -> None:  # noqa: F811
     plan, fake = _round(tmp_path)
     follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")
-    path = fake / "gcs" / BUCKET / "svpgs/aou-r7-l1" / written
+    path = fake / "gcs" / BUCKET / "svpgs/aou-r7-l" / written
     path.parent.mkdir(parents=True)
     path.write_text("{}")
     os.utime(path, (1_000_000_000, 1_000_000_000))
-    _set(fake, "svpgs-aou-r7-l1-train-1", "FAILED", [50005], hours=8)
-    record = follower.record("svpgs-aou-r7-l1-train-1")
-    assert not follower.progressed("aou-r7-l1", record)
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50005], hours=8)
+    record = follower.record("svpgs-aou-r7-l-train-1")
+    assert not follower.progressed(plan.jobs[0], record)
     os.utime(path, None)
-    assert follower.progressed("aou-r7-l1", record) is progress
+    assert follower.progressed(plan.jobs[0], record) is progress
 
 
 def test_a_time_cap_is_resubmitted_only_after_progress_and_the_spend_cap_stops_submissions(tmp_path, cloud) -> None:  # noqa: F811
@@ -159,15 +164,15 @@ def test_a_time_cap_is_resubmitted_only_after_progress_and_the_spend_cap_stops_s
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
     assert follower.cap == 50
     # The attempt reached its cap after the mirror last changed: stuck, not resubmitted.
-    restart = fake / "gcs" / BUCKET / "svpgs/aou-r7-l1/run/restart/snv_indel/eb/k"
+    restart = fake / "gcs" / BUCKET / "svpgs/aou-r7-l/run/restart/snv_indel/eb/k"
     restart.mkdir(parents=True)
     (restart / "model0.npz").write_text("start")
     os.utime(restart / "model0.npz", (1_000_000_000, 1_000_000_000))
-    _set(fake, "svpgs-aou-r7-l1-train-1", "FAILED", [50005], hours=8)
-    _set(fake, "svpgs-aou-r7-l2-train-1", "SUCCEEDED", hours=1)
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50005], hours=8)
+    _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED", hours=1)
     follower.forget()
     follower.resubmit()
-    assert not _submitted(fake) and "stuck" in follower.ended["svpgs-aou-r7-l1-train-1"][1]
+    assert not _submitted(fake) and "stuck" in follower.ended["svpgs-aou-r7-l-train-1"][1]
     # The same, with an EB start written during the attempt: resubmitted (9 h at $4.41 is $40 of the $50 cap).
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
     os.utime(restart / "model0.npz", None)
@@ -175,36 +180,49 @@ def test_a_time_cap_is_resubmitted_only_after_progress_and_the_spend_cap_stops_s
     follower.resubmit()
     assert [entry["BUDGET_SLOT"] for entry in _submitted(fake)] == ["train-3"]
     # Another 8 h: $75 spent, over the cap, so the next failure is not resubmitted.
-    _set(fake, "svpgs-aou-r7-l1-train-3", "FAILED", [50001], hours=8)
+    _set(fake, "svpgs-aou-r7-l-train-3", "FAILED", [50001], hours=8)
     follower.forget()
     follower.resubmit()
-    assert len(_submitted(fake)) == 1 and follower.ended["svpgs-aou-r7-l1-train-1"] == ("FAILED", "spend cap")
+    assert len(_submitted(fake)) == 1 and follower.ended["svpgs-aou-r7-l-train-1"] == ("FAILED", "spend cap")
+
+
+def test_the_round_s_cap_counts_both_jobs_of_a_run_while_they_run(tmp_path, cloud) -> None:  # noqa: F811
+    """One arm's job failed after 6 h ($27) while the other's is still running: alone it is under the $50 cap, and with the other's
+    6 h it is over."""
+    plan, fake = _round(tmp_path, spend_cap_usd=50)
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50001], hours=6)
+    for hours, submitted in ((6, 0), (1, 1)):
+        _set(fake, "svpgs-aou-r7-l-train-2", "RUNNING", hours=hours)
+        follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")
+        assert (follower.spent() < 50) == bool(submitted)
+        follower.resubmit()
+        assert len(_submitted(fake)) == submitted and (follower.ended == {"svpgs-aou-r7-l-train-1": ("FAILED", "spend cap")}) != bool(submitted)
 
 
 def test_max_resubmissions_and_a_deleted_job_end_a_chain(tmp_path, cloud) -> None:  # noqa: F811
     plan, fake = _round(tmp_path, max_resubmissions=1)
     gcloud = planner.Gcloud(BUCKET, True)
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
-    _set(fake, "svpgs-aou-r7-l1-train-1", "FAILED", [50001])
-    _set(fake, "svpgs-aou-r7-l2-train-1", "SUCCEEDED")
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50001])
+    _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED")
     follower.forget()
     follower.resubmit()
-    _set(fake, "svpgs-aou-r7-l1-train-3", "FAILED", [50001])
+    _set(fake, "svpgs-aou-r7-l-train-3", "FAILED", [50001])
     follower.forget()
     follower.resubmit()
-    assert len(_submitted(fake)) == 1 and "max_resubmissions" in follower.ended["svpgs-aou-r7-l1-train-1"][1]
+    assert len(_submitted(fake)) == 1 and "max_resubmissions" in follower.ended["svpgs-aou-r7-l-train-1"][1]
     # A job someone deleted is not resubmitted.
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
     chains = fake / "gcs" / BUCKET / "svpgs/_rounds/r7/follow/chains"
     shutil.rmtree(chains)
-    (fake / "jobs/svpgs-aou-r7-l1-train-1").unlink()
+    (fake / "jobs/svpgs-aou-r7-l-train-1").unlink()
     chains.mkdir()
-    (chains / "svpgs-aou-r7-l1-train-1.json").write_text(json.dumps({"jobs": [
-        {"name": "svpgs-aou-r7-l1-train-1", "run_id": "aou-r7-l1", "slot": "train-1", "environment": {}, "reason": "planned", "time": None}]}))
-    _ledger(fake, [("svpgs-aou-r7-l1-train-1", 80, 7200)])
+    (chains / "svpgs-aou-r7-l-train-1.json").write_text(json.dumps({"jobs": [
+        {"name": "svpgs-aou-r7-l-train-1", "run_id": "aou-r7-l", "slot": "train-1", "environment": {}, "reason": "planned", "time": None}]}))
+    _ledger(fake, [("svpgs-aou-r7-l-train-1", 80, 7200)])
     follower.forget()
     follower.resubmit()
-    assert follower.ended["svpgs-aou-r7-l1-train-1"] == ("FAILED", "deleted") and len(_submitted(fake)) == 1
+    assert follower.ended["svpgs-aou-r7-l-train-1"] == ("FAILED", "deleted") and len(_submitted(fake)) == 1
 
 
 def test_the_follower_ends_with_the_round_and_stops_on_stop(tmp_path, cloud) -> None:  # noqa: F811
@@ -214,23 +232,28 @@ def test_the_follower_ends_with_the_round_and_stops_on_stop(tmp_path, cloud) -> 
     (state / "rounds").mkdir(parents=True)
     (state / "rounds/r7").write_text("spec\n10\n")
     svpgs = fake / "gcs" / BUCKET / "svpgs"
-    # Both arms' jobs SUCCEEDED and the later one finished the run, so the CPU merge is not needed: the round has ended.
-    _set(fake, "svpgs-aou-r7-l1-train-1", "SUCCEEDED")
-    _set(fake, "svpgs-aou-r7-l2-train-1", "SUCCEEDED")
-    (svpgs / "aou-r7-l2/run/report").mkdir(parents=True)
-    (svpgs / "aou-r7-l2/run/report/_COMPLETE.json").write_text("{}")
+    # Both arms' jobs SUCCEEDED and the later one finished the run: the round has ended.
+    _set(fake, "svpgs-aou-r7-l-train-1", "SUCCEEDED")
+    _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED")
+    (svpgs / "aou-r7-l/run/report").mkdir(parents=True)
+    (svpgs / "aou-r7-l/run/report/_COMPLETE.json").write_text("{}")
     assert planner.watch(plan, gcloud, cloud, "p", "r", 10, state) == 0
     logged = [json.loads(line) for line in (state / "r7.log").read_text().splitlines()]
     assert logged[0]["action"] == "follow started" and logged[-1]["action"] == "follow ended" and logged[-1]["failed"] == {}
     assert not (state / "rounds/r7").exists()
-    # A job failed for good: the round ends with status 1, naming it.
-    (svpgs / "aou-r7-l2/run/report/_COMPLETE.json").unlink()
-    _set(fake, "svpgs-aou-r7-l2-train-1", "FAILED", [1])
-    _mark(fake, "aou-r7-l2", "fit_failed-TypeError")
+    # Jobs that succeeded do not make a trait finished; only its run's last step does.
+    (svpgs / "aou-r7-l/run/report/_COMPLETE.json").unlink()
     assert planner.watch(plan, gcloud, cloud, "p", "r", 10, state) == 1
-    assert "driver" in json.loads((state / "r7.log").read_text().splitlines()[-1])["failed"]["svpgs-aou-r7-l2-train-1"]
+    unfinished = {"aou-r7-l": "ldl_cholesterol is not finished: its run holds no report"}
+    assert json.loads((state / "r7.log").read_text().splitlines()[-1])["failed"] == unfinished
+    # A job failed for good: the round ends with status 1, naming it and its trait.
+    _set(fake, "svpgs-aou-r7-l-train-2", "FAILED", [1])
+    _mark(fake, "with_sv", "fit_failed-TypeError")
+    assert planner.watch(plan, gcloud, cloud, "p", "r", 10, state) == 1
+    failed = json.loads((state / "r7.log").read_text().splitlines()[-1])["failed"]
+    assert "driver" in failed.pop("svpgs-aou-r7-l-train-2") and failed == unfinished
     # A STOP object stops it before it submits anything.
-    _set(fake, "svpgs-aou-r7-l2-train-1", "FAILED", [50001])
+    _set(fake, "svpgs-aou-r7-l-train-2", "FAILED", [50001])
     (svpgs / "_rounds/r7/follow/STOP").write_text("")
     assert planner.watch(plan, gcloud, cloud, "p", "r", 10, state) == 0 and not _submitted(fake)
     assert json.loads((state / "r7.log").read_text().splitlines()[-1])["action"] == "follow stopped"
@@ -239,12 +262,12 @@ def test_the_follower_ends_with_the_round_and_stops_on_stop(tmp_path, cloud) -> 
 def test_a_failed_read_decides_nothing_and_a_failed_pass_is_tried_again(tmp_path, cloud, monkeypatch) -> None:  # noqa: F811
     plan, fake = _round(tmp_path, spend_cap_usd=1000)
     gcloud = planner.Gcloud(BUCKET, True)
-    _set(fake, "svpgs-aou-r7-l1-train-1", "FAILED", [50001], hours=1)
-    _set(fake, "svpgs-aou-r7-l2-train-1", "RUNNING", hours=1)
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50001], hours=1)
+    _set(fake, "svpgs-aou-r7-l-train-2", "RUNNING", hours=1)
     # The cloud does not answer: neither chain is ended or resubmitted.
     monkeypatch.setenv("FAKE_NO_LOGIN", " ")
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
-    with pytest.raises(planner.Unavailable, match="auth tokens"):
+    with pytest.raises(Unavailable, match="auth tokens"):
         follower.resubmit()
     assert not follower.ended and not _submitted(fake)
     monkeypatch.delenv("FAKE_NO_LOGIN")
@@ -253,9 +276,9 @@ def test_a_failed_read_decides_nothing_and_a_failed_pass_is_tried_again(tmp_path
     assert [entry["BUDGET_SLOT"] for entry in _submitted(fake)] == ["train-3"]
     # A pass that fails is logged and the next one runs: here the round then ends.
     state = tmp_path / "state"
-    _set(fake, "svpgs-aou-r7-l1-train-3", "SUCCEEDED")
-    _set(fake, "svpgs-aou-r7-l2-train-1", "SUCCEEDED")
-    report = fake / "gcs" / BUCKET / "svpgs/aou-r7-l2/run/report"
+    _set(fake, "svpgs-aou-r7-l-train-3", "SUCCEEDED")
+    _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED")
+    report = fake / "gcs" / BUCKET / "svpgs/aou-r7-l/run/report"
     report.mkdir(parents=True)
     (report / "_COMPLETE.json").write_text("{}")
     resubmit = planner.Follower.resubmit
@@ -264,7 +287,7 @@ def test_a_failed_read_decides_nothing_and_a_failed_pass_is_tried_again(tmp_path
     def flaky(self):
         calls.append(1)
         if len(calls) == 1:
-            raise planner.Unavailable("gcloud storage ls failed: connection reset")
+            raise Unavailable("gcloud storage ls failed: connection reset")
         return resubmit(self)
 
     monkeypatch.setattr(planner.Follower, "resubmit", flaky)
@@ -276,8 +299,8 @@ def test_a_failed_read_decides_nothing_and_a_failed_pass_is_tried_again(tmp_path
 def test_two_followers_submit_one_job_for_one_failure(tmp_path, cloud, monkeypatch) -> None:  # noqa: F811
     plan, fake = _round(tmp_path)
     first, second = (planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r") for _ in range(2))
-    _set(fake, "svpgs-aou-r7-l1-train-1", "FAILED", [50001])
-    _set(fake, "svpgs-aou-r7-l2-train-1", "RUNNING")
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50001])
+    _set(fake, "svpgs-aou-r7-l-train-2", "RUNNING")
     # The second acts between the first's read of the failed job's record and its write: the first's is refused.
     free_slot = planner.Follower.free_slot
 
@@ -287,11 +310,11 @@ def test_two_followers_submit_one_job_for_one_failure(tmp_path, cloud, monkeypat
         return free_slot(self, run)
 
     monkeypatch.setattr(planner.Follower, "free_slot", interrupted)
-    with pytest.raises(planner.Contended):
+    with pytest.raises(Contended):
         first.resubmit()
     assert [entry["BUDGET_SLOT"] for entry in _submitted(fake)] == ["train-3"]
     # On its next pass it reads the second's record, and submits nothing more for that failure.
-    _set(fake, "svpgs-aou-r7-l1-train-3", "RUNNING")
+    _set(fake, "svpgs-aou-r7-l-train-3", "RUNNING")
     first.forget()
     first.resubmit()
     assert len(_submitted(fake)) == 1 and [job["slot"] for job in first.chain(plan.jobs[0])] == ["train-1", "train-3"]
@@ -301,37 +324,37 @@ def test_a_submission_that_failed_is_tried_again_only_where_the_ledger_never_hel
     plan, fake = _round(tmp_path)
     now = [time.time()]
     follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r", clock=lambda: now[0])
-    _set(fake, "svpgs-aou-r7-l1-train-1", "FAILED", [50001, 50001])
-    _set(fake, "svpgs-aou-r7-l2-train-1", "RUNNING")
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50001, 50001])
+    _set(fake, "svpgs-aou-r7-l-train-2", "RUNNING")
     submit, held = planner.submit, []
 
     def failed(entry, launcher):
         _ledger(fake, held)
-        raise planner.RoundError(f"{entry['name']}: submit.sh failed")
+        raise planner.RoundError(f"{entry['name']}: submit.py failed")
 
     def passes() -> None:
         follower.forget()
         follower.resubmit()
 
     # gcloud failed after Batch had the job: the ledger holds it, so its record stays, and the next pass finds it running.
-    held.append(("svpgs-aou-r7-l1-train-3", 80, 0))
+    held.append(("svpgs-aou-r7-l-train-3", 80, 0))
     monkeypatch.setattr(planner, "submit", failed)
-    with pytest.raises(planner.RoundError, match="submit.sh failed"):
+    with pytest.raises(planner.RoundError, match="submit.py failed"):
         passes()
     monkeypatch.setattr(planner, "submit", submit)
     passes()
     assert not _submitted(fake) and follower.state(plan.jobs[0]) == "SUBMITTED"
-    _set(fake, "svpgs-aou-r7-l1-train-3", "RUNNING")
+    _set(fake, "svpgs-aou-r7-l-train-3", "RUNNING")
     now[0] += planner.SUBMITTING_SECONDS + 1
     passes()
     assert not _submitted(fake) and follower.state(plan.jobs[0]) == "RUNNING"
     # The next one's ledger could not be read, so its record stays; it was never reserved, so once no submission of it can
     # still run it is taken off, and the pass after that submits it.
-    _set(fake, "svpgs-aou-r7-l1-train-3", "FAILED", [50001, 50001])
+    _set(fake, "svpgs-aou-r7-l-train-3", "FAILED", [50001, 50001])
     held.clear()
 
     def unreadable(self):
-        raise planner.Unavailable("the study's ledger was not read")
+        raise Unavailable("the study's ledger was not read")
 
     with monkeypatch.context() as patched:
         def failed_with_the_ledger(entry, launcher):
@@ -339,7 +362,7 @@ def test_a_submission_that_failed_is_tried_again_only_where_the_ledger_never_hel
             failed(entry, launcher)
 
         patched.setattr(planner, "submit", failed_with_the_ledger)
-        with pytest.raises(planner.Unavailable):
+        with pytest.raises(Unavailable):
             passes()
     passes()
     assert follower.state(plan.jobs[0]) == "SUBMITTED"
@@ -349,17 +372,17 @@ def test_a_submission_that_failed_is_tried_again_only_where_the_ledger_never_hel
     passes()
     assert [entry["BUDGET_SLOT"] for entry in _submitted(fake)] == ["train-4"]
     # One the ledger holds and Batch never shows: nobody can tell whether it ran, so the chain ends.
-    _ledger(fake, [("svpgs-aou-r7-l1-train-4", 80, 0)])
+    _ledger(fake, [("svpgs-aou-r7-l-train-4", 80, 0)])
     now[0] += planner.SUBMITTING_SECONDS + 1
     passes()
-    assert len(_submitted(fake)) == 1 and follower.ended["svpgs-aou-r7-l1-train-1"] == ("FAILED", "deleted")
+    assert len(_submitted(fake)) == 1 and follower.ended["svpgs-aou-r7-l-train-1"] == ("FAILED", "deleted")
 
 
 def test_a_record_gcloud_sent_twice_is_the_follower_s_own(tmp_path, cloud, monkeypatch) -> None:  # noqa: F811
     plan, fake = _round(tmp_path)
     follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")
-    _set(fake, "svpgs-aou-r7-l1-train-1", "FAILED", [50001, 50001])
-    _set(fake, "svpgs-aou-r7-l2-train-1", "RUNNING")
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50001, 50001])
+    _set(fake, "svpgs-aou-r7-l-train-2", "RUNNING")
     monkeypatch.setenv("FAKE_GCLOUD_TWICE", "1")
     follower.resubmit()
     assert [entry["BUDGET_SLOT"] for entry in _submitted(fake)] == ["train-3"]
@@ -368,7 +391,7 @@ def test_a_record_gcloud_sent_twice_is_the_follower_s_own(tmp_path, cloud, monke
 def test_a_submission_cut_short_leaves_nothing_that_submits_later(tmp_path, cloud, monkeypatch) -> None:  # noqa: F811
     plan, _fake = _round(tmp_path)
     late = tmp_path / "late"
-    (cloud / "submit.sh").write_text(f"(sleep 2; touch '{late}') &\nwait\n")
+    (cloud / "submit.py").write_text(f"import subprocess\nsubprocess.run(['sh', '-c', \"sleep 2; touch '{late}'\"])\n")
     monkeypatch.setattr(planner, "SUBMIT_SECONDS", 0.5)
     with pytest.raises(planner.RoundError, match="did not finish"):
         planner.submit(plan.jobs[0], cloud)
@@ -380,47 +403,47 @@ def test_a_refused_submission_leaves_the_chain_as_it_was_and_spend_counts_each_t
     plan, fake = _round(tmp_path, spend_cap_usd=1000)
     gcloud = planner.Gcloud(BUCKET, True)
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
-    _set(fake, "svpgs-aou-r7-l1-train-1", "FAILED", [50001])
-    _set(fake, "svpgs-aou-r7-l2-train-1", "RUNNING")
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50001])
+    _set(fake, "svpgs-aou-r7-l-train-2", "RUNNING")
 
     def refused(entry, launcher):
         raise planner.RoundError(f"{entry['name']} was not submitted: quota")
 
-    chain = fake / "gcs" / BUCKET / "svpgs/_rounds/r7/follow/chains/svpgs-aou-r7-l1-train-1.json"
+    chain = fake / "gcs" / BUCKET / "svpgs/_rounds/r7/follow/chains/svpgs-aou-r7-l-train-1.json"
     with monkeypatch.context() as patched:
         patched.setattr(planner, "submit", refused)
         follower.forget()
         with pytest.raises(planner.RoundError, match="quota"):
             follower.resubmit()
-    assert [job["reason"] for job in json.loads(chain.read_text())["jobs"]] == ["planned"] and "svpgs-aou-r7-l1-train-1" not in follower.ended
+    assert [job["reason"] for job in json.loads(chain.read_text())["jobs"]] == ["planned"] and "svpgs-aou-r7-l-train-1" not in follower.ended
     follower.forget()
     follower.resubmit()
     assert [job["reason"] for job in json.loads(chain.read_text())["jobs"]] == ["planned", "preempted"]
     # A fan-out of 22 tasks ran 2 hours: 44 VM-hours.
     record, _tasks = _job("SUCCEEDED", hours=2, machine="n2d-standard-8")
     record["taskGroups"] = [{"taskCount": 22}]
-    (fake / "jobs" / "svpgs-aou-r7-l1-train-1").write_text(json.dumps(record))
-    _set(fake, "svpgs-aou-r7-l2-train-1", "SUCCEEDED")
+    (fake / "jobs" / "svpgs-aou-r7-l-train-1").write_text(json.dumps(record))
+    _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED")
     follower.records.clear()
     many = follower.spent()
-    (fake / "jobs" / "svpgs-aou-r7-l1-train-1").write_text(json.dumps(dict(record, taskGroups=[{"taskCount": 1}])))
+    (fake / "jobs" / "svpgs-aou-r7-l-train-1").write_text(json.dumps(dict(record, taskGroups=[{"taskCount": 1}])))
     follower.records.clear()
     one = follower.spent()
     assert one > 0 and many == pytest.approx(22 * one)
     # One that Batch no longer shows counts at the most it could cost, and at what it cost once the ledger knows that.
-    (fake / "jobs" / "svpgs-aou-r7-l1-train-1").unlink()
-    _ledger(fake, [("svpgs-aou-r7-l1-train-1", 160, 7200)])
+    (fake / "jobs" / "svpgs-aou-r7-l-train-1").unlink()
+    _ledger(fake, [("svpgs-aou-r7-l-train-1", 160, 7200)])
     follower.records.clear()
     gone = follower.spent()
     path = fake / "gcs" / BUCKET / "svpgs" / budget_guard.LEDGER
     ledger = json.loads(path.read_text())
-    ledger["jobs"]["svpgs-aou-r7-l1-train-1"]["cost_usd"] = 40
+    ledger["jobs"]["svpgs-aou-r7-l-train-1"]["cost_usd"] = 40
     path.write_text(json.dumps(ledger))
     assert gone - follower.spent() == pytest.approx(120)
     _ledger(fake)
     # A job whose price or hours cannot be read is not counted as free: the pass fails, and nothing is submitted in it.
     for unread in (dict(record, allocationPolicy={}), {key: value for key, value in dict(record, status={"state": "RUNNING"}).items() if key != "createTime"}):
-        (fake / "jobs" / "svpgs-aou-r7-l1-train-1").write_text(json.dumps(unread))
+        (fake / "jobs" / "svpgs-aou-r7-l-train-1").write_text(json.dumps(unread))
         follower.records.clear()
         with pytest.raises(budget_guard.BudgetError):
             follower.spent()
@@ -431,25 +454,25 @@ def test_a_root_job_execute_did_not_submit_is_submitted_and_a_deleted_one_is_not
     gcloud = planner.Gcloud(BUCKET, True)
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
     # No round.json: --execute has not run, so nothing is submitted.
-    planner.follow(plan, gcloud, cloud, "p", "r", follower)
+    planner.follow(follower)
     assert not _submitted(fake)
     svpgs = fake / "gcs" / BUCKET / "svpgs"
     (svpgs / plan.staging / "round.json").parent.mkdir(parents=True, exist_ok=True)
     (svpgs / plan.staging / "round.json").write_text("{}")
-    # l1's job is in Batch. l2's was reserved an hour ago and Batch has no job: someone deleted it, so it is ended,
+    # One arm's job is in Batch. The other's was reserved an hour ago and Batch has no job: someone deleted it, so it is ended,
     # not submitted again.
-    _set(fake, "svpgs-aou-r7-l1-train-1", "RUNNING")
-    _ledger(fake, [("svpgs-aou-r7-l2-train-1", 160, 3600)])
+    _set(fake, "svpgs-aou-r7-l-train-1", "RUNNING")
+    _ledger(fake, [("svpgs-aou-r7-l-train-2", 160, 3600)])
     follower.forget()
-    planner.follow(plan, gcloud, cloud, "p", "r", follower)
-    assert not _submitted(fake) and "reserved" in follower.ended["svpgs-aou-r7-l2-train-1"][1]
+    planner.follow(follower)
+    assert not _submitted(fake) and "reserved" in follower.ended["svpgs-aou-r7-l-train-2"][1]
     # With no reservation, --execute stopped before it: submitted on its own slot.
     _ledger(fake)
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
-    planner.follow(plan, gcloud, cloud, "p", "r", follower)
-    assert [(entry["RUN_ID"], entry["BUDGET_SLOT"]) for entry in _submitted(fake)] == [("aou-r7-l2", "train-1")]
+    planner.follow(follower)
+    assert [(entry["RUN_ID"], entry["BUDGET_SLOT"]) for entry in _submitted(fake)] == [("aou-r7-l", "train-2")]
     # This follower's own submission failed with its job reserved: its record stays, so nothing is submitted for it again.
-    (svpgs / "_rounds/r7/follow/chains/svpgs-aou-r7-l2-train-1.json").unlink()
+    (svpgs / "_rounds/r7/follow/chains/svpgs-aou-r7-l-train-2.json").unlink()
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
 
     def refused(entry, launcher):
@@ -459,63 +482,35 @@ def test_a_root_job_execute_did_not_submit_is_submitted_and_a_deleted_one_is_not
     with monkeypatch.context() as patched:
         patched.setattr(planner, "submit", refused)
         with pytest.raises(planner.RoundError, match="quota"):
-            planner.follow(plan, gcloud, cloud, "p", "r", follower)
+            planner.follow(follower)
     follower.forget()
-    planner.follow(plan, gcloud, cloud, "p", "r", follower)
+    planner.follow(follower)
     assert follower.state(plan.jobs[1]) == "SUBMITTED" and len(_submitted(fake)) == 1
 
 
-def test_a_pair_eb_fitted_no_genetic_signal_in_is_marked_and_not_merged(tmp_path, cloud) -> None:  # noqa: F811
+def test_the_end_of_a_round_names_each_trait_whose_report_found_no_genetic_signal(tmp_path, cloud) -> None:  # noqa: F811
     plan, fake = _round(tmp_path)
-    gcloud = planner.Gcloud(BUCKET, True)
-    svpgs = fake / "gcs" / BUCKET / "svpgs"
-    trait, merge = plan.finishes[0]["trait"], plan.finishes[0]["name"]
+    run, trait = fake / "gcs" / BUCKET / "svpgs/aou-r7-l/run", plan.runs[0]["trait"]
 
-    def model(run: str, arm: str, scale: float) -> None:
-        folder = svpgs / run / "run/fit/models" / arm / trait
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "model.json").write_text("{}")
-        _arrays(folder / "arrays.npz", scale)
+    def reported(where: str, **summary) -> None:
+        (run / where).mkdir(parents=True, exist_ok=True)
+        (run / where / "_COMPLETE.json").write_text(json.dumps({"key": "k", "summary": summary}))
 
-    # Both arms' jobs ended, neither finished the run, and each pushed its handoff: the CPU merge would run. The
-    # snv_indel arm stayed at the null, as aou-m3-s1/s2 did from the collapsed seed aou-ws6.
-    model("aou-r7-l1", "snv_indel", 2.8e-21)
-    model("aou-r7-l2", "with_sv", 4e-3)
-    for run in ("aou-r7-l1", "aou-r7-l2"):
-        (svpgs / run / "run/effects/batches/a").mkdir(parents=True)
-        (svpgs / run / "run/effects/batches/a/handoff.json").write_text("{}")
-    _set(fake, "svpgs-aou-r7-l1-train-1", "SUCCEEDED")
-    _set(fake, "svpgs-aou-r7-l2-train-1", "SUCCEEDED")
-    follower = planner.Follower(plan, gcloud, cloud, "p", "r", log=tmp_path / "follow.log")
-    assert planner.follow(plan, gcloud, cloud, "p", "r", follower) == [] and not _submitted(fake)
-    why = "EB fitted no genetic signal: the snv_indel arm's mean |b| is 2.8e-21, under 1e-12; the pair is no SV test"
-    assert follower.ended[merge] == ("FAILED", why)
-    for run in ("aou-r7-l1", "aou-r7-l2"):
-        marked = json.loads((svpgs / run / planner.NULL_COLLAPSE).read_text())
-        assert marked["null_collapse"] and marked["why"] == why and marked["runs"] == ["aou-r7-l1", "aou-r7-l2"]
-        assert marked["arms"]["with_sv"]["mean_abs_effect"] == pytest.approx(4e-3)
-    assert json.loads((svpgs / f"_rounds/r7/follow/signal/{trait}.json").read_text()) == marked
-    assert [json.loads(line)["action"] for line in (tmp_path / "follow.log").read_text().splitlines()] == ["null collapse", "ended"]
-    # A follower started again takes the verdict from the bucket and reads no model again.
-    (fake / "calls.log").write_text("")
-    follower = planner.Follower(plan, gcloud, cloud, "p", "r")
-    assert planner.follow(plan, gcloud, cloud, "p", "r", follower) == [] and follower.ended[merge] == ("FAILED", why) and not _submitted(fake)
-    assert not [line for line in (fake / "calls.log").read_text().splitlines() if "arrays.npz" in line]
-    # Both arms fitted a signal: no mark, and the merge is submitted.
-    (svpgs / f"_rounds/r7/follow/signal/{trait}.json").unlink()
-    for run in ("aou-r7-l1", "aou-r7-l2"):
-        (svpgs / run / planner.NULL_COLLAPSE).unlink()
-    model("aou-r7-l1", "snv_indel", 9e-4)
-    follower = planner.Follower(plan, gcloud, cloud, "p", "r")
-    assert planner.follow(plan, gcloud, cloud, "p", "r", follower) == []
-    assert [entry["PARTNER_RUN"] for entry in _submitted(fake)] == ["aou-r7-l2"] and not (svpgs / "aou-r7-l1" / planner.NULL_COLLAPSE).exists()
-    assert not json.loads((svpgs / f"_rounds/r7/follow/signal/{trait}.json").read_text())["null_collapse"]
+    follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")
+    assert follower.without_signal() == {}
+    reported("report", no_genetic_signal={})
+    reported("fit", no_genetic_signal={trait: ["not a report's"]})
+    assert follower.without_signal() == {}
+    reported("report", no_genetic_signal={trait: ["snv_indel"]})
+    reported("regions/apoe/report", no_genetic_signal={trait: ["with_sv"]})
+    reported("regions/hla/report")
+    assert follower.without_signal() == {trait: ["snv_indel", "with_sv"]}
 
 
 def test_every_job_s_attempt_is_capped(tmp_path) -> None:
     repository, commit = _repository(tmp_path / "repo")
     plan = planner.build(planner.read_spec(_spec(commit, count=1)), None, repository)
-    assert all(entry["environment"]["MAX_RUN_HOURS"] == "8" for entry in plan.jobs + plan.finishes)
+    assert all(entry["environment"]["MAX_RUN_HOURS"] == "8" for entry in plan.jobs)
     for wrong in (0, 2.5, 100, True, None):
         with pytest.raises(planner.RoundError, match="max_run_hours"):
             planner.read_spec(_spec(commit, max_run_hours=wrong))
@@ -523,8 +518,6 @@ def test_every_job_s_attempt_is_capped(tmp_path) -> None:
 
 FAKE_ROUND = """import os, signal, sys, time
 from pathlib import Path
-
-WORKSPACE_ENVIRONMENT = ("OPS_BUCKET",)
 
 if __name__ == "__main__":
     state = Path(sys.argv[sys.argv.index("--state") + 1])
@@ -543,6 +536,7 @@ def test_follow_sh_starts_one_detached_follower_stops_it_and_starts_recorded_rou
     launcher.mkdir()
     shutil.copy(LAUNCHER / "follow.sh", launcher)
     (launcher / "round.py").write_text(FAKE_ROUND)
+    (launcher / "submit.py").write_text('WORKSPACE = ("OPS_BUCKET",)\n')
     spec = tmp_path / "r7.json"
     spec.write_text(json.dumps({"round": "r7"}))
     state = tmp_path / "state"
