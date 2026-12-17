@@ -38,7 +38,7 @@ columns under "Where the time went, and is it right?".
 | `slope` | The slope of that value on the score, for a yes/no trait the slope of its log odds on the genetic score beside the covariates; 1 is right. |
 | `converged` | `yes`, `no`, or `failed` for a fit without a solution, whose model has no genetic effects; empty if the method doesn't say. |
 | `seconds`, `peak_gb`, `cores` | The fit's time, peak memory and cores. |
-| `commit` | The commit of SV-PGS that made the fit. One that isn't in main has a tag: `git fetch origin tag experiment/FOLDER/COMMIT`, with its first eight digits. |
+| `commit` | The commit of SV-PGS that made the fit. One that isn't in main has a tag: `git fetch origin tag experiment/FOLDER/COMMIT`, with its first eight digits. Commits that contain `d5dec3e5` but not `86eab340`, both of 17 December 2026, judge the penalty weights by another evidence than all others: compare their fits with each other, not with older or newer ones. Such fits are in `one_strong_record`, `prior_one_start` and, as `repaired`, in `yardstick`. |
 | `tool` | The version of another method's program. |
 | `python`, `processor` | What it ran on. |
 | `note` | Why a fit has no number, for example `out of memory`. |
