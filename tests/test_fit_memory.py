@@ -121,7 +121,8 @@ def test_the_command_says_what_the_fit_asks_for(tmp_path: Path, capsys: pytest.C
     )
     assert main(["memory", str(store.root), str(tmp_path / "cohort.npz")]) == 0
     said = capsys.readouterr().out.splitlines()
-    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 traits; genotypes 0\.0 GB", said[0]) and re.fullmatch(r"all of it runs on \d+ processors?", said[1])
+    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 measured traits; genotypes 0\.0 GB", said[0])
+    assert re.fullmatch(r"all of it runs on \d+ processors?(, none of it on a graphics card)?", said[1])
     assert fit_memory.PROCESS_BYTES / GB < float(re.fullmatch(r"one trait after the other, however many: (\d+\.\d) GB", said[2])[1])
 
 
