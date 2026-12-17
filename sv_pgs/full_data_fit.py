@@ -35,6 +35,7 @@ import time
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.column_space import column_space, covariance_root
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.card_solves import Precision
@@ -79,6 +80,7 @@ from sv_pgs.scale_mixture_ep import (
     log_scale,
     moment_start,
     noise_gain,
+    tilted_moments,
 )
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -1718,9 +1720,29 @@ class _FullDataMeanField:
             self._restore_state(state, model)
             self._held[model] = (hyperparameters, state, point)
 
+        held_value = float(self.elbo[model]) - offset
+
+        def rise(other: MixtureHyperparameters) -> float:
+            """How far E is expected to stand at ``other`` above this fixed point, its noise and a binary model's sites held: one product, no solve.
+
+            With the cavities held every effect moves alone, its mean by D_j, and sum_j log Z_j by F. The data see the moves together: with O the part
+            of Xp'Xp / sigma^2 off its diagonal and o = D'OD, E at the moved laws stands F - o / 2 higher. Where o > 0 the effects give way: of
+            quadratics of precision 1 / v_j the best share of the moves loses o a / 2 (a + o), a = sum_j D_j^2 / v_j."""
+            with np.errstate(over="ignore", invalid="ignore"):
+                moved = tilted_moments(self.prior, other, cavity, self.working_bytes)
+                move = moved.mean - state.mean
+                image = self._image(move[:, None], model, metric)
+                self.gaussian.count.note(1, "expected-rise")
+                self.passes += 1
+                self.model_passes[model] += 1
+                together = float(np.sum(np.square(image))) / noise - float(omega @ np.square(move))
+                alone = float(np.sum(np.divide(np.square(move), moved.variance, out=np.zeros_like(move), where=moved.variance > 0.0)))
+                gives = alone / (alone + together) if together > 0.0 else 1.0
+                return float(np.sum(moved.log_normalizer)) - held_value - 0.5 * together * gives
+
         point = FixedPoint(
             cavity=cavity, curvature=curvature, mean=state.mean, precision_norm=norm, effective_effects=float(self.effective[model]),
-            restore=restore, evidence_offset=offset,
+            restore=restore, evidence_offset=offset, rise=rise,
         )
         self._held[model], self._at[model] = (hyperparameters, state, point), state
         return point
@@ -2366,9 +2388,10 @@ def scoring_models(
     class_index = np.asarray(prior.class_index, dtype=np.int64)
     models = []
     covariates = np.asarray(to_host(fit.gaussian.covariates), dtype=np.float64)
+    _basis, singular, directions = column_space(covariates)
     for model, trait_type in enumerate(trait_types):
         model_alpha = alpha[:, model]
-        covariate_covariance = fit.noise_variance[model] * statistics.covariate_gram_pseudo_inverse
+        covariate_spread = np.sqrt(fit.noise_variance[model]) * directions / singular
         shift_value = 0.0
         parts = fit.member_components or ((fit.member_shift, fit.member_omega),)
         weights = np.ones(len(parts)) / len(parts) if fit.component_weights is None else fit.component_weights[:, model]
@@ -2391,6 +2414,7 @@ def scoring_models(
                 columns, component = chosen == index, binary[index]
                 loaded[:, columns] = component.covariance @ ((component.weights[:, None] * covariates).T @ predictors[:, columns])
             model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
+            covariate_spread = covariance_root(covariate_covariance)
         else:
             crosses = [statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)]
             conditional_loading = statistics.covariate_gram_pseudo_inverse @ np.concatenate(crosses, axis=0).T
@@ -2407,6 +2431,6 @@ def scoring_models(
             trait_type=trait_type,
             predictive_intercept_shift=shift_value,
             covariate_draws=covariate_draws,
-            covariate_covariance=covariate_covariance,
+            covariate_spread=covariate_spread,
         ))
     return models
