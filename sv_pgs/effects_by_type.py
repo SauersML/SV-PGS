@@ -30,8 +30,8 @@ from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 SNV, SHORT_INDEL, REPEAT, COPY_NUMBER = VariantClass.SNV.value, "short_indel", VariantClass.STR_VNTR_REPEAT.value, VariantClass.COPY_NUMBER.value
 SMALL = (SNV, SHORT_INDEL)
 """The types every other one is compared with."""
-ALL_STRUCTURAL = "all_structural"
-"""Every record of 50 bp or more outside repeats, and every copy number, together."""
+ALL, ALL_STRUCTURAL = "all", "all_structural"
+"""Every record; and every one of 50 bp or more outside repeats with every copy number."""
 LEVEL = 0.9
 """The level of every interval."""
 PARTNERS = 20
@@ -188,14 +188,14 @@ class Tally:
         return means[0] / means[1]
 
 
-def quantities(tally: Tally, values: F64Array) -> dict[tuple[str, str], F64Array]:
+def quantities(tally: Tally, values: F64Array, size: float = 1.0) -> dict[tuple[str, str], F64Array]:
     """Each group's quantities in every draw, by group and name, from the sums and the genetic ``values`` [types, people, draws] that each
-    type gives the people."""
+    type gives the people; one unit of these is ``size`` standard deviations of the trait."""
     centred = values - values.mean(axis=1, keepdims=True)
     whole = centred.sum(axis=0)
     total = np.mean(whole * whole, axis=0) + tally.hidden.sum(axis=0)
     records = np.bincount(tally.layout.index, minlength=len(tally.layout.types))
-    found: dict[tuple[str, str], F64Array] = {}
+    found = {(ALL, "genetic_variance"): total * size**2}
     for name, group in tally.layout.groups().items():
         part, hidden, count = centred[group].sum(axis=0), tally.hidden[group].sum(axis=0), int(records[group].sum())
         share = (np.mean(part * whole, axis=0) + hidden) / total
@@ -303,8 +303,8 @@ def effect_report(
     prevalence: F64Array | None, working_bytes: int,
 ) -> list[tuple[object, ...]]:
     """The rows of REPORT for each model, over the ``people`` (ascending columns of the store). An effect is in standard deviations of what the
-    covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population; without one, no effects
-    above a size are counted. A model that did not converge has no intervals, as its scores have no variances."""
+    covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population; without one, neither
+    the whole variance is given nor are effects above a size counted. A model that did not converge has no intervals, as its scores have no variances."""
     table, reader = store.variant_table, StoreRowReader(store, people)
     classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
     lengths = record_lengths(table)
@@ -330,9 +330,9 @@ def effect_report(
             cases, size = np.nan, 1.0 / np.sqrt(np.median(values.sum(axis=0).var(axis=0)) + noise_variance[place])
         unit = size * np.asarray(table.codes_per_unit, dtype=np.float64)[rows] / model.signed_scales
         tally = drawn_tally(law, unit, layout, None if quality is None else np.asarray(quality, dtype=np.float64)[rows], working_bytes)
-        counts = {group: int(np.isin(layout.index, places).sum()) for group, places in layout.groups().items()}
-        for (group, quantity), draws in quantities(tally, values).items():
-            if quantity.startswith("above_") and model.trait_type == TraitType.BINARY and np.isnan(cases):
+        counts = {ALL: rows.size} | {group: int(np.isin(layout.index, places).sum()) for group, places in layout.groups().items()}
+        for (group, quantity), draws in quantities(tally, values, size).items():
+            if quantity.startswith(("above_", "genetic_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
                 continue
             found = finding(quantity, draws)
             shown = (found.low, found.high, found.verdict) if converged[place] else (np.nan, np.nan, "the fit did not converge")

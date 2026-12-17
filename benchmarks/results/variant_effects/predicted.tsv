@@ -10,3 +10,5 @@ number of variants that hold 80%: median of estimated over true	1.8	1.0	3.0
 number of variants that hold 95%: median of estimated over true	2.5	1.0	6.0
 slope of the estimated on the true slope with frequency	0.5	0.2	0.8
 share of the traits where the data can't tell whether SVs do more	0.6	0.4	0.8
+mean estimated over mean true genetic variance	1.1	0.95	1.4
+the same in the third of the studies with the most records per megabase	1.2	1.0	1.8

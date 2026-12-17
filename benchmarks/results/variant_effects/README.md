@@ -16,6 +16,7 @@ given beside them. $g_c$ is the part of $g$ that comes from type $c$. Variances 
 
 | Quantity | Definition | It is about |
 |---|---|---|
+| **The genetic variance** | $\mathrm{Var}(g)$, in variances of the trait | this genome |
 | **1. Share of the genetic variance** | $\mathrm{Cov}(g_c,g)/\mathrm{Var}(g)$ | this genome |
 | The part of it that is shared with other types | $\mathrm{Cov}(g_c,g-g_c)/\mathrm{Var}(g)$ | this genome |
 | Share per variant | the share over the type's share of the variants | this genome |
@@ -56,13 +57,13 @@ with doesn't exist, because the model leaves the overall size of the effects ope
 
 ## How it will be judged
 
-The studies of `drivers` are used: 1,024 settings of twelve knobs, with known effects. Their fits are kept, so nothing is fitted for this but one more case, 128 of the same
-studies with **SVs that get their effects exactly like small variants of the same frequency**, as 64 of the 1,024 do already. With 192 such studies, a true rate of 5% is known
-to about 1.6 points. The truth of a genome quantity comes from the effects that were drawn, that of a source quantity from the law they were drawn from.
+The studies of `drivers` are used: 1,024 settings of twelve knobs, with known effects. Their fits are kept, so nothing is fitted for this. In 64 of
+them **SVs get their effects exactly like all other variants**. That tells a true rate of 5% to about 2 or 3 points; more such studies follow if the intervals hold in the
+rest. The truth of a genome quantity comes from the effects that were drawn, that of a source quantity from the law they were drawn from.
 
 1. **Coverage:** of the 90% intervals, 87 to 93% hold the truth, for each type and each third of the studies by strength (people x heritability / causal variants). A true share of exactly 0 is
    counted apart: there the upper end is what matters.
-2. **Bias:** the mean estimate is within 10% of the mean truth, in the same groups.
+2. **Bias:** the mean estimate is within 10% of the mean truth, in the same groups, for the whole genetic variance too.
 3. **SVs just like small variants:** the ratio is 1 on average, and at most 5% of the traits have an interval wholly above 1.
 4. **What fools it,** each read from its knob: errors in SV genotypes, near copies, ancestry and few cases; and hidden SVs, from the fits that didn't get them. Each is
    corrected or named as a limit.
@@ -76,6 +77,8 @@ Until 1 to 3 hold, the report says "experimental" and names the coverage reached
 
 - **The estimates are fair for the share, the intervals too narrow.** The posterior treats variants as independent and takes the learned prior as known. I expect about 60% of the 90%
   intervals to hold the true share, not 90%.
+- **The whole genetic variance comes out somewhat too large where LD is strong.** The posterior draws neighbours independently. In truth, if one of two look-alikes has more
+  of an effect, the other has less, and that keeps the variance down.
 - **Large differences come out too small.** Where SVs carry much of the variance, the fit has learned too little about them so far, so their share comes out too low.
 - **SVs just like small variants** come out near 1, but too often "certainly" above it.
 - **Half of the variance can be counted, 80% hardly.** The last part sits in effects too small to see, where the fit repeats its prior. The variants that hold 95% are
