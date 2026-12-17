@@ -8,19 +8,15 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from contextvars import ContextVar
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.memory_broker import HOST, PINNED, MemoryBroker, broker_for, current_broker, memory_scope
-
-
-def _budget(host_bytes: int) -> ComputeBudget:
-    return ComputeBudget(
-        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=host_bytes, cpu_threads=1
-    )
+from sv_pgs import memory_broker
+from sv_pgs.memory_broker import HOST, PINNED, MemoryBroker, broker_for, current_broker, grantable, memory_scope
+from tests.budgets import cpu_budget
 
 
 def test_the_held_bytes_never_exceed_the_capacity_over_random_leases_caches_and_releases():
@@ -170,7 +166,7 @@ def _metered_device(free: int):
 
 
 def test_the_device_meter_counts_the_pools_fragments_and_refuses_what_they_leave_no_room_for():
-    # bench-sim v7 chr22 001 on a 40 GB A100 [bench]: the pool's live bytes admitted 1.2 GB that the device, with 40.9 GB
+    # Chromosome 22 of 50,000 simulated people on a 40 GB A100: the pool's live bytes admitted 1.2 GB that the device, with 40.9 GB
     # reserved, refused after every cache was dropped. The reserved bytes the pool cannot return are held.
     broker, allocate, state = _metered_device(1000)
     allocate(400)
@@ -257,14 +253,35 @@ def test_a_metered_pool_counts_its_live_bytes_and_admits_caches_from_what_they_l
         broker.make_room("device0", 60, "past what anything frees")
 
 
+def test_a_pass_may_take_its_whole_plan_on_the_host_and_on_a_device_what_is_left_there(monkeypatch):
+    broker, allocate, state = _metered_device(1000)
+    allocate(600)
+    state.update(used=400, cached=200)
+    dropped = []
+    assert broker.admit("device0", 400 * _UNIT, "codes", lambda: dropped.append(True), allocated=True)
+    # Outside a ledger: the device's free bytes and its pool's unused blocks.
+    cupy, outside = _fake_device(1000)
+    outside.update(free=300, cached=200)
+    assert grantable(np, 2000 * _UNIT) == 2000 * _UNIT
+    assert grantable(cupy, 2000 * _UNIT) == 500 * _UNIT
+    monkeypatch.setattr(memory_broker, "_CURRENT", ContextVar("ledger", default=broker))
+    assert grantable(np, 2000 * _UNIT) == 2000 * _UNIT
+    assert grantable(cupy, 2000 * _UNIT) == 1000 * _UNIT
+    assert grantable(cupy, 2000 * _UNIT, evicting=False) == 600 * _UNIT
+    assert not dropped and state["cached"] == 0, "asking returns the pool's unused blocks and drops no cache"
+    state["free"] -= 100
+    assert grantable(cupy, 2000 * _UNIT, evicting=False) == 500 * _UNIT, "bytes held outside the pool count"
+    assert grantable(cupy, _UNIT, evicting=False) == _UNIT
+
+
 def test_a_scope_shares_one_ledger_and_outside_it_each_caller_has_its_own():
     assert current_broker() is None
-    with memory_scope(_budget(1000)) as broker:
-        assert current_broker() is broker and broker_for(_budget(5)) is broker
-        with memory_scope(_budget(7)) as inner:
+    with memory_scope(cpu_budget(1000)) as broker:
+        assert current_broker() is broker and broker_for(cpu_budget(5)) is broker
+        with memory_scope(cpu_budget(7)) as inner:
             assert inner is broker
     assert current_broker() is None
-    assert broker_for(_budget(5)).capacities[HOST] == 5
+    assert broker_for(cpu_budget(5)).capacities[HOST] == 5
 
 
 def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
@@ -274,9 +291,10 @@ def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
     from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic
     from sv_pgs.config import TraitType
     from tests.oracles import normal_law
-    from tests.test_dosage_store import _two_half_dosage, _write_store
+    from tests.test_dosage_store import _two_half_dosage
+    from tests.stores import write_store
 
-    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
+    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     with DosageStore.open(tmp_path / "store") as store:
         rows = np.arange(0, store.n_variants, 3, dtype=np.int64)
         model = ScoringModel(
@@ -285,7 +303,7 @@ def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
             covariate_draws=np.zeros((1, 2)), covariate_covariance=np.zeros((1, 1)),
         )
         plan = ScoringPlan.from_models([model])
-        budget = _budget(1 << 24)
+        budget = cpu_budget(1 << 24)
         with memory_scope(budget) as broker:
             reference = score_genetic(store, plan, budget)
             assert broker.held(HOST) == 0 and broker.peak(HOST) > 0
@@ -304,10 +322,10 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.stage2_wiring import fit_models
-from tests.test_full_data_fit import _SAMPLES, _store
+from tests.stores import SAMPLES, trait_store, write_store
 
 root, budget_bytes = Path(sys.argv[1]), int(sys.argv[2])
-store, covariate, targets, _genetic = _store(root / "store", 7)
+store, covariate, targets, _genetic = trait_store(root / "store", 7)
 budget = ComputeBudget("cpu", (), (), (), (), budget_bytes, 1)
 warm = ComputeBudget("cpu", (), (), (), (), 1 << 30, 1)
 
@@ -315,8 +333,8 @@ warm = ComputeBudget("cpu", (), (), (), (), 1 << 30, 1)
 def run(work, budget):
     work.mkdir()
     fitted = fit_models(
-        store=store, store_columns=np.arange(_SAMPLES), covariates=np.column_stack([np.ones(_SAMPLES), covariate]),
-        covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((_SAMPLES, 1), dtype=bool),
+        store=store, store_columns=np.arange(SAMPLES), covariates=np.column_stack([np.ones(SAMPLES), covariate]),
+        covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((SAMPLES, 1), dtype=bool),
         trait_types=[TraitType.QUANTITATIVE], log_variance_offset=None, budget=budget, work_dir=work, seed=3, draw_count=8,
     )
     return score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget)

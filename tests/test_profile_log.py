@@ -7,8 +7,12 @@ copied last line.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
+
+import numpy as np
+import pytest
 
 from benchmarks import profile_log
 
@@ -154,3 +158,80 @@ def test_a_log_without_timing_lines_is_named_as_one(capsys, tmp_path: Path) -> N
     (tmp_path / "progress-task0.log").write_text(_line(600, "mean-field solve: model 0 converged after 12 sweeps in 600.0 s, 30 passes")[1] + "\n")
     assert profile_log.main([str(tmp_path / "progress-task0.log")]) == 0
     assert capsys.readouterr().out.startswith("This log has no timing lines")
+
+
+FIT = (
+    (0, "stage2 wiring: 1 models in 1 groups fitted together"),
+    (30, "timing: stage0 25.0 s blocks=2 ld_gb=1"),
+    (40, "timing: mean_field_solve 6.0 s model=0 outcome=converged sweeps=5 per_sweep=1.2"),
+    (44, "timing: store_read 2.0 s gb=1"),
+    (48, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; derivatives 1.0 s, response 5.0 s to 0.1 of 0.2 asked"),
+    (50, "timing: eb_iteration 18.0 s round=1 solve=8 other=10"),
+    (55, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; derivatives 1.0 s, form 3.0 s to 0.2 asked"),
+    (56, "timing: mean_field_solve 1.0 s model=0 outcome=converged sweeps=2 per_sweep=0.5"),
+    (60, "timing: eb_iteration 10.0 s round=2 solve=2 other=8"),
+)
+
+
+def _text(*lines: tuple[float, str]) -> str:
+    return "\n".join(line for _, line in (_line(*entry) for entry in lines))
+
+
+def test_a_fit_s_row_splits_its_whole_time() -> None:
+    found = profile_log.row(_text(*FIT, (70, "fit: stopped")))
+    # 25 s of Stage 0; the store's read lies inside round 1. Rounds: 28 s, 8 of them response or form, 10 solves.
+    assert found == {
+        "seconds_whole": "70.0", "seconds_data": "25.0", "seconds_curvature": "8.0", "seconds_means": "10.0", "seconds_prior": "10.0", "seconds_modes": "", "seconds_closing": "",
+        "seconds_unnamed": "17.0", "rounds": "2", "sweeps": "7", "products": "", "residual_off": "",
+    }
+    ended = profile_log.row(_text(
+        *FIT, (61, "timing: residual_check 0.1 s models=1 per_model=0.1 off=2e-14"), (65, "timing: mode_search 5.0 s models=1"),
+        (67, "timing: store_read 1.0 s gb=1"), (68, "timing: variance_average 2.5 s models=1"),
+        (68, "timing: residual_check 0.1 s models=1 per_model=0.1 off=3e-13"), (71, "timing: closing 3.0 s models=1 products=300"),
+        (73, "timing: closing 1.0 s models=1 products=21"),  # a model fitted again alone
+    ))
+    assert [ended[name] for name in ("seconds_data", "seconds_prior", "seconds_modes", "seconds_closing", "seconds_unnamed", "products", "residual_off")] == [
+        "25.0", "12.5", "5.0", "4.0", "8.5", "321", "3e-13"]
+    assert set(profile_log.row("no log\n").values()) == {""}
+
+
+def test_the_search_for_other_solutions_is_the_solves_between_the_loops() -> None:
+    def solve(at: float, seconds: float) -> tuple[float, str]:
+        return at, f"timing: mean_field_solve {seconds} s model=0 outcome=converged sweeps=1 per_sweep={seconds}"
+
+    searched = (*FIT, (60, "timing: eb 28.0 s rounds=2 solve=10"), solve(65, 4.0), (68, "timing: store_read 1.0 s gb=1"), solve(70, 4.0))
+    another_loop = (solve(76, 5.0), (80, "timing: eb_iteration 9.0 s round=1 solve=5 other=4"), (80, "timing: eb 9.0 s rounds=1 solve=5"), solve(83, 2.0))
+    done = "stage2 wiring: completed models 0 in 90.000 seconds"
+    parts = "seconds_modes", "seconds_data", "seconds_means", "seconds_unnamed"
+    for lines, expected in (
+        ((*searched, (90, done)), ["8.0", "25.0", "10.0", "29.0"]),
+        # The next loop's first solve is that loop's, and the search after it counts as well.
+        ((*searched, *another_loop, (90, done)), ["10.0", "25.0", "15.0", "18.0"]),
+        # Stopped: the last solves may belong to a round that never ended, and the read in them is only known as a read.
+        ((*searched, (90, "fit: stopped")), ["", "26.0", "10.0", "36.0"]),
+    ):
+        found = profile_log.row(_text(*lines))
+        assert [found[name] for name in parts] == expected
+
+
+@pytest.mark.parametrize("names", [["trait"], ["other", "trait"]])
+def test_a_saved_model_says_whether_it_converged_and_what_it_left_open(tmp_path: Path, capsys: pytest.CaptureFixture[str], names: list[str]) -> None:
+    from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
+
+    model, zeros = len(names) - 1, np.zeros(len(names))
+    terms = {name: zeros for name in (*FINITE_TERMS, *ENDING_TERMS, "budget_unresolved", "restored_best", "unresolved")}
+    terms |= {"remaining_gain": np.arange(len(names)) + 0.00123, "outer_criterion_met": np.arange(len(names)) == model}
+    terms["mixture_components"] = np.array([1, 2])[-len(names):]
+    # The trait's other solution is e times as likely as its own; the other trait has none, so its mixture ends in a zero.
+    weights = {f"scoring/{index}/draw_law/weights": np.array([1.0, np.e]) / (1.0 + np.e) if index == model else np.array([1.0, 0.0]) for index in range(len(names))}
+    np.savez(tmp_path / "arrays.npz", **{f"certificate/{name}": values for name, values in terms.items()}, **weights)
+    # Of two traits, the other one failed: the folder's own verdict is on both.
+    (tmp_path / "model.json").write_text(json.dumps({"model_names": names, "refusals": [], "acceptance": {"accepted": len(names) == 1}}))
+    assert profile_log.verdict(tmp_path, model) == {"converged": "yes", "open_gain": f"{model + 0.00123:.3g}", "best_other": "1"}
+    if model:
+        assert profile_log.verdict(tmp_path) == {"converged": "no", "open_gain": "0.00123", "best_other": ""}
+        return
+    (tmp_path / "fit.log").write_text(_text(*FIT))
+    assert profile_log.main([str(tmp_path / "fit.log"), "--row", "--model", str(tmp_path)]) == 0
+    header, values = (line.split("\t") for line in capsys.readouterr().out.splitlines())
+    assert dict(zip(header, values, strict=True)) == {"converged": "yes", "open_gain": "0.00123", "best_other": "1"} | profile_log.row(_text(*FIT))

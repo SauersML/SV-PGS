@@ -21,7 +21,8 @@ overview. A test checks that all of them are up to date.
 
 ## The columns of `fits.tsv`
 
-The file is tab-separated. An unknown value stays empty. An experiment can add columns of its own.
+The file is tab-separated. An unknown value stays empty. An experiment can add columns of its own. Every fit of SV-PGS also has the
+columns under "Where the time went, and is it right?".
 
 | Column | Meaning |
 |---|---|
@@ -31,7 +32,7 @@ The file is tab-separated. An unknown value stays empty. An experiment can add c
 | `method` | The method or the setting compared. In `compare.tsv` and `summary.tsv` its name has the variants behind it where they aren't `all`: `ldpred2, without SVs`. |
 | `scored` | The held-out people it was scored in: `all` or an ancestry group. |
 | `r2` | The squared correlation of the score with the true genetic value, or with what the README names. |
-| `slope` | The slope of that value on the score; 1 is right. |
+| `slope` | The slope of that value on the score, for a yes/no trait the slope of its log odds on the genetic score beside the covariates; 1 is right. |
 | `converged` | `yes` or `no`; empty if the method doesn't say. |
 | `seconds`, `peak_gb`, `cores` | The fit's time, peak memory and cores. |
 | `commit` | The commit of SV-PGS that made the fit. One that isn't in main has a tag: `git fetch origin tag experiment/FOLDER/COMMIT`, with its first eight digits. |
@@ -39,11 +40,34 @@ The file is tab-separated. An unknown value stays empty. An experiment can add c
 | `python`, `processor` | What it ran on. |
 | `note` | Why a fit has no number, for example `out of memory`. |
 
+### Where the time went, and is it right?
+
+These come from the fit's own log and its saved model. `benchmarks.profile_log.row(text)` gives them as a dictionary, and
+`benchmarks.profile_log.verdict(folder)` gives `converged`, `open_gain` and `best_other`. For one fit by hand:
+
+    uv run python -m benchmarks.profile_log fit.log --row --model MODEL
+
+| Column | Meaning |
+|---|---|
+| `seconds_whole` | The length of the fit's log. The parts below add up to it, to about a second. |
+| `seconds_data` | Reading the genotypes and making their LD, outside the parts below. |
+| `seconds_curvature`, `seconds_means`, `seconds_prior` | The rounds of the fit: solving for the prior's curvature, solving for the effects' means, and the rest, which is the prior's own work. The average over the prior's overall variance, after the search, counts as the prior's. |
+| `seconds_modes` | The search for other solutions. A log from before 62c9cb66 names only its solves, and they are counted; empty there if the fit was stopped. |
+| `seconds_closing` | Building the scoring models after the search. Empty before 62c9cb66. |
+| `seconds_unnamed` | The rest, for which no line speaks. |
+| `rounds`, `sweeps`, `products` | How often the objective was evaluated, the sweeps over the records in all solves for the means, and the products with the genotypes. `products` is empty before 62c9cb66. |
+| `open_gain` | What the last check still saw to gain, in nats. |
+| `best_other` | How far the best other solution that the search found lies above the fit's own, in nats. Above 0 the fit had stopped at a worse one. Empty if it found no other. |
+| `residual_off` | How far the carried residual is from one formed anew, relative to the trait. Empty before 62c9cb66. |
+
+Traits fitted together share one log, so their rows show the time of all of them.
+
 ## How `summary.tsv` is made
 
 - `what` is a method, or a comparison `first - second`. A comparison uses only the seeds that both have.
 - `mean` is over the seeds and `se` is its standard error. Per unit of a column, `mean` is the sum of the differences over the sum
   of that column, with a jackknife error.
+- `median_seconds` and `converged`, the share that did, are over the same fits as the method's `mean`.
 - `left_out` counts the fits or pairs without a number, and `why` gives the reasons.
 - If a fit did not converge, the row stands there twice: over `all` fits with a number, and over the `converged` ones.
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 from scipy import stats
+from scipy.special import ndtr
 
 from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, _uniforms, tile_rows
 from sv_pgs.scale_mixture_ep import _components
@@ -75,7 +76,7 @@ def test_a_tile_draws_the_same_numbers_however_the_rows_are_split_and_a_subset_d
 
 def test_the_mixture_draws_have_each_components_moments_and_components_follow_the_weights():
     """Each draw is a mixture sample: its component ~ Categorical(w), then every member from that component's q_cj. Per
-    component, each member's draws have q_cj's mean and variance within Monte Carlo error [own-sim]."""
+    component, each member's draws have q_cj's mean and variance within Monte Carlo error."""
     law = _law(np.random.default_rng(2))
     draws = law.tile(0, law.shape[0])
     components = law.components_of_draws()
@@ -107,3 +108,15 @@ def test_the_component_counter_stream_is_its_own():
     assert COMPONENT_STREAM != 0
     law = _law(np.random.default_rng(3), rows=5, draws=64, weights=(1.0,))
     assert np.all(law.components_of_draws() == 0)
+
+
+def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
+    # One node, two tilted normal components with known mean/variance.
+    law = ProductMixtureDraws(class_index=np.array([0]), log_scale=np.array([0.]), log_density=np.array([[0.]]),
+                             log_variance_grid=np.array([0.]), shift=np.array([[0.], [2.]]), omega=np.array([[1.], [1.]]),
+                             weights=np.array([.999, .001]), key=(1, 2), draw_count=1)
+    center = np.array([.001])
+    variance, positive, negative = law.marginal_summary(0, 1, center)
+    np.testing.assert_allclose(variance, [.5 + .999 * .001**2 + .001 * .999**2])
+    np.testing.assert_allclose(positive, [.999 * .5 + .001 * ndtr(np.sqrt(2))])
+    np.testing.assert_allclose(negative, 1. - positive)

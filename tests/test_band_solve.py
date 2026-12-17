@@ -13,8 +13,10 @@ from sv_pgs.band_solve import BandFactor, inverse_form
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.gram_space import GramBand
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse, _data_objective, curvature_correction, initial_hyperparameters
+from tests.stores import DRAWS, trait_problem
 from tests.test_binary_streamed import _problem
-from tests.test_full_data_fit import _DRAWS, _mean_field_fit, _two_trait_oracle
+from tests.test_full_data_fit import _two_trait_oracle
+from tests.test_gram_space import _band
 
 
 @pytest.mark.parametrize("wider", [0, 6], ids=["definite", "indefinite"])
@@ -29,12 +31,7 @@ def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: 
     for column in range(1, count):
         design[:, column] = 0.95 * design[:, column - 1] + np.sqrt(1.0 - 0.95**2) * design[:, column]
     gram, noise = design.T @ design, 1.0 - share
-    spans = [slice(block * width, (block + 1) * width) for block in range(blocks)]
-    band = GramBand.from_arrays(
-        within=[gram[span, span].astype(np.float32) for span in spans],
-        cross=[gram[left, right].astype(np.float32) for left, right in zip(spans[:-1], spans[1:])],
-        scores=np.zeros(count), target_square=1.0, sample_count=samples, residual_dimension=float(samples), working_bytes=1 << 20,
-    )
+    band = _band(design, np.zeros(samples), [width] * blocks, 1 << 20)
     precision = count / share * np.exp(generator.normal(size=count))
     omega = np.diagonal(gram) / noise
     pairs = (np.arange(wider) * 7 * width // 4)[:, None] + np.arange(2)
@@ -93,16 +90,14 @@ def test_a_singular_precision_has_no_form() -> None:
 
 def test_the_factor_solves_a_block_without_columns() -> None:
     """The second pass over a new block has none left where the columns add no direction to the blocks before."""
-    eye = np.eye(3, dtype=np.float32)
-    band = GramBand.from_arrays(
-        within=[eye, eye], cross=[np.full((3, 3), 0.2, dtype=np.float32)], scores=np.zeros(6), target_square=1.0, sample_count=9, residual_dimension=9.0,
-        working_bytes=1 << 20,
-    )
+    design = np.eye(9, 6)
+    design[:3, 3:] = 0.2
+    band = _band(design, np.zeros(9), [3, 3], 1 << 20)
     assert BandFactor(band, np.full(6, 2.0), np.full(6, 0.5)).solve(np.zeros((6, 0))).shape == (6, 0)
 
 
 def test_a_diagonal_that_is_not_positive_has_no_factor() -> None:
-    band = GramBand.from_arrays(within=[np.eye(3, dtype=np.float32)], cross=[], scores=np.zeros(3), target_square=1.0, sample_count=9, residual_dimension=9.0, working_bytes=1 << 20)
+    band = _band(np.eye(9, 3), np.zeros(9), [3], 1 << 20)
     for bad in (np.nan, -1.0):
         with pytest.raises(np.linalg.LinAlgError):
             BandFactor(band, np.array([1.0, bad, 1.0]), np.full(3, 0.5))
@@ -218,7 +213,7 @@ def test_the_factor_s_memory_is_free_when_the_modes_are_searched(tmp_path: Path,
     events, search = [], full_data_fit._mode_mixture
     monkeypatch.setattr(_FullDataMeanField, "factor_band", lambda self, band: SimpleNamespace(release=lambda: events.append("released")))
     monkeypatch.setattr(full_data_fit, "_mode_mixture", lambda *arguments, **options: events.append("search") or search(*arguments, **options))
-    _mean_field_fit(tmp_path)(solver_band=object(), mode_orders=1)
+    trait_problem(tmp_path, 7).fit(solver_band=object(), mode_orders=1)
     assert events == ["released", "search"]
 
 
@@ -227,7 +222,7 @@ def test_a_binary_model_s_curvature_is_the_dual_route_s(tmp_path: Path) -> None:
     for name in ("dual", "banded"):
         (tmp_path / name).mkdir()
         _store, _covariate, _labels, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path / name, 5)
-        oracle = _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
         if name == "banded":
             oracle.solver_band = GramBand(statistics, 1 << 22)
         curvatures.append(_curvature(oracle, initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance), prior))

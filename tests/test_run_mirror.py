@@ -132,19 +132,6 @@ def test_store_shards_push_their_converted_chromosomes_into_one_partial_and_a_re
     assert {"store.partial/store/dosage/half0/chr1/shard0", "store.partial/store/dosage/half0/chr10/shard0"} <= set(expected)
 
 
-def test_a_step_made_again_under_another_key_drops_its_stale_mirrored_copy(tmp_path: Path) -> None:
-    run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
-    remote = DirectoryRemote(mirror)
-    push(run, remote)
-    # The driver sets the completed store aside and makes it again: the mirror must not restore the old one over it.
-    (run / "store").rename(run / "store.superseded-b")
-    _write(run / "store.partial" / KEY_FILE, "newstore")
-    push(run, remote)
-    restored = tmp_path / "restored"
-    restore(restored, remote)
-    assert not (restored / "store").exists() and (restored / "store.partial" / KEY_FILE).read_text() == "newstore"
-
-
 def test_a_push_sends_only_what_changed_and_a_finished_step_drops_its_partial(tmp_path: Path) -> None:
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     remote = DirectoryRemote(mirror)
@@ -308,21 +295,6 @@ def _stores(root: Path, steps: tuple[str, ...]) -> Path:
     return root
 
 
-def test_a_store_a_later_step_s_replaces_is_linked_to_the_mount_and_the_last_is_downloaded(tmp_path: Path) -> None:
-    run, mirror = _stores(tmp_path / "run", ("store", "measurement", "direct_sv")), tmp_path / "mirror"
-    remote = DirectoryRemote(mirror)
-    push(run, remote)
-    restored = tmp_path / "restored"
-    # The mirror's directory is where a DirectoryRemote's objects show, as the bucket's mount shows a GcsRemote's.
-    restore(restored, remote, mirror)
-    for step in ("store", "measurement"):
-        assert (restored / step / "store").is_symlink() and (restored / step / "store").resolve() == (mirror / step / "store").resolve()
-        assert (restored / step / "summary.json").is_file() and not (restored / step / "summary.json").is_symlink()
-    assert not (restored / "direct_sv" / "store").is_symlink() and (restored / "direct_sv" / "store" / "loci").is_dir()
-    # Read through the links, the restored run holds what the pushed one did.
-    assert _followed(restored) == _tree(run)
-
-
 def test_the_store_the_next_step_reads_is_downloaded_and_without_a_mount_every_store_is(tmp_path: Path) -> None:
     run, mirror = _stores(tmp_path / "run", ("store", "measurement")), tmp_path / "mirror"
     remote = DirectoryRemote(mirror)
@@ -376,6 +348,7 @@ def test_a_restore_downloads_every_step_in_one_pool_before_publishing_any(tmp_pa
     monkeypatch.setattr(run_mirror, "record_restored", record)
     monkeypatch.setattr(run_mirror.os, "rename", publish)
     remote = Recording(mirror)
+    # A DirectoryRemote's objects show in its own folder, as a bucket's do on its mount.
     restore(restored, remote, mirror if mounted else None)
     assert len(pools) == 1 and published == list(steps)
     sizes = remote.sizes("")
@@ -700,16 +673,16 @@ def test_a_restore_keeps_the_digest_of_every_byte_it_wrote_so_the_store_digest_r
         content_identity.tree_digest(restored / "store" / "store" / "chunk")
 
 
-def test_a_saved_model_marker_does_not_hide_a_missing_companion(tmp_path: Path) -> None:
+def test_a_marker_on_the_mirror_does_not_hide_a_missing_file(tmp_path: Path) -> None:
+    """A completed step's file and a saved model's, each lost under its marker: the next push sends both again."""
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     remote = DirectoryRemote(mirror)
     push(run, remote)
-    payload = mirror / "fit.partial" / "models" / "snv_indel" / "asthma" / "model.pickle"
-    payload.unlink()
+    pushed = _tree(mirror)
+    (mirror / "store" / "store" / "chunk" / "0").unlink()
+    (mirror / "fit.partial" / "models" / "snv_indel" / "asthma" / "model.pickle").unlink()
     push(run, remote)
-    assert payload.read_bytes() == b"model"
-    marker = json.loads((payload.parent.with_suffix(".json")).read_text())
-    assert marker["fit_key"] == "fitkey" and marker["model_files"] == {"model.pickle": len(b"model")}
+    assert _tree(mirror) == pushed
 
 
 def test_a_replacement_model_loses_its_old_marker_until_its_upload_finishes(tmp_path: Path) -> None:
@@ -741,17 +714,6 @@ def test_an_arm_record_from_another_fit_key_is_not_pushed(tmp_path: Path) -> Non
     with pytest.raises(PushIncomplete, match="different fit key") as refused:
         push(run, DirectoryRemote(tmp_path / "mirror"))
     assert isinstance(refused.value.__cause__, ValueError)
-
-
-def test_a_completed_step_marker_does_not_hide_a_missing_payload(tmp_path: Path) -> None:
-    run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
-    remote = DirectoryRemote(mirror)
-    push(run, remote)
-    payload = mirror / "store" / "store" / "chunk" / "0"
-    payload.unlink()
-    push(run, remote)
-    assert payload.read_bytes() == (run / "store" / "store" / "chunk" / "0").read_bytes()
-    assert (mirror / "store" / COMPLETE_FILE).is_file()
 
 
 def _base(tmp_path: Path) -> tuple[Path, Base]:
@@ -1063,7 +1025,7 @@ def test_a_step_made_again_under_its_own_key_keeps_its_mirrored_copy(tmp_path: P
     assert (mirror / "store" / COMPLETE_FILE).is_file()
     _write(other / "store.partial" / KEY_FILE, "newstore")
     push(other, remote)
-    assert not (mirror / "store").exists()
+    assert not (mirror / "store").exists() and (mirror / "store.partial" / KEY_FILE).read_text() == "newstore"
 
 
 def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(tmp_path: Path, monkeypatch) -> None:

@@ -12,106 +12,39 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
-from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
+from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from tests.stage0_support import mosaic_codes
-from tests.test_dosage_store import _write_store
-
-_SAMPLES = 500
-_TRAINING = 400
-_BLOCK_CAP = 64
-_DRAWS = 16
-_WORKSPACE_BYTES = 1 << 26
-
-
-def _budget() -> ComputeBudget:
-    return ComputeBudget(
-        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 31, cpu_threads=2
-    )
-
-
-def _store(root: Path, seed: int, tied: bool = False, counts: tuple[int, int] = (180, 140)):
-    """Two chromosomes of mosaic dosages in one store half, and a trait with 15 causal variants (h2 = 0.5). With
-    ``tied``, every tenth record repeats its predecessor and every tenth one after it is its predecessor's negation
-    (dosage 2 - d): exact training ties of both signs, as a hard-genotype store has by the tens of thousands."""
-    generator = np.random.default_rng(seed)
-    codes = {name: mosaic_codes(generator, _SAMPLES, count) for name, count in zip(("chr21", "chr22"), counts)}
-    if tied:
-        for values in codes.values():
-            values[1::10] = values[0::10][: values[1::10].shape[0]]
-            values[6::10] = 254 - values[5::10][: values[6::10].shape[0]]
-    milli = {name: np.rint(values.astype(np.float64) / 127.0 * 1000.0).astype(np.int64) for name, values in codes.items()}
-    _write_store(root, [milli])
-    store = DosageStore.open(root)
-    dosage = np.concatenate([store.read_codes(0, store.n_variants).astype(np.float64)]).T / 127.0
-    causal = generator.choice(dosage.shape[1], size=15, replace=False)
-    effects = np.zeros(dosage.shape[1])
-    effects[causal] = generator.standard_normal(15)
-    genetic = (dosage - dosage.mean(axis=0)) @ effects
-    genetic *= np.sqrt(0.5) / np.std(genetic)
-    covariate = generator.standard_normal(_SAMPLES)
-    targets = 0.3 * covariate + genetic + np.sqrt(0.5) * generator.standard_normal(_SAMPLES)
-    return store, covariate, targets, genetic
+from tests.budgets import cpu_budget
+from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, training_statistics, trait_problem, trait_store
 
 
 def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_path: Path) -> None:
     # The same store and prior through the streamed mean-field oracle (``_FullDataMeanField``).
-    store, covariate, targets, genetic = _store(tmp_path / "store", 7)
-    training = np.arange(_TRAINING)
-    held_out = np.arange(_TRAINING, _SAMPLES)
-    training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)),
-        training,
-        training_covariates,
-        targets[training, None],
-        _budget(),
-        _BLOCK_CAP,
-        tmp_path / "ld",
-    )
-    member_count = statistics.active_rows.shape[0]
-    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
-    mask = np.zeros((_SAMPLES, 1))
-    mask[training, 0] = 1.0
-    offsets = np.zeros(member_count)
-    classes = (np.arange(member_count) % 5 == 0).astype(np.int64)
-    # The single-variant likelihoods that set the lattice take the covariate-only residual variance as the noise.
-    start_noise = float(covariate_residual_variance(targets[:, None], mask, store_covariates)[0])
-    nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, 0.5 / _DRAWS)
-    prior = scale_mixture_prior(
-        class_index=classes, log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)), annotation_groups=(),
-        nodes=nodes, floor=floor, top=top,
-    )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
-    gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
-    )
-    fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
+    problem = trait_problem(tmp_path, 7)
+    gaussian = problem.gaussian()
+    fit = problem.fit(gaussian)
     # Continued from its own fit (``stage2_wiring``'s lattice-check refit, here on the same lattice): certified again,
     # with no more outer iterations than the fit from the prior took.
-    continued = fit_full_data(
-        gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
-        starts=list(fit.hyperparameters), start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean,
+    continued = problem.fit(
+        gaussian, starts=list(fit.hyperparameters), start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean,
     )
     if not continued.certificate.restored_best[0]:
-        assert continued.certificate.remaining_gain[0] <= 0.5 / _DRAWS
+        assert continued.certificate.remaining_gain[0] <= 0.5 / DRAWS
     assert continued.certificate.outer_iterations[0] <= fit.certificate.outer_iterations[0]
     certificate = fit.certificate
     # The certificate is bound to the returned state: a restored best-ELBO state withholds the outer loop's terms.
     if certificate.restored_best[0]:
         assert np.isnan(certificate.remaining_gain[0]) and not certificate.outer_criterion_met[0]
     else:
-        assert certificate.remaining_gain[0] <= 0.5 / _DRAWS
+        assert certificate.remaining_gain[0] <= 0.5 / DRAWS
     assert certificate.budget_unresolved[0] == 0 and certificate.mixture_components[0] == len(fit.member_components) >= 1
     assert certificate.mean_move[0] <= certificate.draw_tolerance[0]
-    assert certificate.noise_gain[0] <= 0.5 / _DRAWS
+    assert certificate.noise_gain[0] <= 0.5 / DRAWS
     from sv_pgs.full_data_fit import state_digest
 
     parts = [fit.member_mean[:, 0], fit.hyperparameters[0].coefficients, np.atleast_1d(fit.hyperparameters[0].log_smoothing),
@@ -120,128 +53,46 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     parts += [fit.component_weights[:, 0], fit.covariate_coefficients[:, 0]]
     np.testing.assert_array_equal(certificate.state_digest[0], state_digest(parts))
     assert not np.array_equal(certificate.state_digest[0], state_digest([fit.member_mean[:, 0] * 2.0, *parts[1:]]))
-    scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
+    scoring = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
     # The draws are a law, drawn by tiles when scored; nothing members x draws is held by the scoring model.
     from sv_pgs.draw_laws import ProductMixtureDraws
 
     assert isinstance(scoring[0].posterior_draws, ProductMixtureDraws)
-    scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
+    scores = score_genetic(problem.store, ScoringPlan.from_models(scoring), cpu_budget())
     # The scorer's in-sample genetic score is q's own X m, read back from the store (the dual solver's mean at q's
     # sites is m only to its solve's bound, so it is not the reference here).
-    signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
-    standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]
-    expected = standardized.T[training] @ fit.member_mean[:, 0]
-    np.testing.assert_allclose(scores.means[training, 0], expected, rtol=1e-8, atol=1e-8)
-    assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
-    assert np.all(scores.variances[held_out, 0] > 0.0)
-
-def _mean_field_fit(tmp_path: Path, engine=fit_full_data):
-    """``test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples``'s problem: a function fitting it by the
-    mean-field route with ``engine`` and its keywords, each fit on a dual solver of its own."""
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
-    training = np.arange(_TRAINING)
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
-    )
-    member_count = statistics.active_rows.shape[0]
-    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
-    mask = np.zeros((_SAMPLES, 1))
-    mask[training, 0] = 1.0
-    offsets = np.zeros(member_count)
-    start_noise = float(covariate_residual_variance(targets[:, None], mask, store_covariates)[0])
-    nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, 0.5 / _DRAWS)
-    prior = scale_mixture_prior(
-        class_index=(np.arange(member_count) % 5 == 0).astype(np.int64), log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)),
-        annotation_groups=(), nodes=nodes, floor=floor, top=top,
-    )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
-
-    def fit(**continuation):
-        gaussian = DualGaussian(
-            source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
-        )
-        return engine(
-            gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, **continuation,
-        )
-
-    return fit
+    np.testing.assert_allclose(scores.means[:TRAINING, 0], problem.standardized()[:TRAINING] @ fit.member_mean[:, 0], rtol=1e-8, atol=1e-8)
+    assert np.corrcoef(scores.means[TRAINING:, 0], problem.genetic[TRAINING:])[0, 1] > 0.5
+    assert np.all(scores.variances[TRAINING:, 0] > 0.0)
 
 
 def test_a_fit_returns_the_noise_of_its_mixture(tmp_path: Path) -> None:
     """The residual variance beside the mixture's mean and draws is the mixture's, sum_c w_c sigma_c^2, not its first
     mode's: a prediction's variance is that plus the draws'."""
-    fit = _mean_field_fit(tmp_path)()
+    fit = trait_problem(tmp_path, 7).fit()
     noises = np.array([noise[0] for noise in fit.component_noises])
     assert noises.size > 1 and np.ptp(noises) > 0.0
     np.testing.assert_allclose(fit.noise_variance[0], fit.component_weights[:, 0] @ noises, rtol=1e-12)
     assert fit.noise_variance[0] != noises[0]
 
 
-def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in_a_few_sweeps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The empirical Bayes side of a warm start (a seed's or any earlier fit's state, ``stage2_wiring``): continued from
-    a converged fit's hyperparameters, noise, main fixed point (``component_means[0]``) and mode mixture
-    (``mixture_start``), the fit reaches the same fixed point and mixture, to the draws' resolution, in a handful of
-    sweeps, where the cold fit took dozens: its empirical Bayes in at most 10. Its mode mixture solves the earlier
-    components from their own means and noise; the earlier ridge component moves off its plateau into the main mode
-    (``_mode_mixture``), where it is merged, and the main fixed point comes back, so the settled search stands: neither
-    the ridge start nor an order runs again."""
-    from sv_pgs import full_data_fit
-    from sv_pgs.full_data_fit import MixtureStart, _FullDataMeanField
+def test_a_fit_continued_from_its_own_fixed_point_is_the_same_fit_in_a_few_sweeps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lattice check's refit goes on from the fit it checked (``EmpiricalBayesFit.continuation``): where nothing has moved it comes
+    back to the same fixed point in at most 10 sweeps, where the first fit took dozens."""
+    from sv_pgs.full_data_fit import _FullDataMeanField, fit_empirical_bayes
 
-    fit = _mean_field_fit(tmp_path)
-    round_of = _FullDataMeanField._sweeps
-    # Sweeps of the empirical Bayes' oracle (the one with an allowance) and of the mode mixture's, and the mixture's
-    # searches from the ridge start or from zero.
-    sweeps = {"eb": 0, "mixture": 0}
-    searches = [0]
-
-    def counted(self, requests):
-        sweeps["eb" if self.pass_allowance is not None else "mixture"] += len(requests)
-        return round_of(self, requests)
-
-    initialize = _FullDataMeanField.__init__
-
-    def made(self, *arguments, **keywords):
-        searches[0] += "order_seed" in keywords
-        initialize(self, *arguments, **keywords)
-
-    ridge_mean = full_data_fit._ridge_mean
-
-    def ridge(*arguments, **keywords):
-        searches[0] += 1
-        return ridge_mean(*arguments, **keywords)
-
-    monkeypatch.setattr(_FullDataMeanField, "_sweeps", counted)
-    monkeypatch.setattr(_FullDataMeanField, "__init__", made)
-    monkeypatch.setattr(full_data_fit, "_ridge_mean", ridge)
-    cold = fit()
-    cold_sweeps, cold_searches = dict(sweeps), searches[0]
-    sweeps.update(eb=0, mixture=0)
-    searches[0] = 0
-    warm = fit(
-        starts=cold.hyperparameters, start_noise=cold.component_noises[0], start_mean=cold.component_means[0],
-        mixture_start=MixtureStart(
-            means=cold.component_means, noises=cold.component_noises, counts=cold.certificate.mixture_components, settled=cold.mixture_settled,
-        ),
-    )
-    components = int(cold.certificate.mixture_components[0])
-    print(
-        f"warm start: cold fit {cold_sweeps} sweeps ({cold_searches} searches); continued from its own fixed point and its {components} "
-        f"components' mixture {sweeps} sweeps ({searches[0]} searches), {int(warm.certificate.mixture_components[0])} modes"
-    )
-    assert sweeps["eb"] <= 10 < sum(cold_sweeps.values())
-    # The cold fit searches its whole budget, the ridge start and K orders; the continuation's main fixed point comes
-    # back, so that search stands and its mixture costs only its components' solves.
-    assert cold_searches == _DRAWS + 1 and searches[0] == 0
-    assert sweeps["mixture"] < cold_sweeps["mixture"] and sum(sweeps.values()) < sum(cold_sweeps.values())
-    assert warm.certificate.outer_criterion_met[0] == cold.certificate.outer_criterion_met[0]
-    for hyperparameters, earlier in zip(warm.hyperparameters, cold.hyperparameters):
-        np.testing.assert_allclose(hyperparameters.coefficients, earlier.coefficients, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(warm.component_noises[0], cold.component_noises[0], rtol=1e-3)
-    # The ridge component was merged, so the mixture's noise moves with its weights, within the draws' resolution.
-    np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=1.0 / _DRAWS)
-    assert np.corrcoef(warm.member_mean[:, 0], cold.member_mean[:, 0])[0, 1] > 0.999
+    fit, round_of, sweeps = trait_problem(tmp_path, 7).fit, _FullDataMeanField._sweeps, []
+    monkeypatch.setattr(_FullDataMeanField, "_sweeps", lambda self, requests: sweeps.extend(requests) or round_of(self, requests))
+    first = fit(engine=fit_empirical_bayes)
+    first_sweeps = len(sweeps)
+    sweeps.clear()
+    again = fit(engine=fit_empirical_bayes, **first.continuation())
+    print(f"first fit {first_sweeps} sweeps; continued from its own fixed point {len(sweeps)}")
+    assert len(sweeps) <= 10 < first_sweeps
+    assert again.certified[0] == first.certified[0]
+    np.testing.assert_allclose(again.hyperparameters[0].coefficients, first.hyperparameters[0].coefficients, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(again.noise, first.noise, rtol=1e-3)
+    assert np.corrcoef(again.mean[:, 0], first.mean[:, 0])[0, 1] > 0.999
 
 
 def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -252,7 +103,7 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     from sv_pgs import full_data_fit
     from sv_pgs.full_data_fit import _FullDataMeanField
 
-    fit = _mean_field_fit(tmp_path)
+    fit = trait_problem(tmp_path, 7).fit
 
     # The empirical Bayes' oracles (an unbounded sibling is the mode mixture's), the calls each takes once spent, and
     # the passes of those that solved, and the highest ELBO so far.
@@ -282,21 +133,24 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     unbounded = fit()
     spent = sum(int(oracle.model_passes[0]) for oracle in oracles)
     assert not any(oracle.allowance_spent[0] for oracle in oracles)
-    # An allowance the cold fit's first solve and one more trial spend.
+    # An allowance that the stage of one variance leaves room in, and the next one's first solve and one more trial spend.
+    one_variance, densities = (int(oracle.model_passes[0]) for oracle in oracles)
     oracles.clear()
-    allowance = spent // 3
+    allowance = one_variance + densities // 3
     monkeypatch.setattr(full_data_fit, "EB_PASSES", allowance)
     ended = fit()
-    (oracle,) = oracles
+    # The stage of one variance came first, within the allowance.
+    first, oracle = oracles
+    assert not first.allowance_spent[0]
     assert oracle.allowance_spent[0] and refused_calls[0] > 0
     certificate = ended.certificate
     assert certificate.budget_unresolved[0] >= 1 and not certificate.outer_criterion_met[0]
     assert any(f"spent its allowance of {allowance} sweeps" in refusal for refusal in certificate.refusals)
     # Past its allowance the stage solved only once more, at its held point (the outer loop's last call).
     assert len(solved_after) <= 1
-    assert int(oracle.model_passes[0]) < spent
+    assert int(first.model_passes[0]) + int(oracle.model_passes[0]) < spent
     # The returned state is the best ELBO the stage solved, and still the trait's: certified or not, it scores.
-    assert float(oracle.elbo[0]) >= highest[0] - 0.5 / _DRAWS
+    assert float(oracle.elbo[0]) >= highest[0] - 0.5 / DRAWS
     assert np.corrcoef(ended.member_mean[:, 0], unbounded.member_mean[:, 0])[0, 1] > 0.5
 
 
@@ -305,7 +159,7 @@ def test_a_trial_whose_solve_ended_unresolved_does_not_count_against_the_state_r
     the trial, and as certified."""
     from sv_pgs import full_data_fit
 
-    fit = _mean_field_fit(tmp_path)
+    fit = trait_problem(tmp_path, 7).fit
     plain = fit()
     assert plain.certificate.outer_criterion_met[0]
     search = full_data_fit.fit_hyperparameters
@@ -344,7 +198,7 @@ def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_
     from sv_pgs import full_data_fit
     from sv_pgs.scale_mixture_ep import NoCertifiedProgress
 
-    fit = _mean_field_fit(tmp_path)
+    fit = trait_problem(tmp_path, 7).fit
     monkeypatch.setattr(full_data_fit, "EB_PASSES", 1)
     refused: list[list] = []
 
@@ -375,7 +229,7 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
     from sv_pgs import full_data_fit
     from sv_pgs.scale_mixture_ep import NoCertifiedProgress
 
-    fit = _mean_field_fit(tmp_path)
+    fit = trait_problem(tmp_path, 7).fit
 
     def walking(prior, starts, oracle, working_bytes, tolerance, courses):
         # The start's solve, then the loop's error.
@@ -399,42 +253,25 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
 def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) -> None:
     # ``_ridge_mean`` against the dense posterior mean D Xp' (Xp D Xp' + sigma^2 I)^-1 yp, D = diag(v e^o), on the
     # covariate-projected training rows, with variants of large prior variance: the mean needs no factor of the dual solver's.
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 5)
-    training = np.arange(_TRAINING)
-    training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, training_covariates, targets[training, None],
-        _budget(), _BLOCK_CAP, tmp_path / "ld",
-    )
-    member_count = statistics.active_rows.shape[0]
-    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
-    mask = np.zeros((_SAMPLES, 1))
-    mask[training, 0] = 1.0
-    offsets = np.random.default_rng(3).normal(scale=0.5, size=member_count)
-    offsets[::20] += 6.0
-    start_noise = float(covariate_residual_variance(targets[:, None], mask, store_covariates)[0])
-    nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, 0.5 / _DRAWS)
-    prior = scale_mixture_prior(
-        class_index=np.zeros(member_count, dtype=np.int64), log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)),
-        annotation_groups=(), nodes=nodes, floor=floor, top=top,
-    )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
-    gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
-    )
+    def offsets(count):
+        values = np.random.default_rng(3).normal(scale=0.5, size=count)
+        values[::20] += 6.0
+        return values
+
+    problem = trait_problem(tmp_path, 5, offsets=offsets, classes=lambda count: np.zeros(count, dtype=np.int64))
+    statistics, prior, gaussian = problem.statistics, problem.prior, problem.gaussian()
     moments = moment_starts(statistics, prior)
-    mean = _ridge_mean(gaussian, statistics, prior, moments, _DRAWS)[:, 0]
+    mean = _ridge_mean(gaussian, statistics, prior, moments, DRAWS)[:, 0]
     assert gaussian.resolved_count == 0
-    signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
-    standardized = ((signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]).T[training]
-    projection = np.eye(_TRAINING) - training_covariates @ np.linalg.pinv(training_covariates)
-    design, target = projection @ standardized, projection @ targets[training]
-    prior_variance = float(moments[0].mean_variance) * np.exp(offsets)
-    expected = prior_variance * (design.T @ np.linalg.solve((design * prior_variance) @ design.T + float(moments[0].noise) * np.eye(_TRAINING), target))
+    covariates = problem.covariates[:TRAINING]
+    projection = np.eye(TRAINING) - covariates @ np.linalg.pinv(covariates)
+    design, target = projection @ problem.standardized()[:TRAINING], projection @ problem.targets[:TRAINING]
+    prior_variance = float(moments[0].mean_variance) * np.exp(prior.log_variance_offset)
+    expected = prior_variance * (design.T @ np.linalg.solve((design * prior_variance) @ design.T + float(moments[0].noise) * np.eye(TRAINING), target))
     # The solver's certificate is in the posterior precision's norm, to the draws' resolution.
     precision = design.T @ design / float(moments[0].noise) + np.diag(1.0 / prior_variance)
     difference = mean - expected
-    assert float(difference @ precision @ difference) <= 1.0 / _DRAWS
+    assert float(difference @ precision @ difference) <= 1.0 / DRAWS
 
 
 def test_the_residual_variance_ignores_redundant_covariates_and_people_held_out() -> None:
@@ -448,46 +285,21 @@ def test_the_residual_variance_ignores_redundant_covariates_and_people_held_out(
 def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     # A store with exact training ties of both signs: each member keeps its own coordinate, and the fit and its
     # scores are the untied route's in every respect the test above checks.
-    store, covariate, targets, genetic = _store(tmp_path / "store", 7, tied=True)
-    training = np.arange(_TRAINING)
-    held_out = np.arange(_TRAINING, _SAMPLES)
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
-    )
-    member_count = statistics.active_rows.shape[0]
-    group_count = int(np.asarray(statistics.tie_map.kept_indices).shape[0])
-    assert group_count < member_count
-    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
-    mask = np.zeros((_SAMPLES, 1))
-    mask[training, 0] = 1.0
-    offsets = np.zeros(member_count)
-    classes = (np.arange(member_count) % 5 == 0).astype(np.int64)
-    start_noise = float(covariate_residual_variance(targets[:, None], mask, store_covariates)[0])
-    nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, 0.5 / _DRAWS)
-    prior = scale_mixture_prior(
-        class_index=classes, log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)), annotation_groups=(),
-        nodes=nodes, floor=floor, top=top,
-    )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
-    gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
-    )
-    fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
+    problem = trait_problem(tmp_path, 7, tied=True)
+    member_count = problem.prior.variant_count
+    assert int(np.asarray(problem.statistics.tie_map.kept_indices).shape[0]) < member_count
+    fit = problem.fit()
     certificate = fit.certificate
     # q's sites here are a linear response's (members with v omega up to 2.8, R's least eigenvalue -12.7): every
     # refresh is solved, none refused: all a refusal may name is an earlier stage's search that ended open.
     assert all("its empirical Bayes ended" in reason for reason in certificate.refusals)
-    assert certificate.noise_gain[0] <= 0.5 / _DRAWS
+    assert certificate.noise_gain[0] <= 0.5 / DRAWS
     assert fit.member_mean.shape == (member_count, 1)
-    scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
-    scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
-    signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
-    standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]
-    expected = standardized.T[training] @ fit.member_mean[:, 0]
-    np.testing.assert_allclose(scores.means[training, 0], expected, rtol=1e-8, atol=1e-8)
-    assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
-    assert certificate.remaining_gain[0] <= 0.5 / _DRAWS
+    scoring = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
+    scores = score_genetic(problem.store, ScoringPlan.from_models(scoring), cpu_budget())
+    np.testing.assert_allclose(scores.means[:TRAINING, 0], problem.standardized()[:TRAINING] @ fit.member_mean[:, 0], rtol=1e-8, atol=1e-8)
+    assert np.corrcoef(scores.means[TRAINING:, 0], problem.genetic[TRAINING:])[0, 1] > 0.5
+    assert certificate.remaining_gain[0] <= 0.5 / DRAWS
 
 
 def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
@@ -497,36 +309,86 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
     from sv_pgs.full_data_fit import _FullDataMeanField
     from sv_pgs.scale_mixture_ep import initial_hyperparameters
 
-    store, covariate, targets, genetic = _store(tmp_path / "store", 7)
+    store, covariate, targets, genetic = trait_store(tmp_path / "store", 7)
     generator = np.random.default_rng(3)
-    traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(_SAMPLES)])
-    training = np.arange(_TRAINING)
-    twins = [] if twin is None else [covariate + twin * generator.standard_normal(_SAMPLES)]
-    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate, *twins])
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, store_covariates[training],
-        traits[training], _budget(), _BLOCK_CAP, tmp_path / "ld",
-    )
+    traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(SAMPLES)])
+    twins = [] if twin is None else [covariate + twin * generator.standard_normal(SAMPLES)]
+    store_covariates = np.column_stack([np.ones(SAMPLES), covariate, *twins])
+    statistics = training_statistics(store, store_covariates[:, 1:], traits, tmp_path / "ld")
     member_count = statistics.active_rows.shape[0]
-    mask = np.zeros((_SAMPLES, 2))
-    mask[training] = 1.0
+    mask = np.zeros((SAMPLES, 2))
+    mask[:TRAINING] = 1.0
     offsets = np.zeros(member_count)
     noise = covariate_residual_variance(traits, mask, store_covariates)
-    nodes, floor, top = stage0_lattice(statistics, 0, float(noise[0]), offsets, 0.5 / _DRAWS)
+    nodes, floor, top = stage0_lattice(statistics, 0, float(noise[0]), offsets, 0.5 / DRAWS)
     prior = scale_mixture_prior(
         class_index=np.zeros(member_count, dtype=np.int64), log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)),
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES))
     starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
 
     def oracle(columns: list[int]) -> _FullDataMeanField:
         gaussian = DualGaussian(
             source=source, training=mask[:, columns], targets=traits[:, columns], covariates=store_covariates,
         )
-        return _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, noise[columns])
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise[columns])
 
     return oracle, starts, statistics, prior
+
+
+def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
+    """``fit_place``, two traits in one oracle, against the ELBO at places all over the lattice, each solved by an oracle of its own: no place
+    has more evidence than the one returned, wherever the search starts, and the oracle is left at the fixed points returned."""
+    from sv_pgs.scale_mixture_ep import fit_place, log_normal_hyperparameters
+
+    oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
+    lattice, tolerance = prior.log_variance_grid, 0.5 / DRAWS
+    spacing = float(lattice[1] - lattice[0])
+    scan = oracle_of([0, 1])
+    evidence = []
+    for place in np.arange(lattice[0], lattice[-1] + 0.25 * spacing, 0.5 * spacing):
+        assert None not in scan([log_normal_hyperparameters(prior, float(place), spacing)] * 2)
+        evidence.append(scan.elbo.copy())
+    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
+    for start in (moments, np.full(2, np.exp(lattice[0])), np.full(2, np.exp(lattice[-1]))):
+        oracle = oracle_of([0, 1])
+        found = fit_place(prior, start, oracle, 1 << 22, tolerance)
+        reached, means = oracle.elbo.copy(), oracle.mean.copy()
+        assert np.all(reached >= np.max(evidence, axis=0) - 2.0 * tolerance)
+        assert np.all(reached > evidence[0] + 1.0), "the traits have signal"
+        again = oracle_of([0, 1])
+        assert None not in again(found)
+        np.testing.assert_allclose(again.elbo, reached, atol=2.0 * tolerance)
+        assert all(np.corrcoef(again.mean[:, model], means[:, model])[0, 1] > 0.99 for model in range(2))
+
+
+def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An outer loop that ends at no effect (one log-normal at the lattice's lower end) from a start with more evidence: the
+    fit returns the start, uncertified, and says how much was lost."""
+    from sv_pgs import full_data_fit
+    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
+
+    fit = trait_problem(tmp_path, 7).fit
+    given = []
+
+    def falling(prior, starts, oracle, working_bytes, tolerance, courses):
+        given.append(list(starts))
+        assert None not in oracle(list(starts))
+        lattice = prior.log_variance_grid
+        nothing = [log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0])) for _start in starts]
+        assert None not in oracle(nothing)
+        ended = full_data_fit._ended_fits(oracle._oracle, tolerance, "the test's loop ends at no effect")
+        return [replace(one, hyperparameters=lost) for one, lost in zip(ended, nothing)]
+
+    monkeypatch.setattr(full_data_fit, "fit_hyperparameters", falling)
+    ended = fit()
+    certificate = ended.certificate
+    assert not certificate.outer_criterion_met[0] and certificate.restored_best[0]
+    assert any("nats below its start, and it is back there" in refusal for refusal in certificate.refusals)
+    np.testing.assert_array_equal(ended.hyperparameters[0].coefficients, given[-1][0].coefficients)
+    assert np.all(ended.hyperparameters[0].log_smoothing == np.inf)
+    assert np.std(ended.member_mean[:, 0]) > 0.0
 
 
 def test_a_refused_trial_of_one_model_leaves_the_other_its_fixed_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -675,7 +537,7 @@ def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkey
 
         monkeypatch.setattr(oracle, "_iterate", iterated)
         monkeypatch.setattr(oracle.gaussian, "posterior_solve", solved)
-        return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 22, 0.5 / _DRAWS), oracle.refusals
+        return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 22, 0.5 / DRAWS), oracle.refusals
 
     whole, none = fitted(0)
     fits, refusals = fitted(2)
@@ -844,8 +706,8 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
     monkeypatch.setattr(_FullDataMeanField, "__init__", recording)
     monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
     monkeypatch.setattr(_FullDataMeanField, "_image", lambda self, *arguments: pytest.fail("the mixture read the store to compare modes"))
-    mixture = _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts))
-    assert orders == list(range(1, _DRAWS + 1)) and solving == [[0, 1]] * _DRAWS
+    mixture = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts))
+    assert orders == list(range(1, DRAWS + 1)) and solving == [[0, 1]] * DRAWS
     for model in range(2):
         count = int(mixture.counts[model])
         np.testing.assert_allclose(mixture.weights[:count, model].sum(), 1.0, rtol=1e-12)
@@ -909,34 +771,23 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
     expected = np.asarray(settled)
     np.testing.assert_array_equal(mixture.settled, expected & (not charged or None not in orders))
     np.testing.assert_array_equal(mixture.unresolved, (~expected).astype(np.int64) + charged * orders.count(None))
+    # Two solves of one mode, each 1/(2K) nats short of it, are up to ||Xp d||^2 / sigma^2 = 4/K apart: they are one component.
+    new = [any(means is not None and means[model] ** 2 > 4.0 / len(orders) for means in orders) for model in range(2)]
+    np.testing.assert_array_equal(mixture.counts, 1 + np.array(new))
     assert len(mixture.refusals) == int((~expected).sum())
     assert all("without settling" in refusal and "unresolved" in refusal for refusal in mixture.refusals)
     np.testing.assert_allclose(mixture.weights.sum(axis=0), 1.0, rtol=1e-12)
 
 
-@pytest.mark.parametrize(("components", "searches"), [
-    ([(0.0, 0.0, 0.0), (2.0, 2.0, 0.0)], False),
-    ([(0.0, 0.0, 0.0), (2.0, 4.0, -1.0)], False),
-    ([(0.0, 0.0, 0.0), (2.0, 4.0, 1.0)], False),
-    ([(0.0, 0.0, 0.0), (2.0, 0.0, 1.0)], False),
-    ([(0.0, 0.0, 0.0), (2.0, 2.0, 1.0), (4.0, 2.0, 2.0)], False),
-    ([(0.0, 0.0, 0.0), (2.0, 8.0, 1.0), (4.0, 8.0, 1.0)], False),
-    ([(2.0, 2.0, 0.0), (0.5, 0.0, 0.0)], False),
-    ([(2.0, 2.0, 0.0)], True),
-    ([(1.0, 0.0, 0.0)], True),
-    ([(0.0, 0.0, 0.0), (2.0, None, -1.0)], True),
-])
-def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(components, searches):
-    """A settled search stands, with neither the ridge start nor an order, wherever the other components' solves end:
-    where they started, at a new mode of any weight, in the main or another held mode, or two at one new mode, each
-    distinct mode held once at its highest evidence. It searches all K orders where the main fixed point does not come
-    back (the earlier one is another mode, or reaches this fit's from more than the resolution away; another component
-    that comes back to it will do) or a solve is refused. The other model has only its main component and keeps its
-    search throughout."""
+def test_a_search_solves_every_start_before_its_orders() -> None:
+    """Each start is solved from its own mean, whatever became of the one before it, and held once per distinct mode at its highest
+    evidence; then the orders run. Model 1 has one start, so the others are model 0's alone."""
     from sv_pgs.full_data_fit import MixtureStart, _mode_mixture
 
+    # Where each start of model 0 ends, and its evidence there: two at one new mode, one refused, one back at the main fixed point.
+    ends = {2.0: (4.0, -1.0), 4.0: (4.0, 1.0), 6.0: (None, 0.0), 8.0: (0.0, 0.0)}
     calls = []
-    states = {entry: (mean, elbo) for entry, mean, elbo in components}
+    states = {**ends, 0.0: (0.0, 0.0)}
     draws = 2
 
     class Oracle:
@@ -978,29 +829,17 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
             return float(move @ move)
 
     start = MixtureStart(
-        means=tuple(np.array([[entry, 0.0]]) for entry, _mean, _elbo in components),
-        noises=tuple(np.ones(2) for _component in components), counts=np.array([len(components), 1]), settled=np.ones(2, dtype=bool),
+        means=tuple(np.array([[mean, 0.0]]) for mean in ends), noises=tuple(np.ones(2) for _mean in ends), counts=np.array([len(ends), 1]),
     )
-    mixture = _mode_mixture(Oracle(), None, None, None, draws, 1 << 22, 13, (None, None), start=start)
-    solves = len(components) - int(components[0][0] == 0.0)
-    assert calls == [(None, [0])] * solves + ([(order, [0]) for order in range(1, draws + 1)] if searches else [])
-    # Only distinct re-solved modes, each at its highest evidence once; orders repeat the main mode.
-    expected = {0.0: 0.0}
-    for _entry, mean, elbo in components:
-        if mean is not None:
-            expected[mean] = max(expected.get(mean, -np.inf), elbo)
-    means = np.array(list(expected))
-    weights = np.exp(np.array(list(expected.values())) - max(expected.values()))
-    weights /= weights.sum()
-    assert mixture.counts.tolist() == [len(expected), 1]
-    np.testing.assert_array_equal([mean[0, 0] for mean in mixture.component_means], means)
+    mixture = _mode_mixture(Oracle(), None, None, None, draws, 1 << 22, 13, (None, None), start=start, orders=1)
+    assert calls == [(None, [0, 1]), (None, [0]), (None, [0]), (None, [0]), (1, [0, 1])]
+    assert mixture.counts.tolist() == [2, 1]
+    # The main fixed point at evidence 0 and the new mode at 1.
+    weights = np.array([1.0, np.e]) / (1.0 + np.e)
     np.testing.assert_allclose(mixture.weights[:, 0], weights, rtol=1e-12)
-    np.testing.assert_allclose(mixture.mean[0, 0], means @ weights, rtol=1e-12)
-    np.testing.assert_allclose(mixture.weights.sum(axis=0), 1.0, rtol=1e-12)
-    refused = any(mean is None for _entry, mean, _elbo in components)
-    np.testing.assert_array_equal(mixture.settled, [not refused, True])
-    np.testing.assert_array_equal(mixture.unresolved, [int(refused), 0])
-    assert not mixture.refusals
+    np.testing.assert_allclose(mixture.mean[0], [4.0 * weights[1], 0.0], rtol=1e-12)
+    np.testing.assert_array_equal(mixture.unresolved, [1, 0])
+    assert not mixture.settled.any() and all("search was seeded" in note for note in mixture.refusals)
 
 
 def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
@@ -1013,7 +852,7 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
     def mixture(columns: list[int]):
         oracle = oracle_of(columns)
         assert all(point is not None for point in oracle([starts[column] for column in columns]))
-        return _mode_mixture(oracle, oracle.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts[column] for column in columns))
+        return _mode_mixture(oracle, oracle.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts[column] for column in columns))
 
     together = mixture([0, 1])
     for column in range(2):
@@ -1046,7 +885,7 @@ def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Pa
         mains.append(main)
         assert all(point is not None for point in main(list(starts)))
         factored.clear()
-        return main, _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts))
+        return main, _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts))
 
     monkeypatch.setattr(_FullDataMeanField, "_iterate", counted)
     _main, plain = mixture()
@@ -1066,59 +905,6 @@ def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Pa
     for (shift, omega), (plain_shift, plain_omega) in zip(again.components, plain.components, strict=True):
         np.testing.assert_array_equal(shift, plain_shift)
         np.testing.assert_array_equal(omega, plain_omega)
-
-
-def test_a_continuation_s_mode_mixture_starts_from_the_earlier_fit_s_components(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A continuation's mode mixture (``MixtureStart``) solves the earlier fit's components again from their means and
-    noise (the earlier main fixed point only where this fit's main one is not it): a model whose earlier search settled
-    and whose main fixed point comes back keeps that settled search, with neither the ridge start nor an order solved
-    for it, on the modes its components reach, two that reach one mode merged (so no more modes than the earlier
-    search held); here its mixture is the earlier one to the draws' resolution. A model whose earlier search did not
-    settle solves none of them and searches as without a start, alone."""
-    from sv_pgs.full_data_fit import MixtureStart, _FullDataMeanField, _mode_mixture
-
-    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    moments = moment_starts(statistics, prior)
-    solved = _FullDataMeanField._solved
-    # Per solve: the models solved and whether it started from zero (an order) rather than from given means.
-    solves: list[tuple[list[int], bool]] = []
-
-    def counted(self, hyperparameters, solving):
-        solves.append((list(solving), self is not mains[-1] and not np.any(self.mean)))
-        return solved(self, hyperparameters, solving)
-
-    mains: list[_FullDataMeanField] = []
-
-    def mixture(start: MixtureStart | None):
-        main = oracle_of([0, 1])
-        mains.append(main)
-        assert all(point is not None for point in main(list(starts)))
-        solves.clear()
-        return main, _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts), moments, start)
-
-    monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
-    _main, plain = mixture(None)
-    assert np.all(plain.settled) and len(plain.component_means) == int(plain.counts.max())
-    # The ridge start, then all K orders for both models, from zero.
-    assert solves == [([0, 1], False)] + [([0, 1], True)] * _DRAWS
-    earlier = MixtureStart(means=plain.component_means, noises=plain.component_noises, counts=plain.counts, settled=plain.settled)
-    main, continued = mixture(earlier)
-    assert np.all(continued.settled) and np.all(continued.counts <= plain.counts)
-    np.testing.assert_allclose(continued.weights.sum(axis=0), 1.0, rtol=1e-12)
-    # Only the earlier components were solved, each from its own means, but the main fixed point, which this main one is.
-    restarted = len(plain.component_means) - 1
-    assert len(solves) == restarted and not any(from_zero for _models, from_zero in solves)
-    for model in range(2):
-        moved = main._fitted_square(continued.mean[:, model] - plain.mean[:, model], model) / float(main.noise[model])
-        assert moved <= 1.0 / _DRAWS
-    # Model 1's earlier search unsettled: it alone searches again, from the ridge start and the orders.
-    _main, searched = mixture(MixtureStart(means=plain.component_means, noises=plain.component_noises, counts=plain.counts, settled=np.array([True, False])))
-    # Model 0's earlier components (but its main fixed point), then model 1's search alone.
-    own = int(plain.counts[0]) - 1
-    assert searched.settled[0] and len(solves) == own + 1 + _DRAWS
-    assert all(models == [0] for models, _from_zero in solves[:own]) and all(models == [1] for models, _from_zero in solves[own:])
-    assert solves[own:] == [([1], False)] + [([1], True)] * _DRAWS
-    np.testing.assert_allclose(searched.mean[:, 0], continued.mean[:, 0], rtol=1e-10, atol=1e-12)
 
 
 @pytest.mark.parametrize("cached", [False, True])
@@ -1275,7 +1061,7 @@ def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp
     A continuation leaves its caller the earlier fit, as for no certified progress."""
     from sv_pgs import full_data_fit
 
-    fit = _mean_field_fit(tmp_path)
+    fit = trait_problem(tmp_path, 7).fit
 
     def failing(prior, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
