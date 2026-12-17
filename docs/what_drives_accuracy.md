@@ -56,7 +56,9 @@ With 1% of all variants causal it gains:
 | 30 times | 0.088 ± 0.014 | 0.012 ± 0.007 |
 
 SVs that are guessed from their neighbours, as a reference panel does it, bring less than half of what their true
-genotypes bring: 0.09 of 0.22 where they matter most.
+genotypes bring: 0.09 of 0.22 where they matter most. SVs that were called in only a quarter of the people bring an
+eighth, 0.013 ± 0.001 of 0.106, and show no effects where there are none. That was measured with a simpler model, one
+variance for each kind of variant.
 
 - **How sure:** shown, on 17 traits for the fit and 64 for each row of the table. The sizes aren't: only one in seven of
   the SVs' neighbours was there, which makes the gain too large, and the simulated people are mosaics of few haplotypes,
@@ -65,14 +67,15 @@ genotypes bring: 0.09 of 0.22 where they matter most.
   measured on gene expression in [`expression`](../benchmarks/results/expression), and the same traits with every
   neighbour in [`sv_gain_all_records`](../benchmarks/results/sv_gain_all_records).
 - **Where:** [`sv_gain`](../benchmarks/results/sv_gain), [`contest`](../benchmarks/results/contest),
-  [`ceilings`](../benchmarks/results/ceilings), [`sv_copies`](../benchmarks/results/sv_copies).
+  [`ceilings`](../benchmarks/results/ceilings), [`sv_copies`](../benchmarks/results/sv_copies),
+  [`called_svs`](../benchmarks/results/called_svs).
 
 ## 4. Inside the fit, the learned prior loses the most
 
 The prior says how many variants have an effect and how large the effects are, and the fit learns it from the data. On
 traits with strong SVs the fit stays 0.063 ± 0.009 below the best possible score, and 0.026 ± 0.005 on the same traits
 without the SVs. Nearly all of it is the prior: given the true one, the same fit was only 0.004 ± 0.002 below the best.
-Three reasons are known so far.
+Four reasons are known so far.
 
 1. **SVs have no prior of their own.** A long deletion shares one with all short deletions. In these traits one SV in
   ten has an effect, but only one in 86 of all variants, so the fit wants more evidence for an SV than it should. That
@@ -85,19 +88,24 @@ Three reasons are known so far.
   and the fit starts from one size per allele. A simpler search that assumes the right one reaches 0.545 where the fit
   reaches 0.479. The curve over frequency that could correct it stayed switched off in 15 of 16 fits. In the other one
   r2 was 0.53 instead of 0.42.
+4. **On yes/no traits it learns the wrong density of effect sizes.** With the true prior r2 is 0.31 instead of 0.25 at
+  20% cases and 0.13 instead of 0.07 at 5%, of 10,000 people. Two of the five fits with 5% cases ran away: they learned
+  thousands of times the true variance. Their bound on the evidence is higher than at the true prior, so a better search
+  alone doesn't help them.
 
 - **How sure:** the loss and the untried parts are shown, on 18 traits and 144 problems. That it is nearly all the prior
   is shown on 28 traits with an earlier version. The SVs' missing prior is a hint until
   [`medium_svs`](../benchmarks/results/medium_svs) is done. The loss in strong LD is likely, but smaller on average than
-  here, because the four traits were chosen as those that lose most.
+  here, because the four traits were chosen as those that lose most. The yes/no part is a hint, from five traits of each
+  kind.
 - **What follows:** a repair that tries every part before a fit may end
   ([`prior_untried`](../benchmarks/results/prior_untried)), and a prior for SVs alone
-  ([`prior_sv_class`](../benchmarks/results/prior_sv_class)). Both are being tested.
-  [`error_profile`](../benchmarks/results/error_profile) will measure the same loss on more kinds of trait, and
-  [`prior_parts`](../benchmarks/results/prior_parts) on yes/no traits.
+  ([`prior_sv_class`](../benchmarks/results/prior_sv_class)). Both are being tested. With a few hundred cases, compare
+  with ridge regression before you trust a score. [`error_profile`](../benchmarks/results/error_profile) will measure
+  the same loss on more kinds of trait.
 - **Where:** [`ceilings`](../benchmarks/results/ceilings), [`prior_unlinked`](../benchmarks/results/prior_unlinked),
-  [`prior_starts`](../benchmarks/results/prior_starts), [`error_profile`](../benchmarks/results/error_profile) under
-  "What was known before".
+  [`prior_starts`](../benchmarks/results/prior_starts), [`prior_parts`](../benchmarks/results/prior_parts),
+  [`error_profile`](../benchmarks/results/error_profile) under "What was known before".
 
 ## 5. The approximate posterior costs 0.02 in strong LD, and little elsewhere
 
@@ -151,4 +159,6 @@ that, by the fifth finding, helps only where a few effects are large ([`speed_10
   than its neighbours do. They add less: per unit of their share of the variance 0.18 in admixed Africans against 0.32
   in Europeans. Half of the SV variance there lies in SVs that no European in training carries.
 - **Gibbs sweeps after the fit would harm no kind of trait.** See the fifth finding.
+- **On yes/no traits the prior would lose by what it says of each variant's frequency, length and annotations.** It
+  loses by the density of effect sizes. Without the rest r2 stays the same.
 - **SVs guessed from their neighbours would bring less than a tenth of the gain.** They bring 27% to 39% of it.
