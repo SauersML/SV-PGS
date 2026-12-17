@@ -132,7 +132,7 @@ def _parts(answer) -> list[np.ndarray]:
 
 def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone() -> None:
     _standardized, codes, means, scales, bounds, covariates, weights, variances, _prior_mean, _response = _coded_problem(5)
-    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26), fits=3)
+    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
     generator = np.random.default_rng(6)
     lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3, 6)]
     rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1, 9)]
@@ -166,8 +166,8 @@ def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tm
     alone, together, sweeps = [oracle_of([0]), oracle_of([1])], [oracle_of([0]), oracle_of([1])], []
     longer, starts[1] = extended_lattice(prior, starts[1])
     alone[1].prior = together[1].prior = longer
-    batched = full_data_fit.PanelSweeps
-    monkeypatch.setattr(full_data_fit, "PanelSweeps", lambda *arguments, **options: sweeps.append(len(options["names"])) or batched(*arguments, **options))
+    batched = full_data_fit.sweep_block
+    monkeypatch.setattr(full_data_fit, "sweep_block", lambda own, *block: sweeps.append(len(own)) or batched(own, *block))
     source, totals = alone[0].gaussian.source, [[], []]
 
     def run(job: int, seat) -> None:
@@ -176,7 +176,7 @@ def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tm
             totals[job].append(together[job]._sweeps({0: starts[job]})[0])
 
     side_by_side(source, [0, 1], 2, run)
-    assert sweeps == [2]
+    assert set(sweeps) == {2}
     for job in range(2):
         expected = [alone[job]._sweeps({0: starts[job]})[0] for _sweep in range(3)]
         np.testing.assert_allclose(totals[job], expected, rtol=1e-9)

@@ -12,7 +12,6 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-import llvmlite.binding
 import numba
 import numpy as np
 import scipy.linalg.cython_blas  # noqa: F401  (the BLAS of Numba's np.dot, loaded before _blas looks for it)
@@ -119,18 +118,6 @@ _LINE = 8
 
 _FOUR = 4
 """The variants ``_add4`` adds in one pass over the samples."""
-
-
-@cache
-def _calls_of_eight() -> bool:
-    """Whether the processor has AVX-512. There the library chooses its instructions by a call's whole shape, so a column is the same to the bit
-    whichever stand beside it only in calls of one shape. Elsewhere it is in any call of whole fours."""
-    return bool(llvmlite.binding.get_host_cpu_features().get("avx512f"))
-
-
-def _call_columns(columns: int) -> int:
-    """The columns of each BLAS call that ``columns`` are multiplied in, those past the last with whatever the operand held."""
-    return 2 * _FOUR if _calls_of_eight() else max(1, -(-columns // _FOUR)) * _FOUR
 
 
 def _task_rows(count: int, most: int) -> int:

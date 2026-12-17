@@ -159,10 +159,10 @@ def fits(work: Path, first: int, count: int, shares: Sequence[float], minutes: f
 
 def sweeps(people: int, records: int, traits: list[int]) -> None:
     from sv_pgs.code_products import CodeBlockTile
-    from sv_pgs.device_sweep import PanelGrams, PanelSweeps, SweepLayout
+    from sv_pgs.device_sweep import PanelGrams, SweepLayout
     from sv_pgs.dual_solve import covariate_whitener
     from sv_pgs.host_kernels import one_processor_free
-    from sv_pgs.host_sweep import CpuPanelKernels
+    from sv_pgs.host_sweep import HostSweeps
 
     rng = np.random.default_rng(1)
     bounds = [(first, min(first + BLOCK, records)) for first in range(0, records, BLOCK)]
@@ -185,12 +185,11 @@ def sweeps(people: int, records: int, traits: list[int]) -> None:
                 basis = (covariates * root[:, None]) @ factor
                 residual -= basis @ (basis.T @ residual)
             density = rng.normal(size=(models, CLASSES, NODES))
-            kept = PanelSweeps(
-                np, CpuPanelKernels(), layout, grams=[PanelGrams()] * models, names=range(models), masks=roots, residuals=residuals,
+            kept = HostSweeps(
+                layout, grams=[PanelGrams()] * models, names=range(models), masks=roots, residuals=residuals,
                 log_density=density - np.log(np.exp(density).sum(axis=2, keepdims=True)), grid=np.broadcast_to(np.linspace(-16.0, -2.0, NODES), density.shape), log_scale=np.zeros((records, models)),
                 squares=np.repeat((roots * roots).sum(axis=1)[None, :], records, axis=0), mean=np.zeros((records, models)), covariate_factors=factors,
                 regressions=[np.concatenate([tile.rmatmat(np.square(root)[:, None] * covariates @ factor) for tile in tiles]) for root, factor in zip(roots, factors)],
-                gram_columns=lambda: BLOCK,
             )
             seconds = []
             for _sweep in range(6):

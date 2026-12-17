@@ -1,28 +1,27 @@
-"""The batched mean-field sweep (``device_sweep.PanelSweeps``) on the host, through the CPU's kernels
-(``CpuPanelKernels``): each model's sweep is the dense sweep (``dense_sweep.sweep``) on its own projected design, to
-rounding; a model's sweep is the same to the bit whichever models share it; and the oracle's side-by-side solves
-(``full_data_fit._FullDataMeanField._solve_models``) reach, bit for bit, the states its one-model solves reach.
+"""The batched mean-field sweep of a card (``device_sweep.PanelSweeps``) without one, on kernels in NumPy that stand in for a card's
+(``panel_kernels``): each model's sweep is the dense sweep (``dense_sweep.sweep``) on its own projected design, to
+rounding; a model's sweep is the same to the bit whichever models share it; wrong kernels are found; and the oracle's side-by-side solves
+(``full_data_fit._FullDataMeanField._solve_models``) reach, bit for bit, the states its one-model solves reach. The host's own sweep is test_host_sweep's.
 
 numpy stands in for CuPy (``compute_budget._cupy_device_context`` needs no device there), so a layout over two device
 ids runs its blocks, hand-offs and per-device sums as on two GPUs; the CUDA kernels are checked against the same
-dense sweep and the CPU's in test_sweep_models_cuda."""
+dense sweep and these in test_sweep_models_cuda."""
 from __future__ import annotations
 
 import contextlib
 import copy
 from pathlib import Path
 
-import numba
 import numpy as np
 import pytest
 
-from sv_pgs import full_data_fit, host_sweep
+from sv_pgs import full_data_fit
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _cupy_device_context
-from sv_pgs.device_sweep import DIRECT_MODELS, MOMENTS, PANEL, PanelGrams, PanelSweeps, SweepLayout
+from sv_pgs.device_sweep import MOMENTS, PANEL, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.dual_solve import covariate_whitener
-from sv_pgs.host_sweep import CpuPanelKernels
 from tests.dense_sweep import oracle_sweep, sweep
+from tests.panel_kernels import PlainPanelKernels
 
 # Three blocks of 70, 45 and 90 columns, every fifth column of each also a second (signed) tie member; pieces of 100
 # members and Grams decoded 64 columns at a time, so pieces end in partial panels and Gram chunks end mid-piece.
@@ -31,13 +30,6 @@ _PIECE = 100
 _GRAM_COLUMNS = 2 * PANEL
 _SAMPLES = 300
 _NODES = 37
-
-
-@pytest.fixture(autouse=True)
-def blocks_of_64_samples(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A core's cache holds more samples than these problems have."""
-    monkeypatch.setattr(host_sweep, "_block_side", lambda: 64)
-    assert CpuPanelKernels().threads(_SAMPLES) == 64
 
 
 def sweep_problem(
@@ -126,7 +118,7 @@ def swept(sweeps, xp, problem, noise):
     return sweeps.end()
 
 
-def batched_sweeps(xp, kernels, problem, models, count, grams=None, direct=None):
+def batched_sweeps(xp, kernels, problem, models, count, grams=None):
     """``count`` batched sweeps of ``models`` (columns of the problem's model axis) from zero moments and the problem's
     residuals: each sweep's (residuals, totals, moments). Where the problem has ``node_counts``, on lattices as long as the longest one's."""
     columns, layout = list(models), _layout(xp, problem)
@@ -139,7 +131,7 @@ def batched_sweeps(xp, kernels, problem, models, count, grams=None, direct=None)
             xp, kernels, layout, grams=[grams] * len(columns), names=columns, masks=problem["masks"][columns], residuals=residuals,
             log_density=problem["log_density"][columns][:, :, :nodes], grid=problem["grid"][columns][:, :, :nodes], log_scale=problem["log_scale"][:, columns],
             squares=problem["squares"][:, columns], mean=mean, covariate_factors=[xp.asarray(problem["factors"][model]) for model in columns],
-            regressions=[problem["regressions"][model] for model in columns], gram_columns=lambda: _GRAM_COLUMNS, every_panel=True, node_counts=own_nodes, direct=direct,
+            regressions=[problem["regressions"][model] for model in columns], gram_columns=lambda: _GRAM_COLUMNS, every_panel=True, node_counts=own_nodes,
         )
 
     kept = sweeps(np.zeros((problem["group"].shape[0], len(columns))), problem["residuals"][columns])
@@ -202,72 +194,21 @@ def test_each_model_s_batched_sweep_is_its_dense_sweep(collinear: float) -> None
     problem, grams = sweep_problem(np, 3, collinear=collinear), PanelGrams()
     blocks = _layout(np, problem).blocks
     assert any((last - first) % PANEL for block in blocks for first, last in block.pieces)
-    assert_host_sweeps(problem, batched_sweeps(np, CpuPanelKernels(), problem, range(3), 3, grams))
+    assert_host_sweeps(problem, batched_sweeps(np, PlainPanelKernels(), problem, range(3), 3, grams))
     # Every piece's Grams were built once per model and kept for the later sweeps.
     assert len(grams._held) == 3 * sum(len(block.pieces) for block in blocks)
 
 
 def test_a_model_s_sweep_is_the_same_whichever_models_share_it() -> None:
-    problem, kernels = sweep_problem(np, 5), CpuPanelKernels()
+    problem, kernels = sweep_problem(np, 5), PlainPanelKernels()
     assert_same_as_alone(batched_sweeps(np, kernels, problem, range(3), 3), lambda model: batched_sweeps(np, kernels, problem, (model,), 3))
-
-
-@pytest.mark.parametrize("direct", [False, True])
-@pytest.mark.parametrize("count", [1, 2, 3, 4, 5, 7, 9])
-def test_a_model_of_a_fit_beside_others_sweeps_to_the_bit_as_it_does_alone(count: int, direct: bool) -> None:
-    """Each with a lattice of its own length, in either way of multiplying."""
-    problem, kernels, columns = sweep_problem(np, 5), CpuPanelKernels(), ((0, 1, 2) * 3)[:count]
-    problem["node_counts"] = np.array([_NODES - 6, _NODES, _NODES - 13])
-    for model, own in enumerate(problem["node_counts"]):
-        problem["log_density"][model, :, own:], problem["grid"][model, :, own:] = -np.inf, problem["grid"][model, :, own - 1 : own]
-    alone = [batched_sweeps(np, kernels, problem, (model,), 3, direct=direct) for model in range(3)]
-    for sweep, (residuals, totals, moments) in enumerate(batched_sweeps(np, kernels, problem, columns, 3, direct=direct)):
-        for row, model in enumerate(columns):
-            own_residuals, own_totals, own_moments = alone[model][sweep]
-            np.testing.assert_array_equal(residuals[row], own_residuals[0])
-            np.testing.assert_array_equal(totals[row], own_totals[0])
-            for name in MOMENTS:
-                np.testing.assert_array_equal(moments[name][:, row], own_moments[name][:, 0], err_msg=name)
-
-
-def test_many_models_sweep_as_they_do_alone_to_rounding() -> None:
-    """More models of one fit than go straight from the codes: their blocks are matrix products, whose sums run in another order."""
-    problem, kernels, columns = sweep_problem(np, 5), CpuPanelKernels(), (0, 1, 2) * 3
-    assert len(columns) > DIRECT_MODELS
-    alone = [batched_sweeps(np, kernels, problem, (model,), 3) for model in range(3)]
-    for sweep, (residuals, totals, moments) in enumerate(batched_sweeps(np, kernels, problem, columns, 3)):
-        for row, model in enumerate(columns):
-            own_residuals, own_totals, own_moments = alone[model][sweep]
-            np.testing.assert_allclose(residuals[row], own_residuals[0], rtol=1e-9, atol=1e-10 * np.linalg.norm(own_residuals[0]))
-            np.testing.assert_allclose(totals[row], own_totals[0], rtol=1e-9)
-            for name in MOMENTS:
-                expected = own_moments[name][:, 0]
-                np.testing.assert_allclose(moments[name][:, row], expected, rtol=1e-9, atol=1e-11 * (1.0 + np.max(np.abs(expected))), err_msg=name)
-
-
-@pytest.mark.parametrize("columns", [(0, 1, 2), (0, 1, 2) * 3])
-def test_a_sweep_is_the_same_on_any_number_of_threads(columns: tuple[int, ...]) -> None:
-    problem, workers = sweep_problem(np, 6), numba.get_num_threads()
-    if workers == 1:
-        pytest.skip("needs more than one Numba worker")
-    several = batched_sweeps(np, CpuPanelKernels(), problem, columns, 3)
-    numba.set_num_threads(1)
-    try:
-        one = batched_sweeps(np, CpuPanelKernels(), problem, columns, 3)
-    finally:
-        numba.set_num_threads(workers)
-    for (residuals, totals, moments), (one_residuals, one_totals, one_moments) in zip(several, one, strict=True):
-        np.testing.assert_array_equal(residuals, one_residuals)
-        np.testing.assert_array_equal(totals, one_totals)
-        for name in MOMENTS:
-            np.testing.assert_array_equal(moments[name], one_moments[name], err_msg=name)
 
 
 @pytest.mark.parametrize("quantity, value", [("noise", 0.0), ("residuals", np.nan), ("residuals", np.inf)])
 def test_a_model_that_is_not_finite_leaves_the_others_their_sweeps(quantity: str, value: float) -> None:
     """A division by zero or an overflow in one model's panels raises nothing: its totals tell, and the other two's sweeps are
     those they have without it."""
-    problem, kernels = sweep_problem(np, 8), CpuPanelKernels()
+    problem, kernels = sweep_problem(np, 8), PlainPanelKernels()
     layout, columns = _layout(np, problem), [0, 1, 2]
 
     def outcome():
@@ -334,7 +275,7 @@ def test_a_failed_sweep_leaves_the_oracle_where_the_host_last_had_it(tmp_path: P
     def fails(*_arguments) -> None:
         raise FloatingPointError("a launch failed")
 
-    monkeypatch.setattr(oracle._kernels, "panel_step", fails)
+    monkeypatch.setattr(full_data_fit, "sweep_block", fails)
     with pytest.raises(FloatingPointError, match="a launch failed"):
         oracle._sweeps(requests)
     assert len(reads) == 2 and reads[1].gi_frame is None
@@ -343,8 +284,8 @@ def test_a_failed_sweep_leaves_the_oracle_where_the_host_last_had_it(tmp_path: P
     np.testing.assert_array_equal(oracle.residual, residuals)
 
 
-class _Checked(CpuPanelKernels):
-    """The CPU's kernels, checked as a card's are."""
+class _Checked(PlainPanelKernels):
+    """The stand-in, checked as a card's kernels are."""
 
     checking = PANEL
 
@@ -388,7 +329,7 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
         return contextlib.nullcontext() if fault == "none" else pytest.raises(RuntimeError, match="model 0: the sweeps' residual is not that of their means")
 
     kernels, checked, errors_of = _Faulty(fault, size), [], PanelSweeps._shift_errors
-    monkeypatch.setattr(full_data_fit, "CpuPanelKernels", lambda: kernels)
+    monkeypatch.setattr(full_data_fit._FullDataMeanField, "_kernels", kernels)
     monkeypatch.setattr(PanelSweeps, "_shift_errors", lambda self, *state: checked.append(state[-1].shape[0]) or errors_of(self, *state))
     oracle_of, starts, statistics, prior = _oracle(tmp_path)
     with outcome():

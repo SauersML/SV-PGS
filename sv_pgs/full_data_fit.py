@@ -38,13 +38,13 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices
-from sv_pgs.device_sweep import DIRECT_MODELS, PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
+from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import row_sums
-from sv_pgs.host_sweep import CpuPanelKernels
+from sv_pgs.host_sweep import HostSweeps, sweep_block
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, timing
@@ -508,7 +508,7 @@ class _Swept:
     """An oracle's models in sweeps other oracles' may share: what it asked for (model -> hyperparameters) and its rows there."""
 
     requests: dict[int, MixtureHyperparameters]
-    sweeps: PanelSweeps
+    sweeps: PanelSweeps | HostSweeps
     rows: slice
 
     def goes_on(self, requests: dict[int, MixtureHyperparameters]) -> bool:
@@ -516,18 +516,20 @@ class _Swept:
 
 
 def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> BlockWork:
-    """One sweep of the models each oracle asks for: their (residuals, totals). Oracles that visit the members in one order share
-    their sweeps' launches, those with few models (``PanelSweeps``' ``direct``) and those with more apart."""
-    orders: dict[tuple[bytes, bool], list[int]] = {}
-    for position, (oracle, requests) in enumerate(asked):
-        orders.setdefault((oracle.visits, len(requests) * source.fits <= DIRECT_MODELS), []).append(position)
-    begun = [
-        (positions, _begun_together(source, [asked[position] for position in positions], direct)) for (_visits, direct), positions in orders.items()
-    ]
+    """One sweep of the models each oracle asks for: their (residuals, totals). On the host all of them, whatever their orders, share each start of
+    the threads (``host_sweep.sweep_block``); on a device those of the oracles that visit the members in one order share their launches."""
+    orders: dict[Any, list[int]] = {}
+    for position, (oracle, _requests) in enumerate(asked):
+        orders.setdefault(position if oracle._kernels is None else oracle.visits, []).append(position)
+    begun = [(positions, _begun_together(source, [asked[position] for position in positions])) for positions in orders.values()]
+    on_host = [held[0].sweeps for _positions, held in begun if isinstance(held[0].sweeps, HostSweeps)]
+    on_devices = [held[0].sweeps for _positions, held in begun if isinstance(held[0].sweeps, PanelSweeps)]
 
     def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
-        for _positions, held in begun:
-            held[0].sweeps.step(start, tile)
+        if on_host:
+            sweep_block(on_host, start, tile)
+        for sweeps in on_devices:
+            sweeps.step(start, tile)
 
     def answers() -> list[tuple[np.ndarray, np.ndarray]]:
         found: dict[int, tuple[np.ndarray, np.ndarray]] = {}
@@ -541,7 +543,7 @@ def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, M
     return BlockWork(block=block, answers=answers, in_order=True)
 
 
-def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]], direct: bool) -> list[_Swept]:
+def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[_Swept]:
     """The sweeps of these oracles' models, begun: the ones the oracles hold, where they go on, or else new ones."""
     oracles, xp = [oracle for oracle, _requests in asked], source.array_module
     held = [oracle._swept for oracle in oracles]
@@ -558,8 +560,8 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
             return np.pad(values, ((0, 0), (0, nodes - values.shape[1])), constant_values=past)
 
         densities = [class_log_density(oracle.prior, hyperparameters.coefficients) for oracle, _model, hyperparameters in rows]
-        sweeps = PanelSweeps(
-            xp, kernels, oracles[0]._sweep_layout(source), grams=[oracle._panel_grams for oracle, _model, _hyperparameters in rows],
+        given = dict(
+            grams=[oracle._panel_grams for oracle, _model, _hyperparameters in rows],
             names=[model for _oracle, model, _hyperparameters in rows],
             masks=np.stack([oracle.root[:, model] for oracle, model, _hyperparameters in rows]),
             residuals=np.stack([oracle.residual[model] for oracle, model, _hyperparameters in rows]),
@@ -573,8 +575,12 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
             mean=np.column_stack([oracle.mean[:, model] for oracle, model, _hyperparameters in rows]),
             covariate_factors=[oracle.regressions[model][1] for oracle, model, _hyperparameters in rows],
             regressions=[oracle.regressions[model][0] for oracle, model, _hyperparameters in rows],
-            gram_columns=lambda: max(PANEL, oracles[0]._dense_columns() // PANEL * PANEL), node_counts=[oracle.prior.grid_size for oracle, _model, _hyperparameters in rows], direct=direct,
-            every_panel=kernels.checking > 0 and not all(oracle.gaussian.panels_checked[model] for oracle, model, _hyperparameters in rows),
+            node_counts=[oracle.prior.grid_size for oracle, _model, _hyperparameters in rows],
+        )
+        layout = oracles[0]._sweep_layout(source)
+        sweeps = HostSweeps(layout, **given) if kernels is None else PanelSweeps(
+            xp, kernels, layout, gram_columns=lambda: max(PANEL, oracles[0]._dense_columns() // PANEL * PANEL),
+            every_panel=kernels.checking > 0 and not all(oracle.gaussian.panels_checked[model] for oracle, model, _hyperparameters in rows), **given,
         )
         held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
     # A sweep that fails leaves the oracles' moments and residuals where they were, never the devices' half-swept ones.
@@ -983,11 +989,8 @@ class _FullDataMeanField:
 
     def _pieces(self, count: int) -> Iterator[tuple[int, int]]:
         """The members of a block whose node terms a sweep forms at once (``device_sweep``): no more than have two dense
-        (n x width) float64 arrays in the working set. On the host no more than a kernel's block has samples: many models' node terms
-        would else take gigabytes in a wide block. Whole panels, so that every panel has the same members whatever the working set."""
+        (n x width) float64 arrays in the working set. Whole panels, so that every panel has the same members whatever the working set."""
         width = max(1, self.working_bytes // (2 * self.sample_count * np.dtype(np.float64).itemsize) // PANEL) * PANEL
-        if self.gaussian.array_module is np:
-            width = min(width, max(PANEL, self._kernels.threads(self.sample_count) // PANEL * PANEL))
         for start in range(0, count, width):
             yield start, min(start + width, count)
 
@@ -1077,10 +1080,15 @@ class _FullDataMeanField:
     # the sweeps
 
     @cached_property
-    def _kernels(self) -> CpuPanelKernels | CudaPanelKernels:
-        """The sweeps' kernels where the fit runs."""
+    def _kernels(self) -> CudaPanelKernels | None:
+        """The kernels of the sweeps on devices."""
         xp = self.gaussian.array_module
-        return CpuPanelKernels() if xp is np else CudaPanelKernels(xp, self.prior.grid_size)
+        return None if xp is np else CudaPanelKernels(xp, self.prior.grid_size)
+
+    @property
+    def _checks_sweeps(self) -> bool:
+        """Whether sweeps are held against dense columns: that is for a card's compiler and memory."""
+        return self._kernels is not None and self._kernels.checking > 0
 
     def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float]]:
         """One sweep of each requested model (model -> its hyperparameters) on the store's codes, all of them in one
@@ -1094,7 +1102,7 @@ class _FullDataMeanField:
         models = sorted(requests)
         residuals, totals = self.gaussian.source.together(_sweep_each, (self, requests))
         # A model whose sweep is not finite is refused, and its check says nothing.
-        if self._kernels.checking:
+        if self._checks_sweeps:
             self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(residuals).all(axis=1)
         self.gaussian.count.note(len(models), "sweep")
         self.passes += 1
@@ -1132,7 +1140,7 @@ class _FullDataMeanField:
         below half the digits of y_P, the bound here; a residual off by more, or not finite where the means are, is a
         kernel's or the card's fault, which no smaller step mends, so it ends the fit instead of refusing the trial.
         Means that are not finite are the sweeps' own refusal. A round whose every cold solve is skipped has no models."""
-        if not models or not (returned or self._layout is not None and self._kernels.checking):
+        if not models or not (returned or self._layout is not None and self._checks_sweeps):
             return
         started = time.perf_counter()
         residuals = self._sample_residuals(models)

@@ -117,9 +117,6 @@ class DualTileSource(Protocol):
     sample_count: int
     variant_count: int
     block_bounds: list[tuple[int, int]]
-    fits: int = 1
-    """The fits that read it, one after the other or side by side: by their number, and never by how many of them ask at once, which
-    follows from the free memory, the host chooses its way of sweeping."""
 
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""
@@ -208,8 +205,8 @@ class StreamedDualSource(DualTileSource):
     must be contiguous runs of the model's variant axis, in order.
     """
 
-    def __init__(self, source: Any, fits: int = 1) -> None:
-        self.source, self.fits = source, fits
+    def __init__(self, source: Any) -> None:
+        self.source = source
         self.array_module = source.array_module
         self.sample_count = int(source.sample_count)
         indices = [np.asarray(block, dtype=np.int64) for block in source.block_variant_indices]

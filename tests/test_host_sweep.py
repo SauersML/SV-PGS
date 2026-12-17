@@ -1,4 +1,4 @@
-"""The host's sweep of many traits and orders in one start of the threads (``chain_sweep``): each lane's sweep is the dense sweep on its own
+"""The host's sweep of many traits and orders in one start of the threads (``host_sweep``): each lane's sweep is the dense sweep on its own
 projected design, and is the same to the bit on any number of threads and whichever lanes stand beside it."""
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs.chain_sweep import HostSweeps, sweep_block
+from sv_pgs.host_sweep import HostSweeps, sweep_block
 from sv_pgs.device_sweep import MOMENTS, PanelGrams
 from tests.test_sweep_models import _NODES, _layout, assert_host_sweeps, sweep_problem
 
@@ -22,10 +22,9 @@ def _ordered(problem, seed: int):
 
 def _begun(problem, models) -> HostSweeps:
     columns = list(models)
-    own = problem["node_counts"] if "node_counts" in problem else np.full(3, problem["grid"].shape[2])
     return HostSweeps(
         _layout(np, problem), grams=[PanelGrams() for _model in columns], names=columns, masks=problem["masks"][columns], residuals=problem["residuals"][columns],
-        log_density=[problem["log_density"][model, :, : own[model]] for model in columns], grid=[problem["grid"][model, :, : own[model]] for model in columns],
+        log_density=problem["log_density"][columns], grid=problem["grid"][columns], node_counts=problem["node_counts"][columns] if "node_counts" in problem else None,
         log_scale=problem["log_scale"][:, columns], squares=problem["squares"][:, columns], mean=np.zeros((problem["group"].shape[0], len(columns))),
         covariate_factors=[problem["factors"][model] for model in columns], regressions=[problem["regressions"][model] for model in columns],
     )
