@@ -917,6 +917,55 @@ def test_the_penalty_is_the_identity_in_its_own_coordinates(infinite, square):
     np.testing.assert_allclose(shares[: len(shares) - count], engine._unit_penalty(other, other_weights).shares(other, every)[: len(shares) - count], rtol=1e-9)
 
 
+def _decimal_profiled(view, rho, data):
+    """log|B + S| - log|N'BN| - log|S|_+ for B = ``data``, the last as log|S + NN'|."""
+    rows = _exactly(np.exp(rho))[view.factor_blocks][:, None] * _exactly(view.stacked_factors)
+    penalty, free = _exactly(view.stacked_factors).T @ rows, _exactly(view.null_basis)
+    return _decimal_log_determinant(data + penalty) - _decimal_log_determinant(free.T @ data @ free) - _decimal_log_determinant(penalty + free @ free.T)
+
+
+@pytest.mark.parametrize("annotated", [False, True])
+@pytest.mark.parametrize("log_weight", [-6.0, 0.0, 8.0])
+def test_the_determinant_s_bound_covers_the_rounding_of_the_data_s_curvature(log_weight, annotated):
+    # The curvature of sum log Z in the log densities and the scales from every variant, in 60 digits, at the x the maximizer ends at.
+    prior, cavity = _problem(variant_count=60, seed=39, node_count=8)
+    view, _allowed = _restricted_prior(prior if annotated else engine.without_annotations(prior), frozenset())
+    weights = np.full(len(view.smoothing_blocks), log_weight)
+    found = engine._evidence(view, weights, initial_hyperparameters(view).coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert found is not None
+    objective = _data_objective(view, found.coefficients, cavity, _WORKING_BYTES)
+    profiled = engine._profiled_factor(engine._unpenalized_curvature(view, objective), view.null_basis, engine._unit_penalty(view, weights))
+    bound = profiled.rounding + engine._curvature_rounding(view, found.coefficients, cavity, objective, profiled.weight)
+    with localcontext() as context:
+        context.prec = 60
+        size, count = view.density_size + view.scale_size, view.density_size
+        exact, one, half = np.full((size, size), Decimal(0)), Decimal(1), Decimal(1) / 2
+        z = _exactly(view.coefficient_map) @ _exactly(found.coefficients)
+        densities, design = z[:count].reshape(view.class_count, view.grid_size), _exactly(view.scale_design)
+        shifts = design @ z[count:] if annotated else np.full(60, Decimal(0))
+        for variant, group in enumerate(view.class_index):
+            span = slice(group * view.grid_size, (group + 1) * view.grid_size)
+            variances = [(Decimal(float(view.log_variance_offset[variant])) + shifts[variant] + Decimal(float(node))).exp() for node in view.log_variance_grid]
+            precision, shift = Decimal(float(cavity.precision[variant])), Decimal(float(cavity.shift[variant]))
+            masses = np.array([value.exp() for value in densities[group]])
+            own = np.array([mass * (half * shift * shift * v / (one + v * precision)).exp() / (one + v * precision).sqrt() for mass, v in zip(masses, variances)])
+            masses, own = masses / masses.sum(), own / own.sum()
+            exact[span, span] += np.outer(own, own) - np.diag(own) - np.outer(masses, masses) + np.diag(masses)
+            if annotated:
+                kept = np.array([one / (one + v * precision) for v in variances])
+                pulls = np.array([shift * shift * v for v in variances]) * kept * kept
+                first = half * (pulls - (one - kept))
+                second = half * (pulls * (2 * kept - one) - (one - kept) * kept)
+                middle, row = own @ first, design[variant]
+                exact[span, count:] -= np.outer(own * (first - middle), row)
+                exact[count:, span] -= np.outer(own * (first - middle), row).T
+                exact[count:, count:] -= (own @ (first - middle) ** 2 + own @ second) * np.outer(row, row)
+        mapping = _exactly(view.coefficient_map)
+        error = float(abs(Decimal(profiled.log_determinant) - _decimal_profiled(view, weights, mapping.T @ exact @ mapping)))
+    print(f"error {error:.2g}, bound {bound:.2g}")
+    assert error <= bound < 1e-6
+
+
 @pytest.mark.parametrize("infinite", [frozenset(), frozenset({1})])
 @pytest.mark.parametrize("square", [True, False])
 @pytest.mark.parametrize("seed", range(4))
@@ -932,10 +981,7 @@ def test_the_profiled_determinant_and_its_slopes_hold_for_weights_far_apart(infi
     found = engine._profiled_factor(curvature, null_basis, unit)
 
     def reference(rho):
-        """log|B + S| - log|N'BN| - log|S|_+, the last as log|S + NN'|."""
-        rows = _exactly(np.exp(rho))[view.factor_blocks][:, None] * _exactly(view.stacked_factors)
-        penalty, data, free = _exactly(view.stacked_factors).T @ rows, _exactly(curvature), _exactly(null_basis)
-        return _decimal_log_determinant(data + penalty) - _decimal_log_determinant(free.T @ data @ free) - _decimal_log_determinant(penalty + free @ free.T)
+        return _decimal_profiled(view, rho, _exactly(curvature))
 
     with localcontext() as context:
         context.prec = 80
