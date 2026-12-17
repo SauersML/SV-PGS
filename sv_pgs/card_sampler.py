@@ -4,7 +4,7 @@ A read of the genotypes draws every effect of every chain given all others, as o
 and the random numbers stay on the card. A column is one chain of one trait: chains share their trait's people, covariates, squares and prior."""
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -103,14 +103,14 @@ class CardSampler:
     """Chains over ``layouts``, which take turns, from the effects [record][column], in float32, whose residuals ``state`` holds: ``piece_chains.PieceChains`` on a card.
 
     ``names`` [column][2] are each column's trait and chain: with the ``seed`` they alone decide its random numbers. ``sets`` [column]: the set of ``sums`` that it adds to,
-    [``SUMS`` and then the law's ``numbers``][record][set]. At a read a chain goes ``before`` times through a piece and then ``passes`` times more, which count. ``size``
+    [``SUMS`` and then the law's ``numbers``][record][set]. At a read a chain goes ``before`` times through a piece and then ``passes`` times more, which count. ``sizes``
     [column] is what a chain adds to the log variance of all its effects. The ``prior`` may be another one at every read."""
 
     def __init__(
         self, cupy: Any, layouts: Sequence[Layout], state: People, prior: Prior, effect: Any, *, names: np.ndarray, sets: np.ndarray, passes: int, seed: int,
         before: int = 0, numbers: int = 0,
     ) -> None:
-        self.layouts, self.state, self.prior, self.effect, self.size = layouts, state, prior, effect, np.zeros(effect.shape[1])
+        self.layouts, self.state, self.prior, self.effect, self.sizes = layouts, state, prior, effect, np.zeros(effect.shape[1])
         self._names, self._sets, self._chains = cupy.asarray(names, dtype=np.int32), cupy.asarray(sets, dtype=np.int32), np.bincount(sets)
         self.sums = cupy.zeros((len(SUMS) + numbers, effect.shape[0], self._chains.size), dtype=np.float32)
         self.visits = np.zeros(effect.shape[0], dtype=np.int64)
@@ -128,15 +128,19 @@ class CardSampler:
         with np.errstate(invalid="ignore"):
             return np.moveaxis(to_host(self.sums), 2, 0) / (self._chains[:, None, None] * self.visits).astype(np.float32)
 
-    def standing(self) -> dict[str, np.ndarray]:
-        """All that chains of the same names, seed and laws need to go on elsewhere to the bit (``go_on``)."""
-        on_card = {"effect": self.effect, "residuals": self.state.residuals, "sums": self.sums}
-        return {name: to_host(values) for name, values in on_card.items()} | {"size": self.size.copy(), "visits": self.visits.copy(), "reads": np.array(self.reads)}
+    def states(self) -> np.ndarray:
+        """Every chain's effects as they stand [column][record], on the host."""
+        return to_host(self.effect).T
 
-    def go_on(self, standing: Mapping[str, np.ndarray]) -> None:
-        for name, own in (("effect", self.effect), ("residuals", self.state.residuals), ("sums", self.sums)):
-            own[...] = self._cupy.asarray(standing[name])
-        self.size[:], self.visits[:], self.reads = standing["size"], standing["visits"], int(standing["reads"])
+    def held(self) -> dict[str, np.ndarray]:
+        """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit."""
+        on_card = {"effect": self.effect, "residuals": self.state.residuals, "sums": self.sums}
+        return {name: to_host(values) for name, values in on_card.items()} | {"sizes": self.sizes.copy(), "visits": self.visits.copy(), "reads": np.array(self.reads)}
+
+    def go_on(self, effect: np.ndarray, residuals: np.ndarray, sums: np.ndarray, sizes: np.ndarray, visits: np.ndarray, reads: int) -> None:
+        for own, values in ((self.effect, effect), (self.state.residuals, residuals), (self.sums, sums)):
+            own[...] = self._cupy.asarray(values)
+        self.sizes[:], self.visits[:], self.reads = sizes, visits, int(reads)
 
     def rounds(self, share: int) -> list[range]:
         """The first layout's groups in so many sets, or as many as there are groups, each spread over the genome: a ``part`` for one read each."""
@@ -152,13 +156,13 @@ class CardSampler:
         on_card, residuals = self._cupy.asarray(factors, dtype=np.float64), self.state.residuals
         self._launch("resize")((factors.size,), (_THREADS,), (residuals, targets, on_card, self.state.owner, np.int32(residuals.shape[1])))
         self.effect *= on_card.astype(np.float32)
-        self.size += 2.0 * np.log(factors)
+        self.sizes += 2.0 * np.log(factors)
 
     def measured(self, targets: Any) -> np.ndarray:
         """r'W^-1 r and r'W^-1 target of each chain [2][column]: with the target's own they give the noise and what a factor of the effects changes."""
-        residuals, found = self.state.residuals, self._cupy.empty((2, self.size.size))
-        self._launch("measure")((self.size.size,), (_THREADS,), (
-            residuals, targets, self.state.weights, self.state.owner, np.int32(residuals.shape[1]), np.int32(self.size.size), found,
+        residuals, found = self.state.residuals, self._cupy.empty((2, self.sizes.size))
+        self._launch("measure")((self.sizes.size,), (_THREADS,), (
+            residuals, targets, self.state.weights, self.state.owner, np.int32(residuals.shape[1]), np.int32(self.sizes.size), found,
         ))
         return to_host(found)
 
@@ -166,7 +170,7 @@ class CardSampler:
         """Every chain's effects drawn anew at its ``noise`` [column], and the residuals that they leave. Only a ``part`` of the first layout's groups moves, or all."""
         layout, state, prior = self.layouts[self.reads % len(self.layouts) if part is None else 0], self.state, self.prior
         genotypes, (records, columns), turns = layout.genotypes, self.effect.shape, self._before + self._passes
-        noises, size, set_count = self._cupy.asarray(noise, dtype=np.float64), self._cupy.asarray(self.size), np.int32(self._chains.size)
+        noises, sizes, set_count = self._cupy.asarray(noise, dtype=np.float64), self._cupy.asarray(self.sizes), np.int32(self._chains.size)
         more = [np.uint64(0) if values is None else values for values in (prior.acting, prior.acts, prior.rates, prior.stretches)]  # an address, or none
         genotypes.begin(state)
         for number in range(len(layout.members)) if part is None else part:
@@ -175,7 +179,7 @@ class CardSampler:
             genotypes.open_group(group)
             genotypes.back(group, state, self._products)
             self._launch("draw")((columns, len(group.blocks)), (_THREADS,), (
-                self._products, layout.correlations[number], group.places, members, prior.squares, prior.log_scale, prior.classes, prior.density, prior.node_exp, noises, size,
+                self._products, layout.correlations[number], group.places, members, prior.squares, prior.log_scale, prior.classes, prior.density, prior.node_exp, noises, sizes,
                 state.owner, self._names, *more, *layout.partners[number], self.effect, self._steps, self._laws, count, np.int32(columns), np.int32(prior.density.shape[0]),
                 np.int32(prior.density.shape[1]), np.int32(self._before), np.int32(self._passes), np.int32(self.reads * turns), np.uint64(self._seed),
             ))

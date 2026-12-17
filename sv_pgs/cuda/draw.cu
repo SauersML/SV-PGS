@@ -30,7 +30,7 @@
 // Constants from the caller: WIDTH (a multiple of 256: the most records of a piece), NODES, ACTING (1 where records have a chance to act, else 0), NUMBERS.
 // Shapes: products, steps [column][record of the group]; correlation [piece of the group][WIDTH][WIDTH], in UNIT; starts [piece of the group + 1]: their first records;
 // members [record of the group]: its number among all; squares, log_scale [number][trait]; classes [number]; density [trait][class][NODES];
-// node_exp [trait][NODES]; acting [number][trait]; acts [trait][NODES]: 1 or 0; rates, stretches [trait][NUMBERS][NODES]; noise, size, owner [column]; names [column][2]: its trait and its chain, for the random numbers alone; sets [column]: the sums it adds to;
+// node_exp [trait][NODES]; acting [number][trait]; acts [trait][NODES]: 1 or 0; rates, stretches [trait][NUMBERS][NODES]; noise, sizes, owner [column]; names [column][2]: its trait and its chain, for the random numbers alone; sets [column]: the sums it adds to;
 // bounds [record of the group + 1]: where its partners for a trade begin in partners, as places in its piece; effect [number][column];
 // laws [SUMS][column][record of the group]: of the means, their squares, the variances, x'r / noise + P effect and the slopes, a chain's sums over the passes that
 // count, those after the first ``before``; sums [SUMS][number][set];
@@ -72,7 +72,7 @@ __device__ __forceinline__ float unit_of(const unsigned word) { return (float)((
 extern "C" __global__ void draw(
     const double* __restrict__ products, const short* __restrict__ correlation, const int* __restrict__ starts, const int* __restrict__ members,
     const float* __restrict__ squares, const float* __restrict__ log_scale, const int* __restrict__ classes, const float* __restrict__ density,
-    const float* __restrict__ node_exp, const double* __restrict__ noise, const double* __restrict__ size, const int* __restrict__ owner, const int* __restrict__ names,
+    const float* __restrict__ node_exp, const double* __restrict__ noise, const double* __restrict__ sizes, const int* __restrict__ owner, const int* __restrict__ names,
     const float* __restrict__ acting, const float* __restrict__ acts, const float* __restrict__ rates, const float* __restrict__ stretches,
     const int* __restrict__ bounds, const short* __restrict__ partners, const float* __restrict__ effect, double* __restrict__ steps, float* const laws,
     const int group, const int columns, const int traits, const int class_count, const int before, const int passes, const int turn, const unsigned long long seed)
@@ -120,7 +120,7 @@ extern "C" __global__ void draw(
                 now = (float)(products[first_of_column + record] / (noise[column] * root));
                 held = (float)(effect[number * columns + column] * root);
                 own_root = (float)root;
-                ratio = (float)(exp((double)log_scale[at] + size[column]) * precision);
+                ratio = (float)(exp((double)log_scale[at] + sizes[column]) * precision);
             }
             #if ACTING
             chances[record] = acting[at];
