@@ -1469,6 +1469,36 @@ def test_an_empirical_bayes_with_no_certified_rise_ends_uncertified_at_its_no_pr
     np.testing.assert_array_equal(stopped.hyperparameters.coefficients, start.coefficients)
 
 
+def test_a_plan_that_never_ends_costs_its_model_its_certificate_and_no_more(monkeypatch):
+    """A plan has ``PLAN_PASSES`` passes over the records. The model whose plan spends them ends uncertified where it stands, and the
+    other model's fit is the one it has alone."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    plan, endless = engine.hyper_step, []
+
+    def fixed_points(hyperparameters):
+        return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
+
+    def planned(view, hyperparameters, *arguments, **options):
+        if not endless or hyperparameters.coefficients is not endless[0]:
+            return plan(view, hyperparameters, *arguments, **options)
+        while True:
+            try:
+                engine._data_value(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES)
+            except (ArithmeticError, np.linalg.LinAlgError):
+                pass
+
+    monkeypatch.setattr(engine, "hyper_step", planned)
+    start = initial_hyperparameters(prior)
+    (alone,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    stuck = initial_hyperparameters(prior)
+    endless.append(stuck.coefficients)
+    ended, other = fit_hyperparameters([prior] * 2, [stuck, start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert alone.certified and other.certified
+    np.testing.assert_array_equal(other.hyperparameters.coefficients, alone.hyperparameters.coefficients)
+    assert not ended.certified and f"its plan took {engine.PLAN_PASSES} passes over the records" in ended.refusal
+    np.testing.assert_array_equal(ended.hyperparameters.coefficients, stuck.coefficients)
+
+
 def test_a_density_below_the_kernel_floor_is_a_near_zero_effect_not_a_point_mass():
     # On a real gene's first outer trial, with every node below the floor given v = 0, a
     # class whose density sits there had tilted variance exactly 0, and its precision was infinite.
@@ -1789,7 +1819,12 @@ def test_the_lattice_check_asks_for_a_longer_lattice_only_where_the_data_want_on
     assert not inside.extend and not inside.refine, inside.record()
     assert not _checked(lambda t: 3.0 * t, scale=7.0)[0].extend
     assert not _checked(lambda t: 60.0 * np.square((t - 2.1) / 8.1), scale=7.0)[0].extend
-    assert _checked(lambda t: 3.0 * t, scale=600.0)[0].extend
+    check, *state = _checked(lambda t: 3.0 * t, scale=600.0)
+    assert check.extend
+    # A lattice that ends where a larger effect is as good as another isn't extended, whatever the data want; a shorter one is.
+    end = state[0].log_variance_grid[-1]
+    assert not engine.lattice_check(*state, 1 << 24, 64, end).extend
+    assert engine.lattice_check(*state, 1 << 24, 64, end + 1.0).extend
 
 
 @pytest.mark.parametrize("scale", [30.0, 120.0, 600.0])

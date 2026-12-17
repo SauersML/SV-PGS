@@ -33,9 +33,9 @@ Scenarios, fixed before any fit (ALPHA: log s_j falls with log 2p(1 - p), per-al
   same liability in all three, and only the threshold differs.
 - ``sv_10_often_binary_50``, ``_10``, ``_2``: ``sv_10_often`` as a liability, likewise.
 
-    python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --seeds 5
-    python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --seeds 32 --scenarios sv_0 sv_10 --heritabilities 0.0008 0.05
-    python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --measured
+    python -m benchmarks.prior_study.traits --cohort <cohort> --seeds 5
+    python -m benchmarks.prior_study.traits --cohort <cohort> --seeds 32 --scenarios sv_0 sv_10 --heritabilities 0.0008 0.05
+    python -m benchmarks.prior_study.traits --cohort <cohort> --measured
 """
 
 from __future__ import annotations
@@ -86,6 +86,12 @@ RELIABILITY = {"str_vntr_repeat": (6.0, 2.0), "long": (3.0, 2.0)}
 """``--measured``: the Beta law of r^2 of repeats (mean 0.75) and of other records of at least 50 bp (mean 0.6)."""
 ABSENT = 0.15
 """``--measured``: the share of records of at least 50 bp that no one measured."""
+
+
+def covariate_part(samples: dict) -> np.ndarray:
+    """What sex and age add to every person's trait, or liability."""
+    age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
+    return COVARIATE_EFFECTS["sex"] * samples["sex"] + COVARIATE_EFFECTS["age"] * age
 
 
 def information(cases: float) -> float:
@@ -280,8 +286,7 @@ def main() -> None:
     noise = np.random.default_rng(STUDY_SEED)
     # The fits' ancestry covariates: every person's proportions as principal components would give them, not exactly.
     save(args.cohort / "pcs_truth.npz", pcs=ancestry[:, :4] + 0.03 * noise.standard_normal((people, 4)))
-    age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
-    fixed = COVARIATE_EFFECTS["sex"] * samples["sex"] + COVARIATE_EFFECTS["age"] * age
+    fixed = covariate_part(samples)
     for column, ((scenario, heritability, seed), truth) in enumerate(zip(keys, truths)):
         rng = np.random.default_rng([STUDY_SEED, stream(scenario), seed, 1])
         liability = genetic[:, column] + np.sqrt(1.0 - heritability) * rng.standard_normal(people)
