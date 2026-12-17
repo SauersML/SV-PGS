@@ -66,7 +66,7 @@ from sv_pgs.progress import log
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, card_tables, entering as entering_card, model_bytes, passing_bytes
+from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, card_tables, entering as entering_card, model_bytes, passing_bytes
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
 from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyperparameters, fit_place, fit_shift
@@ -1256,14 +1256,11 @@ class _FullDataMeanField:
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
     @part("curvature")
-    def _inverse_form(
-        self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float, answers: int = 0,
-    ) -> tuple[F64Array, float, F64Array]:
-        """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``), and R^-1 T by member for the
-        last ``answers`` columns: the members given their groups' sums, and the groups' form over the samples. ``right`` = T is written over."""
+    def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> tuple[F64Array, float]:
+        """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
+        their groups' sums, and the groups' form over the samples. ``right`` = T is written over."""
         started = time.perf_counter()
         conditional = split.conditional_form(right)
-        given_sums = split.conditional(right[:, right.shape[1] - answers :]) if answers else np.zeros((right.shape[0], 0))
         grouped = self.ties.gathered(split.weight, right)
         group_omega = np.zeros(self.ties.group_count)
         group_omega[self.ties.group] = omega
@@ -1277,14 +1274,12 @@ class _FullDataMeanField:
             spent[0] += time.perf_counter() - began
             return image
 
-        def said(solved: InverseForm) -> tuple[F64Array, float, F64Array]:
+        def said(solved: InverseForm) -> tuple[F64Array, float]:
             timing(
                 "curvature_form", time.perf_counter() - started, strong=strong, columns=right.shape[1], rank=solved.rank, products=solved.products,
                 error=solved.error, products_s=spent[0], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=solved.negative,
-                answers=answers, answers_error=solved.answers_error,
             )
-            by_member = given_sums + split.weight[:, None] * solved.answers[self.ties.group] if answers else given_sums
-            return conditional + solved.form, solved.error, by_member
+            return conditional + solved.form, solved.error
 
         codes = self.card_codes(source)
         if codes is not None:
@@ -1298,16 +1293,12 @@ class _FullDataMeanField:
                     return columns
 
                 return said(inverse_form(
-                    onto, lambda weights, people: asked(card_back_and_there, *own, weights, people), lambda people: asked(card_back, *own, people),
-                    grouped, split.group_precision, group_omega, tolerance, xp, WHOLE, answers,
+                    onto, lambda weights, people: asked(card_back_and_there, *own, weights, people), grouped, split.group_precision, group_omega, tolerance, xp, WHOLE,
                 ))
         weight, scale = xp.asarray(root[:, model])[:, None], 1.0 / np.sqrt(noise)
         block_bytes = _FLOAT_BYTES * self.sample_count * (right.shape[1] + strong)
         if self._broker is not None:
-            # The answers are held by group, given the groups' sums, and by member.
-            leases.append(self._broker.reserve(
-                HOST, right.nbytes + len(_SOLVING_BLOCKS) * block_bytes + 3 * given_sums.nbytes, "the curvature solve's right side, working blocks and answers",
-            ))
+            leases.append(self._broker.reserve(HOST, right.nbytes + len(_SOLVING_BLOCKS) * block_bytes, "the curvature solve's right side and working blocks"))
 
         def projected(values: Any) -> Any:
             return models.complement(values, xp.full(values.shape[1], model, dtype=xp.int64))
@@ -1324,8 +1315,7 @@ class _FullDataMeanField:
             return said(inverse_form(
                 lambda *parts: read(_weighed_columns, (grouped, *parts), right.shape[1] + strong),
                 lambda weights, people: read(_back_and_there, (weights, scale * weight * projected(xp.asarray(people))), people.shape[1]),
-                lambda people: _transposed_times(source, scale * weight * projected(xp.asarray(people))),
-                grouped, split.group_precision, group_omega, tolerance, answers=answers,
+                grouped, split.group_precision, group_omega, tolerance,
             ))
         finally:
             for lease in leases:
@@ -1986,7 +1976,7 @@ class _FullDataMeanField:
                     )
                     return mean_field_curvature(
                         moves, count, omega, (moments.mean, moments.variance, moments.shift), noise_response,
-                        lambda right: self._inverse_form(right, split(), omega, noise, model, metric, relative_tolerance)[:2], room,
+                        lambda right: self._inverse_form(right, split(), omega, noise, model, metric, relative_tolerance), room,
                     )
 
             try:
