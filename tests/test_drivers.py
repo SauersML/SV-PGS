@@ -16,7 +16,7 @@ def haplotypes(monkeypatch):
     """In place of the coalescent, which needs a package that isn't installed here: neighbours alike, no populations."""
     def drawn(people, length, wanted, order, seed, _early_migration):
         rng = np.random.default_rng(seed)
-        latent = rng.normal(size=(wanted, 2 * order.size), dtype=np.float32)
+        latent = rng.standard_normal((wanted, 2 * order.size), dtype=np.float32)
         for row in range(1, wanted):
             latent[row] = 0.9 * latent[row - 1] + np.sqrt(1 - 0.81) * latent[row]
         position = np.sort(rng.choice(np.arange(1, length), wanted, replace=False))

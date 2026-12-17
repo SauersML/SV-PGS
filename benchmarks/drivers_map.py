@@ -36,6 +36,9 @@ FOLDS, SHUFFLES, SEED = 10, 5, 0
 MATTERS = 0.01
 """The share of the variation from which a knob or a pair is said to matter, if it is also above two standard errors."""
 CURVE_POINTS = 21
+CURVE, SURFACE = 8, 5
+"""The basis functions of a knob's curve, and of each direction of a surface: enough for one bend up and one down. Left to choose
+for itself, gamfit tries ever finer ones, for minutes."""
 
 Row = Mapping[str, str]
 
@@ -112,15 +115,15 @@ def chance(rows: Iterable[Row], outcome: str) -> tuple[float, int]:
 
 
 def term(name: str) -> str:
-    return "s(cases, by=yes_no)" if name == "cases" else "traits" if name == "traits" else f"s({name})"
+    return f"s(cases, k={CURVE}, by=yes_no)" if name == "cases" else "traits" if name == "traits" else f"s({name}, k={CURVE})"
 
 
 def together(first: str, second: str) -> str:
     """The surface of two knobs beyond their own curves; a pair with ``cases`` is a surface over the yes/no traits."""
     if "traits" in (first, second):
         other = first if second == "traits" else second
-        return f"s({other}, by=traits)" if other != "cases" else "s(cases, by=yes_no_traits)"
-    return f"ti({first}, {second}, by=yes_no)" if "cases" in (first, second) else f"ti({first}, {second})"
+        return f"s({other}, k={CURVE}, by={'yes_no_traits' if other == 'cases' else 'traits'})"
+    return f"ti({first}, {second}, k={SURFACE}{', by=yes_no' if 'cases' in (first, second) else ''})"
 
 
 def left_out_errors(task: tuple[list[dict[str, float]], tuple[str, ...], bool]) -> dict[str, list[float]]:
@@ -174,7 +177,7 @@ def write_map(folder: Path, workers: int) -> None:
     main, pairs = tuple(map(term, KNOBS)), list(combinations(KNOBS, 2))
     first_time = {outcome: [study for study in studies(rows, outcome) if study["seed"] == study["point"]] for outcome in OUTCOMES}
     number = tuple(term(name) for name in KNOBS if name not in ("people", "heritability", "records", "causal"))
-    tasks = [(outcome, terms, terms == main) for outcome in OUTCOMES for terms in (main, (*number, "s(signal)"), number, *((*main, together(*pair)) for pair in pairs))]
+    tasks = [(outcome, terms, terms == main) for outcome in OUTCOMES for terms in (main, (*number, f"s(signal, k={CURVE})"), number, *((*main, together(*pair)) for pair in pairs))]
     with ProcessPoolExecutor(workers) as pool:
         found = list(pool.map(left_out_errors, [(first_time[outcome], terms, shuffled) for outcome, terms, shuffled in tasks]))
         drawn = [row for rows in pool.map(curves, [(outcome, first_time[outcome], main) for outcome in OUTCOMES]) for row in rows]
