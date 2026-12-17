@@ -260,16 +260,16 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
 
     problem = trait_problem(tmp_path, 5, offsets=offsets, classes=lambda count: np.zeros(count, dtype=np.int64))
     statistics, prior, gaussian = problem.statistics, problem.prior, problem.gaussian()
-    moments = moment_starts(statistics, prior)
-    mean = _ridge_mean(gaussian, statistics, prior, moments, DRAWS)[:, 0]
+    (moment,) = moment_starts(statistics, prior)
+    mean = _ridge_mean(gaussian, statistics, prior, np.array([moment.mean_variance]), np.array([moment.noise]), DRAWS)[:, 0]
     assert gaussian.resolved_count == 0
     covariates = problem.covariates[:TRAINING]
     projection = np.eye(TRAINING) - covariates @ np.linalg.pinv(covariates)
     design, target = projection @ problem.standardized()[:TRAINING], projection @ problem.targets[:TRAINING]
-    prior_variance = float(moments[0].mean_variance) * np.exp(prior.log_variance_offset)
-    expected = prior_variance * (design.T @ np.linalg.solve((design * prior_variance) @ design.T + float(moments[0].noise) * np.eye(TRAINING), target))
+    prior_variance = float(moment.mean_variance) * np.exp(prior.log_variance_offset)
+    expected = prior_variance * (design.T @ np.linalg.solve((design * prior_variance) @ design.T + float(moment.noise) * np.eye(TRAINING), target))
     # The solver's certificate is in the posterior precision's norm, to the draws' resolution.
-    precision = design.T @ design / float(moments[0].noise) + np.diag(1.0 / prior_variance)
+    precision = design.T @ design / float(moment.noise) + np.diag(1.0 / prior_variance)
     difference = mean - expected
     assert float(difference @ precision @ difference) <= 1.0 / DRAWS
 
@@ -718,6 +718,30 @@ def test_a_restored_model_waits_while_another_model_solves(tmp_path: Path, monke
     assert solved[0] == 0 and set(solved) == {0}
 
 
+def test_a_solve_that_does_not_end_is_refused_and_takes_no_other_model_with_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A solve gets what is left of ``EB_PASSES`` sweeps, the first one all of them. The model that is still moving then has no fixed
+    point there; the other one has its own."""
+    from sv_pgs import full_data_fit
+
+    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
+    oracle, elbo = oracle_of([0, 1]), full_data_fit._FullDataMeanField._elbo
+    rising = [0.0]
+
+    def endless(self, model, *sweep):
+        value, rounding = elbo(self, model, *sweep)
+        rising[0] += float(model == 0)
+        return value + 1e6 * rising[0] * (model == 0), rounding
+
+    monkeypatch.setattr(full_data_fit._FullDataMeanField, "_elbo", endless)
+    monkeypatch.setattr(full_data_fit, "EB_PASSES", 200)
+    points = oracle(list(starts))
+    assert points[0] is None and points[1] is not None
+    assert oracle.model_passes[0] == 200 and oracle.model_passes[1] < 200
+    assert oracle.refusals == ["FloatingPointError: model 0: no fixed point within the 200 sweeps of an empirical Bayes"]
+    oracle.pass_allowance = np.array([250, 250])
+    assert oracle(list(starts))[0] is None and oracle.model_passes[0] == 250
+
+
 def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A cold solve gets the carried solve's count of passes, so where the cold start is known to need more it could
     only be abandoned at that count (``_FullDataMeanField._solved``): it is not run, and the call returns what an oracle
@@ -840,6 +864,7 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
             self.elbo = np.zeros(self.model_count)
             self.mean_move = np.zeros(self.model_count)
             self.noise_gain = np.zeros(self.model_count)
+            self.effective = np.zeros(self.model_count)
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
             self.site_precision, self.site_shift = self.member_squares, self.shift
@@ -898,6 +923,7 @@ def test_a_search_solves_every_start_before_its_orders() -> None:
             self.elbo = np.zeros(self.model_count)
             self.mean_move = np.zeros(self.model_count)
             self.noise_gain = np.zeros(self.model_count)
+            self.effective = np.zeros(self.model_count)
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
             self.site_precision, self.site_shift = self.member_squares, self.shift

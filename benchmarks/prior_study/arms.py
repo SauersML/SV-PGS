@@ -489,8 +489,10 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
         law = scoring.posterior_draws
         results.append({
             "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
-            "prior_variance": None if prior is None else np.exp(law.log_scale) * (np.exp(law.log_density) @ np.exp(law.log_variance_grid))[law.class_index],
+            "prior_variance": None if prior is None else prior_variance(law),
             "prior": None if prior is None else {
+                # With "component_prior", the scale and density hold several priors, one per component of weight "component_weights" each.
+                **({} if law.prior is None else {"component_prior": law.prior, "component_weights": law.weights}),
                 "class_index": law.class_index, "log_scale": law.log_scale, "log_density": law.log_density, "nodes": law.log_variance_grid,
                 "rows": np.asarray(scoring.store_rows), "deviation": np.abs(np.asarray(scoring.signed_scales)) / CODES_PER_DOSAGE, "noise": float(fitted.noise_variance[index]),
             },
@@ -514,6 +516,13 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
             },
         })
     return results
+
+
+def prior_variance(law) -> np.ndarray:
+    """Each record's prior variance under a draw law, averaged over its components' priors."""
+    nodes = np.exp(law.log_variance_grid)
+    parts = [law.prior_of(component) for component in range(len(law.weights))]
+    return sum(weight * np.exp(scales) * (np.exp(density) @ nodes)[law.class_index] for weight, (scales, density) in zip(law.weights, parts))
 
 
 def posterior_squares(mean: np.ndarray, draws: np.ndarray) -> np.ndarray:
