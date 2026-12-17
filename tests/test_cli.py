@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 
 from sv_pgs import cli
-from tests.budgets import cpu_budget, cuda_budget
 
 
 def test_main_reports_keyboard_interrupt_without_traceback(monkeypatch, capsys):
@@ -24,7 +23,7 @@ def test_a_failed_card_or_too_little_memory_ends_with_one_sentence(monkeypatch, 
     class CUDARuntimeError(RuntimeError):
         """CuPy's, by name."""
 
-    monkeypatch.setattr(cli, "detect_compute_budget", cpu_budget)
+    monkeypatch.setattr(cli, "detect_compute_budget", lambda: None)
     for error, sentence in ((CUDARuntimeError("cudaErrorECCUncorrectable"), "the graphics card failed. Run the same command again"), (MemoryError("needs 9 GB"), "needs 9 GB")):
         def fail(*_arguments, error=error):
             raise error
@@ -35,23 +34,6 @@ def test_a_failed_card_or_too_little_memory_ends_with_one_sentence(monkeypatch, 
     monkeypatch.setattr(cli, "write_model", lambda *_arguments: 1 // 0)
     with pytest.raises(ZeroDivisionError):
         cli.main(["fit", "store", "cohort.npz", "model"])
-
-
-@pytest.mark.parametrize("command", ["fit", "score"])
-def test_a_card_with_too_little_memory_leaves_the_work_to_the_processors(monkeypatch, capsys, command):
-    tried = []
-
-    def work(*arguments):
-        tried.append(arguments[-1])
-        if arguments[-1].device_kind == "cuda":
-            raise MemoryError("0.40 GB cannot hold the working set")
-        return {}
-
-    monkeypatch.setattr(cli, "detect_compute_budget", lambda: cuda_budget(400_000_000))
-    monkeypatch.setattr(cli, {"fit": "write_model", "score": "write_predictions"}[command], work)
-    assert cli.main([command, "store", "people.npz", "model", *(["scores.npz"] if command == "score" else [])]) == 0
-    assert tried == [cuda_budget(400_000_000), cuda_budget(400_000_000).on_processors()]
-    assert "the processors take over: 0.40 GB cannot hold the working set" in capsys.readouterr().err
 
 
 def test_run_mirror_reads_the_bases_it_is_given_and_those_its_mirror_names(monkeypatch, tmp_path):

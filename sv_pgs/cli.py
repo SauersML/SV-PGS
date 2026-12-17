@@ -11,12 +11,11 @@ from importlib.metadata import version as package_version
 from pathlib import Path
 
 from sv_pgs.artifact import write_predictions
-from sv_pgs.compute_budget import ComputeBudget, detect_compute_budget
+from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.data import InputError
 from sv_pgs.fit_model import write_model
 from sv_pgs.function_annotations import TABLES, annotate_store
 from sv_pgs.gpu_guard import is_cuda_error
-from sv_pgs.progress import log
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -83,21 +82,6 @@ FAILED_FITS = 3
 """``sv-pgs fit``'s exit status where the model is saved but some of its traits have no fit."""
 
 
-def _with_room[Result](work: Callable[[ComputeBudget], Result]) -> Result:
-    """``work`` on this machine's budget, and once more on the processors where it runs out of memory with a graphics card: other
-    programs may hold most of the card's. A fit goes on from its finished models."""
-    budget = detect_compute_budget()
-    try:
-        return work(budget)
-    except MemoryError as error:
-        if budget.device_kind == "cpu":
-            raise
-        reason = str(error)
-    # Outside the handler: the error's traceback holds the first try's arrays.
-    log(f"  out of memory with the graphics card, so the processors take over: {reason}")
-    return work(budget.on_processors())
-
-
 def _main_impl(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
@@ -112,13 +96,13 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 annotate_store(args.store, args.sites, args.tables, args.genes)
                 print("genes\t" + str(args.genes))
             elif args.command == "fit":
-                failed = _with_room(lambda budget: write_model(args.store, args.cohort, args.model, budget))
+                failed = write_model(args.store, args.cohort, args.model, detect_compute_budget())
                 print("model\t" + str(args.model))
                 for name, reason in failed.items():
                     sys.stderr.write(f"sv-pgs fit: {name} FAILED, its model has no genetic effects: {reason}\n")
                 return FAILED_FITS if failed else 0
             else:
-                _with_room(lambda budget: write_predictions(args.model, args.store, args.people, args.output, budget))
+                write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
                 print("predictions\t" + str(args.output))
         except (InputError, OSError, MemoryError) as error:
             sys.stderr.write(f"sv-pgs {args.command}: {error}\n")
