@@ -118,6 +118,14 @@ def test_the_sites_hold_the_expected_log_likelihood_and_its_gradient() -> None:
     assert sites.weights[4] == sites.pull[4] == sites.intercept[4] == sites.response[4] == 0.0
 
 
+def test_a_case_and_a_control_far_out_on_their_own_sides_have_mirrored_sites() -> None:
+    """At a predictor of 45 the chance of the other label is e^-45, far below the rounding of 1 less the chance of a case's own."""
+    sites = BernoulliSites.at(np.array([1.0, 0.0]), np.ones(2, dtype=bool), np.array([45.0, -45.0]), np.zeros(2))
+    np.testing.assert_allclose(sites.response, [46.0, -46.0], rtol=1e-12)
+    np.testing.assert_allclose(sites.weights, np.exp(-45.0), rtol=1e-12)
+    assert sites.constant() == pytest.approx(-np.exp(-45.0), rel=1e-9, abs=0.0)
+
+
 @pytest.mark.parametrize("cases", [1, 20, 1000, 1999])
 def test_the_start_is_a_bound_that_touches_the_likelihood_at_the_prevalence(cases: int) -> None:
     labels = (np.arange(2000) < cases).astype(float)

@@ -243,9 +243,12 @@ class BernoulliSites:
         outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, variance))
         if not (np.all(np.isfinite(center)) and np.all(np.isfinite(spread))):
             raise FloatingPointError("a binary model's linear predictor is not finite.")
-        chance, weights, softplus = np.where(training, logistic_expectations(center, spread), 0.0)
-        pull = outcome - chance + weights * center
-        intercept = outcome * center - softplus - pull * center + 0.5 * weights * (center * center + spread)
+        # At the chance of the label a person doesn't have. For a case far above 0 it is the small one, and 1 less the other would be all
+        # rounding beside a weight that is smaller still, so the response pull / weight could be anything.
+        away = np.where(outcome > 0.0, -1.0, 1.0)
+        miss, weights, loss = np.where(training, logistic_expectations(away * center, spread), 0.0)
+        pull = weights * center - away * miss
+        intercept = 0.5 * weights * (center * center + spread) - pull * center - loss
         return cls(outcome, training, weights, pull, intercept)
 
     @classmethod
