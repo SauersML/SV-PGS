@@ -99,6 +99,18 @@ def test_the_operator_runs_through_the_sources_read() -> None:
     assert np.all(np.linalg.norm(split - single, axis=0) <= 2.0 * _solve_bound(right) * (1.0 + genotypes.shape[0] * EPS))
 
 
+def test_models_without_a_site_variance_are_those_with_zeros_in_every_place() -> None:
+    """They take nothing for each record, and give the same to the bit."""
+    genotypes, bounds, covariates, weights, *_ = _problem(5)
+    source, right = DenseDualSource(genotypes, bounds), np.random.default_rng(6).standard_normal((genotypes.shape[0], MODEL_COUNT))
+    none = dual_solve.DualModels.projectors(weights, genotypes.shape[1], covariates)
+    zeros = dual_solve.DualModels(weights, np.zeros((genotypes.shape[1], MODEL_COUNT)), covariates)
+    assert none.variances.shape == zeros.variances.shape and none.variances.strides == (0, 0)
+    np.testing.assert_array_equal(*(models.complement(right, np.arange(MODEL_COUNT)) for models in (none, zeros)))
+    np.testing.assert_array_equal(*(dual_solve.column_squares(source, models, dual_solve.PassCount()) for models in (none, zeros)))
+    np.testing.assert_array_equal(*(_exact_solve(source, models, right, dual_solve.PassCount())[0] for models in (none, zeros)))
+
+
 def test_a_column_that_the_covariates_span_has_no_square() -> None:
     """Columns that are constant on a model's rows, or a covariate there, and vary elsewhere. Rounding would leave some below 0."""
     genotypes, bounds, covariates, weights, *_ = _problem(3)

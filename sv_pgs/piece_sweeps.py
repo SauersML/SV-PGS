@@ -474,14 +474,26 @@ def _look(table, signs, squares, classes, log_scale, log_density, grid, noise, h
     return best
 
 
+_LOOKING = ("form", "with its transpose", "half of that", "vectors", "the solver's", "and its second")
+"""The most that one look (``_look``) holds at once, each the square of its piece's width."""
+
+
+def look_bytes(width: int) -> int:
+    return np.dtype(np.float64).itemsize * len(_LOOKING) * width**2
+
+
 def ways_on(look: Callable[[int], float], widths: np.ndarray, tolerance: float) -> Iterator[int]:
     """Which pieces to move, of those with ``widths`` members: whoever's way on (``look``, how much it foresees) promises most first, until the rest together
     promise no more than ``tolerance``."""
-    squares = len(("form", "with its transpose", "half of that", "vectors", "the solver's", "and its second"))  # the most that one look holds at once
-    broker, scratch, count = current_broker(), squares * np.dtype(np.float64).itemsize * int(widths.max()) ** 2, widths.shape[0]
-    workers = min(numba.get_num_threads(), count, max(1, broker.reclaimable(HOST) // scratch if broker else count))
-    with broker.reserve(HOST, workers * scratch, "the look beyond a solve's end") if broker else nullcontext(), ThreadPoolExecutor(workers) as pool:
-        foreseen = np.array(_launch_blas(lambda: list(pool.map(look, range(count)))))
+    broker, scratch, count = current_broker(), look_bytes(int(widths.max())), widths.shape[0]
+
+    def looks() -> list[float]:
+        # The room is asked for within the launch, so of the fits side by side one at a time has it.
+        workers = min(numba.get_num_threads(), count, max(1, broker.reclaimable(HOST) // scratch if broker else count))
+        with broker.reserve(HOST, workers * scratch, "the look beyond a solve's end") if broker else nullcontext(), ThreadPoolExecutor(workers) as pool:
+            return list(pool.map(look, range(count)))
+
+    foreseen = np.array(_launch_blas(looks))
     left = float(foreseen.sum())
     for at in np.argsort(-foreseen, kind="stable").tolist():
         if left <= tolerance:

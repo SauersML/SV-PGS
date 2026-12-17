@@ -84,7 +84,7 @@ jobs:
 
       - name: Run the tests that take seconds, on the source and on what this check itself uses
         if: ${{ !cancelled() }}
-        run: uv run pytest -q -rf tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py
+        run: uv run pytest -q -rf tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py tests/test_correctness.py::test_the_package_with_the_true_prior_is_the_independent_posterior_at_the_true_variance
 
       - name: Name the commits since the last green run
         if: failure()

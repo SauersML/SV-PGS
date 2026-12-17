@@ -410,8 +410,7 @@ def classes_for(name: str, class_names: np.ndarray, structural: np.ndarray) -> n
 
 @contextlib.contextmanager
 def criterion_kept() -> Iterator[list[dict]]:
-    """What the prior's search maximizes, the evidence with its penalties, where each search of one trait ended, in order: also those
-    from a second start, of which the fit keeps one. None where a search ended without it. Two fits' values can be compared."""
+    """What the prior's search maximizes, the evidence with its penalties, where each search of one trait ended, in order. None where a search ended without it. Two fits' values can be compared."""
     ends, learn = [], full_data_fit._timed_hyperparameters
 
     def kept(prior, *arguments, **options):

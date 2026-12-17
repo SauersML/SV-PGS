@@ -259,6 +259,12 @@ def require_memory(request: FitRequest) -> None:
     stage2_wiring.require_memory(size, kept, request.budget)
 
 
+def needed_memory(request: FitRequest) -> int | None:
+    """The host's bytes that ``request``'s fits take one after the other, the least that ``fit`` begins with; None where no record can be fitted."""
+    size, _orders, kept = _memory(request)
+    return None if size is None else peak_bytes(size, kept, on_card=request.budget.device_kind == "cuda")
+
+
 def memory_report(request: FitRequest, free: int) -> str:
     """How much of the host's memory ``request``'s fits take, by the count that ``fit`` asks, and that ``free`` bytes are free on this machine."""
     size, orders, kept = _memory(request)

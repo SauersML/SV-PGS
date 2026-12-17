@@ -74,7 +74,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.prior_search import HyperStep, OuterFit
-from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, prior_second_moment, scale_mixture_prior
+from sv_pgs.scale_mixture import MixtureHyperparameters, PriorRecords, ScaleMixturePrior, prior_second_moment, scale_mixture_prior
 from sv_pgs.store_converter import overlap_group_first
 from sv_pgs.warm_seeds import component_shares
 
@@ -242,17 +242,8 @@ def true_start(prior: ScaleMixturePrior, log_variance: np.ndarray, causal: np.nd
 
 @contextlib.contextmanager
 def begun_at(start: Callable[[ScaleMixturePrior, float], MixtureHyperparameters]) -> Iterator[None]:
-    """The engine with its class densities learned from ``start(prior, mean variance)``. A yes/no trait starts at its densities. A
-    quantitative one would first learn one variance: this start replaces that whole stage. The one variance that a yes/no trait is averaged with
-    comes from the same function and stays the engine's."""
-    own = full_data_fit.fit_place
-
-    def densities(prior, mean_variances, timed, *engine) -> list[MixtureHyperparameters]:
-        if timed is not None and any(sites is not None for sites in timed._oracle.sites):
-            return own(prior, mean_variances, timed, *engine)
-        return [start(prior, float(mean_variance)) for mean_variance in mean_variances]
-
-    with replaced(full_data_fit, initial_hyperparameters=start), replaced(full_data_fit, required=False, fit_place=densities):
+    """The engine with its class densities learned from ``start(prior, mean variance)``."""
+    with replaced(full_data_fit, initial_hyperparameters=start):
         yield
 
 
@@ -344,12 +335,15 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
             yield
         return
 
-    def simple_prior(*, class_index, log_variance_offset, nodes, floor, top, **_design) -> ScaleMixturePrior:
+    def simple_prior(records: PriorRecords, *, log_variance_offset, nodes, floor, top, **_design) -> ScaleMixturePrior:
+        class_index = records.class_index
         if arm == "one_gaussian":
             nodes = np.arange(nodes[0], nodes[-1], GAUSSIAN_SPACING)
         else:
             # The engine's offsets are the columns' log variances less their largest, a level its learned densities take
             # up (``imputation_reliability.standardized_terms``); the true densities have their own.
+            if class_index.size != members["rows"].size:
+                raise ValueError("the true prior needs every trait of a fit to have the same records, and so the same people")
             log_variance_offset = members["log_variance"] + np.log(quality[members["rows"]]) + truth["log_scale"][members["rows"]]
             nodes, floor, top = truth["nodes"], truth["nodes"][0], truth["nodes"][-1]
             present, class_index = np.unique(truth["class_index"][members["rows"]], return_inverse=True)
@@ -365,7 +359,10 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
             start = density_hyperparameters(prior, members["weights"])
         else:
             start = MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
-        return production_fit(**{"starts": [start] * arguments["gaussian"].model_count, **arguments})
+        # The moments, from which the noise and the ridge start come, are taken at this prior's offsets too.
+        statistics, places = arguments["own"]
+        own_places = places._replace(offsets=prior.log_variance_offset[places.places])
+        return production_fit(**{"starts": [start] * arguments["gaussian"].model_count, **arguments, "own": (statistics, own_places)})
 
     def keep_moments(*arguments):
         found = production_moments(*arguments)
@@ -377,7 +374,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
 
     unmoved = SimpleNamespace(refine=False, extend=False, record=lambda: "the prior is given")
     with (
-        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_empirical_bayes=fit_given),
+        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, prior_over=simple_prior, fit_empirical_bayes=fit_given),
         replaced(stage2_wiring, required=False, lattice_check=lambda *_arguments: unmoved),  # a failed fit is not checked
         replaced(full_data_fit, moment_starts=keep_moments, _timed_hyperparameters=learn),
         # The arm's prior alone: a yes/no trait isn't averaged with another one.
@@ -561,7 +558,7 @@ def learning_watched() -> Iterator[Watched]:
     """Every stage, as it ends. Where a fit begins again from the prior, only the last one's stages are kept."""
     seen = Watched()
     learn, whole = full_data_fit._timed_hyperparameters, stage2_wiring.fit_empirical_bayes
-    restore_best, take_better = full_data_fit._FullDataMeanField.restore_best, full_data_fit._FullDataMeanField.take_better
+    restore_best = full_data_fit._FullDataMeanField.restore_best
 
     def watched(prior, starts, oracle, working_bytes, tolerance, *arguments) -> list[OuterFit]:
         started = time.time()
@@ -577,15 +574,6 @@ def learning_watched() -> Iterator[Watched]:
             seen.stages[-1].evidence[model] = float(oracle.ended_at(model, kept[model], tolerance))
         return kept
 
-    def one_of_two(oracle, other, fits, others, tolerance):
-        """Two searches of one stage, from two starts, are one entry: of each model the one that is kept."""
-        kept, taken = take_better(oracle, other, fits, others, tolerance)
-        if len(seen.stages) > 1:
-            second, first = seen.stages.pop(), seen.stages.pop()
-            chosen = {name: [getattr(second if one else first, name)[model] for model, one in enumerate(taken)] for name in ("outcomes", "unresolved", "bounds", "evidence")}
-            seen.stages.append(Stage(seconds=first.seconds + second.seconds, **chosen))
-        return kept, taken
-
     def begun(**arguments):
         if arguments.get("starts") is None:
             seen.stages.clear()
@@ -594,7 +582,6 @@ def learning_watched() -> Iterator[Watched]:
     with (
         replaced(full_data_fit, required=False, _timed_hyperparameters=watched),
         replaced(stage2_wiring, required=False, fit_empirical_bayes=begun), replaced(full_data_fit._FullDataMeanField, required=False, restore_best=back_at_best),
-        replaced(full_data_fit._FullDataMeanField, required=False, take_better=one_of_two),
     ):
         yield seen
 

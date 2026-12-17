@@ -39,7 +39,9 @@ def test_a_fit_is_the_same_with_less_memory(tmp_path: Path, kind: TraitType, tra
     for megabytes in amounts:
         fits.append(_fit(store, covariate, targets, training, tmp_path / f"{megabytes}", 3, trait_types=(kind,) * traits, budget=cpu_budget(least + (megabytes << 20))))
         least = peak_bytes(sizes[0], stage2_wiring.kept_orders(MODE_ORDERS, kind == TraitType.BINARY))
-        seats += [int(line.split(" models to fit, ")[1].split()[0]) for line in "".join(capfd.readouterr()).splitlines() if " models to fit, " in line]
+        said = "".join(capfd.readouterr()).splitlines()
+        seats += [int(line.split(" models to fit, ")[1].split()[0]) for line in said if " models to fit, " in line]
+        assert np.all(fits[-1].noise_variance > 0.0), "\n".join(line for line in said if ": its fit " in line or "GB" in line)
     assert seats[0] == traits and (traits == 1 or seats[-1] < traits)
     roomy, *tighter = fits
     for fit in tighter:
