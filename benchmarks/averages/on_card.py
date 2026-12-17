@@ -14,6 +14,7 @@ import argparse
 import json
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -93,9 +94,9 @@ class OnCard:
         each = lambda values: self.cupy.repeat(self.cupy.asarray(values, dtype=np.float32)[None], self.count, axis=0)
         self.sampler.prior = Prior(self.squares, self.cupy.repeat(self.cupy.asarray(scale, dtype=np.float32)[:, None], self.count, axis=1), self.classes, each(np.exp(log_density)), each(np.exp(grid)))
 
-    def read(self, part: range | None = None) -> None:
-        """The effects are drawn anew, all or those of a ``part`` of the first layout; then each trait's noise is what its chains leave."""
-        self.sampler.read(np.repeat(self.noise, self.chains), part)
+    def read(self, part: range | list[int] | None = None, gather: Callable[..., None] | None = None) -> None:
+        """The effects are drawn anew, all or those of a ``part`` of the first layout; then each trait's noise is what its chains leave. ``gather`` as in ``CardSampler.read``."""
+        self.sampler.read(np.repeat(self.noise, self.chains), part, gather)
         self.noise = self.sampler.measured(self.targets)[0].reshape(self.count, self.chains).mean(axis=1) / self._dimension
 
 
