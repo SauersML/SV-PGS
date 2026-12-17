@@ -142,8 +142,6 @@ def test_a_component_with_a_prior_of_its_own_is_the_law_of_that_prior():
     alone = [one.marginal_summary(0, 60, center) for one in (replace(law, weights=np.array([1.0, 0.0])), replace(other, weights=np.array([0.0, 1.0])))]
     for mixed, first, last in zip(both.marginal_summary(0, 60, center), *alone):
         np.testing.assert_allclose(mixed, 0.6 * first + 0.4 * last, rtol=1e-12)
-    np.testing.assert_allclose(both.over_priors(lambda scale, density: scale + density.sum()), 0.6 * (scales[0] + densities[0].sum()) + 0.4 * (scales[1] + densities[1].sum()), rtol=1e-12)
-    np.testing.assert_array_equal(law.over_priors(lambda scale, _density: scale), law.log_scale)
     for wrong in ({"prior": np.array([0, 2])}, {"prior": np.array([0])}, {"log_scale": law.log_scale}):
         with pytest.raises(ValueError):
             replace(both, **wrong)

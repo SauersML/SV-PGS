@@ -45,7 +45,7 @@ def test_the_held_bytes_never_exceed_the_capacity_over_random_leases_caches_and_
     assert evicted, "the random sequence should have evicted caches for mandatory leases"
 
 
-def test_a_mandatory_lease_evicts_idle_caches_newest_first_and_never_one_in_use():
+def test_a_mandatory_lease_evicts_caches_newest_first():
     broker = MemoryBroker({HOST: 100})
     dropped: list[str] = []
     old = broker.admit(HOST, 40, "old", lambda: dropped.append("old"))
@@ -53,11 +53,26 @@ def test_a_mandatory_lease_evicts_idle_caches_newest_first_and_never_one_in_use(
     assert broker.admit(HOST, 30, "no room", lambda: dropped.append("never")) is None
     broker.reserve(HOST, 50, "needs one cache's bytes")
     assert dropped == ["new"] and not new.live and old.live
-    with old.in_use():
-        with pytest.raises(MemoryError, match="old"):
-            broker.reserve(HOST, 20, "needs the cache in use")
     broker.reserve(HOST, 10, "fits beside")
-    assert broker.held(HOST) == 100
+    assert broker.held(HOST) == 100 and old.live
+
+
+def test_a_lease_grows_by_what_the_ledger_grants_and_shrinks():
+    broker = MemoryBroker({HOST: 100})
+    dropped: list[str] = []
+    lease = broker.reserve(HOST, 10, "growing")
+    broker.admit(HOST, 50, "a cache", lambda: dropped.append("cache"))
+    lease.resize(50)
+    assert not dropped and broker.held(HOST) == broker.peak(HOST) == 100
+    lease.resize(80)
+    assert dropped == ["cache"] and broker.held(HOST) == 80
+    with pytest.raises(MemoryError, match="growing needs"):
+        lease.resize(101)
+    assert broker.held(HOST) == 80
+    lease.resize(20)
+    assert broker.held(HOST) == 20 and broker.peak(HOST) == 100
+    lease.release()
+    assert broker.held(HOST) == 0
 
 
 def test_a_kept_block_is_charged_once_and_stays_charged_while_it_is_read():
@@ -201,14 +216,12 @@ def test_an_allocation_the_device_refuses_after_the_ledger_admitted_it_measures_
         state["used"] -= 300
         state["cached"] += 300
 
-    busy = broker.admit("device0", 0, "busy", lambda: dropped.append("busy"), allocated=True)
     broker.admit("device0", 300 * _UNIT, "idle", evict, allocated=True)
     state["free"] -= 200  # a library's workspace
-    with busy.in_use():
-        assert allocate(600) == 600
+    assert allocate(600) == 600
     assert dropped == ["idle"] and broker.held("device0") == 800 * _UNIT and state["free"] == 200
     calls = state["calls"]
-    with busy.in_use(), pytest.raises(_Refused):
+    with pytest.raises(_Refused):
         allocate(300)
     assert state["calls"] == calls
 

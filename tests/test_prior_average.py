@@ -258,7 +258,7 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
         modes = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(chosen), orders=1)
 
         place = oracle_of(columns)
-        places = fit_place(prior, [variances[column] for column in columns], place, 1 << 22, 0.5 / DRAWS)
+        places = fit_place(prior, [variances[column] for column in columns], place, 1 << 22, 0.5 / DRAWS, wider=False)
         peaks = [
             _Peak("fitted", chosen, modes.points, main.sites),
             _Peak("one variance", places, [[_component(place, model)] for model in range(len(columns))], place.sites),

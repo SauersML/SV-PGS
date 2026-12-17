@@ -161,7 +161,7 @@ def main() -> None:
     fitting.add_argument("--traits", type=int, help="fit so many other traits together, each with causal records of its own")
     fitting.add_argument("--cases", type=float, help="make them diseases that this share of the people has")
     fitting.add_argument("--orders", type=int, help="the orders the search for other solutions tries, 64 unless given")
-    fitting.add_argument("--cap", type=int, default=CAP, help="the widest LD block, in records")
+    fitting.add_argument("--cap", type=int, default=CAP, help="the widest LD block, in records, for commits that choose it by memory")
     commands.add_parser("row").add_argument("log", type=Path)
     given = parser.parse_args()
     if given.command == "fit" and given.cases is not None and given.traits is None:

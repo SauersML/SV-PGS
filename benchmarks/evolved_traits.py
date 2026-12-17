@@ -24,7 +24,6 @@ import contextlib
 import csv
 import dataclasses
 import gzip
-import io
 import json
 import os
 import re
@@ -33,7 +32,7 @@ import sys
 import tempfile
 import time
 import traceback
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
@@ -378,9 +377,10 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     if given is not None:
         records |= {"record": np.arange(count, dtype=np.float64), "annotation_names": np.array(["record"])}
     names = (*COVARIATES, *(f"group{place}" for place in range(people.covariates.shape[1] - len(COVARIATES))))
-    budget, log = dataclasses.replace(detect_compute_budget(), host_bytes=MEMORY), io.StringIO()
+    budget = dataclasses.replace(detect_compute_budget(), host_bytes=MEMORY)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
         root = Path(scratch)
+        written = root / "fit.log" if log_file is None else log_file.with_suffix("")  # on disk while the fit runs, so that one that hangs or is cut off can be read
         np.save(root / "codes.npy", codes)
         del codes
         np.savez(root / "records.npz", **records)
@@ -388,7 +388,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
         (root / "work").mkdir()
         peak_gb(start=True)
         started = time.perf_counter()
-        with DosageStore.open(root / "store") as store, contextlib.redirect_stderr(log), contextlib.nullcontext() if given is None else true_relation(*given):
+        with DosageStore.open(root / "store") as store, open(written, "w", buffering=1) as log, contextlib.redirect_stderr(log), contextlib.nullcontext() if given is None else true_relation(*given):
             model = fit(FitRequest(
                 store=store, store_columns=np.arange(everybody), covariates=people.covariates, covariate_names=names, covariate_columns=np.ones((1, len(names)), dtype=bool),
                 targets=np.where(training, outcome, np.nan)[:, None], training=training[:, None], model_names=("trait",),
@@ -398,15 +398,16 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
             seconds, peak = time.perf_counter() - started, peak_gb()
             predict(model, store, np.flatnonzero(~training)[:10], people.covariates[~training][:10], budget)  # the scores below are from the effects; this only has to work
         save_model(root / "model", model)
-        verdict = profile_log.verdict(root / "model")
-    if log_file is not None:
-        log_file.write_bytes(gzip.compress(log.getvalue().encode()))
+        verdict, told = profile_log.verdict(root / "model"), written.read_text()
+        if log_file is not None:
+            log_file.write_bytes(gzip.compress(told.encode()))
+        written.unlink()
     scoring = model.scoring[0]
     found = variant_effects(scoring, np.full(count, float(CODES_PER_ALLELE)), MEMORY)
     per_record = {name: np.zeros(count) for name in ("mean", "square", "prior")}
     for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", law_variance(scoring.posterior_draws) * np.square(found.unit))):
         per_record[name][found.store_rows] = values
-    return {"effects": per_record, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(log.getvalue()), "refusals": subset_refusals(model.refusals, [0]),
+    return {"effects": per_record, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
             "never_tried": int(model.certificate["never_tried"][0]) if "never_tried" in model.certificate else None}
 
 
@@ -457,8 +458,8 @@ def by_type(people: People, name: str, per_record: Mapping[str, np.ndarray]) -> 
     return {part: [float(f"{total:.5g}") for total in np.bincount(group, value, len(TYPES) * (len(FREQUENCY_BINS) + 1))] for part, value in values.items()}
 
 
-def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Mapping[tuple[str, bool], Relation], keep: Path | None) -> Iterator[dict[str, object]]:
-    """Every score of every trait of one region: one line for each."""
+def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Mapping[tuple[str, bool], Relation], keep: Path | None, done: Set[tuple[str, str]] = frozenset()) -> Iterator[dict[str, object]]:
+    """Every score of every trait of one region: one line for each, but for the pairs of trait and method in ``done``."""
     from benchmarks.methods import fit_and_score
 
     train, heritability, cases = job["train"], job["heritability"], job["cases"]
@@ -483,6 +484,8 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
             factor = norm.pdf(norm.ppf(1 - share)) / (share * (1 - share))  # the log odds that go with one unit of the liability
         about_trait = about | {"trait": name} | {"facts": facts(people, name)}
         for method in job["methods"]:
+            if (name, method) in done:
+                continue
             line, started = about_trait | {"method": method}, time.perf_counter()
             by_frequency = method != "best_no_frequency"
             relation = relations.get((trait, by_frequency)) if form == "evolved" else None
@@ -544,6 +547,12 @@ PLANS: dict[str, dict[str, object]] = {
 }
 
 
+def finished(files: Sequence[Path], plan: str, region: str) -> set[tuple[str, str]]:
+    """The pairs of trait and method that ``files`` have for this plan and region. A fit that failed counts, because it would fail again."""
+    lines = (json.loads(text) for path in files for text in path.read_text().splitlines())
+    return {(line["trait"], line["method"]) for line in lines if (line["plan"], line["region"]) == (plan, region)}
+
+
 def fit(arguments: argparse.Namespace) -> None:
     from benchmarks.prior_study.arms import provenance
 
@@ -552,7 +561,7 @@ def fit(arguments: argparse.Namespace) -> None:
         strength, _, seed = arguments.region.partition("_")
         others = sorted(folder for folder in arguments.genomes.glob(f"{strength}_*") if folder.name != arguments.region and (folder / "sites.npz").exists())
         relations = {(name.partition("_")[0], by_frequency): Relation.of(others, name.partition("_")[0], by_frequency) for name in job["traits"] if name.endswith("_evolved") for by_frequency in (True, False)} if others else {}
-        for line in fit_region(arguments.genomes / arguments.region, int(seed), job, relations, arguments.keep):
+        for line in fit_region(arguments.genomes / arguments.region, int(seed), job, relations, arguments.keep, finished(arguments.done, arguments.plan, arguments.region)):
             print("LINE " + json.dumps(line), flush=True)
         return
     processors, free, about = sorted(os.sched_getaffinity(0)), Queue(), provenance()
@@ -560,7 +569,7 @@ def fit(arguments: argparse.Namespace) -> None:
         free.put(processors[worker * arguments.threads : (worker + 1) * arguments.threads])
     environment = os.environ | {name: str(arguments.threads) for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")}
     again = ["--genomes", str(arguments.genomes), "--plan", arguments.plan, *(["--keep", str(arguments.keep)] if arguments.keep else []), *(["--traits", *arguments.traits] if arguments.traits else []),
-             *(["--methods", *arguments.methods] if arguments.methods else [])]
+             *(["--methods", *arguments.methods] if arguments.methods else []), *(["--done", *map(str, arguments.done)] if arguments.done else [])]
 
     def one(name: str) -> None:
         mine = free.get()
@@ -580,7 +589,9 @@ def fit(arguments: argparse.Namespace) -> None:
             print(name, "ended with", running.returncode, *rest, sep="\n  ", flush=True)
         free.put(mine)
 
+    wanted = {(trait, method) for trait in job["traits"] for method in job["methods"]}
     names = [f"{strength}_{seed}" for seed in range(*arguments.seeds) for strength in arguments.strengths if (arguments.genomes / f"{strength}_{seed}" / "sites.npz").exists()]
+    names = [name for name in names if wanted - finished(arguments.done, arguments.plan, name)]
     with ThreadPoolExecutor(arguments.workers) as pool:
         list(pool.map(one, names))
 
@@ -672,6 +683,39 @@ def effect_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, obj
                     yield about | {"type": TYPES[kind], "frequency": f"{edges[bin_]}-{edges[bin_ + 1]}"} | {part: values[place] for part, values in line["by_type"].items()} | {"records": int(count)}
 
 
+LOSS = 0.03
+"""An r2 so far below MegaPRS is a loss."""
+BAR_COLUMNS = ("plan", "strength", "form", "against", "traits", "regions", "svpgs", "other", "difference", "se", "losses", "worst")
+
+
+def bar_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
+    """SV-PGS beside every other score in held-out Europeans, for each plan, strength and form of trait: the mean r2 of both, the mean difference
+    with its standard error over regions (the traits of a region aren't independent), how many traits it loses (``LOSS``) and the seed and trait
+    of the worst. ``megaprs_better`` is the better of MegaPRS' two runs for each trait. A fit that failed has an r2 of 0."""
+    found: dict[tuple, dict[tuple, dict[str, float]]] = {}
+    for line in lines:
+        if line["method"] is not None:
+            trait, _, form = str(line["trait"]).partition("_")
+            scores = found.setdefault((line["plan"], line["strength"], form or trait), {}).setdefault((line["seed"], trait), {})
+            scores[str(line["method"])] = 0.0 if line.get("failed") else line["scored"][HOME]["r2"]
+    for (plan, strength, form), traits in sorted(found.items()):
+        for scores in traits.values():
+            if {"megaprs", "megaprs_rare"} <= set(scores):
+                scores["megaprs_better"] = max(scores["megaprs"], scores["megaprs_rare"])
+        for other in sorted({method for scores in traits.values() for method in scores} - {"svpgs"}):
+            pairs = {key: (scores["svpgs"], scores[other]) for key, scores in sorted(traits.items()) if {"svpgs", other} <= set(scores)}
+            if not pairs:
+                continue
+            gains = {key: mine - theirs for key, (mine, theirs) in pairs.items()}
+            regions = {seed: np.mean([gain for (of, _), gain in gains.items() if of == seed]) for seed, _ in gains}
+            worst = min(gains, key=gains.__getitem__)
+            yield {
+                "plan": plan, "strength": strength, "form": form, "against": other, "traits": len(pairs), "regions": len(regions), "svpgs": np.mean([mine for mine, _ in pairs.values()]),
+                "other": np.mean([theirs for _, theirs in pairs.values()]), "difference": np.mean(list(gains.values())), "se": np.std(list(regions.values()), ddof=1) / np.sqrt(len(regions)) if len(regions) > 1 else None,
+                "losses": sum(gain < -LOSS for gain in gains.values()), "worst": f"{worst[1]} {worst[0]}: {gains[worst]:.3f}",
+            }
+
+
 def table(arguments: argparse.Namespace) -> None:
     from benchmarks.summarize import FITS, table_text
 
@@ -683,6 +727,7 @@ def table(arguments: argparse.Namespace) -> None:
     chosen = [lines[key] for key in sorted(lines, key=str)]
     (arguments.out / "fits.tsv").write_text(table_text((*FITS, *OWN_COLUMNS), rows(chosen)))
     (arguments.out / "effects.tsv").write_text(table_text(EFFECT_COLUMNS, effect_rows(chosen)))
+    (arguments.out / "bar.tsv").write_text(table_text(BAR_COLUMNS, bar_rows(chosen)))
 
 
 def main() -> None:
@@ -700,8 +745,9 @@ def main() -> None:
     command.add_argument("--threads", type=int, default=2)
     command.add_argument("--keep", type=Path, help="an existing folder for each fit's effects and log")
     command.add_argument("--out", type=Path)
+    command.add_argument("--done", type=Path, nargs="+", default=[], help="files of earlier runs whose fits aren't made again")
     command.set_defaults(run=fit)
-    command = commands.add_parser("table", help="the fits as fits.tsv and effects.tsv")
+    command = commands.add_parser("table", help="the fits as fits.tsv, effects.tsv and bar.tsv")
     command.add_argument("fits", type=Path, nargs="+")
     command.add_argument("--out", type=Path, required=True, help="an existing folder")
     command.set_defaults(run=table)
