@@ -125,7 +125,7 @@ __device__ __forceinline__ double tilted_weight(const double h, const double con
 // panel's first member and this model; the node terms [member][model][node] likewise. Each member's operands are loaded
 // while the member before it runs, so the chain never waits on memory.
 __device__ __forceinline__ void panel_chain(
-    double c, const int width, const int models, const double noise, const double* __restrict__ gram, const int gram_lead,
+    double c, const int width, const int models, const double noise, const double* __restrict__ gram,
     const double* __restrict__ conditional, const double* __restrict__ base, const int node_count,
     const double* __restrict__ squares, double* mean, double* shift, double* steps, double (*slots)[2 * TEAM_WARPS])
 {
@@ -143,7 +143,7 @@ __device__ __forceinline__ void panel_chain(
             }
             next_square = squares[(member + 1) * models];
             next_mean = mean[(member + 1) * models];
-            if (lane < width) next_gram = gram[(long long)lane * gram_lead + member + 1];
+            if (lane < width) next_gram = gram[lane * PANEL + member + 1];
         }
         if (member < 0) continue;
         const double h = (__shfl_sync(FULL_MASK, c, member) + square * old_mean) * inverse_noise;
@@ -335,7 +335,7 @@ extern "C" __global__ void panel_step(
         const double* coupling = couplings + (panel * models + model) * (long long)covariate_count * PANEL;
         const long long at = projected * models + model, terms = (node_first * models + model) * (long long)node_count;
         double* step_out = steps + (long long)model * PANEL;
-        panel_chain(c, projected_width, models, noise[model], grams + (panel * models + model) * (long long)(PANEL * PANEL), PANEL,
+        panel_chain(c, projected_width, models, noise[model], grams + (panel * models + model) * (long long)(PANEL * PANEL),
                     conditional + terms, base + terms, node_count, squares + at, mean + at, shift + at, step_out, slots);
         __syncthreads();
         // u = A s, the covariates' share of the panel's move, for the next launch
