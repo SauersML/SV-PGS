@@ -723,6 +723,24 @@ def test_v_is_never_above_what_the_data_can_gain(open_weights):
     assert state is None or state.value <= 0.5 * float(linear @ np.linalg.solve(likelihood, linear)) + state.error + _EVIDENCE_TOLERANCE
 
 
+@pytest.mark.parametrize("measured", ([6.0, 2.0], [3.0, 3.5, 9.0, 9.0], [-0.5]))
+def test_a_plan_searches_again_only_with_a_higher_coupling_and_ends_where_the_measured_v_holds(monkeypatch, measured):
+    """V at a search's end is 10 less the coupling there. A search is repeated only where the measured coupling lowers its V, and always with the measured one."""
+    searched = []
+
+    def search(_prior, _hyperparameters, _cavity, correction, *_rest):
+        searched.append(correction.ratio)
+        ratio = measured[len(searched) - 1]
+        return SimpleNamespace(evidence=10.0 - correction.ratio, measured=lambda: (ratio, SimpleNamespace(evidence=10.0 - ratio)))
+
+    monkeypatch.setattr(engine, "_searched_step", search)
+    correction = CurvatureCorrection(coefficient_map=np.eye(1), matrix=np.zeros((1, 1)), coupling=lambda _means: 0.0)
+    step = engine.hyper_step(None, None, None, correction, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    raised = [0.0, *(ratio for before, ratio in zip([0.0, *measured], measured) if ratio > before)]
+    assert searched == raised[: len(searched)] and searched == sorted(searched)
+    assert step.evidence == 10.0 - measured[len(searched) - 1] >= 10.0 - searched[-1] - _EVIDENCE_TOLERANCE
+
+
 def test_the_kronrod_rule_is_quadpacks():
     # The embedded Gauss rule is the 7-point Gauss-Legendre rule, and the 15-point Kronrod rule integrates every
     # polynomial of degree 22 exactly (3 n + 1 for n = 7).
