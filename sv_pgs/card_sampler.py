@@ -143,6 +143,10 @@ class CardSampler:
         """Every chain's effects as they stand [column][record], on the host."""
         return to_host(self.effect).T
 
+    def above(self) -> np.ndarray:
+        """How many chains have each effect above 0 [record], on the host."""
+        return to_host(self._cupy.count_nonzero(self.effect > 0.0, axis=1))
+
     def held(self) -> dict[str, np.ndarray]:
         """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit."""
         on_card = {"effect": self.effect, "residuals": self.state.residuals}
