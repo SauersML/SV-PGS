@@ -14,7 +14,7 @@ from sv_pgs.units import RECORD
 from tests.stores import trait_request, trait_store, training_statistics
 
 
-def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> None:
+def test_stage0_statistics_round_trip(tmp_path: Path) -> None:
     store, covariate, target, genetic = trait_store(tmp_path / "store", 21, tied=True)
     expected = training_statistics(store, covariate, np.column_stack([target, genetic]))
     assert len(expected.blocks()) > 4 and expected.tie_map.kept_indices.shape[0] < expected.active_rows.shape[0]

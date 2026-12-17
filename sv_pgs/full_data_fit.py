@@ -1725,7 +1725,7 @@ class _FullDataMeanField:
                     )
             except MemoryError as error:
                 # The memory that is free never chooses between two results, so this refuses no trial.
-                raise TooLittleMemory(f"{error}. What would fit: fewer traits in one run, or a machine with more memory; finished traits are kept") from error
+                raise TooLittleMemory(f"{error}. What would fit: a machine with more memory; finished traits are kept") from error
             except np.linalg.LinAlgError as error:
                 raise self._unanswered(state, model, f"the curvature has no solution at q's sites: {error}") from error
             self._responds(model, state.version)
