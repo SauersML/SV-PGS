@@ -15,14 +15,14 @@ import math
 import numpy as np
 from scipy.special import expit
 
-from sv_pgs._typing import F64Array, NDArray
-from sv_pgs.held_out_comparison import (
+from all_of_us.held_out_comparison import (
     PairedComparison,
     _binary_inputs,
     clustered_standard_error,
     comparison_from_estimate,
     logistic_recalibration_coefficients,
 )
+from sv_pgs._typing import F64Array, NDArray
 
 
 @dataclass(frozen=True)
