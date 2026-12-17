@@ -244,10 +244,11 @@ class CardGenotypes:
         self._sums_there(block, steps, state.residuals.shape[0])
         self.move(state)
 
-    def _sums_there(self, block: CardBlock, steps: Any, columns: int) -> None:
+    def _sums_there(self, block: CardBlock, steps: Any, columns: int, finely: bool = False) -> None:
         records = block.last - block.first
         kernel("genotypes", "cut_records", COVARIATES=1)((columns,), (_THREADS,), (
-            steps, np.int64(steps.strides[0] // 8 if steps.ndim == 2 else records), block.means, block.scales, np.int32(records), self.pieces, self.moved_peaks, self.centres,
+            steps, np.int64(steps.strides[0] // 8 if steps.ndim == 2 else records), block.means, block.scales, np.int32(records), np.int32(finely), self.pieces,
+            self.moved_peaks, self.centres,
         ))
         self._product(self.pieces, 2 * columns, records, False)
 
@@ -331,7 +332,7 @@ class CardGenotypes:
                     kernel("spread", "spread_steps", COVARIATES=own)((-(-records // _THREADS), count), (_THREADS,), (
                         variance[here], regressions[here], block.means, block.scales, np.int32(first), np.int32(records), np.int32(diseases), squares, steps,
                     ))
-                    self._sums_there(block, steps, count * wide)
+                    self._sums_there(block, steps, count * wide, True)
                     kernel("spread", "gather", COVARIATES=own)((launches, count), (_THREADS,), (
                         self.sums, self.moved_peaks, self.centres, state.covariates, np.int32(first), people, squares, out,
                     ))
