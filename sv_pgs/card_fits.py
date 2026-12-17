@@ -11,7 +11,7 @@ On several cards each has some of the people (``card_shares``) and draws the pie
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, NamedTuple
@@ -27,7 +27,22 @@ from sv_pgs.card_shares import Share
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
 from sv_pgs.piece_chains import NO_EFFECT
+from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.posterior_chains import CHAINS
+
+
+def _equal(one: np.ndarray, other: np.ndarray) -> bool:
+    """Arrays of a trait's records are large, and those of different traits soon differ."""
+    starts = range(0, len(one), PIECE)
+    return one is other or one.shape == other.shape and all(np.array_equal(one[start : start + PIECE], other[start : start + PIECE]) for start in starts)
+
+
+def _once(arrays: Iterable[np.ndarray]) -> list[np.ndarray]:
+    """The ``arrays``, with the first of equal ones in the others' stead: ``CardLaws`` has it on the card once."""
+    kept: list[np.ndarray] = []
+    for own in arrays:
+        kept.append(next((other for other in {id(one): one for one in kept}.values() if _equal(own, other)), own))
+    return kept
 
 
 class _Asked(NamedTuple):
@@ -43,12 +58,13 @@ class _Asked(NamedTuple):
     seed: int
 
     def beside(self, other: _Asked) -> bool:
-        """Whether one sampler can have both: all but the people's values is the same."""
+        """Whether one sampler can have both: the same members and covariates, as many columns, and all else but the trait."""
         def told(own: _Asked) -> tuple[Any, ...]:
             main = own.trait.main
-            return own.columns, own.base, own.trait.own, own.trait.left, main.ties.group, main.sign, to_host(main.gaussian.covariates)
+            return main.ties.group, main.sign, to_host(main.gaussian.covariates)
 
-        return self[3:] == other[3:] and all(one is another or np.array_equal(one, another) for one, another in zip(told(self), told(other), strict=True))
+        alike = self[3:] == other[3:] and self.columns.shape == other.columns.shape
+        return alike and all(map(_equal, told(self), told(other)))
 
 
 @dataclass
@@ -98,7 +114,12 @@ class _Shared:
         self._sampling: list[_Laws | None] = [None] * len(asked)
         self._noise, sets = np.ones((len(asked), count)), 2 * self._law + 2 * chain // each
         self._still_learn = set(range(len(asked)))
-        base = np.where(first.trait.own, first.base - np.log(first.trait.left), NO_EFFECT)
+
+        def by_law(values: Callable[[_Asked], np.ndarray]) -> list[np.ndarray]:
+            return [found for found in _once(map(values, asked)) for _start in range(count)]
+
+        columns, own_records = by_law(lambda one: one.columns), by_law(lambda one: one.trait.own)
+        bases = by_law(lambda one: np.where(one.trait.own, one.base - np.log(one.trait.left), NO_EFFECT))
 
         def seated(share: Share) -> _OnCard:
             own, layouts = self.laid.on_card[share.number]
@@ -110,10 +131,10 @@ class _Shared:
             state = People(cupy, [own] * len(targets), of_people(lambda main: main.weights[:, 0]), targets[cupy.asarray(self._law)], self._law, share)
             squares = cupy.repeat(cupy.asarray(np.stack([one.trait.main.member_squares[:, 0] for one in asked], axis=1), dtype=np.float32), count, axis=1)
             learning = CardSampler(
-                cupy, layouts, state, None, cupy.zeros((base.size, self._law.size), dtype=np.float32), names=np.column_stack([self._law % count, chain]), sets=sets,
+                cupy, layouts, state, None, cupy.zeros((len(squares), self._law.size), dtype=np.float32), names=np.column_stack([self._law % count, chain]), sets=sets,
                 passes=first.passes, seed=first.seed, before=first.before, numbers=NUMBERS,
             )
-            laws = CardLaws(cupy, first.columns, base, layouts[0], self._law, sets, first.passes, effect_law.pieces_of(len(self.stretches)))
+            laws = CardLaws(cupy, columns, bases, own_records, layouts[0], self._law, sets, first.passes)
             return _OnCard(targets, squares, laws, learning, cupy.zeros((1, layouts[0].kept.size, sets[-1] + 1), dtype=np.float32))
 
         self._cards = self.laid.shares.run(seated)
@@ -128,12 +149,6 @@ class _Shared:
             for piece, start, stop in zip(pieces, group.starts[:-1], group.starts[1:], strict=True)
         }
         return [within[piece] for piece in range(len(within))]
-
-    @cached_property
-    def stretches(self) -> dict[int, I64Array]:
-        """What each piece has of the traits' own records, if any."""
-        own = self._asked[0].trait.own
-        return {piece: members[own[members]] for piece, members in enumerate(self.pieces) if own[members].any()}
 
     @property
     def groups(self) -> list[list[int]]:
@@ -197,7 +212,7 @@ class _Shared:
         held = [own or some for own in of_fits]
         if some.numbers:
             return card.laws.at(np.concatenate([np.stack(own.numbers) for own in held]), card.squares)
-        cupy, trait, laws = self._cupy, self._asked[0].trait, [law for own in held for law in own.given]
+        cupy, laws, traits = self._cupy, [law for own in held for law in own.given], [one.trait for one in self._asked for _start in range(self._count)]
         most = max(law.log_weight.size for law in laws)
 
         def of_nodes(values: Callable[[effect_law.Nodes], np.ndarray]) -> Any:
@@ -205,12 +220,13 @@ class _Shared:
             found = [np.asarray(values(law), dtype=np.float32) for law in laws]
             return cupy.asarray(np.stack([np.pad(own, [(0, 0)] * (own.ndim - 1) + [(0, most - own.shape[-1])]) for own in found]))
 
-        def of_records(values: Callable[[effect_law.Nodes], np.ndarray]) -> Any:
-            return cupy.asarray(np.stack([values(law) for law in laws], axis=1), dtype=np.float32)
+        def of_records(values: Sequence[np.ndarray]) -> Any:
+            return cupy.asarray(np.stack(values, axis=1), dtype=np.float32)
 
+        scales = [np.where(trait.own, law.log_scale - np.log(trait.left), NO_EFFECT) for law, trait in zip(laws, traits, strict=True)]
         return Prior(
-            card.squares, of_records(lambda law: np.where(trait.own, law.log_scale - np.log(trait.left), NO_EFFECT)), cupy.zeros(trait.own.size, dtype=np.int32),
-            of_nodes(lambda law: np.exp(law.log_weight)[None]), of_nodes(lambda law: np.exp(law.log_variance)), of_records(lambda law: law.acting),
+            card.squares, of_records(scales), cupy.zeros(len(scales[0]), dtype=np.int32),
+            of_nodes(lambda law: np.exp(law.log_weight)[None]), of_nodes(lambda law: np.exp(law.log_variance)), of_records([law.acting for law in laws]),
             of_nodes(lambda law: law.acts), of_nodes(lambda law: law.rates), of_nodes(lambda law: law.stretches),
         )
 
@@ -395,7 +411,8 @@ class CardStarts(_Fit):
         super().__init__(source, *source.together(_seated, _Asked(trait, columns, base, count, chains, passes, before, seed), last=True))
         self.trait, self.count, self._columns, self._base, self._laws = trait, count, columns, base, _Laws()
         self.noise, self.seconds, self._visits, self._often = np.full(count, trait.noise), 0.0, np.zeros(trait.own.size), passes * chains // 2
-        self._pieces, self.stretches = list(self._shared.stretches), list(self._shared.stretches.values())
+        own = {piece: members[trait.own[members]] for piece, members in enumerate(self._shared.pieces) if trait.own[members].any()}
+        self._pieces, self.stretches = list(own), list(own.values())
         self._slopes: dict[int, list[F64Array]] = {}
         self._nodes: Sequence[effect_law.Nodes] = ()
         self._parts = effect_law.pieces_of(len(self.stretches))

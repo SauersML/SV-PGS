@@ -1,4 +1,4 @@
-"""``law_learning.Starts`` on a card, for the studies' traits, yes/no ones too. The package's own is ``sv_pgs.card_fits.CardStarts``."""
+"""``law_learning.Starts`` on a card, for the studies' traits, yes/no ones too."""
 from __future__ import annotations
 
 import time
@@ -10,13 +10,13 @@ import numpy as np
 from benchmarks.averages.learn_on_genotypes import Engine
 from benchmarks.averages.on_card import OnCard
 from sv_pgs import effect_law
-from sv_pgs.card_law import CardLaws
+from sv_pgs.card_law import NUMBERS, CardLaws
 from sv_pgs.card_sampler import Layout
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import to_host
 from sv_pgs.piece_sweeps import PIECE
 
-NUMBERS, _THREADS = len(effect_law.TRAIT), 256
+_THREADS = 256
 
 
 class CardStarts:
@@ -39,7 +39,8 @@ class CardStarts:
         }
         self.stretches = [within[piece] for piece in range(len(within))]
         self._parts = effect_law.pieces_of(len(within))
-        self._laws = CardLaws(self._on.cupy, columns, base - np.log(engine.left), self._layout, law, self._sets, inner, self._parts)
+        of_laws = ([values] * self.count for values in (columns, base - np.log(engine.left), np.ones(base.size, dtype=bool)))
+        self._laws = CardLaws(self._on.cupy, *of_laws, self._layout, law, self._sets, inner)
         self._passes, self._total, self._visits = inner, None, np.zeros(base.size)
 
     @property

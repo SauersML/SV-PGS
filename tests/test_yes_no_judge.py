@@ -49,9 +49,9 @@ def test_the_ceiling_is_the_integral(link, copy):
     law = SimpleNamespace(share=shares, kind=np.arange(2), variance=variances, scale=np.ones(2))
     ceiling = yes_no_judge.Ceiling(codes, codes.astype(np.float32) / 127, np.zeros((people, 0)), values, law, 1.0, 4, link)
     assert np.diff(ceiling.begins).tolist() == [0, 0 if copy else 12]
-    means, draws, accepted = ceiling.posterior(4, 400, 1_000, 60_000, 1)
-    print(exact, means.mean(axis=0), means.std(axis=0) / 2, square, draws.var(axis=0), accepted)
-    assert (accepted["moves"] > 0.02) == copy
+    means, draws, chains = ceiling.posterior(4, 400, 1_000, 30_000, 1, lambda means: 0.0, 2)
+    print(exact, means.mean(axis=0), means.std(axis=0) / 2, square, draws.var(axis=0), chains)
+    assert (chains["accepted"]["moves"] > 0.02) == copy
     np.testing.assert_allclose(means.mean(axis=0), exact, atol=0.012)
     np.testing.assert_allclose(draws.var(axis=0), square, rtol=0.1)
 
@@ -62,6 +62,6 @@ def test_the_ridge_is_that_of_the_other_methods():
     dosages, covariates = codes.astype(np.float32) / 127, rng.standard_normal((people, 2))
     values = (0.2 * rng.standard_normal(count) @ dosages + 0.4 * covariates[:, 0] + rng.logistic(size=people) > 2.0).astype(float)
     _, effects, _ = methods.logistic_ridge(codes, covariates, values)
-    found, variance = yes_no_judge.ridge(dosages, covariates, values, np.exp(np.arange(-10.0, 1.0, 0.1)))
+    found, variance = yes_no_judge.ridge(dosages, covariates, values, 1e-4, 3.0)
     print(variance, np.corrcoef(found, effects)[0, 1], found @ effects / (effects @ effects))
     assert np.corrcoef(found, effects)[0, 1] > 0.999 and abs(found @ effects / (effects @ effects) - 1) < 0.05

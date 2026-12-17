@@ -59,7 +59,7 @@ These come from the fit's own log and its saved model. `benchmarks.profile_log.r
 | `seconds_closing` | Building the scoring models after the search. Empty before 62c9cb66. |
 | `seconds_unnamed` | The rest, for which no line speaks. In a fit that was stopped, this includes all the time since its last finished round. |
 | `rounds`, `sweeps`, `products` | How often the objective was evaluated, the sweeps over the records in all solves for the means, and the products with the genotypes. `products` is empty before 62c9cb66. |
-| `open_gain` | What the last check still saw to gain, in nats. |
+| `open_gain` | What the last check still saw to gain, in nats. Empty for a law learned from samples: it has no search, and `converged` says whether its starts agree. |
 | `best_other` | How far the best other solution that the search found lies above the fit's own, in nats. Above 0 the prior was learned at a solution that isn't the best one found. That doesn't have to mean a worse score. Empty if it found no other. |
 | `residual_off` | How far the carried residual is from one formed anew, relative to the trait. Empty before 62c9cb66. |
 

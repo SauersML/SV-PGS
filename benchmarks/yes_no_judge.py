@@ -20,6 +20,7 @@ import argparse
 import json
 import resource
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -52,8 +53,10 @@ def traits() -> dict[str, tuple[str, float, float]]:
 TRAITS = traits()
 REFERENCE = {"reference0_middle": ("middle", 0.05, 0.05), "reference1_middle": ("middle", 0.01, 0.05)}
 """Two more, which are in no table: who builds a method may compare every record's mean with the exact one on them, with either link."""
-CHAINS, FIRST, BURN, SWEEPS, THIN = 16, 300, 500, 2_000, 40
+CHAINS, FIRST, BURN, SWEEPS, THIN = 16, 200, 200, 500, 20
 """``FIRST`` sweeps find where the parabolas are drawn, which then stay; ``BURN`` more are thrown away."""
+ALIKE, ROUNDS = 0.999, 6
+"""Half of the chains begin without effects and half with drawn ones. They go on, ``SWEEPS`` at a time and at most ``ROUNDS`` times, until the two halves' scores have this squared correlation."""
 RARE = 0.05
 """The share of people up to which a record's own carriers are asked."""
 LINKED = 0.1
@@ -362,8 +365,9 @@ class Ceiling:
         with ThreadPoolExecutor(self.workers) as pool:
             return list(pool.map(one, enumerate(starts)))
 
-    def posterior(self, chains: int, first: int, burn: int, sweeps: int, seed: int) -> tuple[np.ndarray, np.ndarray, dict]:
-        """Every chain's mean of the effects [chains, records], all their draws, and the shares of the proposals that were accepted. Every second chain starts from effects drawn from the law."""
+    def posterior(self, chains: int, first: int, burn: int, sweeps: int, seed: int, alike: Callable[[np.ndarray], float], rounds: int = 1) -> tuple[np.ndarray, np.ndarray, dict]:
+        """Every chain's mean of the effects [chains, records], all their draws, and what there is to say of the chains. Every second one starts from
+        effects drawn from the law. ``alike`` says from the chains' means how near the halves are."""
         rng, count, starts = np.random.default_rng(seed), self.group.size, []
         for number in range(chains):
             part, effect = np.argmin(self.variance) * np.ones(count, dtype=np.int64), np.zeros(count)
@@ -375,16 +379,26 @@ class Ceiling:
         self.refer(self.alone)
         found = self.run(starts, first // 2, first - first // 2, seed + 1)
         self.refer(np.mean([self.sign * end[0] for *_rest, end in found], axis=0))
-        found = self.run([end for *_rest, end in found], sweeps, burn, seed + 1000)
-        tried, taken = (sum(one[at] for one in found) for at in (2, 3))
-        return np.stack([one[0] for one in found]) / sweeps / self.unit, np.concatenate([one[1] for one in found]) / np.float32(self.unit), dict(zip(("values", "steps", "moves", "covariates"), np.round(taken / np.maximum(tried, 1), 3).tolist(), strict=True))
+        total, draws, tried, taken = np.zeros((chains, count)), [], np.zeros(4), np.zeros(4)
+        for turn in range(rounds):
+            found = self.run([end for *_rest, end in found], sweeps, 0 if turn else burn, seed + 1000 * (turn + 1))
+            total += np.stack([one[0] for one in found])
+            draws += [one[1] for one in found]
+            tried, taken = tried + sum(one[2] for one in found), taken + sum(one[3] for one in found)
+            near = alike(total / (sweeps * (turn + 1)))
+            print(f"after {(turn + 1) * sweeps} sweeps the halves' squared correlation is {near:.5f}", flush=True)
+            if near >= ALIKE:
+                break
+        accepted = dict(zip(("values", "steps", "moves", "covariates"), np.round(taken / np.maximum(tried, 1), 3).tolist(), strict=True))
+        return total / (sweeps * (turn + 1)) / self.unit, np.concatenate(draws) / np.float32(self.unit), {"accepted": accepted, "sweeps": sweeps * (turn + 1), "best_halves_alike": near}
 
 
 # ---------------------------------------------------------------- the ridge
 
 
-def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, variances: np.ndarray) -> tuple[np.ndarray, float]:
-    """The effects per dosage on the log odds, and their prior variance: that of the highest evidence among ``variances``, which rise until the evidence has fallen twice."""
+def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, lowest: float, highest: float) -> tuple[np.ndarray, float]:
+    """The effects per dosage on the log odds, and their prior variance: that of the highest evidence between ``lowest`` and ``highest``. Its logarithm is
+    looked for in whole steps first, and with the products at that solution in quarters."""
     design, count = np.column_stack([np.ones(values.size), covariates]), len(dosages)
 
     def chances(log_odds: np.ndarray) -> np.ndarray:
@@ -399,15 +413,16 @@ def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, varia
         if np.abs(step).max() < 1e-10:
             break
     best, log_odds = (-np.inf, np.zeros(count), 0.0, slopes, None), design @ slopes
-    for _turn in range(2):
+    for turn in range(2):
         chance = chances(log_odds)
         weight = chance * (1 - chance)
         root = np.linalg.cholesky((design * weight[:, None]).T @ design)
         axes = np.linalg.solve(root, design.T)
         products, middles, beside = weighted(dosages, weight, axes)
         products = products.astype(np.float64) - beside.T.astype(np.float64) @ beside  # what the covariates leave of them
+        middle = np.log(best[2]) if turn else 0.0
         best, effects, free, lower = (-np.inf, *best[1:]), best[1].copy(), best[3].copy(), 0
-        for variance in variances:
+        for variance in np.exp(middle + np.arange(-0.75, 1.0, 0.25) if turn else np.arange(np.log(lowest), np.log(highest) + 1e-9)):
             system = products.copy()
             system[np.diag_indices(count)] += 1.0 / variance
             factor = cho_factor(system, lower=True, overwrite_a=True, check_finite=False)
@@ -461,19 +476,21 @@ def judge(folder: Path, out: Path, names: list[str], workers: int, link: str) ->
         truth = beyond(outside, kept[f"genetic_{name}"][~training])
         unit = 1.0 / np.sqrt(1.0 - heritability) if link == "probit" else float(kept[f"slope_{name}"]) / (share * (1.0 - share))
         row = {"trait": name, "kind": kind, "share": share, "heritability": heritability, "cases": int(values.sum()), "variance": float(truth.var())}
-        effects, row["ridge_variance"] = ridge(dosages, covariates[training], values, np.exp(np.arange(-14.0, -3.0, 0.5)))
+        effects, row["ridge_variance"] = ridge(dosages, covariates[training], values, 1e-6, 0.05)
         row |= {f"ridge_{key}": value for key, value in judged(truth, outside, effects @ held).items()} | {"ridge_seconds": time.perf_counter() - began}
         began, exact = time.perf_counter(), Ceiling(codes, dosages, covariates[training], values, law_test.Law(folder / "laws" / f"{name}.true.npz", None, 1.0), unit, workers, link)
-        means, draws, accepted = exact.posterior(CHAINS, FIRST, BURN, SWEEPS, SEED)
+
+        def halves(means: np.ndarray) -> list[np.ndarray]:
+            return [score_beyond(outside, means[at::2].mean(axis=0) @ held) for at in (0, 1)]
+
+        means, draws, chains = exact.posterior(CHAINS, FIRST, BURN, SWEEPS, SEED, lambda means: float(np.corrcoef(halves(means))[0, 1]) ** 2, ROUNDS)
         scores = draws @ held
         design = np.linalg.qr(np.column_stack([np.ones(len(outside)), outside]))[0].astype(np.float32)
         scores -= (scores @ design) @ design.T
         low, high = np.quantile(scores, (0.05, 0.95), axis=0)
-        # Half of the chains began without effects and half with drawn ones.
-        halves = [score_beyond(outside, means[at::2].mean(axis=0) @ held) for at in (0, 1)]
         row |= {f"best_{key}": value for key, value in judged(truth, outside, means.mean(axis=0) @ held).items()}
-        row |= {"best_halves": [judged(truth, outside, half)["r2"] for half in halves], "best_halves_alike": float(np.corrcoef(halves)[0, 1]) ** 2, "best_expected_r2": float(np.mean(scores.mean(axis=0) ** 2) / np.mean(scores**2)), "best_in_interval": float(np.mean((low <= truth) & (truth <= high))),
-                "acting": float(np.count_nonzero(draws, axis=1).mean()), "accepted": accepted, "best_seconds": time.perf_counter() - began, "most_memory": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6}
+        row |= {"best_halves": [judged(truth, outside, half)["r2"] for half in halves(means)], "best_expected_r2": float(np.mean(scores.mean(axis=0) ** 2) / np.mean(scores**2)), "best_in_interval": float(np.mean((low <= truth) & (truth <= high))),
+                "acting": float(np.count_nonzero(draws, axis=1).mean()), **chains, "best_seconds": time.perf_counter() - began, "most_memory": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6}
         np.savez(out / f"{name}.npz", best=means.mean(axis=0), best_error=means.std(axis=0, ddof=1) / np.sqrt(CHAINS), ridge=effects)
         (out / f"{name}.json").write_text(json.dumps(row))
         print("ROW", json.dumps(row), flush=True)

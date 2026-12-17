@@ -15,6 +15,7 @@ is taken by the ratio of the posterior's densities.
 A record's effect on a yes/no trait is drawn from the likelihood that it has by itself (``yes_no_terms``), at a noise of 1. What it is written about moves with the chains (``write_about``)."""
 from __future__ import annotations
 
+import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import fields, replace
 from functools import cached_property
@@ -633,14 +634,14 @@ class PieceChains(PieceSweeps):
 
     ``yes_no`` [trait]: what the likelihood of each yes/no trait is written about at first. Its ``Part`` has the weights, factors and residuals of this ``Reference``. Its squares come from the reads.
 
-    ``like``: other chains on the same genotypes. Where people have the same weights at the first read, the tables, what the covariates explain of each record and the partners beside them are one for
-    both (``_Weighed``)."""
+    All chains that read from one ``source`` have the tables together where their people have the same weights, whichever fit they belong to; with the same covariates also what these explain of each
+    record and the partners beside them (``_Weighed``)."""
 
     _KEPT_IN = np.float32
 
     def __init__(
         self, source: Any, group: np.ndarray, sign: np.ndarray, adjusted: Sequence[Adjusted], parts: Sequence[Part], *, names: np.ndarray, sets: Sequence[int], passes: int, seed: int,
-        before: int = 0, numbers: int = 0, yes_no: Mapping[int, Reference] | None = None, like: PieceChains | None = None,
+        before: int = 0, numbers: int = 0, yes_no: Mapping[int, Reference] | None = None,
     ) -> None:
         super().__init__(source, group, sign, adjusted[0].values, parts)
         self._names, self._sets = np.asarray(names, dtype=np.int64), np.asarray(sets, dtype=np.int64)
@@ -661,7 +662,6 @@ class PieceChains(PieceSweeps):
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
         self._adjusted, self._weighed = list(adjusted), list[_Weighed]()
         self._by_trait: list[_Weighed | None] = [None] * traits.size
-        self._beside = [] if like is None else list(like._by_trait)
         self._about, members, broker = dict(yes_no or {}), self.effect.shape[1], current_broker()
         self._told = {trait: set[int]() for trait in self._about}  # the pieces whose records have said what they have to about it
         self._asked = dict[int, Asked]()  # while there are others
@@ -756,22 +756,23 @@ class PieceChains(PieceSweeps):
             getattr(self, name)[:] = values
 
     def _weigh_anew(self) -> None:
-        """Every trait goes by the weights that its people have now. What it went by before is given back first, unless another still does."""
+        """Every trait goes by the weights that its people have now. What it went by before is given back first, unless another still does, here or in other chains on the source."""
+        in_use = self._source.kept().setdefault((_Weighed, self._pieces.key), weakref.WeakSet())
         weights = [np.square(mask) for mask in self._models.masks[self._first]]
         changed = [trait for trait, (own, now) in enumerate(zip(self._by_trait, weights)) if own is None or not np.array_equal(own.weights, now)]
         for trait in changed:
             self._by_trait[trait] = None
         self._weighed = []
         for trait in changed:
-            adjusted, there = self._adjusted[trait], [own for own in (*self._by_trait, *self._beside) if own is not None and np.array_equal(own.weights, weights[trait])]
+            adjusted, there = self._adjusted[trait], [own for own in in_use if np.array_equal(own.weights, weights[trait])]
             # The same covariates are one array for everybody (``shared_covariates``), whoever has the trait.
             found = next((own for own in there if own.everybody is adjusted.everybody), None)
             if found is None:
                 shares = shares_of(weights[trait])
                 tables = there[0].tables if there else self._tables if shares is None else _Tables(self._pieces, shares)
                 found = _Weighed(tables, weights[trait], adjusted, self.effect.shape[1])
+                in_use.add(found)
             self._by_trait[trait] = found
-        self._beside = []
         self._weighed = list(dict.fromkeys(self._by_trait))
         self._covered = np.array([self._weighed.index(own) for own in self._by_trait], dtype=np.int64)
         self._lanes = np.array([own.lanes for own in self._weighed], dtype=np.int64)
