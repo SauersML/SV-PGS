@@ -26,7 +26,7 @@ from sv_pgs.piece_chains import SUMS, Law, PieceChains, chains_bytes, chains_of
 from sv_pgs.piece_sweeps import Part, entering
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture import MomentStart
-from sv_pgs.settled import CHAINS, Explained, Verdict, verdict
+from sv_pgs.settled import CHAINS, Explained, OnLogOdds, Verdict, verdict
 from sv_pgs.yes_no_terms import Reference, about
 
 NUMBERS = len(effect_law.TRAIT)
@@ -168,16 +168,21 @@ class Starts:
         """The pieces in ``share`` sets, or as many as there are pieces, for rounds in which only one of them moves."""
         return self.moving.rounds(share)
 
-    def read(self, pieces: Sequence[int] | None = None, keep: bool = False) -> np.ndarray:
+    def read(self, pieces: Sequence[int] | None = None, keep: bool = False) -> None:
         """The ``pieces`` move, and ``slopes`` has theirs; or all do, for their effects alone. Then each start's noise is what its chains leave, for a yes/no trait 1 as before.
-        ``keep``: the effects' means in this read count for ``means``. Gives the chains' residuals [chains of all starts, people]."""
+        ``keep``: the effects' means in this read count for ``means``."""
         self._slopes = {}
         began, main = time.perf_counter(), self.trait.main
         residuals = main.gaussian.source.together(one_read, (self.moving, np.repeat(self.noise, self._each), pieces, partial(self._gather, pieces is not None, keep)))
         if self.trait.labels is None:
             self.noise = np.square(residuals).sum(axis=1).reshape(self.count, self._each).mean(axis=1) / main.residual_dimension[0]
         self.seconds += time.perf_counter() - began
-        return residuals
+
+    def explained(self) -> np.ndarray:
+        """What ``settled.Explained`` takes of the chains as they stand after a read [chains of all starts, people]: their residuals, or everybody's log odds for a yes/no trait."""
+        if self.trait.labels is None:
+            return self.moving.residuals()
+        return np.concatenate([self.moving.predictors(start) for start in range(self.count)])
 
     def _gather(self, slopes: bool, keep: bool, piece: int, rows: np.ndarray, sums: np.ndarray) -> None:
         """What the starts keep of a piece's ``sums`` over this read [sets, laws, records of the piece]."""
@@ -207,8 +212,8 @@ def learned(
     starts: Starts, names: Sequence[str], levels: Sequence[float], columns: int, rounds: int, share: int, seed: int, explained: Explained | None = None,
 ) -> tuple[list[dict], np.ndarray]:
     """What ``effect_law.Update.found`` gives of each law, with the ``way`` there and the ``seconds``, and the effects' means over the last half of the rounds. Each law begins at a start of
-    ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told the residuals of every read whose means
-    are kept. The ``starts`` may be on a card (``benchmarks/averages/card_law.py``)."""
+    ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told of every read whose means are
+    kept. The ``starts`` may be on a card (``benchmarks/averages/card_law.py``)."""
     began, ways, sets, late = time.perf_counter(), [[] for _name in names], starts.rounds(share), rounds - rounds // 2
     if rounds // 2 < len(sets):
         raise ValueError(f"the last {rounds // 2} of the rounds can't move all of {len(sets)} sets of pieces")
@@ -221,9 +226,9 @@ def learned(
             if turn == 0:
                 starts.read()  # the way from no effects to those of the first laws
             moved = range(len(starts.stretches)) if turn == 0 else sets[turn % len(sets)]
-            residuals = starts.read(moved, keep=turn >= late)
+            starts.read(moved, keep=turn >= late)
             if explained is not None and turn >= late:
-                explained.add(residuals)
+                explained.add(starts.explained())
             gains = list(pool.map(lambda update, slopes: update.take(moved, slopes), updates, starts.slopes(moved, updates[0].pieces)))
             if turn % max(rounds // _TOLD, 1) == 0 or turn == rounds - 1:
                 for update, gain, noise, way in zip(updates, gains, starts.noise, ways, strict=True):
@@ -252,8 +257,8 @@ class Learned(NamedTuple):
     noise: np.ndarray
     chains: Starts
     """Where the chains stopped, with the laws of the last round."""
-    verdict: Verdict | None
-    """Whether the trait has settled. None for a yes/no trait: its residuals belong to a likelihood that is written anew on the way."""
+    verdict: Verdict
+    """Whether the trait has settled."""
 
 
 def learn(
@@ -264,7 +269,9 @@ def learn(
     trait on the log odds. ``columns`` [records, columns] and ``base`` [records], per standard deviation beyond the covariates, are the law's (``effect_law.nodes_of``); a record outside ``places`` has a
     row of zeros, and its ``base`` isn't read."""
     side = Starts(Trait.of(main, moment.noise, places, labels), columns, base, len(starts), chains, passes, seed)
-    explained = Explained(main.projected_targets[0], len(starts), chains) if labels is None else None
+    if labels is None:
+        explained = Explained(main.projected_targets[0], len(starts), chains)
+    else:
+        explained = OnLogOdds(labels, main.gaussian.adjusted.own, side.trait.counted, len(starts), chains)
     laws, means = learned(side, starts, [moment.mean_variance] * len(starts), columns.shape[1], rounds, share, seed, explained)
-    told = None if explained is None else verdict(starts, explained, laws)
-    return Learned(laws, means, side.noise, side, told)
+    return Learned(laws, means, side.noise, side, verdict(starts, explained, laws))

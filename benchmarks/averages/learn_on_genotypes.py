@@ -223,7 +223,7 @@ def main(arguments: list[str] | None = None) -> None:
                 found, late, _noise, starts, settled = law_learning.learn(
                     engine.main, engine.moments[0], columns, base, labels=labels, starts=given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner,
                 )
-                print("SETTLED", trait, json.dumps(None if settled is None else settled._asdict()), flush=True)
+                print("SETTLED", trait, json.dumps(settled._asdict()), flush=True)
                 here = time.perf_counter()
                 starts.hold_at([one["numbers"] for one in found])
                 held = law_learning.averaged(starts, given.burn, given.kept)

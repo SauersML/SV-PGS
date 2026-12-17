@@ -121,8 +121,8 @@ def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_is_read_o
                 engine.main, engine.moments[0], np.where(others[:, None], 0.0, columns), np.where(others, unread, base), np.flatnonzero(~others), labels, seed=3, rounds=6, share=2,
             )
             assert not learnt.means[:, :, others].any() and np.all(learnt.means[:, :, ~others].any(axis=(0, 1)))
-            assert not learnt.chains.moving.effect[:, others].any() and (learnt.verdict is None) == (trait == "ill")
-            found.append((learnt.means, learnt.noise, *(law["numbers"] for law in learnt.laws)))
+            assert not learnt.chains.moving.effect[:, others].any()
+            found.append((learnt.means, learnt.noise, np.array(learnt.verdict[3:]), *(law["numbers"] for law in learnt.laws)))
 
     with learn_on_genotypes.opened(cohort, cohort / "store", trait) as problem:
         learn_on_genotypes.on_genotypes(problem, 1, work)
