@@ -16,6 +16,7 @@ import csv
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -55,10 +56,13 @@ DAMAGE = (0.3, 0.7)
 """The beta distribution of the share of a unit's work that a new letter in it takes away."""
 WIDTH = 20.0
 """The variance of the fitness curve of each trait, in units of the trait's variance."""
-STRENGTHS = {"weak": 0.05, "middle": 0.2, "strong": 1.0, "harsh": 5.0}
+STRENGTHS = {"weak": 0.05, "middle": 0.2, "strong": 1.0, "harsh": 5.0, "root": 0.2}
 """What every cost below is multiplied by. Set by the true effects alone: over 24 regions the effects of small variants went with 2p(1 - p) to the
 power -.36 (standard error .04) in ``weak``, -.34 (.05) in ``middle`` and -.48 (.04) in ``strong``. Published are -.38 (Schoech et al. 2019), -.58
-(Zeng et al. 2021) and -.74 in coding sequence, so ``harsh`` was added for the upper end."""
+(Zeng et al. 2021) and -.74 in coding sequence, so ``harsh`` was added for the upper end. ``root`` costs what ``middle`` does."""
+COUPLING = {"weak": 1.0, "middle": 1.0, "strong": 1.0, "harsh": 1.0, "root": 0.5}
+"""A place's squared effect on a trait grows with the cost of losing it to this power. At 1 the variance per allele falls as 1 / h where selection
+decides, h = 2p(1 - p). In people it falls more slowly: above a frequency of 5% with the power -.35 (Schoech et al. 2019)."""
 GENE_SPACING, EXONS, EXON, GENE_SPAN = 145_000, 9, 150, 27_000
 REGULATORY_SHARE, REGULATORY = 0.068, 250
 """The share of the sequence in regulatory elements, and their mean length. With the exons it is the 8% that selection keeps (Rands et al. 2014)."""
@@ -66,7 +70,7 @@ GENE_HARM, REGULATORY_HARM = (5e-3, 1.5), (4e-4, 1.2)
 """What losing one copy costs: the median and the standard deviation of the logarithm."""
 TRAITS = {"few": 0.003, "some": 0.01, "many": 0.04}
 """Each trait's target: the share of the sequence it depends on."""
-PLACE_VARIANCE = {"weak": 1.5e-6, "middle": 3.4e-6, "strong": 1.35e-5, "harsh": 4.3e-5}
+PLACE_VARIANCE = {"weak": 1.5e-6, "middle": 3.4e-6, "strong": 1.35e-5, "harsh": 4.3e-5, "root": 3.4e-6}
 """The variance of what losing a unit does to a trait, times the trait's target. It is larger where selection takes more away, so that a megabase
 always has about the variance of a trait with a heritability of .5 over 2,900 megabases, .00017."""
 
@@ -100,7 +104,7 @@ def layout(folder: Path, seed: int, strength: str, maps: Path) -> None:
     relative = np.exp(spread * rng.standard_normal(units))
     working = REGULATORY_SHARE + EXONS * EXON / GENE_SPACING
     harm = np.minimum(STRENGTHS[strength] * median * relative, 0.5)
-    effects = [(rng.random(units) < target / working) * rng.standard_normal(units) * np.sqrt(PLACE_VARIANCE[strength] / target * median * relative / REGULATORY_HARM[0]) for target in TRAITS.values()]
+    effects = [(rng.random(units) < target / working) * rng.standard_normal(units) * np.sqrt(PLACE_VARIANCE[strength] / target * (median * relative / REGULATORY_HARM[0]) ** COUPLING[strength]) for target in TRAITS.values()]
     pieces.sort()
     (folder / "elements.csv").write_text("start,end,unit\n" + "".join(f"{start},{end},{unit}\n" for start, end, unit in pieces))
     rows = zip(gene.astype(int), harm, *effects)
@@ -220,6 +224,27 @@ SHAPE_EDGES = (0.0007, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
 """Classes of the minor allele frequency, from the least one of Schoech et al. on."""
 
 
+def _bending(effects: np.ndarray, frequency: np.ndarray) -> tuple[np.ndarray, np.ndarray, Callable[[np.ndarray], float]]:
+    """The values of h = 2p(1 - p), each one's share of the variants, and less the log likelihood per variant of variances e^shift at them times the
+    level that fits best."""
+    different, place, count = np.unique(frequency, return_inverse=True, return_counts=True)
+    share, square = count / frequency.size, np.bincount(place, np.square(effects)) / np.square(effects).sum()
+    return 2 * different * (1 - different), share, lambda shift: float(0.5 * np.log(square @ np.exp(-shift)) + 0.5 * share @ shift)
+
+
+def turn_of(effects: np.ndarray, frequency: np.ndarray) -> tuple[float, float]:
+    """The a and the t of (h + t)^-a, the form in Schoech et al. (2019), that fit the squared effects best: flat below t, a power of -a above it."""
+    from scipy.optimize import minimize
+
+    if np.count_nonzero(effects) < 3:
+        return float("nan"), float("nan")
+    spread, _, cost = _bending(effects, frequency)
+    starts = [(power, turn) for power in (0.3, 1.0) for turn in (0.003, 0.05)]
+    found = [minimize(lambda pair: cost(-pair[0] * np.log(spread + np.exp(pair[1]))), np.array([power, np.log(turn)]), method="Nelder-Mead", bounds=((0, 4), (np.log(1e-5), np.log(10)))) for power, turn in starts]
+    best = min(found, key=lambda one: one.fun).x
+    return float(best[0]), float(np.exp(best[1]))
+
+
 def bend_of(effects: np.ndarray, frequency: np.ndarray) -> tuple[float, float, float]:
     """What a straight line in the logarithm of h = 2p(1 - p) misses, with the likelihood of ``power_of``: the coefficient of the line's square, below
     zero where the relation is flat for rare variants and steep for common ones; the h at which 1 / (1 + h / bend), the relation that stabilizing
@@ -229,14 +254,8 @@ def bend_of(effects: np.ndarray, frequency: np.ndarray) -> tuple[float, float, f
     power = power_of(effects, frequency)
     if np.isnan(power):
         return float("nan"), float("nan"), float("nan")
-    different, place, count = np.unique(frequency, return_inverse=True, return_counts=True)
-    spread, share, square = 2 * different * (1 - different), count / frequency.size, np.bincount(place, np.square(effects)) / np.square(effects).sum()
+    spread, share, cost = _bending(effects, frequency)
     line = np.log(spread) - share @ np.log(spread)
-
-    def cost(shift: np.ndarray) -> float:
-        """Less the log likelihood of a variant with the variance e^shift times the level that fits best."""
-        return float(0.5 * np.log(square @ np.exp(-shift)) + 0.5 * share @ shift)
-
     curved = minimize(lambda pair: cost(pair[0] * line + pair[1] * np.square(line)), np.array([power, -0.01]), method="Nelder-Mead", options={"xatol": 1e-5, "fatol": 1e-12}).x[1]
     bend = minimize_scalar(lambda where: cost(-np.log1p(spread / np.exp(where))), bounds=(np.log(1e-4), np.log(1e3)), method="bounded")
     return float(curved), float(np.exp(bend.x)), frequency.size * (cost(power * line) - float(bend.fun))
@@ -252,7 +271,7 @@ def shape(regions: list[dict[str, np.ndarray]], traits: tuple[str, ...]) -> list
         effects, structural = np.concatenate([region[trait] / root[trait] for trait in traits]), np.tile(region["kind"] >= 4, len(traits))
         used = np.minimum(frequency, 1 - frequency) >= SHAPE_EDGES[0]
         parts.append((effects[used], frequency[used], structural[used]))
-    names = ["power", "square", "bend", "gain", *(f"variance from {low:g}" for low in SHAPE_EDGES[:-1]), *(f"causal from {low:g}" for low in SHAPE_EDGES[:-1])]
+    names = ["power", "power from 0.05", "square", "bend", "gain", "exponent", "turn", *(f"variance from {low:g}" for low in SHAPE_EDGES[:-1]), *(f"causal from {low:g}" for low in SHAPE_EDGES[:-1])]
 
     def values(kept: list[tuple[np.ndarray, ...]]) -> np.ndarray:
         effects, frequency, structural = (np.concatenate(part) for part in zip(*kept))
@@ -261,7 +280,8 @@ def shape(regions: list[dict[str, np.ndarray]], traits: tuple[str, ...]) -> list
             mine, at = effects[side], frequency[side]
             place = np.digitize(np.minimum(at, 1 - at), SHAPE_EDGES[1:-1])
             means = np.bincount(place, np.square(mine), size) / np.maximum(np.bincount(place, minlength=size), 1)
-            found.append(np.concatenate([[power_of(mine, at)], bend_of(mine, at), means / np.square(mine).mean(), np.bincount(place, mine != 0, size)]))
+            common = np.minimum(at, 1 - at) >= 0.05
+            found.append(np.concatenate([[power_of(mine, at), power_of(mine[common], at[common])], bend_of(mine, at), turn_of(mine, at), means / np.square(mine).mean(), np.bincount(place, mine != 0, size)]))
         return np.concatenate([*found, [found[1][0] - found[0][0]]])
 
     whole, left_out = values(parts), np.array([values(parts[:index] + parts[index + 1 :]) for index in range(len(parts))])
@@ -274,7 +294,7 @@ def census(arguments: argparse.Namespace) -> None:
     """What evolved, in Europeans, beside what is published: one line for each region, one for all of them, and the shape of each trait's relation."""
     from scipy.stats import hypergeom
 
-    regions = [dict(np.load(path)) for path in sorted(arguments.out.glob(f"{arguments.strength}_*/sites.npz"))]
+    regions = [dict(np.load(path)) for path in sorted(arguments.out.glob(f"{arguments.strength}_*/sites.npz")) if int(path.parent.name.partition("_")[2]) in range(*arguments.seeds)]
     people, place = 2 * SAMPLE["European"], GROUPS.index("European")
 
     def told(regions: list[dict[str, np.ndarray]]) -> dict[str, object]:
@@ -329,6 +349,7 @@ def main() -> None:
     command.set_defaults(run=genomes)
     command = commands.add_parser("census", help="compare what evolved with what is published")
     command.add_argument("--strength", choices=STRENGTHS, required=True)
+    command.add_argument("--seeds", type=int, nargs=2, default=(0, 24), metavar=("FIRST", "END"))
     command.add_argument("--out", type=Path, required=True, help="the folder with the evolved regions")
     command.add_argument("--shape", type=Path, help="a file to add the relation of effect size and frequency to, instead of printing it")
     command.set_defaults(run=census)

@@ -15,6 +15,7 @@ from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import _block_side, _launch_blas, product as dense_product, row_kernel, workers_for
+from sv_pgs.looked_up_moves import LookedUpMoves, Moved
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool, grantable, to_host
 from sv_pgs.phase_timer import part
 from sv_pgs.progress import log
@@ -78,7 +79,7 @@ class CurvatureCorrection:
         form: Callable[[F64Array, float], tuple[F64Array, float]] | None = None,
         fixed_curvature: F64Array | None = None,
         relative_tolerance: float = 0.0,
-        start: functools._lru_cache_wrapper[_Start] | None = None,
+        start: functools._lru_cache_wrapper[_Start | LookedUpMoves] | None = None,
         coupling: CavityCoupling | None = None,
     ) -> None:
         self.start = start
@@ -207,10 +208,13 @@ def _whole_metric(metric: F64Array, density_size: int) -> F64Array:
     return 0.5 * (metric + metric.T)
 
 
-def _start_at(prior: ScaleMixturePrior, center: F64Array, cavity: Cavity, working_bytes: int) -> _Start:
-    """``_Start`` at z_k = ``center``."""
-    one = np.ones(1)
-    records, few_cavity, weights = _records(replace(prior, coefficient_map=center[:, None], anchor=None), one, cavity)
+def _start_at(prior: ScaleMixturePrior, center: F64Array, cavity: Cavity, working_bytes: int) -> _Start | LookedUpMoves:
+    """The fixed point z_k = ``center``: from the records' table where a plan with a scale design has one, else ``_Start``."""
+    one, there = np.ones(1), replace(prior, coefficient_map=center[:, None], anchor=None)
+    table = _looked_up(there, one, cavity) if prior.scale_size else None
+    if table is not None:
+        return LookedUpMoves(table, class_log_density(there, one), center[prior.density_size :])
+    records, few_cavity, weights = _records(there, one, cavity)
     kept, by_density = np.empty((weights.shape[0], 3)), np.empty((weights.shape[0], prior.grid_size))
     metric, scales = np.zeros((center.shape[0], center.shape[0])), slice(prior.density_size, center.shape[0])
     with device_scope(_DEVICE.get() if prior.scale_size else np):
@@ -369,12 +373,23 @@ def _response(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, 
         return _Response(0.0, np.zeros_like(coefficients), 0.0, np.zeros_like(coefficients))
     mapping = prior.coefficient_map
     response, by_response, first, by_first, rounding = anchor.quadratics(coefficients)
-    sums, gradients, metrics = _move_sums(prior, coefficients, mapping @ coefficients - anchor.center, cavity, working_bytes, anchor.start())
+    start, place = anchor.start(), mapping @ coefficients
+    moved = Moved(start, class_log_density(prior, coefficients), place[prior.density_size :], place - anchor.center) if isinstance(start, LookedUpMoves) else None
+    if moved is None:
+        assert isinstance(start, _Start)
+        sums, gradients, metrics = _move_sums(prior, coefficients, place - anchor.center, cavity, working_bytes, start)
+    else:
+        sums = moved.sums
     moves, ratio = _Moves(response, first, *(float(value) for value in sums)), anchor.correction.ratio
-    loss, slopes = _loss(moves, ratio, rounding), np.vstack([by_response, by_first, gradients @ mapping])
+    loss = _loss(moves, ratio, rounding)
+    wanted = np.stack([loss.slopes, loss.share_slopes])
+    if moved is None:
+        by_sums, metric = wanted[:, 2:] @ gradients, np.tensordot(loss.metrics, metrics, axes=1)
+    else:
+        by_sums, metric = moved.gradients(wanted[:, 2:]), moved.place.metric(*loss.metrics)
+    gradient, share_gradient = wanted[:, :2] @ np.vstack([by_response, by_first]) + by_sums @ mapping
     return _Response(
-        float(loss.value), loss.slopes @ slopes, float(loss.share) * anchor.matrix + mapping.T @ np.tensordot(loss.metrics, metrics, axes=1) @ mapping,
-        loss.share_slopes @ slopes, moves, rounding, float(loss.open),
+        float(loss.value), gradient, float(loss.share) * anchor.matrix + mapping.T @ metric @ mapping, share_gradient, moves, rounding, float(loss.open),
     )
 
 

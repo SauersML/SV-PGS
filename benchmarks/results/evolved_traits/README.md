@@ -49,6 +49,12 @@ So one power is too simple for small variants at `middle` and `strong`: up to a 
 beyond it fast. SVs fall more steeply than small variants at `middle` (by .38, error .10) and at `strong` (by .47, error .21). That rests on 72 to
 187 causal SVs a strength; about their curvature it says nothing.
 
+**Part of this is built in.** A place's squared effect on a trait grows in proportion to what losing it costs. Where selection decides, the variance per allele
+then falls about as 1 / h. In people it falls more slowly: above a frequency of 5% the power is -.35 (.02) (Schoech et al. 2019), and by the classes of `shape.tsv`
+it is about -.9 to -1.2 here. So common variants have too small effects in these regions. In a further set, `root`, the squared effect grows with
+the square root of the cost, and nothing else differs from `middle`. If the simulation is right, its relation should then be close to
+(h + t)^-a with a near .5 and t near .012, which Schoech's paper has; only the first of these is put in. This was written before any of its regions existed.
+
 ### Predicted before it was measured
 
 `benchmarks/evolved_law.py`, at the tag `experiment/evolved_traits/9bb1103e`, calculates these numbers without the simulation, from the history, the
@@ -217,7 +223,14 @@ There are two faults. Where many variants act, most traits lose a little. And a 
 worst, learned and true: `strong` 7 `few` .003 and .368, `strong` 1 `some` .020 and .309, `strong` 18 `few` .010 and .292, `weak` 14 `many` .307 and .578, `middle` 14 `few`
 .000 and .264, `middle` 9 `some` .046 and .293. In five of the six the score found next to nothing.
 
-`python -m benchmarks.evolved_traits law_cohort` writes a region as a cohort of `benchmarks/law_test.py`, with the people and the trait values of these fits.
+**Fits that find next to nothing** make 40% of the loss: in 14 of the 261 traits where the true relation reaches an r2 above .05, the learned prior stays below a quarter of
+that. In three of them the same fit succeeds as soon as the structural variants, 1% of the records, are left out: `strong` 1 `some` .020 with them and .291
+without, `harsh` 43 `some` .002 and .164, `harsh` 27 `some` .000 and .163. A fit without them is the same model with their effects at zero, so a good
+place is there. Whether the search misses it or the evidence rates it lower isn't known yet. Those 14 aside, the mean loss is .015: .000 for `few`, .013 for `some` and
+.030 for `many`.
+
+The workflow `evolved-traits.yml` fits 29 of these traits with any two commits and prints them side by side. Twelve weren't taken for a failure, and those
+decide; the other 17 were, so a gain there alone proves little. `python -m benchmarks.evolved_traits law_cohort` writes a region as a cohort of `benchmarks/law_test.py`, with the people and the trait values of these fits.
 
 ## The test set on six versions
 

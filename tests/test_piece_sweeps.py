@@ -503,3 +503,31 @@ def test_blocks_out_of_place_are_refused() -> None:
         sweeps.end()
     with pytest.raises(ValueError, match="the same pieces"):
         sweeps_of(problem, [part_of(problem, 0, pieces) for pieces in (Pieces(problem["member_blocks"]), Pieces([np.arange(246)]))])
+
+
+def test_members_that_a_look_leaves_out_hide_no_way_down() -> None:
+    """They change how the objective curves by no more than the tolerance, in any direction of the wide laws. The first problem is one by hand: A alone is wide and
+    correlates with B only, and there is a way down only because C pulls at B."""
+    rng, tolerance, left_out = np.random.default_rng(3), 0.5 / 64, 0
+    problems = [(np.array([[1.0, 0.7, 0.0], [0.7, 1.0, 0.7], [0.0, 0.7, 1.0]]), np.array([1.3, 0.95, 0.95]))]
+    for _problem in range(50):
+        columns = rng.normal(size=(400, 40))
+        for column in range(1, columns.shape[1]):
+            columns[:, column] = 0.9 * columns[:, column - 1] + np.sqrt(1.0 - 0.9**2) * columns[:, column]
+        amplitudes = rng.uniform(0.0, 0.97, columns.shape[1])
+        amplitudes[rng.choice(columns.shape[1], 2, replace=False)] = rng.uniform(1.05, 1.4, 2)
+        problems.append((np.corrcoef(columns, rowvar=False), amplitudes * rng.choice([-1.0, 1.0], columns.shape[1])))
+    for number, (correlations, amplitudes) in enumerate(problems):
+        table = np.rint(correlations / piece_sweeps._UNIT).astype(np.int16)
+        form = piece_sweeps._UNIT * table * np.outer(amplitudes, amplitudes)
+        np.fill_diagonal(form, 1.0)
+        wide = np.abs(amplitudes) > 1.0
+        chosen, rest = np.flatnonzero(wide), np.flatnonzero(~wide)
+        led, _follow, own, _left = piece_sweeps._led(table, amplitudes, chosen, rest, np.zeros(amplitudes.shape[0]), tolerance)
+        true = form[np.ix_(chosen, chosen)] - form[np.ix_(chosen, rest)] @ np.linalg.solve(form[np.ix_(rest, rest)], form[np.ix_(rest, chosen)])
+        hidden = np.linalg.eigvalsh(own - true)
+        assert -1e-10 <= hidden[0] and hidden[-1] <= 2.0 * tolerance + 1e-10
+        left_out += rest.size - led.size
+        if number == 0:
+            assert true[0, 0] < -0.2 and own[0, 0] < -0.2
+    assert left_out > 0
