@@ -143,8 +143,8 @@ the arms, since the difference of such a pair is no test of SVs. Each job's mark
 **Failures.** `--follow` submits a failed job again only where the next one can go on from the mirror: after preemptions, after an
 attempt's time cap if the attempt saved something new, and once each after a VM that stopped answering, a GPU that could not be
 reached, or a download from the mirror or a push that failed (`RESUBMITTED`). An error of the code itself, running out of memory among them, is never
-tried again. The mirror holds a fit's Stage 0 and its finished models, not a model under way, so a model that needs more than
-`max_run_hours` never finishes.
+tried again. The mirror holds a fit's Stage 0, its finished models and what the models under way go on from (`sv_pgs/fit_journal.py`), so a
+job that is stopped costs the minutes since that was last written, and a model may take longer than `max_run_hours`.
 
 **Stopping.** `follow.sh stop ROUND`, or an object `follow/STOP` under the round's staging. Every action is in `follow/follow.log`
 there. Two followers of one round never submit a job for the same failure.

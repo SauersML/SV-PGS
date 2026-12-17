@@ -823,6 +823,10 @@ class PieceSweeps:
         """Each of ``models``' residual W^1/2 (z - X m - C g) after the last sweep, [M, n]."""
         return self._models.residuals[models].copy()  # the next sweep's end writes to its own
 
+    def standing(self, models: slice) -> dict[str, np.ndarray]:
+        """What of ``models``' ``Part`` the sweeps so far have made: with it they go on elsewhere to the bit."""
+        return {name: getattr(self._models, name)[models] for name in ("held", "residuals", "together")}
+
     def moments(self, models: slice = slice(None)) -> dict[str, np.ndarray]:
         """Each of ``MOMENTS`` of ``models`` after the last sweep, [members, M]."""
         found, held = {}, self._models.held[models]

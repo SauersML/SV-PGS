@@ -18,6 +18,7 @@ once, and nothing that is fitted.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import gc
 import threading
@@ -35,8 +36,10 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs import THREADS_STARTED_TOO_EARLY
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.fit_journal import OtherCourse, keeping, once
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
-from sv_pgs.saved_fit import FittedPeople, ModelFit, load_fit, prior_schema_digest, save_fit
+from sv_pgs.saved_fit import FittedPeople, ModelFit, prior_schema_digest
+from sv_pgs.saved_values import read, write
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel
 from sv_pgs.compute_budget import LIBRARIES_BYTES, ComputeBudget
@@ -66,7 +69,7 @@ from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
-from sv_pgs.units import Unit, clean, discard, facts
+from sv_pgs.units import Unit, clean, discard, empty, facts
 from sv_pgs.warm_seeds import Seed, start_components
 from sv_pgs.wide_sweeps import codes_bytes
 
@@ -438,7 +441,7 @@ def _fit_group(
       the trait, the same for both arms of a comparison), then the ridge start and that many orders (``full_data_fit._mode_mixture``).
     - ``units``: the folder, by default one in ``work_dir``, of Stage 0
       (``sv_pgs.units``), read again where its facts are the same. A ``store_key`` of None makes it this call's alone. A fit
-      stopped while it learns its prior or searches its modes starts both again, so it is the fit it would have been.
+      that was stopped goes on from its journal there (``fit_journal``), so it is the fit it would have been.
 
     Everything up to the finished models takes each model's covariates in the basis that its own people give (``shared_covariates``): their products are then
     right to the last digits, whatever the covariates' units and however little one varies."""
@@ -642,11 +645,11 @@ def _fit_group(
             if np.ptp(values) == 0.0:
                 continue
             measure = measure + centre * values
-            shift = learned_shift(
+            shift = once("learned shift", lambda: learned_shift(
                 gaussian=gaussian, statistics=view, offsets=measure, column=values, spread=spread, start_noise=float(start_noise[column]), highest=highest,
                 draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=own_sites,
                 group=(statistics, own.in_group),
-            )
+            ))
             measure = measure + shift * values
             log(f"stage2 wiring: {label}: an effect's log prior variance starts with {centre + shift:.3f} times {name}")
         measure = measure - measure.max()
@@ -694,14 +697,25 @@ def _fit_group(
             prior, fit = moved, refit
 
     for column in set(range(count)) - set(lacking):
-        results[genetic[column]] = load_fit(kept[genetic[column]].place)
+        results[genetic[column]] = read(kept[genetic[column]].place)
 
     def fit_one(column: int, seat: DualTileSource) -> None:
         model = genetic[column]
-        # What a fit that ran out of memory held can be in cycles.
-        gc.collect()
+        journal = units / "underway" / str(int(models[model]))
+
+        def journaled() -> ModelFit:
+            # What a fit that ran out of memory held can be in cycles.
+            gc.collect()
+            with keeping(journal, kept[model].facts) if kept else contextlib.nullcontext():
+                return fitted(column, seat)
+
         try:
-            results[model] = fitted(column, seat)
+            try:
+                results[model] = journaled()
+            except OtherCourse as error:
+                log(f"stage2 wiring: model {int(models[model])} begins again: {error}")
+                empty(journal)
+                results[model] = journaled()
         except TooLittleMemory:
             raise
         except _NO_FIT as error:
@@ -715,6 +729,7 @@ def _fit_group(
                 records.pop(kind, None)
         if kept:
             results[model] = _keep(kept[model], results[model])
+            empty(journal)
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
     for together in rounds:
@@ -727,8 +742,8 @@ def _fit_group(
 def _keep(unit: Unit, fit: ModelFit) -> ModelFit:
     """``fit``, kept in ``unit``: from then on its arrays are those of the file."""
     with unit.make() as folder:
-        save_fit(folder, fit)
-    return load_fit(unit.place)
+        write(folder, fit)
+    return read(unit.place)
 
 
 def held_out(targets: F64Array, training: BoolArray) -> BoolArray:
@@ -832,7 +847,7 @@ def fit_models(
         kept = [Unit(restart / "models" / str(int(model)), identity) for model in group]
         missing = [unit for unit in kept if unit.record() is None]
         if not missing:
-            group_fits = [load_fit(unit.place) for unit in kept]
+            group_fits = [read(unit.place) for unit in kept]
             log(f"stage2 wiring: resumed completed models {label}")
         elif all(unit.record() is not None for unit, wanted in zip(kept, now[group]) if wanted):
             log(f"stage2 wiring: the missing ones of models {label} are left to a later fit")

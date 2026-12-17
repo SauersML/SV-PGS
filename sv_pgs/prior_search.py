@@ -20,6 +20,7 @@ import numpy as np
 from scipy.linalg import solve_triangular
 
 from sv_pgs._typing import F64Array
+from sv_pgs.fit_journal import once, pause, recorded
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.phase_timer import part
 from sv_pgs.prior_curvature import CavityCoupling, CavityCurvature, CurvatureCorrection, NoResponse, _anchored, _response, curvature_correction
@@ -478,6 +479,7 @@ def _searched_step(
     )
 
 
+@recorded
 def hyper_step(
     prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float,
     held_edges: frozenset[int] = frozenset(),
@@ -550,6 +552,7 @@ def _checked_hyper_step(
     a local recursive ``checked`` captured itself, its anchored view and correction, keeping the derivatives and
     posterior's device arrays alive until cyclic GC even after the outer loop replaced the step."""
 
+    @recorded
     def tighten(budget: float) -> HyperStep | None:
         """This step with its stationarity bound tightened to ``budget`` at its final weights; None where the
         check then finds a better side or no finite bound (the search, not the bound, is what is left there)."""
@@ -576,6 +579,7 @@ def _checked_hyper_step(
             final_allowed, log_smoothing, tried,
         )
 
+    @recorded
     def resolve(budget: float, tightened: CurvatureCorrection) -> HyperStep | None:
         """This step with V at its returned weights certified to ``budget`` with C from ``tightened``: x
         re-maximized to the inner tolerance that budget asks (the determinant's first-order move under x's remaining
@@ -648,6 +652,12 @@ class FixedPoint:
     rise: Callable[[MixtureHyperparameters], float] | None = None
     # How the effects' moves act together (``CavityCoupling``). None where they don't: independent effects.
     coupling: CavityCoupling | None = None
+
+
+@recorded
+def _moves(start: FixedPoint, end: FixedPoint) -> F64Array:
+    """How far q's mean goes from one fixed point to the other, in the first one's posterior metric: one move per model scored by itself."""
+    return np.atleast_1d(np.asarray(start.precision_norm(end.mean - start.mean), dtype=np.float64))
 
 
 FixedPoints = Callable[[Sequence[MixtureHyperparameters]], Sequence["FixedPoint | None"]]
@@ -738,6 +748,7 @@ class _NewtonB:
     rounding: float = 0.0
 
 
+@recorded
 def _penalized_gradient(prior: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> F64Array:
     """The fixed-cavity gradient of the penalized objective in x: at a fixed point, the evidence's."""
     objective = _data_objective(prior, coefficients, cavity, working_bytes, hessian_too=False)
@@ -980,6 +991,7 @@ class _State:
     at_resolution: bool = False
 
 
+@recorded
 @part("evidence")
 def _outer_state(
     prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, point: FixedPoint, correction: CurvatureCorrection, working_bytes: int, tolerance: float
@@ -1370,6 +1382,7 @@ def fit_hyperparameters(
         state = _outer_state(prior, trial, point, correction, working_bytes, tolerance)
         if state is not None and not (np.isfinite(state.value) and np.isfinite(state.error)):
             state = None
+        pause()
         return correction, state
 
     try:
@@ -1942,7 +1955,8 @@ def fit_hyperparameters(
         for model, entry in enumerate(pending):
             if entry is not None and entry.newton is None:
                 pending[model] = placed(model, entry)
-        trials = [hyperparameters[model] if entry is None else entry.hyperparameters for model, entry in enumerate(pending)]
+        # As they were asked for before a stop: another processor's last digits would belong to other fixed points.
+        trials = once("trials", lambda: [hyperparameters[model] if entry is None else entry.hyperparameters for model, entry in enumerate(pending)])
         warm_from_states()
         trial_points = list(fixed_points(trials))
         for model, entry in enumerate(pending):
@@ -1995,8 +2009,7 @@ def fit_hyperparameters(
                 state = states[model]
                 assert state is not None and entry.step is not None
                 if trial_point is not None and entry.certifying and entry.fraction == 1.0:
-                    current = points[model]
-                    moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
+                    moves = _moves(points[model], trial_point)
                     allowed = np.full(moves.shape[0], 2.0 * tolerance)
                     # Reported as the most-used share of a block's budget, in that block's units.
                     with np.errstate(divide="ignore", invalid="ignore"):
@@ -2063,8 +2076,7 @@ def fit_hyperparameters(
                             # followed by a polish: from a state whose step predicted no gain, bench-real's refused
                             # trials (realized 1e-7 against a resolution of 0.004) polished x along B + S's negative
                             # curvature for hours [real, bench-finish loso runs, c4d92b29].
-                            current = points[model]
-                            moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
+                            moves = _moves(points[model], trial_point)
                             allowed = np.full(moves.shape[0], 2.0 * tolerance)
                             if bool(np.all(moves <= allowed)):
                                 worst = int(np.argmax(np.where(allowed > 0.0, moves / allowed, np.where(moves > 0.0, np.inf, 0.0))))
@@ -2094,8 +2106,7 @@ def fit_hyperparameters(
                             # its trial moves q's mean within the certificate's budget. A promise beyond stays open: from a
                             # place without effects, where V is flat, a plan promised 88 nats, half its step gained nothing,
                             # and a fit certified there missed a record that explains a fifth of the trait.
-                            current = points[model]
-                            moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
+                            moves = _moves(points[model], trial_point)
                             allowed = np.full(moves.shape[0], 2.0 * tolerance)
                             if bool(np.all(moves <= allowed)):
                                 worst = int(np.argmax(np.where(allowed > 0.0, moves / allowed, 0.0)))
@@ -2287,8 +2298,7 @@ def fit_hyperparameters(
                 accepted = not left
             if accepted:
                 if previous_state is None and trial_state is None and last_steps[model] is not None:
-                    current = points[model]
-                    moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
+                    moves = _moves(points[model], trial_point)
                     if bool(np.all(moves <= 2.0 * tolerance)):
                         # Outside every basin at both ends (no certified V at x or at the trial) with the fixed point
                         # unmoved at the certificate's own resolution: the data do not see this move of x, and nothing

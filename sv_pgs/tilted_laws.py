@@ -35,6 +35,7 @@ from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.condensed_records import condense
+from sv_pgs.fit_journal import recorded
 from sv_pgs.host_kernels import row_kernel
 from sv_pgs.looked_up_records import LookedUpRecords
 from sv_pgs.memory_broker import grantable, piece_rows
@@ -59,8 +60,11 @@ it stands, uncertified (``PlanTooLong``)."""
 
 @dataclass(frozen=True)
 class Cavity:
+    """Every record's cavity. ``home``: the scale coefficients that its fixed point was solved at."""
+
     precision: F64Array
     shift: F64Array
+    home: F64Array | None = None
 
 
 @dataclass(frozen=True)
@@ -459,7 +463,7 @@ def _looked_up(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity)
     """The records at ``cavity`` in a table (``looked_up_records``), each one's log Z within ``_LOOKED_UP`` nats at every x. None where every
     record is visited by itself: on a device, outside a plan, which alone asks often enough to pay for a table, and where the table has
     as many points as there are records, for a point costs what a record does. Settled once for a plan and held in the open cache: the views
-    of one prior share their arrays, and every fixed point has a cavity of its own."""
+    of one prior share their arrays, and every fixed point has a cavity of its own, about whose home the table is laid out."""
     cache = _STEP_CACHE.get()
     if cache is None or (prior.scale_size and _DEVICE.get() is not np):
         return None
@@ -469,9 +473,10 @@ def _looked_up(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity)
         cache.pop("looked up", None)
         table, precision = None, cavity.precision
         if np.any(precision > 0.0) and np.all((precision > 0.0) | ((precision == 0.0) & (cavity.shift == 0.0))):
-            theta = _density_and_scale(prior, coefficients)[1]
+            theta = _density_and_scale(prior, coefficients)[1] if cavity.home is None else cavity.home
             table = LookedUpRecords(
-                prior.class_rows, log_scale(prior, coefficients), prior.scale_design, theta, prior.log_variance_grid, precision, cavity.shift, _LOOKED_UP,
+                prior.class_rows, prior.log_variance_offset + prior.scale_design @ theta, prior.scale_design, theta, prior.log_variance_grid, precision,
+                cavity.shift, _LOOKED_UP,
             )
             if table.points(theta) >= prior.variant_count:
                 table = None
@@ -771,6 +776,7 @@ def _spend_pass() -> None:
             log(f"eb plan: {PLAN_PASSES - left[0]:,} of at most {PLAN_PASSES:,} passes over the records")
 
 
+@recorded
 def _data_objective(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, array_module: ModuleType | None = None, hessian_too: bool = True
 ) -> _Objective:
