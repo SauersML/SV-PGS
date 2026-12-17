@@ -60,23 +60,10 @@ x rows) numbers, never its rows x K draws."""
 
 @dataclass(frozen=True)
 class Provenance:
-    """What produced a model: the exact code, the exact store, its variant layout, the exact training cohort, the
-    exact problem each model was fitted on, and the prior schema its hyperparameters are written on.
-
-    ``code_digest`` is the SHA-256 of the ``sv_pgs`` sources, ``store_digest`` that of the training store's
-    complete contents, ``sites_digest`` that of its versioned allele identities and transformations (the layout the
-    scoring models' store rows index; any store scored with the model must have the same one),
-    ``cohort_digest`` that of the training research IDs, and ``offset_digest`` that of the records' log reliabilities
-    the prior was given (``offset_digest(None)`` when it read the store's own ``quality`` column).
-
-    ``cohort_digest`` sorts, because the same people in any order are the same cohort and draw the same seed
-    (``fit_model.cohort_seed``); it therefore says nothing about which store column each person was read from, nor
-    about any model's own training set. ``problem_digest`` says both: the ordered (research ID, store column) pairs,
-    and every model's name, trait type, covariate columns, training mask, training targets and covariate values.
-    ``prior_digest`` identifies each model's prior schema, the lattice, variant classes and record offsets its
-    hyperparameters are written on, without which the saved coefficients name no density. Digests only, no
-    identifiers.
-    """
+    """SHA-256 digests of what produced a model, no identifiers: the ``sv_pgs`` sources, the store's contents, its allele
+    identities and transformations (``sites_digest``: any store scored with the model must have the same), the training cohort in
+    any order (``fit_model.cohort_seed``), the whole problem in its own order (``problem_digest``), the records' log
+    reliabilities (``offset_digest``), and each model's prior schema, without which its saved coefficients name no density."""
 
     code_digest: str
     store_digest: str
@@ -135,13 +122,9 @@ def problem_digest(
     draw_count: int,
     seed: int,
 ) -> str:
-    """SHA-256 of the whole fitting problem beyond the code, the store and the store's layout.
-
-    Cohort row i's own (research ID, store column) pair, in row order, so a cohort permuted or bound to other store
-    columns is a different problem even though ``cohort_digest`` is the same. Then every model's name, trait type,
-    covariate columns, training mask and training targets, and the covariate values. Non-training targets are zeroed
-    first, exactly as ``fit_model.fit`` passes them, because no model reads its own.
-    """
+    """SHA-256 of the fitting problem beyond the code and the store: each cohort row's (research ID, store column) in row order,
+    the covariate values, and every model's name, trait type, covariate columns, training mask and targets, the ones outside its
+    training set zeroed as ``fit_model.fit`` passes them."""
     mask = np.asarray(training, dtype=bool)
     return named_digest(
         {
@@ -161,15 +144,10 @@ def problem_digest(
 
 @dataclass(frozen=True)
 class FittedModel:
-    """One fitted model per (trait, fold) training set, in ``model_names`` order.
-
-    ``covariate_names`` are the union of every model's covariates, and ``covariate_columns`` [models, covariates] the
-    ones each model adjusted for (with the intercept, always); a model's alpha is exactly 0 on the others.
-    ``certificate`` holds every per-model term of the fit's certificate as an array with one leading entry per model,
-    ``fit_counts`` its whole-fit counts, and ``refusals`` the reasons the fit refused trial steps (and the reason a
-    model is the null genetic model), across all models; ``noise_variance`` is each quantitative model's residual
-    variance, used in its predictive variance. A model with no genetic column has no store row in its ``scoring``.
-    """
+    """One fitted model per (trait, fold) training set, in ``model_names`` order. ``covariate_columns`` [models, covariates] says
+    which of ``covariate_names`` each adjusted for; alpha is exactly 0 on the others. ``certificate`` holds the certificate's terms
+    as arrays over the models, ``refusals`` why trial steps were refused or a model is the null genetic one. ``noise_variance``
+    enters a quantitative model's predictive variance."""
 
     model_names: tuple[str, ...]
     covariate_names: tuple[str, ...]
@@ -189,9 +167,7 @@ class FittedModel:
         if len(self.scoring) != model_count or len(self.hyperparameters) != model_count:
             raise ValueError("scoring and hyperparameters need one entry per model.")
         noise = np.asarray(self.noise_variance)
-        # 0 is admissible and is an estimate, never a floor: a model whose covariates explain its training targets
-        # exactly has no residual variance, and its predictive variance is 0 with it (``stage2_wiring``'s null
-        # genetic model). A negative variance is not an estimate of anything.
+        # 0 is an estimate, not a floor: covariates can explain a model's training targets exactly.
         if noise.shape != (model_count,) or noise.dtype != np.float64 or not np.all(np.isfinite(noise)) or np.any(noise < 0.0):
             raise ValueError("noise_variance must be a finite non-negative float64 with one entry per model.")
         columns = np.asarray(self.covariate_columns)
@@ -222,7 +198,7 @@ class FittedModel:
 
     @property
     def failed(self) -> dict[str, str]:
-        """The models without a fit, each with the reason. Such a model is its covariates alone and is never scored."""
+        """The models without a fit, each with the reason. Such a model has no effects and is never scored."""
         return {name: reason for name, reason in zip(self.model_names, failures(self.refusals, len(self.model_names))) if reason}
 
     def warn_endings(self) -> None:
@@ -231,7 +207,7 @@ class FittedModel:
         failed = self.failed
         for index, converged in enumerate(self.converged):
             if self.model_names[index] in failed:
-                LOGGER.error("%s FAILED: it has no genetic effects, only its covariates, and is never scored; %s", self.model_names[index], failed[self.model_names[index]])
+                LOGGER.error("%s FAILED: it has no effects and is never scored; %s", self.model_names[index], failed[self.model_names[index]])
                 continue
             own, notes = f"model {index}: ", ending_notes(self.certificate, index)
             if not converged:
@@ -268,15 +244,9 @@ def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
 
 
 def model_part(model: FittedModel, name: str, kept_records: BoolArray, part_name: str) -> FittedModel:
-    """Model ``name`` of ``model`` restricted to the store records ``kept_records`` marks (one entry per store record),
-    as a fitted model of its own named ``part_name``.
-
-    The part keeps the model's posterior means, scales, coefficients and draw law (``ProductMixtureDraws.subset``, which draws for
-    each kept record the numbers the whole law draws for it) on the kept records, and its covariates, noise variance,
-    hyperparameters, certificate terms and refusals (``model_subset``) and the provenance unchanged. A genetic score is a
-    sum over its records (``fast_scoring``), so the part's genetic score is exactly the share of ``name``'s that the kept
-    records carry, and ``predict_models`` scores both from the same read of the store.
-    """
+    """Model ``name`` of ``model`` on the store records that ``kept_records`` marks, as a model of its own named ``part_name``:
+    the same effects and draws there, and all else unchanged. A genetic score is a sum over its records, so the part's is
+    exactly the share of ``name``'s that these records carry."""
     single = model_subset(model, [name])
     (scoring,) = single.scoring
     kept = np.asarray(kept_records, dtype=bool)[scoring.store_rows]
@@ -350,10 +320,8 @@ def save_model(path: str | Path, model: FittedModel) -> None:
 
 
 def _arrays_sha256(path: Path) -> str:
-    """The SHA-256 of every byte of a model's arrays.npz, the checksum ``save_model`` writes and ``load_model`` checks:
-    a content checksum, the same wherever the file is read. Not ``content_identity.file_digest``, which is a cache
-    identity: under a mounted bucket (``content_identity.GCS_MOUNTS``) it is the object's generation, size and CRC32C,
-    which no checksum written on a local disk equals."""
+    """The SHA-256 of arrays.npz, which ``save_model`` writes and ``load_model`` checks. ``content_identity.file_digest`` cannot
+    serve: under a mounted bucket it is the object's generation, size and CRC32C."""
     with open(path, "rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
@@ -420,14 +388,10 @@ class MeanScores:
 
 @dataclass(frozen=True)
 class Prediction:
-    """Predictions [samples, models] for the scored samples.
-
-    ``genetic`` holds the posterior-mean genetic scores and their K-draw variances under each model's draw law
-    (``fast_scoring``: the fitted approximation's spread, not the exact posterior's);
-    ``linear_predictor`` adds the intercept and covariate effects. ``predictive_mean`` is the linear predictor for a
-    quantitative trait and P(y = 1) for a binary one; ``predictive_variance`` is the joint linear-predictor variance plus the noise
-    variance for a quantitative trait and p(1 - p) for a binary one.
-    """
+    """Predictions [samples, models]. ``genetic`` holds the posterior-mean scores and their variances over K draws of the
+    fitted law (``fast_scoring``); ``linear_predictor`` adds the intercept and the covariates. ``predictive_mean`` is that for a
+    quantitative trait and P(y = 1) for a binary one, ``predictive_variance`` the predictor's variance plus the noise's, or
+    p (1 - p)."""
 
     genetic: GeneticScores
     linear_predictor: F64Array
@@ -576,7 +540,7 @@ def write_effects(model_path: str | Path, store_path: str | Path, people_path: s
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
     """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
-    any order; write an NPZ of ``model_names``, whether each model ``converged``, how many of its ``penalty_weights`` were
+    any order; write an NPZ of ``model_names``, those whose fit did not fail, whether each model ``converged``, how many of its ``penalty_weights`` were
     ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the order given. An
     existing output is never overwritten."""
     output = Path(output_path)
@@ -584,6 +548,8 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
     model.warn_endings()
+    if 0 < len(model.failed) < len(model.model_names):
+        model = model_subset(model, [name for name in model.model_names if name not in model.failed])
     people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
     if model.covariate_names and "covariate_names" not in people:
         raise InputError(

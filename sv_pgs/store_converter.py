@@ -33,10 +33,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from cyvcf2 import VCF
-import numba
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray, U8Array
+from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
     DEFAULT_INNER_CHUNK_ROWS,
@@ -138,7 +138,7 @@ def background_milli(kept_paths: NDArray, carrying_paths: NDArray) -> I64Array:
     return np.floor(np.column_stack([1000.0 * background, 2000.0 * background]) + 0.5).astype(np.int64)
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _remove_background(milli, single, double):
     """Zero one record's dosages at its backgrounds, in place; how many, and how many stay nonzero below one stored code
     step (1/127 of a dosage, the least the store resolves)."""
@@ -477,7 +477,7 @@ def _gate(condition: bool, path: Path, record: int, detail: str) -> None:
         raise ValueError(f"{path} record {record}: {detail}")
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _round_dosages(dosage, milli):
     """DS [samples, 1] in thousandths into ``milli``; how many samples have none, and how many one outside [0, 2]."""
     missing = outside = 0
@@ -492,7 +492,7 @@ def _round_dosages(dosage, milli):
     return missing, outside
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _probability_gaps(milli, probabilities):
     """The largest |GP0 + GP1 + GP2 - 1| and |DS - GP1 - 2 GP2| over the samples, in thousandths (nan where a GP is
     missing), and whether every DS and GP is written to 2 decimals."""
@@ -572,7 +572,7 @@ def _called_dosage_milli(record: Any, path: Path, row: int) -> NDArray:
     return _MILLI_OF_GT_TYPE[record.gt_types]
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _encode_record(milli, code_of_milli, groups, codes, sums, counts):
     """Write one record's codes, add its called dosages to its groups' ``sums`` and ``counts``, and return the lowest and
     highest of them (lowest above highest where none is called)."""

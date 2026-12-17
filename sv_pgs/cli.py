@@ -13,6 +13,7 @@ from sv_pgs.artifact import write_effects, write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.data import InputError
 from sv_pgs.fit_model import write_model
+from sv_pgs.function_annotations import TABLES, annotate_store
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -44,6 +45,21 @@ def build_parser() -> argparse.ArgumentParser:
     effects_parser.add_argument("store", help="Dosage store directory with the model's variant layout.")
     effects_parser.add_argument("people", help="NPZ with sample_indices [n], the people the variance is taken over, and for yes/no traits their prevalence [models].")
     effects_parser.add_argument("output", help="Output table; never overwritten.")
+
+    annotate_parser = subparsers.add_parser(
+        "annotate",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        help="Add to a store what each variant does to genes, conserved sequence and regulatory elements.",
+        description=(
+            "Add to a store what each variant does to genes, conserved sequence and regulatory elements, for the prior to learn from.\n"
+            "The folder TABLES must hold these files, as they are at their addresses (genome build hg38):\n\n"
+            + "\n".join(f"  {table.address}\n      {table.version}; {table.terms}" for table in TABLES.values())
+        ),
+    )
+    annotate_parser.add_argument("store", type=Path, help="Dosage store directory; the annotations are written into it.")
+    annotate_parser.add_argument("sites", type=Path, help="VCF with the store's records in the store's order, one ALT allele each; genotypes aren't read.")
+    annotate_parser.add_argument("tables", type=Path, help="Folder with the public tables listed above.")
+    annotate_parser.add_argument("genes", type=Path, help="Output, a gzipped table with a line for each record and gene whose coding sequence it changes.")
 
     subparsers.add_parser("version", help="Print sv-pgs package version and git commit sha.")
     return parser
@@ -81,13 +97,16 @@ def _main_impl(argv: list[str] | None = None) -> int:
         print(f"sv-pgs {pkg_ver} commit {git_sha}")
         return 0
 
-    if args.command in ("fit", "score", "effects"):
+    if args.command in ("fit", "score", "annotate", "effects"):
         try:
-            if args.command == "fit":
+            if args.command == "annotate":
+                annotate_store(args.store, args.sites, args.tables, args.genes)
+                print("genes\t" + str(args.genes))
+            elif args.command == "fit":
                 failed = write_model(args.store, args.cohort, args.model, detect_compute_budget())
                 print("model\t" + str(args.model))
                 for name, reason in failed.items():
-                    sys.stderr.write(f"sv-pgs fit: {name} FAILED, its model has no genetic effects: {reason}\n")
+                    sys.stderr.write(f"sv-pgs fit: {name} FAILED, its model has no effects: {reason}\n")
                 return FAILED_FITS if failed else 0
             elif args.command == "effects":
                 write_effects(args.model, args.store, args.people, args.output, detect_compute_budget())
