@@ -150,9 +150,6 @@ def test_raw_single_half_ranges_inside_a_shard_are_zero_copy_views(tmp_path: Pat
         assert not view.flags.writeable and not view.flags.owndata and view.flags.c_contiguous
         assert np.array_equal(view, half_codes[10:100])
         assert store.read_codes(100, 200).flags.owndata
-        views = [block for _, _, block in store.iter_codes([(0, 64), (64, 128), (120, 140)], None, cpu_budget())]
-        assert [block.flags.writeable for block in views[:2]] == [False, False]
-        assert np.array_equal(views[1], half_codes[64:128])
     with DosageStore.open(tmp_path / "zstd", half_indices=[1]) as store:
         assert store.read_codes(10, 100).flags.owndata
         assert np.array_equal(store.read_codes(10, 100), half_codes[10:100])

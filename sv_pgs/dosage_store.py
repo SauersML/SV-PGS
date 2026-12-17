@@ -24,8 +24,7 @@ Two inner-chunk codec chains exist, and each array's ``zarr.json`` says which on
 - ``[bytes, zstd(3), crc32c]``, the bucket store.  Each 64-record chunk is an independent zstd
   frame whose crc32c is verified whenever it is decoded.
 - ``[bytes]``, the local NVMe/RAM cache.  A shard's records are one contiguous byte range, so a
-  range inside a shard is a zero-copy view of the page cache.  Any range can also be read with
-  ``preadv`` straight into a caller buffer, such as pinned host memory for GPU staging.
+  range inside a shard is a zero-copy view of the page cache.
 
 The shard index is crc32c-checked in every chain.  Variant metadata is columnar; no Python
 object is built per variant.
@@ -51,82 +50,10 @@ import numpy as np
 import zstandard
 
 from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
-from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
+from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import VariantClass
-from sv_pgs.memory_broker import HOST, PINNED, broker_for, current_broker
+from sv_pgs.memory_broker import HOST, broker_for
 from sv_pgs.sample_ids import ResearchId, SequencingId
-
-
-class _PinnedBufferPool:
-    """Process-wide pool of pinned host buffers for the store's CUDA staging ring.
-
-    Pinning (``cudaHostAlloc``) locks pages and updates the IOMMU, which is slow for large
-    buffers, so released buffers are kept and the smallest one that fits is reused. A buffer in
-    use is covered by its caller's mandatory lease (``memory_broker``); a released one is kept
-    only as a cache lease on the current ledger's pinned pool, from what that pool has left, and
-    is freed (its pages unpinned) when the ledger evicts it for a mandatory lease or has no room
-    for it. The lock is not held across a fresh allocation, so pool hits never wait behind one.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._available: list[tuple[int, Any]] = []
-        self._in_flight: dict[int, tuple[int, Any]] = {}
-        self._idle_leases: dict[int, Any] = {}
-
-    def acquire(self, cupy: Any, byte_count: int) -> tuple[Any, U8Array]:
-        """A pinned buffer of at least ``byte_count`` bytes and a uint8 view of its first ``byte_count``."""
-        reused = None
-        with self._lock:
-            fitting = [position for position, (size, _) in enumerate(self._available) if size >= byte_count]
-            if fitting:
-                size, reused = self._available.pop(min(fitting, key=lambda position: self._available[position][0]))
-                self._in_flight[id(reused)] = (size, reused)
-                idle = self._idle_leases.pop(id(reused), None)
-        if reused is not None:
-            if idle is not None:
-                # Reused: the caller's own lease covers it from here (released outside the pool's lock, the ledger's
-                # evictions taking the ledger's lock first).
-                idle.release()
-            return reused, np.frombuffer(reused, dtype=np.uint8, count=byte_count)
-        memory = cupy.cuda.alloc_pinned_memory(byte_count)
-        with self._lock:
-            self._in_flight[id(memory)] = (byte_count, memory)
-        return memory, np.frombuffer(memory, dtype=np.uint8, count=byte_count)
-
-    def release(self, memory: Any) -> None:
-        """Return a buffer from ``acquire`` to the pool, kept as a cache lease where the current ledger has room."""
-        with self._lock:
-            size, held = self._in_flight.pop(id(memory))
-        broker = current_broker()
-        # The ledger's lock is taken outside the pool's, as an eviction (``_free``) takes them in that order.
-        lease = None if broker is None else broker.admit(PINNED, size, "an idle pinned staging buffer", lambda key=id(held): self._free(key))
-        if broker is not None and lease is None:
-            del held
-            self._unpin()
-            return
-        with self._lock:
-            self._available.append((size, held))
-            if lease is not None:
-                self._idle_leases[id(held)] = lease
-
-    def _free(self, key: int) -> None:
-        """The ledger evicts an idle buffer: it leaves the pool and its pages are unpinned."""
-        with self._lock:
-            self._idle_leases.pop(key, None)
-            self._available = [(size, memory) for size, memory in self._available if id(memory) != key]
-        self._unpin()
-
-    @staticmethod
-    def _unpin() -> None:
-        """CuPy keeps a freed pinned block for reuse: its idle blocks, a dropped buffer's among them once its last
-        reference is gone, go back to the operating system here."""
-        cupy = _try_import_cupy()
-        if cupy is not None:
-            cupy.get_default_pinned_memory_pool().free_all_blocks()
-
-
-_PINNED_POOL = _PinnedBufferPool()
 
 
 STORE_FORMAT = "svpgs-store-v1"
@@ -562,15 +489,6 @@ class CodeArray:
             if shard.mapping is None:
                 shard.mapping = mmap.mmap(shard.descriptor, shard.data_bytes, access=mmap.ACCESS_READ)
             return shard.mapping
-
-    def advise_rows(self, row_start: int, row_stop: int) -> None:
-        """Start asynchronous read-ahead of raw rows into the page cache (``POSIX_FADV_WILLNEED``)."""
-        sample_count = self.layout.sample_count
-        for shard_index, local_start, local_stop in self.shard_pieces(row_start, row_stop):
-            byte_start = local_start * sample_count
-            os.posix_fadvise(
-                self._shard(shard_index).descriptor, byte_start, local_stop * sample_count - byte_start, os.POSIX_FADV_WILLNEED
-            )
 
     def view_rows(self, row_start: int, row_stop: int) -> U8Array:
         """Zero-copy read-only view of raw rows that lie in a single shard."""
@@ -1211,13 +1129,6 @@ class DosageStore:
         self._read_into(start, stop, selection, out)
         return out
 
-    def advise(self, start: int, stop: int) -> None:
-        """Start asynchronous page-cache read-ahead of a raw row range in every selected half."""
-        for chromosome, local_start, local_stop, _ in self._chromosome_pieces(start, stop):
-            for arrays in self._arrays:
-                if arrays[chromosome].layout.codec == "raw":
-                    arrays[chromosome].advise_rows(local_start, local_stop)
-
     def iter_codes(
         self,
         row_ranges: Sequence[tuple[int, int]],
@@ -1226,67 +1137,47 @@ class DosageStore:
     ) -> Iterator[tuple[int, int, U8Array]]:
         """Yield (start, stop, codes) for each range in order, reading ahead in the background.
 
-        On a CPU budget with every sample of a one-half raw store selected, this is the large-RAM
-        path: each range is a zero-copy page-cache view where it sits inside one shard (else it
-        is read into one spare buffer), and the next range is advised for read-ahead.  Every other
-        case streams through a ring of buffers filled by a background reader.  The ring is
-        pinned host memory on a CUDA budget, one slot for the consumer plus as many blocks read at
-        once as keep every reader thread busy (``_ring_depth``), as ``budget.host_bytes`` allows.
-        A yielded block stays valid until the caller asks for the next one.
+        The blocks fill a ring of buffers charged to the ledger: the consumer's, plus as many read at once as keep every
+        reader thread busy (``_ring_depth``) and the ledger can grant. A yielded block stays valid until the next one is
+        asked for.
         """
         selection = _SampleSelection.build(sample_indices, self.n_samples)
         ranges = [(int(start), int(stop)) for start, stop in row_ranges]
         if not ranges:
             return
-        raw_arrays = all(array.layout.codec == "raw" for arrays in self._arrays for array in arrays)
-        if budget.device_kind == "cpu" and selection.complete and len(self._arrays) == 1 and raw_arrays:
-            spare = np.empty(0, dtype=np.uint8)
-            for position, (start, stop) in enumerate(ranges):
-                if position + 1 < len(ranges):
-                    self.advise(*ranges[position + 1])
-                if self._viewable(start, stop, selection):
-                    yield start, stop, self.read_codes(start, stop)
-                    continue
-                if spare.size < (stop - start) * self.n_samples:
-                    spare = np.empty((stop - start) * self.n_samples, dtype=np.uint8)
-                yield start, stop, self.read_codes(start, stop, None, spare[: (stop - start) * self.n_samples].reshape(stop - start, -1))
-            return
         widest = max(stop - start for start, stop in ranges)
         buffer_bytes = widest * selection.indices.size
-        # The ring is charged to the shared ledger (``memory_broker``), pinned on CUDA, from what the ledger can grant.
         broker = broker_for(budget)
-        pool = PINNED if budget.device_kind == "cuda" else HOST
-        depth = min(self._ring_depth(widest), broker.reclaimable(pool) // max(buffer_bytes, 1))
+        depth = min(self._ring_depth(widest), broker.reclaimable(HOST) // max(buffer_bytes, 1))
         if depth < 2:
             raise MemoryError(f"double-buffering {widest}-row blocks needs {2 * buffer_bytes} host bytes: {broker.describe()}")
-        ring_lease = broker.reserve(pool, depth * buffer_bytes, "the dosage store's read-ahead ring")
-        ring, pinned = self._ring(depth, buffer_bytes, budget)
-        # Every ring slot but the consumer's is read concurrently: one block has only as many
-        # independent pieces as it has inner chunks, so a lone reader leaves most of the pool idle
-        # while it decodes (zstd) or waits (network storage).
-        prefetch = ThreadPoolExecutor(max_workers=depth - 1, thread_name_prefix="dosage-store-prefetch")
         in_flight: deque[Future[None]] = deque()
 
-        def submit(position: int) -> None:
+        def block(position: int) -> U8Array:
             start, stop = ranges[position]
-            target = ring[position % depth][: (stop - start) * selection.indices.size].reshape(stop - start, -1)
-            in_flight.append(prefetch.submit(self._read_into, start, stop, selection, target))
+            return ring[position % depth][: (stop - start) * selection.indices.size].reshape(stop - start, -1)
 
-        try:
-            for position in range(min(depth - 1, len(ranges))):
-                submit(position)
-            for position, (start, stop) in enumerate(ranges):
-                in_flight.popleft().result()
-                if position + depth - 1 < len(ranges):
-                    submit(position + depth - 1)
-                yield start, stop, ring[position % depth][: (stop - start) * selection.indices.size].reshape(stop - start, -1)
-        finally:
-            for pending in in_flight:
-                pending.cancel()
-            prefetch.shutdown(wait=True)
-            ring_lease.release()
-            for owner in pinned:
-                _PINNED_POOL.release(owner)
+        def submit(position: int) -> None:
+            in_flight.append(prefetch.submit(self._read_into, *ranges[position], selection, block(position)))
+
+        # Every slot but the consumer's is read concurrently: one block has only as many independent pieces as inner
+        # chunks, so a lone reader leaves most of the pool idle while it decodes or waits.
+        with (
+            broker.reserve(HOST, depth * buffer_bytes, "the dosage store's read-ahead ring"),
+            ThreadPoolExecutor(max_workers=depth - 1, thread_name_prefix="dosage-store-prefetch") as prefetch,
+        ):
+            ring = [np.empty(buffer_bytes, dtype=np.uint8) for _ in range(depth)]
+            try:
+                for position in range(min(depth - 1, len(ranges))):
+                    submit(position)
+                for position, (start, stop) in enumerate(ranges):
+                    in_flight.popleft().result()
+                    if position + depth - 1 < len(ranges):
+                        submit(position + depth - 1)
+                    yield start, stop, block(position)
+            finally:
+                for pending in in_flight:
+                    pending.cancel()
 
     def _ring_depth(self, rows: int) -> int:
         """Ring slots for blocks of ``rows``: the consumer's, plus blocks read concurrently.
@@ -1298,19 +1189,6 @@ class DosageStore:
         """
         pieces = sum(min(self.reader_threads, -(-rows // arrays[0].layout.inner_rows)) for arrays in self._arrays)
         return 1 + max(2, -(-self.reader_threads // max(pieces, 1)))
-
-    def _ring(self, depth: int, buffer_bytes: int, budget: ComputeBudget) -> tuple[list[U8Array], list[Any]]:
-        if budget.device_kind == "cpu":
-            return [np.empty(buffer_bytes, dtype=np.uint8) for _ in range(depth)], []
-        cupy = _try_import_cupy()
-        if cupy is None:
-            raise RuntimeError("a CUDA budget needs CuPy to pin the dosage staging buffers.")
-        owners, buffers = [], []
-        for _ in range(depth):
-            owner, view = _PINNED_POOL.acquire(cupy, buffer_bytes)
-            owners.append(owner)
-            buffers.append(view[:buffer_bytes])
-        return buffers, owners
 
     def close(self) -> None:
         self._pool.shutdown(wait=True)
