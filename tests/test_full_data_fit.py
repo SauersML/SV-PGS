@@ -334,7 +334,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
             source=source, training=mask[:, columns], targets=traits[:, columns], covariates=store_covariates,
         )
         field = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise[columns])
-        field.directions = directions
+        field.directions, field.windows = directions, directions.windows
         return field
 
     return oracle, starts, statistics, prior
