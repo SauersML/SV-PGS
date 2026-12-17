@@ -36,6 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
 from typing import NamedTuple
+from unittest.mock import patch
 
 import numpy as np
 from scipy.optimize import brentq, minimize_scalar
@@ -271,8 +272,6 @@ def by_the_package(draw: Draw, arm: str) -> dict:
     from sv_pgs.config import VariantClass
     from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
-    traits.FIT_ANNOTATIONS = ()
-    stage2_wiring.pass_costs = lambda *_arguments: (0.0, np.inf)
     kept: dict[str, np.ndarray] = {}
 
     def keep(scoring, _cohort) -> None:
@@ -282,7 +281,6 @@ def by_the_package(draw: Draw, arm: str) -> dict:
         kept["mean"][rows] = scoring.coefficients * per_allele
         kept["draws"][rows] = scoring.posterior_draws.tile(0, count) * per_allele[:, None]
 
-    arms.engine_scores = keep
     kinds = np.array([VariantClass.SNV.value, VariantClass.DELETION.value])
     length = np.where(draw.is_sv, 1000, 1)
     position = 1 + 2000 * np.arange(RECORDS, dtype=np.int64)
@@ -294,7 +292,10 @@ def by_the_package(draw: Draw, arm: str) -> dict:
             variants={"pos": position, "ref_len": length, "alt_len": np.ones(RECORDS, dtype=np.int64), "cm": position / 1e6},
             training=np.arange(TRAINED), test=np.arange(TRAINED, TRAINED + SCORED),
         )
-        (result,) = arms.fit_arm(cohort, [Path(folder)], arm, band=False)
+        # Put back afterwards: other fits in this process score as they do elsewhere.
+        samples = patch.object(stage2_wiring, "pass_costs", lambda *_arguments: (0.0, np.inf))
+        with patch.object(traits, "FIT_ANNOTATIONS", ()), patch.object(arms, "engine_scores", keep), samples:
+            (result,) = arms.fit_arm(cohort, [Path(folder)], arm, band=False)
     meta = result["meta"]
     shown = {"converged": meta["certified"], "open_gain": meta["remaining_gain"], "noise": meta["noise_variance"] / draw.noise if np.unique(draw.trait).size > 2 else None, "note": "; ".join(meta["refusals"])[:200]}
     if not kept:

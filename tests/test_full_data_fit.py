@@ -78,7 +78,7 @@ def test_a_fit_returns_the_noise_of_its_mixture(tmp_path: Path) -> None:
 
 def test_a_fit_continued_from_its_own_fixed_point_is_the_same_fit_in_a_few_sweeps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A lattice check's refit goes on from the fit it checked (``EmpiricalBayesFit.continuation``): where nothing has moved it comes
-    back to the same fixed point in less than a quarter of the first fit's sweeps, its solve from zero counted."""
+    back to the same fixed point in at most 10 sweeps, where the first fit took dozens."""
     from sv_pgs.full_data_fit import _FullDataMeanField, fit_empirical_bayes
 
     fit, round_of, sweeps = trait_problem(tmp_path, 7).fit, _FullDataMeanField._sweeps, []
@@ -88,7 +88,7 @@ def test_a_fit_continued_from_its_own_fixed_point_is_the_same_fit_in_a_few_sweep
     sweeps.clear()
     again = fit(engine=fit_empirical_bayes, **first.continuation())
     print(f"first fit {first_sweeps} sweeps; continued from its own fixed point {len(sweeps)}")
-    assert 4 * len(sweeps) < first_sweeps
+    assert len(sweeps) <= 10 < first_sweeps
     assert again.certified[0] == first.certified[0]
     np.testing.assert_allclose(again.hyperparameters[0].coefficients, first.hyperparameters[0].coefficients, rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(again.noise, first.noise, rtol=1e-3)
