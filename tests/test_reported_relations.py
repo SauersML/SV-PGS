@@ -1,22 +1,27 @@
-"""The realistic relations between traits and the published ways to use them."""
+"""Made-up relations between diseases that follow what papers report, and the published ways to use them."""
 
 import numpy as np
 import pytest
 
-from benchmarks.prior_study import known_ways, real_relations
+from benchmarks.prior_study import known_ways, reported_relations
 
 
-def test_the_sources_give_the_correlations_they_are_made_for() -> None:
-    rng = np.random.default_rng(1)
-    loads = np.where(rng.random((100, 8)) < 0.2, rng.uniform(-0.3, 0.7, (100, 8)), 0.0)
-    loads /= np.maximum(np.sqrt(np.square(loads).sum(axis=1) / 0.7), 1.0)[:, None]
-    correlation = loads @ loads.T
-    np.fill_diagonal(correlation, 1.0)
-    sources = real_relations.sources(correlation)
-    given = sources.pattern.T @ (sources.part[:, None] * sources.pattern)
-    assert np.diag(given) == pytest.approx(np.ones(100), abs=1e-6)
-    assert np.sqrt(np.mean(np.square(given - correlation))) < 0.01
-    assert np.all((sources.part > 0.0) & (sources.part <= 1.0)) and np.abs(sources.pattern).max() <= 1.0 + 1e-9
+@pytest.mark.parametrize("name", tuple(reported_relations.REPORTED))
+def test_the_made_up_relations_are_what_the_page_says(name: str) -> None:
+    given, sources = reported_relations.REPORTED[name], reported_relations.sources(name)
+    correlation = sources.pattern.T @ (sources.part[:, None] * sources.pattern)
+    assert np.diag(correlation) == pytest.approx(np.ones(100))
+    assert correlation == pytest.approx(reported_relations.true_correlation(name))
+    assert np.all((sources.part > 0.0) & (sources.part <= 1.0)) and np.abs(sources.pattern).max() == pytest.approx(1.0)
+    group, first = np.arange(100, 200), 0
+    for index, (count, mean) in enumerate(given.within.values()):
+        group[first:first + count] = index
+        within = correlation[first:first + count, first:first + count][~np.eye(count, dtype=bool)]
+        assert within.mean() == pytest.approx(mean, abs=0.15)
+        first += count
+    between = correlation[~np.equal.outer(group, group)]
+    assert between.mean() == pytest.approx(given.general[0] ** 2, abs=0.03)
+    assert 0.05 < np.mean(between < 0.0) < 0.45
 
 
 def test_mtag_weighs_the_same_trait_by_what_each_study_knows() -> None:
