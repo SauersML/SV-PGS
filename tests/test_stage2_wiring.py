@@ -553,15 +553,16 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
     pin_route(monkeypatch, "gram")
     engine = stage2_wiring.fit_empirical_bayes
     calls: list[tuple[int, bool]] = []
+    shared: list[object] = []
 
     def refusing(**arguments):
         on_band = arguments["band"] is not None
         if "starts" in arguments:
-            # Continued from a fit that had its start: on the samples after the band, or after a lattice check. A band fit's
-            # curvature keeps the band's factor there, and a fit from the prior on the samples has none.
-            assert (arguments["solver_band"] is not None) == calls[-1][1]
+            # Continued from a fit that had its start: on the samples after the band, or after a lattice check.
+            assert arguments["directions"] is shared[0]
             return engine(**arguments)
-        assert arguments["solver_band"] is arguments["band"]
+        shared.append(arguments["directions"])
+        assert arguments["directions"] is shared[0]  # the cohort's, one for every fit
         calls.append((arguments["gaussian"].model_count, on_band))
         if on_band and (refused == "every" or arguments["gaussian"].model_count > 1):
             raise FloatingPointError("a starting point has no certified fixed point (stub)")
@@ -833,7 +834,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         # Only the densities' searches try a weight, and only they end below a place they had.
         fell = 2.5 if densities else 0.0
         if densities:
-            courses[0].tried[prior.smoothing_blocks[0].name] = 1, 0.0
+            courses[0].tried.add(prior.smoothing_blocks[0].name)
         tried.append(len(courses[0].tried))
         stages.append((bool(prior.annotation_groups), prior.grid_size))
         return [
