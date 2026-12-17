@@ -29,8 +29,7 @@ the ELBO needs.
 from __future__ import annotations
 
 import functools
-import itertools
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Sequence
 
 import numpy as np
@@ -493,28 +492,22 @@ class PanelGrams:
     one cycle, where any eviction order misses every evicted panel once per sweep, so the cache keeps the panels it met
     first and rebuilds the rest. With no ``broker`` every panel is kept."""
 
-    def __init__(self, broker: Any = None, pool: str | None = None) -> None:
+    def __init__(self, broker: Any = None) -> None:
         self._grams: dict[tuple, Any] = {}
         self._leases: dict[tuple, Any] = {}
         self._broker = broker
-        self._pool = pool
 
-    def get(self, keys: Sequence[tuple], build: Callable[[list[tuple]], Sequence[Any]], *, pool: str | None = None) -> list[Any]:
-        """The panels ``keys`` (each one's first entry its model) held in ``pool`` (the cache's own by default), those not
-        held built together, by ``build`` of their keys."""
-        pool = self._pool if pool is None else pool
-        parts = {key: self._grams.get((pool, key)) for key in keys}
-        missing = [key for key, part in parts.items() if part is None]
-        for key, part in zip(missing, build(missing) if missing else (), strict=True):
-            parts[key] = part
-            self._keep((pool, key), part)
-        return [parts[key] for key in keys]
+    def find(self, pool: str, key: tuple) -> Any:
+        """The panel ``key`` (its first entry its model) held in ``pool``, or None."""
+        return self._grams.get((pool, key))
 
-    def _keep(self, key: tuple, part: Any) -> None:
+    def keep(self, pool: str, name: tuple, part: Any) -> None:
+        """Holds the panel ``name`` in ``pool`` where the ledger has the room."""
+        key = pool, name
         if self._broker is None:
             self._grams[key] = part
-        elif key[0] in self._broker.capacities:
-            lease = self._broker.admit(key[0], sum(int(values.nbytes) for values in part), "a panel Gram", lambda: self._evict(key), allocated=True)
+        elif pool in self._broker.capacities:
+            lease = self._broker.admit(pool, sum(int(values.nbytes) for values in part), "a panel Gram", lambda: self._evict(key), allocated=True)
             if lease is not None:
                 self._grams[key], self._leases[key] = part, lease
 
@@ -605,10 +598,10 @@ class SweepLayout:
 @dataclass
 class _DeviceState:
     """One device's arrays of M models' sweeps, its members in ``_DeviceLayout``'s order: the moments (members x M, those of
-    ``MOMENTS``) and ELBO pieces a sweep writes, each member's prior scale and square, the models' masks (M x n), class
-    densities, lattice and noise; a launch's block of ``threads`` samples and its ``blocks``; and what one launch leaves
-    the next: the panel's steps, the covariates' steps, the blocks' partial sums, how many ``arrived`` by the ``counter``,
-    and the piece's node terms. ``metrics`` holds each model's masked covariates and their whitener once a Gram needed them."""
+    ``MOMENTS``) and ELBO pieces a sweep writes, each member's prior scale and square, the models' masks (M x n) and
+    covariate factors, class densities, lattice and noise; a launch's block of ``threads`` samples and its ``blocks``; and what
+    one launch leaves the next: the panel's steps, the covariates' steps, the blocks' partial sums, how many ``arrived`` by the ``counter``,
+    and the piece's node terms."""
 
     mean: Any
     variance: Any
@@ -619,6 +612,7 @@ class _DeviceState:
     log_scale: Any
     squares: Any
     masks: Any
+    factors: list[Any]
     log_density: Any
     grid: Any
     noise: Any
@@ -632,7 +626,6 @@ class _DeviceState:
     conditional: Any
     base: Any
     arrived: int = 0
-    metrics: dict[int, tuple[Any, Any]] = field(default_factory=dict)
 
 
 def _standardized(xp: Any, tile: Any, rows: Any, signs: Any, samples: int) -> Any:
@@ -644,9 +637,9 @@ def _standardized(xp: Any, tile: Any, rows: Any, signs: Any, samples: int) -> An
     return members
 
 
-def _piece_grams(xp: Any, tile: Any, rows: Any, signs: Any, metrics: Sequence[tuple[Any, Any, Any]], columns: int) -> list[tuple[Any, Any]]:
+def _piece_grams(xp: Any, tile: Any, rows: Any, signs: Any, covariates: Any, metrics: Sequence[tuple[Any, Any]], columns: int) -> list[tuple[Any, Any]]:
     """The panel Grams Xp_P' Xp_P and couplings A = (C'M^2 C)^+ C'M^2 X_P of a piece (members ``rows`` of ``tile``,
-    signed) for each of ``metrics``, a model's (M, M C, F) with F F' = (C'M^2 C)^+: (panels, PANEL, PANEL) and (panels, k,
+    signed) for each of ``metrics``, a model's (M, F) with F F' = (C'M^2 C)^+: (panels, PANEL, PANEL) and (panels, k,
     PANEL), the last panel zero beyond its members. The members' standardized codes, a row each, are formed once for all
     of ``metrics``, ``columns`` members at a time (a multiple of PANEL).
 
@@ -654,15 +647,15 @@ def _piece_grams(xp: Any, tile: Any, rows: Any, signs: Any, metrics: Sequence[tu
     then be off by the square of M C's condition number, and the residual would keep a part in the covariates' span."""
     width, samples = int(rows.shape[0]), int(metrics[0][0].shape[0])
     panels = -(-width // PANEL)
-    built = [(xp.empty((panels, PANEL, PANEL)), xp.empty((panels, int(factor.shape[0]), PANEL))) for _mask, _covariates, factor in metrics]
+    built = [(xp.empty((panels, PANEL, PANEL)), xp.empty((panels, int(factor.shape[0]), PANEL))) for _mask, factor in metrics]
     for first in range(0, width, columns):
         last = min(first + columns, width)
         part = slice(first // PANEL, -(-last // PANEL))
         shape = part.stop - part.start, PANEL, -1
         members = _standardized(xp, tile, rows[first:last], signs[first:last], samples)
-        for (mask, covariates, factor), (grams, couplings) in zip(metrics, built):
+        for (mask, factor), (grams, couplings) in zip(metrics, built):
             masked = members * mask
-            whitened = (masked @ covariates @ factor).reshape(shape)
+            whitened = (masked @ (covariates * mask[:, None]) @ factor).reshape(shape)
             masked = masked.reshape(shape)
             grams[part] = xp.matmul(masked, masked.transpose(0, 2, 1)) - xp.matmul(whitened, whitened.transpose(0, 2, 1))
             couplings[part] = xp.matmul(factor, whitened.transpose(0, 2, 1))
@@ -688,7 +681,7 @@ class PanelSweeps:
         gram_columns: Callable[[], int], every_panel: bool = False,
     ) -> None:
         self._xp, self._kernels, self._layout, self._grams, self._keys = xp, kernels, layout, grams, keys
-        self._covariate_factors, self._gram_columns = covariate_factors, gram_columns
+        self._gram_columns = gram_columns
         self._residual: Any = np.array(residuals, dtype=np.float64)
         # How many of each block's first members the next sweep checks (``_shift_errors``): all (None), a panel's, or 0.
         self._checking: int | None = None if every_panel else kernels.checking
@@ -708,6 +701,7 @@ class PanelSweeps:
                 self._states.append(_DeviceState(
                     mean=put(mean[members]), variance=xp.empty(shape), shift=xp.empty(shape), third=xp.empty(shape), fourth=xp.empty(shape),
                     pieces=xp.empty((*shape, PIECE_COLUMNS)), log_scale=put(log_scale[members]), squares=put(squares[members]), masks=put(masks),
+                    factors=[moved(xp, factor, device.device_id) for factor in covariate_factors],
                     log_density=put(log_density), grid=put(grid), noise=xp.empty(models), threads=threads, blocks=blocks, steps=xp.zeros((models, PANEL)),
                     covariate_steps=xp.zeros((models, covariates)), partials=xp.zeros((models, blocks, PANEL)), partial_totals=xp.zeros((models, blocks)),
                     counter=xp.zeros(1, dtype=xp.uint32), conditional=xp.empty((layout.widest_piece, models, nodes)),
@@ -785,8 +779,8 @@ class PanelSweeps:
             members = slice(block.offset + first, block.offset + last)
             columns = _standardized(xp, tile, device.rows[members], device.signs[members], samples)
             for model in range(models):
-                mask, covariates, factor = self._metric(block.device, model)
-                masked, basis, steps = columns * mask, covariates @ factor, xp.zeros((columns.shape[0], 1))
+                mask = state.masks[model]
+                masked, basis, steps = columns * mask, (device.covariates * mask[:, None]) @ state.factors[model], xp.zeros((columns.shape[0], 1))
                 steps[: last - first, 0] = state.mean[members, model] - means[first:last, model]
                 norms = xp.sqrt(xp.sum(masked * masked, axis=1))
                 reach[model] += norms @ xp.abs(steps[:, 0])
@@ -829,14 +823,6 @@ class PanelSweeps:
                 worst[model] = np.maximum(worst[model], np.max(np.where(np.isfinite(expected), np.nan_to_num(off, nan=np.inf), 0.0)))
         return worst
 
-    def _metric(self, position: int, model: int) -> tuple[Any, Any, Any]:
-        """A model's (M, M C, F) on the layout's device ``position``."""
-        device, state = self._layout.devices[position], self._states[position]
-        mask = state.masks[model]
-        if model not in state.metrics:
-            state.metrics[model] = device.covariates * mask[:, None], moved(self._xp, self._covariate_factors[model], device.device_id)
-        return mask, *state.metrics[model]
-
     def _sweep_block(self, block: _BlockLayout, tile: Any) -> None:
         """The sweep's members of one block, on its device (the current one), which holds the residuals."""
         kernels, device, state = self._kernels, self._layout.devices[block.device], self._states[block.device]
@@ -863,19 +849,19 @@ class PanelSweeps:
 
     def _grams_of(self, block: _BlockLayout, first: int, last: int, tile: Any) -> tuple[Any, Any]:
         """The Grams (panels, M, PANEL, PANEL) and couplings (panels, M, k, PANEL) of a block's piece, kept from an earlier
-        sweep (``PanelGrams``) or built from its codes."""
-        xp, device = self._xp, self._layout.devices[block.device]
-        positions = slice(block.offset + first, block.offset + last)
+        sweep (``PanelGrams``) or built from its codes, those of all models that lack theirs together."""
+        xp, device, state = self._xp, self._layout.devices[block.device], self._states[block.device]
+        positions, pool = slice(block.offset + first, block.offset + last), self._kernels.pool(device.device_id)
         members = np.ascontiguousarray(block.members[first:last], dtype=np.int64).tobytes()
-        kept: list[tuple[Any, Any]] = []
-        for cache, models in itertools.groupby(range(len(self._keys)), key=lambda model: self._grams[model]):
-            keys = [((*self._keys[model], members), model) for model in models]
-
-            def build(missing: list[tuple], of_key: dict[tuple, int] = dict(keys)) -> list[tuple[Any, Any]]:
-                metrics = [self._metric(block.device, of_key[key]) for key in missing]
-                return self._kernels.piece_grams(tile, device.rows[positions], device.signs[positions], metrics, self._gram_columns())
-
-            kept += cache.get([key for key, _model in keys], build, pool=self._kernels.pool(device.device_id))
+        names = [(*key, members) for key in self._keys]
+        kept = [cache.find(pool, name) for cache, name in zip(self._grams, names, strict=True)]
+        missing = [model for model, part in enumerate(kept) if part is None]
+        if missing:
+            metrics = [(state.masks[model], state.factors[model]) for model in missing]
+            built = self._kernels.piece_grams(tile, device.rows[positions], device.signs[positions], device.covariates, metrics, self._gram_columns())
+            for model, part in zip(missing, built, strict=True):
+                kept[model] = part
+                self._grams[model].keep(pool, names[model], part)
         grams, couplings = (xp.ascontiguousarray(xp.stack(part, axis=1)) for part in zip(*kept))
         return grams, couplings
 

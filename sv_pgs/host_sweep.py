@@ -177,28 +177,50 @@ def _panel_step(
 
 
 @numba.njit(parallel=True, nogil=True, cache=True, error_model="numpy")
-def _panel_grams(codes, place, means, scales, rows, signs, mask, covariates, factor, size, grams, couplings):
-    """Per panel of the members ``rows``, with Z = M X and W = Z'(M C) F for the masked ``covariates`` M C: Z'Z - W W' in ``grams``
-    and F W' in ``couplings``."""
-    samples = mask.shape[0]
-    for task in numba.prange(grams.shape[0]):
+def _panel_grams(codes, place, means, scales, rows, signs, masks, covariates, factors, size, grams, couplings):
+    """Per model, with W its squared mask and F its factor, and per panel P of the members ``rows``: X_P'W X_P - B B' in ``grams`` and
+    F B' in ``couplings``, B = X_P'W C F. X_P'W X_P is linear in W: the products of every two of the panel's columns, formed once,
+    times the models' weights."""
+    (models, samples), own = masks.shape, covariates.shape[1]
+    for task in numba.prange(grams.shape[1]):
         panel = np.int64(task)
         first = panel * PANEL
         width = min(PANEL, rows.shape[0] - first)
-        gram, cross, buffer = np.zeros((width, width)), np.zeros((width, factor.shape[0])), np.empty(width * size)
+        pairs = width * (width + 1) // 2
+        sums, cross = np.zeros((pairs, models)), np.zeros((width, models * own))
+        columns, products, weights, weighted = np.empty(width * size), np.empty(pairs * size), np.empty(size * models), np.empty(size * models * own)
         for low in range(0, samples, size):
-            high = min(low + size, samples)
-            block = buffer[: width * (high - low)].reshape((width, high - low))
+            held = min(size, samples - low)
+            column, product = columns[: width * held].reshape((width, held)), products[: pairs * held].reshape((pairs, held))
+            weight, weighted_covariates = weights[: held * models].reshape((held, models)), weighted[: held * models * own].reshape((held, models * own))
             for member in range(width):
                 row = rows[first + member]
-                values, out, mean, share = codes[place[row], low:high], block[member], means[row], signs[first + member] / scales[row]
-                for i in range(high - low):
-                    out[i] = (np.float64(values[i]) - mean) * share * mask[low + i]
-            gram += np.dot(block, block.T)
-            cross += np.dot(block, covariates[low:high])
-        whitened = np.dot(cross, factor)
-        grams[panel, :width, :width] = gram - np.dot(whitened, whitened.T)
-        couplings[panel, :, :width] = np.dot(factor, whitened.T)
+                values, out, mean, share = codes[place[row], low : low + held], column[member], means[row], signs[first + member] / scales[row]
+                for i in range(held):
+                    out[i] = (np.float64(values[i]) - mean) * share
+            pair = 0
+            for member in range(width):
+                for other in range(member + 1):
+                    left, right, both = column[member], column[other], product[pair]
+                    for i in range(held):
+                        both[i] = left[i] * right[i]
+                    pair += 1
+            for i in range(held):
+                for model in range(models):
+                    value = masks[model, low + i] * masks[model, low + i]
+                    weight[i, model] = value
+                    for index in range(own):
+                        weighted_covariates[i, model * own + index] = value * covariates[low + i, index]
+            sums += np.dot(product, weight)
+            cross += np.dot(column, weighted_covariates)
+        for model in range(models):
+            whitened = np.dot(np.ascontiguousarray(cross[:, model * own : (model + 1) * own]), factors[model])
+            spans, pair = np.dot(whitened, whitened.T), 0
+            for member in range(width):
+                for other in range(member + 1):
+                    grams[model, panel, member, other] = grams[model, panel, other, member] = sums[pair, model] - spans[member, other]
+                    pair += 1
+            couplings[model, panel, :, :width] = np.dot(factors[model], whitened.T)
 
 
 class CpuPanelKernels:
@@ -241,14 +263,16 @@ class CpuPanelKernels:
     def node_moments(self, **_arrays: Any) -> None:
         """Nothing: ``panel_step`` leaves the moments."""
 
-    def piece_grams(self, tile: Any, rows: np.ndarray, signs: np.ndarray, metrics: Sequence[tuple], _columns: int) -> list[tuple[np.ndarray, np.ndarray]]:
-        """As ``device_sweep._piece_grams``, the codes read a block of samples at a time instead of some members."""
-        codes, panels, built = tile.host_codes, -(-rows.shape[0] // PANEL), []
-        for mask, covariates, factor in metrics:
-            grams, couplings = np.zeros((panels, PANEL, PANEL)), np.zeros((panels, factor.shape[0], PANEL))
-            _launch_blas(
-                _panel_grams, codes.codes, codes.place, codes.means, codes.scales, rows, signs, mask, np.ascontiguousarray(covariates),
-                np.ascontiguousarray(factor), self.threads(mask.shape[0]), grams, couplings,
-            )
-            built.append((grams, couplings))
-        return built
+    def piece_grams(
+        self, tile: Any, rows: np.ndarray, signs: np.ndarray, covariates: np.ndarray, metrics: Sequence[tuple], _columns: int,
+    ) -> list[tuple[np.ndarray, np.ndarray]]:
+        """As ``device_sweep._piece_grams``, the codes read a block of samples at a time instead of some members: as many as let the
+        products of a panel's columns fill half a core's second-level cache."""
+        codes, models, panels = tile.host_codes, len(metrics), -(-rows.shape[0] // PANEL)
+        grams, couplings = np.zeros((models, panels, PANEL, PANEL)), np.zeros((models, panels, covariates.shape[1], PANEL))
+        _launch_blas(
+            _panel_grams, codes.codes, codes.place, codes.means, codes.scales, rows, signs, np.stack([mask for mask, _factor in metrics]),
+            np.ascontiguousarray(covariates), np.stack([factor for _mask, factor in metrics]), max(1, _block_side() ** 2 // (PANEL * (PANEL + 1)) // _LINE) * _LINE,
+            grams, couplings,
+        )
+        return [(grams[model].copy(), couplings[model].copy()) for model in range(models)]

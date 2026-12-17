@@ -12,8 +12,11 @@ def _panel(members):
     return (0, np.ascontiguousarray(members, dtype=np.int64).tobytes())
 
 
-def _get(grams, key, build, **pool):
-    (part,) = grams.get([key], lambda missing: [build() for _key in missing], **pool)
+def _get(grams, key, build, pool="device0"):
+    part = grams.find(pool, key)
+    if part is None:
+        part = build()
+        grams.keep(pool, key, part)
     return part
 
 
@@ -43,7 +46,7 @@ def test_the_cache_keeps_the_panels_the_ledger_leaves_room_for_and_rebuilds_the_
     size = sum(value.nbytes for value in _part())
     broker = MemoryBroker({"device0": 3 * size})
     mandatory = broker.reserve("device0", size, "a mandatory buffer")
-    grams, calls = PanelGrams(broker, "device0"), []
+    grams, calls = PanelGrams(broker), []
 
     def build():
         calls.append(1)
@@ -64,7 +67,7 @@ def test_the_cache_keeps_the_panels_the_ledger_leaves_room_for_and_rebuilds_the_
 def test_a_mandatory_lease_evicts_panels_and_never_fails_for_them():
     size = sum(value.nbytes for value in _part())
     broker = MemoryBroker({"device0": 2 * size})
-    grams, calls = PanelGrams(broker, "device0"), []
+    grams, calls = PanelGrams(broker), []
 
     def build():
         calls.append(1)
@@ -88,7 +91,7 @@ def test_a_device_s_panels_are_charged_to_its_own_pool_and_a_reweight_drops_only
     # named by and charged to that device's pool, and one model's metric moving releases that model's panels alone.
     size = sum(value.nbytes for value in _part())
     broker = MemoryBroker({"device0": 4 * size, "device1": 4 * size})
-    grams, calls = PanelGrams(broker, "device0"), []
+    grams, calls = PanelGrams(broker), []
 
     def build():
         calls.append(1)
@@ -110,15 +113,3 @@ def test_a_device_s_panels_are_charged_to_its_own_pool_and_a_reweight_drops_only
     assert _get(grams, (1, b"", b"c"), build, pool="device7") is not None
     assert _get(grams, (1, b"", b"c"), build, pool="device7") is not None and len(calls) == 7
 
-
-def test_the_panels_a_call_lacks_are_built_together_and_each_once():
-    grams, calls = PanelGrams(), []
-
-    def build(missing):
-        calls.append(missing)
-        return [(key, None) for key in missing]
-
-    names = [(model, b"", b"a") for model in (0, 1, 1, 2)]
-    grams.get(names[1:2], build)
-    parts = grams.get(names, build)
-    assert calls == [names[1:2], [names[0], names[3]]] and [part[0] for part in parts] == names
