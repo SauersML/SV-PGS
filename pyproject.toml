@@ -52,6 +52,9 @@ all-of-us = "all_of_us.cli:main"
 [tool.setuptools.packages.find]
 include = ["sv_pgs*", "all_of_us*", "benchmarks*"]
 
+[tool.setuptools.package-data]
+sv_pgs = ["cuda/*.cu", "cuda/*.h"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
