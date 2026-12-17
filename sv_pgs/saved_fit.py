@@ -23,14 +23,26 @@ FORM, ARRAYS = "model.json", "arrays.bin"
 
 
 @dataclass(frozen=True)
+class FittedPeople:
+    """What a yes/no trait's fit says about the people of its group, for ``related_traits``: the mean of each one's ``genetic`` score, and for those who count for the trait that of
+    the whole ``predictor``, its ``variance`` and the likelihood's ``weights``, the last two 0 for the others."""
+
+    genetic: F64Array
+    predictor: F64Array
+    variance: F64Array
+    weights: F64Array
+
+
+@dataclass(frozen=True)
 class ModelFit:
-    """One model's finished fit, as ``stage2_wiring.fit_models`` collects them."""
+    """One model's finished fit, as ``stage2_wiring.fit_models`` collects them. ``people``: of a yes/no trait with a genetic column."""
 
     scoring: ScoringModel
     noise: float
     hyperparameters: MixtureHyperparameters
     certificate: FitCertificate
     prior_digest: str
+    people: FittedPeople | None = None
 
 
 def prior_schema_digest(
@@ -80,7 +92,7 @@ def save_fit(folder: Path, fit: ModelFit) -> None:
 def load_fit(folder: Path) -> ModelFit:
     """The model ``save_fit`` wrote in ``folder``. Its arrays stay in their file and are read where they are looked at, so it takes no memory that another
     fit couldn't have. It is one map, since every map keeps a file open."""
-    classes = {cls.__name__: cls for cls in (ModelFit, ScoringModel, ProductMixtureDraws, FitCertificate, MixtureHyperparameters)}
+    classes = {cls.__name__: cls for cls in (ModelFit, FittedPeople, ScoringModel, ProductMixtureDraws, FitCertificate, MixtureHyperparameters)}
     arrays = np.memmap(folder / ARRAYS, mode="r")
 
     def decode(value: Any) -> Any:

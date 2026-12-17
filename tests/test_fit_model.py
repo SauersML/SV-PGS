@@ -70,6 +70,8 @@ class _StubFit:
     hyperparameters: tuple[MixtureHyperparameters, ...]
     certificate: FitCertificate
     prior_digests: tuple[str, ...]
+    people: tuple[None, ...]
+    groups: tuple[tuple[np.ndarray, np.ndarray], ...] = ()
 
 
 class _StubDriver:
@@ -124,6 +126,7 @@ class _StubDriver:
             ),
             certificate=_certificate(len(scoring), generator),
             prior_digests=tuple(f"prior-schema-of-model-{index}" for index in range(len(scoring))),
+            people=(None,) * len(scoring),
         )
         self.results.append(result)
         return result

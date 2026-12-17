@@ -31,8 +31,8 @@ from sv_pgs.dosage_store import (
     write_column,
     write_dosage_store,
 )
-from sv_pgs.fit_memory import FitSize, once_bytes, unasked_bytes
-from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes, turn_bytes
+from sv_pgs.fit_memory import FitSize, curvature_bytes, once_bytes, unasked_bytes
+from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
 from sv_pgs.product_statistics import compute_product_statistics
@@ -490,6 +490,39 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
             for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
                 np.testing.assert_array_equal(getattr(found[model], name), getattr(expected, name), err_msg=f"{model}: {name}")
             np.testing.assert_array_equal(expected.alpha != 0.0, chosen[model])
+
+
+def test_yes_no_traits_with_their_own_people_and_covariates_tell_each_other_what_they_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
+    """Through ``fit_model.fit``: the fits give everybody's genetic score, also where a trait doesn't count somebody and its covariates are 0, and each trait keeps its records and columns."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    generator = np.random.default_rng(4)
+    shifted = trait + generator.standard_normal((2, store.n_samples)) * np.std(trait) / 4
+    labels = np.column_stack([own > np.quantile(own, part) for own, part in zip(shifted, (0.5, 0.7))]).astype(np.float64)
+    training = generator.random(labels.shape) < [0.9, 0.7]
+    codes = store.read_codes(0, store.n_variants)
+    carried = codes != np.array([[np.bincount(record).argmax()] for record in codes])
+    carriers = carried.sum(axis=1)
+    rare = int(np.argmin(np.where(carriers < 10, store.n_samples, carriers)))
+    training[:, 1] &= ~carried[rare]
+    labels[~training] = np.nan
+    covariates = np.column_stack([np.where(training[:, [model]], np.column_stack([covariate, generator.standard_normal(store.n_samples)]), 0.0) for model in range(2)])
+    chosen, seen, with_relatives = np.array([[1, 1, 0, 0], [0, 0, 1, 1]], dtype=bool), [], fit_model.with_relatives
+    monkeypatch.setattr(fit_model, "with_relatives", lambda *arguments: seen.append(arguments) or with_relatives(*arguments))
+    found = fit_model.fit(fit_model.FitRequest(
+        store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=covariates, covariate_names=("a", "b", "c", "d"), covariate_columns=chosen, targets=labels,
+        training=training, model_names=("first", "second"), trait_types=(TraitType.BINARY,) * 2, research_ids=tuple(f"person{index}" for index in range(store.n_samples)),
+        log_variance_offset=None, budget=cpu_budget(), work_dir=_made(tmp_path / "fit"), seed=5,
+    ))
+    fitted, design = seen[0][:2]
+    (group, rows), = fitted.groups
+    assert group.tolist() == [0, 1] and [rare in scoring.store_rows for scoring in found.scoring] == [True, False]
+    for model, (before, after, people) in enumerate(zip(fitted.scoring, found.scoring, fitted.people)):
+        columns, counts = (codes[before.store_rows][:, rows] - before.signed_means[:, None]) / before.signed_scales[:, None], training[rows, model]
+        np.testing.assert_allclose(people.genetic, columns.T @ before.coefficients, rtol=0.0, atol=1e-6, err_msg=str(model))
+        np.testing.assert_allclose(people.predictor[counts], people.genetic[counts] + design[rows][counts] @ before.alpha, rtol=0.0, atol=1e-6, err_msg=str(model))
+        assert not people.weights[~counts].any() and after.draw_spread is not None
+        np.testing.assert_array_equal(after.store_rows, before.store_rows)
+        np.testing.assert_array_equal(after.alpha != 0.0, np.append(True, chosen[model]))
 
 
 def test_a_trait_s_prior_is_in_the_scale_of_the_group_also_where_all_its_records_vary_among_its_people(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1018,14 +1051,14 @@ def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> 
 @pytest.mark.parametrize("records", [1_000, 1_000_000, 5_000_000])
 def test_fits_on_a_card_leave_a_turn_its_room_on_the_host(records: int) -> None:
     """Whatever the fits side by side hold and work with, the host has room for one curvature in its turn."""
-    size, orders, columns = FitSize(people=100_000, covariates=12, genotypes=0, table=0, annotations=30, chromosomes=(records,), threads=8), 64, 181
+    size, orders = FitSize(people=100_000, covariates=12, genotypes=0, table=0, annotations=30, chromosomes=(records,), threads=8), 64
     several = 0
     for models in (2, 19, 100):
         for free in (10**11, 10**12, 10**13):
-            host = host_beside_card(size, orders, columns, free)
+            host = host_beside_card(size, orders, free)
             seats, room, beside = fit_places([host], models, orders)
             if seats > 1:
                 several += 1
                 fits = seats * (max(HOST_PIECE_BYTES, host.model) + (beside - 1) * max(HOST_PIECE_BYTES, host.order) + room)
-                assert unasked_bytes(size) + fits + turn_bytes(records, size.nodes, columns) <= free
+                assert unasked_bytes(size) + fits + curvature_bytes(size, on_card=True) <= free
     assert several

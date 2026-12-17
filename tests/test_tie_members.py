@@ -90,6 +90,22 @@ def test_sites_of_any_sign_split_and_a_group_with_no_site_is_refused():
             split(changes)
 
 
+@pytest.mark.parametrize("tied", [False, True])
+def test_the_groups_sums_take_the_room_of_their_members_values(tied: bool) -> None:
+    """Groups whose own member is their first, their last or one between, and none that is tied."""
+    generator = np.random.default_rng(8)
+    representative = np.arange(200)
+    if tied:
+        for members in ([0, 7, 9], [30, 20, 199], [198, 1, 2, 3], [100, 101]):  # the first named stands for the others
+            representative[members] = members[0]
+    ties = TieGroups.of_representatives(representative, np.where(generator.random(200) < 0.5, -1.0, 1.0))
+    weight, values = generator.standard_normal(200), generator.standard_normal((200, 6))
+    expected = ties.sums(weight, values)
+    found = ties.gathered(weight, values)
+    assert found.shape == (ties.group_count, 6) and np.shares_memory(found, values) and (ties.group_count < 200) is tied
+    np.testing.assert_allclose(found, expected, rtol=1e-13, atol=1e-15)
+
+
 def test_groups_follow_the_members_that_stand_for_them():
     ties = TieGroups.of_representatives(np.array([0, 1, 1, 3]), np.array([1.0, 1.0, -1.0, 1.0], dtype=np.float32))
     np.testing.assert_array_equal(ties.kept, [0, 1, 3])

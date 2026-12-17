@@ -1,6 +1,7 @@
 # Does adding up scores of relatives work with the package's own fits?
 
-*No fit has been looked at yet. The question, the design, the guesses and the bar were written down first.*
+*No fit has been looked at yet. The question, the design, the guesses and the bar were written down first. Since 5ef85e73 the package does this whenever several yes/no traits are fitted together
+([`sv_pgs/related_traits.py`](../../../sv_pgs/related_traits.py)). It went in before this result; what the result says decides whether it stays as it is.*
 
 **Question.** [`related_diseases`](../related_diseases) found that a disease with 200 cases gets most of what a common relative knows about it, just by adding up finished scores with
 weights from the training people. The scores there were exact posteriors that knew the law of the effects. Does it hold for the scores that the package
@@ -53,7 +54,9 @@ r2 of the rare trait at 50 / 200 / 500 cases:
 3. **Honest scores:** the median slope of every kind of trait moves by at most .1, or gets nearer to 1.
 4. **Time:** the weights take less than a minute for a hundred traits, once everybody's scores are there.
 
-Where 1 and 2 hold, adding up becomes the ordinary way when several traits are fitted together, not an option.
+Traits with different covariates, such as those that only one sex has, are not in one group and don't learn from each other yet.
+
+Where 1 and 2 hold, adding up stays the ordinary way when several traits are fitted together, not an option.
 
 ## Again
 

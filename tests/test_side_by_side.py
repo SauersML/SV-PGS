@@ -12,7 +12,7 @@ from sv_pgs import dual_solve, full_data_fit
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import BlockWork
-from sv_pgs.full_data_fit import _products, _times, _transposed_products, _transposed_times
+from sv_pgs.full_data_fit import _back_and_there, _products, _times, _transposed_products, _transposed_times, _weighed_columns
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import TieGroups
@@ -222,6 +222,27 @@ def test_a_round_is_one_read_whatever_the_fits_ask_for_and_work_that_fails_leave
     assert source.reads == [2 + 2 + 1 + 1 + 1, 1] and answers.pop(4) == "the second block"
     for job, answer in answers.items():
         np.testing.assert_allclose(answer, source.together(*asked[job]), rtol=1e-12, atol=1e-12)
+
+
+def test_the_curvatures_products_are_the_dense_ones_beside_others_as_alone() -> None:
+    """Two fits with weights of their own begin their solves in one read and make a step in the next."""
+    source, answers = _Counted(), {}
+    generator, dense = np.random.default_rng(5), _times(_Counted(), np.eye(30))
+    first = [
+        (generator.normal(size=(30, 3)), generator.uniform(size=30), generator.normal(size=(3, width)), np.array(strong, dtype=np.int64), np.full(len(strong), 0.5))
+        for width, strong in ((3, [0, 13, 29]), (2, []))
+    ]
+    steps = [(entry[1], generator.normal(size=(40, 4 - job))) for job, entry in enumerate(first)]
+
+    def run(job: int, seat) -> None:
+        answers[job] = seat.together(_weighed_columns, first[job]), seat.together(_back_and_there, steps[job])
+
+    side_by_side(source, range(2), 2, run)
+    assert len(source.reads) == 2
+    for job, (right, weights, turn, strong, sizes) in enumerate(first):
+        begun, stepped = answers[job]
+        np.testing.assert_allclose(begun, np.hstack([dense @ (weights[:, None] * right @ turn), dense[:, strong] * sizes]), rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(stepped, dense @ (weights[:, None] * (dense.T @ steps[job][1])), rtol=1e-12, atol=1e-12)
 
 
 def test_a_job_that_raises_stops_those_that_wait() -> None:

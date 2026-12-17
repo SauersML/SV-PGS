@@ -1,12 +1,12 @@
 name: compare
 run-name: "${{ inputs.new || github.sha }} against ${{ inputs.base || 'the base' }}"
 
-# Has main become worse or slower than it was? Every half hour, if the engine has moved, against BASE; and by hand for any two versions:
+# Has main become worse or slower than it was? Every hour, if the engine has moved, against BASE; and by hand for any two versions:
 #   gh workflow run compare.yml -f base=COMMIT -f new=COMMIT -f level=minutes
 # A red run says at its end which step did it. BASE moves only by a commit that says why.
 on:
   schedule:
-    - cron: "7,37 * * * *"
+    - cron: "7 * * * *"
   workflow_dispatch:
     inputs:
       base:

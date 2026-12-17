@@ -45,7 +45,7 @@ with no point mass at zero.
   coefficient exactly 1 by derivation: the prior is on the raw effect per
   unit of the true genotype, and a standardized column carries sd(D_j) of it.
   To it a fit adds two numbers, each learned before anything else of the
-  prior (``fit_shift``): the slope over log Var(G_j), where 0 is one variance
+  prior (``fit_shift``): the slope over log Var(G_j) among common variants, where 0 is one variance
   per allele and -1 one per standardized genotype, and the structural
   variants' own log variance.
 - d_j is the annotation row centred within its class; theta splits into
@@ -58,7 +58,7 @@ import functools
 import hashlib
 import math
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Callable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Sequence
 
 import numpy as np
 from scipy import sparse
@@ -68,6 +68,7 @@ from scipy.optimize import brentq
 from sv_pgs._typing import F64Array, I64Array
 
 if TYPE_CHECKING:
+    from sv_pgs.looked_up_moves import LookedUpMoves
     from sv_pgs.prior_curvature import CurvatureCorrection, _Start
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -275,18 +276,58 @@ def _legendre_functionals(nodes: F64Array, floor: float, top: float, degree_coun
     return functionals
 
 
-def scale_mixture_prior(
+class PriorRecords(NamedTuple):
+    """The records' classes, the rows of each, and their annotation design less its class's mean: every prior over the same records shares them."""
+
+    class_index: I64Array
+    class_rows: tuple[I64Array, ...]
+    design: F64Array
+
+
+def records_of(prior: ScaleMixturePrior) -> PriorRecords:
+    """The records that ``prior``, which has no offset groups, is over."""
+    return PriorRecords(prior.class_index, prior.class_rows, prior.scale_design)
+
+
+def prior_records(class_index: I64Array, annotation_design: F64Array) -> PriorRecords:
+    """Validated and centred; every class in 0..C-1 must have a member."""
+    classes = np.asarray(class_index, dtype=np.int64)
+    class_sizes = np.bincount(classes)
+    if np.any(class_sizes == 0):
+        raise ValueError("every class index below the largest must have a member")
+    design = np.array(annotation_design, dtype=np.float64, copy=True)
+    if design.shape[0] != classes.shape[0]:
+        raise ValueError("the annotation design needs one row per variant")
+    order = np.argsort(classes, kind="stable")
+    class_rows = tuple(np.split(order, np.cumsum(class_sizes)[:-1]))
+    for rows in class_rows:
+        design[rows] -= design[rows].mean(axis=0)
+    if design.shape[1]:
+        eigenvalues = np.linalg.eigvalsh(design.T @ design)
+        if eigenvalues[0] <= _EPSILON * design.shape[0] * max(float(eigenvalues[-1]), 1.0):
+            raise ValueError(
+                "the class-centred annotation design must have full column rank: a smooth basis must "
+                "drop its constant (the class densities carry it)"
+            )
+    return PriorRecords(classes, class_rows, design)
+
+
+def scale_mixture_prior(*, class_index: I64Array, annotation_design: F64Array, **given: Any) -> ScaleMixturePrior:
+    """``prior_over`` records that no other prior shares."""
+    return prior_over(prior_records(class_index, annotation_design), **given)
+
+
+def prior_over(
+    records: PriorRecords,
     *,
-    class_index: I64Array,
     log_variance_offset: F64Array,
-    annotation_design: F64Array,
     annotation_groups: Sequence[AnnotationGroup],
     nodes: F64Array,
     floor: float,
     top: float,
     offset_groups: I64Array | None = None,
 ) -> ScaleMixturePrior:
-    """Validate and centre the prior's inputs and lay out x; every class in 0..C-1 must have a member.
+    """The prior over ``records``, with x laid out.
 
     ``offset_groups`` (one group index per variant, e.g. its gene) gives each group a learned level: a shift l_g of every
     one of its variants' log prior variance, the same whatever their class. The levels sum to zero over the groups,
@@ -301,28 +342,11 @@ def scale_mixture_prior(
     sum-to-zero coordinates, each class's deviation delta_c in the same
     coordinates when there are several classes, theta).
     """
-    classes = np.asarray(class_index, dtype=np.int64)
-    class_count = int(classes.max()) + 1
-    class_sizes = np.bincount(classes, minlength=class_count)
-    if np.any(class_sizes == 0):
-        raise ValueError("every class index below the largest must have a member")
-    design = np.array(annotation_design, dtype=np.float64, copy=True)
-    if design.shape[0] != classes.shape[0]:
-        raise ValueError("the annotation design needs one row per variant")
-    order = np.argsort(classes, kind="stable")
-    class_rows = tuple(np.split(order, np.cumsum(class_sizes)[:-1]))
-    for rows in class_rows:
-        design[rows] -= design[rows].mean(axis=0)
+    classes, class_rows, design = records
+    class_count, class_sizes = len(class_rows), np.array([rows.size for rows in class_rows])
     covered = np.concatenate([group.columns for group in annotation_groups]) if annotation_groups else np.zeros(0, np.int64)
     if not np.array_equal(np.sort(covered), np.arange(design.shape[1])):
         raise ValueError("annotation groups must cover every design column exactly once")
-    if design.shape[1]:
-        eigenvalues = np.linalg.eigvalsh(design.T @ design)
-        if eigenvalues[0] <= _EPSILON * design.shape[0] * max(float(eigenvalues[-1]), 1.0):
-            raise ValueError(
-                "the class-centred annotation design must have full column rank: a smooth basis must "
-                "drop its constant (the class densities carry it)"
-            )
     annotation_size = design.shape[1]
     groups = None
     if offset_groups is not None:
@@ -564,34 +588,30 @@ def class_log_density(prior: ScaleMixturePrior, coefficients: F64Array) -> F64Ar
 def without_annotations(prior: ScaleMixturePrior) -> ScaleMixturePrior:
     """The same prior with no annotation group: its classes, offsets, lattice, kernel range and offset groups; the
     base of the nested empirical Bayes (``embed_hyperparameters``)."""
-    return scale_mixture_prior(
-        class_index=prior.class_index, log_variance_offset=prior.log_variance_offset,
-        annotation_design=np.zeros((prior.variant_count, 0)), annotation_groups=(), nodes=prior.log_variance_grid,
+    return prior_over(
+        PriorRecords(prior.class_index, prior.class_rows, np.zeros((prior.variant_count, 0))),
+        log_variance_offset=prior.log_variance_offset, annotation_groups=(), nodes=prior.log_variance_grid,
         floor=prior.kernel_floor, top=prior.kernel_top, offset_groups=prior.offset_groups,
     )
 
 
-def over_more_records(prior: ScaleMixturePrior, places: I64Array, kinds: I64Array, log_variance_offset: F64Array) -> ScaleMixturePrior:
-    """``prior`` over the records of a group of traits, each with a class label (``kinds``), its own at ``places`` among them with these offsets. The data say
-    nothing about the trait's effect of another record: its normalizer is 0 and its posterior the prior, whatever that is, so it has no part in what is learned.
-    It has no offset and no annotation, and the class its label has here, or the first where none of the trait's own records has that label."""
+def over_more_records(records: PriorRecords, places: I64Array, kinds: I64Array) -> PriorRecords:
+    """A trait's ``records`` among those of a group of traits, at ``places`` of the group's, whose class labels are ``kinds``. The data say nothing about the
+    trait's effect of another record: its normalizer is 0 and its posterior the prior, whatever that is, so it has no part in what is learned. It has no
+    annotation, and the class its label has here, or the first where none of the trait's own records has that label."""
+    if places.shape[0] == kinds.shape[0]:
+        return records
     class_of = np.zeros(int(kinds.max()) + 1, dtype=np.int64)
-    class_of[kinds[places]] = prior.class_index
-    class_index, design = class_of[kinds], np.zeros((kinds.shape[0], prior.scale_design.shape[1]))
-    offsets = np.zeros(kinds.shape[0])
-    design[places], offsets[places] = prior.scale_design, log_variance_offset
-    ends = np.cumsum(np.bincount(class_index, minlength=prior.class_count))[:-1]
-    return replace(
-        prior, class_index=class_index, class_rows=tuple(np.split(np.argsort(class_index, kind="stable"), ends)),
-        log_variance_offset=offsets, scale_design=design,
-    )
+    class_of[kinds[places]] = records.class_index
+    class_index, design = class_of[kinds], np.zeros((kinds.shape[0], records.design.shape[1]))
+    design[places] = records.design
+    ends = np.cumsum(np.bincount(class_index, minlength=len(records.class_rows)))[:-1]
+    return PriorRecords(class_index, tuple(np.split(np.argsort(class_index, kind="stable"), ends)), design)
 
 
-def over_own_records(prior: ScaleMixturePrior, own: ScaleMixturePrior) -> ScaleMixturePrior:
-    """``over_more_records`` undone: ``prior``, on whatever lattice it is by now, over the records and with the offsets of ``own``."""
-    return replace(
-        prior, class_index=own.class_index, class_rows=own.class_rows, log_variance_offset=own.log_variance_offset, scale_design=own.scale_design,
-    )
+def on_records(prior: ScaleMixturePrior, records: PriorRecords, log_variance_offset: F64Array) -> ScaleMixturePrior:
+    """``prior``, whatever its lattice, over other ``records`` of the same classes and annotations."""
+    return replace(prior, class_index=records.class_index, class_rows=records.class_rows, scale_design=records.design, log_variance_offset=log_variance_offset)
 
 
 def embed_hyperparameters(base: ScaleMixturePrior, prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> MixtureHyperparameters:
@@ -651,10 +671,9 @@ def relattice(
     the edge view's projection.
     """
     new_nodes = np.asarray(nodes, dtype=np.float64)
-    moved = scale_mixture_prior(
-        class_index=prior.class_index,
+    moved = prior_over(
+        PriorRecords(prior.class_index, prior.class_rows, prior.scale_design[:, : prior.scale_size - prior.level_size]),
         log_variance_offset=prior.log_variance_offset,
-        annotation_design=prior.scale_design[:, : prior.scale_size - prior.level_size],
         annotation_groups=prior.annotation_groups,
         offset_groups=prior.offset_groups,
         nodes=new_nodes,
@@ -792,7 +811,7 @@ class _Anchor:
 
     __slots__ = ("correction", "center", "start", "_coefficient_map", "_blocks")
 
-    def __init__(self, correction: CurvatureCorrection, center: F64Array, start: Callable[[], _Start], coefficient_map: F64Array) -> None:
+    def __init__(self, correction: CurvatureCorrection, center: F64Array, start: Callable[[], _Start | LookedUpMoves], coefficient_map: F64Array) -> None:
         self.correction, self.center, self.start, self._coefficient_map = correction, center, start, coefficient_map
         self._blocks: F64Array | None = None
 
