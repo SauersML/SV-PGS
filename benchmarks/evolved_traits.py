@@ -24,7 +24,6 @@ import contextlib
 import csv
 import dataclasses
 import gzip
-import io
 import json
 import os
 import re
@@ -377,9 +376,10 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     if given is not None:
         records |= {"record": np.arange(count, dtype=np.float64), "annotation_names": np.array(["record"])}
     names = (*COVARIATES, *(f"group{place}" for place in range(people.covariates.shape[1] - len(COVARIATES))))
-    budget, log = dataclasses.replace(detect_compute_budget(), host_bytes=MEMORY), io.StringIO()
+    budget = dataclasses.replace(detect_compute_budget(), host_bytes=MEMORY)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
         root = Path(scratch)
+        written = root / "fit.log" if log_file is None else log_file.with_suffix("")  # on disk while the fit runs, so that one that hangs or is cut off can be read
         np.save(root / "codes.npy", codes)
         del codes
         np.savez(root / "records.npz", **records)
@@ -387,7 +387,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
         (root / "work").mkdir()
         peak_gb(start=True)
         started = time.perf_counter()
-        with DosageStore.open(root / "store") as store, contextlib.redirect_stderr(log), contextlib.nullcontext() if given is None else true_relation(*given):
+        with DosageStore.open(root / "store") as store, open(written, "w", buffering=1) as log, contextlib.redirect_stderr(log), contextlib.nullcontext() if given is None else true_relation(*given):
             model = fit(FitRequest(
                 store=store, store_columns=np.arange(everybody), covariates=people.covariates, covariate_names=names, covariate_columns=np.ones((1, len(names)), dtype=bool),
                 targets=np.where(training, outcome, np.nan)[:, None], training=training[:, None], model_names=("trait",),
@@ -397,15 +397,16 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
             seconds, peak = time.perf_counter() - started, peak_gb()
             predict(model, store, np.flatnonzero(~training)[:10], people.covariates[~training][:10], budget)  # the scores below are from the effects; this only has to work
         save_model(root / "model", model)
-        verdict = profile_log.verdict(root / "model")
-    if log_file is not None:
-        log_file.write_bytes(gzip.compress(log.getvalue().encode()))
+        verdict, told = profile_log.verdict(root / "model"), written.read_text()
+        if log_file is not None:
+            log_file.write_bytes(gzip.compress(told.encode()))
+        written.unlink()
     scoring = model.scoring[0]
     found = variant_effects(scoring, np.full(count, float(CODES_PER_ALLELE)), MEMORY)
     per_record = {name: np.zeros(count) for name in ("mean", "square", "prior")}
     for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", prior_moments(scoring, found.unit).variance * np.square(found.unit))):
         per_record[name][found.store_rows] = values
-    return {"effects": per_record, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(log.getvalue()), "refusals": subset_refusals(model.refusals, [0]),
+    return {"effects": per_record, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
             "never_tried": int(model.certificate["never_tried"][0]) if "never_tried" in model.certificate else None}
 
 
