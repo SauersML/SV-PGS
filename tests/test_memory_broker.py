@@ -315,6 +315,7 @@ import numpy as np
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+from sv_pgs.model_acceptance import failures
 from sv_pgs.stage2_wiring import fit_models
 from tests.stores import SAMPLES, trait_store, write_store
 
@@ -331,7 +332,8 @@ def run(work, budget):
         covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((SAMPLES, 1), dtype=bool),
         trait_types=[TraitType.QUANTITATIVE], log_variance_offset=None, budget=budget, work_dir=work, seed=3, draw_count=8,
     )
-    return score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget)
+    failed, = failures(fitted.certificate.refusals, 1)
+    return failed, None if failed else score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget)
 
 
 run(root / "warm", warm)  # every kernel compiled and every library loaded before the cap
@@ -340,9 +342,12 @@ with open("/proc/self/status") as status:
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
 resource.setrlimit(resource.RLIMIT_AS, (held + budget_bytes, hard))
 try:
-    scores = run(root / "capped", budget)
+    failed, scores = run(root / "capped", budget)
 except MemoryError:
     print("memory-error")
+    raise SystemExit(0)
+if failed:
+    print("trait-failed", failed)
     raise SystemExit(0)
 assert np.all(np.isfinite(scores.means))
 print("fitted-and-scored", held)
@@ -364,9 +369,11 @@ def test_a_streamed_fit_and_its_scoring_stay_under_an_address_space_cap_of_their
     assert "fitted-and-scored" in _capped_fit(tmp_path, 1 << 30)
 
 
-def test_a_budget_the_fit_cannot_run_in_ends_in_memory_error_not_a_kill(tmp_path: Path):
-    """Under a cap of a few megabytes the fit refuses (the planners' or the allocator's MemoryError), never dies."""
-    assert "memory-error" in _capped_fit(tmp_path, 1 << 22)
+def test_a_budget_the_fit_cannot_run_in_costs_the_trait_and_kills_nothing(tmp_path: Path):
+    """Under a cap of a few megabytes the trait is failed, for want of memory (the planners' or the allocator's MemoryError). Where the shared passes have
+    no room either, the call ends in a MemoryError. It never dies."""
+    ended = _capped_fit(tmp_path, 1 << 22)
+    assert "trait-failed" in ended or "memory-error" in ended
 
 
 def test_a_bounded_pools_allocations_under_its_bound_never_read_its_meter():
