@@ -63,6 +63,11 @@ PEOPLE_A_BLOCK = 5_000
 """The fewest people for each block that moves at once: what unrelated records have in common by chance goes with records over people."""
 
 
+def _lead(values: Any, records: int) -> np.int64:
+    """How many places lie between a column of ``values`` [column][record] and the next. A flat array has the columns' ``records`` one after the other."""
+    return np.int64(values.strides[0] // values.itemsize if values.ndim == 2 else records)
+
+
 def far_apart(blocks: int, beside: int) -> list[range]:
     """The blocks of each group, at most ``beside``, as far from each other as they can be."""
     apart = -(-blocks // beside)
@@ -206,26 +211,41 @@ class CardGenotypes:
         arrays = places.words, places.ahead, places.first, places.others, self._records[here], self._rows[here], self._ways[here]
         return here.stop - here.start, math.prod(places.words.shape[1:]), arrays
 
-    def _product(self, right: Any, columns: int, records: int, back: bool, first: int = 0, last: int | None = None) -> None:
-        """sums [column][.] = right [column][.] times the open block, over the people (``back``), all or those from ``first`` to ``last``, or over the records, both in float16."""
+    def _product(self, right: Any, columns: int, records: int, back: bool, first: int, last: int) -> None:
+        """sums [column][.] = right [column][.] times the open block, both in float16: over the people from ``first`` to ``last`` (``back``), or over the records for each of these."""
         cublas, handle = self.cupy.cuda.cublas, self.cupy.cuda.device.get_cublas_handle()
         cublas.setStream(handle, self.cupy.cuda.get_current_stream().ptr)
         one, zero = np.ones(1, dtype=np.float32), np.zeros(1, dtype=np.float32)
-        people = (self.people if last is None else last) - first
-        given, made, from_first = (people, records, first * self.tile.itemsize) if back else (records, people, 0)
+        here, people = first * self.tile.itemsize, last - first
+        given, made = (people, records) if back else (records, people)
         cublas.gemmEx(
-            handle, cublas.CUBLAS_OP_T if back else cublas.CUBLAS_OP_N, cublas.CUBLAS_OP_N, made, columns, given, one.ctypes.data, self.tile.data.ptr + from_first, _HALF,
-            self.people, right.data.ptr + from_first, _HALF, self.people if back else records, zero.ctypes.data, self.sums.data.ptr, _SINGLE, made, _SINGLE_SUMS, -1,
+            handle, cublas.CUBLAS_OP_T if back else cublas.CUBLAS_OP_N, cublas.CUBLAS_OP_N, made, columns, given, one.ctypes.data, self.tile.data.ptr + here, _HALF, self.people,
+            right.data.ptr + (here if back else 0), _HALF, self.people if back else records, zero.ctypes.data, self.sums.data.ptr + (0 if back else first * self.sums.itemsize),
+            _SINGLE, records if back else self.people, _SINGLE_SUMS, -1,
         )
 
+    def _stretches(self, apart: bool) -> list[tuple[int, int]]:
+        """The people that a product takes at once: all, or each ``CHUNK`` where its sums must be ``apart``. They must where they are no whole numbers that single precision adds
+        exactly: the sums of a chunk are the same whichever card has it."""
+        step = CHUNK if apart else self.people
+        return [(first, min(first + step, self.people)) for first in range(0, self.people, step)]
+
+    def _add_back(self, right: Any, columns: int, parts: int, records: int, apart: bool, found: Any) -> None:
+        """``found`` [column][record] gains right [column][.] times the open tile over this card's people, in float64 and in units of the first of a column's ``parts``."""
+        for first, last in self._stretches(apart):
+            self._product(right, parts * columns, records, True, first, last)
+            kernel("genotypes", "join_sums", COVARIATES=1)((-(-records * columns // _THREADS),), (_THREADS,), (
+                self.sums, np.int32(parts), np.int32(records), np.int32(columns), found, _lead(found, records),
+            ))
+
     def products_of_records(self, block: CardBlock) -> tuple[Any, Any]:
-        """The open block's codes times each other, summed over the people, [record][record], which the next product overwrites, and their own sums."""
+        """The open block's codes times each other, summed over the people, [record][record], and their own sums, in float64."""
         records = block.last - block.first
+        products, sums = self.cupy.zeros((records, records)), self.cupy.zeros((1, records))
         self.pieces[: self.people] = 1.0
-        self._product(self.pieces, 1, records, True)
-        sums = self.sums[:records].copy()
-        self._product(self.tile, records, records, True)
-        return self.sums[: records * records], sums
+        self._add_back(self.pieces, 1, 1, records, block.dosages, sums)
+        self._add_back(self.tile, records, 1, records, block.dosages, products)
+        return products, sums[0]
 
     def begin(self, state: People) -> None:
         """The covariates' step that is due before the first product with ``state``'s residuals."""
@@ -243,12 +263,14 @@ class CardGenotypes:
     def _back(self, block: CardBlock | Group, state: People, pieces: Any, products: Any, parts: int, spans: Sequence[slice] | None = None) -> None:
         """``back`` for residuals that are cut into ``pieces``."""
         columns, records = state.residuals.shape[0], block.last - block.first
-        self._product(pieces, parts * columns, records, True)
+        if products.ndim == 1:
+            products = products[: columns * records].reshape(columns, records)
+        products[...] = 0.0
+        self._add_back(pieces, columns, parts, records, block.dosages, products)
         if spans is not None:
-            state.share.add_up(self.sums[: parts * columns * records].reshape(parts * columns, records), spans)
+            state.share.add_up(products, spans)
         kernel("genotypes", "join_records", COVARIATES=state.wide)((-(-records * columns // _THREADS),), (_THREADS,), (
-            self.sums, state.peaks, state.totals, block.means, block.scales, np.int32(records), np.int32(columns), products,
-            np.int64(products.strides[0] // 8 if products.ndim == 2 else records), np.int32(parts),
+            state.peaks, state.totals, block.means, block.scales, np.int32(records), np.int32(columns), products, _lead(products, records),
         ))
 
     def _directly(self, name: str, columns: int, own: int) -> Any:
@@ -260,7 +282,6 @@ class CardGenotypes:
         """``back`` for a few columns, in float32 from the packed words: the group needs no opening."""
         columns, own, groups = state.residuals.shape[0], state.wide, np.int32(self.people // GROUP)
         self.settle(state, 0)
-        lead = np.int64(products.strides[0] // 8 if products.ndim == 2 else group.last - group.first)
         for block, start in zip(group.blocks, group.starts):
             size = block.last - block.first
             for part in block.parts:
@@ -268,7 +289,7 @@ class CardGenotypes:
                 records, _words, given = self._brought(part, part + 1 if part + 1 < group.blocks[-1].parts.stop else group.blocks[0].parts.start)
                 self._directly("back", columns, own)((*given, state.residuals, self.sums, np.int32(records), groups, np.int32(columns), np.int32(size)))
             kernel("direct", "join_groups", COLUMNS=1, COVARIATES=own)((-(-size * columns // _THREADS),), (_THREADS,), (
-                self.sums, state.totals, block.means, block.scales, np.int32(size), np.int32(columns), groups, products[..., start:], lead,
+                self.sums, state.totals, block.means, block.scales, np.int32(size), np.int32(columns), groups, products[..., start:], _lead(products, group.last - group.first),
             ))
 
     def there_directly(self, group: Group, steps: Any, state: People, again: bool = False) -> None:
@@ -278,7 +299,7 @@ class CardGenotypes:
         pulls, image = self.pieces.view(np.float32), self.sums.view(np.int64)
         if not again:
             kernel("direct", "pull", COLUMNS=1, COVARIATES=own)((columns,), (_THREADS,), (
-                steps, np.int64(steps.strides[0] // 8 if steps.ndim == 2 else records), group.means, group.scales, records, pulls, self.moved_peaks, self.centres,
+                steps, _lead(steps, int(records)), group.means, group.scales, records, pulls, self.moved_peaks, self.centres,
             ))
         parts = [(part, start) for block, start in zip(group.blocks, group.starts) for part in block.parts]
         for number, (part, start) in enumerate(parts):
@@ -304,10 +325,11 @@ class CardGenotypes:
     def _sums_there(self, block: CardBlock | Group, steps: Any, columns: int, cutting: int = _COARSELY) -> None:
         records = block.last - block.first
         kernel("genotypes", "cut_records", COVARIATES=1)((columns,), (_THREADS,), (
-            steps, np.int64(steps.strides[0] // 8 if steps.ndim == 2 else records), block.means, block.scales, np.int32(records), np.int32(cutting), self.pieces,
+            steps, _lead(steps, records), block.means, block.scales, np.int32(records), np.int32(cutting), self.pieces,
             self.moved_peaks, self.centres,
         ))
-        self._product(self.pieces, columns if cutting == _BRIEFLY else 2 * columns, records, False)
+        for first, last in self._stretches(block.dosages):
+            self._product(self.pieces, columns if cutting == _BRIEFLY else 2 * columns, records, False, first, last)
 
     def reading(self, state: People) -> Callable[[Group], Any]:
         """X'r [column][record] of a group that is open, for residuals r that stay as they are now: they are cut once for all groups."""
@@ -386,11 +408,7 @@ class CardGenotypes:
             kernel("genotypes", "cut_weights", COVARIATES=state.wide)((-(-self.people // _THREADS), columns), (_THREADS,), (
                 state.weights, state.places, peaks, np.int32(start), np.int32(by_covariate), np.int32(self.people), self.pieces,
             ))
-            for first in range(0, self.people, CHUNK):
-                self._product(self.pieces, parts * columns, int(records), True, first, min(first + CHUNK, self.people))
-                kernel("genotypes", "join_sums", COVARIATES=state.wide)((-(-int(records) * columns // _THREADS),), (_THREADS,), (
-                    self.sums, np.int32(start), np.int32(parts), records, np.int32(columns), found,
-                ))
+            self._add_back(self.pieces, columns, parts, int(records), True, found[start : start + columns])
         return state.share.total(found) * (peaks.astype(np.float64)[:, None] / _PEAK)
 
     def spread(self, state: People, laws: Callable[[slice], tuple[Any, Any]]) -> Any:

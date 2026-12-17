@@ -4,8 +4,7 @@ A product x'r is a sum over the people: every card adds up its own, and the othe
 another one has moved since. What crosses between cards is as long as the records or the covariates, never as the people.
 
 How the people are shared doesn't show in what is found. The sums of whole genotypes with residuals are whole numbers, which single precision adds exactly. The other sums are
-made for each ``CHUNK`` of people, which no two cards ever divide, and these are added in double precision in one order. Only codes between whole genotypes can leave the last digit
-of a product with residuals to the order in which a card adds."""
+made for each ``CHUNK`` of people, which no two cards ever divide, and these are added in double precision, exactly or in one order. Within a chunk cards of one kind add alike."""
 from __future__ import annotations
 
 import contextvars

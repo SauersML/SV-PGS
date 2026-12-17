@@ -2,7 +2,8 @@
 //
 // The genotypes come packed (packed.h). A block is decoded once a pass into ``tile`` [record][person], float16, and multiplied both ways by cuBLAS: CUDA C has no instruction for the tensor cores. A code is exact in float16, and the
 // other factor goes in two whole numbers of 11 bits: value = peak 2^-10 (high + 2^-11 low). The sums of whole genotypes are whole numbers too, exact
-// in float32 below 2^24, so there a column's result doesn't depend on the columns beside it. Where 11 bits are enough, one piece halves the work.
+// in float32 below 2^24, so there a column's result doesn't depend on the columns beside it. With codes between whole genotypes they can be larger: then each CHUNK of people is
+// multiplied by itself, so that no sum depends on who else is on the card. Where 11 bits are enough, one piece halves the work.
 //
 // Shapes: people arrays [column][person], record arrays [column][record], pieces and sums [parts column + piece][.] with ``parts`` = 1 or 2; N people in whole GROUPs of 512,
 // those past the last with weight 0. X = (tile - mean) / scale. The tile holds code / 127 + shift of a whole genotype and (code + 127 shift) / 128 of a
@@ -204,16 +205,16 @@ extern "C" __global__ void cut_people(
     else cut(now, per_peak, high, high + people);
 }
 
-// products [column][record] = x'r from the sums of the pieces and r's own sum, ``lead`` from one column to the next.
+// products [column][record], the sums of ``join_sums``, become x'r with r's own sum, ``lead`` from one column to the next.
 extern "C" __global__ void join_records(
-    const float* const sums, const float* const peaks, const double* const totals, const float* const means, const float* const scales,
-    const int records, const int columns, double* const products, const long long lead, const int parts)
+    const float* const peaks, const double* const totals, const float* const means, const float* const scales, const int records, const int columns, double* const products,
+    const long long lead)
 {
     const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (at >= (long long)records * columns) return;
     const int column = (int)(at / records), record = (int)(at % records);
-    const double found = (double)peaks[column] / 1024.0 * joined(sums + (long long)parts * column * records + record, records, parts);
-    products[column * lead + record] = (found - (double)means[record] * totals[column]) / (double)scales[record];
+    double* const product = products + column * lead + record;
+    *product = ((double)peaks[column] / 1024.0 * *product - (double)means[record] * totals[column]) / (double)scales[record];
 }
 
 // Weights as the factor of X'(.), columns ``first`` on: every disease's w, finely, since a rare allele's few carriers may have small weights and all
@@ -239,14 +240,15 @@ extern "C" __global__ void cut_weights(
     }
 }
 
-// found [first + column][record] += the sums of the pieces, in units of a 1024th of the column's peak and the tile's own.
+// found [column][record] += the sums of the pieces, in units of a 1024th of the column's peak and the tile's own, ``lead`` from one column to the next. Each is a whole
+// multiple of 2^-24, or becomes one here. Below 2^29 double precision then adds them exactly, in whichever order and on whichever card.
 extern "C" __global__ void join_sums(
-    const float* const sums, const int first, const int parts, const int records, const int columns, double* const found)
+    const float* const sums, const int parts, const int records, const int columns, double* const found, const long long lead)
 {
     const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (at >= (long long)records * columns) return;
-    const int column = (int)(at / records);
-    found[(long long)first * records + at] += joined(sums + (long long)parts * column * records + at % records, records, parts);
+    const int column = (int)(at / records), record = (int)(at % records);
+    found[column * lead + record] += rint(16777216.0 * joined(sums + (long long)parts * column * records + record, records, parts)) / 16777216.0;
 }
 
 // squares [record][disease] = x'Wx less the covariates' part, from first and second [disease][record] = w'tile and w'tile^2, and

@@ -247,8 +247,7 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
 @pytest.mark.parametrize("devices", [(0, 0), (0, 0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
 @pytest.mark.parametrize("dosages", (False, True))
 def test_people_shared_among_cards_have_the_draws_of_one_card(monkeypatch: pytest.MonkeyPatch, dosages: bool, devices: tuple[int, ...]) -> None:
-    """With copies, a trait of unequal weights, and pieces drawn side by side. Whole genotypes give the same bits. With dosages a sum can end in another last digit, and a chain that
-    takes another node or trade for it, once in some hundred thousand draws, goes its own way from there: at most two of the eight may."""
+    """The same bits, with copies, a trait of unequal weights, and pieces drawn side by side. A record at the border of two cards' stretches is drawn by both in turn."""
     monkeypatch.setattr(card_sampler, "PIECE", 256)
     problem, noise, factors = _problem(1_100, 6, MANY, dosages), np.array([1.0, 0.9, 1.1, 1.0, 1.3, 1.2, 1.4, 1.3]), np.linspace(0.8, 1.2, 8)
 
@@ -277,19 +276,11 @@ def test_people_shared_among_cards_have_the_draws_of_one_card(monkeypatch: pytes
             np.testing.assert_array_equal(values, first)
     tables = np.stack([of_card[3] for of_card in found])
     assert np.all(np.count_nonzero(tables.any(axis=(2, 3)), axis=0) == 1) and tables.any(axis=(1, 2, 3)).all()  # each on one card alone, and every card draws
-    states, noises, averages, residuals = *found[0][:3], np.concatenate([of_card[4] for of_card in found], axis=1)
-    apart = np.abs(states - one[0]).max(axis=1) / one[0].std(axis=1)
+    residuals = np.concatenate([of_card[4] for of_card in found], axis=1)
+    apart = np.abs(found[0][0] - one[0]).max(axis=1) / one[0].std(axis=1)
     print("devices", devices, "dosages", dosages, "largest difference of an effect over their spread, by chain", apart)
-    if dosages:
-        alike = apart <= 1e-3
-        assert np.count_nonzero(alike) >= 6
-        np.testing.assert_allclose(noises[:, alike], one[1][:, alike], rtol=1e-4)
-        np.testing.assert_allclose(residuals[alike], one[4][alike], atol=1e-3 * one[4].std())
-        assert np.abs(tables.sum(axis=0) - one[3]).max() <= 2
-    else:
-        for values, expected in ((states, one[0]), (noises, one[1]), (tables.sum(axis=0), one[3]), (residuals, one[4])):
-            np.testing.assert_array_equal(values, expected)
-        np.testing.assert_allclose(averages, one[2], rtol=1e-5, atol=1e-6 * np.abs(one[2]).max())  # a record that two cards have drawn in turn is added up in another order
+    for name, values, expected in zip(("tables", "states", "noises", "averages", "residuals"), (tables.sum(axis=0), *found[0][:3], residuals), (one[3], *one[:3], one[4]), strict=True):
+        np.testing.assert_array_equal(values, expected, err_msg=name)
 
 
 def test_a_card_that_fails_ends_the_others_waiting() -> None:
