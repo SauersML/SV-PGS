@@ -15,6 +15,7 @@ search for the prior), ``modes`` (the mode search) and ``law`` (the law that is 
 each such line at a stage's highest moment, ``OUT/fits.tsv`` one for each stage of each fit: ``live`` is NumPy's highest sum, ``resident`` the process's, which
 also holds what was freed between other arrays, and ``counted`` what the fit's own ledger knew of at that moment. Of several traits on
 processors each has a process for its search (``own_process``): ``resident`` is all of them together, ``live`` and ``counted`` the fit's own.
+``planned`` is what the package itself took ``resident`` for at that moment (``progress.process_bytes``), by which it decides how many traits go on.
 ``OUT/searches.tsv`` has a row for each such process: what it holds that no other maps, before its first search and at its highest.
 
 ``--plain`` leaves NumPy's allocations alone, whose notes take memory themselves: then only ``resident`` and ``counted`` are filled in, five times a second,
@@ -40,6 +41,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from sv_pgs.progress import process_bytes
 
 SMALLEST = 1 << 16
 """Bytes: an array below this is counted with the rest."""
@@ -91,6 +94,7 @@ class Highest:
     live: int = 0
     missed: int = 0
     resident: int = 0
+    planned: int = 0
     arrays: dict[str, int] = field(default_factory=dict)
     leases: dict[str, int] = field(default_factory=dict)
 
@@ -132,7 +136,7 @@ class Watch(threading.Thread):
         if not tracemalloc.is_tracing():
             highest, now = self.stage(), held_bytes()
             if now > highest.resident:
-                highest.resident, highest.leases = now, self.ledger()
+                highest.resident, highest.planned, highest.leases = now, process_bytes(), self.ledger()
             if time.monotonic() - self.last > 10.0:
                 self.last = time.monotonic()
                 self.write()
@@ -140,7 +144,9 @@ class Watch(threading.Thread):
         now, peak = tracemalloc.get_traced_memory()
         tracemalloc.reset_peak()
         highest = self.stage()
-        highest.missed, highest.resident = max(highest.missed, peak), max(highest.resident, held_bytes())
+        highest.missed, held = max(highest.missed, peak), held_bytes()
+        if held > highest.resident:
+            highest.resident, highest.planned = held, process_bytes()
         # A note takes seconds: only where it says something new.
         if now > 1.03 * highest.live and time.monotonic() - self.last > 10.0:
             highest.live, highest.arrays, highest.leases = now, self.owners(), self.ledger()
@@ -251,7 +257,7 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
         searches += [[commit, *size, *(f"{nbytes / GB:.3f}" for nbytes in seen)] for seen in found["searches"]]
         each = given.records * count * np.dtype(np.float64).itemsize
         for stage, highest in found["stages"].items() or [("none", vars(Highest()))]:
-            sums = highest["live"], highest["missed"], highest["resident"], sum(highest["leases"].values()), found["before"]
+            sums = highest["live"], highest["missed"], highest["resident"], highest["planned"], sum(highest["leases"].values()), found["before"]
             fits.append([commit, *size, given.orders, given.told, stage, *(f"{nbytes / GB:.3f}" for nbytes in sums), f"{found['seconds']:.0f}", end])
             for kind in ("arrays", "leases"):
                 for name, nbytes in sorted(highest[kind].items(), key=lambda entry: -entry[1])[:40]:
@@ -259,7 +265,7 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
                     source = linecache.getline(str(Path("sv_pgs") / file), int(line)).strip()[:110] if kind == "arrays" and line.isdigit() else ""
                     held.append([*size, stage, kind, f"{nbytes / GB:.4f}", f"{nbytes / each:.2f}", name, source.replace("\t", " ")])
         # After every fit: a job that ends early keeps the fits before.
-        header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb counted_gb before_gb seconds end".split()
+        header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb planned_gb counted_gb before_gb seconds end".split()
         (out / "fits.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *fits]) + "\n")
         header = "commit people records traits before_gb highest_gb".split()
         (out / "searches.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *searches]) + "\n")

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 _QUIET_SECONDS = 60.0
@@ -31,8 +32,9 @@ def begin_at(moment: float) -> None:
     _start_time = moment
 
 
-helpers: set[int] = set()
-"""The processes that compute for this one (``own_process``), by their numbers."""
+helpers: dict[int, Callable[[], int]] = {}
+"""The processes that compute for this one (``own_process``), by their numbers, each with what says how many bytes of shared memory it has and this one
+hasn't any more."""
 
 
 def _sizes(*names: str, process: int | str = "self") -> list[int]:
@@ -43,12 +45,12 @@ def _sizes(*names: str, process: int | str = "self") -> list[int]:
 
 
 def process_bytes() -> int:
-    """What this process and its ``helpers`` hold now: its anonymous and shared pages, and their anonymous ones, since it shares the others with them. The
+    """What this process and its ``helpers`` hold now: its anonymous and shared pages, their anonymous ones, and the shared ones that only they have. The
     kernel can drop a mapped file's pages, so they are left out."""
     held = sum(_sizes("RssAnon", "RssShmem"))
-    for helper in list(helpers):
+    for helper, alone in list(helpers.items()):
         with contextlib.suppress(FileNotFoundError, ProcessLookupError, KeyError):  # it has just ended
-            held += _sizes("RssAnon", process=helper)[0]
+            held += _sizes("RssAnon", process=helper)[0] + alone()
     return held
 
 

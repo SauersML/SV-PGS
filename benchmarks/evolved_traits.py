@@ -37,6 +37,7 @@ from collections.abc import Iterator, Mapping, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
+from typing import TYPE_CHECKING
 
 import numba
 import numpy as np
@@ -49,6 +50,9 @@ from benchmarks.prior_study.ceiling import _change, _weigh, linked
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
 from benchmarks.simulate import CLASSES, CODES_PER_ALLELE
+
+if TYPE_CHECKING:
+    from sv_pgs.fast_scoring import ScoringModel
 
 HOME = "European"
 TEST = {"African": 3_000, "European": 5_000, "East Asian": 3_000, "admixed": 3_000}
@@ -369,8 +373,41 @@ def as_truth(weights: np.ndarray, group: np.ndarray, variances: np.ndarray) -> d
     return {"nodes": nodes, "weights": lattice, "class_index": group, "log_scale": np.zeros(group.size)}
 
 
-def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None) -> dict[str, object]:
-    """One fit of the package. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``."""
+def reported(people: People, effects: np.ndarray, scoring: ScoringModel) -> dict[str, list[float]]:
+    """What the report on types of variants (``sv_pgs.effects_by_type``) takes from a fit, by type and quantity: the 5%, 50% and 95% points over the
+    posterior's draws, the mean over them, and the truth from the true ``effects`` per allele. All of it is about the people in training and the records that
+    were fitted. ``share`` is the report's, ``variance`` that share of the draw's genetic variance, and ``apart`` the sum of the records' own variances, without LD."""
+    from benchmarks.variant_effects import WORKING_BYTES, known
+    from sv_pgs.effects_by_type import ALL, Layout, drawn, quantities, variant_types
+
+    rows, records = np.asarray(scoring.store_rows), people.records
+    frequency, length, unit = records["frequency"][rows], records["sv_length"][rows].astype(np.float64), CODES_PER_ALLELE / np.asarray(scoring.signed_scales, dtype=np.float64)
+    classes = np.char.replace(np.array(CLASSES)[records["kind"][rows]], "sv_", "").astype(object)
+    layout = Layout.of(variant_types(classes, length), records["chromosome"][rows], records["position"][rows], frequency, length)
+
+    def genotypes(start: int, stop: int) -> np.ndarray:
+        dosages = people.genotypes[rows[start:stop], : people.training].astype(np.float32)
+        return (dosages - dosages.mean(axis=1, keepdims=True)) * unit[start:stop, None].astype(np.float32)
+
+    def numbers(found: Mapping[tuple[str, str], np.ndarray], apart: np.ndarray) -> dict[str, np.ndarray]:
+        whole = found[ALL, "genetic_variance"]
+        told = {f"{ALL} variance": whole, f"{ALL} apart": apart.sum(axis=0)}
+        for kind, group in layout.groups().items():
+            told |= {f"{kind} share": found[kind, "share"], f"{kind} variance": found[kind, "share"] * whole, f"{kind} apart": apart[group].sum(axis=0)}
+        return told
+
+    tally, values = drawn(scoring.posterior_draws, unit, layout, genotypes, people.training, WORKING_BYTES, 1)
+    draws = numbers(quantities(tally, values), tally.held.sum(axis=2))
+    true, own = effects[rows], effects[rows] ** 2 * 2 * frequency * (1 - frequency)
+    members = [np.flatnonzero(layout.index == kind) for kind in range(len(layout.types))]
+    carried = np.array([true[here].astype(np.float32) @ people.genotypes[rows[here], : people.training] for here in members], dtype=np.float64)
+    truth = numbers(known(layout, own, true**2, carried), np.array([own[here].sum() for here in members])[:, None])
+    return {name: [float(f"{value:.5g}") for value in (*np.quantile(over, (0.05, 0.5, 0.95), method="weibull"), over.mean(), float(np.squeeze(truth[name])))] for name, over in draws.items() if np.all(np.isfinite(over))}
+
+
+def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None, effects: np.ndarray | None = None) -> dict[str, object]:
+    """One fit of the package. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``. With the true
+    ``effects`` of a measured trait, also what the report on types of variants makes of the fit (``reported``)."""
     from all_of_us.effects import variant_effects
     from benchmarks.prior_study.arms import law_variance
     from sv_pgs.artifact import predict, save_model
@@ -378,7 +415,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.fit_model import FitRequest, fit
-    from sv_pgs.model_acceptance import subset_refusals
+    from sv_pgs.model_acceptance import found_nothing, subset_refusals
 
     count, everybody = people.genotypes.shape
     training = np.arange(everybody) < people.training
@@ -419,7 +456,8 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     per_record = {name: np.zeros(count) for name in ("mean", "square", "prior")}
     for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", law_variance(scoring.posterior_draws) * np.square(found.unit))):
         per_record[name][found.store_rows] = values
-    return {"effects": per_record, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
+    report = {} if effects is None else {"report": None if found_nothing(model.certificate)[0] else reported(people, effects, scoring), "settled": bool(model.certificate["prior_settled"][0])}
+    return {"effects": per_record, **report, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
             "never_tried": int(model.certificate["never_tried"][0]) if "never_tried" in model.certificate else None}
 
 
@@ -508,7 +546,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
             try:
                 if method in ("svpgs", "without_svs", "given", "given_without_svs"):
                     given = None if not method.startswith("given") else (relation.weights, relation.at(people.records), relation.variances(people.scale[name] * factor))
-                    found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz")
+                    found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name])
                     per_record = found.pop("effects")
                     effects, line = per_record["mean"], line | found
                 elif method in ("best", "best_no_frequency"):
@@ -778,6 +816,42 @@ def effect_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, obj
                     yield about | {"type": TYPES[kind], "frequency": f"{edges[bin_]}-{edges[bin_ + 1]}"} | {part: values[place] for part, values in line["by_type"].items()} | {"records": int(count)}
 
 
+INTERVAL_COLUMNS = ("strength", "traits_of", "prior", "type", "quantity", "traits", "regions", "held", "held_se", "truth_above", "truth_below", "mean_low", "mean_estimate", "mean_high", "mean_truth", "estimate_over_truth", "over_truth_se")
+
+
+def interval_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
+    """For each strength, kind of trait (and ``all``), prior, type and quantity of ``reported``: how many of the 90% intervals hold the truth, how many
+    have it above or below them, and the mean estimate over the mean truth. A trait in which nothing of the type acts isn't counted, nor a fit that found nothing it can
+    measure, for which the report has no number. Standard errors take a region's traits together."""
+    groups: dict[tuple[str, ...], list[tuple[int, list[float]]]] = {}
+    for line in lines:
+        for name, values in (line.get("report") or {}).items():
+            kind, quantity = name.split()
+            if values[-1] and np.isfinite(values[-1]):
+                for traits in (str(line["trait"]), "all"):
+                    groups.setdefault((str(line["strength"]), traits, "true" if str(line["method"]).startswith("given") else "learned", kind, quantity), []).append((line["seed"], values))
+    for key, members in sorted(groups.items()):
+        seeds, (low, middle, high, _mean, truth) = np.array([seed for seed, _values in members]), np.array([values for _seed, values in members]).T
+        held, ratio = (low <= truth) & (truth <= high), middle.sum() / truth.sum()
+        off = [np.array([part[seeds == seed].sum() for seed in np.unique(seeds)]) for part in (held - held.mean(), (middle - ratio * truth) / truth.sum())]
+        errors = [np.sqrt(part.size / (part.size - 1) * np.sum(part**2)) if part.size > 1 else None for part in off]
+        yield dict(zip(INTERVAL_COLUMNS, (
+            *key, truth.size, off[0].size, held.mean(), None if errors[0] is None else errors[0] / truth.size, np.mean(truth > high), np.mean(truth < low), low.mean(), middle.mean(), high.mean(), truth.mean(), ratio, errors[1],
+        )))
+
+
+def intervals(arguments: argparse.Namespace) -> None:
+    from benchmarks.summarize import table_text
+
+    lines = [json.loads(text) for path in arguments.fits for text in path.read_text().splitlines()]
+    asked = [line for line in lines if "report" in line or line.get("failed")]
+    for method in sorted({str(line["method"]) for line in asked}):
+        mine = [line for line in asked if line["method"] == method]
+        print(f"{method}: {len(mine)} fits, {sum(bool(line.get('failed')) for line in mine)} failed, {sum('report' in line and line['report'] is None for line in mine)} found nothing, "
+              f"{sum(line.get('settled') is False for line in mine)} not settled; commits {sorted({str(line['commit']) for line in mine})}")
+    arguments.out.write_text(table_text(INTERVAL_COLUMNS, interval_rows(asked)))
+
+
 LOSS = 0.03
 """An r2 so far below MegaPRS is a loss."""
 BAR_COLUMNS = ("plan", "strength", "form", "against", "traits", "regions", "svpgs", "other", "difference", "se", "losses", "worst")
@@ -871,6 +945,10 @@ def main() -> None:
     command.add_argument("fits", type=Path, nargs="+")
     command.add_argument("--out", type=Path, required=True, help="an existing folder")
     command.set_defaults(run=table)
+    command = commands.add_parser("intervals", help="how often the intervals for each type of variant hold the truth")
+    command.add_argument("fits", type=Path, nargs="+")
+    command.add_argument("--out", type=Path, required=True, help="the table")
+    command.set_defaults(run=intervals)
     command = commands.add_parser("cohort", help="regions as a cohort of prior_study, with one trait")
     command.add_argument("--genomes", type=Path, required=True)
     command.add_argument("--strength", choices=STRENGTHS, required=True)

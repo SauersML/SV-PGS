@@ -49,7 +49,10 @@ from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, search_bytes, set_bytes, table_size, unasked_bytes
+from sv_pgs.fit_memory import (
+    OWN_PROCESS_BYTES, FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, search_bytes, set_bytes, table_size,
+    unasked_bytes,
+)
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, scoring_models, solve_bytes, stage0_lattice
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
@@ -67,10 +70,11 @@ from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, OwnPlaces, PriorRecords, ScaleMixturePrior, extended_lattice, halved_lattice, over_more_records, prior_over, prior_records,
 )
 from sv_pgs.tilted_laws import Cavity, lattice_check
+from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
-from sv_pgs.units import Unit, clean, discard, empty, facts
+from sv_pgs.units import UNDER_WAY, Unit, clean, discard, empty, facts
 from sv_pgs.warm_seeds import Seed, start_components
 from sv_pgs.wide_sweeps import codes_bytes
 
@@ -400,7 +404,7 @@ class _OwnRecords:
     def scaled(self, offsets: F64Array) -> F64Array:
         """The ``offsets`` over the group's records and in their scale. A record's effect there is its effect in the model's own scale times the ratio of the two,
         and so is its prior deviation."""
-        grouped = np.zeros(self.grouped.class_index.shape[0])
+        grouped = shared((self.grouped.class_index.shape[0],))
         grouped[self.places] = offsets + self.log_ratio
         return grouped
 
@@ -715,7 +719,7 @@ def _fit_group(
 
     def fit_one(column: int, seat: DualTileSource) -> None:
         model = genetic[column]
-        journal = units / "underway" / str(int(models[model]))
+        journal = units / UNDER_WAY / str(int(models[model]))
 
         def journaled() -> ModelFit:
             # What a fit that ran out of memory held can be in cycles.
@@ -748,7 +752,7 @@ def _fit_group(
             empty(journal)
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
-    side_by_side(source, missing, seats, fit_one, turns, have_room)
+    side_by_side(source, missing, seats, fit_one, turns, have_room, OWN_PROCESS_BYTES)
     log(f"stage2 wiring: {statistics.ties.group_count:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, "
         f"{count} models on {len(kinds)} sets of people and covariates")
     return results
