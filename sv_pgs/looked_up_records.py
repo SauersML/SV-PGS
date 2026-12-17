@@ -30,11 +30,13 @@ from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.condensed_records import _lagrange, _scale_height, _scale_order, _signal_order
 from sv_pgs.host_kernels import launch
 
-# These three set the speed alone. The records of one cell multiplied together, whose products are sums over so many terms; those sorted by
-# their cell together, whose design rows a core's second-level cache holds; and the most parts summed apart, as many whatever the threads.
+# These set the speed alone. The records of one cell multiplied together, whose products are sums over so many terms; those sorted by
+# their cell together, whose design rows a core's second-level cache holds; the most parts summed apart, as many whatever the threads; and the
+# rows whose products are one sum of so many terms.
 _TOGETHER = 64
 _NEAR = 4096
 _PARTS = 64
+_ROWS = 8
 # What a pass over the records gives beside the weights W: nothing; the slope in theta; the slope's weights V and the curvature in theta.
 _VALUE, _SLOPE, _CURVATURE = 0, 1, 2
 
@@ -353,6 +355,103 @@ def _record_sums(
     return sums, slopes[0], curvatures[0]
 
 
+@numba.njit(cache=True, parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
+def _point_sums(tasks, masses, weights, shares, squares_too):
+    """Over each class's points, with D = r - pi, W their weights and V the rest of their row: sum W D, and where ``squares_too`` the
+    lower triangle of sum W D D' and sum D V'. ``tasks`` are (class, first point, end), summed apart and added in their order."""
+    count, classes, nodes, size = tasks.shape[0], masses.shape[0], masses.shape[1], weights.shape[1] - 1
+    squares = nodes if squares_too else 0
+    summed, outer, cross = np.zeros((count, nodes)), np.zeros((count, squares, nodes)), np.zeros((count, squares, size))
+    for task in numba.prange(count):
+        position, start, stop = tasks[task]
+        deviations, scaled, mass = np.empty((_ROWS, nodes)), np.empty((_ROWS, nodes)), masses[position]
+        for first in range(start, stop, _ROWS):
+            here = min(_ROWS, stop - first)
+            deviations[here:], scaled[here:] = 0.0, 0.0
+            for i in range(here):
+                share, weight, own, other = shares[first + i], weights[first + i, 0], deviations[i], scaled[i]
+                for k in range(nodes):
+                    own[k] = share[k] - mass[k]
+                    other[k] = weight * own[k]
+                    summed[task, k] += other[k]
+            if not squares_too:
+                continue
+            a, b, c, d, e, f, g, h = deviations
+            for k in range(nodes):
+                q, r, s, t, u, v, w, x = scaled[:, k]
+                into = outer[task, k]
+                for l in range(k + 1):
+                    into[l] += q * a[l] + r * b[l] + s * c[l] + t * d[l] + u * e[l] + v * f[l] + w * g[l] + x * h[l]
+            for i in range(here):
+                own, beside = deviations[i], weights[first + i, 1:]
+                for k in range(nodes):
+                    into, factor = cross[task, k], own[k]
+                    for column in range(size):
+                        into[column] += factor * beside[column]
+    in_class, outers, crosses = np.zeros((classes, nodes)), np.zeros((classes, squares, nodes)), np.zeros((classes, squares, size))
+    for k in numba.prange(nodes):
+        for task in range(count):
+            position = tasks[task, 0]
+            in_class[position, k] += summed[task, k]
+            if squares_too:
+                outers[position, k, : k + 1] += outer[task, k, : k + 1]
+                crosses[position, k] += cross[task, k]
+    return in_class, outers, crosses
+
+
+@numba.njit(cache=True, parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
+def _point_forms(tasks, within, between, shares, applied, tables):
+    """At each point, with E and B its class's blocks ``within`` the densities and ``between`` them and theta: diag E - 2 E r (``applied``),
+    and tau = diag(E)' r - r' E r and B' r (``tables`` from the second column on)."""
+    nodes, size = within.shape[1], between.shape[2]
+    whole = nodes // _ROWS * _ROWS
+    for task in numba.prange(tasks.shape[0]):
+        position, start, stop = tasks[task]
+        own, beside, product = within[position], between[position], np.empty(nodes)
+        for point in range(start, stop):
+            share, table = shares[point], tables[point]
+            product[:] = 0.0
+            for k in range(0, whole, _ROWS):
+                q, r, s, t, u, v, w, x = share[k : k + _ROWS]
+                a, b, c, d, e, f, g, h = own[k : k + _ROWS]
+                for l in range(nodes):
+                    product[l] += q * a[l] + r * b[l] + s * c[l] + t * d[l] + u * e[l] + v * f[l] + w * g[l] + x * h[l]
+            for k in range(whole, nodes):
+                for l in range(nodes):
+                    product[l] += share[k] * own[k, l]
+            table[1:], tau = 0.0, 0.0
+            for k in range(nodes):
+                applied[point, k] = own[k, k] - 2.0 * product[k]
+                tau += share[k] * (own[k, k] - product[k])
+                for column in range(size):
+                    table[2 + column] += share[k] * beside[k, column]
+            table[1] = tau
+
+
+@numba.njit(cache=True, parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
+def _point_slopes(tasks, between, weights, by_form, shares, applied):
+    """Per class the gradient in eta of sum W tau + 2 sum r' B V + sum Q F over its points, Q ``by_form``."""
+    count, nodes, size = tasks.shape[0], shares.shape[1], between.shape[2]
+    apart = np.zeros((count, nodes))
+    for task in numba.prange(count):
+        position, start, stop = tasks[task]
+        beside, inner = between[position], np.empty(nodes)
+        for point in range(start, stop):
+            share, weight, mean = shares[point], weights[point], 0.0
+            for k in range(nodes):
+                total = 0.0
+                for column in range(size):
+                    total += beside[k, column] * weight[1 + column]
+                inner[k] = weight[0] * applied[point, k] + 2.0 * total
+                mean += share[k] * inner[k]
+            for k in range(nodes):
+                apart[task, k] += share[k] * (inner[k] - mean + by_form[point])
+    found = np.zeros((between.shape[0], nodes))
+    for task in range(count):
+        found[tasks[task, 0]] += apart[task]
+    return found
+
+
 @dataclass
 class _Place:
     """The records at one theta: their cells and, once a pass over the records has made them, the points' weights W and V."""
@@ -410,6 +509,7 @@ class LookedUpRecords:
             self.transforms[n, :n, :n] = np.cos(np.pi * degrees[:, None] * (degrees[None, :] + 0.5) / n) * (2.0 / n)
             self.transforms[n, 0] *= 0.5
         self.at: _Place | None = None
+        self.shares = np.empty((0, grid.shape[0]))
 
     def _at(self, theta: F64Array) -> _Place:
         if self.at is None or not np.array_equal(self.at.theta, theta):
@@ -419,12 +519,18 @@ class LookedUpRecords:
             self.at = _Place(theta, slots, np.concatenate([[0], np.cumsum(self.in_scale[stretch] * self.in_signal[stretch])]))
         return self.at
 
-    def _points(self, at: _Place, log_density: F64Array) -> tuple[F64Array, F64Array, list[slice]]:
-        """F and r at the points of the cells in use, and each class's points."""
-        values, shares = np.empty(at.begin[-1]), np.empty((at.begin[-1], self.exp_grid.shape[0]))
+    def _points(self, at: _Place, log_density: F64Array) -> tuple[F64Array, F64Array, I64Array]:
+        """F and r at the points of the cells in use, r in memory that the next call uses again; and the points as (class, first, end)."""
+        count = int(at.begin[-1])
+        if self.shares.shape[0] < count:
+            self.shares = np.empty((count, self.exp_grid.shape[0]))
+        values, shares = np.empty(count), self.shares[:count]
         launch(_at_points, *at.slots[:2], at.begin, self.width, self.in_scale, self.in_signal, self.levels, self.class_of, log_density, self.exp_grid, values, shares)
         ends = at.begin[np.searchsorted(self.class_of[at.slots[0]], np.arange(self.classes + 1))]
-        return values, shares, [slice(start, stop) for start, stop in zip(ends[:-1], ends[1:])]
+        step = -(-count // (_PARTS * _ROWS)) * _ROWS
+        return values, shares, np.array([
+            (position, first, min(first + step, stop)) for position, (start, stop) in enumerate(zip(ends[:-1], ends[1:])) for first in range(start, stop, step)
+        ])
 
     def _through(self, at: _Place, given: F64Array, transposed: bool) -> F64Array:
         out = np.empty_like(given)
@@ -457,21 +563,18 @@ class LookedUpRecords:
     def objective(self, log_density: F64Array, theta: F64Array, hessian_too: bool = True) -> tuple[float, float, F64Array, F64Array]:
         """(sum_j log Z_j, the sum of its terms' sizes, its gradient and its Hessian); the Hessian zero unless it is asked for."""
         at = self._at(theta)
-        values, shares, spans = self._points(at, log_density)
+        values, shares, tasks = self._points(at, log_density)
         weights, slope, curvature = self._weighed(at, values, _CURVATURE if hessian_too else _SLOPE)
-        nodes, densities = self.exp_grid.shape[0], self.classes * self.exp_grid.shape[0]
+        masses, densities = np.exp(log_density), log_density.size
+        summed, outer, cross = launch(_point_sums, tasks, masses, weights, shares, hessian_too)
         gradient, hessian = np.zeros(densities + self.columns), np.zeros((densities + self.columns,) * 2)
-        gradient[densities:] = weights[:, 1:].T @ values if hessian_too else slope
-        for position, (points, logs) in enumerate(zip(spans, log_density)):
-            span, mass = slice(position * nodes, (position + 1) * nodes), np.exp(logs)
-            deviations, weight = shares[points] - mass, weights[points]
-            gradient[span] = summed = weight[:, 0] @ deviations
-            if hessian_too:
-                hessian[span, span] = np.diag(summed) - deviations.T @ (weight[:, :1] * deviations) - np.outer(summed, mass) - np.outer(mass, summed)
-                if self.columns:
-                    hessian[span, densities:] = deviations.T @ weight[:, 1:]
-                    hessian[densities:, span] = hessian[span, densities:].T
-        hessian[densities:, densities:] = np.tril(curvature) + np.tril(curvature, -1).T
+        gradient[:densities], gradient[densities:] = summed.ravel(), weights[:, 1:].T @ values if hessian_too else slope
+        if hessian_too:
+            for position, (total, mass) in enumerate(zip(summed, masses)):
+                span, products = slice(position * mass.shape[0], (position + 1) * mass.shape[0]), outer[position]
+                hessian[span, span] = np.diag(total) - np.tril(products) - np.tril(products, -1).T - np.outer(total, mass) - np.outer(mass, total)
+                hessian[span, densities:], hessian[densities:, span] = cross[position], cross[position].T
+            hessian[densities:, densities:] = np.tril(curvature) + np.tril(curvature, -1).T
         return float(weights[:, 0] @ values), float(np.abs(weights[:, 0]) @ np.abs(values)), gradient, hessian
 
     def trace_gradient(self, log_density: F64Array, theta: F64Array, covariance: F64Array) -> F64Array:
@@ -480,27 +583,21 @@ class LookedUpRecords:
         With C's blocks E over a class's densities, B between them and theta and G over theta, and tau = diag(E)' r - r' E r at a point,
         tr(C H) = sum W tau + 2 sum r' B V + sum_j d_j' G d_j sum_il L_i''(s_j) A_l(a_j) F_il, less tau at pi for each record."""
         at = self._at(theta)
-        values, shares, spans = self._points(at, log_density)
+        values, shares, tasks = self._points(at, log_density)
         if at.weights is None or at.weights.shape[1] != 1 + self.columns:
             self._weighed(at, values, _CURVATURE)
-        nodes, densities = self.exp_grid.shape[0], self.classes * self.exp_grid.shape[0]
-        tables, applied = np.empty((values.shape[0], 2 + self.columns)), np.empty_like(shares)
+        nodes, densities = log_density.shape[1], log_density.size
+        spans = [slice(start, start + nodes) for start in range(0, densities, nodes)]
+        within, between = np.stack([covariance[span, span] for span in spans]), np.stack([covariance[span, densities:] for span in spans])
+        applied, tables = np.empty_like(shares), np.empty((values.shape[0], 2 + self.columns))
         tables[:, 0] = values
-        for position, points in enumerate(spans):
-            span = slice(position * nodes, (position + 1) * nodes)
-            own, share = covariance[span, span], shares[points]
-            applied[points] = np.diag(own) - 2.0 * share @ own
-            tables[points, 1] = 0.5 * np.sum(share * (np.diag(own) + applied[points]), axis=1)
-            tables[points, 2:] = share @ covariance[span, densities:]
+        launch(_point_forms, tasks, within, between, shares, applied, tables)
         gradient, by_form = np.zeros(densities + self.columns), np.zeros(values.shape[0])
         if self.columns:
             sums, gradient[densities:], _none = self._sums(at, _CURVATURE + 1, self._through(at, tables, False), np.ascontiguousarray(covariance[densities:, densities:]))
-            by_form = sums[:, 0]
-        for position, (points, logs) in enumerate(zip(spans, log_density)):
-            span, mass, share = slice(position * nodes, (position + 1) * nodes), np.exp(logs), shares[points]
-            inner = at.weights[points, :1] * applied[points] + 2.0 * at.weights[points, 1:] @ covariance[span, densities:].T
-            inner += by_form[points, None] - np.sum(share * inner, axis=1)[:, None]
-            own = covariance[span, span]
+            by_form = sums[:, 0].copy()
+        found = launch(_point_slopes, tasks, between, at.weights, by_form, shares, applied)
+        for size, span, own, slopes, mass in zip(self.sizes, spans, within, found, np.exp(log_density)):
             at_mass = np.diag(own) - 2.0 * own @ mass
-            gradient[span] = np.sum(share * inner, axis=0) - self.sizes[position] * mass * (at_mass - mass @ at_mass)
+            gradient[span] = slopes - size * mass * (at_mass - mass @ at_mass)
         return gradient
