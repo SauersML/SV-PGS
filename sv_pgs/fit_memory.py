@@ -48,10 +48,12 @@ _RECORD_ARRAYS = (
 
 _OWN_ARRAYS = (
     *_STAGE0_ARRAYS, "place among the group's", "class", "offset", "genotype variance", "whether structural", "length", "reliability",
-    "codes per unit", "its scale beside the group's", "order of the classes", "class among the group's", "order of the group's classes",
+    "codes per unit", "its scale beside the group's", "class among the group's", "order of the group's classes",
 )
 """What the models of one set of people and covariates hold a record of its Stage 0 and of what their priors are built on, beside a score for each of
-its traits and the annotations, those of its own records and once more over the group's."""
+its traits and the annotations."""
+_DESIGN_ARRAYS = ("each annotation's columns", "the columns side by side", "their classes' means", "what those leave")
+"""What a set's annotations take while they are made, one set at a time (``annotation_design``): each is as large as the design."""
 _PRIOR_ARRAYS = ("offset over its own records", "offset over the group's")
 """What a trait's priors hold once a record; the classes and annotations are those of its set."""
 
@@ -93,7 +95,12 @@ def unasked_bytes(size: FitSize) -> int:
 
 def set_bytes(size: FitSize) -> int:
     """What the models of one set of people and covariates share (``_OWN_ARRAYS``)."""
-    return _FLOAT_BYTES * (len(_OWN_ARRAYS) + size.traits + 2 * size.annotations) * size.records
+    return _FLOAT_BYTES * (len(_OWN_ARRAYS) + size.traits + size.annotations) * size.records
+
+
+def design_bytes(size: FitSize) -> int:
+    """What a set's annotations take while they are made. A group's only set is made before its first fit."""
+    return _FLOAT_BYTES * len(_DESIGN_ARRAYS) * size.annotations * size.records if size.sets > 1 else 0
 
 
 def once_bytes(size: FitSize, on_card: bool = False) -> int:
@@ -131,7 +138,7 @@ def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_c
     matter: a finished one stays in its file (``saved_fit``)."""
     searching = seats * search_bytes(size, on_card) + curvature_bytes(size, on_card)
     # A set's models come after each other, so no more sets are held than there are fits side by side.
-    return once_bytes(size, on_card) + min(seats, size.sets) * set_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
+    return once_bytes(size, on_card) + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
 
 
 def places_within(size: FitSize, limit: int, orders: int, seats: int, beside: int) -> tuple[int, int]:

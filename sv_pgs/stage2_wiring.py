@@ -26,7 +26,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, NamedTuple, Sequence
+from typing import Mapping, NamedTuple, Sequence
 
 import numba
 import numpy as np
@@ -41,6 +41,7 @@ from sv_pgs.side_by_side import side_by_side
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel
 from sv_pgs.compute_budget import LIBRARIES_BYTES, ComputeBudget
 from sv_pgs.config import TraitType
+from sv_pgs.content_identity import named_digest
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
@@ -60,7 +61,7 @@ from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE, STRUCTURAL_SPREAD
 from sv_pgs.scale_mixture import (
-    MixtureHyperparameters, PriorRecords, ScaleMixturePrior, extended_lattice, halved_lattice, on_records, over_more_records, prior_over, prior_records, records_of,
+    AnnotationGroup, MixtureHyperparameters, OwnPlaces, PriorRecords, ScaleMixturePrior, extended_lattice, halved_lattice, over_more_records, prior_over, prior_records,
 )
 from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.shared_covariates import shared_covariates
@@ -331,21 +332,22 @@ def _stage0(
 @dataclass(frozen=True)
 class _OwnRecords:
     """The records that say something about the models of one Stage 0, its ``statistics``, and what their prior is built on: the store ``rows``, their
-    ``places`` among the group's records, whose class labels are ``kinds``, twice the log ratio of the group's scales to theirs, and per record the offset, the class and
-    the annotations (``records``, and ``grouped`` among the group's), the ``values`` of those on a log scale, log Var(genotype), 1 for a structural variant, and the scale and
-    reliability these come from."""
+    ``places`` among the group's records, twice the log ratio of the group's scales to theirs, per record the offset and the class, the annotations, which are held once,
+    among the group's (``grouped``), and by their own records' digest (``annotated``), the ``values`` of those on a log scale, log Var(genotype), 1 for a structural variant,
+    and the scale and reliability these come from."""
 
     statistics: GenotypeSufficientStatistics
     rows: I64Array
     places: I64Array
     log_ratio: F64Array
-    kinds: I64Array
     offsets: F64Array
-    records: PriorRecords
+    class_index: I64Array
     grouped: PriorRecords
+    annotated: str
     class_labels: list[str]
     values: dict[str, NDArray]
-    annotations: Any
+    annotation_groups: tuple[AnnotationGroup, ...]
+    annotation_names: tuple[str, ...]
     log_genotype_variance: F64Array
     structural: F64Array
     codes_per_unit: NDArray
@@ -369,26 +371,32 @@ class _OwnRecords:
             values, table.annotation_legends, class_index=class_index.astype(np.int64), exclude=RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS,
         )
         log(f"stage2 wiring: {annotations.design.shape[1]} annotation columns in {len(annotations.groups)} groups: {', '.join(annotations.names) or 'none'}")
-        # One array for all models of the set; the design as it was made goes.
-        records = prior_records(class_index, annotations.design)
-        annotations = dataclasses.replace(annotations, design=records.design)
+        groups, names, design = annotations.groups, annotations.names, annotations.design
+        del annotations
+        records = prior_records(class_index, design)
+        del design
         group_rows = np.asarray(group.active_rows, dtype=np.int64)
         places, kinds = np.searchsorted(group_rows, rows), np.asarray(table.variant_class[group_rows], dtype=np.int64)
         class_labels = [VARIANT_CLASSES[int(code)].value for code in classes]
         lengths = np.asarray(table.annotations["sv_length"])[rows] if "sv_length" in table.annotations else None
         return cls(
             statistics=statistics, rows=rows, places=places, log_ratio=2.0 * np.log(np.asarray(group.scales, dtype=np.float64)[places] / np.asarray(statistics.scales, dtype=np.float64)),
-            kinds=kinds, offsets=offsets, records=records, grouped=over_more_records(records, places, kinds), class_labels=class_labels, annotations=annotations, log_genotype_variance=log_genotype_variance,
+            offsets=offsets, class_index=records.class_index, grouped=over_more_records(records, places, kinds), annotated=named_digest({"annotations": records.design}),
+            class_labels=class_labels, annotation_groups=groups, annotation_names=names, log_genotype_variance=log_genotype_variance,
             structural=structural_records(class_labels, class_index, lengths).astype(np.float64), codes_per_unit=codes_per_unit,
             values={name: column for name, column in values.items() if name in LOG_SCALE_ANNOTATIONS}, log_reliability=reliability,
         )
 
-    def in_group(self, prior: ScaleMixturePrior) -> ScaleMixturePrior:
-        """``prior`` over the group's records and in their scale. A record's effect there is its effect in the model's own scale times the ratio of the two,
+    def scaled(self, offsets: F64Array) -> F64Array:
+        """The ``offsets`` over the group's records and in their scale. A record's effect there is its effect in the model's own scale times the ratio of the two,
         and so is its prior deviation."""
-        records, offsets = records_of(prior), np.zeros(self.kinds.shape[0])
-        offsets[self.places] = prior.log_variance_offset + self.log_ratio
-        return on_records(prior, self.grouped if records.design is self.records.design else over_more_records(records, self.places, self.kinds), offsets)
+        grouped = np.zeros(self.grouped.class_index.shape[0])
+        grouped[self.places] = offsets + self.log_ratio
+        return grouped
+
+    def in_group(self, records: PriorRecords, offsets: F64Array) -> tuple[PriorRecords, F64Array]:
+        """Other ``records`` of the same rows, and their ``offsets``, over the group's records and in their scale."""
+        return over_more_records(records, self.places, self.grouped.class_index), self.scaled(offsets)
 
 
 def _fit_group(
@@ -595,8 +603,8 @@ def _fit_group(
             scoring, = scoring_models(searched, prior, statistics, [trait_type], draw_count, seed=_seed(seed, 2), records=own.places, folder=work_dir)
             digest = prior_schema_digest(
                 nodes=prior.log_variance_grid, floor=np.array([prior.kernel_floor]), top=np.array([prior.kernel_top]),
-                class_index=own.records.class_index, offsets=own_prior.log_variance_offset, rows=own.rows, annotations=own.records.design,
-                annotation_names=own.annotations.names, codes_per_unit=own.codes_per_unit, log_reliability=own.log_reliability,
+                class_index=own.class_index, offsets=measure, rows=own.rows, annotations=own.annotated,
+                annotation_names=own.annotation_names, codes_per_unit=own.codes_per_unit, log_reliability=own.log_reliability,
             )
             certificate = searched.certificate
             if unresolved is not None:
@@ -612,8 +620,8 @@ def _fit_group(
             # The learned length curve, the prior's answer to how a structural variant's effect variance grows with its length.
             for name in LOG_SCALE_ANNOTATIONS:
                 record = smooth_shift_record(
-                    prior.scale_design[own.places], prior.annotation_groups, np.asarray(hyperparameters.coefficients)[prior.coefficient_size - prior.scale_size :],
-                    name, own.records.class_index, own.values[name], own.class_labels,
+                    prior.scale_design, prior.annotation_groups, np.asarray(hyperparameters.coefficients)[prior.coefficient_size - prior.scale_size :],
+                    name, own.class_index, own.values[name], own.class_labels, own.places,
                 ) if name in own.values else ""
                 if record:
                     log(f"stage2 wiring: {label}: {name}'s shift of the log prior variance by decade, per class (mean zero within a class): {record}")
@@ -626,12 +634,12 @@ def _fit_group(
         def solve(prior: ScaleMixturePrior, **start) -> EmpiricalBayesFit:
             return fit_empirical_bayes(
                 gaussian=gaussian, statistics=statistics, prior=prior, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1),
-                sites=[own_sites], mode_orders=mode_orders, orders_beside=orders_beside, own=(view, own_prior), folder=work_dir, **start,
+                sites=[own_sites], mode_orders=mode_orders, orders_beside=orders_beside, own=(view, OwnPlaces(own.places, measure)), folder=work_dir, **start,
             )
 
         # The two numbers a fit starts from. A prior without a frequency function (one record, or a study's arm) has no slope over it either.
         measure, numbers = own.offsets, [("being a structural variant", own.structural, (0.0, STRUCTURAL_SPREAD))]
-        if any(group.name == FREQUENCY for group in own.annotations.groups):
+        if any(group.name == FREQUENCY for group in own.annotation_groups):
             numbers.insert(0, (f"log(Var(genotype) + {RARE_VARIANCE})", np.logaddexp(own.log_genotype_variance, np.log(RARE_VARIANCE)), FREQUENCY_SLOPE))
         for name, values, (centre, spread) in numbers:
             if np.ptp(values) == 0.0:
@@ -647,8 +655,7 @@ def _fit_group(
         measure = measure - measure.max()
         with source.apart():
             nodes, floor, top = stage0_lattice(own.statistics, target, float(start_noise[column]), measure, tolerance, highest)
-            own_prior = prior_over(own.records, log_variance_offset=measure, annotation_groups=own.annotations.groups, nodes=nodes, floor=floor, top=top)
-            prior = own.in_group(own_prior)
+            prior = prior_over(own.grouped, log_variance_offset=own.scaled(measure), annotation_groups=own.annotation_groups, nodes=nodes, floor=floor, top=top)
         fit = solve(prior, **modes)
         # The quadrature at the fitted state (``tilted_laws.lattice_check``): the start lattice is derived from the start's
         # single-variant likelihoods only. Where the fitted normalizers or moments move on the refined or the extended lattice, the

@@ -47,16 +47,16 @@ class ModelFit:
 
 def prior_schema_digest(
     *, nodes: F64Array, floor: F64Array, top: F64Array, class_index: I64Array, offsets: F64Array, rows: I64Array,
-    annotations: F64Array | None = None, annotation_names: Sequence[str] = (), codes_per_unit: NDArray | None = None, log_reliability: F64Array | None = None,
+    annotations: str = "", annotation_names: Sequence[str] = (), codes_per_unit: NDArray | None = None, log_reliability: F64Array | None = None,
 ) -> str:
     """The prior's schema, which its fitted coefficients do not carry: the lattice its density is written on, the
     variant class of each row the prior covers, those rows in the store, the offset each one was given, and the
-    annotation design theta multiplies (its columns by name), and the covered rows' encoding scales and log
+    digest of the annotation design theta multiplies (its columns by name), and the covered rows' encoding scales and log
     reliabilities. Without it the saved hyperparameters name no density
     (``artifact.Provenance.prior_digest``). Empty arrays for a model with no prior at all (the null genetic model)."""
     return named_digest({
         "nodes": nodes, "floor": floor, "top": top, "class_index": class_index, "offsets": offsets, "rows": rows,
-        "annotations": np.zeros((0, 0)) if annotations is None else annotations,
+        "annotations": annotations,
         "annotation_names": np.array(list(annotation_names), dtype=str),
         **({} if codes_per_unit is None else {"codes_per_unit": codes_per_unit}),
         **({} if log_reliability is None else {"log_reliability": log_reliability}),

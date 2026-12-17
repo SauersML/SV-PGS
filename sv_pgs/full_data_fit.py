@@ -65,9 +65,9 @@ from sv_pgs.line_integrals import _data_value
 from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
 from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyperparameters, fit_place, fit_shift
 from sv_pgs.scale_mixture import (
-    AnnotationGroup, MixtureHyperparameters, MomentStart, ScaleMixturePrior, _log_sum_exp, _penalty_value,
+    AnnotationGroup, MixtureHyperparameters, MomentStart, OwnPlaces, PriorRecords, ScaleMixturePrior, _log_sum_exp, _penalty_value,
     class_log_density, derived_lattice, embed_hyperparameters, initial_hyperparameters, log_scale, moment_start,
-    on_records, records_of, scale_mixture_prior, without_annotations,
+    prior_over, prior_records, without_annotations,
 )
 from sv_pgs.tilted_laws import Cavity, device_scope, noise_gain, tilted_moments
 
@@ -103,8 +103,8 @@ def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64A
     return tuple(np.split(np.argsort(block, kind="stable"), np.cumsum(np.bincount(block, minlength=len(blocks)))[:-1]))
 
 
-def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, rows: I64Array | None = None) -> list[MomentStart]:
-    """Each target's EB start (``scale_mixture.moment_start``) from Stage 0's statistics, with u_j = e^(o_j) the
+def moment_starts(statistics: GenotypeSufficientStatistics, offsets: F64Array, rows: I64Array | None = None) -> list[MomentStart]:
+    """Each target's EB start (``scale_mixture.moment_start``) from Stage 0's statistics, with u_j = e^(o_j), o the ``offsets``, the
     start's relative prior variances. With G = X'PX: y'Py, ||X'Py||^2, tr G and sum_j u_j G_jj are exact, sum_j u_j ||G e_j||^2 and
     ||G||_F^2 come from Stage 0's estimates of the columns' sizes.
 
@@ -113,7 +113,7 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     # A group's prior variance is its members' sum (tie_members): u_g = sum_j u_j.
     ties = statistics.ties
     weights = np.zeros(ties.group_count)
-    np.add.at(weights, ties.group, np.exp(prior.log_variance_offset))
+    np.add.at(weights, ties.group, np.exp(offsets))
     score_square = np.sum(np.square(statistics.score), axis=0)
     diagonal = statistics.diagonal * statistics.sample_count
     gram_trace, weighted_diagonal = float(diagonal.sum()), float(weights @ diagonal)
@@ -1972,7 +1972,7 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
 def learned_shift(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, column: F64Array, spread: float, start_noise: float,
     highest: float, draw_count: int, working_bytes: int, seed: int, sites: BernoulliSites | None,
-    group: tuple[GenotypeSufficientStatistics, Callable[[ScaleMixturePrior], ScaleMixturePrior]] | None = None,
+    group: tuple[GenotypeSufficientStatistics, Callable[[PriorRecords, F64Array], tuple[PriorRecords, F64Array]]] | None = None,
 ) -> float:
     """One trait's coefficient of an effect's log prior variance on ``column``, over what ``offsets`` say of it: the most probable one with one
     variance for every effect and the coefficient's own prior N(0, ``spread``^2) (``prior_search.fit_shift``).
@@ -1982,20 +1982,21 @@ def learned_shift(
     empirical Bayes starts from it, and what the annotations and classes learn is over it. With one variance for every effect the classes are one.
 
     ``statistics``, ``offsets`` and ``column`` are of the trait's own people and records. ``group``: the statistics of the group whose reads it shares, and
-    what carries a prior over to that group's records and scale; without it the trait's are the group's."""
+    what carries the trait's records and offsets over to that group's records and scale; without it the trait's are the group's."""
     tolerance = 0.5 / draw_count
     offsets = offsets - offsets.max()
     with gaussian.source.apart():
         nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, tolerance, highest, int(gaussian.training_counts[0]))
-    prior = scale_mixture_prior(
-        class_index=np.zeros(offsets.shape[0], dtype=np.int64), log_variance_offset=offsets, annotation_design=column[:, None],
-        annotation_groups=(AnnotationGroup(columns=np.zeros(1, dtype=np.int64), penalty=np.zeros((1, 1))),), nodes=nodes, floor=floor, top=top,
-    )
-    moment, = moment_starts(statistics, prior, gaussian.training_counts)
+    moment, = moment_starts(statistics, offsets, gaussian.training_counts)
     if sites is not None:
         moment = moments_on_log_odds(moment, sites)
+    records = prior_records(np.zeros(offsets.shape[0], dtype=np.int64), column[:, None])
     if group is not None:
-        statistics, prior = group[0], group[1](prior)
+        statistics, (records, offsets) = group[0], group[1](records, offsets)
+    prior = prior_over(
+        records, log_variance_offset=offsets, annotation_groups=(AnnotationGroup(columns=np.zeros(1, dtype=np.int64), penalty=np.zeros((1, 1))),),
+        nodes=nodes, floor=floor, top=top,
+    )
     oracle = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moment.noise]), sites=[sites])
     oracle.pass_allowance = np.array([EB_PASSES])
     timed = TimedOracle(oracle)
@@ -2024,7 +2025,7 @@ def fit_empirical_bayes(
     mode_orders: int | None = None,
     orders_beside: int = 1,
     courses: Sequence[Course] = (),
-    own: tuple[GenotypeSufficientStatistics, ScaleMixturePrior] | None = None,
+    own: tuple[GenotypeSufficientStatistics, OwnPlaces] | None = None,
     folder: Path | None = None,
 ) -> EmpiricalBayesFit:
     """The prior of each model of ``gaussian``, learned from ``prior`` on (see the module docstring). ``seed`` draws the
@@ -2036,7 +2037,7 @@ def fit_empirical_bayes(
       hyperparameters carried to this prior, in place of the nested search.
     - ``mixture_start``, ``mode_orders``, ``orders_beside``: where the mode search starts, how many orders it tries and how many of them at a time
       (``_mode_mixture``).
-    - ``own``: the statistics of the models' own people and covariates and the prior over their records, where ``statistics`` and ``prior`` are over the
+    - ``own``: the statistics of the models' own people and covariates, and their records' places and offsets, where ``statistics`` and ``prior`` are over the
       records of a group they share their reads with. The moments (``moment_starts``) come from these.
     - ``folder``: where the solutions' laws lie (``_filed``).
 
@@ -2049,10 +2050,10 @@ def fit_empirical_bayes(
     device = gaussian.array_module
     # EB starts where each trait's genetic variance fits inside its phenotypic variance: the first mean
     # solve's iterations grow with the prior signal per sample, which a start at the lattice centre puts far past it.
-    own_statistics, own_prior = (statistics, prior) if own is None else own
+    own_statistics, places = (statistics, None) if own is None else own
     if own_statistics.score.shape[1] != gaussian.model_count:
         raise ValueError("Stage 0's targets must be the models, in order")
-    moments = moment_starts(own_statistics, own_prior, gaussian.training_counts)
+    moments = moment_starts(own_statistics, prior.log_variance_offset if places is None else places.offsets, gaussian.training_counts)
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
     binary = np.array([entry is not None for entry in model_sites])
     moments = [moment if entry is None else moments_on_log_odds(moment, entry) for moment, entry in zip(moments, model_sites)]
@@ -2217,7 +2218,7 @@ def fit_empirical_bayes(
             else:
                 peaks.append(_Peak("one variance", places, [_Held(_Component.of(place, fixed_points, model), 1, folder) for model in range(gaussian.model_count)], place.sites))
                 del place
-            mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks, own_prior)
+            mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks, places)
             timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
         return _searched_fit(
             gaussian, fixed_points, fits, hyperparameters, courses, unresolved, (*refusals, *without, *mixture.refusals),
@@ -2661,12 +2662,12 @@ def _average(main: "_FullDataMeanField", model: int, fitted: F64Array, priors: S
 
 def _over_variances(
     main: "_FullDataMeanField", statistics: GenotypeSufficientStatistics, seed: int, model: int, given: MixtureHyperparameters, held: _Held,
-    sites: Sequence[BernoulliSites | None], own_prior: ScaleMixturePrior | None = None,
+    sites: Sequence[BernoulliSites | None], own: OwnPlaces | None = None,
 ) -> tuple[list[_Prior], list[str]]:
     """One prior averaged over a factor on all its variances: the priors it becomes, each ``share`` its log mass, and what had no fixed point.
 
     ``held`` are its solutions at the fitted variance. ``variance_walk`` chooses the factors and weighs them by the evidence of the highest mode and by
-    ``heritability_prior`` at the heritability the prior expects there, of the model's own records where ``main``'s are a group's (``own_prior``). At each that holds more than 1 / (2K) of the average every solution is solved
+    ``heritability_prior`` at the heritability the prior expects there, of the model's own records where ``main``'s are a group's (``own``). At each that holds more than 1 / (2K) of the average every solution is solved
     again from where it stands at the fitted variance. All of these solves together have the sweeps of a fit's empirical
     Bayes (``EB_PASSES``): once they are used no other variance is tried, and the average is over those solved."""
     prior, tolerance, left = main.prior, 0.5 / main.draw_count, EB_PASSES
@@ -2675,8 +2676,7 @@ def _over_variances(
     refused: list[str] = []
     ranked = sorted(held.components, key=lambda point: -point.elbo)
     penalty = -main._less_penalty(0.0, given.log_smoothing, given.coefficients)
-    own = prior if own_prior is None else on_records(prior, records_of(own_prior), own_prior.log_variance_offset)
-    expected = expected_heritability(own, given.coefficients)
+    expected = expected_heritability(prior, given.coefficients, own)
 
     def odds(at: float) -> float:
         return expected(at - float(np.log(LOGISTIC_VARIANCE)))
@@ -2756,7 +2756,7 @@ class _Peak(NamedTuple):
 
 def _average_priors(
     main: "_FullDataMeanField", statistics: GenotypeSufficientStatistics, seed: int, mixture: _Mixture, models: Sequence[int], peaks: Sequence[_Peak],
-    own_prior: ScaleMixturePrior | None = None,
+    own: OwnPlaces | None = None,
 ) -> _Mixture:
     """``mixture`` with each of ``models`` averaged over the ``peaks`` of its evidence and, at each, over a factor on all its variances.
 
@@ -2776,7 +2776,7 @@ def _average_priors(
             best = max(point.elbo for point in peak.held[model].components)
             if parts and best - np.logaddexp.reduce([part.share for part in parts]) <= np.log(tolerance):
                 continue
-            averaged, refused = _over_variances(main, statistics, seed, model, peak.given[model], peak.held[model], peak.sites, own_prior)
+            averaged, refused = _over_variances(main, statistics, seed, model, peak.given[model], peak.held[model], peak.sites, own)
             unresolved[model] += len(refused)
             refusals.extend(refused)
             parts += averaged

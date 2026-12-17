@@ -281,7 +281,7 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
 
     problem = trait_problem(tmp_path, 5, offsets=offsets, classes=lambda count: np.zeros(count, dtype=np.int64))
     statistics, prior, gaussian = problem.statistics, problem.prior, problem.gaussian()
-    moments = moment_starts(statistics, prior)
+    moments = moment_starts(statistics, prior.log_variance_offset)
     mean = _ridge_mean(gaussian, statistics, prior, moments, DRAWS)[:, 0]
     covariates = problem.covariates[:TRAINING]
     projection = np.eye(TRAINING) - covariates @ np.linalg.pinv(covariates)
@@ -352,7 +352,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None, missing: int = 
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
-    starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
+    starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior.log_variance_offset)]
 
     def oracle(columns: list[int]) -> _FullDataMeanField:
         gaussian = DualGaussian(
@@ -447,7 +447,7 @@ def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> N
     for place in np.arange(lattice[0], lattice[-1] + 0.25 * spacing, 0.5 * spacing):
         assert None not in scan([log_normal_hyperparameters(prior, float(place), spacing)] * 2)
         evidence.append(scan.elbo.copy())
-    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
+    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior.log_variance_offset)])
     for start in (moments, np.full(2, np.exp(lattice[0])), np.full(2, np.exp(lattice[-1]))):
         oracle = oracle_of([0, 1])
         found = fit_place(prior, start, oracle, 1 << 22, tolerance)
@@ -477,7 +477,7 @@ def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path,
             asked.append((at, *(yield at)))
 
     patch_engine(monkeypatch, "_uphill", three_places)
-    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
+    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior.log_variance_offset)])
     for factor in np.exp([-4.0, 0.0, 4.0]):
         prior_search.fit_place(prior, factor * moments, oracle_of([0, 1]), 1 << 22, tolerance)
     rises = []
@@ -627,7 +627,7 @@ def test_a_number_of_the_start_is_learned_at_the_top_of_its_evidence(tmp_path: P
             """The trait's at the best place for ``shift``, with the shift's own prior."""
             measure = offsets + shift * column
             shifted = replace(prior, log_variance_offset=measure - measure.max())
-            moment, = moment_starts(view, shifted)
+            moment, = moment_starts(view, shifted.log_variance_offset)
             oracle = _FullDataMeanField(start.gaussian, view, shifted, DRAWS, 1 << 22, 13, np.array([moment.noise]))
             fit_place(shifted, [moment.mean_variance], oracle, 1 << 22, 0.5 / DRAWS)
             return float(oracle.elbo[0]) - 0.5 * (shift / spread) ** 2
