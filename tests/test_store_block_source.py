@@ -64,13 +64,12 @@ def test_a_block_s_codes_are_found_by_the_store_the_rows_the_samples_and_their_p
     assert cache.file(first) is None
 
 
+@pytest.mark.cuda
 def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A job's device arrays do not survive a preemption; the gathered codes do, as units (``sv_pgs.units``). A
     fresh source over a store whose every block has its unit reads them, with its own means and scales, and gives
     exactly the products of the source that read the store; one block without its unit sends the whole read back to
     the store, which completes the set."""
-    if cupy is None:
-        pytest.skip("needs a CUDA device")
     import shutil
 
     write_store(tmp_path / "store", _two_half_dosage(), "zstd")
@@ -100,12 +99,10 @@ def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_p
 
 
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
 @pytest.mark.parametrize("every", [1, 2])
 def test_streamed_tiles_have_the_codes_and_products_of_the_gathered_ones(tmp_path, codec, device, every):
     """For the whole store (no selection) and for every second sample."""
-    if device == "cuda" and cupy is None:
-        pytest.skip("needs a CUDA device")
     write_store(tmp_path / "store", _two_half_dosage(), codec)
     all_signed = _signed_store_codes(_two_half_dosage())
     selected = np.arange(all_signed.shape[1], dtype=np.int64)[::every]
@@ -147,7 +144,7 @@ def test_blocks_must_hold_ascending_distinct_rows(tmp_path: Path) -> None:
         StoreGenotypeBlockSource(store, [np.array([4, 4])], [np.arange(2)], np.zeros(2), np.ones(2), _budget("cpu"), WORKSPACE_BYTES)
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
 def test_cuda_streamed_tiles_equal_tiles_of_the_gathered_codes(tmp_path: Path, codec: str) -> None:
     write_store(tmp_path / "store", _two_half_dosage(), codec)
@@ -181,7 +178,7 @@ def test_cuda_streamed_tiles_equal_tiles_of_the_gathered_codes(tmp_path: Path, c
     assert np.all(np.abs(cupy.asnumpy(image) - cupy.asnumpy(expected_image)) <= 2.0 * gamma * magnitude)
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 @pytest.mark.parametrize("fault", ["two variants exchanged", "one code off by one"])
 def test_cuda_codes_that_arrive_wrong_end_the_read_that_brings_them(tmp_path: Path, monkeypatch, fault: str) -> None:
     """Not the first read only: here the ledger refuses the resident set at first and the codes stream, healthy, before
@@ -208,7 +205,7 @@ def test_cuda_codes_that_arrive_wrong_end_the_read_that_brings_them(tmp_path: Pa
     assert not source.resident_complete
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 def test_cuda_reads_come_from_the_resident_codes_until_they_are_evicted(tmp_path: Path, monkeypatch) -> None:
     # The first read keeps every block's signed codes on the device, and the next one doesn't touch the store. The
     # codes are a cache of the shared ledger: evicted during a read, the blocks not yet reached are read from the
@@ -240,7 +237,7 @@ def test_cuda_reads_come_from_the_resident_codes_until_they_are_evicted(tmp_path
     assert np.array_equal(_bits(image()), _bits(first)) and source._resident_complete and source._resident is not None
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 def test_inside_a_cuda_scope_every_allocation_is_charged_before_it_is_made() -> None:
     from sv_pgs.memory_broker import device_pool, memory_scope
 

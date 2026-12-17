@@ -151,6 +151,8 @@ def logistic_expectations(mean: F64Array, variance: F64Array) -> F64Array:
     # The wide entries stand in at variance 0, a few nodes each, and get their own values after it.
     values = normal_expectation(_logistic_terms, center, np.where(wide, 0.0, square))
     values[:, wide] = _wide_expectations(center[wide], spread[wide])
+    # The nodes' weights add up to 1 only to their rounding, and no chance is above 1.
+    values[0] = np.minimum(values[0], 1.0)
     return values
 
 
@@ -241,9 +243,12 @@ class BernoulliSites:
         outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, variance))
         if not (np.all(np.isfinite(center)) and np.all(np.isfinite(spread))):
             raise FloatingPointError("a binary model's linear predictor is not finite.")
-        chance, weights, softplus = np.where(training, logistic_expectations(center, spread), 0.0)
-        pull = outcome - chance + weights * center
-        intercept = outcome * center - softplus - pull * center + 0.5 * weights * (center * center + spread)
+        # At the chance of the label a person doesn't have. For a case far above 0 it is the small one, and 1 less the other would be all
+        # rounding beside a weight that is smaller still, so the response pull / weight could be anything.
+        away = np.where(outcome > 0.0, -1.0, 1.0)
+        miss, weights, loss = np.where(training, logistic_expectations(away * center, spread), 0.0)
+        pull = weights * center - away * miss
+        intercept = 0.5 * weights * (center * center + spread) - pull * center - loss
         return cls(outcome, training, weights, pull, intercept)
 
     @classmethod
@@ -380,7 +385,7 @@ class SiteAscent:
 
         No L is above ``ceiling``, so D is at most ceiling - ``bound`` and c at least 2 / t less that over P. Once P is twice as much the next
         length is at most 1 / (2 / t - 1 / 2) < t, however the solve would end; and where the sites promise millions of nats, it would hardly end.
-        A solve's first step has no ``bound`` to be compared with."""
+        A solve's first step has no ``bound`` to be compared with: past the ceiling it begins again from ``BernoulliSites.start``."""
         if self._taken is None or not value - self.bound > 2.0 * (ceiling - self.bound):
             return None
         self._curvature = 2.0 / self._length - (ceiling - self.bound) / (value - self.bound)

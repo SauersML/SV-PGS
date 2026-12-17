@@ -4,8 +4,10 @@ The mixture law's own moments are checked on its draws [own-sim: math only]; the
 published known-answer vectors."""
 from __future__ import annotations
 
+from dataclasses import replace
 
 import numpy as np
+import pytest
 from scipy import stats
 from scipy.special import ndtr
 
@@ -120,3 +122,26 @@ def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
     np.testing.assert_allclose(variance, [.5 + .999 * .001**2 + .001 * .999**2])
     np.testing.assert_allclose(positive, [.999 * .5 + .001 * ndtr(np.sqrt(2))])
     np.testing.assert_allclose(negative, 1. - positive)
+
+
+def test_a_component_with_a_prior_of_its_own_is_the_law_of_that_prior():
+    law = _law(np.random.default_rng(4), rows=60, draws=40)
+    scales = np.stack([law.log_scale, law.log_scale - 1.3])
+    densities = np.stack([law.log_density, law.log_density[:, ::-1]])
+    both = replace(law, log_scale=scales, log_density=densities, prior=np.array([0, 1]))
+    other = replace(law, log_scale=scales[1], log_density=densities[1])
+    second = law.components_of_draws() == 1
+    assert 0 < np.count_nonzero(second) < second.shape[0]
+    tile = both.tile(0, 60)
+    np.testing.assert_array_equal(tile[:, ~second], law.tile(0, 60)[:, ~second])
+    np.testing.assert_array_equal(tile[:, second], other.tile(0, 60)[:, second])
+    assert not np.array_equal(tile[:, second], law.tile(0, 60)[:, second])
+    np.testing.assert_array_equal(ProductMixtureDraws.from_arrays(both.arrays()).tile(0, 60), tile)
+    np.testing.assert_array_equal(both.subset(np.array([5, 17])).tile(0, 2), tile[[5, 17]])
+    center = np.linspace(-0.2, 0.2, 60)
+    alone = [one.marginal_summary(0, 60, center) for one in (replace(law, weights=np.array([1.0, 0.0])), replace(other, weights=np.array([0.0, 1.0])))]
+    for mixed, first, last in zip(both.marginal_summary(0, 60, center), *alone):
+        np.testing.assert_allclose(mixed, 0.6 * first + 0.4 * last, rtol=1e-12)
+    for wrong in ({"prior": np.array([0, 2])}, {"prior": np.array([0])}, {"log_scale": law.log_scale}):
+        with pytest.raises(ValueError):
+            replace(both, **wrong)

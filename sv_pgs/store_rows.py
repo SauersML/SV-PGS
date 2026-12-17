@@ -17,7 +17,7 @@ import numpy as np
 
 from sv_pgs._typing import I64Array, U8Array
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS
-from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.memory_broker import HOST, begin, current_broker
 
 
 def row_chunks(chromosome_starts: I64Array, rows: I64Array) -> I64Array:
@@ -54,7 +54,7 @@ class StoreRowReader:
         before using ``out``."""
         cuts = np.flatnonzero(np.diff(row_chunks(self._store.chromosome_starts, rows))) + 1
         bounds = np.unique([0, *cuts.tolist(), rows.shape[0]]).tolist()
-        return [self._pool.submit(self._read, rows[first:last], out[first:last], shift) for first, last in zip(bounds[:-1], bounds[1:])]
+        return [begin(self._pool, self._read, rows[first:last], out[first:last], shift) for first, last in zip(bounds[:-1], bounds[1:])]
 
     def read(self, rows: I64Array) -> U8Array:
         """The codes of ``rows`` in a new array."""

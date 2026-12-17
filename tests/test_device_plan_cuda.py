@@ -12,8 +12,7 @@ from sv_pgs.device_plan import ShardedDualSource, plan_blocks
 from tests.oracles import reassociation_bound
 
 cupy = _try_import_cupy()
-DEVICE_COUNT = 0 if cupy is None else int(cupy.cuda.runtime.getDeviceCount())
-pytestmark = pytest.mark.skipif(DEVICE_COUNT < 2, reason="needs two CUDA devices")
+pytestmark = pytest.mark.cuda(2)
 
 WORKSPACE_BYTES = 1 << 28
 

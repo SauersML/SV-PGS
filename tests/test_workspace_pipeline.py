@@ -461,7 +461,7 @@ class _Recorder:
             models.append(ScoringModel(active.astype(np.int64), means[active], scales[active], effects, draws, alpha, trait_type, 0.0,
                                       np.repeat(alpha[:, None], draws.shape[1], axis=1), np.zeros((alpha.size, alpha.size))))
         certificate = {name: np.zeros(len(models)) for name in ("unresolved", "budget_unresolved", "restored_best", *FINITE_TERMS)}
-        certificate |= {name: np.zeros(len(models), dtype=np.int64) for name in ENDING_TERMS} | {"outer_criterion_met": np.ones(len(models), dtype=bool)}
+        certificate |= {name: np.zeros(len(models), dtype=np.int64) for name in ENDING_TERMS} | {"outer_criterion_met": np.ones(len(models), dtype=bool), "untried_weights": np.full(len(models), "")}
         return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), certificate, covariate_columns=np.asarray(request.covariate_columns), provenance=artifact.Provenance(
             code_digest="synthetic fitter", store_digest=artifact.store_digest(store.root), sites_digest=artifact.sites_digest(store.root),
             cohort_digest=artifact.cohort_digest(request.research_ids), offset_digest=artifact.offset_digest(offset),
@@ -2591,6 +2591,14 @@ def test_the_prior_moments_are_those_of_the_fitted_scale_mixture() -> None:
     draws = generator.normal(size=nodes.shape[0]) * np.sqrt(np.exp(log_scale[member] + grid[nodes]))
     assert moments.absolute_effect[member] == pytest.approx(np.abs(draws).mean() * unit[member], rel=0.01)
     assert moments.variance[member] == pytest.approx(np.mean(draws**2), rel=0.05)
+    # A quarter of the law at these variances and the rest, in two components, at four times them.
+    law = ProductMixtureDraws(
+        class_index=classes, log_scale=np.stack([log_scale, log_scale + np.log(4.0)]), log_density=np.stack([log_density, log_density]), log_variance_grid=grid,
+        shift=np.zeros((3, 5)), omega=np.zeros((3, 5)), weights=np.array([0.5, 0.25, 0.25]), key=(1, 2), draw_count=4, prior=np.array([1, 0, 1]),
+    )
+    averaged = prior_moments(SimpleNamespace(posterior_draws=law), unit)
+    np.testing.assert_allclose(averaged.variance, (0.25 + 0.75 * 4.0) * moments.variance, rtol=1e-12)
+    np.testing.assert_allclose(averaged.absolute_effect, (0.25 + 0.75 * 2.0) * moments.absolute_effect, rtol=1e-12)
 
 
 @pytest.mark.parametrize("unknown", [30, 5])

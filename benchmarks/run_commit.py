@@ -68,13 +68,14 @@ def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
 
 
 def whole(cohort: Path, work: Path, count: str, cap: str, orders: str, *names: str) -> None:
-    """``benchmarks/speed.py``: the traits ``names`` in one fit, with LD blocks at most ``cap`` records
-    wide where memory and disk allow wider. The search for other solutions tries ``orders`` orders; "all" leaves it as it is."""
+    """``benchmarks/speed.py``: the traits ``names`` in one fit. ``cap`` is for older commits, whose LD blocks are as wide as memory and
+    disk allow: at most so many records. The search for other solutions tries ``orders`` orders; "all" leaves it as it is."""
     from sv_pgs import fit_model, stage2_wiring
     from sv_pgs.cli import main
 
-    widest = stage2_wiring._block_cap
-    stage2_wiring._block_cap = lambda *given: min(int(cap), widest(*given))
+    if hasattr(stage2_wiring, "_block_cap"):  # an older commit
+        widest = stage2_wiring._block_cap
+        stage2_wiring._block_cap = lambda *given: min(int(cap), widest(*given))
     if orders != "all":
         models = fit_model.fit_models
         fit_model.fit_models = lambda *given, **named: models(*given, **(named | {"mode_orders": int(orders)}))

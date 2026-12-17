@@ -164,7 +164,7 @@ class TraitProblem:
         """``engine``'s mean-field fit, on ``gaussian`` or on a likelihood of its own."""
         return engine(
             gaussian=self.gaussian() if gaussian is None else gaussian, statistics=self.statistics, prior=self.prior, draw_count=DRAWS,
-            working_bytes=1 << 22, seed=13, **continuation,
+            working_bytes=1 << 26, seed=13, **continuation,
         )
 
     def standardized(self) -> np.ndarray:

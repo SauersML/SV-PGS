@@ -118,6 +118,14 @@ def test_the_sites_hold_the_expected_log_likelihood_and_its_gradient() -> None:
     assert sites.weights[4] == sites.pull[4] == sites.intercept[4] == sites.response[4] == 0.0
 
 
+def test_a_case_and_a_control_far_out_on_their_own_sides_have_mirrored_sites() -> None:
+    """At a predictor of 45 the chance of the other label is e^-45, far below the rounding of 1 less the chance of a case's own."""
+    sites = BernoulliSites.at(np.array([1.0, 0.0]), np.ones(2, dtype=bool), np.array([45.0, -45.0]), np.zeros(2))
+    np.testing.assert_allclose(sites.response, [46.0, -46.0], rtol=1e-12)
+    np.testing.assert_allclose(sites.weights, np.exp(-45.0), rtol=1e-12)
+    assert sites.constant() == pytest.approx(-np.exp(-45.0), rel=1e-9, abs=0.0)
+
+
 @pytest.mark.parametrize("cases", [1, 20, 1000, 1999])
 def test_the_start_is_a_bound_that_touches_the_likelihood_at_the_prevalence(cases: int) -> None:
     labels = (np.arange(2000) < cases).astype(float)
@@ -204,17 +212,16 @@ def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
 
 
 def test_the_ascent_goes_on_where_a_full_step_leaves_no_weight() -> None:
-    """Three cases among 3,000 people, all the carriers of one variant among them, under a wide prior. From the likelihood's own curvature at
-    everybody's risk, which bounds nothing, the first solve puts the cases' predictors near 1,000."""
-    labels, everybody = np.zeros(3_000), np.ones(3_000, dtype=bool)
+    """Three cases among 3,000 people, all the carriers of one variant among them, under a wide prior: the first solve puts the cases' predictors near 1,000."""
+    labels = np.zeros(3_000)
     labels[:3] = 1.0
     solve = _dense_step(labels[:, None], 1e6, [])
-    start = BernoulliSites.at(labels, everybody, np.full(3_000, logit(labels.mean())), np.zeros(3_000))
+    start = BernoulliSites.start(labels)
     first = solve(start)
     assert start.updated(first.mean, first.variance)[0].rounding() == np.inf
     sites, state, ascent = bernoulli_ascent(solve, start, 1e-8)
     assert np.all(np.isfinite(state.mean)) and np.isfinite(ascent.bound)
-    rebuilt = BernoulliSites.at(labels, everybody, state.mean, state.variance)
+    rebuilt = BernoulliSites.at(labels, np.ones(3_000, dtype=bool), state.mean, state.variance)
     np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-2, atol=1e-6)
     # Nobody gains from a bound below the one at no effect.
     assert ascent.bound >= bernoulli_ascent(_dense_step(labels[:, None], 1e-6, []), start, 1e-8)[2].bound
@@ -356,6 +363,14 @@ def test_wide_and_narrow_predictors_have_the_same_expectations(spread: float) ->
         assert chance == pytest.approx(over_the_logistic(stats.norm.cdf), rel=1e-9, abs=1e-14)
         assert weight == pytest.approx(over_the_logistic(stats.norm.pdf, 0.0) / spread, rel=1e-9)
         assert softplus == pytest.approx(spread * over_the_logistic(lambda t: t * stats.norm.cdf(t) + stats.norm.pdf(t)), rel=1e-9, abs=1e-13 * (1.0 + spread + abs(center)))
+
+
+def test_no_chance_is_above_one() -> None:
+    """Of a predictor far above 0 the nodes' weights are all that is left, and they add up to 1 only to their rounding: a chance a
+    little above 1 has a negative variance, and one such person ended the scores of everybody."""
+    mean, variance = (grid.ravel() for grid in np.meshgrid(np.linspace(30.0, 200.0, 35), np.linspace(0.0, 40.0, 401)))
+    chance = posterior_predictive_probability(mean, variance, 0.0)
+    assert np.all((chance > 0.999) & (chance <= 1.0))
 
 
 def test_an_enormous_uncertainty_takes_no_longer_than_a_wide_one(monkeypatch: pytest.MonkeyPatch) -> None:
