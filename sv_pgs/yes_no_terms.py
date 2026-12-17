@@ -1,0 +1,264 @@
+"""What the people say about one record's effect on a yes/no trait, in four numbers a record, for the chains of its effects (``piece_chains``).
+
+All chains of a trait write its likelihood about the same log odds eta0 of each person (``Reference``). There a person has a chance p to be a case, the weight w = p (1 - p) and the
+response eta0 + (y - p) / w, and in this metric a chain is one of a measured trait with a noise of 1. But a record that few people have, or few cases, is far from the parabola that
+this gives it: six cases among 20 carriers at 5 % cases are 13 nats in it, and 6.5 in truth. Given all others, an effect b has the log likelihood
+
+    b s - K(b + B),   s = sum of x (y - p),   K(u) = min over a of the sum of log(1 + p (e^(a + u x) - 1)) - p (a + u x),
+
+with B = (s - h) / omega what the others have moved since eta0 along the record's own genotype, h the shift of the parabola and omega = K''(0) its square. This is exact for records
+that aren't linked, for perfect copies, and wherever K is a parabola. Here
+
+    K(u) = omega / (c^2 q (1 - q)) (log(1 + q (e^(c u) - 1)) - q c u),
+
+whose third and fourth derivative at 0 are K's own (``_shaped``). That is K itself for a rare allele, q the chance of its carriers, for a rare disease, q the allele's share, and for a
+parabola, c = 0. Where the dosages of a rare allele differ so much that no q has both derivatives, the third counts and q is 0.
+
+Across a node of the law that is narrow beside the record's standard error 1 / omega^1/2 the likelihood is the parabola at u = B, and all goes in closed form: the many small effects are there. The wide
+nodes are summed over points (``_points``), in standard errors."""
+from __future__ import annotations
+
+from typing import Any, NamedTuple
+
+import numpy as np
+from scipy.special import expit
+
+from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
+from sv_pgs.compiled import compiled
+from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.piece_sweeps import _exponentials, _largest
+from sv_pgs.single_precision import WIDEST, _growths, _logarithms
+
+NARROW = 0.2**2
+"""The variance of a node, in squared standard errors, up to which the likelihood is a parabola across it."""
+
+_CLOSE, _INNER = 0.3, 0.5
+"""How far a point is from the next: ``_CLOSE`` of its size, or of ``_INNER`` around zero, and one standard error at most. A sum over a normal density at even points one of its deviations apart is right to
+1e-8, and a likelihood has no peak narrower than a standard error."""
+
+DEVIATIONS, BEYOND = 5.0, 10.0
+"""The points go out to so many deviations of the widest node. ``BEYOND`` so many standard errors past the best effect of any record no likelihood has a peak, and they are further apart again."""
+
+_PARTS = 8
+"""The steps of Runge and Kutta's fourth order from one point to the next."""
+
+_FLATTEST, _RAREST = 1e-3, 1e-6
+"""The least c, per standard error, and the least q. Below them K is what it is at them to single precision."""
+
+
+class Reference(NamedTuple):
+    """The log odds that a trait's likelihood is written about, by person: the ``predictor``, the ``chance`` there, the ``weights``, the likelihood's slope ``pull``, and F with F F' = (C'WC)^+.
+    People who don't count have weights of 0."""
+
+    predictor: F64Array
+    chance: F64Array
+    weights: F64Array
+    pull: F64Array
+    factor: F64Array
+
+    def residuals(self, covariates: F64Array, predictors: F64Array) -> F64Array:
+        """W^1/2 (z - eta - C g) of chains with these ``predictors`` eta [chains, people], g the covariates' best coefficients beside them. Those of an eta of 0 are what is left without any effect."""
+        slopes, root = self.weights * (self.predictor - predictors) + self.pull, np.sqrt(self.weights)
+        slopes -= self.weights * (slopes @ covariates @ self.factor @ self.factor.T @ covariates.T)
+        return np.divide(slopes, root, out=np.zeros_like(slopes), where=root > 0.0)
+
+    def predictors(self, residuals: F64Array) -> F64Array:
+        """The way back: the log odds of chains that have these ``residuals``, the covariates' best part in them."""
+        left = self.pull - np.sqrt(self.weights) * residuals
+        return self.predictor + np.divide(left, self.weights, out=np.zeros_like(left), where=self.weights > 0.0)
+
+
+def about(labels: F64Array, covariates: F64Array, score: F64Array, training: BoolArray) -> Reference:
+    """The ``score`` with the best coefficients of the ``covariates`` beside it, the intercept among them, under the likelihood of ``binary_likelihood``: its weak prior keeps them finite where the covariates
+    separate the cases."""
+    own, columns = labels[training], covariates[training]
+    prevalence, weak = training_prevalence(own), 1.0 / (own.size * LOGISTIC_VARIANCE)
+    level, signs = np.log(prevalence) - np.log1p(-prevalence), 2.0 * own - 1.0
+
+    def height(predictor: F64Array) -> float:
+        return -float(np.logaddexp(0.0, -signs * predictor).sum() + 0.5 * weak * np.square(predictor - level).sum())
+
+    predictor = score[training] - score[training].mean() + level
+    while True:
+        away = expit(-signs * predictor)  # the chance of the label that a person doesn't have
+        weights, pull = away * (1.0 - away) + weak, signs * away - weak * (predictor - level)
+        factor = np.asarray(covariate_whitener(np, np.sqrt(weights)[:, None] * columns), dtype=np.float64)
+        along = factor.T @ (columns.T @ pull)
+        if along @ along <= np.finfo(np.float64).eps * own.size:  # twice what a whole step gains, in nats
+            break
+        step, here = columns @ (factor @ along), height(predictor)
+        while height(predictor + step) < here * (1.0 + np.finfo(np.float64).eps * own.size):
+            step *= 0.5
+        predictor = predictor + step
+    found = np.zeros((len(Reference._fields) - 1, labels.size))
+    found[:, training] = predictor, np.where(own > 0.0, 1.0 - away, away), weights, pull
+    return Reference(*found, factor)
+
+
+class Terms(NamedTuple):
+    """Of each record or member: ``square`` omega per standard deviation, and in standard errors ``pull`` s, ``bend`` c and ``share`` q."""
+
+    square: F64Array
+    pull: F64Array
+    bend: F64Array
+    share: F64Array
+
+    def of(self, record: I64Array, sign: F64Array) -> Terms:
+        """Those of members, each a ``record`` or its negation."""
+        return Terms(self.square[record], self.pull[record] * sign, self.bend[record] * sign, self.share[record])
+
+
+def _shaped(powers: F64Array, square: F64Array, scales: F64Array) -> tuple[F64Array, F64Array]:
+    """``bend`` and ``share`` from ``powers`` [5, records, 3], the sums over the people of a record's code to the power 0 to 4, counted from any origin, times w, w (1 - 2 p) and
+    w (1 - 6 p (1 - p)). The constant is fitted anew at every effect. What the other covariates take of K is taken to be the same share of it at every effect."""
+    none, first, second, third, fourth = powers
+    middle = (first[:, 0] / none[:, 0])[:, None]
+    squares = second - 2.0 * middle * first + middle**2 * none
+    cubes = third - 3.0 * middle * second + 3.0 * middle**2 * first - middle**3 * none
+    fourths = fourth - 4.0 * middle * third + 6.0 * middle**2 * second - 4.0 * middle**3 * first + middle**4 * none
+    there = (square > 0.0) & (squares[:, 0] > 0.0)
+    whole, unit = np.where(there, squares[:, 0], 1.0), scales * np.sqrt(np.where(there, square, 1.0))
+    lean, peak = cubes[:, 1] / whole, (fourths[:, 2] - 3.0 * np.square(squares[:, 1]) / none[:, 0]) / whole
+    steep = np.sqrt(np.maximum(np.maximum(3.0 * lean**2 - 2.0 * peak, lean**2), np.square(_FLATTEST * unit)))
+    bend, share = np.where(lean < 0.0, -steep, steep) / unit, np.clip(0.5 * (1.0 - np.abs(lean) / steep), _RAREST, 0.5)
+    return np.where(there, bend, _FLATTEST), np.where(there, share, 0.5)
+
+
+class Asked(NamedTuple):
+    """What the codes are multiplied by for the terms about a reference: ``linear`` [people, columns], with the sums ``whole``, and ``curved``, its first three columns; and the reference's ``factor``."""
+
+    linear: F64Array
+    whole: F64Array
+    curved: F64Array
+    factor: F64Array
+
+    @classmethod
+    def about(cls, reference: Reference, covariates: F64Array) -> Asked:
+        weights, spread = reference.weights, reference.chance * (1.0 - reference.chance)
+        curved = np.column_stack([weights, weights * (1.0 - 2.0 * reference.chance), weights * (1.0 - 6.0 * spread)])
+        linear = np.column_stack([curved, reference.pull, weights[:, None] * covariates])
+        return cls(linear, linear.sum(axis=0), curved, reference.factor)
+
+
+def terms_of(codes: Any, asked: Asked) -> Terms:
+    """The terms of the records of ``codes`` (``SharedRows``). A record that doesn't vary beside the covariates among a trait's people has none at all: what rounding leaves of its products must not be
+    divided by a standard error."""
+    linear, whole, curved, factor = asked
+    first, shift = codes.back_powers(linear, 1), codes.shift
+    powers = np.stack([np.broadcast_to(whole[:3], (first.shape[0], 3)), first[:, :3], *(codes.back_powers(curved, power) for power in (2, 3, 4))])
+    products = (first[:, 3:] + shift[:, None] * whole[3:]) / codes.scales[:, None]
+    plain = (powers[2, :, 0] + shift * (2.0 * powers[1, :, 0] + shift * whole[0])) / np.square(codes.scales)
+    square = plain - np.square(products[:, 1:] @ factor).sum(axis=1)
+    square[square <= codes.samples * np.finfo(np.float64).eps * plain] = 0.0
+    pull = np.divide(products[:, 0], np.sqrt(square), out=np.zeros(square.size), where=square > 0.0)
+    return Terms(square, pull, *_shaped(powers, square, codes.scales))
+
+
+@compiled(nogil=True, error_model="numpy")
+def _lost(far, bend, share):
+    """K at ``far`` standard errors from the reference."""
+    along = bend * far
+    over = max(along - np.float64(WIDEST), 0.0)
+    return (np.log1p(share * np.expm1(along - over)) + over - share * along) / (bend * bend * share * (1.0 - share))
+
+
+@compiled(nogil=True, error_model="numpy")
+def _leaning(far, bend, share):
+    """K's slope and curvature there."""
+    growth = np.expm1(min(bend * far, np.float64(WIDEST)))
+    whole = 1.0 + share * growth
+    return growth / (bend * whole), (1.0 + growth) / (whole * whole)
+
+
+@compiled(nogil=True, error_model="numpy", fastmath={"contract"})
+def _heights(far, shift, pull, bend, share, heights, lines, powers, exponents):
+    """The log likelihood of an effect at each of the points ``far``, but for what is the same at all: ``_lost`` in single precision."""
+    size = np.float32(1.0 / (np.float64(bend) * np.float64(bend) * np.float64(share) * (1.0 - np.float64(share))))
+    for p in range(far.shape[0]):
+        lines[p] = bend * (far[p] + shift)
+        heights[p] = WIDEST if lines[p] > WIDEST else lines[p]
+    _growths(heights, powers)
+    for p in range(far.shape[0]):
+        heights[p] *= share
+    _logarithms(heights, powers, exponents)
+    for p in range(far.shape[0]):
+        over = lines[p] - WIDEST if lines[p] > WIDEST else np.float32(0.0)
+        heights[p] = far[p] * pull - size * ((heights[p] + over) - share * lines[p])
+
+
+@compiled(nogil=True, error_model="numpy")
+def _together(terms, j, i, shift_j, shift_i, link, far_j, far_i):
+    """The log likelihood of two linked effects against none: one first and then the other, the mean of the two orders. ``terms`` [``Terms`` but the square, members]; the ``shift`` of each is without the
+    other, which adds its effect times the ``link``."""
+    pull_j, bend_j, share_j = np.float64(terms[0, j]), np.float64(terms[1, j]), np.float64(terms[2, j])
+    pull_i, bend_i, share_i = np.float64(terms[0, i]), np.float64(terms[1, i]), np.float64(terms[2, i])
+    beside_j, beside_i = shift_j + link * far_i, shift_i + link * far_j
+    first = _lost(shift_j, bend_j, share_j) - _lost(shift_j + far_j, bend_j, share_j) + _lost(beside_i, bend_i, share_i) - _lost(beside_i + far_i, bend_i, share_i)
+    second = _lost(shift_i, bend_i, share_i) - _lost(shift_i + far_i, bend_i, share_i) + _lost(beside_j, bend_j, share_j) - _lost(beside_j + far_j, bend_j, share_j)
+    return far_j * pull_j + far_i * pull_i + 0.5 * (first + second)
+
+
+@compiled(nogil=True, error_model="numpy")
+def _apart(far, reach):
+    """The way from a point to the next."""
+    beyond = _CLOSE * max(far - reach, 0.0)
+    return 1.0 / np.sqrt(1.0 / (_CLOSE * _CLOSE * (_INNER * _INNER + far * far)) + 1.0 / (1.0 + beyond * beyond))
+
+
+@compiled(nogil=True, error_model="numpy")
+def _points(reach, end):
+    """The points from 0 to ``end`` at least, and how far they are apart: even steps along a smooth scale, on which a sum over them is as good as an integral. ``reach``: beyond it no likelihood has a peak."""
+    far, count = np.empty(2), 1
+    far[0] = 0.0
+    while far[count - 1] < end:
+        at = far[count - 1]
+        for _part in range(_PARTS):
+            first = _apart(at, reach)
+            second = _apart(at + 0.5 * first / _PARTS, reach)
+            third = _apart(at + 0.5 * second / _PARTS, reach)
+            fourth = _apart(at + third / _PARTS, reach)
+            at += (first + 2.0 * second + 2.0 * third + fourth) / (6.0 * _PARTS)
+        if count == far.shape[0]:
+            longer = np.empty(2 * count)
+            longer[:count] = far
+            far = longer
+        far[count] = at
+        count += 1
+    apart = np.empty(count)
+    for p in range(count):
+        apart[p] = _apart(far[p], reach)
+    return far[:count], apart
+
+
+@compiled(nogil=True, error_model="numpy")
+def _wide_masses(far, apart, half, log_weight, variance, rates, stretches, mass, slopes):
+    """The log ``mass`` of a record's wide nodes at each of its points, -``half`` to ``half``, and the ``slopes`` of these logarithms in the numbers that the law is made of [numbers, points]."""
+    wide = np.flatnonzero(variance > NARROW)
+    level, chances, powers = np.empty(wide.shape[0]), np.empty(wide.shape[0]), np.empty(wide.shape[0])
+    for m in range(wide.shape[0]):
+        level[m] = log_weight[wide[m]] - 0.5 * np.log(2.0 * np.pi * variance[wide[m]])
+    for p in range(half + 1):
+        for m in range(wide.shape[0]):
+            chances[m] = level[m] - 0.5 * far[p] * far[p] / variance[wide[m]]
+        top = _largest(chances)
+        for m in range(wide.shape[0]):
+            chances[m] -= top
+        _exponentials(chances, powers)
+        total = chances.sum()
+        mass[half - p] = mass[half + p] = np.float32(top + np.log(total * apart[p]))
+        for number in range(rates.shape[0]):
+            found = 0.0
+            for m in range(wide.shape[0]):
+                found += chances[m] * (rates[number, wide[m]] + 0.5 * stretches[number, wide[m]] * (far[p] * far[p] / variance[wide[m]] - 1.0))
+            slopes[number, half - p] = slopes[number, half + p] = np.float32(found / total)
+
+
+@compiled(nogil=True, error_model="numpy")
+def _law_at(far, node, log_weight, variance):
+    """The log density of a record's law at an effect under one ``node``, or, below 0, under all wide ones together. None of them: -inf."""
+    found = -np.inf
+    for m in range(variance.shape[0]):
+        if m == node or (node < 0 and variance[m] > NARROW):
+            found = np.logaddexp(found, log_weight[m] - 0.5 * (np.log(variance[m]) + far * far / variance[m]))
+    return found

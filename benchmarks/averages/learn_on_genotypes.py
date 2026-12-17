@@ -3,12 +3,15 @@
     python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--burn 2] [--kept 8] [--truth] [--columns in_exon] [--bend 0]
 
 COHORT is a folder of ``law_test`` or of ``panel_cohort``, STORE its genotypes. The law, its columns and its learning are ``learn_law``'s (``nodes_of``, ``Update``); OUT/TRAIT.START.npz is a law
-for ``law_test test``. Quantitative traits only.
+for ``law_test test``.
 
 The chains are the package's (``piece_chains.PieceChains``), and so are the genotypes, the records' squares beyond the covariates and the pieces, as Stage 0 leaves them: nothing is solved or
 searched before. Every start has a law of its own and ``--chains`` chains, and all chains are columns of the same reads. In a round the law is held. The pieces that move are drawn ``--inner`` times over;
 the others keep their effects, which stay taken off in every person's residual. Half of a start's chains give one half of the slopes and the rest the other, so that their product has no
 sampling error in it. The noise of a start is what its chains leave of the trait on average.
+
+A yes/no trait's effects are on the log odds, with the people's exact likelihood (``sv_pgs.yes_no_terms``), and its noise is 1. All chains of a start write that likelihood about the same log odds: at first
+the covariates' alone, and after a twentieth of the rounds, before those whose means are kept, and before the reads that give the means (``Starts.turn``), what they have come to on average.
 
 Then the laws are held at what was learned, and ``--burn`` reads and ``--kept`` more give the effects' means. ``r2`` is with the genetic value of the people outside the fit, beyond the
 covariates; with ``--truth`` that under the trait's true law stands beside it, from the same chains, and always that of the effects' means over the last half of the learning rounds, which take no reads
@@ -37,21 +40,27 @@ from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, Seen, codes_of
 from benchmarks.prior_study.arms import replaced
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import stage2_wiring
+from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.fit_model import DRAW_COUNT
-from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
+from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, moments_on_log_odds
 from sv_pgs.piece_chains import SUMS, Law, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Part, entering
 from sv_pgs.prior_search import RARE_VARIANCE
+from sv_pgs.yes_no_terms import Reference, about
 
 NUMBERS = len(learn_law.TRAIT)
 
 
+def yes_or_no(values: np.ndarray) -> bool:
+    return bool(np.isin(values, (0.0, 1.0)).all())
+
+
 class Engine(NamedTuple):
-    """Measured traits on the package's genotypes. All arrays over records are in the fit's own order of its members."""
+    """Traits on the package's genotypes. All arrays over records are in the fit's own order of its members."""
 
     main: Any
     rows: np.ndarray
@@ -64,7 +73,14 @@ class Engine(NamedTuple):
     levels: np.ndarray
     """Of each trait, an effect's expected variance per standard deviation, from Stage 0's moments."""
     noises: np.ndarray
-    """Of each trait, the noise by the same moments."""
+    """Of each trait, the noise by the same moments, 1 for a yes/no one."""
+    values: np.ndarray
+    """Of each trait, everybody's [traits, people of the fit]."""
+
+    @property
+    def unit(self) -> float:
+        """What an effect of 1 on the first trait is on its own values, to first order: for a yes/no trait, whose effects are on the log odds, the variance of its zeros and ones."""
+        return float(self.values[0].var()) if yes_or_no(self.values[0]) else 1.0
 
     @property
     def stretches(self) -> list[np.ndarray]:
@@ -76,8 +92,6 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], va
     """``work`` on the package's engine for ``problem`` as Stage 0 leaves it: for its own trait, or for several with these ``values`` [trait][person], all of the same people and covariates.
     Stage 0 takes them together; the ``main`` of the engine is the first one's."""
     values = (problem.values[None] if values is None else values)[:, problem.training].T
-    if any(np.isin(own, (0.0, 1.0)).all() for own in values.T):
-        raise ValueError("a yes/no trait has no start here")
     of_one, of_all, ended = stage2_wiring._target_view, [], []
 
     def seen(statistics: Any, target: int) -> Any:
@@ -90,10 +104,12 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], va
             if len(moments) != values.shape[1]:
                 raise ValueError(f"the covariates explain {values.shape[1] - len(moments)} of the traits")
             main = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moments[0].noise]))
+            # Stage 0 has a yes/no trait's zeros and ones, whose moments say how large the effects on the log odds are.
+            moments = [moments_on_log_odds(moment, BernoulliSites.start(own)) if yes_or_no(own) else moment for moment, own in zip(moments, values.T, strict=True)]
             people = int(main.training_counts[0])
             work(Engine(
                 main, np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), np.maximum(main.member_squares[:, 0] / people, 1e-9), people,
-                np.array([moment.mean_variance for moment in moments]), np.array([moment.noise for moment in moments]),
+                np.array([moment.mean_variance for moment in moments]), np.array([moment.noise for moment in moments]), values.T,
             ))
             ended.append(None)
         except Exception as error:  # the package would take an error of arithmetic for a trait without a fit
@@ -116,12 +132,14 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], va
         raise ended[0]
 
 
-def nothing_yet(main: Any) -> Part:
-    """The trait's model without effects; its chains bring their laws, of as many nodes as this one has."""
+def nothing_yet(main: Any, reference: Reference | None = None) -> Part:
+    """The trait's model without effects; its chains bring their laws, of as many nodes as this one has. ``reference``: what a yes/no trait's likelihood is written about, for the same ``main``."""
     members, nodes = main.pieces.members.size, 1 + learn_law.SPREAD.size
-    none = np.zeros((members, 1))
+    none, masks, residuals, factor = np.zeros((members, 1)), main.root.T, main.residual[0][None], main.regressions[0][1]
+    if reference is not None:
+        masks, residuals, factor = np.sqrt(reference.weights)[None], reference.residuals(main.gaussian.adjusted.own, reference.predictor[None]), reference.factor
     return entering(
-        main.pieces, masks=main.root.T, residuals=main.residual[0][None], columns=main.gaussian.adjusted.columns, factors=[main.regressions[0][1]], classes=np.zeros(members, dtype=np.int64),
+        main.pieces, masks=masks, residuals=residuals, columns=main.gaussian.adjusted.columns, factors=[factor], classes=np.zeros(members, dtype=np.int64),
         log_density=np.zeros((1, 1, nodes)), grid=np.zeros((1, 1, nodes)), log_scale=none, squares=main.member_squares[:, :1], mean=none, shift=none,
     )
 
@@ -145,11 +163,22 @@ class Starts:
         self.engine, self.count, self._each, self._columns, self._base = engine, count, chains, columns, base
         self.noise, self.seconds, self.stretches = np.full(count, engine.noises[0]), 0.0, engine.stretches
         self._total, self._visits = np.zeros((count, 2, engine.rows.size)), np.zeros(engine.rows.size)
+        self._yes_no, alone = yes_or_no(engine.values[0]), None
+        if self._yes_no:
+            alone = about(engine.values[0], main.gaussian.adjusted.own, np.zeros(engine.people), np.ones(engine.people, dtype=bool))
         # As in ``learn_law.learn``, an eighth of the passes goes before those that count.
         self.moving = PieceChains(
-            main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted] * count, [chains_of(nothing_yet(main), count * chains)], names=np.column_stack([start, chain]),
-            sets=2 * start + 2 * chain // chains, passes=inner, before=inner // 8, numbers=NUMBERS, seed=seed,
+            main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted] * count, [chains_of(nothing_yet(main, alone), count * chains)], names=np.column_stack([start, chain]),
+            sets=2 * start + 2 * chain // chains, passes=inner, before=inner // 8, numbers=NUMBERS, seed=seed, yes_no=None if alone is None else dict.fromkeys(range(count), alone),
         )
+
+    def turn(self) -> None:
+        """The likelihood of a yes/no trait is written anew, about the mean log odds of each start's chains as they stand. That of a measured trait is the same about any."""
+        began, main = time.perf_counter(), self.engine.main
+        for start in range(self.count if self._yes_no else 0):
+            score = self.moving.predictors(start).mean(axis=0)
+            self.moving.write_about(start, about(self.engine.values[0], main.gaussian.adjusted.own, score, np.ones(score.size, dtype=bool)))
+        self.seconds += time.perf_counter() - began
 
     def hold(self, laws: list[learn_law.Nodes]) -> None:
         """Each start's chains draw from its law from now on."""
@@ -167,11 +196,12 @@ class Starts:
         return self.moving.rounds(share)
 
     def read(self, pieces: Sequence[int] | None = None, keep: bool = False) -> None:
-        """The ``pieces`` move, or all; then each start's noise is what its chains leave. ``keep``: the effects' means in this read count for ``means``."""
+        """The ``pieces`` move, or all; then each start's noise is what its chains leave, for a yes/no trait 1 as before. ``keep``: the effects' means in this read count for ``means``."""
         self.moving.restart()
         began, main = time.perf_counter(), self.engine.main
         residuals = main.gaussian.source.together(one_read, (self.moving, np.repeat(self.noise, self._each), pieces))
-        self.noise = np.square(residuals).sum(axis=1).reshape(self.count, self._each).mean(axis=1) / main.residual_dimension[0]
+        if not self._yes_no:
+            self.noise = np.square(residuals).sum(axis=1).reshape(self.count, self._each).mean(axis=1) / main.residual_dimension[0]
         self.seconds += time.perf_counter() - began
         found = self.moving.averages()
         self._found = found.reshape(self.count, 2, *found.shape[1:])
@@ -206,6 +236,8 @@ def learned(starts: Starts, names: list[str], levels: Sequence[float], columns: 
     updates = [learn_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
         for turn in range(rounds):
+            if turn in (rounds // 20, rounds - rounds // 2):
+                starts.turn()
             starts.hold_at([update.numbers for update in updates])
             if turn == 0:
                 starts.read()  # the way from no effects to those of the first laws
@@ -225,17 +257,19 @@ def learned(starts: Starts, names: list[str], levels: Sequence[float], columns: 
 
 def averaged(starts: Starts, burn: int, kept: int) -> np.ndarray:
     """The effects' means under the laws that the starts hold, as ``Starts.means`` gives them."""
+    starts.turn()
     for read in range(burn + kept):
         starts.read(keep=read >= burn)
     return starts.means()
 
 
-def true_law(file: Path, engine: Engine) -> learn_law.Nodes | None:
-    """``law_test``'s true law, per standard deviation; None for one of more parts than acting or not."""
+def true_law(file: Path, engine: Engine, slope: float) -> learn_law.Nodes | None:
+    """``law_test``'s true law, per standard deviation; None for one of more parts than acting or not. ``slope``: what an effect of 1 on the liability is on the trait's own values."""
     kept, rows = np.load(file), engine.rows
     if kept["share"].shape[1] != 2:
         return None
-    variance = kept["scale"][rows] * kept["variance"][1] * np.square(engine.scales / CODES_PER_ALLELE) * engine.left
+    unit = (slope if "unit" in kept and str(kept["unit"]) == "liability" else 1.0) / engine.unit
+    variance = kept["scale"][rows] * kept["variance"][1] * np.square(unit * engine.scales / CODES_PER_ALLELE) * engine.left
     # A record that doesn't act keeps e^-16 of the variance that it has if it does, as in ``learn_law.true_law``.
     return learn_law.Nodes(
         np.clip(kept["share"][kept["kind"][rows], 1], 1e-12, 1.0 - 1e-12), np.log(np.maximum(variance, 1e-30)), np.array([False, True]), np.zeros(2), np.array([-16.0, 0.0]),
@@ -278,9 +312,9 @@ def columns_of(problem: Problem, engine: Engine, more: list[str], bend: float) -
 
 
 def write(path: Path, engine: Engine, records: int, found: dict, names: list[str], columns: np.ndarray, base: np.ndarray, label: str, r2: float) -> None:
-    """``learn_law.write`` over every record of the store; one that is not in the fit has no effect."""
+    """``learn_law.write`` over every record of the store, for effects on the trait's own values; one that is not in the fit has no effect."""
     whole, scale, diagonal = np.zeros((records, columns.shape[1])), np.zeros(records), np.zeros(records)
-    whole[engine.rows], scale[engine.rows], diagonal[engine.rows] = columns, base, engine.left * engine.people * np.square(engine.scales)
+    whole[engine.rows], scale[engine.rows], diagonal[engine.rows] = columns, base + 2.0 * np.log(engine.unit), engine.left * engine.people * np.square(engine.scales)
     learn_law.write(path, found, names, whole, scale, engine.people, diagonal, label, r2)
 
 
@@ -320,7 +354,8 @@ def main(arguments: list[str] | None = None) -> None:
                 held = averaged(starts, given.burn, given.kept)
                 averaging = time.perf_counter() - here
                 own = judged(problem, engine, np.concatenate([held, late]))
-                law = true_law(given.cohort / "laws" / f"{trait}.true.npz", engine) if given.truth else None
+                slope = float(np.load(given.cohort / "traits.npz").get(f"slope_{trait}", 1.0))
+                law = true_law(given.cohort / "laws" / f"{trait}.true.npz", engine, slope) if given.truth else None
                 truth = [None] * starts.count
                 if law is not None:
                     starts.hold([law] * starts.count)

@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.stats import norm
 
 from benchmarks.averages import learn_on_genotypes
 from benchmarks.averages.card_law import CardStarts
@@ -23,26 +25,30 @@ def cohort(tmp_path_factory: pytest.TempPathFactory) -> Path:
     spread = np.concatenate([store.read_codes(0, count)]).astype(np.float64).std(axis=1) / 127.0
     store.close()
     np.savez(folder / "people.npz", training=np.arange(SAMPLES) < TRAINING, covariates=covariate[:, None])
-    np.savez(folder / "traits.npz", made_up=target, genetic_made_up=genetic)
+    # Three people in ten have the disease, those with the largest values. An effect of 1 on the value moves the chance of it by the density of the value there.
+    ill = target > np.quantile(target, 0.7)
+    np.savez(folder / "traits.npz", made_up=target, genetic_made_up=genetic, ill=ill.astype(np.float64), genetic_ill=genetic, slope_ill=norm.pdf(norm.isf(0.3)) / target.std())
     np.savez(folder / "records.npz", kind=np.random.default_rng(6).integers(0, 7, count), sv_length=np.full(count, 60))
     (folder / "laws").mkdir()
     share = ACTING / count
     np.savez(
-        folder / "laws" / "made_up.true.npz", share=np.array([[1.0 - share, share]]), kind=np.zeros(count, dtype=np.int64), variance=np.array([0.0, 1.0]),
+        folder / "laws" / "made_up.true.npz", unit="liability", share=np.array([[1.0 - share, share]]), kind=np.zeros(count, dtype=np.int64), variance=np.array([0.0, 1.0]),
         scale=np.full(count, 0.5 / (ACTING * np.square(spread).mean())),
     )
+    shutil.copy(folder / "laws" / "made_up.true.npz", folder / "laws" / "ill.true.npz")
     return folder
 
 
-def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    learn_on_genotypes.main([str(cohort), str(cohort / "store"), str(tmp_path), "made_up", "--rounds", "25/2", "--truth"])
+@pytest.mark.parametrize("trait", ["made_up", "ill"])
+def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], trait: str) -> None:
+    learn_on_genotypes.main([str(cohort), str(cohort / "store"), str(tmp_path), trait, "--rounds", "25/2", "--truth"])
     found = [json.loads(line.split(maxsplit=3)[3]) for line in capsys.readouterr().out.splitlines() if line.startswith("LEARNED")]
-    assert len(found) == 2 and all((tmp_path / f"made_up.{name}.npz").exists() for name in ("few", "wide"))
+    assert len(found) == 2 and all((tmp_path / f"{trait}.{name}.npz").exists() for name in ("few", "wide"))
     for own in found:
-        assert own["with the true law"]["r2"] > 0.5, own
+        assert own["with the true law"]["r2"] > (0.5 if trait == "made_up" else 0.3), own
         for reached in (own, own["from the last rounds"]):
             assert abs(reached["r2"] - own["with the true law"]["r2"]) < 0.1, own
-        assert abs(own["way"][-1]["noise"] - 0.5) < 0.15, own
+        assert abs(own["way"][-1]["noise"] - (0.5 if trait == "made_up" else 1.0)) < 0.15, own
 
 
 def test_an_error_on_the_way_is_not_taken_for_a_trait_without_a_fit(cohort: Path) -> None:

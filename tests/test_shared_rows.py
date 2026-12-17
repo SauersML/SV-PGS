@@ -104,6 +104,15 @@ def test_sums_of_squares_keep_their_digits_for_rare_records_too(exceptions, impu
     np.testing.assert_allclose(shared.row_squares(effects), dense.row_squares(effects), rtol=3e-14, atol=0)
 
 
+@pytest.mark.parametrize("imputed", [False, True])
+def test_products_with_a_power_of_the_codes_are_those_of_the_codes(imputed):
+    codes, values = _cohort(0.05, imputed), np.random.default_rng(5).normal(size=(PEOPLE, 3))
+    _dense, shared = _both(codes)
+    counted = (codes - (shared.shift + shared.means)[:, None]).astype(np.float64)
+    for power in (1, 2, 3, 4):
+        np.testing.assert_allclose(shared.back_powers(values, power), counted**power @ values, atol=1e-10 * 254.0**power * PEOPLE)
+
+
 def test_people_in_several_stretches_are_added_in_one_order(monkeypatch):
     """More people than a task takes: the products are the dense ones, and neither the threads nor the columns beside one change a bit."""
     rng, workers = np.random.default_rng(12), numba.get_num_threads()
