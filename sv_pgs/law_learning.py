@@ -13,6 +13,7 @@ import os
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
@@ -26,7 +27,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.fit_journal import Apart, Gone, arrived, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, to_host
-from sv_pgs.piece_chains import NO_EFFECT, SUMS, Law, PieceChains, chains_bytes, chains_of
+from sv_pgs.piece_chains import NO_EFFECT, SUMS, Law, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Part, entering
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture import MomentStart
@@ -116,14 +117,22 @@ def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[
     return BlockWork(block=block, answers=lambda: [chains.end() for chains, *_rest in wanted], in_order=True)
 
 
-_LAW_ARRAYS = ("its scale", "its chance to act", "its scale in the round before", "its chance then", "an effect's mean over half of the chains", "over the other half")
-"""What each start holds a record beside its chains."""
+_LAW_ARRAYS = ("its scale", "its chance to act", "its scale as the chains draw by it")
+"""What each start's law has a record."""
+_LEARNING_ARRAYS = (
+    "its scale in the round before", "its chance then", "an effect's sum over half of the chains", "over the other half", "how often it was added to", "its mean over half of the chains", "over the other half",
+)
+"""What each start has a record beside them until its chains go on elsewhere."""
 
 
-def laws_bytes(starts: int, chains: int, members: int, people: int) -> int:
-    """The host's bytes of the laws of a trait's ``starts`` while they are learned, with ``chains`` each."""
-    of_records = np.dtype(np.float64).itemsize * starts * len(_LAW_ARRAYS) * members
-    return chains_bytes(starts * chains, members, people, 1 + effect_law.SPREAD.size, NUMBERS) + of_records
+def laws_bytes(starts: int, members: int, learning: bool) -> int:
+    """The host's bytes of the laws of a trait's ``starts`` beside its chains, while they are learned or later."""
+    return np.dtype(np.float64).itemsize * starts * (len(_LAW_ARRAYS) + learning * len(_LEARNING_ARRAYS)) * members
+
+
+def standing_bytes(chains: int, members: int, people: int) -> int:
+    """The host's bytes of where so many ``chains`` stand, their effects and residuals, while others are made that go on from there."""
+    return chains * (np.dtype(np.float32).itemsize * members + np.dtype(np.float64).itemsize * people)
 
 
 class Starts:
@@ -138,8 +147,9 @@ class Starts:
         self.noise, self.seconds, stretches = np.full(count, trait.noise), 0.0, trait.stretches
         self.stretches, self._pieces = list(stretches.values()), list(stretches)
         sets, broker, members, self._counted = 2 * start + 2 * chain // chains, current_broker(), trait.own.size, trait.counted
-        if broker is not None:
-            broker.reserve(HOST, laws_bytes(count, chains, members, self._counted.size), "the laws that are learned").release_with(self)
+        self._lease = None if broker is None else broker.reserve(HOST, laws_bytes(count, members, learning=True), "the laws that are learned")
+        if self._lease is not None:
+            self._lease.release_with(self)
         self._total, self._visits = np.zeros((count, 2, members)), np.zeros(members)
         self._parts, self._often = effect_law.pieces_of(len(self.stretches)), (passes * np.bincount(sets))[:, None, None]
         self._slopes: dict[int, list[np.ndarray]] = {}
@@ -156,18 +166,26 @@ class Starts:
 
     def copied(self, chains: int, passes: int) -> PieceChains:
         """So many ``chains`` that go on from where these stand, under the same laws: as many copies of each, with random numbers of their own. Their sums are in two sets, one for each half of the
-        chains of every start, so that no chain has copies in both."""
+        chains of every start, so that no chain has copies in both. The ones here go before those are made: nothing is read or learned here any more, and the laws and the noise stay."""
         copies, rest = divmod(chains, self.count * self._each)
         if not copies or rest:
             raise ValueError(f"{chains} chains aren't as many copies of each of {self.count * self._each}")
         origin = np.repeat(np.arange(self.count * self._each), copies)
-        (start, chain), held = np.divmod(origin, self._each), self.moving.held()
+        (start, chain), held, laws, broker = np.divmod(origin, self._each), self.moving.held(), self.moving.laws, current_broker()
+        members, people, weighed = held["effect"].shape[1], held["residuals"].shape[1], self.moving.weighed
+        del self.moving, self._total, self._visits
+        if self._lease is not None:
+            self._lease.resize(laws_bytes(self.count, members, learning=False))
         # No number that one of these chains has: the random numbers go by it.
         number = self._each + copies * chain + np.arange(chains) % copies
-        moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes)
-        moving.laws.update(self.moving.laws)
-        moving.go_on(held["residuals"][origin], 0, held.get("about"), effect=held["effect"][origin])
-        return moving
+        with nullcontext() if broker is None else broker.reserve(HOST, standing_bytes(self.count * self._each, members, people), "where the chains stood that learned a law"):
+            moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes)
+            moving.laws.update(laws)
+            moving.weighed = weighed
+            moving.go_on(held["residuals"][origin], 0, held.get("about"))
+            for into, stood in zip(moving.effect, origin):
+                into[:] = held["effect"][stood]
+            return moving
 
     def _about(self, score: np.ndarray) -> Reference:
         return about(self.trait.labels, self.trait.main.gaussian.adjusted.own, score, self._counted)

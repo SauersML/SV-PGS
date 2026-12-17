@@ -61,9 +61,11 @@ def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_sear
         SIZE._replace(people=40_000), SIZE._replace(genotypes=6 * 10**9), SIZE._replace(table=2 * 10**9), SIZE._replace(covariates=20), SIZE._replace(threads=32),
         SIZE._replace(chromosomes=(300_000, 200_000, 100_000)), SIZE._replace(sets=5),
     ]
-    more = [LEARNING._replace(starts=3), LEARNING._replace(chains=8), LEARNING._replace(columns=20), LEARNING._replace(sampling=64), LEARNING.of(2)]
+    more = [LEARNING._replace(starts=3), LEARNING._replace(chains=32), LEARNING._replace(columns=20), LEARNING._replace(sampling=64), LEARNING.of(2)]
     assert all(learned_bytes(size, LEARNING) > least for size in sizes) and all(learned_bytes(SIZE, own) > least for own in more)
     assert learned_bytes(SIZE._replace(annotations=100, columns=2 * SIZE.columns), LEARNING) == least < peak_bytes(SIZE, 16)
+    # The chains that learn are gone before those that sample stand, so twice as few of them take nothing more.
+    assert learned_bytes(SIZE, LEARNING._replace(chains=8)) == least
 
 
 def test_a_trait_has_no_products_of_its_own_and_one_piece_s_table_at_a_time() -> None:
@@ -82,12 +84,12 @@ def test_the_sums_of_a_product_are_counted_for_all_chains_in_the_same_reads(monk
 
 
 def test_as_many_traits_learn_side_by_side_as_fit() -> None:
-    fifteen = LEARNING._replace(traits=15, own=4)
+    fifteen = LEARNING.of(15)
     roomy = learned_bytes(SIZE, fifteen)
     assert learned_within(SIZE, roomy, fifteen) == fifteen
     fewer = learned_within(SIZE, roomy - 1, fifteen)
     assert fewer == fifteen.of(14) and learned_bytes(SIZE, fewer) < roomy
-    assert learned_within(SIZE, 0, fifteen) == LEARNING._replace(own=1)
+    assert learned_within(SIZE, 0, fifteen) == LEARNING
 
 
 def test_a_law_that_has_no_room_is_refused_with_a_machine_that_fits() -> None:
