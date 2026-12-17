@@ -452,10 +452,11 @@ def fit(args: argparse.Namespace) -> None:
             result, = fit_arm(seen, [folder], "full")
         out.parent.mkdir(parents=True, exist_ok=True)
         record = {**assess(seen, result), "columns": args.columns, "trained_on": group, "criterion": criterion, **provenance()}
-        law_found = result["prior"]
-        inside = structural[law_found["rows"]]
+        rows = result["rows"]
+        inside, kinds = structural[rows], np.unique(np.asarray(table["class_names"])[rows], return_inverse=True)[1]
+        learned, spread = np.log(result["prior_variance"]), np.sqrt(result["genotype_variance"])
         record["follows_the_true_variance"] = {
-            name: followed(law_found["log_scale"][chosen], (share * size)[law_found["rows"]][chosen], law_found["class_index"][chosen], law_found["deviation"][chosen])
+            name: followed(learned[chosen], (share * size)[rows][chosen], kinds[chosen], spread[chosen])
             for name, chosen in (("all", slice(None)), ("SVs", inside), ("small variants", ~inside))
         }
         out.write_text(json.dumps(record, indent=1))

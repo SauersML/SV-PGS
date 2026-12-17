@@ -1,6 +1,6 @@
 """Why does a fit hold less of a medium-strong SV than the best score does? One thing at a time is made right, on the same traits.
 
-``arms`` makes the fits: ``one_density`` learns its prior, ``oracle`` is given the true one, ``svs_given`` only the SVs'.
+``arms`` makes the fits: ``one_density`` learns its prior, ``oracle`` is given the true one.
 ``exact`` here replaces the other half, the approximate posterior, by Gibbs sampling of the same data:
 
 - ``exact``: under the true prior. The best score there is. Where every effect is normal it is solved, not sampled.
@@ -19,7 +19,7 @@ A yes/no trait takes only the scores under a fit's prior, which is in log odds a
 the likelihood's quadratic at each person's log odds under the first method's posterior mean (``log_odds_products``).
 
     python -m benchmarks.prior_study.arms fit --cohort <cohort> --arm one_density --train 10000 --scenarios sv_10_often \
-        --heritabilities 0.05 --seeds 0 1 2 --out <fits>          (and with --arm oracle, svs_given)
+        --heritabilities 0.05 --seeds 0 1 2 --out <fits>          (and with --arm oracle)
     python -m benchmarks.prior_study.medium_svs exact --cohort <cohort> --fits <fits> --traits sv_10_often_h0.05 --seeds 0 1 2
     python -m benchmarks.prior_study.medium_svs table --cohort <cohort> --fits <fits> --tagging <tagging.npz> --commit <the fits'> \
         --beside full <folder of the default prior's fits> <commit> --beside full_all_tried <the same, repaired> <commit> \
@@ -388,7 +388,7 @@ def main() -> None:
         command.add_argument("--people", type=int, default=10_000)
     sampling.add_argument("--traits", nargs="+", required=True, help="scenario and heritability, as in the folders' names: sv_10_often_h0.05")
     sampling.add_argument("--seeds", type=int, nargs="+", required=True)
-    sampling.add_argument("--methods", nargs="+", default=[BEST, f"{UNDER}{FIT}", f"{UNDER}svs_given", *LEARNING])
+    sampling.add_argument("--methods", nargs="+", default=[BEST, f"{UNDER}{FIT}", *LEARNING])
     sampling.add_argument("--sweeps", type=int, default=4_000)
     sampling.add_argument("--chains", type=int, default=2)
     sampling.add_argument("--workers", type=int, default=8)
