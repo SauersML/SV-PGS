@@ -47,12 +47,16 @@ Mean r2 of the four rarest kinds, .58 to .1 % cases:
 On `share_50` MTAG was not better than `relatives` for the rarest traits, .056 against .114 at .1 % cases. But told the true correlations it had .238, nearly the ceiling's .253. So the data should be added up
 before anything is shrunk, as MTAG does, and what fails is finding out who is related. That is what finished scores are good at. `data_first` puts the two together:
 
-1. The first round is one fit per trait. The finished scores say how the effects of every two traits correlate, as in [`related_diseases`](../related_diseases).
+1. The first round is one fit per trait. The finished scores say how the effects of every two traits correlate. For a rare trait a single pair is measured badly, but its relation to a hundred others has a
+   pattern: every trait gets a few hidden numbers, and a pair's correlation is their product and a small rest (`correlations`). How many are needed and how large they are is learned from all pairs.
 2. With these correlations MTAG's weights add up the data of all traits, and each sum is fitted like one trait.
 3. MTAG counts the relatives' own effects in a sum as noise. But they lie in the LD like effects, and a fit takes them for the trait's: on `share_50` the scores come out 1.3 to 1.8 times too large
    below 5 % cases (slopes .57 to .76). So here a fit gets the sum's chance error alone and the variance of its effects, and its result is multiplied by the regression of the trait's effects on the sum's.
 
 `data_first_told` is the same with the true correlations.
+
+At first each pair stood by itself. That was changed after `relatives` had been read here, and before `data_first` was: compared with the true correlations, the typical error was .17 with each pair by itself and is .12
+with the pattern (`share_50`: .08 and .06; LD score regression: .19 and .11).
 
 Guesses for the mean r2 of the four rarest kinds:
 
