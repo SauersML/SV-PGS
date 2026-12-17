@@ -85,7 +85,7 @@ def swept(products: list[Products], deviations: list[np.ndarray], laws: Laws, ef
         mine = effects[chain, here].copy()
         pull = (own.scores[here] - reach[here, chain] + blocks[at] @ mine.astype(np.float32)) / noise
         law = laws.chance[chain, here], laws.middle[chain, here] + to_code, float(laws.width[chain, at]), laws.small[chain, here] + to_code
-        found, field, means[chain, here] = own.step(at, blocks[at], pull, noise, law, mine, burn + sweeps, burn, seed + 1000 * chain + at)
+        found, field, means[chain, here] = own.step(at, blocks[at], pull, noise, own.prior(at, *law), mine, burn + sweeps, burn, seed + 1000 * chain + at)
         effects[chain, here] = mine
         explained[chain, at] = mine @ (own.scores[here] + noise * field)
         if pieces is not None:
