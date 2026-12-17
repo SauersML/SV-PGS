@@ -32,7 +32,7 @@ from threadpoolctl import threadpool_limits
 from sv_pgs import THREADS_STARTED_TOO_EARLY
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
-from sv_pgs.saved_fit import ModelFit, load_fit, prior_schema_digest, save_fit
+from sv_pgs.saved_fit import FittedPeople, ModelFit, load_fit, prior_schema_digest, save_fit
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.band_solve import RANK
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel
@@ -57,7 +57,7 @@ from sv_pgs.phase_timer import GB, timing
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
-from sv_pgs.prior_search import FREQUENCY_SLOPE, STRUCTURAL_SPREAD
+from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE, STRUCTURAL_SPREAD
 from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, scale_mixture_prior
 from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -75,6 +75,9 @@ class FittedModels:
     certificate: FitCertificate
     # Each model's prior schema (``prior_schema_digest``), which its fitted hyperparameters alone do not identify.
     prior_digests: tuple[str, ...]
+    # What each yes/no trait's fit says about the people of its group, and the groups: their models and their rows of the cohort, in that order (``related_traits``).
+    people: tuple[FittedPeople | None, ...]
+    groups: tuple[tuple[I64Array, I64Array], ...]
 
 
 def _seed(seed: int, *keys: int) -> int:
@@ -507,6 +510,11 @@ def _fit_group(
                 certificate = _with_refusal(certificate, unresolved)
                 log(f"stage2 wiring: {label}: {unresolved}")
             hyperparameters, = searched.hyperparameters
+            people, binary_fit = None, searched.binary_components[0]
+            if binary_fit is not None:
+                variance = np.zeros(mask.shape[0])
+                variance[mask[:, column] > 0.0] = binary_fit.predictor_variance
+                people = FittedPeople(binary_fit.everyone, variance, binary_fit.weights)
             # The learned length curve, the prior's answer to how a structural variant's effect variance grows with its length.
             for name in LOG_SCALE_ANNOTATIONS:
                 record = smooth_shift_record(
@@ -517,7 +525,7 @@ def _fit_group(
                     log(f"stage2 wiring: {label}: {name}'s shift of the log prior variance by decade, per class (mean zero within a class): {record}")
             timing("closing", time.perf_counter() - started, models=1, products=gaussian.count.passes)
             return ModelFit(
-                scoring=_for_covariates(basis, scoring), noise=float(np.asarray(searched.noise_variance)[0]), hyperparameters=hyperparameters, certificate=certificate, prior_digest=digest,
+                scoring=_for_covariates(basis, scoring), noise=float(np.asarray(searched.noise_variance)[0]), hyperparameters=hyperparameters, certificate=certificate, prior_digest=digest, people=people,
             )
 
         def solve(prior: ScaleMixturePrior, **start) -> EmpiricalBayesFit:
@@ -527,9 +535,11 @@ def _fit_group(
             )
 
         # The two numbers a fit starts from. A prior without a frequency function (one record, or a study's arm) has no slope over it either.
-        measure = offsets
-        for name, values, (centre, spread) in (("log Var(genotype)", log_genotype_variance, FREQUENCY_SLOPE), ("being a structural variant", structural, (0.0, STRUCTURAL_SPREAD))):
-            if np.ptp(values) == 0.0 or values is log_genotype_variance and all(group.name != FREQUENCY for group in annotations.groups):
+        measure, numbers = offsets, [("being a structural variant", structural, (0.0, STRUCTURAL_SPREAD))]
+        if any(group.name == FREQUENCY for group in annotations.groups):
+            numbers.insert(0, (f"log(Var(genotype) + {RARE_VARIANCE})", np.logaddexp(log_genotype_variance, np.log(RARE_VARIANCE)), FREQUENCY_SLOPE))
+        for name, values, (centre, spread) in numbers:
+            if np.ptp(values) == 0.0:
                 continue
             measure = measure + centre * values
             shift = learned_shift(
@@ -699,11 +709,13 @@ def fit_models(
     size = request_size(store, store_columns, covariate_columns, training, left, log_reliability, budget) if left else None
     require_memory(size, kept_orders(MODE_ORDERS if mode_orders is None else mode_orders, TraitType.BINARY in trait_types), budget)
     fits: list[ModelFit | None] = [None] * training.shape[1]
+    fitted_groups: list[tuple[I64Array, I64Array]] = []
     for index, group in enumerate(groups):
         lead = int(group[0])
         rows = np.flatnonzero(training[:, group].any(axis=1))
         order = np.argsort(store_columns[rows], kind="stable")
         rows = rows[order]
+        fitted_groups.append((group, rows))
         adjusted = np.asarray(covariate_columns[lead], dtype=bool)
         label = ", ".join(str(int(model)) for model in group)
         group_dir = Path(work_dir) / f"model{lead}"
@@ -789,4 +801,6 @@ def fit_models(
         hyperparameters=tuple(fit.hyperparameters for fit in finished),
         certificate=_merged_certificate([fit.certificate for fit in finished]),
         prior_digests=tuple(fit.prior_digest for fit in finished),
+        people=tuple(fit.people for fit in finished),
+        groups=tuple(fitted_groups),
     )

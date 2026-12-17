@@ -126,8 +126,10 @@ def _scored(work: Path, name: str, first: int, targets: np.ndarray, binary: bool
 
 
 def fits(work: Path, first: int, count: int) -> None:
-    """The first round: every trait by itself, its score on the log odds."""
-    _scored(work, "scores", first, np.load(work / "traits_related.npz")["labels"][:, first : first + count], True, np.ones(count))
+    """The first round: every trait by itself, its score on the log odds. Fitted together they would learn from each other (``sv_pgs.related_traits``)."""
+    labels = np.load(work / "traits_related.npz")["labels"]
+    for trait in range(first, first + count):
+        _scored(work, "scores", trait, labels[:, [trait]], True, np.ones(1))
 
 
 def finished(work: Path, name: str) -> tuple[np.ndarray, np.ndarray, list[dict[str, object]]]:

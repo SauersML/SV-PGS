@@ -5,7 +5,8 @@
 COHORT is one of ``law_test.py`` with its products, and OUT gets a law's file for each trait and arm, for ``law_test test``.
 
 **Published** (``published_prior.py`` and ``law_prior.py`` name the papers): the number of acting variants in a genome with its spread over traits, for measured traits, diseases, and diseases studied with fewer than 10,000 cases;
-the power of the frequency, -.5; enrichments of conserved places (13.3) and coding sequence (7 with the untranslated parts), nearly all of it in how many variants act; and of structural variants (9, one preprint).
+the power of the frequency, -.5, which flattens among rare records; enrichments of conserved places (13.3) and coding sequence (7 with the untranslated parts), nearly all of it in how many variants act. Structural
+variants get nothing of their own: one preprint prints a factor of 9, and a law centred there loses where they are like all others.
 
 **The spread over traits** becomes a spread over sizes. With weight w_k a trait has N_k acting records of equal expected size T / N_k. A record is then of size k with probability w_k N_k / M, and every k holds the
 share w_k of the total T. So the law expects some large effects and many small ones, although each trait alone may have one size.
@@ -28,29 +29,31 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import norm
 
-from benchmarks.law_test import STRUCTURAL, Trait, commit, pieces, write_law
+from benchmarks.law_test import Trait, commit, pieces, write_law
 from benchmarks.prior_study.law_prior import AUTOSOMES
-from benchmarks.prior_study.published_prior import ACTING, POWER, SPREAD
+from benchmarks.prior_study.published_prior import ACTING, POWER, SPREAD, TURN
 from benchmarks.simulate import CODES_PER_ALLELE
 
-SV_FACTOR = 9.0
 ENRICHED = {"conserved": 13.3, "in_exon": 7.0}
 """Heritability per record that has it over that of all records."""
+ROUNDS = 100
 FEW = 10_000
 """Cases below which a disease counts as one with few."""
 STEPS = np.linspace(-2, 2, 9)
 """The numbers of acting records looked at, in standard deviations of their log10."""
 ARMS = {"known": (True, True), "middle": (False, True), "plain": (True, False)}
-"""With the spread over traits or only its middle; with annotations and structural variants or without."""
+"""With the spread over traits or only its middle; with annotations or without."""
 
 
 def factors(records: dict[str, np.ndarray]) -> np.ndarray:
-    """How much more often each record acts than one without any annotation, so that the enrichment against all records is the published one."""
-    factor = np.where(records["kind"] >= STRUCTURAL, SV_FACTOR, 1.0)
-    for name, enrichment in ENRICHED.items():
-        has = records[name].astype(bool)
-        enrichment = min(enrichment, 0.9 / has.mean()) if has.any() else 1.0
-        factor = np.where(has, enrichment * (1 - has.mean()) / (1 - enrichment * has.mean()), 1.0) * factor
+    """How much more often each record acts than one without any annotation. Annotations overlap, so their factors are found together: each one alone then has the published enrichment against all records."""
+    factor = np.ones(records["position"].size)
+    for _ in range(ROUNDS):
+        for name, enrichment in ENRICHED.items():
+            has = records[name].astype(bool)
+            if has.any() and not has.all():
+                part = min(enrichment * has.mean(), 0.9)
+                factor[has] *= part / (1 - part) * factor[~has].sum() / factor[has].sum()
     return factor
 
 
@@ -59,7 +62,7 @@ def relative_law(records: dict[str, np.ndarray], spread: np.ndarray, left: np.nd
     genome = np.ptp(records["position"]) / (AUTOSOMES * 1e6)
     counts = ACTING[kind] * genome * 10 ** (SPREAD[kind] * STEPS if spreads else np.zeros(1))
     weights = norm.pdf(STEPS) / norm.pdf(STEPS).sum() if spreads else np.ones(1)
-    factor, scale = factors(records) if annotated else np.ones(spread.size), np.maximum(spread, 1e-12) ** POWER
+    factor, scale = factors(records) if annotated else np.ones(spread.size), (spread + TURN) ** POWER
     chance = np.minimum(1.0, counts * (factor / factor.sum())[:, None])
     size = 1 / ((chance * (scale * left)[:, None]).sum(axis=0))
     acts = chance * weights

@@ -410,6 +410,35 @@ def _form(table, amplitudes, rows, columns):
 
 
 @compiled(nogil=True, error_model="numpy")
+def _led(table, amplitudes, chosen, rest, slope, tolerance):
+    """Who of the ``rest`` goes along as the members ``chosen`` move, and by how much: a column for each of those and one for the ``slope``. Then the form and the slope
+    that the chosen ones have with them. Whoever stays would add no more than the tolerance, all of them together, to a step of one standard deviation in any direction:
+    where the others' steps pull at them with g, that is at most sum g_j^2 / 2 (1 - w_j v_j), for the rest's own form is no less than 1 - A^2, also beside those who go."""
+    whole, count = _form(table, amplitudes, chosen, chosen), chosen.shape[0]
+    led, follow, own, left = np.empty(0, dtype=np.int64), np.zeros((0, count + 1)), whole, slope[chosen]
+    pull = _form(table, amplitudes, rest, chosen)
+    while True:
+        share = np.zeros(rest.shape[0])
+        for i in range(rest.shape[0]):
+            for a in range(count):
+                share[i] += pull[i, a] ** 2 / (1.0 - amplitudes[rest[i]] ** 2)
+        weakest = np.argsort(share)
+        more = np.cumsum(share[weakest]) > 2.0 * tolerance
+        if not np.any(more):
+            return led, follow, own, left
+        led, rest = np.concatenate((led, rest[weakest[more]])), rest[weakest[~more]]
+        across, right = _form(table, amplitudes, chosen, led), np.empty((led.shape[0], count + 1))
+        for i in range(led.shape[0]):
+            right[i, :-1], right[i, -1] = across[:, i], slope[led[i]]
+        follow = np.ascontiguousarray(np.linalg.solve(_form(table, amplitudes, led, led), right))
+        taken = np.dot(across, follow)
+        own, left = whole - taken[:, :-1], slope[chosen] - taken[:, -1]
+        if not rest.shape[0]:
+            return led, follow, own, left
+        pull = _form(table, amplitudes, rest, chosen) - np.dot(_form(table, amplitudes, rest, led), follow)[:, :-1]
+
+
+@compiled(nogil=True, error_model="numpy")
 def _look(table, signs, squares, classes, log_scale, log_density, grid, noise, held, tolerance, steps):
     """``steps`` becomes the best way out of a piece's place. Returns how much F falls along it as the table foresees. Tried are the direction in which F curves the
     least and all others in which it curves downward, both ways, and Newton's step where there is none. The members with w_j v_j below 1 follow the others at their own
@@ -419,23 +448,8 @@ def _look(table, signs, squares, classes, log_scale, log_density, grid, noise, h
     ratios, slope = weights * held[_VARIANCE], spread * (products / noise + weights * held[_MEAN] - held[_SHIFT])
     # The table's rounding is left to the wide ones, so that the others' part of the form is positive with it too.
     wide = ratios > 1.0 - 0.5 * products.shape[0] * _UNIT
-    chosen, rest, amplitudes = np.flatnonzero(wide), np.flatnonzero(~wide), signs * np.sqrt(ratios)
-    # Those stay where they are who by following, as the others move by a standard deviation, would all together gain no more than the tolerance.
-    coupled = np.zeros(rest.shape[0])
-    for i in range(rest.shape[0]):
-        for j in chosen:
-            coupled[i] += (_UNIT * table[rest[i], j] * amplitudes[j] * amplitudes[rest[i]]) ** 2
-    weakest = np.argsort(coupled)
-    rest = rest[weakest[np.cumsum(coupled[weakest]) > 2.0 * tolerance]]
-    own, left = _form(table, amplitudes, chosen, chosen), slope[chosen]
-    follow = np.zeros((rest.shape[0], chosen.shape[0] + 1))
-    if rest.shape[0]:
-        across, right = _form(table, amplitudes, chosen, rest), np.empty(follow.shape)
-        for i in range(rest.shape[0]):
-            right[i, :-1], right[i, -1] = across[:, i], slope[rest[i]]
-        follow = np.ascontiguousarray(np.linalg.solve(_form(table, amplitudes, rest, rest), right))
-        taken = np.dot(across, follow)
-        own, left = own - taken[:, :-1], left - taken[:, -1]
+    chosen, amplitudes = np.flatnonzero(wide), signs * np.sqrt(ratios)
+    rest, follow, own, left = _led(table, amplitudes, chosen, np.flatnonzero(~wide), slope, tolerance)
     values, vectors = np.linalg.eigh(0.5 * (own + own.T))
     newton = np.linalg.solve(own, left) if values[0] > 0.0 else np.zeros(chosen.shape[0])
     downward = max(1, np.sum(values < 0.0))
