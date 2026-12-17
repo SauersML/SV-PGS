@@ -3316,7 +3316,9 @@ def _correction_slopes(
     sign where V was then climbing the other way [sim-only, e2e: +0.25 held against +0.04 V's own]. So the slope is
     V's corrections' own, by central differences in rho_i. x takes one Newton step from its first-order path x + h dx/drho_i,
     by the evidence's own -H, which leaves it an error of order h^3. On the path alone the error is x's second-order term: it cancels in the
-    slope, but not in the second difference, which came out at 25 where V's is 0.1. No inner maximum is searched, so no fold can intervene.
+    slope, but not in the second difference, which came out at 25 where V's is 0.1. The step answers only what the path changed in the
+    gradient, not what the base was left with, and no inner maximum is searched. Where it is longer than the path, a fold is near and one
+    step no longer follows x: a shorter h does, as the step shrinks with h^2.
 
     The lines are integrated once, at the evidence's own place; both sides keep the nodes those integrals settled on. The
     rule is then one smooth function of rho, so its error's slope is left and not its error over h: the sides are known to
@@ -3345,16 +3347,21 @@ def _correction_slopes(
     if base is None:
         return slopes, errors, second
     free = _split_null(view, evidence.coefficients, evidence.precision)[0]
+    settled = _penalized_gradient(view, weights, evidence.coefficients, cavity, working_bytes)
 
     def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
         """The corrections' sum a step ``length`` along one weight, by the base's nodes: Kronrod's, then Gauss's."""
-        at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
+        at, path = weights.copy(), length * evidence.responses[:, position]
         at[position] += length
         try:
-            pull = _penalized_gradient(view, at, coefficients, cavity, working_bytes)
-            coefficients = coefficients + base[1] @ (base[1].T @ pull)
+            pull = _penalized_gradient(view, at, evidence.coefficients + path, cavity, working_bytes) - settled
+            bend = base[1] @ (base[1].T @ pull)
             if free.shape[1]:
-                coefficients = coefficients + free @ np.linalg.solve(free.T @ evidence.precision @ free, free.T @ pull)
+                bend = bend + free @ np.linalg.solve(free.T @ evidence.precision @ free, free.T @ pull)
+            # Both lengths by -H, where a unit is a standard deviation; below the lines' own rounding neither says anything.
+            if float(pull @ bend) > max(float(path @ evidence.precision @ path), (count * floor) ** 2):
+                return None
+            coefficients = evidence.coefficients + path + bend
             moved = _standardized(view, at, coefficients, cavity, working_bytes)
             if moved is None:
                 return None
@@ -4015,8 +4022,10 @@ def _maximize_evidence(
     """
     lower = np.array([bound[0] for bound in bounds])
     upper = np.array([bound[1] for bound in bounds])
-    # Where the penalty weighs as much as the data: the lower end is half of double precision further from it than the upper.
-    middle = 0.5 * (lower + upper - np.log(_HALF_PRECISION))
+    # Trials of a closed weight start where the penalty holds even its weakest direction to half of double precision: V often has no value
+    # near the range's lower end, and the ascent from a trial goes there by itself. The middle is where the penalty weighs as much as the data.
+    resolved = lower - np.log(_HALF_PRECISION)
+    middle = 0.5 * (resolved + upper)
     # A finite start weight past its range's resolvable end (the range moves with the data curvature at x: on
     # ENSG00000274602.5 [real] a block's weight of 2.27, found by an earlier search, lay past the range's upper end
     # at a later state) is clipped to the range, never remapped to the lambda = infinity edge: the edge's view
@@ -4101,7 +4110,7 @@ def _maximize_evidence(
             # the edge is missed, and the fit ends at the edge with its certificate as a local one. What the screen
             # buys: on ENSG00000274602.5 [real] the corrections are 59% of a 412 s fit.
             asked = sorted(edges - released_once)
-            promised = _promised_places(prior, weights, infinite, asked, coefficients, cavity, working_bytes, lower, middle, upper, tolerance) if asked else []
+            promised = _promised_places(prior, weights, infinite, asked, coefficients, cavity, working_bytes, resolved, middle, upper, tolerance) if asked else []
             for position, places in zip(asked, promised):
                 trial_infinite, count, highest = infinite - {position}, 0, -np.inf
                 for place in (middle[position], *places):
@@ -5406,10 +5415,11 @@ def fit_hyperparameters(
     def asks_again(model: int, step: HyperStep, remaining: float) -> bool:
         """Whether another plan from this polished state may free what this one held, where only that stands before a certificate. Releases taken back
         at a lower V are forgotten, and each time takes such a rise. Of a release of several, a weight that ``step`` tried alone and left
-        closed keeps that answer, and the next one's turn comes."""
+        closed keeps that answer, and the next one's turn comes, also where nothing judged what the several promised together."""
         state = states[model]
         past = [blocks for blocks, refusal in refusals[model].items() if outdated(model, refusal)]
-        if state is None or not state.polished or remaining - sum(refusals[model][blocks].promised for blocks in past) > tolerance:
+        promised = sum(refusal.promised for blocks, refusal in refusals[model].items() if blocks in past or len(blocks) > 1)
+        if state is None or not state.polished or remaining - promised > tolerance:
             return False
         for blocks in past:
             del refusals[model][blocks]
