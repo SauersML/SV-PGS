@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from benchmarks.averages import join_laws, learn_law
 from benchmarks.averages.join_laws import Alone, Traits, _under, crowd, named, told
 from benchmarks.averages.learn_law import known_of
 from sv_pgs.effect_law import PRIOR_SPREAD
@@ -55,43 +57,29 @@ def test_a_slope_with_a_sampling_error_says_less_and_a_traits_own_numbers_are_in
         np.testing.assert_allclose(np.linalg.solve(found.matrix[t], found.linear[t]), (covariance @ linear)[shared], rtol=1e-8)
 
 
-def test_columns_are_matched_by_name_and_a_trait_without_one_says_nothing_about_it() -> None:
-    rng = np.random.default_rng(6)
-    whole = _traits(rng.standard_normal((1, 10)), np.array([5.0]), rng)
-    law = {"names": np.array(["frequency", "SV", "conserved"]), "matrix": whole.matrix[0], "linear": whole.linear[0], "linear_error": 0.1 * np.eye(10), "numbers": rng.standard_normal(10)}
+def test_laws_whose_numbers_mean_different_things_are_not_joined(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With laws as ``learn_law`` saves them."""
+    rng, count = np.random.default_rng(6), 30
+    records = {"annotation_names": np.array([], dtype=str), "kind": np.arange(count) % 5, "sv_length": 50 + np.arange(count)}
+    design, columns, base = learn_law.columns_of(records, rng.uniform(0.01, 0.5, count), 0.012)
+    size = 4 + 2 * len(design.names)
+    whole = _traits(rng.standard_normal((2, size)), np.array([5.0, 9.0]), rng)
 
-    def only(columns: list[int]) -> dict[str, np.ndarray]:
-        at = np.array([0, 1, 2, 3, *(4 + column for column in columns), *(7 + column for column in columns)])
-        return {key: value[np.ix_(at, at)] if value.ndim == 2 else value[at] for key, value in law.items() if key != "names"} | {"names": law["names"][columns]}
+    def join(**other: object) -> dict[str, object]:
+        files = [tmp_path / f"{name}.few.npz" for name in ("a_0", "b_0")]
+        for at, file in enumerate(files):
+            found = {"numbers": np.zeros(size), "draws": rng.standard_normal((50, size)), "matters": np.ones(len(design.names)), "seconds": 0.0, "matrix": whole.matrix[at], "linear": whole.linear[at],
+                     "linear_error": 0.1 * np.eye(size)}
+            learn_law.write(file, found, replace(design, **other) if at else design, columns, base, 1000, np.full(count, 900.0), "samples", 0.5)
+        monkeypatch.setattr("sys.argv", ["join_laws", str(tmp_path / "known.json"), *map(str, files)])
+        join_laws.main()
+        return json.loads((tmp_path / "known.json").read_text())
 
-    columns, found = Traits.named([law, only([2, 0, 1]), only([0, 2])])
-    assert columns == ["frequency", "SV", "conserved"]
-    np.testing.assert_allclose(found.matrix[1], found.matrix[0], atol=1e-9)
-    np.testing.assert_allclose(found.linear[1], found.linear[0], atol=1e-9)
-    missing, there = [3, 6], [0, 1, 2, 4, 5, 7]
-    assert not found.matrix[2][missing].any() and not found.matrix[2][:, missing].any() and not found.linear[2, missing].any()
-    fewer = only([0, 2])
-    alone = Traits.of(*(fewer[key][None] for key in ("matrix", "linear", "linear_error", "numbers")))
-    np.testing.assert_allclose(found.matrix[2][np.ix_(there, there)], alone.matrix[0], atol=1e-9)
-    np.testing.assert_allclose(found.linear[2, there], alone.linear[0], atol=1e-9)
-
-
-def test_a_column_that_few_traits_have_is_learned_from_those() -> None:
-    rng, alone = np.random.default_rng(7), Alone.of(COLUMNS)
-    size = alone.middle.size
-    numbers = alone.middle + np.array([0.5, 0.0, 0.3, 1.2, 0.0, 0.0]) + 0.2 * rng.standard_normal((60, size))
-    traits = _traits(numbers, np.full(60, 30.0), rng)
-    lacks = np.ix_(np.arange(10, 60), [3, 5])
-    traits.linear[lacks] = 0.0
-    traits.matrix[10:, [3, 5]] = 0.0
-    traits.matrix[10:, :, [3, 5]] = 0.0
-    traits.linear[10:, [0, 1, 2, 4]] = np.einsum("tij,tj->ti", traits.matrix[10:], numbers[10:])[:, [0, 1, 2, 4]]
-    found = crowd(traits, alone, False, 8, 1000, 200)
-    of_ten = crowd(Traits(traits.matrix[:10], traits.linear[:10]), alone, False, 9, 1000, 200)
-    # Fifty traits without the column add nothing to it: middle and error are about those of the ten that have it.
-    assert found.middles[:, 3].mean() == pytest.approx(of_ten.middles[:, 3].mean(), abs=0.1)
-    assert 0.5 < found.middles[:, 3].std() / of_ten.middles[:, 3].std() < 1.5
-    assert abs(found.middles[:, 3].mean() - 1.2) < 0.4
+    monkeypatch.setattr(join_laws, "crowd", lambda traits, alone, odd, seed: crowd(traits, alone, odd, seed, 40, 10))
+    assert {name: set(prior) for name, prior in join().items()} == dict.fromkeys(("a_0", "b_0"), {"log odds of acting", "log width", *design.names})
+    for what, other in {"names": design.names[::-1], "means": design.means + 0.1, "spreads": 2.0 * design.spreads, "level": design.level + 0.1}.items():
+        with pytest.raises(ValueError, match=f"b_0 .*: other {what}$"):
+            join(**{what: other})
 
 
 def test_a_trait_is_told_what_the_others_share_and_an_odd_one_keeps_its_wide_prior(tmp_path: Path) -> None:

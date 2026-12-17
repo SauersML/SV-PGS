@@ -8,7 +8,7 @@ import pytest
 
 from benchmarks.averages import law_slopes, learn_law, reads_needed, same_people, solvers
 from sv_pgs import effect_law
-from sv_pgs.annotation_design import law_columns
+from sv_pgs.annotation_design import LawColumns
 
 
 def _problem(nodes: np.ndarray, weights: np.ndarray, records: int = 60, people: int = 150) -> solvers.Problem:
@@ -161,7 +161,7 @@ def test_frequency_moves_the_variance_per_allele_by_a_power_that_bends_among_rar
     records = {"annotation_names": names, "kind": np.zeros(spread.size, dtype=np.int64), "sv_length": np.array([1, 5, 40, 1, 1])}
     numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0])
     for bend in (0.0, 0.012):
-        _names, columns, base = learn_law.columns_of(records, spread, bend)
+        _design, columns, base = learn_law.columns_of(records, spread, bend)
         np.testing.assert_allclose(np.exp(base).mean(), 1.0)
         per_allele = learn_law.each(numbers, columns, base)[1] - np.log(spread)
         np.testing.assert_allclose(np.diff(per_allele), (0.2 - 0.5) * np.diff(np.log(spread + bend)))
@@ -169,8 +169,8 @@ def test_frequency_moves_the_variance_per_allele_by_a_power_that_bends_among_rar
 
 def test_only_a_structural_variant_has_a_length():
     records = {"annotation_names": np.array([], dtype=str), "kind": np.array([0, 3, 4, 5, 6]), "sv_length": np.array([1, 5000, 100, 1000, 10000])}
-    names, columns, _base = learn_law.columns_of(records, np.full(5, 0.3), 0.012)
-    assert names == ["frequency", "SV", "SV length"]
+    design, columns, _base = learn_law.columns_of(records, np.full(5, 0.3), 0.012)
+    assert design.names == ("frequency", "SV", "SV length")
     np.testing.assert_allclose(columns[:, 2], np.log([1.0, 1.0, 0.1, 1.0, 10.0]), atol=1e-12)
 
 
@@ -256,27 +256,39 @@ def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
             assert abs(found["way"][-1]["noise"] - 1.0) < 0.02, told
 
 
-def test_a_constant_column_keeps_its_prior_and_two_equal_ones_share_what_is_found():
-    """A trait has every second record of a store. Among them "elsewhere" is 0 and "again" repeats "useful", but not in the store."""
+def laws_with_and_without_silent_columns(acting: float) -> tuple[dict, np.ndarray]:
+    """What the learner finds for a trait with every second record of a store, a share ``acting`` of its useful ones having an effect. Four columns are the same in all of its records and
+    "again" repeats "useful" there, but not in the store. And [with all columns, with "useful" alone; middle, scatter; a useful record, another; log odds of acting, log variance]."""
     rng, count = np.random.default_rng(12), 3000
     rows, useful, again, elsewhere = 2 * np.arange(count), *(rng.random((3, 2 * count)) < 0.2)
-    again[rows], elsewhere[rows] = useful[rows], False
-    annotations = {"useful": useful, "again": again, "elsewhere": elsewhere}
-    names, columns, base = law_columns(np.full(count, 0.3), np.zeros(count), np.zeros(count, dtype=bool), np.ones(count), annotations, {}, rows)
-    assert names == ["frequency", "SV", "SV length", "useful", "again", "elsewhere"]
-    effect = (rng.random(count) < np.where(useful[rows], 0.15, 0.01)) * rng.normal(0.0, 0.02, count)
-    known, silent = np.full((2, 4 + 2 * len(names)), np.nan), 4 + np.array([5, len(names) + 5])
-    known[:, silent] = [[0.3, -0.2], [0.7, 0.4]]
+    again[rows], elsewhere[rows] = useful[rows], True
+    structural, variance = np.arange(2 * count) % 8 == 1, np.full(2 * count, 0.3)
+    law = LawColumns.of(variance, np.zeros(2 * count), structural, np.where(structural, 50.0 + np.arange(2 * count), 1.0), {"useful": useful, "again": again, "elsewhere": elsewhere}, {})
+    assert law.names == ("frequency", "SV", "SV length", "useful", "again", "elsewhere")
+    columns, base = law.at(rows, variance[rows])
+    assert not np.ptp(columns[:, [0, 1, 2, 5]], axis=0).any() and np.ptp(columns[:, 3] - columns[:, 4]) < 1e-12
+    products = products_of((rng.random(count) < np.where(useful[rows], acting, 0.07 * acting)) * rng.normal(0.0, 0.02, count), 100_000, rng)
     with ThreadPoolExecutor(4) as pool:
-        found = learn_law.learn(products_of(effect, 100_000, rng), columns, base, "few", 40, 40, pool, 3, known=known)
+        found = learn_law.learn(products, columns, base, "few", 40, 40, pool, 3)
+    centre = effect_law.Update("few", products.level(), len(law.names), len(products.stretches), 40, 3).centre
+    two, laws = columns[[np.argmax(useful[rows]), np.argmin(useful[rows])]], []
+    for kept in (np.arange(6), np.array([3])):
+        numbers, none = np.concatenate([np.arange(4), 4 + kept, 10 + kept]), np.zeros((2, kept.size))
+        # The quadratic without a column is the one where its numbers are held at 0.
+        own = effect_law.posterior(found["matrix"][np.ix_(numbers, numbers)], found["linear"][numbers], centre[numbers], 8000, 1)
+        to = np.stack([np.concatenate([np.tile(np.eye(4)[number], (2, 1)), *pair], axis=1) for number, pair in enumerate([(two[:, kept], none), (none, two[:, kept])])], axis=1)
+        laws.append([to @ own.mean, (own.draws @ to.reshape(4, -1).T).std(axis=0).reshape(2, 2)])
+    return found, np.array(laws)
+
+
+def test_columns_that_say_nothing_of_a_trait_leave_every_record_s_law_as_it_is():
+    found, (whole, alone) = laws_with_and_without_silent_columns(0.15)
     assert all(np.all(np.isfinite(found[part])) for part in ("numbers", "draws", "matrix", "linear", "chance"))
-    # Nothing says anything of a constant column: where other traits tell its prior the numbers have that middle and width, and otherwise the middle 0.
-    np.testing.assert_allclose(found["numbers"][silent], [0.3, -0.2], atol=1e-6)
-    np.testing.assert_allclose(found["draws"][:, silent].std(axis=0), [0.7, 0.4], rtol=0.08)
-    np.testing.assert_allclose(found["numbers"][[4, 5, 6, 10, 11, 12]], 0.0, atol=1e-6)
-    # Of two equal columns the data tell the sum.
-    odds, variance = (found["draws"][:, first : first + 2].sum(axis=1) for first in (4 + 3, 4 + len(names) + 3))
-    assert np.quantile(odds / (1.0 + np.exp(found["draws"][:, 0])) + variance, 0.025) > np.log(1.5)
+    assert np.all(np.abs(whole[0] - alone[0]) < 0.2 * alone[1]), (whole, alone)
+    np.testing.assert_allclose(whole[1], alone[1], rtol=0.2)
+    # Where few records act, a law's expected variance goes with the exponential of the two numbers' sum. The useful records' is seen to be larger with their column twice as well.
+    assert whole[0][0].sum() - whole[0][1].sum() > np.log(1.5), whole
+
 
 
 def test_the_chains_common_part_predicts_as_endless_chains_would():

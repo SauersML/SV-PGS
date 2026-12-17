@@ -2,7 +2,7 @@
 
     python -m benchmarks.prior_study.chains_together --cohort COHORT --parts PARTS --scenarios share_50 --seeds 0 1 2
 
-PARTS holds what ``shared_effects part`` wrote for the same scenarios and seeds; the finished scores of this arm go to PARTS/chains, with ``--private 0`` to PARTS/chains_whole, and ``shared_effects join`` puts them beside the others.
+PARTS holds what ``shared_effects part`` wrote for the same scenarios and seeds; the finished scores of this arm go to PARTS/chains_private, with ``--private 0`` to PARTS/chains, and ``shared_effects join`` puts them beside the others.
 
 ``related_traits`` adds up finished effects. Each trait has shrunk its own before, and what is too weak in every single one stays lost. Here nothing is finished: with the traits in order, the most
 informative first, trait t's effects are
@@ -206,7 +206,7 @@ def main() -> None:
     parser.add_argument("--burn", type=int, default=BURN)
     given = parser.parse_args()
     began, region = time.time(), Region(given.cohort)
-    curvature, slope, out = SHARE * (1.0 - SHARE), odds_per_liability(SHARE), given.parts / ("chains" if given.private else "chains_whole")
+    curvature, slope, out = SHARE * (1.0 - SHARE), odds_per_liability(SHARE), given.parts / ("chains_private" if given.private else "chains")
     out.mkdir(parents=True, exist_ok=True)
     for name in given.scenarios:
         studies = [simulated(region, name, seed) for seed in given.seeds]

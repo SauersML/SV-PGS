@@ -85,9 +85,10 @@ class Trait(NamedTuple):
         return to_host(self.main.gaussian.training)[:, 0] > 0.0
 
     @property
-    def stretches(self) -> list[I64Array]:
-        """The records of each piece, along the genome."""
-        return np.split(self.main.pieces.members, self.main.pieces.bounds[1:-1])
+    def stretches(self) -> dict[int, I64Array]:
+        """The trait's own records in each piece of the genome that has any, by the piece's number."""
+        found = [rows[self.own[rows]] for rows in np.split(self.main.pieces.members, self.main.pieces.bounds[1:-1])]
+        return {piece: rows for piece, rows in enumerate(found) if rows.size}
 
 
 def nothing_yet(main: Any, reference: Reference | None = None) -> Part:
@@ -128,12 +129,14 @@ def laws_bytes(starts: int, chains: int, members: int, people: int) -> int:
 
 class Starts:
     """The chains of ``count`` starts of a trait, side by side, and all that has an entry for each record: ``learned`` sees numbers, slopes by piece and means, so the same calls can stand for a card.
-    What the chains add up at a piece becomes slopes there, so no start holds sums by record."""
+    What the chains add up at a piece becomes slopes there, so no start holds sums by record. A stretch is what a piece has of the trait's own records: the others say nothing about its law, and a
+    piece without any own is no stretch."""
 
     def __init__(self, trait: Trait, columns: F64Array, base: F64Array, count: int, chains: int, passes: int, seed: int) -> None:
         main, (start, chain) = trait.main, np.divmod(np.arange(count * chains), chains)
         self.trait, self.count, self._each, self._columns, self._base = trait, count, chains, columns, base
-        self.noise, self.seconds, self.stretches = np.full(count, trait.noise), 0.0, trait.stretches
+        self.noise, self.seconds, stretches = np.full(count, trait.noise), 0.0, trait.stretches
+        self.stretches, self._pieces = list(stretches.values()), list(stretches)
         sets, broker, members, self._counted = 2 * start + 2 * chain // chains, current_broker(), trait.own.size, trait.counted
         if broker is not None:
             broker.reserve(HOST, laws_bytes(count, chains, members, self._counted.size), "the laws that are learned").release_with(self)
@@ -167,14 +170,16 @@ class Starts:
         self.hold([effect_law.nodes_of(own, self._columns, self._base) for own in numbers])
 
     def rounds(self, share: int) -> list[range]:
-        """The pieces in ``share`` sets, or as many as there are pieces, for rounds in which only one of them moves."""
-        return self.moving.rounds(share)
+        """The stretches in ``share`` sets, or as many as there are stretches, each spread over the whole genome, for rounds in which only one of them moves."""
+        count = len(self.stretches)
+        return [range(first, count, share) for first in range(min(share, count))]
 
-    def read(self, pieces: Sequence[int] | None = None, keep: bool = False) -> None:
-        """The ``pieces`` move, and ``slopes`` has theirs; or all do, for their effects alone. Then each start's noise is what its chains leave, for a yes/no trait 1 as before.
+    def read(self, stretches: Sequence[int] | None = None, keep: bool = False) -> None:
+        """The ``stretches`` move, and ``slopes`` has theirs; or all do, for their effects alone. Then each start's noise is what its chains leave, for a yes/no trait 1 as before.
         ``keep``: the effects' means in this read count for ``means``."""
         self._slopes = {}
         began, main = time.perf_counter(), self.trait.main
+        pieces = None if stretches is None else [self._pieces[at] for at in stretches]
         residuals = main.gaussian.source.together(one_read, (self.moving, np.repeat(self.noise, self._each), pieces, partial(self._gather, pieces is not None, keep)))
         if self.trait.labels is None:
             self.noise = np.square(residuals).sum(axis=1).reshape(self.count, self._each).mean(axis=1) / main.residual_dimension[0]
@@ -193,19 +198,20 @@ class Starts:
             self._total[:, :, rows] += found[:, :, SUMS.index("mean")]
             self._visits[rows] += 1.0
         if slopes:
-            own = found[:, :, len(SUMS) :]
+            mine = self.trait.own[rows]
+            own, rows = found[:, :, len(SUMS) :].compress(mine, axis=3), rows[mine]
             own[:, :, 0] -= np.stack([self.moving.laws[start].acting[rows] for start in range(self.count)])[:, None]
             self._slopes[piece] = [effect_law.slopes_of(one, self._columns[rows], self._parts) for one in own]
 
     def slopes(self, moved: Sequence[int], parts: int) -> list[list[np.ndarray]]:
-        """Of each start, what ``effect_law.Update.take`` wants of the pieces that ``moved`` in the last read: [halves, ``parts``, numbers] from each."""
+        """Of each start, what ``effect_law.Update.take`` wants of the stretches that ``moved`` in the last read: [halves, ``parts``, numbers] from each."""
         if parts != self._parts:
-            raise ValueError(f"the slopes were added up in {self._parts} parts a piece, not {parts}")
-        return [[self._slopes[piece][start] for piece in moved] for start in range(self.count)]
+            raise ValueError(f"the slopes were added up in {self._parts} parts a stretch, not {parts}")
+        return [[self._slopes[self._pieces[at]][start] for at in moved] for start in range(self.count)]
 
     def means(self) -> np.ndarray:
-        """The effects' means over the reads that were kept since the last call, per standard deviation of the genotypes' scale [starts, halves, records]. Every record needs one."""
-        found = self._total / self._visits
+        """The effects' means over the reads that were kept since the last call, per standard deviation of the genotypes' scale [starts, halves, records]. Every record of the trait's own needs one."""
+        found = self._total / np.where(self.trait.own, self._visits, 1.0)
         self._total[:], self._visits[:] = 0.0, 0.0
         return found
 
