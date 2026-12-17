@@ -5137,11 +5137,21 @@ def _uphill(place: float, lowest: float, highest: float, step: float, tolerance:
         halve = high[0] - low[0] > 0.5 * width
 
 
+def _over_range(lowest: float, highest: float, step: float, tolerance: float) -> Generator[float, tuple[float, float], None]:
+    """``_uphill`` from the highest of the places at most ``step`` apart over [lowest, highest], for a function with more than one maximum: the first
+    slope at one end says nothing about a rise that begins further on. Two maxima less than a step apart can still be taken for one."""
+    highest_yet = (-np.inf, lowest)
+    for place in np.linspace(lowest, highest, 1 + int(np.ceil((highest - lowest) / step))):
+        value, _slope = yield float(place)
+        highest_yet = max(highest_yet, (value, float(place)))
+    yield from _uphill(highest_yet[1], lowest, highest, 0.5 * step, tolerance)
+
+
 def fit_place(
     prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
 ) -> list[MixtureHyperparameters]:
     """Each model's empirical Bayes over the two numbers of one log-normal that every class has: first its place, one lattice spacing wide,
-    from the place whose mean of e^t is ``mean_variances``' (``initial_hyperparameters``); then its width, up from there with that mean
+    from the place whose mean of e^t is ``mean_variances``' (``initial_hyperparameters``); then its width, over the whole range with that mean
     held. The oracle is left at the fixed points of what is returned.
 
     One spacing wide it is one Gaussian prior for every effect as nearly as the lattice holds it: a sum over the nodes doesn't depend
@@ -5151,8 +5161,8 @@ def fit_place(
 
     Every penalty weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point. Its slope is the
     fixed-cavity gradient along the move of eta = -((t - centre) / width)^2 / 2 (the envelope theorem, as in ``fit_hyperparameters``). A
-    place at the lattice's lower end is no effect. The highest log-normal asked for is returned; each search ends within ``tolerance`` of
-    the maximum next to its start (``_uphill``), and another maximum is not looked for."""
+    place at the lattice's lower end is no effect. The highest log-normal asked for is returned; the place's search ends within ``tolerance`` of
+    the maximum next to its start (``_uphill``), and another one is looked for along the width only (``_over_range``)."""
     lattice = prior.log_variance_grid
     spacing, span = float(lattice[1] - lattice[0]), float(lattice[-1] - lattice[0])
     pooled = prior.coefficient_map[:, : prior.pooled_size]
@@ -5211,7 +5221,7 @@ def fit_place(
         return centre, width, np.square(away / width) - away
 
     narrowest, widest = float(np.log(spacing)), float(np.log(span))
-    climb([_uphill(narrowest, narrowest, widest, float(np.log(2.0)), tolerance) for _centre in centres], widened)
+    climb([_over_range(narrowest, widest, float(np.log(2.0)), tolerance) for _centre in centres], widened)
     return [kept[3] for kept in highest if kept is not None]
 
 
