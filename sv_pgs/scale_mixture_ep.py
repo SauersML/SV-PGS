@@ -2218,7 +2218,8 @@ def _response(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, 
             slope = by_response / against_own - (response / against_own) * (by_own / against_own) if np.isfinite(against_own) else share_gradient
             if first_moves > response:
                 slope = slope + (by_first_moves - by_response) / against_start - ((first_moves - response) / against_start) * (by_start / against_start)
-            share_gradient = -(share**2) * slope
+            # Far out the share is near the largest float: its square isn't formed.
+            share_gradient = -share * (share * slope)
         elif share < 1.0:
             along = along_first / first_moves
             share_gradient = (
