@@ -376,37 +376,24 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
             np.testing.assert_allclose(getattr(own, name), getattr(alone, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
 
 
-def test_a_trait_out_of_memory_is_failed_until_a_start_that_has_room(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """Three traits on three training sets, one of them with no more people than covariates. That one is failed. So is another whose search has no
-    room (a stub), but the next start fits it, alone, since only the fits that had room are kept."""
+def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
+    """Three traits on three training sets. The search of the first has no room (a stub), and the second has no more people than covariates: both are
+    failed, each with its reason, and the third is fitted."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     few = np.arange(store.n_samples) < 2
     training = np.column_stack([~few, few, np.arange(store.n_samples) >= 10])
     engine = stage2_wiring.fit_empirical_bayes
-    fitted: list[int] = []
-    room = [False]
 
     def watched(**arguments):
-        people = int(np.asarray(arguments["gaussian"].targets).shape[0])
-        fitted.append(people)
-        if people == store.n_samples - 2 and not room[0]:
+        if np.asarray(arguments["gaussian"].targets).shape[0] == store.n_samples - 2:
             raise MemoryError("no room (stub)")
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched)
-
-    def fit():
-        return _fit(store, covariate, np.column_stack([trait] * 3), training, tmp_path / "work", 5, identity={"store": "store"})
-
-    first = fit()
-    assert [bool(reason) for reason in failures(first.certificate.refusals, 3)] == [True, True, False]
-    assert [scoring.store_rows.size > 0 for scoring in first.scoring] == [False, False, True]
-    assert any("no room (stub)" in reason for reason in first.certificate.refusals)
-    fitted.clear()
-    room[0] = True
-    second = fit()
-    assert set(fitted) == {store.n_samples - 2}
-    assert [bool(reason) for reason in failures(second.certificate.refusals, 3)] == [False, True, False]
+    fitted = _fit(store, covariate, np.column_stack([trait] * 3), training, tmp_path / "work", 5)
+    room, people, none = failures(fitted.certificate.refusals, 3)
+    assert "no room (stub)" in room and "no residual degrees of freedom" in people and not none
+    assert [scoring.store_rows.size > 0 for scoring in fitted.scoring] == [False, False, True]
 
 
 def _three_traits(root: Path):

@@ -37,15 +37,14 @@ from collections import Counter
 from dataclasses import dataclass, field
 from multiprocessing.connection import wait
 from pathlib import Path
-
-for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS"):
-    os.environ.setdefault(name, "1")
+from unittest import mock
 
 import numpy as np
 from scipy.optimize import minimize_scalar
 from scipy.special import expit
 from scipy.stats import norm
 
+ONE_THREAD = dict.fromkeys(("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS"), "1")
 SCORED = 500
 CLEARLY = 0.02
 STOPPED = 10
@@ -423,7 +422,8 @@ def run(seeds: list[int], workers: int, limit: float, logs: Path, scratch: Path)
         if process is None:
             connection, other = context.Pipe()
             process = context.Process(target=work, args=(other, logs))
-            process.start()
+            with mock.patch.dict(os.environ, ONE_THREAD):
+                process.start()
             other.close()
         task = waiting.pop()
         connection.send(task.message())
