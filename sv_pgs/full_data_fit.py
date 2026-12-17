@@ -39,7 +39,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
+from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
@@ -93,13 +93,22 @@ SOLVE_PASSES = EB_PASSES
 """The most sweeps of a solve that no allowance ends: a stage's first one, and the one that puts the oracle back at the state a fit returns."""
 
 
+def lattice_end(variance: float, log_variance_offset: F64Array, sites: BernoulliSites | None = None) -> float:
+    """The log variance past which a trait's prior holds no effect. On the log odds none is past ``LARGEST_LOG_ODDS``. Else it is where the
+    records, each there, would carry the trait's ``variance`` on average: records there then add at most their expected number times that
+    variance to the prior's total, and one record with a wide genotype doesn't lower the end for the others."""
+    if sites is not None:
+        return 2.0 * float(np.log(LARGEST_LOG_ODDS))
+    return float(np.log(variance) - np.log(np.mean(np.exp(log_variance_offset))))
+
+
 def stage0_lattice(
     statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float,
     highest: float = np.inf, rows: int | None = None,
 ) -> tuple[F64Array, float, float]:
     """The start lattice for one trait from Stage 0's single-variant likelihoods: precision n R_jj / sigma^2 and shift
     X~_j' y / sigma^2, which bound every cavity's; one per tie member (its group's column, signed), with
-    ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: the log variance past which one effect is as good as another.
+    ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: ``lattice_end``.
     ``rows``: how many of Stage 0's count for the trait, all where None."""
     ld = statistics.ld
     ties = TieGroups.from_tie_map(statistics.tie_map)
@@ -1812,7 +1821,7 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
 
 def frequency_slopes(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, log_genotype_variance: F64Array, start_noise: F64Array,
-    highest: float, draw_count: int, working_bytes: int, seed: int, sites: Sequence[BernoulliSites | None],
+    draw_count: int, working_bytes: int, seed: int, sites: Sequence[BernoulliSites | None],
 ) -> F64Array:
     """Each model's slope of an effect's log prior variance per allele over log Var(genotype), learned with one variance for every effect
     (``scale_mixture_ep.fit_slope``): the measure its empirical Bayes starts from. ``offsets`` are one variance per allele's.
@@ -1826,7 +1835,10 @@ def frequency_slopes(
     shift = FREQUENCY_SLOPE[0] * log_genotype_variance
     measure = offsets + shift - shift.max()
     lattices = [
-        stage0_lattice(statistics, target, float(start_noise[target]), measure, tolerance, highest, int(gaussian.training_counts[target])) for target in range(count)
+        stage0_lattice(
+            statistics, target, float(start_noise[target]), measure, tolerance, lattice_end(float(start_noise[target]), measure, sites[target]),
+            int(gaussian.training_counts[target]),
+        ) for target in range(count)
     ]
     nodes, floor, top = lattices[0]
     shared = scale_mixture_prior(
