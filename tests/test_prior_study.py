@@ -567,6 +567,21 @@ def test_a_class_of_svs_is_drawn_learned_and_scored(small_cohort, tmp_path, monk
         assert np.sum(trait["causal"] * trait["variance"] * codes.var(axis=1)) == pytest.approx(0.5)
 
 
+def test_a_trait_that_exists_is_learned_with_all_its_svs_as_the_class(small_cohort, tmp_path, monkeypatch):
+    from benchmarks.prior_study import own_class
+    from benchmarks.prior_study.ceiling import read_trait
+
+    folder = small_cohort / "study" / "infinitesimal_h0.5_s0"
+    options = ["--heritability", "0.5", "--people", "600", "--sweeps", "300", "--workers", "2", "--methods", "own", "together", "--traits", str(folder)]
+    monkeypatch.setattr(sys, "argv", ["own_class", "--cohort", str(small_cohort), *options, "--out", str(tmp_path / "rows.jsonl")])
+    own_class.main()
+    own, together = (json.loads(line) for line in (tmp_path / "rows.jsonl").read_text().splitlines())
+    svs = np.load(small_cohort / "variants.npz")["cls"] == 3
+    assert (own["kind"], own["seed"], own["method"], together["method"]) == ("infinitesimal", 0, "own", "together")
+    assert own["size"] == svs.sum() and own["with_effect"] == np.count_nonzero(read_trait(folder)["effects"][svs]) == svs.sum()
+    assert min(own["r2"], together["r2"]) > 0.3 and together["together"] == 1.0 and own["together"] == 0.0
+
+
 def test_the_best_start_is_the_fit_with_the_highest_last_criterion(tmp_path):
     from benchmarks.prior_study.medium_svs import BEST_START, STARTS, fit_folder
 

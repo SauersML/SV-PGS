@@ -11,6 +11,9 @@ learn the prior see the same trait. All know how the variance falls with the fre
 ``best`` is told the prior the effects were drawn with.
 
     python -m benchmarks.prior_study.own_class --cohort <cohort/chr22> --heritability 0.05 --first-seed 0 --seeds 12 --out rows.jsonl
+
+With ``--traits`` it takes traits of the prior study that exist already, whose effects may follow another form than the one learned
+here. All structural variants are then the class.
 """
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ from benchmarks.prior_study.ceiling import (
     linked,
     posterior_mean,
     processor,
+    read_trait,
     sweep_once,
 )
 from benchmarks.prior_study.medium_svs import START_STRENGTH
@@ -114,6 +118,8 @@ def main() -> None:
     parser.add_argument("--heritability", type=float, required=True)
     parser.add_argument("--kinds", nargs="+", choices=KINDS, default=list(KINDS))
     parser.add_argument("--sizes", type=int, nargs="+", default=[11, 44, 176])
+    parser.add_argument("--traits", type=Path, nargs="+", help="folders of traits that exist already, all of this heritability")
+    parser.add_argument("--methods", nargs="+", choices=("best", *RULES), default=["best", *RULES])
     parser.add_argument("--first-seed", type=int, default=0)
     parser.add_argument("--seeds", type=int, default=12)
     parser.add_argument("--people", type=int, default=10_000)
@@ -125,11 +131,17 @@ def main() -> None:
     counts, structural, frequency = all_counts(cohort), cohort.variants["cls"] == SV, cohort.table["frequency"]
     trained, held = counts[:, cohort.training], counts[:, cohort.test].astype(np.float32)
     spread, noise = trained.var(axis=1), 1.0 - args.heritability
-    keys = [(seed, size, kind) for seed in range(args.first_seed, args.first_seed + args.seeds) for size in args.sizes for kind in args.kinds]
-    traits = [drawn(kind, size, seed, structural, spread, frequency, args.heritability) for seed, size, kind in keys]
+    if args.traits:
+        group = (structural & (spread > 0)).astype(np.int64)
+        keys = [(int(folder.name.rsplit("_s", 1)[1]), int(group.sum()), folder.name.rsplit("_", 2)[0]) for folder in args.traits]
+        traits = [{**read_trait(folder), "group": group} for folder in args.traits]
+        rest = np.array([trait["rest"][cohort.training] for trait in traits])
+    else:
+        keys = [(seed, size, kind) for seed in range(args.first_seed, args.first_seed + args.seeds) for size in args.sizes for kind in args.kinds]
+        traits = [drawn(kind, size, seed, structural, spread, frequency, args.heritability) for seed, size, kind in keys]
+        rest = np.array([np.random.default_rng([STUDY_SEED, 7_101, seed]).standard_normal(args.people) for seed, _size, _kind in keys]) * np.sqrt(noise)
     effects = np.array([trait["effects"] for trait in traits], dtype=np.float32)
     own_part = effects * np.array([trait["group"] for trait in traits])
-    rest = np.array([np.random.default_rng([STUDY_SEED, 7_101, seed]).standard_normal(args.people) for seed, _size, _kind in keys]) * np.sqrt(noise)
     gram, scores = products(trained, effects @ trained.astype(np.float32) + rest, cohort.covariates[cohort.training])
     single, places, true, true_part = gram.astype(np.float32), linked(gram), effects @ held, own_part @ held
     fall = np.where(np.diag(gram) > 0, np.exp(ALPHA * np.log(2.0 * frequency * (1.0 - frequency))), 0.0)
@@ -164,7 +176,7 @@ def main() -> None:
         }
 
     with ThreadPoolExecutor(args.workers) as pool, open(args.out, "a") as out:
-        for row in pool.map(judged, [(at, method) for at in range(len(keys)) for method in ("best", *RULES)]):
+        for row in pool.map(judged, [(at, method) for at in range(len(keys)) for method in args.methods]):
             print(json.dumps(row), file=out, flush=True)
 
 
