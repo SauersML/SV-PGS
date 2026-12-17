@@ -32,8 +32,9 @@ def test_the_posterior_of_linked_records_is_the_enumerated_one(storage, certain)
         means.append(mean)
     weights = np.exp(np.array(log_weights) - max(log_weights))
     exact = weights @ np.array(means) / weights.sum()
-    found = posterior_mean(gram.astype(storage), score, noise, causal, variance, *linked(gram), 1_000, 200_000, 1, ALL_GIVEN)[0]
-    np.testing.assert_allclose(found, exact, atol=0.002)
+    chains = np.array([posterior_mean(gram.astype(storage), score, noise, causal, variance, *linked(gram), 1_000, 200_000, seed, ALL_GIVEN)[0] for seed in range(16)])
+    error = chains.std(axis=0, ddof=1) / 4.0
+    assert 5.0 * error.max() < 0.002 and np.all(np.abs(chains.mean(axis=0) - exact) <= 5.0 * error), (chains.mean(axis=0) - exact, error)
     assert np.abs(exact).max() > 0.1
 
 
