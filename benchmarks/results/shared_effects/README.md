@@ -72,7 +72,7 @@ And of three more frequent kinds, 20 / 6.2 / 1.9 % cases:
 3. *Of what is possible:* **passed in `share_90`** (63 to 65 %), **missed in `share_50`** (43 to 49 %, where half was asked for).
 4. *Honest scores:* passed in all families of ten (.92 to 1.06). **Missed in `all_50`:** 1.16 at .18 % cases and 1.24 at .1 %. These scores are too small, not too large.
 
-`pooled` has not been run here.
+`pooled` was never run. [`data_first`](../real_relations#the-data-first), which also adds up the data before anything is shrunk, took its place.
 
 ### Repair
 
