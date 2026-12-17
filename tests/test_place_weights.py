@@ -149,11 +149,13 @@ def test_linked_neighbours_share_their_weights(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_the_error_is_the_jackknife_over_the_orders(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each order left out takes the solutions along that nothing else found, at the same places."""
+    """Each order left out takes the solutions along that nothing else found, at the same places. The average itself keeps them all, the last order's too."""
     monkeypatch.setattr(place_weights, "STRETCH", 4)
     case = _apart(1)
-    only = np.array([[False, False, False], [True, False, False], [False, True, False]])
+    only = np.array([[False, False, False], [True, False, False], [False, False, True]])
     found = case.weighed(only)
+    np.testing.assert_array_equal(found.weights, case.weighed(np.zeros((3, 0), dtype=bool)).weights)
+    assert np.all(found.weights.max(axis=1) > 0.0)
     without = []
     for order in range(3):
         weights = np.where(only[:, [order]], 0.0, found.weights)

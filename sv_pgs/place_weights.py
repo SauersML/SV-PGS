@@ -200,11 +200,10 @@ class _Reading:
         average = place.moves @ weights
         self.move += average
         self.spread += np.maximum(place.moves**2 @ weights - average**2, 0.0)
-        fewer = np.empty(only.shape)
-        for order in range(only.shape[1]):
-            _weigh(place.evidence, place.squares, ~only[:, order], self.asked.resolution, weights)
-            fewer[:, order] = weights
-        self.without += place.moves @ fewer
+        fewer = np.empty(only.shape[::-1])
+        for order, own in enumerate(fewer):
+            _weigh(place.evidence, place.squares, ~only[:, order], self.asked.resolution, own)
+        self.without += place.moves @ fewer.T
 
     def ended(self) -> PlaceWeights:
         self._close()
