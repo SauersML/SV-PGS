@@ -313,6 +313,38 @@ def test_the_likelihood_is_a_density_over_the_transformed_reading():
     assert abs(0.25 * np.exp(posterior.log_likelihood).sum() - 1.0) <= tolerance
 
 
+def _held_grid(first) -> LevelGrid:
+    """``first``'s grid with half its admissible steps and twice its reaches: certified, and grown by none of the nearby
+    densities a difference evaluates. Every likelihood on it is one trapezoid rule on the same centred nodes, a finite
+    mixture, for which Louis' identity is exact."""
+    grid = first.grid
+    return LevelGrid(0.5 * first.admissible_step, first.level_mean, 2.0 * grid.lower_reach, 2.0 * grid.upper_reach, grid.half_width)
+
+
+def _assert_curvature(information: np.ndarray, log_likelihood, base: np.ndarray, rounding: float) -> None:
+    """``information`` is minus the Hessian of ``log_likelihood`` at ``base``, by central differences.
+
+    Richardson: a central difference's error is O(h^2), so |D(h) - D(h/2)| 4/3 estimates D(h/2)'s; each of its four
+    log-likelihoods rounds by at most ``rounding``, and the difference divides that by h^2."""
+
+    def central(step: float) -> np.ndarray:
+        shifts = step * np.eye(base.shape[0])
+        return np.array([[
+            log_likelihood(base + row + column) - log_likelihood(base + row - column)
+            - log_likelihood(base - row + column) + log_likelihood(base - row - column)
+            for column in shifts] for row in shifts]) / (4.0 * step * step)
+
+    step = float(np.finfo(np.float64).eps ** 0.25)
+    coarse, fine = central(step), central(0.5 * step)
+    estimate = 4.0 / 3.0 * np.abs(coarse - fine) + 4.0 * rounding / (4.0 * (0.5 * step) ** 2)
+    np.testing.assert_array_less(np.abs(-information - fine), estimate + 2.0 * rounding_gamma(16) * np.abs(information))
+
+
+def _likelihood_rounding(prior: ScaleMixturePrior, residuals: np.ndarray, posterior) -> float:
+    """gamma_n sum_i |l_i|, with the 4 (K + J) operations of a node's sum (an exp, a log, an add and a product per term)."""
+    return rounding_gamma(4 * (prior.grid_size + residuals.shape[1])) * float(np.abs(posterior.log_likelihood).sum())
+
+
 def test_louis_information_is_the_curvature_of_the_exact_log_likelihood():
     generator = np.random.default_rng(6)
     residuals = np.column_stack([generator.normal(0.0, 2.0, 30)] * 3) + generator.standard_t(3, (30, 3))
@@ -327,45 +359,21 @@ def test_louis_information_is_the_curvature_of_the_exact_log_likelihood():
         return float(_posterior(residuals, 4.0, log_masses, variances, tolerance, fixed, False).log_likelihood.sum())
 
     log_masses = class_log_density(prior, base)[0]
-    # Half the admissible steps stay certified at the nearby densities of the differences, so every likelihood
-    # below is one trapezoid rule on the same centred nodes, a finite mixture, for which Louis' identity is exact.
     first = _posterior(residuals, 4.0, log_masses, variances, tolerance, None, False)
-    grid = first.grid
-    # Twice the reaches, so no perturbed density grows a grid either.
-    fixed = LevelGrid(0.5 * first.admissible_step, first.level_mean, 2.0 * grid.lower_reach, 2.0 * grid.upper_reach, grid.half_width)
+    fixed = _held_grid(first)
     posterior = _posterior(residuals, 4.0, log_masses, variances, tolerance, fixed, True)
     masses = np.exp(log_masses)
     louis = mapping.T @ (posterior.counts.sum() * (np.diag(masses) - np.outer(masses, masses)) - posterior.missing_information) @ mapping
-
-    def central(step: float) -> np.ndarray:
-        size = base.shape[0]
-        hessian = np.empty((size, size))
-        for row in range(size):
-            for column in range(size):
-                shift_row, shift_column = np.eye(size)[row] * step, np.eye(size)[column] * step
-                hessian[row, column] = (
-                    log_likelihood(base + shift_row + shift_column) - log_likelihood(base + shift_row - shift_column)
-                    - log_likelihood(base - shift_row + shift_column) + log_likelihood(base - shift_row - shift_column)
-                ) / (4.0 * step * step)
-        return hessian
-
-    # Richardson: a central difference's error is O(h^2), so |D(h) - D(h/2)| 4/3 estimates D(h/2)'s; each of its
-    # four log-likelihoods rounds by at most gamma_n sum_i |l_i|, with the 4 (K + J) operations of a node's sum
-    # (an exp, a log, an add and a product per term), and the difference divides that by h^2.
-    step = float(np.finfo(np.float64).eps ** 0.25)
-    coarse, fine = central(step), central(0.5 * step)
-    rounding = rounding_gamma(4 * (prior.grid_size + residuals.shape[1])) * float(np.abs(posterior.log_likelihood).sum())
-    estimate = 4.0 / 3.0 * np.abs(coarse - fine) + 4.0 * rounding / (4.0 * (0.5 * step) ** 2)
-    np.testing.assert_array_less(np.abs(-louis - fine), estimate + 2.0 * rounding_gamma(16) * np.abs(louis))
+    _assert_curvature(louis, log_likelihood, base, _likelihood_rounding(prior, residuals, posterior))
 
     # Fisher's identity: the counts' derivative in log tau^2 is their covariance with its score.
+    step = float(np.finfo(np.float64).eps ** 0.25)
     above, below = (_posterior(residuals, 4.0 * np.exp(move), log_masses, variances, tolerance, fixed, False).counts for move in (step, -step))
     np.testing.assert_allclose(posterior.level_covariance, (above - below) / (2.0 * step), rtol=0.0, atol=1e-6)
 
 
 def test_the_split_information_is_the_curvature_of_the_exact_log_likelihood():
-    # Louis' 2 x 2 information for (log tau^2, a), a scaling every noise variance by e^a, against central
-    # differences of one fixed trapezoid rule (a finite mixture, for which Louis' identity is exact).
+    # Louis' 2 x 2 information for (log tau^2, a), a scaling every noise variance by e^a.
     generator = np.random.default_rng(12)
     residuals = generator.normal(0.0, 2.0, (40, 1)) + generator.normal(0.0, 1.0, (40, 3))
     prior = _lattice(0.05, 400.0, 12, 120)
@@ -374,30 +382,14 @@ def test_the_split_information_is_the_curvature_of_the_exact_log_likelihood():
     variances = np.exp(prior.log_variance_grid)
     tolerance, level_variance = _DIFFERENCED_TOLERANCE, 4.0
     first = _posterior(residuals, level_variance, log_masses, variances, tolerance, None, True)
-    grid = first.grid
-    fixed = LevelGrid(0.5 * first.admissible_step, first.level_mean, 2.0 * grid.lower_reach, 2.0 * grid.upper_reach, grid.half_width)
+    fixed = _held_grid(first)
     posterior = _posterior(residuals, level_variance, log_masses, variances, tolerance, fixed, True)
 
     def log_likelihood(shift: np.ndarray) -> float:
-        return float(_posterior(residuals, level_variance * np.exp(shift[0]), log_masses, variances * np.exp(shift[1]), tolerance, fixed,
-                                False).log_likelihood.sum())
+        moved = level_variance * np.exp(shift[0]), log_masses, variances * np.exp(shift[1])
+        return float(_posterior(residuals, *moved, tolerance, fixed, False).log_likelihood.sum())
 
-    def central(step: float) -> np.ndarray:
-        hessian = np.empty((2, 2))
-        for row in range(2):
-            for column in range(2):
-                shift_row, shift_column = np.eye(2)[row] * step, np.eye(2)[column] * step
-                hessian[row, column] = (
-                    log_likelihood(shift_row + shift_column) - log_likelihood(shift_row - shift_column)
-                    - log_likelihood(-shift_row + shift_column) + log_likelihood(-shift_row - shift_column)
-                ) / (4.0 * step * step)
-        return hessian
-
-    step = float(np.finfo(np.float64).eps ** 0.25)
-    coarse, fine = central(step), central(0.5 * step)
-    rounding = rounding_gamma(4 * (prior.grid_size + residuals.shape[1])) * float(np.abs(posterior.log_likelihood).sum())
-    estimate = 4.0 / 3.0 * np.abs(coarse - fine) + 4.0 * rounding / (4.0 * (0.5 * step) ** 2)
-    np.testing.assert_array_less(np.abs(-posterior.split_information - fine), estimate + 2.0 * rounding_gamma(16) * np.abs(posterior.split_information))
+    _assert_curvature(posterior.split_information, log_likelihood, np.zeros(2), _likelihood_rounding(prior, residuals, posterior))
 
 
 def test_the_split_is_identified_where_its_information_is_positive_definite():

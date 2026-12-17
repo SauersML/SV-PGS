@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import dataclasses
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from all_of_us import effects as effects_step
 from all_of_us.config import ARMS, WorkspaceConfig
-from all_of_us.effects import prior_moments
+from all_of_us.effects import prior_moments, variant_effects
 from all_of_us.pipeline import run_pipeline
 from sv_pgs import all_of_us, artifact, fit_model, output_tables, stage2_wiring
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.scale_mixture_ep import prior_second_moment
+from tests.oracles import normal_law
 from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
 
 
@@ -59,3 +61,10 @@ def test_the_effects_step_reads_the_prior_a_full_data_fit_learned(fitting, monke
     structural = [line for line in lines if line["arm"] == "with_sv" and line["variant_class"] == "all_structural"]
     assert len(structural) == len(reported) and all(float(line["prior_enrichment"]) > 0.0 for line in structural)
     assert all(float(line["posterior_enrichment_ci_low"]) <= float(line["posterior_enrichment"]) <= float(line["posterior_enrichment_ci_high"]) for line in structural)
+
+
+def test_effect_uncertainty_is_centered_on_the_known_mean():
+    model = SimpleNamespace(store_rows=np.array([0]), signed_scales=np.array([127.]),
+                            coefficients=np.array([1.]), posterior_draws=normal_law(np.array([1.02]), np.array([.01]), 64))
+    effects = variant_effects(model, np.array([127]), 1 << 20)
+    np.testing.assert_allclose(effects.standard_deviation, [np.hypot(.01, .02)])

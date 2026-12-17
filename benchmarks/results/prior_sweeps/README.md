@@ -43,7 +43,8 @@ The sweeps replace the average only if all of these hold:
 - A trait without effects gets no larger score.
 - No other kind of trait loses more than .002 on average.
 
-The last one failed. The rule was written before the runs, but in working notes and not in a commit, so this repository can't show its date.
+The last one failed. The second was first judged in mixed units, see below. In log odds the mean slope went from 1.71 to 1.76 with 100 sweeps, so the
+sweeps didn't bring it nearer to 1. The rule was written before the runs, but in working notes and not in a commit, so this repository can't show its date.
 
 ## What this can't show
 
@@ -58,6 +59,11 @@ The last one failed. The rule was written before the runs, but in working notes 
 - Anything about 100,000 people, other chromosomes or real traits. The people are mosaics of public haplotypes, and the traits are simulated.
 
 The mean `slope` of `wrong` says nothing: in the trait with seed 1 the score is almost zero.
+
+The traits of `binary_20` are drawn on the liability scale and their scores are log odds. Until 16 December 2026 their `slope` compared the two as they
+were, and a value near 1 looked right by chance. It now counts one unit of liability as 1.795 in log odds, the best logistic slope of the drawn risk. The
+package's five traits have 1.29, 4.43, 0.98, 0.86 and 1.01: right in most, and far too small a score in the trait with seed 1. `coverage` had the same
+fault and is empty for these traits. r2 has no unit and stays.
 
 ## Do it again
 
