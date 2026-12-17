@@ -75,14 +75,15 @@ def _launch_blas(kernel, *arguments):
 
 
 @contextmanager
-def workers_for(products: int) -> Iterator[None]:
+def workers_for(products: int, tasks: int | None = None) -> Iterator[None]:
     """One worker for a kernel with no more multiplications than a core's second-level cache has bytes: that takes about as long
-    as starting the others, and a launch lasts until the last of them has come."""
+    as starting the others, and a launch lasts until the last of them has come. For the same reason no more than it has ``tasks``."""
     workers = numba.get_num_threads()
-    if workers == 1 or products > np.dtype(np.float64).itemsize * _block_side() ** 2:
+    needed = 1 if products <= np.dtype(np.float64).itemsize * _block_side() ** 2 else min(workers, tasks or workers)
+    if needed == workers:
         yield
         return
-    numba.set_num_threads(1)
+    numba.set_num_threads(needed)
     try:
         yield
     finally:
