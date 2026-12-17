@@ -227,6 +227,12 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('sv_pairs.py', 'MAXIMUM_BREAKPOINT_DISTANCE'): ('spec', frozenset({100}), 'GATK-SV re-clustering rule'),
     ('sv_pairs.py', 'MINIMUM_CORRELATION_SAMPLES'): ('math', frozenset({4}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
     ('sv_pairs.py', '_fisher_z'): ('math', frozenset({3}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
+    ('gene_changes.py', 'NEAR_LAST_JUNCTION'): ('spec', frozenset({50}), 'the 50-nucleotide rule of nonsense-mediated decay: an RNA whose reading ends more than about 50 bases before its last exon junction is destroyed (Nagy and Maquat 1998, Trends Biochem Sci 23:198)'),
+    ('gene_changes.py', '_small_change'): ('definitional', frozenset({3}), 'bases of a codon'),
+    ('function_annotations.py', 'CONSTRAINED'): ('spec', frozenset({2.27}), 'phyloP of 241 mammals at a false discovery rate of 5% (Sullivan et al. 2023, Science 380:eabn2937)'),
+    ('function_annotations.py', 'Reference.elements'): ('spec', frozenset({5}), 'the BED column with the class of an element'),
+    ('function_annotations.py', 'Reference.duplications'): ('spec', frozenset({3}), 'the UCSC column with the end of a duplication'),
+    ('function_annotations.py', 'changed_spans'): ('definitional', frozenset({3}), 'numbers of a line: variant, first and stop'),
     ('variant_typing.py', 'COMMUNITY_SV_MINIMUM_LENGTH'): ('spec', frozenset({50}), 'community SV definition, >= 50 bp; reporting label and external-record matching only'),
     ('variant_typing.py', '_core_kind_and_length'): ('external-config', frozenset({10.0, 0.1}), 'imputation strata near-pure rule max(10, 10%) (lrma-strata scripts/finalqc/strata_build.py classify)'),
 }
