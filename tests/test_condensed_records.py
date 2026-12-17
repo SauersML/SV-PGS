@@ -1,6 +1,7 @@
 """The condensed records' sums against direct sums over every record, in long double or by the passes that visit each record."""
 from __future__ import annotations
 
+import numba
 import numpy as np
 import pytest
 
@@ -104,6 +105,20 @@ def test_the_objective_over_condensed_records_is_the_pass_over_every_record(monk
     gradient_alone = engine._data_objective(prior, x, cavity, _WORKING_BYTES, hessian_too=False)
     np.testing.assert_array_equal(gradient_alone.gradient, engine._data_objective(prior, x, cavity, _WORKING_BYTES).gradient)
     assert not np.any(gradient_alone.hessian)
+
+
+@pytest.mark.parametrize("count, nodes", [(1, 1), (7, 9), (16, 24), (803, 99)])
+def test_the_weighted_squares_have_the_same_bits_on_any_number_of_threads(count, nodes):
+    generator = np.random.default_rng(count)
+    weight, rows = generator.standard_normal(count), generator.random((count, nodes))
+    found = engine._weighted_squares(weight, rows)
+    np.testing.assert_allclose(found, np.tril((weight[:, None] * rows).T @ rows), rtol=0.0, atol=count * _EPSILON * np.sum(np.abs(weight)))
+    threads = numba.get_num_threads()
+    numba.set_num_threads(1)
+    try:
+        np.testing.assert_array_equal(engine._weighted_squares(weight, rows), found)
+    finally:
+        numba.set_num_threads(threads)
 
 
 def test_the_curvature_trace_gradient_over_condensed_records_is_the_sum_over_every_record():

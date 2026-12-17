@@ -49,7 +49,7 @@ Two more rows stand beside the tools in `gaps.tsv`. The bar uses neither.
 |---|---|---|
 | `0c139f4c` | `main` when the design was written | yes |
 
-`0c139f4c` holds a change to how the first statistics are summed (`b5d6f555`) that may cost accuracy; accuracy against the version before it is being checked. It is also from before the repair of the evidence, which can come out far too high and stop the search in a wrong place, in this and every earlier version.
+`0c139f4c` holds a change to how the first statistics are summed (`b5d6f555`) that was suspected of costing accuracy. It doesn't: on the twenty traits of seeds 330 and 331 with 30,000 people its `r2` less that of the version before the change (`cabae850`) is +0.0002 on average (standard error 0.0007). It is from before the repair of the evidence, which can come out far too high and stop the search in a wrong place, in this and every earlier version.
 
 With more than 10,000 people MegaPRS failed on every trait until `307f6956`; its fits there are from that version on.
 

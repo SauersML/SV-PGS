@@ -427,6 +427,31 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
                 np.testing.assert_allclose(own, getattr(expected, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
 
 
+def test_a_model_fitted_first_is_kept_and_the_others_follow_on_the_same_stage_0(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
+    """Two traits of the same people are one group, and a third of fewer people is another. The second is fitted first and alone."""
+    store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
+    targets = np.column_stack([trait, genetic + np.random.default_rng(3).standard_normal(store.n_samples), trait])
+    training = np.ones(targets.shape, dtype=bool)
+    training[::4, 2] = False
+    keep, stage0, kept, passes = stage2_wiring._keep, stage2_wiring.compute_product_statistics, [], []
+    monkeypatch.setattr(stage2_wiring, "_keep", lambda unit, fit: (kept.append(unit.place.name), keep(unit, fit)))
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *arguments, **keywords: (passes.append(1), stage0(*arguments, **keywords))[1])
+
+    def fit(name: str, **changes):
+        return _fit(store, covariate, targets, training, tmp_path / name, 5, **{"identity": {"store": "store"}, **changes})
+
+    for _again in range(2):  # the second has nothing left to do
+        assert fit("parts", first=[1]) is None and kept == ["1"] and len(passes) == 1
+    parts = fit("parts")
+    assert sorted(kept) == ["0", "1", "2"] and len(passes) == 2
+    assert [path.name for path in (tmp_path / "parts/restart").iterdir()] == ["models"]
+    for own, expected in zip(parts.scoring, fit("together").scoring):
+        for name in ("coefficients", "alpha", "covariate_draws"):
+            np.testing.assert_allclose(getattr(own, name), getattr(expected, name), rtol=1e-6, atol=1e-9, err_msg=name)
+    with pytest.raises(ValueError, match="without an identity no model is kept"):
+        fit("nothing", identity=None, first=[1])
+
+
 def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
     """Two diseases that leave out different people share Stage 0, and each one's scores are those of its fit on its own people alone,
     up to the records' means and scales, which are the group's. Nobody who counts for the second carries one of the records."""
