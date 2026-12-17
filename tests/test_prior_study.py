@@ -444,9 +444,11 @@ def test_a_line_past_a_held_density_is_the_objective_itself():
             moments = engine.tilted_moments(prior, engine.MixtureHyperparameters(coefficients=point, log_smoothing=weights), cavity, 1 << 24)
             direct.append(moments.log_normalizer.sum() - engine._penalty_value(prior, weights, point)[0])
         held = np.exp(engine.class_log_density(prior, origin + direction)[1])
+        moved = engine.on_lattice(prior, np.linspace(-13.0, 3.0, 33), -8.0, 2.0)
     np.testing.assert_allclose(line - line[0], np.array(direct) - direct[0], rtol=1e-8, atol=1e-8)
     assert np.abs(np.diff(line)).min() > 0.01
     np.testing.assert_allclose(np.sort(held)[-2:], [0.1, 0.9])
+    assert not prior.coefficient_map[29:58].any() and not moved.coefficient_map[33:66].any() and moved.coefficient_map[:33].any()
 
 
 @pytest.mark.parametrize("arm", ["one_gaussian", "oracle"])
@@ -807,7 +809,7 @@ def test_the_one_gaussian_arm_looks_above_the_moments_only_where_the_bound_rises
 
     start = arms.MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
     moments = np.array([-10.0, -10.0])
-    fits = arms.best_gaussian(moments, prior, [start, start], oracle, 1 << 20, 0.01, [])
+    fits = arms.best_gaussian(moments, [prior] * 2, [start, start], oracle, 1 << 20, 0.01, [])
     found = np.log([arms.prior_second_moment(prior, fit.hyperparameters)[0] for fit in fits])
     np.testing.assert_allclose(found, best, atol=arms.GAUSSIAN_SPACING)
     highest = np.max(asked, axis=0)
@@ -823,9 +825,9 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
 
     made = []
 
-    def learn(_prior, plans, _oracle, _working_bytes, _tolerance):
+    def learn(priors, plans, _oracle, _working_bytes, _tolerance):
         def plan(model, held):
-            arms.scale_mixture_ep.hyper_step(_prior, held_edges=frozenset(held))
+            arms.scale_mixture_ep.hyper_step(priors[model], held_edges=frozenset(held))
         for model, held in plans:
             plan(model, held)
         fits = [Fit(), Fit()]
@@ -842,15 +844,13 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     )
     base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
     with arms.learning_watched() as stages:
-        arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle, 0, 0.5)
-        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])], oracle, 0, 0.5)
+        arms.full_data_fit._timed_hyperparameters([base] * 2, [(0, [1]), (0, []), (1, [1])], oracle, 0, 0.5)
+        arms.full_data_fit._timed_hyperparameters([annotated] * 2, [(0, [1, 2]), (1, [1, 2]), (1, [1])], oracle, 0, 0.5)
         # A fit continued on another lattice keeps what was tried; one begun again from the prior does not.
         arms.stage2_wiring.fit_empirical_bayes(starts=["a start"])
         assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
         arms.stage2_wiring.fit_empirical_bayes()
-        fits = arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle, 0, 0.5)
-        arms.full_data_fit._FullDataMeanField.keep_start(oracle, fits, 0.5)
-        del fits
+        arms.full_data_fit._timed_hyperparameters([annotated] * 2, [(0, [1, 2]), (1, [])], oracle, 0, 0.5)
     assert [stage.untried for stage in stages] == [[["class", "length"], []]]
     assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
     assert stages[0].bounds == [-5.0, -6.0] and stages[0].evidence == [-5.5, -5.75]
@@ -871,8 +871,8 @@ def test_two_searches_of_one_stage_are_one_entry_with_the_ends_that_are_kept(mon
     monkeypatch.setattr(arms.full_data_fit._FullDataMeanField, "take_better", lambda _oracle, _other, fits, others, _tolerance: ([others[0], fits[1]], np.array([True, False])))
     prior, ended_at = SimpleNamespace(smoothing_blocks=[]), lambda _model, fit, _tolerance: fit.step.evidence
     with arms.learning_watched() as stages:
-        first = arms.full_data_fit._timed_hyperparameters(prior, [], SimpleNamespace(elbo=np.array([-9.5, -10.5]), ended_at=ended_at), 0, 0.01)
-        second = arms.full_data_fit._timed_hyperparameters(prior, [], SimpleNamespace(elbo=np.array([-7.5, -8.5]), ended_at=ended_at), 0, 0.01)
+        first = arms.full_data_fit._timed_hyperparameters([prior] * 2, [], SimpleNamespace(elbo=np.array([-9.5, -10.5]), ended_at=ended_at), 0, 0.01)
+        second = arms.full_data_fit._timed_hyperparameters([prior] * 2, [], SimpleNamespace(elbo=np.array([-7.5, -8.5]), ended_at=ended_at), 0, 0.01)
         kept, _taken = arms.full_data_fit._FullDataMeanField.take_better(None, None, first, second, 0.01)
     assert kept == [second[0], first[1]] and len(stages) == 1
     assert stages[0].outcomes == ["certified", "uncertified"] and stages[0].unresolved == [0, 2]
@@ -897,7 +897,7 @@ def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_t
     assert np.all(np.exp(class_log_density(prior, near.coefficients))[:, np.abs(nodes - np.log(1e-6)) > 3.0].sum(axis=1) < 1e-3)
     first_stage = full_data_fit.fit_place
     with arm_prior("full_sparse_start", None, np.zeros(0), 1):
-        begun = full_data_fit.fit_place(prior, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
+        begun = full_data_fit.fit_place([prior] * 2, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
         own = full_data_fit.initial_hyperparameters(prior, 1e-6)
     assert full_data_fit.fit_place is first_stage
     np.testing.assert_array_equal(own.coefficients, begun[0].coefficients)
