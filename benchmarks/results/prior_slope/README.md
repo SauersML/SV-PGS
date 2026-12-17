@@ -42,6 +42,11 @@ It goes into the package if all of this holds, `base` to `learned`:
 
 If only the yes/no traits fail 1 or 2, it goes in for quantitative traits alone.
 
+If not every fit is done when it is judged (written on the evening of 16 December 2026, before any of the 82 had been read with a learned slope): a trait counts once both
+versions have finished it. It takes at least 24 of the 32 SV traits, three of the five seeds of each other kind, and in strong LD 12 of the 16 seeds at each true slope; with
+fewer nothing is decided. Slow fits finish last, so the seeds that every kind has finished are also counted by themselves, and rules 1 and 2 have to hold there too. Traits
+that aren't finished are named. What happens if the prior's change with length (`../prior_sv_class`) goes in as well is written there.
+
 ## What is expected
 
 `predicted.tsv`, and: slopes from -1.1 to -.75 where the true one is -1; most of the 82 between -.6 and -.2; seven to ten solves more in the first stage, which takes three
