@@ -15,11 +15,11 @@ import pytest
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, lattice_end, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
-from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, training_statistics, trait_problem, trait_store
+from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_problem, trait_store
 
 
 def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_path: Path) -> None:
@@ -323,7 +323,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
         class_index=np.zeros(member_count, dtype=np.int64), log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)),
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
     directions = fitted_directions(source, store_covariates, statistics, 1)
     starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
 
@@ -489,6 +489,19 @@ def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkey
     named = [refusal for refusal in fit.certificate.refusals if "no fixed point at the start" in refusal]
     assert len(named) == fit.member_mean.shape[1] and all("ended uncertified" in refusal for refusal in named)
     assert np.all(np.isfinite(fit.member_mean)) and fit.member_mean.any()
+
+
+def test_a_lattice_ends_where_its_records_carry_the_trait() -> None:
+    """Each record at the end: together they carry as many times the trait's variance as there are records. One record more with a genotype
+    a hundred times as wide leaves the end where it was for an allele of the others, within a unit; by the widest record alone it would fall by 4.6."""
+    trait, genotype = 1.7, np.random.default_rng(3).uniform(0.02, 0.5, 600)
+    log_variance = np.log(genotype)
+    offsets = log_variance - log_variance.max()
+    end = lattice_end(trait, offsets)
+    assert np.sum(np.exp(end + offsets)) == pytest.approx(600 * trait)
+    wide = np.append(log_variance, np.log(50.0))
+    allele, beside = end - log_variance.max(), lattice_end(trait, wide - wide.max()) - wide.max()
+    assert 0.0 < allele - beside < 1.0
 
 
 def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
