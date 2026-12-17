@@ -536,7 +536,7 @@ def _fit_group(
     model.
 
     On the band route, taken where a pass over the band is the cheaper (``pass_costs``), the band's fit is where the
-    samples' starts. A group whose joint fit has no certified start is fitted model by model, and a model whose band
+    samples' starts. A group whose joint fit fails is fitted model by model, and a model whose band
     fit has none, or would be quarantined (``model_acceptance``), again alone from the prior on the samples. A model with
     no fit on any route is quarantined alone. Its refusals say why.
 
@@ -834,6 +834,9 @@ def _fit_group(
                     courses = [dataclasses.replace(course, tried=set(), refused=set()) if model in moving else course for model, course in enumerate(fit.courses)]
                     refit = solve(moved, False, **(modes | fit.continuation() | {"starts": moved_hyperparameters, "courses": courses}))
                 except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
+                    if len(columns) > 1:
+                        # One model's failure, or the group's size: each of them is fitted alone.
+                        raise FloatingPointError(f"the refit on moved lattices failed: {error}") from error
                     # No fit on the moved lattice, or no room for one beside the fit it continues: these models keep the
                     # fit they have, and each certificate says the quadrature check that fit failed was never resolved, so
                     # the artifact never reads as a passed check.
@@ -890,7 +893,7 @@ def _fit_group(
             note = f"the {'sample' if band is None else 'band'} route's fit had no certified start{'' if band is None else ', so it was fitted on the sample route'}: {error}"
             routes = routes[1:]
         else:
-            note = f"the joint fit of models {', '.join(str(int(models[model])) for model in genetic)} had no certified start, so each was fitted on its own: {error}"
+            note = f"the joint fit of models {', '.join(str(int(models[model])) for model in genetic)} failed, so each was fitted on its own: {error}"
         log(f"stage2 wiring: {note}")
         for column in everyone:
             alone(column, routes, (note,))
