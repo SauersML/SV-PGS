@@ -26,7 +26,7 @@ def test_the_seconds_of_a_log_go_to_their_parts() -> None:
         "seconds_reading": 9.0, "seconds_factor": 3.0, "seconds_band_solves": 4.0, "seconds_products": 1.5, "seconds_means": 4.0, "seconds_around_means": 0.5, "seconds_prior": 6.0,
         "seconds_other_solutions": 7.0,
     })
-    assert {name: found[name] for name in COUNTS} == pytest.approx({
+    assert {name: found[name] for name in COUNTS if name in found} == pytest.approx({
         "rounds": 1, "forms": 1, "factor_least": 3.0, "factor_most": 3.0, "products": 4, "product_columns": 400, "solves": 1, "sweeps": 8, "other_solves": 2, "other_sweeps": 22,
         "ld_gb": 0.5, "band_gb": 0.25,
     })

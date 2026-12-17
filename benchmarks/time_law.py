@@ -18,9 +18,11 @@ import json
 import os
 import platform
 import re
+import resource
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -29,6 +31,7 @@ import numpy as np
 from benchmarks import profile_log
 from benchmarks.compare_commits import REPOSITORY, Unfinished, git, measured
 from benchmarks.contest import processor
+from benchmarks.factor_spread import busy_seconds
 from benchmarks.simulate import CODES_PER_ALLELE, FREQUENCY_POWER, Size, simulate
 from benchmarks.summarize import FITS, read_table, table_text
 
@@ -59,11 +62,12 @@ PARTS = (
     "seconds_reading", "seconds_factor", "seconds_band_solves", "seconds_products", "seconds_means", "seconds_around_means", "seconds_prior", "seconds_other_solutions",
     "seconds_rest",
 )
-COUNTS = ("rounds", "forms", "factor_least", "factor_most", "products", "product_columns", "solves", "sweeps", "other_solves", "other_sweeps", "ld_gb", "band_gb")
+COUNTS = ("rounds", "forms", "factor_least", "factor_most", "products", "product_columns", "solves", "sweeps", "other_solves", "other_sweeps", "ld_gb", "band_gb", "others_share")
 OWN = ("knob", "width", "share", "traits", *PARTS, *COUNTS, "remaining_gain", "issues")
 """The seconds of the parts add up to those of the fit. ``seconds_around_means`` is what the rounds' calls for the means took beside
 the solves. ``products`` is how often the genotypes and the band's factor were applied for the curvature, ``product_columns`` the same
-times the columns; ``factor_least`` and ``factor_most`` are the quickest and the slowest factor."""
+times the columns; ``factor_least`` and ``factor_most`` are the quickest and the slowest factor. ``others_share`` is the share of
+the fit's processors that other programs took meanwhile: seconds with a large one say little."""
 
 
 def covered(phases: list[profile_log.Phase]) -> float:
@@ -193,6 +197,7 @@ def fitted(work: Path, knob: str, knobs: Knobs, seed: int, minutes: float) -> di
         "variants": "all", "method": "SV-PGS", "scored": "all", "cores": knobs.cores, "commit": git("rev-parse", "HEAD"), "python": platform.python_version(), "processor": processor(),
         "knob": knob, "width": knobs.width, "share": knobs.share, "traits": knobs.traits,
     }
+    began, busy, own = time.perf_counter(), busy_seconds(processors), resource.getrusage(resource.RUSAGE_CHILDREN)
     try:
         spent, text = measured(command, folder / "fit.log", REPOSITORY, environment, 60.0 * minutes)
         row |= spent | json.loads((folder / "found.json").read_text())
@@ -200,6 +205,9 @@ def fitted(work: Path, knob: str, knobs: Knobs, seed: int, minutes: float) -> di
         text, row["note"] = (folder / "fit.log").read_text(), f"stopped after {minutes:.0f} minutes"
     except RuntimeError as error:
         text, row["note"] = (folder / "fit.log").read_text(), "failed: " + re.sub(r"\s+", " ", str(error).splitlines()[-1])[:120]
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    taken = busy_seconds(processors) - busy - (after.ru_utime - own.ru_utime + after.ru_stime - own.ru_stime)
+    row["others_share"] = taken / (time.perf_counter() - began) / len(processors)
     shutil.rmtree(folder / "work", ignore_errors=True)
     row |= parts(text)
     if "seconds" in row:

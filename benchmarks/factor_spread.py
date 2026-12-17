@@ -16,6 +16,7 @@ import resource
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -45,8 +46,10 @@ ARMS = {
 }
 COLUMNS = (
     "arm", "round", "threads", "processors", "seconds", "seconds_scaling", "seconds_strsm", "seconds_ssyrk", "seconds_spotrf", "slowest_call", "processor_seconds", "system_seconds",
-    "waited", "sent_off", "new_pages", "load", "copy_seconds", "log_determinant", "processor", "commit",
+    "queued_seconds", "others_seconds", "waited", "sent_off", "new_pages", "tries", "load", "copy_seconds", "log_determinant", "processor", "commit",
 )
+"""``queued_seconds``: how long this process's threads together were ready to run and had no processor. ``others_seconds``: the processor
+time that anything else took on the processors this process may use. ``tries``: Cholesky factors begun for each block."""
 
 
 class Band:
@@ -94,6 +97,19 @@ def threads() -> set[int]:
     return set(map(int, os.listdir("/proc/self/task")))
 
 
+def queued_seconds() -> float:
+    """How long the threads of this process have been ready to run without a processor."""
+    return sum(int(Path(f"/proc/self/task/{thread}/schedstat").read_text().split()[1]) for thread in threads()) / 1e9
+
+
+def busy_seconds(processors: Iterable[int]) -> float:
+    """The time these processors have worked, for whatever program."""
+    wanted = {f"cpu{number}" for number in processors}
+    lines = (line.split() for line in Path("/proc/stat").read_text().splitlines())
+    # user, nice, system, idle, waiting for a disk, interrupts, soft interrupts
+    return sum(sum(map(int, (*fields[1:4], *fields[6:8]))) for fields in lines if fields[0] in wanted) / os.sysconf("SC_CLK_TCK")
+
+
 def serve(arm: Arm) -> None:
     """One arm: a factor for every line on standard input, its numbers as a line on standard output."""
     import numba
@@ -126,14 +142,16 @@ def serve(arm: Arm) -> None:
             if arm.loop:
                 loop(long)
             calls.clear()
-            before, began = resource.getrusage(resource.RUSAGE_SELF), time.perf_counter()
+            queued, busy, before, began = queued_seconds(), busy_seconds(processors), resource.getrusage(resource.RUSAGE_SELF), time.perf_counter()
             factor = band_solve.BandFactor(band, omega + 0.2, omega)
-            seconds, after = time.perf_counter() - began, resource.getrusage(resource.RUSAGE_SELF)
+            seconds, after, busy, queued = time.perf_counter() - began, resource.getrusage(resource.RUSAGE_SELF), busy_seconds(processors) - busy, queued_seconds() - queued
+            own = after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime
             found = {name: sum(spent for call, spent in calls if call == name) for name in ("strsm", "ssyrk", "spotrf")}
             print(json.dumps({
                 "threads": band_solve.numba.get_num_threads(), "processors": len(processors), "seconds": seconds, "seconds_scaling": seconds - sum(found.values()),
                 **{f"seconds_{name}": spent for name, spent in found.items()}, "slowest_call": "{} {:.3f}".format(*max(calls, key=lambda call: call[1])),
-                "processor_seconds": after.ru_utime - before.ru_utime, "system_seconds": after.ru_stime - before.ru_stime, "waited": after.ru_nvcsw - before.ru_nvcsw,
+                "processor_seconds": after.ru_utime - before.ru_utime, "system_seconds": after.ru_stime - before.ru_stime, "queued_seconds": queued,
+                "others_seconds": busy - own, "tries": sum(name == "spotrf" for name, _spent in calls) / BLOCKS, "waited": after.ru_nvcsw - before.ru_nvcsw,
                 "sent_off": after.ru_nivcsw - before.ru_nivcsw, "new_pages": after.ru_minflt - before.ru_minflt, "load": os.getloadavg()[0], "copy_seconds": copied,
                 "log_determinant": 2.0 * float(sum(np.log(np.diag(lower).astype(np.float64)).sum() for lower in factor._lower)),
             }), flush=True)
