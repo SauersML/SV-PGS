@@ -3720,6 +3720,19 @@ def _smoothing_bounds(prior: ScaleMixturePrior, objective: _Objective) -> list[t
     return bounds
 
 
+def _search_range(prior: ScaleMixturePrior, objective: _Objective, held: F64Array) -> list[tuple[float, float]]:
+    """The range a search from the state with the weights ``held`` goes over: ``_smoothing_bounds`` at its x, and at least a unit of
+    rho past every finite weight held, so that none of them is an end of the range, whose gradient the certificate does not read.
+
+    ``_smoothing_bounds`` moves with the data's curvature at x, and a weight one search ended at can lie outside the next one's
+    bounds. Clipped to them, the search promised a loss against the state it began at, and the fit ended there uncertified
+    [sim-only: a density's weight at -2.70 against bounds from -.61 up, .35 nats lower]."""
+    return [
+        (min(low, float(weight) - 1.0), max(high, float(weight) + 1.0)) if np.isfinite(weight) else (low, high)
+        for (low, high), weight in zip(_smoothing_bounds(prior, objective), held)
+    ]
+
+
 def _restricted_prior(prior: ScaleMixturePrior, infinite: frozenset[int]) -> tuple[ScaleMixturePrior, F64Array]:
     """The prior with the weights in ``infinite`` at lambda = infinity, and the basis K of the allowed x.
 
@@ -3948,19 +3961,17 @@ def _maximize_evidence(
     block, not a proof over its range: a V below the edge at the centre and above it elsewhere in the range keeps
     the block at its edge, and what the fit then certifies is the stationarity it reached, as
     ``OuterFit`` says. There is no lambda = 0 edge (see the module
-    docstring), so a start weight of -inf means its range's lower end, and one past its upper end the edge. Every V is the best certified maximum over the warm, flat and
+    docstring). Every V is the best certified maximum over the warm, flat and
     global log-normal starts. Returns the log weights (+inf at an edge), x in full coordinates, and V there.
     """
     lower = np.array([bound[0] for bound in bounds])
     upper = np.array([bound[1] for bound in bounds])
-    # A finite start weight past its range's resolvable end (the range moves with the data curvature at x: on
-    # ENSG00000274602.5 [real] a block's weight of 2.27, found by an earlier search, lay past the range's upper end
-    # at a later state) is clipped to the range, never remapped to the lambda = infinity edge: the edge's view
-    # projects x onto the block's null space, where the outer state's certified maximum (with the block finite) is
-    # no maximum, so every start failed and the search fell back to releasing every block at once, whose
-    # maximizations collapsed; at the range's end V is the edge's to the tolerance by construction, with x kept.
+    # A finite start weight is searched from as it is (its range holds it, ``_search_range``), never remapped to the
+    # lambda = infinity edge: the edge's view projects x onto the block's null space, where the outer state's certified
+    # maximum (with the block finite) is no maximum, so every start failed and the search fell back to releasing every
+    # block at once, whose maximizations collapsed [real, ENSG00000274602.5].
     infinite = frozenset(int(position) for position in np.flatnonzero(start_weights == np.inf))
-    weights = np.where(np.isin(np.arange(start_weights.shape[0]), list(infinite)), upper, np.clip(start_weights, lower, upper))
+    weights = np.where(np.isin(np.arange(start_weights.shape[0]), list(infinite)), upper, start_weights)
     flat = initial_hyperparameters(prior).coefficients
     log_normal = _log_normal_start(prior, start_coefficients, cavity, working_bytes)
     coefficients = np.array(start_coefficients, dtype=np.float64, copy=True)
@@ -4292,7 +4303,7 @@ def hyper_step(
     """
     prior = _anchored(prior, correction, prior.coefficient_map @ hyperparameters.coefficients)
     start_objective = _data_objective(prior, hyperparameters.coefficients, cavity, working_bytes)
-    bounds = _smoothing_bounds(prior, start_objective)
+    bounds = _search_range(prior, start_objective, hyperparameters.log_smoothing)
     # There is no lambda = 0 edge: a -inf start weight means its range's lower end.
     lowest = np.array([bound[0] for bound in bounds])
     hyperparameters = replace(
@@ -4404,8 +4415,8 @@ def hyper_step(
         # pass and the loop ends.
         resumed_smoothing = log_smoothing.copy()
         resumed_smoothing[finite_final] = weights
-        resumed_bounds = _smoothing_bounds(
-            prior, _data_objective(prior, final_allowed @ evidence.coefficients, cavity, working_bytes)
+        resumed_bounds = _search_range(
+            prior, _data_objective(prior, final_allowed @ evidence.coefficients, cavity, working_bytes), resumed_smoothing
         ) if structural_retry else bounds
         resumed = _maximize_evidence(
             prior, resumed_smoothing, final_allowed @ evidence.coefficients, cavity, correction, working_bytes, resumed_bounds, tolerance, held_edges, held_finite
