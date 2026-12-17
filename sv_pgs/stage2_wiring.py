@@ -34,7 +34,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
@@ -458,7 +458,7 @@ def _fit_group(
     over them. A model whose fit has no certified start or no room has none, and its refusal says why; the others keep theirs. Each is
     saved in its unit of ``kept`` (one per model, or none) as soon as it is done, and one that is there already is not fitted again.
 
-    A binary model whose labels the covariates separate has no fit. Stage 0 runs on the sites at the training prevalence p (every
+    A binary model without both cases and controls has no fit. Stage 0 runs on the sites at the training prevalence p (every
     weight the same). Its target for a row
     that doesn't count for a model is what the covariates predict there, so that row's residual is zero and the model's scores
     X'(I - H) y are those of its own rows; the records' means, scales and LD are the group's.
@@ -478,11 +478,10 @@ def _fit_group(
         targets = np.zeros(labels.shape)
         for model in range(models.shape[0]):
             try:
-                assert_no_separation(covariates[training[:, model]], labels[training[:, model], model])
-            except (SeparatedLabels, ArithmeticError) as error:
+                sites[model] = BernoulliSites.start(labels[:, model], training[:, model])
+            except OneLabel as error:
                 results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, error)
             else:
-                sites[model] = BernoulliSites.start(labels[:, model], training[:, model])
                 targets[:, model] = sites[model].response
     # Before the store is read: what the covariates alone leave, which decides whether there is anything to fit.
     covariate_fits = [_covariate_least_squares(covariates[own], targets[own, model]) for model, own in enumerate(training.T)]
@@ -502,8 +501,6 @@ def _fit_group(
         log(f"stage2 wiring: null genetic model ({reason}); the covariates alone, noise {covariate_fits[model].noise:.6g}")
         return _null_genetic_model(covariate_fits[model], draw_count, reason)
 
-    # (Never for a binary model: labels the covariates span exactly would separate, which the check refused, as it did where
-    # the rows are no more than the covariates.)
     for model, covariate_fit in enumerate(covariate_fits):
         if results[model] is None and covariate_fit.explained:
             results[model] = null_model(model, "the covariates explain every training target to working precision")

@@ -743,8 +743,6 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
 
 
 def _arrays(values) -> list[np.ndarray]:
-    if dataclasses.is_dataclass(values):
-        values = [getattr(values, field.name) for field in dataclasses.fields(values)]
     return [part for own in values for part in _arrays(own)] if isinstance(values, (list, tuple)) else [np.asarray(values)]
 
 
@@ -825,7 +823,6 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
             self.elbo = np.zeros(self.model_count)
             self.mean_move = np.zeros(self.model_count)
             self.noise_gain = np.zeros(self.model_count)
-            self.effective = np.zeros(self.model_count)
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
             self._panel_grams = {}
@@ -885,7 +882,6 @@ def test_a_search_solves_every_start_before_its_orders() -> None:
             self.elbo = np.zeros(self.model_count)
             self.mean_move = np.zeros(self.model_count)
             self.noise_gain = np.zeros(self.model_count)
-            self.effective = np.zeros(self.model_count)
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
             self._panel_grams = {}
