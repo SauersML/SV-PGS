@@ -110,15 +110,13 @@ def replaced(module, required: bool = True, **values: Callable) -> Iterator[None
 
 
 def density_hyperparameters(prior: ScaleMixturePrior, weights: np.ndarray) -> MixtureHyperparameters:
-    """The hyperparameters whose class densities are ``weights`` [classes, nodes] on the prior's lattice."""
+    """The hyperparameters whose class densities are ``weights`` [classes, nodes] on the prior's lattice, or the nearest it
+    holds: its classes' densities can be further apart than what they share and the records' lengths allow."""
     log_weights = np.log(np.maximum(weights, 1e-200))
     basis = prior.coefficient_map[: prior.grid_size, : prior.pooled_size]
-    parts = [basis.T @ log_weights[0]]
-    if prior.class_count > 1:
-        parts += [basis.T @ (row - log_weights[0]) for row in log_weights]
+    parts = np.vstack([log_weights[:1], np.linalg.pinv(prior.class_parts[:, 1:]) @ (log_weights - log_weights[0])])
     coefficients = np.zeros(prior.coefficient_size)
-    head = np.concatenate(parts)
-    coefficients[: head.size] = head
+    coefficients[: parts.shape[0] * prior.pooled_size] = (parts @ basis).ravel()
     return MixtureHyperparameters(coefficients=coefficients, log_smoothing=np.zeros(len(prior.smoothing_blocks)))
 
 
@@ -239,7 +237,11 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         yield
         return
     if arm == "full_sparse_start":
-        with replaced(full_data_fit, initial_hyperparameters=sparse_start):
+        # A yes/no trait starts at its densities. A quantitative one would first learn one variance: this start replaces that whole stage.
+        def densities(priors, mean_variances, *_engine):
+            return [full_data_fit.initial_hyperparameters(prior, value) for prior, value in zip(priors, mean_variances, strict=True)]
+
+        with replaced(full_data_fit, initial_hyperparameters=sparse_start), replaced(full_data_fit, required=False, fit_place=densities):
             yield
         return
     if arm == "one_density":

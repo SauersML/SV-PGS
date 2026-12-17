@@ -91,6 +91,14 @@ def test_past_the_top_no_length_makes_a_density_rise():
     assert np.all(np.diff(after[:, inside - 1 :], axis=1) <= 1e-9)
 
 
+def test_the_study_s_start_gives_every_length_one_density():
+    from benchmarks.prior_study.arms import sparse_start
+
+    prior = _prior(np.repeat([0, 1], 20), np.tile(np.linspace(0.0, 11.0, 20), 2))
+    density = class_log_density(prior, sparse_start(prior, 0.5).coefficients)
+    np.testing.assert_allclose(density, np.broadcast_to(density[0], density.shape), atol=1e-10)
+
+
 def _normal_means(share_of_long: float, seed: int):
     """9,600 records of one base, of which one in a hundred has an effect, and 400 of 50 to 10,000 bases: each seen with its own noise."""
     generator = np.random.default_rng(seed)
