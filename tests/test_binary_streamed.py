@@ -10,13 +10,13 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
+from all_of_us.held_out_comparison import auc_components
 from sv_pgs import fit_model
 from sv_pgs.artifact import predict
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, stage0_lattice
-from sv_pgs.held_out_comparison import auc_components
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget

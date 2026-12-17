@@ -16,17 +16,7 @@ from scipy import special, stats
 from all_of_us.config import ARMS
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES
 from all_of_us.fit import checked_trait_model, saved_model, structural_lengths
-from all_of_us.people import Cohort, read_cohort
-from all_of_us.run import ARM_DONE, BATCHES, Run, write_json
-from all_of_us.score import batch_unit, opened_store, read_scores, reported_traits
-from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
-from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS, is_small, suppressed_levels
-from sv_pgs.config import TraitType, VariantClass
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, MAXIMUM_CODE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
-from sv_pgs.draw_laws import tile_rows
-from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
-from sv_pgs.model_acceptance import require_scorable
-from sv_pgs.output_tables import (
+from all_of_us.output_tables import (
     EFFECTS_BY_CLASS,
     EFFECT_BY_FREQUENCY,
     FREQUENCY_ALPHA,
@@ -39,6 +29,16 @@ from sv_pgs.output_tables import (
     values_shown,
     write_tables,
 )
+from all_of_us.people import Cohort, read_cohort
+from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS, is_small, suppressed_levels
+from all_of_us.run import ARM_DONE, BATCHES, Run, write_json
+from all_of_us.score import batch_unit, opened_store, read_scores, reported_traits
+from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
+from sv_pgs.config import TraitType, VariantClass
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, MAXIMUM_CODE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
+from sv_pgs.draw_laws import tile_rows
+from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
+from sv_pgs.model_acceptance import require_scorable
 from sv_pgs.units import Unit, facts
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
