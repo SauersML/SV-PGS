@@ -25,14 +25,14 @@ from sv_pgs.line_integrals import _data_value
 from sv_pgs.phase_timer import part
 from sv_pgs.prior_curvature import CavityCoupling, CavityCurvature, CurvatureCorrection, NoResponse, _anchored, _response, curvature_correction
 from sv_pgs.prior_evidence import (
-    _Evidence, _best_certified, _coarse_targets, _corrected, _correction_slopes, _evidence, _first_radius, _gain_beyond,
-    _maximize_evidence, _penalized, _prior_digest, _repeated, _restricted_prior, _smoothing_bounds, _split_null,
-    _trust_region_step,
+    _Evidence, _certified_evidence, _coarse_targets, _corrected, _correction_slopes, _evidence, _first_radius,
+    _gain_beyond, _maximize_evidence, _penalized, _prior_digest, _repeated, _restricted_prior, _smoothing_bounds,
+    _split_null, _trust_region_step,
 )
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture import (
     _EPSILON, _HALF_PRECISION, MixtureHyperparameters, ScaleMixturePrior, _log_sum_exp, _penalty_matrix, _penalty_value,
-    initial_hyperparameters, log_normal_hyperparameters, log_scale,
+    log_normal_hyperparameters, log_scale,
 )
 from sv_pgs.tilted_laws import PLAN_PASSES, _PASSES_LEFT, Cavity, PlanTooLong, _data_objective, _step_scoped, tilted_moments
 
@@ -411,13 +411,8 @@ def _searched_step(
                 certifying or step_length * rise > tolerance
             ):
                 trial_weights = np.clip(weights + step_length * direction, lower, upper)
-                # The first-order predictor can carry x into a worse inner basin than the base's own: the trial is the
-                # best certified maximum over the predictor, the base's x and the flat start.
-                trial = _best_certified(
-                    final_view, trial_weights,
-                    [evidence.coefficients + evidence.responses @ (trial_weights - weights), evidence.coefficients,
-                     final_allowed.T @ initial_hyperparameters(prior).coefficients],
-                    cavity, correction, working_bytes, tolerance,
+                trial = _certified_evidence(
+                    final_view, trial_weights, evidence.coefficients + evidence.responses @ (trial_weights - weights), cavity, correction, working_bytes, tolerance
                 )
                 # The gain's lower bound (both values at their certified bounds, as ``_stationarity``'s better side) must
                 # exceed the tolerance: a rise within the certificate's resolution is not resolved, and only a resolved
@@ -447,7 +442,7 @@ def _searched_step(
         if check.better is None and not structural_retry:
             recheck_structure = True
             continue
-        # Revisit edges and structural starts after a better side or a settled finite-weight polish.
+        # Revisit edges after a better side or a settled finite-weight polish.
         # It keeps the move when the resumed search ends lower (a basin chosen by its corrected V), so V rises at every
         # pass and the loop ends.
         resumed_smoothing = log_smoothing.copy()

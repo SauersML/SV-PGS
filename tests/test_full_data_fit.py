@@ -82,16 +82,17 @@ def test_a_fit_returns_the_noise_of_its_mixture(tmp_path: Path) -> None:
     basis = np.linalg.qr(problem.covariates[:TRAINING])[0]
     project = lambda values: values - basis @ (basis.T @ values)
     columns, targets = project(problem.standardized()[:TRAINING]), project(problem.targets[:TRAINING])
-    mean = fit.member_mean[:, 0]
-    # The law's variance of each member about the whole mean, less what its place's solutions differ by, and their differences together.
-    variance = law.marginal_summary(0, mean.size, mean)[0]
     components = np.stack([component_mean(law, 1 << 22, component) for component in range(law.weights.shape[0])])
-    between = 0.0
-    for place, weights in enumerate(law.weights.T):
-        own = law.place == place
-        moves = components[:, own] - mean[own]
-        between += weights @ np.sum((moves @ columns[:, own].T) ** 2, axis=1) - weights @ moves**2 @ np.sum(columns[:, own] ** 2, axis=0)
-    expected = np.sum((targets - columns @ mean) ** 2) + variance @ np.sum(columns**2, axis=0) + between
+    # Under each prior: what its mean leaves, and what a place's solutions differ by together less what they do member by member. Then each member's variance under its prior.
+    variance, expected = law.marginal_summary(0, columns.shape[1], np.zeros(columns.shape[1]))[0], 0.0
+    for share, place in law.priors():
+        mean = np.sum(law.weights[:, place] * components, axis=0)
+        variance, expected = variance - share * mean**2, expected + share * np.sum((targets - columns @ mean) ** 2)
+        for number in np.unique(place):
+            own, weights = place == number, law.weights[:, number]
+            moves = components[:, own] - mean[own]
+            expected += share * (weights @ np.sum((moves @ columns[:, own].T) ** 2, axis=1) - weights @ moves**2 @ np.sum(columns[:, own] ** 2, axis=0))
+    expected += variance @ np.sum(columns**2, axis=0)
     assert components.shape[0] > 1
     np.testing.assert_allclose(fit.noise_variance[0], expected / (TRAINING - basis.shape[1]), rtol=1e-9)
 
@@ -489,50 +490,6 @@ def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path,
     assert len(rises) == 6 and min(rises[:2]) > 20.0 * tolerance and max(rises[-2:]) < -20.0 * tolerance
 
 
-def test_each_model_keeps_the_start_whose_search_ended_with_more_evidence(tmp_path: Path) -> None:
-    """Two oracles, each with one trait at its good prior and the other at hardly any variance: the first takes the other's trait where that one
-    stands higher, state, noise and hyperparameters, and keeps its own beside it."""
-    from sv_pgs.full_data_fit import _ended_fits, _FullDataMeanField
-    from sv_pgs.scale_mixture import log_normal_hyperparameters
-
-    oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
-    lattice, tolerance = prior.log_variance_grid, 0.5 / DRAWS
-    poor = log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0]))
-    first, second = oracle_of([0, 1]), oracle_of([0, 1])
-    assert all(point is not None for point in first([starts[0], poor])) and all(point is not None for point in second([poor, starts[1]]))
-    own, other = (_ended_fits(oracle, tolerance) for oracle in (first, second))
-    assert isinstance(first, _FullDataMeanField) and first.elbo[0] > second.elbo[0] + 1.0 and second.elbo[1] > first.elbo[1] + 1.0
-    means = np.column_stack([first.mean[:, 0], second.mean[:, 1]])
-    kept, taken = first.take_better(second, own, other, tolerance)
-    assert taken.tolist() == [False, True] and kept[0] is own[0] and kept[1] is other[1]
-    np.testing.assert_array_equal(first.mean, means)
-    np.testing.assert_array_equal(first.residual[1], second.residual[1])
-    assert first.elbo[1] == second.elbo[1] and first.noise[1] == second.noise[1]
-    # What it took is where it stays, and it answers there as the other one does.
-    ended = first.restore_best(kept, tolerance)
-    np.testing.assert_array_equal(ended[1].hyperparameters.coefficients, starts[1].coefficients)
-    np.testing.assert_array_equal(first.mean, means)
-    assert not first.restored.any()
-
-
-def test_a_certificate_without_effects_leaves_the_other_start_open(tmp_path: Path) -> None:
-    """Both searches met their criterion, the first at hardly any variance. The evidence is flat there, so its criterion says nothing about
-    priors with effects: the other start's end is taken where it stands higher. One that has effects is kept."""
-    from sv_pgs.full_data_fit import _ended_fits, _FullDataMeanField
-    from sv_pgs.scale_mixture import log_normal_hyperparameters
-
-    oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
-    lattice, tolerance = prior.log_variance_grid, 0.5 / DRAWS
-    nothing = log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0]))
-    first, second = oracle_of([0, 1]), oracle_of([0, 1])
-    assert all(point is not None for point in first([starts[0], nothing])) and all(point is not None for point in second([nothing, starts[1]]))
-    assert isinstance(first, _FullDataMeanField)
-    own, other = ([replace(fit, certified=True) for fit in _ended_fits(oracle, tolerance)] for oracle in (first, second))
-    assert [first.leaves_open(model, fit, tolerance) for model, fit in enumerate(own)] == [False, True]
-    kept, taken = first.take_better(second, own, other, tolerance)
-    assert taken.tolist() == [False, True] and kept[0] is own[0] and kept[1] is other[1]
-
-
 @pytest.mark.parametrize(("ended", "taken"), [(np.inf, False), (20.0, False), (0.0, True)], ids=["ended without it", "ended stiffer", "ended as free"])
 def test_a_freer_prior_s_higher_elbo_takes_no_model_from_where_its_search_ended(tmp_path: Path, ended: float, taken: bool) -> None:
     """The search tried a rougher density at weights of 1, where the ELBO is five nats higher. That says it is the better place only
@@ -553,9 +510,8 @@ def test_a_freer_prior_s_higher_elbo_takes_no_model_from_where_its_search_ended(
     assert oracle.restored.tolist() == [taken] and kept.certified is not taken and kept.hyperparameters is (tried[1] if taken else settled)
 
 
-def test_two_searches_are_compared_by_what_each_returns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A trait's first search finds the maximum but ends far below it, at its start. A second one, from the densities' own start, ends in
-    between. The fit is the first one's best place: that is what the first search returns, and the second has less."""
+def test_a_search_that_ends_below_a_state_it_visited_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A trait's search finds the maximum but ends far below it, at its start. The fit is the best place it had, uncertified, and says so."""
     from sv_pgs import full_data_fit
 
     search, visited, ends = full_data_fit.fit_hyperparameters, [], []
@@ -571,40 +527,11 @@ def test_two_searches_are_compared_by_what_each_returns(tmp_path: Path, monkeypa
 
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", back_at_its_start)
     passed = trait_problem(tmp_path, 7).fit()
-    assert len(ends) == 2 and visited[0][0].elbo > ends[1] + 1.0 > ends[0] + 2.0
+    assert len(ends) == 1 and visited[0][0].elbo > ends[0] + 1.0
     np.testing.assert_array_equal(passed.hyperparameters[0].coefficients, visited[0][1].coefficients)
     certificate = passed.certificate
     assert certificate.restored_best.tolist() == [True] and not certificate.outer_criterion_met[0] and np.isnan(certificate.remaining_gain[0])
     assert any("nats below a state it had visited, and it is back there" in refusal for refusal in certificate.refusals)
-
-
-def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The densities' search from their own start raises before any fixed point: the fit is the one from one variance, and its note of that stage names the failure."""
-    from sv_pgs import full_data_fit
-
-    search, calls = full_data_fit._timed_hyperparameters, []
-
-    def failing(*arguments):
-        calls.append(arguments)
-        if len(calls) == 2:
-            raise FloatingPointError("no fixed point at the start")
-        # The first search misses its criterion, or there would be no second one.
-        return [replace(fit, certified=fit.certified and len(calls) > 1) for fit in search(*arguments)]
-
-    ended = {}
-    restore_best = full_data_fit._FullDataMeanField.restore_best
-
-    def recording(self, fits, tolerance):
-        ended.update(elbo=self.elbo.copy())
-        return restore_best(self, fits, tolerance)
-
-    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", failing)
-    monkeypatch.setattr(full_data_fit._FullDataMeanField, "restore_best", recording)
-    fit = trait_problem(tmp_path, 7).fit()
-    assert len(calls) >= 2 and np.all(np.isfinite(ended["elbo"]))
-    named = [refusal for refusal in fit.certificate.refusals if "no fixed point at the start" in refusal]
-    assert len(named) == fit.member_mean.shape[1] and all("ended uncertified" in refusal for refusal in named)
-    assert np.all(np.isfinite(fit.member_mean)) and fit.member_mean.any()
 
 
 @pytest.mark.parametrize("number", ["slope", "structural"])

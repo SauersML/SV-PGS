@@ -4,6 +4,7 @@ run-name: "${{ inputs.new }} against ${{ inputs.base }} on traits that evolved"
 # Does a version learn the prior better than an earlier one? Both fit the 29 traits of benchmarks/evolved_traits.py (FAIR and LOST):
 #   gh workflow run evolved-traits.yml -f base=COMMIT -f new=COMMIT
 # The first run evolves the regions, 45 minutes each; later ones find them in the cache.
+# The fits of each job stop after 30 minutes unless `minutes` says otherwise, and the table has those that ended: all repositories of the account share the machines.
 on:
   workflow_dispatch:
     inputs:
@@ -13,6 +14,9 @@ on:
       new:
         description: "The later version, a commit with all its digits"
         required: true
+      minutes:
+        description: "Time limit of each job's fits in minutes"
+        default: "30"
 
 permissions:
   contents: read
@@ -88,6 +92,7 @@ jobs:
           key: ${{ steps.kept.outputs.cache-primary-key }}
 
       - name: Fit them with both versions
+        timeout-minutes: ${{ fromJSON(inputs.minutes || '30') }}
         env:
           TRAITS: ${{ matrix.traits }}
           BASE: ${{ inputs.base }}

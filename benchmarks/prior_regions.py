@@ -428,7 +428,8 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
             fit_empirical_bayes=lambda **arguments: begin(**(arguments | {"starts": [hyperparameters]})), learned_shift=lambda **_arguments: 0.0,
             stage0_lattice=lambda statistics, column, noise, _offsets, *rest: lattice_of(statistics, column, noise, whole.prior.log_variance_offset, *rest),
         ),
-        replaced(full_data_fit, _timed_hyperparameters=given_prior, _mode_mixture=searched),
+        # The package averages a yes/no trait's score over the prior and one variance for every effect; here the prior is held.
+        replaced(full_data_fit, _timed_hyperparameters=given_prior, _mode_mixture=searched, _average_priors=lambda _main, _statistics, _seed, mixture, *_peaks: mixture),
     ):
         fit = problem.fitted(seed, orders)
     seconds = time.perf_counter() - begun

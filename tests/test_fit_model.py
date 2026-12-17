@@ -115,6 +115,7 @@ class _StubDriver:
                     covariate_spread=np.zeros((alpha.size, alpha.size)),
                     trait_type=trait_type,
                     predictive_intercept_shift=float(generator.normal()) if trait_type == TraitType.BINARY else 0.0,
+                    genetic_variance=1.0 if trait_type == TraitType.BINARY else 0.0,
                 )
             )
             noise.append(float(residual @ residual) / rows.sum())

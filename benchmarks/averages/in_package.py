@@ -46,21 +46,9 @@ def _one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> Bloc
     return BlockWork(block=block, answers=lambda: [sweeps.end() for sweeps, _noise in wanted], in_order=True)
 
 
-def sampled(main: Any, hyperparameters: Any, chains: int, inner: int, burn: int, kept: int, seed: int) -> dict:
-    """The corrected average of ``chains`` chains from ``main``'s fixed point, its only model's: ``mean`` [members] and what it took."""
-    began, source, noise = time.perf_counter(), main.gaussian.source, np.asarray(main.noise[:1], dtype=np.float64)
-    part = main._part({0: hyperparameters})
-    moving = PieceChains(
-        source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], sets=np.zeros(chains, dtype=np.int64), passes=inner, seed=seed,
-    )
-    for turn in range(burn + kept):
-        if turn == burn:
-            moving.restart()
-        source.together(_one_read, (moving, np.repeat(noise, chains)))
-    swept = time.perf_counter()
-    found = dict(zip(SUMS, moving.sums[0] / moving.visits[0]))
-    mean, shift, spread = found["mean"], found["shift"], found["variance"]
-    members = np.empty(mean.size)
+def _corrected(main: Any, part: Part, noise: np.ndarray, mean: np.ndarray, shift: np.ndarray, spread: np.ndarray) -> np.ndarray:
+    """[members], from the averages of the chains' conditional means, shifts and conditional variances in the pieces' order."""
+    source, members = main.gaussian.source, np.empty(mean.size)
     members[main.pieces.members] = mean
     held = part.held[0].copy()
     held[_MEAN], held[[_KL, _SIZE, _VARIANCE]] = mean, 0.0
@@ -70,5 +58,46 @@ def sampled(main: Any, hyperparameters: Any, chains: int, inner: int, burn: int,
     source.together(_one_read, (last, noise))
     corrected = np.empty(mean.size)
     corrected[main.pieces.members] = last.found
-    ended = time.perf_counter()
+    return corrected
+
+
+def sampled(main: Any, hyperparameters: Any, chains: int, inner: int, burn: int, kept: int, seed: int) -> dict:
+    """The corrected average of ``chains`` chains from ``main``'s fixed point, its only model's: ``mean`` [members] and what it took."""
+    began, noise = time.perf_counter(), np.asarray(main.noise[:1], dtype=np.float64)
+    part = main._part({0: hyperparameters})
+    moving = Chains(main.gaussian.source, main, part, chains, inner, seed)
+    for turn in range(burn + kept):
+        if turn == burn:
+            moving.sums[:] = 0.0
+        main.gaussian.source.together(_one_read, (moving, np.repeat(noise, chains)))
+    swept = time.perf_counter()
+    mean, shift, spread = moving.sums.mean(axis=0) / (kept * inner)
+    members = np.empty(mean.size)
+    members[main.pieces.members] = mean
+    corrected, ended = _corrected(main, part, noise, mean, shift, spread), time.perf_counter()
     return {"mean": corrected, "uncorrected": members, "seconds": ended - began, "reads": burn + kept, "sampling": swept - began, "correction": ended - swept}
+
+
+class Trace:
+    """Every read of ``chains`` chains by itself, summed over ``groups`` groups of them: which chains and which reads are enough can be asked afterwards."""
+
+    def __init__(self, main: Any, hyperparameters: Any, chains: int, groups: int, inner: int, reads: int, seed: int) -> None:
+        self._main, self._part, self._noise = main, main._part({0: hyperparameters}), np.asarray(main.noise[:1], dtype=np.float64)
+        moving = Chains(main.gaussian.source, main, self._part, chains, inner, seed)
+        self.chains, self.sums, self.seconds = chains, np.empty((reads, groups, *moving.sums.shape[1:]), dtype=np.float32), []
+        for read in range(reads):
+            began, moving.sums[:] = time.perf_counter(), 0.0
+            main.gaussian.source.together(_one_read, (moving, np.repeat(self._noise, chains)))
+            self.seconds.append(time.perf_counter() - began)
+            self.sums[read] = moving.sums.reshape(groups, chains // groups, *moving.sums.shape[1:]).mean(axis=1) / inner
+
+    def means(self, groups: slice, reads: slice) -> np.ndarray:
+        """[members], the average of those groups over those reads."""
+        members = np.empty(self.sums.shape[-1])
+        members[self._main.pieces.members] = self.sums[reads, groups, 0].mean(axis=(0, 1), dtype=np.float64)
+        return members
+
+    def corrected(self, groups: slice, reads: slice) -> tuple[np.ndarray, float]:
+        """The same with the correction, and its seconds."""
+        began = time.perf_counter()
+        return _corrected(self._main, self._part, self._noise, *self.sums[reads, groups].mean(axis=(0, 1), dtype=np.float64)), time.perf_counter() - began

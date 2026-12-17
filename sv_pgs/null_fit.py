@@ -72,6 +72,7 @@ def null_genetic_model(covariate_fit: CovariateFit, draw_count: int, reason: str
         alpha=covariate_fit.alpha,
         trait_type=TraitType.QUANTITATIVE,
         predictive_intercept_shift=0.0,
+        genetic_variance=0.0,
         # No genetic draw moves the covariates: every draw's conditional mean is alpha, and their covariance is the
         # least squares' own, sigma^2 (C'C)^+.
         covariate_draws=np.repeat(covariate_fit.alpha[:, None], draw_count, axis=1),

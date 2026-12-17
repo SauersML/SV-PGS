@@ -38,8 +38,9 @@ import numpy as np
 from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.host_kernels import _launch_blas, launch, row_sums
-from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.shared_codes import stretch
+from sv_pgs.dual_solve import BlockWork
+from sv_pgs.memory_broker import HOST, current_broker, to_host
+from sv_pgs.shared_codes import SharedCodes, stretch
 from sv_pgs.shared_rows import SharedRows, column_sums
 
 PIECE = 1024
@@ -173,7 +174,7 @@ class _Genotypes(NamedTuple):
 
 
 class _Tables:
-    """The genotypes of each of ``pieces``, made when a sweep first comes to it. Their tables' memory is one mandatory lease, taken whole before the first."""
+    """The genotypes of each of ``pieces``, made when a sweep first comes to it, and of those ``alone`` that a card sweeps only the tables. Their memory is one mandatory lease, taken whole before the first."""
 
     def __init__(self, pieces: Pieces) -> None:
         self._widths = np.diff(pieces.bounds)
@@ -181,17 +182,37 @@ class _Tables:
         count, broker = int(self._starts[-1]), current_broker()
         if broker is not None:
             broker.reserve(HOST, np.dtype(np.int16).itemsize * count, "the correlations within pieces of records").release_with(self)
-        self._entries, self.made = np.empty(count, dtype=np.int16), dict[int, _Genotypes]()
+        self._entries, self.made, self.alone = np.empty(count, dtype=np.int16), dict[int, _Genotypes](), set[int]()
 
     def of(self, piece: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
         """``piece``, whose members have the ``rows`` of ``codes``."""
         if piece not in self.made:
             own, record = np.unique(rows, return_inverse=True)
             part = SharedRows(codes.packed, codes.place[own], codes.means[own], codes.scales[own])
-            table = self._entries[self._starts[piece] : self._starts[piece + 1]].reshape(rows.shape[0], rows.shape[0])
-            table[:] = correlations(part)[np.ix_(record, record)]
-            self.made[piece] = _Genotypes(part, record, table)
+            self.made[piece] = _Genotypes(part, record, self._filled(piece, part, record))
         return self.made[piece]
+
+    def beside_card(self, piece: int, tile: Any, rows: np.ndarray, array_module: Any) -> None:
+        """The correlations of ``piece``, whose members have the ``rows`` of a card's ``tile``: its codes come to the host for them and don't stay."""
+        if piece not in self.alone:
+            own, record = np.unique(rows, return_inverse=True)
+            chosen = array_module.asarray(own)
+            signed = np.ascontiguousarray(to_host(tile.codes_of(chosen)))
+            part = SharedRows(SharedCodes.of(signed), np.arange(own.shape[0]), to_host(tile.means[chosen]), to_host(tile.scales[chosen]))
+            self._filled(piece, part, record)
+            self.alone.add(piece)
+
+    def _table(self, piece: int) -> np.ndarray:
+        return self._entries[self._starts[piece] : self._starts[piece + 1]].reshape(self._widths[piece], self._widths[piece])
+
+    def _filled(self, piece: int, part: SharedRows, record: np.ndarray) -> np.ndarray:
+        table = self._table(piece)
+        table[:] = correlations(part)[np.ix_(record, record)]
+        return table
+
+    def whole(self) -> tuple[np.ndarray, ...]:
+        """Every piece's table, once all are made."""
+        return tuple(self._table(piece) for piece in range(self._widths.shape[0]))
 
 
 def _tables(source: Any, pieces: Pieces) -> _Tables:
@@ -202,14 +223,26 @@ def _tables(source: Any, pieces: Pieces) -> _Tables:
     return kept[name]
 
 
+def _made_tables(source: Any, wanted: list[tuple[Pieces, np.ndarray]]) -> BlockWork:
+    """``held_tables`` of each of ``wanted``, in one read of the genotypes."""
+    held, begins = [_tables(source, pieces) for pieces, _group in wanted], [np.cumsum([0, *pieces.of_block]) for pieces, _group in wanted]
+    block_of = {start: number for number, (start, _stop) in enumerate(source.block_bounds)}
+
+    def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
+        for tables, (pieces, group), begin in zip(held, wanted, begins):
+            for number in range(*begin[block_of[start] : block_of[start] + 2]):
+                rows = group[pieces.members[slice(*pieces.bounds[number : number + 2])]] - start
+                if tile.host_codes is None:
+                    tables.beside_card(number, tile, rows, source.array_module)
+                else:
+                    tables.of(number, tile.host_codes, rows)
+
+    return BlockWork(block=block, answers=lambda: [tables.whole() for tables in held])
+
+
 def held_tables(source: Any, pieces: Pieces, group: np.ndarray) -> tuple[np.ndarray, ...]:
     """The correlations of each piece's members, on the columns ``group``, in ``_UNIT``: those that sweeps over ``pieces`` go by, made here where none has come yet."""
-    tables, found = _tables(source, pieces), []
-    for (start, _stop, tile), count in zip(source.blocks(), pieces.of_block, strict=True):
-        for number in range(len(found), len(found) + count):
-            rows = group[pieces.members[slice(*pieces.bounds[number : number + 2])]] - start
-            found.append(tables.of(number, tile.host_codes, rows).table)
-    return tuple(found)
+    return source.together(_made_tables, (pieces, group))
 
 
 @compiled(nogil=True, fastmath={"contract"})
@@ -474,14 +507,26 @@ def _look(table, signs, squares, classes, log_scale, log_density, grid, noise, h
     return best
 
 
+_LOOKING = ("form", "with its transpose", "half of that", "vectors", "the solver's", "and its second")
+"""The most that one look (``_look``) holds at once, each the square of its piece's width."""
+
+
+def look_bytes(width: int) -> int:
+    return np.dtype(np.float64).itemsize * len(_LOOKING) * width**2
+
+
 def ways_on(look: Callable[[int], float], widths: np.ndarray, tolerance: float) -> Iterator[int]:
     """Which pieces to move, of those with ``widths`` members: whoever's way on (``look``, how much it foresees) promises most first, until the rest together
     promise no more than ``tolerance``."""
-    squares = len(("form", "with its transpose", "half of that", "vectors", "the solver's", "and its second"))  # the most that one look holds at once
-    broker, scratch, count = current_broker(), squares * np.dtype(np.float64).itemsize * int(widths.max()) ** 2, widths.shape[0]
-    workers = min(numba.get_num_threads(), count, max(1, broker.reclaimable(HOST) // scratch if broker else count))
-    with broker.reserve(HOST, workers * scratch, "the look beyond a solve's end") if broker else nullcontext(), ThreadPoolExecutor(workers) as pool:
-        foreseen = np.array(_launch_blas(lambda: list(pool.map(look, range(count)))))
+    broker, scratch, count = current_broker(), look_bytes(int(widths.max())), widths.shape[0]
+
+    def looks() -> list[float]:
+        # The room is asked for within the launch, so of the fits side by side one at a time has it.
+        workers = min(numba.get_num_threads(), count, max(1, broker.reclaimable(HOST) // scratch if broker else count))
+        with broker.reserve(HOST, workers * scratch, "the look beyond a solve's end") if broker else nullcontext(), ThreadPoolExecutor(workers) as pool:
+            return list(pool.map(look, range(count)))
+
+    foreseen = np.array(_launch_blas(looks))
     left = float(foreseen.sum())
     for at in np.argsort(-foreseen, kind="stable").tolist():
         if left <= tolerance:

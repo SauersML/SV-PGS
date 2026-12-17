@@ -76,19 +76,23 @@ $$\log\frac1{\sqrt{2\pi}}\int e^{G(x_\rho+tb)-G(x_\rho)}\,dt,\qquad G(x)=F(x)-\t
 with $F$ at fixed $(P_j,h_j)$ and $A$ its curvature there, so that $(P,h,\sigma^2)$ respond to second order. It is zero where $G$ is quadratic.
 Mixed terms between directions are left out.
 
-**A yes/no trait is averaged over priors** (`prior_average`, `full_data_fit`). With few cases $V$ is nearly flat: the learned densities and one
+**A trait is averaged over priors** (`prior_average`, `full_data_fit`). With few cases or a weak signal $V$ is nearly flat: the learned densities and one
 variance for every effect are often within a nat of each other, while one of them gives a score several times as large as the other's, or none.
 Both are peaks of the evidence for the same prior: one variance is its edge, a log-normal one lattice step wide with every penalty weight at infinity.
 So both are kept, with equal shares beforehand, and each is solved again with every $u_j$ multiplied by a factor $a$. With its solutions $c$
 there, prior $k$ at factor $a$ weighs
 
-$$w_{ka}\propto\Pi_k(a)\sum_c e^{\mathrm{ELBO}_{kac}-\frac12x_k'S_\rho x_k},$$
+$$w_{ka}\propto\Pi_k(a)\sum_c e^{\mathcal E_{kac}-\frac12x_k'S_\rho x_k},\qquad \mathcal E=\mathrm{ELBO}-\tfrac12\log|J|.$$
 
-$\Pi_k(a)$ being the share of the prior on the trait's heritability that lies nearest to what prior $k$ expects at $a$, the mean of $W/(W+\pi^2/3)$ over its draws of
-$W=\sum_j\beta_j^2$. That prior is log-normal in $h^2/(1-h^2)$ with median 0.1 and standard deviation 2 in the log, a choice made on simulated traits.
+$J$ has ones on its diagonal and $a_ia_jr_{ij}$ beside it, with $a_j^2=\min(P_jv_j,1)$ and $r$ the records' correlations (`linked_effects`). For normal effects $\mathcal E$ is the
+evidence. The ELBO alone takes linked effects as independent and misses more the larger the variances are, so it favours those that are too small: on 27 simulated traits
+nine-in-ten intervals held 80% of the people with it, and 86 to 88% with the correction. The scores of measured traits gained nothing sure from the average ($r^2$ +.002, standard error .001),
+so their score stays that of the learned prior and the average gives the uncertainty around it. A yes/no trait goes by its ELBO; what the correction does there isn't measured yet.
+$\Pi_k(a)$ is the share of the prior on the trait's heritability that lies nearest to what prior $k$ expects at $a$, the mean of $W/(W+\sigma^2)$ over its draws of
+$W=\sum_j\beta_j^2$, with $\sigma^2=\pi^2/3$ for a yes/no trait. That prior is log-normal in $h^2/(1-h^2)$ with median 0.1 and standard deviation 2 in the log, a choice made on simulated traits.
 Under each prior its solutions have weights of their own at every place of the genome, and a posterior draw takes one prior for all of it.
 A saved model holds every solution with its own prior. Where the priors' scores lie further from their average than the average lies from zero, the
-fit says that the data leave its scores open. Two approximations: the ELBO is a lower bound, which can miss more under one prior than under another, and only two shapes are averaged.
+fit says that the data leave its scores open. Two approximations: $\mathcal E$ is exact only for normal effects, and only two shapes are averaged.
 
 **The learned variance is no estimate of heritability.** The data fix where a class's density of log variance lies and how wide it
 is. Its mean variance hangs on the far upper tail, which they hardly fix. Simulated: 2,000 variants of four classes in pairs at
@@ -112,4 +116,6 @@ $c'\hat\alpha+x'E\beta$ with $\hat\alpha=(C'C)^+C'(y-XE\beta)$. Over draws $b_d$
 $$\mathrm{Var}(\eta)=\tfrac1K\sum_d\big(c'(\alpha_d-\hat\alpha)+x'(b_d-E\beta)\big)^2+\sigma^2c'(C'C)^+c .$$
 
 A quantitative trait's predictive variance adds $\sigma^2$. A binary trait's risk is
-$E\,\mathrm{logit}^{-1}(\eta+a)$, $\eta$ Gaussian with those moments; $a$ matches the training prevalence (`fast_scoring`, `artifact`).
+$E\,\mathrm{logit}^{-1}(\eta+a)$, $\eta$ Gaussian around the linear predictor with variance $c'(C'WC)^+c+g$: the covariates' own for each
+person, and for everyone the same $g$, the training people's mean of the rest of $\mathrm{Var}(\eta)$. With few cases a person's own
+genetic variance is as uncertain as the effects it comes from. $a$ matches the training prevalence (`fast_scoring`, `artifact`).

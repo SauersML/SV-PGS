@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from benchmarks.averages import law_slopes, learn_law, solvers
+from benchmarks.averages import law_slopes, learn_law, reads_needed, same_people, solvers
 
 
 def _problem(nodes: np.ndarray, weights: np.ndarray, records: int = 60, people: int = 150) -> solvers.Problem:
@@ -112,22 +112,48 @@ def test_a_given_log_normal_lies_where_the_packages_prior_has_it():
     np.testing.assert_allclose(np.log(expected[0]), -17.1 + 4.5, atol=0.01)
 
 
-def test_the_evidence_along_widths_is_the_sum_over_unlinked_records():
+def test_the_evidence_along_a_walk_is_the_sum_over_unlinked_records():
     rng, count, people, total = np.random.default_rng(5), 3000, 100_000, np.log(2e-5)
     offset = law_slopes.placed(np.sqrt(rng.uniform(0.02, 0.5, count)))
-    variance = lambda width: np.exp(offset[:, None] + total - 0.5 * width**2 + width * learn_law.SPREAD)
-    effect = rng.standard_normal(count) * np.sqrt(variance(2.5)[np.arange(count), rng.choice(learn_law.SPREAD.size, count, p=learn_law.SHARES)])
+    sparse = np.full(count, 0.02), offset + total + np.log(50.0), 0.05, offset + total + np.log(50.0) - 16.0
+    effect = (rng.random(count) < sparse[0]) * rng.standard_normal(count) * np.exp(0.5 * sparse[1])
     scores = people * effect + np.sqrt(people) * rng.standard_normal(count)
     products = learn_law.Products.of(people * np.eye(count, dtype=np.float32), scores, people * (1.0 + float(effect @ effect)), people, 1)
+    laws, places = learn_law.walk([learn_law.log_normal(total - 4.5, 3.0, offset), learn_law.log_normal(total - 2.0, 2.0, offset), sparse])
     with ThreadPoolExecutor(4) as pool:
-        found = learn_law.along_widths(products, total, offset, [3.0, 2.8, 2.6, 2.4, 2.2, 2.0], 10, 40, pool, 3)
-    sampled, noise = learn_law.between_widths(found)[-1], found[0]["noise"]
+        found, _means, noises = learn_law.heights(products, laws, 5, 40, pool, 3)
 
-    def exact(width: float) -> float:
-        spread = variance(width) + noise / people
-        return float(np.log(np.exp(-0.5 * np.square(scores / people)[:, None] / spread) / np.sqrt(spread) @ learn_law.SHARES).sum())
+    def exact(law: learn_law.Law) -> float:
+        chance, middle, width, small = law
+        variance = np.exp(np.column_stack([small, middle[:, None] + width * learn_law.SPREAD])) + noises[0] / people
+        weight = np.column_stack([1.0 - chance, chance[:, None] * learn_law.SHARES])
+        return float(np.log((weight * np.exp(-0.5 * np.square(scores / people)[:, None] / variance) / np.sqrt(variance)).sum(axis=1)).sum())
 
-    assert abs(sampled.mean(axis=0).sum() - (exact(2.0) - exact(3.0))) < 1.0 + 4.0 * learn_law.scatter(sampled, 0)
+    for at in places[1:]:
+        height, _error, sampling = learn_law.summed(found[at])
+        assert abs(height - (exact(laws[at]) - exact(laws[0]))) < 1.5 + 4.0 * sampling
+
+
+def test_the_columns_posterior_is_the_sum_over_all_their_widths():
+    """Two columns, one that matters and one with a slope of 2.3 standard errors by chance, linked with each other and with the trait's own numbers."""
+    rng, centre = np.random.default_rng(4), np.array([-4.6, -7.0, 0.0, -12.0, 0.0, 0.0, 0.0, 0.0])
+    root = rng.normal(0.0, 1.0, (40, 8)) * np.array([3.0, 3.0, 1.0, 0.1, 2.0, 0.7, 2.0, 0.7])
+    matrix = root.T @ root
+    linear = matrix @ (centre + np.array([0.3, -0.4, 0.2, 0.0, 1.2, 0.35, 0.8, 0.35]))
+    pull, total, weight, matters = linear - matrix @ centre, np.zeros(8), 0.0, np.zeros(2)
+    prior = np.concatenate([[0.0], np.log(learn_law.MATTERS)])
+    for first, one in enumerate(learn_law.WIDTHS):
+        for second, other in enumerate(learn_law.WIDTHS):
+            precision = np.concatenate([learn_law.PRIOR_SPREAD**-2.0, np.tile(np.array([one, other]) ** -2.0, 2)])
+            covariance = np.linalg.inv(matrix + np.diag(precision))
+            count = (first > 0) + (second > 0)
+            height = prior[first] + prior[second] + np.log([1 / 3, 1 / 6, 1 / 3][count]) + 0.5 * (np.log(precision).sum() + np.linalg.slogdet(covariance)[1] + pull @ covariance @ pull)
+            own = np.exp(height - 0.5 * pull @ np.linalg.solve(matrix, pull))
+            weight, total, matters = weight + own, total + own * (covariance @ pull), matters + own * np.array([first > 0, second > 0])
+    found = learn_law.posterior(matrix, linear, centre, 8000, 1)
+    np.testing.assert_allclose(found.mean, centre + total / weight, atol=0.02)
+    np.testing.assert_allclose(found.matters, matters / weight, atol=0.03)
+    np.testing.assert_allclose(found.draws.mean(axis=0), found.mean, atol=0.12)
 
 
 def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
@@ -144,10 +170,62 @@ def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
     products = learn_law.Products.of(gram, scores, square, people, 1)
     columns = np.stack([useful - useful.mean(), noise - noise.mean()], axis=1)
     with ThreadPoolExecutor(4) as pool:
-        for name in ("few", "wide"):
-            found = learn_law.learn(products, columns, name, 40, 40, pool, 3)
+        for name, rounds, share in (("few", 40, 1), ("wide", 40, 1), ("wide", 65, 4)):
+            found = learn_law.learn(products, columns, name, rounds, 40, pool, 3, share)
             told = learn_law.told(found, ["useful", "noise"])
             assert abs(told["log odds of acting"][0] - np.log(0.03 / 0.97)) < 0.7, told
             assert told["useful"]["factor"][1] > 1.5, told
-            assert 1 / 1.5 < told["noise"]["factor"][0] < 1.5, told
+            assert told["useful"]["matters"] > 0.9 > told["noise"]["matters"], told
+            assert 1 / 1.3 < told["noise"]["factor"][0] < 1.3, told
+            assert told["noise"]["factor"][1] < 1.0 < told["noise"]["factor"][2], told
             assert abs(found["way"][-1]["noise"] - 1.0) < 0.02, told
+
+
+def test_the_chains_common_part_predicts_as_endless_chains_would():
+    rng = np.random.default_rng(8)
+    truth = rng.standard_normal(20_000)
+    score = 0.6 * truth + 0.5 * rng.standard_normal(truth.size)
+    chains = score + 0.4 * rng.standard_normal((4, truth.size))
+    endless = same_people.r2_of(score[None], truth)
+    assert same_people.r2_of(chains, truth) < endless - 0.01
+    assert abs(same_people.noiseless(chains, truth) - endless) < 0.01
+    assert same_people.less(chains, chains[:1], truth)[0] > 0.0
+
+
+def test_the_packages_step_on_products_of_records_finds_the_exact_means_of_a_normal_law():
+    rng, count, people, noise = np.random.default_rng(8), 300, 10_000, 1.0
+    gram = (people * 0.8 ** np.abs(np.arange(count)[:, None] - np.arange(count))).astype(np.float32)
+    scores = gram @ (0.03 * rng.standard_normal(count)) + np.linalg.cholesky(gram.astype(np.float64)) @ rng.standard_normal(count)
+    variance = 0.0009
+    law = reads_needed.Numbers(np.zeros(count, dtype=np.int64), np.diag(gram).astype(np.float64), np.zeros(count), np.log([[0.5, 0.5]]), np.log([[variance, variance]]), noise)
+    exact = np.linalg.solve(gram.astype(np.float64) / noise + np.eye(count) / variance, scores / noise)
+    boards = [reads_needed.pieces_of(gram, np.array(borders)) for borders in ([0, 100, 200, 300], [0, 50, 150, 250, 300])]
+    solution, _reads = reads_needed.settled(gram, scores, law, boards[0])
+    assert np.abs(solution - exact).max() < 1e-4
+    for start in (solution, np.zeros(count)):
+        chains = np.mean([means for turn, (means, _seconds) in enumerate(reads_needed.sampled(gram, scores, law, boards, start, 4, 10, 220, 5)) if turn >= 20], axis=0)
+        error = max(float((chains.std(axis=0, ddof=1) / 2.0).mean()), 1e-5)
+        assert np.sqrt(np.mean(np.square(chains.mean(axis=0) - exact))) < 3.0 * error
+
+
+def test_a_distance_from_the_limit_has_no_chance_in_it():
+    rng, people = np.random.default_rng(3), 50_000
+    limit = rng.standard_normal(people)
+    chains = limit + 0.3 + 0.5 * rng.standard_normal((8, people))
+    one, other = (limit + 0.2 * rng.standard_normal(people) for _half in range(2))
+    assert abs(reads_needed.left_of(chains, one, other) / people - 0.09) < 0.005
+
+
+def test_two_runs_effects_are_apart_only_by_what_isnt_chance():
+    rng, count = np.random.default_rng(4), 50_000
+    effects, moved = rng.standard_normal(count), np.arange(count) % 2 == 0
+    first, second = (effects + 0.5 * moved * way + 0.3 * rng.standard_normal((2, count)) for way in (1.0, 0.0))
+    assert abs(reads_needed.apart(first, second, moved) - 0.25) < 0.02
+    assert abs(reads_needed.apart(first, second, ~moved)) < 0.02
+
+
+def test_a_near_copy_is_seen_only_across_a_border():
+    gram = np.eye(3000, dtype=np.float32)
+    for one, other in ((10, 20), (1020, 1030), (2047, 2048)):
+        gram[one, other] = gram[other, one] = -0.95
+    assert np.flatnonzero(reads_needed.across(gram, np.array([0, 1024, 2048, 3000]))).tolist() == [1020, 1030, 2047, 2048]
