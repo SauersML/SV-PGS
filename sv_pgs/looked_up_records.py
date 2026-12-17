@@ -152,8 +152,8 @@ def _stretches(place: F64Array, signal: F64Array, own: _Stretch, tolerance: floa
 @compiled(_nrt=False, error_model="numpy", fastmath={"reassoc", "contract"})
 def _add_products(work, own, columns, stop, full, out, row, start):
     """out[row, start + e] += sum_i work[own, i] columns[e, i] for e below ``stop``, ``_ROWS`` columns at a time. Here and below arrays are
-    indexed whole: a view of a row is counted by Numba, which takes longer than the row's own sum. And what is called for every few records
-    counts no references at all (``_nrt``): all threads would write to the counters of the arrays they share."""
+    indexed whole and nothing that is called for every few records counts references (``_nrt``): Numba would count each view of a row, in counters
+    that all threads share."""
     for first in range(0, stop, _ROWS):
         q = r = s = t = u = v = w = x = 0.0
         for i in range(full):
