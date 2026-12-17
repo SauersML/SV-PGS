@@ -3,8 +3,8 @@
 *The fits are running. The questions, what is expected and how it will be judged were written down before the first one.*
 
 **A first run doesn't count.** It was made at 125a8730, where a fit first learned one variance for all effects and went on from there. Of its first 165 fits 33 stayed at that one variance, all of them in the traits 1, 5
-and 13, and 50 converged. With true SVs trait 1 fell from an r2 of 0.51 to 0.15. They were left out for the refused first step in their logs, before any gain was computed. All fits are made again at b69653a6,
-which doesn't have that stage.
+and 13, and 50 converged. With true SVs trait 1 fell from an r2 of 0.51, published in [`sv_gain`](../sv_gain/README.md), to 0.15. The whole run was dropped for this, after a comparison with the published r2 and before any gain was computed.
+All fits are made again at b69653a6, which doesn't have that stage.
 
 **Question.** [`docs/when_svs_help.md`](../../../docs/when_svs_help.md) says when a structural variant (SV, 50 bp or more) can be found at all: people in training times the share of the trait's variance that it explains should be
 about 30. That rule takes the SV's genotypes as true and says nothing about its neighbours, about who takes part or about yes/no traits. Four things are asked here:
@@ -80,7 +80,15 @@ threshold. The rule should then hold with these people in place of all:
 |---|---|---|---|---|---|
 | count as so many people with a measured trait | 6,400 | 3,400 | 1,200 | 720 | 420 |
 
-The gains that follow from this for these traits are calculated before their fits are made and will stand here.
+The gain per share that follows from this for these 18 traits, calculated before any of their fits was made. The first column is the same traits measured:
+
+| Cases among 10,000 | measured | 5,000 | 1,000 | 200 |
+|---|---|---|---|---|
+| with the true prior | 0.44 | 0.43 | 0.41 | 0.35 |
+| with one learned density | 0.42 | 0.39 | 0.34 | 0.21 |
+| r2 without SVs, true prior | 0.62 | 0.56 | 0.46 | 0.28 |
+
+So 200 cases should still give four fifths of what SVs add to a measured trait if the prior is right, and half of it with one density.
 
 With the true prior I expect the fits to agree with this. With a learned one I expect them to stay below it: fits of yes/no traits find only 0.3 to 0.8 of the genetic variance ([`binary`](../binary/README.md)), so
 they shrink every effect too much. How far below is the price of that fault for SVs.
