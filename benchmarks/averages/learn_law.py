@@ -1,6 +1,6 @@
 """A law of the effects learned from samples of them, with no bound: steps along the exact log evidence's slope.
 
-    python -m benchmarks.averages.learn_law COHORT OUT TRAIT... [--starts few many main] [--take 1] [--rounds 60] [--sweeps 40]
+    python -m benchmarks.averages.learn_law COHORT OUT TRAIT... [--starts few many wide] [--take 1] [--rounds 60] [--sweeps 40]
 
     python -m benchmarks.averages.learn_law COHORT OUT TRAIT... --widths 4.2 3 --total -12.58
 
@@ -29,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
+from benchmarks.averages.law_slopes import placed
 from benchmarks.law_test import NAMES, STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.compiled import compiled
@@ -173,7 +174,7 @@ def widths(matrix: np.ndarray, linear: np.ndarray, base: np.ndarray, columns: in
 
 def start(name: str, mean: float, columns: int) -> np.ndarray:
     """``mean``: an effect's expected variance per standard deviation."""
-    chance, width = {"few": (0.003, 1.0), "many": (0.2, 1.0), "main": (0.95, 4.2)}[name]
+    chance, width = {"few": (0.003, 1.0), "many": (0.2, 1.0), "wide": (0.95, 4.2)}[name]
     first = np.array([np.log(chance / (1.0 - chance)), np.log(mean / chance) - 0.5 * width**2, np.log(width), np.log(0.05 * mean)])
     return np.concatenate([first, np.zeros(2 * columns)])
 
@@ -274,13 +275,13 @@ def learn(products: Products, columns: np.ndarray, name: str, rounds: int, sweep
     return {"numbers": np.mean(late, axis=0), "covariance": np.linalg.inv(np.mean(exact, axis=0) + np.diag(prior)), "widths": spread, "way": way, "seconds": round(time.perf_counter() - began, 1)}
 
 
-def along_widths(products: Products, total: float, widths: list[float], rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int) -> list[dict]:
-    """The exact log evidence's slope in the log width of a log-normal in which every record acts, its expected variance e^``total`` per standard deviation held, at each of ``widths`` in this order:
+def along_widths(products: Products, total: float, offset: np.ndarray, widths: list[float], rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int) -> list[dict]:
+    """The exact log evidence's slope in the log width of a log-normal in which every record acts, its expected variance e^(``total`` + ``offset``) per standard deviation held, at each of ``widths`` in this order:
     [rounds, stretches], after a fifth of the rounds. And the effects' means there, and the noise."""
     count = len(products.gram)
     effect, noise, found = np.zeros(count), products.square / products.people, []
     for at, width in enumerate(widths):
-        law, slopes, total_means = (np.full(count, 1.0 - 1e-12), np.full(count, total - 0.5 * width**2), width, np.full(count, -60.0)), [], np.zeros(count)
+        law, slopes, total_means = (np.full(count, 1.0 - 1e-12), total - 0.5 * width**2 + offset, width, np.full(count, -60.0)), [], np.zeros(count)
         for turn in range(rounds):
             parts, means, noise = swept(products, law, effect, noise, 0, sweeps, seed + 1000 * (at * rounds + turn), pool)
             if turn >= rounds // 5:
@@ -355,9 +356,9 @@ def main() -> None:
     parser.add_argument("--rounds", type=int, default=60)
     parser.add_argument("--sweeps", type=int, default=40)
     parser.add_argument("--last", type=int, default=100)
-    parser.add_argument("--starts", nargs="+", default=["few", "many", "main"])
+    parser.add_argument("--starts", nargs="+", default=["few", "many", "wide"])
     parser.add_argument("--widths", type=float, nargs="+", help="learn nothing: the exact log evidence of log-normals of these widths, there and back, the first one's as zero")
-    parser.add_argument("--total", type=float, help="the log of their expected variance per standard deviation")
+    parser.add_argument("--total", type=float, help="their middle plus half the width squared, placed as the package's prior")
     given = parser.parse_args()
     began = time.perf_counter()
     records, scores, spread = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
@@ -371,8 +372,9 @@ def main() -> None:
             people = int(trait.training.sum())
             products = Products.of(gram, scores[name], trait.variance * people, people, 1)
             if given.widths:
+                print("EXPECTED variance in all", round(float(np.exp(given.total + placed(np.sqrt(spread)))[spread > 0.0].sum()), 4), flush=True)
                 for way, ordered in (("there", given.widths), ("back", given.widths[::-1])):
-                    found = along_widths(products, given.total, ordered, given.rounds, given.sweeps, pool, 11 if way == "there" else 13)
+                    found = along_widths(products, given.total, placed(np.sqrt(spread)), ordered, given.rounds, given.sweeps, pool, 11 if way == "there" else 13)
                     evidence = between_widths(found)
                     evidence = evidence - evidence[ordered.index(given.widths[0])]
                     for one, height in zip(found, evidence):
