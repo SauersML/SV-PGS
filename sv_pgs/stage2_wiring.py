@@ -406,10 +406,10 @@ def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array,
         raise MemoryError(f"{people:,} people and {records:,} records need {needed / 1e9:.3f} GB of memory, and {free / 1e9:.3f} GB are free")
 
 
-def _share(budget: ComputeBudget, codes: TrainingCodes) -> int:
+def _share(budget: ComputeBudget, codes: TrainingCodes, records: int) -> int:
     """The bytes for the block source's workspace, and for the fit's dense per-block jobs, which are live together: half each of what the
-    genotypes and the correlations within pieces of them leave. Those are in the host's memory; a card's own copies give way to what a fit needs there."""
-    return (budget.working_bytes - (codes.nbytes + table_bytes(codes.records) if budget.device_kind == "cpu" else 0)) // 2
+    genotypes and the correlations within pieces of ``records`` of them leave. Those are in the host's memory; a card's own copies give way to what a fit needs there."""
+    return (budget.working_bytes - (codes.nbytes + table_bytes(records) if budget.device_kind == "cpu" else 0)) // 2
 
 
 def _stage0(
@@ -525,9 +525,7 @@ def _fit_group(
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]
     codes = TrainingCodes(store, candidates, training_columns)
-    # Beside the genotypes, the block source's workspace and the fit's dense per-block jobs are live together: each gets half.
-    share = _share(budget, codes)
-    stage0 = _stage0(store, codes, covariates, store_targets, units, store_key, _seed(seed, _STAGE0_KEY), budget, share)
+    stage0 = _stage0(store, codes, covariates, store_targets, units, store_key, _seed(seed, _STAGE0_KEY), budget, _share(budget, codes, codes.records))
     statistics = load_statistics(stage0.place)
     if np.asarray(statistics.active_rows).shape[0] == 0:
         return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
@@ -559,6 +557,7 @@ def _fit_group(
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
+    share = _share(budget, codes, member_rows.shape[0])
     source = stage2_source(codes, statistics, budget, share)
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
