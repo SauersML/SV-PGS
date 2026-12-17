@@ -2050,8 +2050,8 @@ def fit_empirical_bayes(
 
     The certificate describes the returned state. A model returned at its best-ELBO state, not where the outer loop ended
     (``restore_best``), has that loop's terms withheld (NaN) and its outer criterion unmet. A fit from the prior whose outer
-    loop makes no certified progress returns its best states too, uncertified (``_ended_fits``); a continuation raises, for
-    its caller to decide (``stage2_wiring``)."""
+    loop makes no certified progress returns its best state too, uncertified (``_ended_fits``); a continuation raises, for
+    its caller to decide (``stage2_wiring``), and so does a group, for its models to be fitted alone."""
     continued = starts is not None
     # The empirical Bayes' passes over the variants run on the Gaussian's device (``scale_mixture_ep.device_scope``).
     device = gaussian.array_module
@@ -2123,17 +2123,18 @@ def fit_empirical_bayes(
         except (FloatingPointError, np.linalg.LinAlgError) as error:
             spent = bool(oracle.allowance_spent.any())
             stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError)) and not continued
-            if (spent or stuck) and all(best is not None for best in oracle.best):
+            # Only where it is one model's fit: a group's are each fitted alone then (its caller), so that none ends for another's failure.
+            if gaussian.model_count == 1 and (spent or stuck) and all(best is not None for best in oracle.best):
                 # Ended by its allowance where the loop then had no certified step, or a fit from the prior with no
                 # certified progress or a failed quadratic (a continuation's caller has the fit it
                 # continued): the best-ELBO states, uncertified.
                 log(
-                    f"mean-field oracle: the outer loop raised{' after an allowance ended it' if spent else ''} ({error}): every model returns its "
+                    f"mean-field oracle: the outer loop raised{' after an allowance ended it' if spent else ''} ({error}): the model returns its "
                     "best-ELBO state, uncertified"
                 )
                 reason = (
                     f"the outer loop raised after an empirical Bayes allowance ended it: {error}" if spent
-                    else f"the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified: {error}"
+                    else f"the outer loop made no certified progress, and the model returns its best-ELBO state, uncertified: {error}"
                 )
                 # Put back here, not by ``restore_best``, which compares ELBOs and the state the loop left can have none.
                 for model, (state, _hyperparameters) in enumerate(oracle.best):
@@ -2179,6 +2180,8 @@ def fit_empirical_bayes(
                 try:
                     others, other_fits = solve(bases, own, noise, None, model_sites)
                 except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
+                    if gaussian.model_count > 1:
+                        raise  # one model's failure would keep the others from their second start: each is fitted alone
                     taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
                     log(f"eb starts: the one from one variance stands alone{failed}")
                     # What it held can be in cycles, and the annotated stage needs the room.

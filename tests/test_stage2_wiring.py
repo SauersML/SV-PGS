@@ -647,7 +647,7 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
     assert not any(what == "built" and band is group_band for what, band in events[1:])
     for model in range(2):
         reasons = [reason for reason in fitted.certificate.refusals if reason.startswith(f"model {model}: ")]
-        assert any("joint fit of models 0, 1 had no certified start, so each was fitted on its own" in reason for reason in reasons)
+        assert any("joint fit of models 0, 1 failed, so each was fitted on its own" in reason for reason in reasons)
         assert any("fitted on the sample route" in reason for reason in reasons) == (refused == "every")
         assert fitted.scoring[model].store_rows.shape[0] > 0
 
@@ -674,7 +674,7 @@ def test_a_model_with_no_fit_on_any_route_costs_the_group_no_other(tmp_path: Pat
     assert [scoring.store_rows.shape[0] > 0 for scoring in fitted.scoring] == [True, False]
     assert not fitted.certificate.outer_criterion_met[1]
     reasons = [reason for reason in fitted.certificate.refusals if reason.startswith("model 1: ")]
-    assert any("joint fit of models 0, 1 had no certified start" in reason for reason in reasons)
+    assert any("joint fit of models 0, 1 failed" in reason for reason in reasons)
     assert any("alone on the sample route it had no certified start" in reason for reason in reasons)
     first, second = failures(fitted.certificate.refusals, 2)
     assert not first and "a starting point has no certified fixed point (stub)" in second
@@ -912,3 +912,31 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
     else:
         (reason,) = named
         assert reason.endswith(f"the stage {('without', 'with')[gives_up]} annotations on {stages[0][1]} nodes ended uncertified: it stood still")
+
+
+@pytest.mark.parametrize("failing", ["search", "refit"])
+def test_a_failure_in_a_group_ends_no_other_models_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
+    """Where the group's search for its priors raises, or its refit on moved lattices, each model gets the fit it has alone."""
+    store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
+    targets, rows = model_targets[:, [0, 2]], training[:, [0, 2]]
+    pin_route(monkeypatch, "samples")
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda prior, *arguments: scale_mixture_ep.LatticeCheck(float(failing == "refit" and prior.grid_size < 80), 0.0, 0.0, 0.5))
+    learn, groups = full_data_fit._timed_hyperparameters, []
+
+    def raising(priors, starts, oracle, *arguments):
+        if len(priors) > 1:
+            groups.append([prior.grid_size for prior in priors])
+            if failing == "search" or min(groups[-1]) >= 80:
+                assert all(point is not None for point in oracle(list(starts)))
+                raise np.linalg.LinAlgError("the test's quadratic failed")
+        return learn(priors, starts, oracle, *arguments)
+
+    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", raising)
+    together = _fit(store, covariate, targets, rows, tmp_path / "together", 5)
+    assert groups
+    for model in range(2):
+        assert any("failed, so each was fitted on its own" in reason for reason in together.certificate.refusals)
+        alone = _fit(store, covariate, targets[:, [model]], rows[:, [model]], tmp_path / f"alone{model}", 5)
+        found, expected = together.scoring[model].coefficients, alone.scoring[0].coefficients
+        np.testing.assert_allclose(found, expected, rtol=0.0, atol=1e-5 * np.std(expected))  # up to the last digits, as above
+        assert together.certificate.outer_criterion_met[model] == alone.certificate.outer_criterion_met[0]
