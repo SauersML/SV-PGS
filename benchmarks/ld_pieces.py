@@ -1,6 +1,6 @@
 """Where can the genome be cut, and what does a cut cost? The rows of ``results/ld_pieces``.
 
-    uv run python -m benchmarks.ld_pieces COHORT GROUP [--people N] [--first RECORD] [--records M] [--widths W ...]
+    uv run python -m benchmarks.ld_pieces COHORT GROUP [--people N] [--first RECORD] [--records M] [--widths W ...] [--only-cuts]
 
 COHORT is a folder of ``benchmarks.simulate`` (codes.npy) or of ``benchmarks.prior_study.cohort`` (observed_truth.npy), GROUP one of
 ``mixed``, ``EUR`` and ``AFR``. M neighbouring records are cut in three ways at each mean width w, all with M w stored pairs:
@@ -12,7 +12,8 @@ COHORT is a folder of ``benchmarks.simulate`` (codes.npy) or of ``benchmarks.pri
 
 and ``capped``, the engine's own rule: the least sum of C(k) with no piece wider than w (up to M w pairs).
 
-A row holds the share of the LD that lies between pieces and beyond neighbouring pieces; for each prior, the products with all the genotypes that
+A row holds the share of the LD that lies between pieces and beyond neighbouring pieces; the strongest correlation of two records across a cut
+(``across``: its median, upper tenth and maximum over the cuts, and the share of the cuts with one above .5, .9 and .97); and, but with ``--only-cuts``, for each prior, the products with all the genotypes that
 conjugate gradients take when each piece's matrix (``alone``), or each piece's with its neighbours' (``linked``), prepares them; and how far the scores
 of the pieces solved alone are from the exact ones, as they are and after 1, 2 and 4 steps of conjugate gradients, beside the bound that one more product gives.
 """
@@ -102,6 +103,14 @@ def cut_costs(excess: np.ndarray) -> np.ndarray:
         change[start + 1 : stop + 1] += part.sum(axis=1, dtype=np.float64)
         change[1:] -= part.sum(axis=0, dtype=np.float64)
     return np.maximum(np.cumsum(change), 0.0)
+
+
+def strongest(excess: np.ndarray, background: float, cuts: np.ndarray) -> dict[str, float]:
+    """The largest |r| between two records on either side of a cut, at most REACH apart, over the cuts."""
+    squares = [float(excess[max(0, cut - REACH) : cut, cut : cut + REACH].max()) + background for cut in cuts[1:-1]]
+    across = np.sqrt(np.clip(squares, 0.0, 1.0))
+    found = {"median": np.median(across), "upper_tenth": np.quantile(across, 0.9), "largest": across.max()}
+    return {name: round(float(value), 3) for name, value in (found | {f"over {limit:g}": np.mean(across > limit) for limit in (0.5, 0.9, 0.97)}).items()}
 
 
 class System:
@@ -200,7 +209,7 @@ def corrected(matrix: System, right: np.ndarray, prepared, kept: tuple[int, ...]
         direction, square = turned + (following / square) * direction, following
 
 
-def study(folder: Path, group: str, people: int | None, first: int, count: int, widths_asked: list[int], seed: int) -> list[dict]:
+def study(folder: Path, group: str, people: int | None, first: int, count: int, widths_asked: list[int], seed: int, only_cuts: bool = False) -> list[dict]:
     begun = time.time()
     rng = np.random.default_rng(seed)
     codes, position, morgans, side, ancestry = read_cohort(folder)
@@ -275,7 +284,7 @@ def study(folder: Path, group: str, people: int | None, first: int, count: int, 
     print("COHORT", json.dumps(common), f"{time.time() - begun:.0f} s", flush=True)
     rights, rows = rng.standard_normal((count, 8)), []
     systems = {}
-    for name, (heritability, share) in PRIORS.items():
+    for name, (heritability, share) in ({} if only_cuts else PRIORS).items():
         prior = np.ones(count)
         prior[rng.choice(count, int(share * count), replace=False)] = 100.0 if share else 1.0
         prior *= heritability / 100_000 / prior.mean()
@@ -304,6 +313,7 @@ def study(folder: Path, group: str, people: int | None, first: int, count: int, 
                 "pairs": round(float(np.sum(widths.astype(float) ** 2)) / count / width, 3), "coupling_pairs": round(2 * float(np.sum(widths[1:].astype(float) * widths[:-1])) / count / width, 3),
                 "price": price, "ld_between": round(1 - inside / total, 4), "ld_beyond_neighbours": round(1 - (inside + beside) / total, 4),
                 "cuts_in_hotspots": round(float(np.mean(rate[cuts[1:-1] - 1] > 5.0)), 3) if widths.size > 1 else None,
+                "across": strongest(excess, background, cuts) if widths.size > 1 else None,
             }
             for name, (system, shift, exact, sizes) in systems.items():
                 alone, linked = Pieces(system, cuts, False), Pieces(system, cuts, True)
@@ -332,8 +342,9 @@ def main() -> None:
     parser.add_argument("--records", type=int, default=32_768)
     parser.add_argument("--widths", type=int, nargs="+", default=list(WIDTHS))
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--only-cuts", action="store_true")
     given = parser.parse_args()
-    study(given.folder, given.group, given.people, given.first, given.records, given.widths, given.seed)
+    study(given.folder, given.group, given.people, given.first, given.records, given.widths, given.seed, given.only_cuts)
 
 
 if __name__ == "__main__":
