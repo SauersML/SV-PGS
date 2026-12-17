@@ -72,6 +72,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('held_out.py', 'STACKING_SPLITS'): ('spec', frozenset({5}), 'five-fold cross-fitting of the stacking weights, as in Hastie, Tibshirani and Friedman, The Elements of Statistical Learning (2009), section 7.10.1'),
     ('host_kernels.py', '_LINE'): ('spec', frozenset({8}), 'bytes in a 64-bit word, and float64 values in a 64-byte cache line'),
     ('host_kernels.py', 'one_processor_free'): ('derived', frozenset({4}), 'the processors from which leaving one free costs at most a quarter of the speed, against a wait of 12 to 20 times beside one busy process; it changes the time alone'),
+    ('host_kernels.py', '_place_blas'): ('spec', frozenset({8, 64}), 'a cpu_set_t is a row of 64-bit words, eight bytes each'),
     ('host_kernels.py', '_block_side'): ('derived', frozenset({1024, 18}), 'bytes per KiB, the unit of sysfs cache sizes; 2^18 bytes, a small second-level cache, where none is listed: it changes the time alone'),
     ('host_kernels.py', '_count_carriers'): ('definitional', frozenset({127, -127}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
     ('host_kernels.py', '_carriers'): ('definitional', frozenset({127, 0x7F7F7F7F7F7F7F7F, 0x8181818181818181}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127; eight of one in a word'),

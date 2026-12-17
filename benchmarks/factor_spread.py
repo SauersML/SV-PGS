@@ -4,7 +4,8 @@
 
 One band of ``BLOCKS`` blocks is factored over and over by ``sv_pgs.band_solve.BandFactor``. Every arm is a process of its own that
 changes one thing about how that happens, and the arms take turns: whatever else the machine does meets all of them. Each arm also
-runs beside one and beside two programs that keep a processor busy, on whichever of ours the system puts them. Beside each
+runs beside one and beside two programs that keep a processor busy, on whichever of ours the system puts them, and beside a second
+process that factors the same band at the same time, as two fits on the same processors would. Beside each
 factor's seconds stand those of its BLAS calls, the processor time, how often a thread waited or was sent off its processor, the
 memory pages that were new, the machine's load and how long a copy of ``COPIED`` bytes took just before.
 """
@@ -34,20 +35,13 @@ BUSY = (0, 1, 2)
 
 class Arm(NamedTuple):
     threads: int = 0
-    """BLAS's threads; 0: as many as the fit gives it, one fewer than there are processors."""
-    loop: bool = True
-    """A parallel loop of Numba's right before the factor, as in a fit."""
-    bound: bool = False
-    """Every thread stays on a processor of its own."""
-    variables: tuple[tuple[str, str], ...] = ()
+    """BLAS's threads; 0: as many as the fit gives it, one fewer than there are processors; -1: one for each."""
+    free: bool = False
+    """The system moves the threads between the processors as it likes, instead of ``blas_on_every_worker`` placing them."""
 
 
-KEPT = (("MALLOC_MMAP_THRESHOLD_", str(1 << 33)), ("MALLOC_TRIM_THRESHOLD_", str(1 << 34)), ("MALLOC_TOP_PAD_", str(1 << 30)))
-ARMS = {
-    "as in a fit": Arm(), "no loop before": Arm(loop=False), "1 thread": Arm(threads=1), "4 threads": Arm(threads=4), "8 threads": Arm(threads=8), "every processor": Arm(threads=-1),
-    "threads bound": Arm(bound=True), "memory kept": Arm(variables=KEPT), "waiting threads sleep at once": Arm(variables=(("OPENBLAS_THREAD_TIMEOUT", "4"),)),
-    "waiting threads never sleep": Arm(variables=(("OPENBLAS_THREAD_TIMEOUT", "30"),)),
-}
+ARMS = {"as in a fit": Arm(), "threads free to move": Arm(free=True), "8 threads": Arm(threads=8), "every processor": Arm(threads=-1)}
+TWIN = "another factor"
 COLUMNS = (
     "arm", "busy", "round", "threads", "processors", "seconds", "seconds_scaling", "seconds_strsm", "seconds_ssyrk", "seconds_spotrf", "slowest_call", "processor_seconds", "system_seconds",
     "queued_seconds", "others_seconds", "waited", "sent_off", "new_pages", "tries", "load", "copy_seconds", "log_determinant", "processor", "commit",
@@ -119,8 +113,7 @@ def serve(arm: Arm) -> None:
     import numba
     from threadpoolctl import threadpool_limits
 
-    from sv_pgs import band_solve
-    from sv_pgs.host_kernels import one_processor_free
+    from sv_pgs import band_solve, host_kernels
 
     @numba.njit(parallel=True)
     def loop(values: np.ndarray) -> float:
@@ -133,26 +126,26 @@ def serve(arm: Arm) -> None:
     band_solve.blas, band_solve.lapack = Timed(band_solve.blas, calls), Timed(band_solve.lapack, calls)
     omega, long, source = np.full(BLOCKS * WIDTH, 0.8), np.ones(20_000_000), np.ones(COPIED // 8)
     target, processors = np.empty_like(source), sorted(os.sched_getaffinity(0))
-    if arm.threads:
-        band_solve.numba = type("Threads", (), {"get_num_threads": staticmethod(lambda: len(processors) if arm.threads < 0 else arm.threads)})
-    with threadpool_limits(1, user_api="blas"), one_processor_free():
-        if arm.loop:
-            loop(long)
-        others = threads()
+    if arm.free:
+        band_solve.blas_on_every_worker = lambda: host_kernels._blas().limit(limits=numba.get_num_threads(), user_api="blas")
+    with threadpool_limits(1, user_api="blas"), host_kernels.one_processor_free():
+        given = numba.get_num_threads()
+        wanted = {0: given, -1: len(processors)}.get(arm.threads, arm.threads)
         for _line in sys.stdin:
             began = time.perf_counter()
             target[:] = source
             copied = time.perf_counter() - began
-            if arm.loop:
-                loop(long)
+            loop(long)
+            numba.set_num_threads(wanted)
             calls.clear()
             queued, busy, before, began = queued_seconds(), busy_seconds(processors), resource.getrusage(resource.RUSAGE_SELF), time.perf_counter()
             factor = band_solve.BandFactor(band, omega + 0.2, omega)
             seconds, after, busy, queued = time.perf_counter() - began, resource.getrusage(resource.RUSAGE_SELF), busy_seconds(processors) - busy, queued_seconds() - queued
+            numba.set_num_threads(given)
             own = after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime
             found = {name: sum(spent for call, spent in calls if call == name) for name in ("strsm", "ssyrk", "spotrf")}
             print(json.dumps({
-                "threads": band_solve.numba.get_num_threads(), "processors": len(processors), "seconds": seconds, "seconds_scaling": seconds - sum(found.values()),
+                "threads": wanted, "processors": len(processors), "seconds": seconds, "seconds_scaling": seconds - sum(found.values()),
                 **{f"seconds_{name}": spent for name, spent in found.items()}, "slowest_call": "{} {:.3f}".format(*max(calls, key=lambda call: call[1])),
                 "processor_seconds": after.ru_utime - before.ru_utime, "system_seconds": after.ru_stime - before.ru_stime, "queued_seconds": queued,
                 "others_seconds": busy - own, "tries": sum(name == "spotrf" for name, _spent in calls) / BLOCKS, "waited": after.ru_nvcsw - before.ru_nvcsw,
@@ -160,12 +153,6 @@ def serve(arm: Arm) -> None:
                 "log_determinant": 2.0 * float(sum(np.log(np.diag(lower).astype(np.float64)).sum() for lower in factor._lower)),
             }), flush=True)
             del factor
-            if arm.bound:
-                # This thread works in both pools. The threads that came with the first factor are BLAS's, those before it Numba's.
-                for pool in (others - {os.getpid()}, threads() - others):
-                    for place, thread in enumerate(sorted(pool)):
-                        os.sched_setaffinity(thread, {processors[1 + place % (len(processors) - 1)]})
-                os.sched_setaffinity(os.getpid(), {processors[0]})
 
 
 def main() -> None:
@@ -182,30 +169,31 @@ def main() -> None:
         return
     began, same = time.monotonic(), {"processor": processor(), "commit": git("rev-parse", "HEAD")}
     environment = {**os.environ, "OPENBLAS_NUM_THREADS": "1", "NUMBA_NUM_THREADS": str(len(os.sched_getaffinity(0)))}
-    workers = {name: subprocess.Popen([sys.executable, "-m", "benchmarks.factor_spread", "--arm", name], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=REPOSITORY,
-                                      env=environment | dict(arm.variables)) for name, arm in ARMS.items()}
+    workers, twins = ({name: subprocess.Popen([sys.executable, "-m", "benchmarks.factor_spread", "--arm", name], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                              cwd=REPOSITORY, env=environment) for name in ARMS} for _both in range(2))
     others = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _number in range(max(BUSY))]
     for other in others:
         other.send_signal(signal.SIGSTOP)
     print(table_text(COLUMNS, []), end="", flush=True)
-    order = [(name, busy) for busy in BUSY for name in ARMS]
+    order = [(name, busy) for busy in (*BUSY, TWIN) for name in ARMS]
     for number in range(given.rounds):
         if time.monotonic() - began > 60.0 * given.minutes:
             break
         for name, busy in order[:: -1 if number % 2 else 1]:
-            worker = workers[name]
-            for other in others[:busy]:
+            asked, beside = [workers[name], *([twins[name]] if busy == TWIN else [])], others[: 0 if busy == TWIN else busy]
+            for other in beside:
                 other.send_signal(signal.SIGCONT)
-            worker.stdin.write("next\n")
-            worker.stdin.flush()
-            row = {"arm": name, "busy": busy, "round": number, **json.loads(worker.stdout.readline()), **same}
-            for other in others[:busy]:
+            for worker in asked:
+                worker.stdin.write("next\n")
+                worker.stdin.flush()
+            rows = [{"arm": name, "busy": busy, "round": number, **json.loads(worker.stdout.readline()), **same} for worker in asked]
+            for other in beside:
                 other.send_signal(signal.SIGSTOP)
-            print(table_text(COLUMNS, [row]).splitlines()[1], flush=True)
+            print(table_text(COLUMNS, rows).split("\n", 1)[1], end="", flush=True)
     for other in others:
         other.kill()
         other.wait()
-    for worker in workers.values():
+    for worker in (*workers.values(), *twins.values()):
         worker.stdin.close()
         worker.wait()
 
