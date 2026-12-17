@@ -98,8 +98,12 @@ def test_the_average_over_the_variance_is_the_exact_one_of_normal_means(count: i
     exact = float(weights @ fine / weights.sum())
     spread = float(np.sqrt(weights @ np.square(fine - exact) / weights.sum()))
     assert sum(np.exp(mass - total) / (1.0 + np.exp(-answer(at)[1])) for at, mass in masses.items()) == pytest.approx(exact, abs=0.5 * spread)
-    # What two priors are weighed by. Half a nat is what the grid's spacing leaves where the evidence is narrower than it.
-    assert total == pytest.approx(float(np.log(weights.sum()) + evidence(fine).max()), abs=0.5)
+    # What two priors are weighed by. A solved variance's evidence counts for all of the prior it stands for, a step wide in the log odds, so where the
+    # evidence is narrower than a step the sum is above the integral by their ratio, a normal density's of the same spread. That's common to the
+    # priors compared, but for how much narrower one's evidence is than the other's.
+    narrow = float(np.sqrt(weights @ np.square(log_odds - weights @ log_odds / weights.sum()) / weights.sum()))
+    excess = max(0.0, float(np.log(step / (np.sqrt(2.0 * np.pi) * narrow))))
+    assert -0.5 <= total - float(np.log(weights.sum()) + evidence(fine).max()) <= excess + 0.5
     assert len(asked) <= 20
 
 
@@ -124,6 +128,9 @@ class _Stub:
 
     def binary_component(self, _model):
         return None
+
+    def block_gain(self, _model):
+        return 0.0
 
     def _cold_state(self, _model):
         self.mean, self.residual = self.start.copy(), [-self.start[:, 0]]
@@ -158,7 +165,7 @@ def test_the_average_over_the_variance_takes_every_mode_at_every_variance() -> N
     modes = [1, 0, 2]
     own = np.exp([_Stub.evidence(mode, 0.0) for mode in modes])
     held = [
-        _Component(np.eye(3)[:, mode], -np.eye(3)[:, mode], (np.zeros(3), np.ones(3)), np.array([_Stub.evidence(mode, 0.0)]), None, 0.0, 0.0, 1.0, 1.0)
+        _Component(np.eye(3)[:, mode], -np.eye(3)[:, mode], (np.zeros(3), np.ones(3)), np.array([_Stub.evidence(mode, 0.0)]), None, 0.0, 0.0, 1.0, 1.0, 0.0)
         for mode in modes
     ]
     plain = _mixed([held], [own / own.sum()], [[None] * 3], np.ones(1), np.zeros(1, dtype=np.int64), (), np.ones(1, dtype=bool))
@@ -180,6 +187,23 @@ def test_the_average_over_the_variance_takes_every_mode_at_every_variance() -> N
     # Variances below the tolerance aren't solved for the other modes, and the least components go while they hold it together.
     assert 1.0 - kept / whole <= len(places) * 0.5 / 64
     np.testing.assert_allclose(averaged.mean[:, 0], sum(weight * point.mean for weight, point in zip(averaged.weights[:, 0], averaged.points[0])), rtol=1e-12)
+
+
+def test_scores_that_cancel_say_that_the_data_leave_them_open(monkeypatch) -> None:
+    """Two components of nearly the same evidence: with opposite scores they lie further from their average than that is from nothing, with scores of
+    one sign they don't."""
+    _Stub.given = None
+
+    def component(size: float) -> _Component:
+        return _Component(size * np.ones(3), -size * np.ones(3), (np.zeros(3), np.ones(3)), np.zeros(1), None, 0.0, 0.0, 1.0, 1.0, 0.0)
+
+    for other, noted in ((-0.9, True), (0.5, False)):
+        parts = [component(1.0), component(other)]
+        monkeypatch.setattr(full_data_fit, "_over_variances", lambda *_arguments, parts=parts: ([(0.0, 0.0, parts[0]), (-0.1, 0.5, parts[1])], []))
+        plain = _mixed([parts[:1]], [np.ones(1)], [[None]], np.ones(1), np.zeros(1, dtype=np.int64), (), np.ones(1, dtype=bool))
+        averaged = _average_priors(_Stub(), None, 13, plain, [0], [_Peak("fitted", [SimpleNamespace(coefficients=np.zeros(1))], plain.points, [None])])
+        assert averaged.counts[0] == 2
+        assert any(note.startswith(f"model 0: {SIZE_OPEN}") for note in averaged.refusals) == noted
 
 
 def _yes_no_traits(tmp_path: Path):
@@ -210,6 +234,35 @@ def _yes_no_traits(tmp_path: Path):
         return _FullDataMeanField(gaussian, statistics, given, DRAWS, 1 << 22, 13, np.ones(len(columns)), sites=chosen)
 
     return oracle, statistics, prior
+
+
+def test_the_block_gain_is_the_dense_one_of_every_block(tmp_path: Path) -> None:
+    """Against the scaled posterior precision from the training rows' projected columns, weighted by the sites, which the gain leaves out. A smaller
+    working memory takes the blocks in pieces and gains less."""
+    oracle_of, statistics, prior = _yes_no_traits(tmp_path)
+    oracle = oracle_of([0, 1])
+    starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
+    assert all(point is not None for point in oracle(starts))
+    group = oracle.ties.group
+    for model in range(2):
+        columns = oracle._image(np.eye(prior.variant_count), model)
+        squares = np.sum(np.square(columns), axis=0)
+        share = np.sqrt(np.minimum(oracle.variance[:, model] * squares, 1.0) / squares)
+        joint = share[:, None] * (columns.T @ columns) * share
+        np.fill_diagonal(joint, 1.0)
+        block = np.searchsorted(statistics.ld.block_boundaries, group, side="right")
+        dense = sum(-0.5 * np.linalg.slogdet(joint[np.ix_(block == one, block == one)])[1] for one in np.unique(block))
+        found = oracle.block_gain(model)
+        assert found == pytest.approx(dense, rel=0.1)
+        assert found <= -0.5 * np.linalg.slogdet(joint)[1] * 1.1
+        whole, oracle.working_bytes = oracle.working_bytes, 3 * 8 * 16**2
+        assert 0.0 < oracle.block_gain(model) < found
+        oracle.working_bytes = whole
+
+
+def main_scores(oracle: _FullDataMeanField, mixture) -> np.ndarray:
+    """The components' scores on the training rows, each weighted by the root of its site, people x components."""
+    return oracle._image(np.column_stack([point.mean for point in mixture.points[0]]), 0)
 
 
 def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path: Path) -> None:
@@ -250,8 +303,11 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
     # What the last one, the weak trait, had before and has now.
     assert np.std(alone.mean[:, 0]) > 100.0 * np.std(modes.mean[:, 0])
     assert len({id(given[0][0]) for given in alone.priors if given[0] is not None}) == 2, "both priors have a part"
-    # The scores of a trait nothing predicts lie about nothing, further from their average than that is from it.
-    assert any(note.startswith(f"model 0: {SIZE_OPEN}") for note in alone.refusals)
+    # Its components' scores agree better than that: the note is for those that don't.
+    scores = main_scores(oracle_of([1]), alone)
+    centre = scores @ alone.weights[:, 0]
+    assert alone.weights[:, 0] @ np.sum(np.square(scores - centre[:, None]), axis=0) < centre @ centre
+    assert not any(SIZE_OPEN in note for note in alone.refusals)
 
     law = _law_priors(prior, fitted[1].coefficients, [given[0] for given in alone.priors])
     for index, given in enumerate(row[0] for row in alone.priors):
