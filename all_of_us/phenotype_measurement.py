@@ -15,8 +15,8 @@ Occasion j of person i is a positive reading y_ij in the trait's canonical unit,
   which every share e^u / (1 + e^u) of the two is as likely as another, and the targets are averaged over its posterior (``_averaged``), for
   every trait alike: with many repeated readings that is the fit at its maximum, with none the prior speaks.
 - pi is the lattice form of the noise's continuous mixing density g over t = log s: log g is
-  a smooth function of t whose third-difference roughness is penalized with a learned weight, on the
-  engine's own one-class prior (``scale_mixture``). A gross error (a typo, a unit confusion) is
+  a smooth function of t whose third-difference roughness is penalized with a learned weight
+  (``noise_lattice``). A gross error (a typo, a unit confusion) is
   downweighted by the density, not cut at a hand-set range.
 
 The lattice starts where the readings' rounding ends. Recorded values are rounded to a resolution delta (the smallest
@@ -44,8 +44,8 @@ Inference is exact in T_i, which is one-dimensional: EM over the complete data
   1998), and u and the density's coefficients together by Newton on the exact penalized marginal likelihood, whose curvature is the
   observed information by Louis' identity, damped until it rises. A trial point whose E-step does not exist is rejected, never
   approximated.
-- The penalty weight maximizes the Laplace evidence of the exact marginal likelihood (the engine's B + S
-  form: the penalty's log pseudo-determinant, the null space profiled), whose curvature is the sum of the persons' own scores' products
+- The penalty weight maximizes the Laplace evidence of the exact marginal likelihood (with the penalty's log
+  pseudo-determinant, the null space profiled), whose curvature is the sum of the persons' own scores' products
   (``laplace_evidence``). At the upper end of its resolvable range it moves to infinity exactly, which the
   evidence tends to; towards 0 the evidence falls without end. A climb ends where Newton's step has less than FIT_TOLERANCE left and the
   evidence has settled to it (``_Model.converge``), so a weight without a value is only one that can't be evaluated at all.
@@ -69,21 +69,18 @@ from scipy.special import digamma, polygamma
 from scipy.stats import chi2
 from threadpoolctl import threadpool_limits
 
+from all_of_us.noise_lattice import (
+    ROUGHNESS_ORDER,
+    NoiseDensity,
+    NoiseLattice,
+    halved_lattice,
+    noise_lattice,
+    relattice,
+    spacing_bound,
+)
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
-from sv_pgs.scale_mixture import (
-    ROUGHNESS_ORDER,
-    MixtureHyperparameters,
-    ScaleMixturePrior,
-    SmoothingBlock,
-    _log_sum_exp,
-    class_log_density,
-    halved_lattice,
-    relattice,
-    scale_mixture_prior,
-    spacing_bound,
-)
 
 # One posterior standard deviation of the parameters, in nats (module docstring).
 EVIDENCE_TOLERANCE = 0.5
@@ -176,8 +173,8 @@ class OccasionModelFit:
     exponent: float
     fixed_effects: F64Array
     level_variance: float
-    prior: ScaleMixturePrior
-    hyperparameters: MixtureHyperparameters
+    lattice: NoiseLattice
+    density: NoiseDensity
     level_mean: F64Array
     level_posterior_variance: F64Array
     # The readings' errors' posterior mean square. The fitted density's own second moment is no measure of it: past the
@@ -235,6 +232,14 @@ class _NoiseTables(NamedTuple):
     strips: F64Array  # 0, then strip half-widths b, each twice the last
     squares: F64Array  # e^2 at the points
     envelopes: F64Array  # log sum_k pi_k e^(b^2 / (2 s_k)) N(e; 0, s_k), falling and convex in e^2: strips x points
+
+
+def _log_sum_exp(values: F64Array, axis: int) -> F64Array:
+    """log sum exp over ``axis``, shifted by the largest term; -inf where every term is."""
+    largest = np.max(values, axis=axis, keepdims=True)
+    shift = np.where(np.isfinite(largest), largest, 0.0)
+    with np.errstate(divide="ignore"):
+        return np.squeeze(np.log(np.sum(np.exp(values - shift), axis=axis, keepdims=True)) + shift, axis=axis)
 
 
 def _component_tables(
@@ -782,25 +787,22 @@ def level_posterior(
 # ------------------------------------------------------------------ the density's M-step and evidence
 
 
-def _penalty_matrix(prior: ScaleMixturePrior, log_smoothing: F64Array) -> F64Array:
-    penalty = np.zeros((prior.coefficient_size, prior.coefficient_size))
-    for block, log_weight in zip(prior.smoothing_blocks, log_smoothing, strict=True):
-        if np.isfinite(log_weight):
-            penalty[np.ix_(block.coordinates, block.coordinates)] += np.exp(log_weight) * block.matrix
+def _penalty_matrix(lattice: NoiseLattice, log_weight: float) -> F64Array:
+    penalty = np.zeros((lattice.coefficient_size, lattice.coefficient_size))
+    if np.isfinite(log_weight):
+        penalty[np.ix_(lattice.penalized, lattice.penalized)] = np.exp(log_weight) * (lattice.roughness.T @ lattice.roughness)
     return penalty
 
 
-def _allowed(prior: ScaleMixturePrior, log_smoothing: F64Array) -> F64Array:
-    """A basis of the coefficients the weights allow: the penalty's null space where a weight is infinite."""
-    if np.all(log_smoothing < np.inf):
-        return np.eye(prior.coefficient_size)
-    return prior.null_basis
+def _allowed(lattice: NoiseLattice, log_weight: float) -> F64Array:
+    """A basis of the coefficients the weight allows: the penalty's null space where it is infinite."""
+    return np.eye(lattice.coefficient_size) if log_weight < np.inf else lattice.null_basis
 
 
 def laplace_evidence(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, log_likelihood: float, information: F64Array
+    lattice: NoiseLattice, log_weight: float, coefficients: F64Array, log_likelihood: float, information: F64Array
 ) -> float:
-    """V = l(x) - 1/2 x' S x + 1/2 log|S|_+ - 1/2 log|M' I M + S| + 1/2 log|N' M' I M N| (the engine's B + S form).
+    """V = l(x) - 1/2 x' S x + 1/2 log|S|_+ - 1/2 log|M' I M + S| + 1/2 log|N' M' I M N|.
 
     I is the information in the density's log values, the sum of the persons' own scores' products, and N the profiled null space, the
     first coefficients of a prior with a diagonal S (``_separated``). At an infinite weight x lies in the null space, every direction of
@@ -811,12 +813,12 @@ def laplace_evidence(
     The two determinants' ratio is that of the penalized block's Schur complement: V integrates over the penalized coefficients, at the
     best null-space ones for each. With R a root of M' I M whose columns are taken off the span of the null space's, it is
     prod (1 + sigma^2)^(-1/2) over the singular values sigma of R S^(-1/2), which rounding can't turn negative however few the people or
-    small the weight. V is not corrected toward the exact integral (the engine's Tierney-Kadane certification is not applied).
+    small the weight. V is not corrected toward the exact integral.
     """
-    if not np.all(np.isfinite(log_smoothing)):
+    if not np.isfinite(log_weight):
         return log_likelihood
-    mapping, free = prior.coefficient_map[: prior.grid_size], prior.null_basis.shape[1]
-    penalty = _penalty_matrix(prior, log_smoothing)
+    mapping, free = lattice.coefficient_map, lattice.null_basis.shape[1]
+    penalty = _penalty_matrix(lattice, log_weight)
     values, vectors = np.linalg.eigh(mapping.T @ information @ mapping)
     root = np.sqrt(np.maximum(values, 0.0))[:, None] * vectors.T
     spanned = scipy.linalg.orth(root[:, :free])
@@ -833,17 +835,17 @@ class _State:
     fixed_effects: F64Array
     log_ratio: float
     """u, the log of the level's variance over the noise's geometric mean variance (module docstring)."""
-    prior: ScaleMixturePrior
-    hyperparameters: MixtureHyperparameters
+    lattice: NoiseLattice
+    density: NoiseDensity
 
     @property
     def masses(self) -> F64Array:
-        return np.exp(class_log_density(self.prior, self.hyperparameters.coefficients)[0])
+        return np.exp(self.lattice.log_masses(self.density.coefficients))
 
     @property
     def level_variance(self) -> float:
         with np.errstate(over="ignore"):  # an infinite level variance is refused (``trial``)
-            return float(np.exp(self.log_ratio + self.masses @ self.prior.log_variance_grid))
+            return float(np.exp(self.log_ratio + self.masses @ self.lattice.log_variance_grid))
 
 
 def _log_share_prior(log_ratio: float) -> float:
@@ -851,35 +853,20 @@ def _log_share_prior(log_ratio: float) -> float:
     return float(log_ratio - 2.0 * np.logaddexp(0.0, log_ratio))
 
 
-def _density_prior(nodes: F64Array, top: float, occasion_count: int) -> ScaleMixturePrior:
-    """The noise density's lattice as the engine's one-class prior; every node is a kernel node (no mass below
-    the resolution variance, the first node)."""
-    return scale_mixture_prior(
-        class_index=np.zeros(occasion_count, dtype=np.int64),
-        log_variance_offset=np.zeros(occasion_count),
-        annotation_design=np.zeros((occasion_count, 0)),
-        annotation_groups=(),
-        nodes=nodes,
-        floor=float(nodes[0]),
-        top=float(np.clip(top, nodes[0], nodes[-1])),
-    )
-
-
-def _separated(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> tuple[ScaleMixturePrior, MixtureHyperparameters]:
+def _separated(lattice: NoiseLattice, density: NoiseDensity) -> tuple[NoiseLattice, NoiseDensity]:
     """The same model with the roughness penalty's null space on the first coefficients and a diagonal penalty on the rest.
 
     In mixed coordinates the rounding of x' S x falls on the null space, where a narrow log-normal density has large
     coefficients.
     """
-    (block,), null = prior.smoothing_blocks, prior.null_basis
-    _left, singular, rows = np.linalg.svd(block.factor, full_matrices=False)
+    null = lattice.null_basis
+    _left, singular, rows = np.linalg.svd(lattice.roughness, full_matrices=False)
     basis, free = np.hstack([null, rows.T]), null.shape[1]
-    diagonal = SmoothingBlock(block.name, np.arange(free, basis.shape[1]), np.diag(singular))
-    separated = replace(prior, coefficient_map=prior.coefficient_map @ basis, null_basis=np.eye(basis.shape[1], free), smoothing_blocks=(diagonal,))
-    return separated, MixtureHyperparameters(basis.T @ hyperparameters.coefficients, hyperparameters.log_smoothing)
+    separated = NoiseLattice(lattice.log_variance_grid, lattice.coefficient_map @ basis, np.arange(free, basis.shape[1]), np.diag(singular), np.eye(basis.shape[1], free))
+    return separated, NoiseDensity(basis.T @ density.coefficients, density.log_weight)
 
 
-def _moment_hyperparameters(prior: ScaleMixturePrior, squared_errors: F64Array, spacing: float) -> MixtureHyperparameters:
+def _moment_density(lattice: NoiseLattice, squared_errors: F64Array, spacing: float) -> NoiseDensity:
     """A start density in the roughness penalty's null space (a normal log-density in t = log s) matching the
     moments of log e^2 over the readings' squared errors e^2 at the start.
 
@@ -888,14 +875,13 @@ def _moment_hyperparameters(prior: ScaleMixturePrior, squared_errors: F64Array, 
     at that floor (the lattice's first node), and sigma is at least the lattice spacing, the narrowest density the
     lattice resolves. The start sets only the EM's cost.
     """
-    log_squares = np.log(np.maximum(squared_errors, float(np.exp(prior.log_variance_grid[0]))))
+    log_squares = np.log(np.maximum(squared_errors, float(np.exp(lattice.log_variance_grid[0]))))
     mean = float(np.mean(log_squares)) - float(digamma(0.5) + np.log(2.0))
     variance = max(float(np.var(log_squares)) - float(polygamma(1, 0.5)), spacing * spacing)
-    log_density = -0.5 * np.square(prior.log_variance_grid - mean) / variance
-    mapping = prior.coefficient_map[: prior.grid_size]
-    coefficients = np.linalg.lstsq(mapping, log_density - log_density.mean(), rcond=None)[0]
+    log_density = -0.5 * np.square(lattice.log_variance_grid - mean) / variance
+    coefficients = np.linalg.lstsq(lattice.coefficient_map, log_density - log_density.mean(), rcond=None)[0]
     # The first fit is at an infinite weight, among the densities that this one is of: few parameters, so a short way.
-    return MixtureHyperparameters(coefficients=coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
+    return NoiseDensity(coefficients, np.inf)
 
 
 class _Model:
@@ -921,8 +907,8 @@ class _Model:
 
     def start(self) -> _State:
         """Least-squares fixed effects, an even share, and a moment-matched start density on the lattice from the resolution
-        variance to the largest squared error (past it by its width), with at least the engine's minimum of ROUGHNESS_ORDER + 2
-        nodes (``scale_mixture_prior``). A reading's error is taken about its person's level at that share: of J readings of
+        variance to the largest squared error (past it by its width), with at least ROUGHNESS_ORDER + 2
+        nodes (``noise_lattice``). A reading's error is taken about its person's level at that share: of J readings of
         level and noise variance v each, the level is their mean times J / (J + 1), with variance v / (J + 1). So a single
         reading's error is half its residual, and many readings' errors are their deviations from their mean."""
         occasions, person = self.occasions, self.occasions.person_index
@@ -941,16 +927,16 @@ class _Model:
         extent = max(top + (top - floor), floor + (ROUGHNESS_ORDER + 1) * spacing)
         nodes = np.arange(floor + 0.5 * spacing, extent + spacing, spacing)  # midpoints: halved, they stay above the floor
         _check_lattice(nodes.shape[0], nodes.shape[0])
-        prior = _density_prior(nodes, top, occasions.values.shape[0])
-        return _State(fixed_effects, 0.0, *_separated(prior, _moment_hyperparameters(prior, squares, spacing)))
+        lattice = noise_lattice(nodes)
+        return _State(fixed_effects, 0.0, *_separated(lattice, _moment_density(lattice, squares, spacing)))
 
     def residuals(self, state: _State) -> F64Array:
         return self.transformed - self.occasions.design @ state.fixed_effects
 
     def expectation(self, state: _State, louis: bool, start: LevelGrid | None, growth: float = np.inf) -> LevelPosterior:
         return level_posterior(
-            self.residuals(state), self.first, state.level_variance, class_log_density(state.prior, state.hyperparameters.coefficients)[0],
-            np.exp(state.prior.log_variance_grid), self.relative_tolerance, start, louis, growth,
+            self.residuals(state), self.first, state.level_variance, state.lattice.log_masses(state.density.coefficients),
+            np.exp(state.lattice.log_variance_grid), self.relative_tolerance, start, louis, growth,
         )
 
     def trial(self, state: _State, start: LevelGrid) -> LevelPosterior | None:
@@ -978,7 +964,7 @@ class _Model:
         log tau^2 = u + sum_k pi_k t_k moves with the density, by c = pi (t - mean t) in eta. So the gradient in log tau^2,
         sum_i (E[T_i^2] / tau^2 - 1) / 2, and its curvature (Louis' identity) pass on to eta through c and through c's own
         derivative."""
-        masses, nodes, counts = state.masses, state.prior.log_variance_grid, expectation.counts
+        masses, nodes, counts = state.masses, state.lattice.log_variance_grid, expectation.counts
         moved = masses * (nodes - masses @ nodes)
         level_gradient = 0.5 * (float(np.sum(expectation.level_second_moment)) / state.level_variance - self.occasions.person_count)
         level_curvature, across = expectation.level_information, -expectation.level_covariance
@@ -990,7 +976,7 @@ class _Model:
         )
         return counts - total * masses + level_gradient * moved, curvature, level_gradient, across + level_curvature * moved
 
-    def ascent(self, state: _State, expectation: LevelPosterior, log_smoothing: F64Array, held: bool) -> Callable[[float], tuple[_State, float]]:
+    def ascent(self, state: _State, expectation: LevelPosterior, log_weight: float, held: bool) -> Callable[[float], tuple[_State, float]]:
         """The state one step up from ``state`` in gamma, u and the density's coefficients, by the step's damping, and the gain that a
         quadratic predicts for it.
 
@@ -1000,10 +986,10 @@ class _Model:
         which the objective is convex is climbed by its curvature's size, and the damping is added to every size. Undamped it is Newton's
         step; damped by 1, the curvature of the complete data, it is about EM's, and by more a shorter one, so some damping rises. With
         ``held`` the share stays."""
-        prior, coefficients = state.prior, state.hyperparameters.coefficients
-        allowed = _allowed(prior, log_smoothing)
-        mapping = prior.coefficient_map[: prior.grid_size] @ allowed
-        penalty = allowed.T @ _penalty_matrix(prior, log_smoothing) @ allowed
+        lattice, coefficients = state.lattice, state.density.coefficients
+        allowed = _allowed(lattice, log_weight)
+        mapping = lattice.coefficient_map @ allowed
+        penalty = allowed.T @ _penalty_matrix(lattice, log_weight) @ allowed
         weighted = self.basis * expectation.occasion_precision[:, None]
         score = weighted.T @ self.residuals(state) - self.basis.T @ expectation.occasion_shift
         turned = np.linalg.solve(self.basis.T @ weighted, score)
@@ -1022,7 +1008,7 @@ class _Model:
         if held:
             gradient[0], negative[0, 1:], negative[1:, 0], negative[0, 0] = 0.0, 0.0, 0.0, 1.0
         masses, levels = state.masses, 0.5 * float(np.sum(expectation.level_second_moment)) / state.level_variance
-        moved = mapping.T @ (masses * (prior.log_variance_grid - masses @ prior.log_variance_grid))
+        moved = mapping.T @ (masses * (lattice.log_variance_grid - masses @ lattice.log_variance_grid))
         spread = np.einsum("ki,k,ki->i", mapping, masses, mapping) - np.square(mapping.T @ masses)
         complete = np.append(1.0 if held else levels + 0.5, float(expectation.counts.sum()) * spread + levels * np.square(moved) + np.diag(penalty))
         scale = 1.0 / np.sqrt(np.maximum(complete, np.finfo(np.float64).tiny))
@@ -1033,22 +1019,22 @@ class _Model:
             sizes = np.abs(values) + damping
             inverse = np.divide(1.0, sizes, out=np.zeros_like(sizes), where=sizes > sizes.size * _EPSILON)
             step = scale * (vectors @ (along * inverse))
-            density = MixtureHyperparameters(coefficients + allowed @ step[1:], log_smoothing.copy())
-            reached = _State(state.fixed_effects + fixed_effects, state.log_ratio + float(step[0]), prior, density)
+            density = NoiseDensity(coefficients + allowed @ step[1:], log_weight)
+            reached = _State(state.fixed_effects + fixed_effects, state.log_ratio + float(step[0]), lattice, density)
             return reached, 0.5 * slope + float(np.square(along) @ (inverse - 0.5 * np.abs(values) * np.square(inverse)))
 
         return stepped
 
     @staticmethod
-    def _with_density(state: _State, coefficients: F64Array, log_smoothing: F64Array) -> _State:
-        return replace(state, hyperparameters=MixtureHyperparameters(coefficients, log_smoothing.copy()))
+    def _with_density(state: _State, coefficients: F64Array, log_weight: float) -> _State:
+        return replace(state, density=NoiseDensity(coefficients, log_weight))
 
     def penalized(self, state: _State, expectation: LevelPosterior) -> float:
-        coefficients = state.hyperparameters.coefficients
-        penalty = _penalty_matrix(state.prior, state.hyperparameters.log_smoothing)
+        coefficients = state.density.coefficients
+        penalty = _penalty_matrix(state.lattice, state.density.log_weight)
         return self.log_likelihood(expectation) + _log_share_prior(state.log_ratio) - 0.5 * float(coefficients @ penalty @ coefficients)
 
-    def converge(self, state: _State, log_smoothing: F64Array, held: bool = False) -> tuple[_State, LevelPosterior]:
+    def converge(self, state: _State, log_weight: float, held: bool = False) -> tuple[_State, LevelPosterior]:
         """The penalized maximum at one penalty weight, and with ``held`` at one share; its E-step with Louis' information.
 
         Each iteration goes from one E-step up by ``ascent``, undamped at first. A step that falls is damped sixteen times as much,
@@ -1062,13 +1048,13 @@ class _Model:
         Only there is the lattice refined (``_refined``), and the ascent goes on where it was too coarse: on the way, a density that has
         not reached the readings asks for a far finer one.
         """
-        allowed = _allowed(state.prior, log_smoothing)
-        state = self._with_density(state, allowed @ (allowed.T @ state.hyperparameters.coefficients), log_smoothing)
+        allowed = _allowed(state.lattice, log_weight)
+        state = self._with_density(state, allowed @ (allowed.T @ state.density.coefficients), log_weight)
         expectation = self.begun(state)
         previous, damping, least, again, evidence = np.inf, 0.0, 1.0 / self.occasions.values.shape[0], False, self.evidence(state, expectation)
         while True:
             base = self.penalized(state, expectation)
-            ascent = self.ascent(state, expectation, log_smoothing, held)
+            ascent = self.ascent(state, expectation, log_weight, held)
             newton = ascent(0.0)[1]
             while True:
                 candidate, predicted = ascent(damping)
@@ -1093,14 +1079,14 @@ class _Model:
                 continue
             if settled or (again and increment < FIT_TOLERANCE):
                 refined = self._refined(state, expectation)
-                if refined.prior.grid_size == state.prior.grid_size:
+                if refined.lattice.grid_size == state.lattice.grid_size:
                     return state, expectation
                 state, expectation, previous, damping = refined, self.begun(refined), np.inf, 0.0
                 evidence = self.evidence(state, expectation)
             again = False
 
     def _refined(self, state: _State, expectation: LevelPosterior) -> _State:
-        """Halve the lattice's spacing until its trapezoid in t meets the engine's spacing bound for these
+        """Halve the lattice's spacing until its trapezoid in t meets the spacing bound for these
         occasions, h <= pi^2 / ln(1 + 2 sum_j M_j / Z_j / tol) (``spacing_bound``), taken in logs: an occasion far
         outside the density's mass has a majorant ratio past double precision's range.
 
@@ -1111,30 +1097,30 @@ class _Model:
         residuals = self.residuals(state) - expectation.level_mean[self.occasions.person_index]
         log_densities = np.empty_like(residuals)
         while True:
-            log_masses = class_log_density(state.prior, state.hyperparameters.coefficients)[0]
-            rates = 0.5 * np.exp(-state.prior.log_variance_grid)
+            log_masses = state.lattice.log_masses(state.density.coefficients)
+            rates = 0.5 * np.exp(-state.lattice.log_variance_grid)
             spacing, _squares, table, _shares = _component_tables(
                 log_masses + 0.5 * np.log(rates / np.pi), rates, float(np.max(np.abs(residuals))), 0.25 * self.relative_tolerance * self.occasions.person_count / residuals.size
             )
             launch(_interpolate, residuals, float(np.sqrt(0.5 / rates[0])), 1.0 / spacing, table, log_densities)
             log_ratio_sum = float(_log_sum_exp(table[0, 0] - log_densities, axis=0))
             bound = np.pi**2 / np.logaddexp(0.0, np.log(2.0) + log_ratio_sum - np.log(EVIDENCE_TOLERANCE))
-            nodes = state.prior.log_variance_grid
+            nodes = state.lattice.log_variance_grid
             if nodes[1] - nodes[0] <= bound:
                 return state
             _check_lattice(2 * nodes.shape[0], 2 * nodes.shape[0])
-            state = _State(state.fixed_effects, state.log_ratio, *_separated(*halved_lattice(state.prior, state.hyperparameters)))
+            state = _State(state.fixed_effects, state.log_ratio, *_separated(*halved_lattice(state.lattice, state.density)))
 
     def evidence(self, state: _State, expectation: LevelPosterior) -> float:
         return laplace_evidence(
-            state.prior, state.hyperparameters.log_smoothing, state.hyperparameters.coefficients,
+            state.lattice, state.density.log_weight, state.density.coefficients,
             self.log_likelihood(expectation) + _log_share_prior(state.log_ratio), self.scores(state, expectation),
         )
 
     def scores(self, state: _State, expectation: LevelPosterior) -> F64Array:
         """The sum over the persons of their scores' products in the density's log values: a person's score is their expected counts less
         their occasions times pi, and c times log tau^2's score (``information``)."""
-        masses, nodes = state.masses, state.prior.log_variance_grid
+        masses, nodes = state.masses, state.lattice.log_variance_grid
         parts = np.column_stack([np.eye(masses.size), -masses, masses * (nodes - masses @ nodes)])
         return parts @ expectation.score_products @ parts.T
 
@@ -1144,11 +1130,10 @@ class _Model:
         frozen to half of double precision, so that the infinite weight can stand in for that end. At the lower end
         itself, a direction the data do not identify can put the evidence off by about log(2) / 2, which is within
         EVIDENCE_TOLERANCE."""
-        mapping = state.prior.coefficient_map[: state.prior.grid_size]
+        mapping = state.lattice.coefficient_map
         data = mapping.T @ self.information(state, expectation)[1] @ mapping
-        block = state.prior.smoothing_blocks[0]
         data_norm = max(float(np.max(np.abs(np.linalg.eigvalsh(0.5 * (data + data.T))))), np.finfo(np.float64).tiny)
-        smallest = float(np.min(np.square(np.diag(block.factor))))
+        smallest = float(np.min(np.square(np.diag(state.lattice.roughness))))
         return float(np.log(data.shape[0] * _EPSILON * data_norm / smallest)), float(np.log(data_norm / (_HALF_PRECISION * smallest)))
 
     def fit(self, start: _State) -> tuple[_State, LevelPosterior, float]:
@@ -1164,7 +1149,7 @@ class _Model:
                 nearest = min(fits, key=lambda known: -known if log_weight == np.inf else abs(known - log_weight)) if fits else None
                 origin = start if nearest is None else fits[nearest][0]
                 try:
-                    state, expectation = self.converge(origin, np.array([log_weight]))
+                    state, expectation = self.converge(origin, log_weight)
                 except (MemoryError, FloatingPointError):
                     # Not evaluable within the model's size, or with finite integrals: never approximated, it
                     # counts as the lowest evidence.
@@ -1172,14 +1157,14 @@ class _Model:
                 fits[log_weight] = (state, expectation, self.evidence(state, expectation))
             return fits[log_weight][2]
 
-        initial = float(start.hyperparameters.log_smoothing[0])
+        initial = start.density.log_weight
         at(initial)
         if initial not in fits:
             raise FloatingPointError("the start weight's fit is not evaluable within the model's size")
         lower, upper = self.smoothing_range(*fits[initial][:2])
         bracketed_maximum(at, initial, lower, upper)
         best = max((weight for weight in fits if np.isfinite(weight)), key=lambda weight: fits[weight][2])
-        # The engine also compares V(infinity) with an interior maximum; that needs the global null-space fit (a grid
+        # Comparing V(infinity) with an interior maximum needs the global null-space fit (a grid
         # over the log-normal's location and width, then a polish), which this model does not have.
         return fits[np.inf if best == upper and at(np.inf) > -np.inf else best]
 
@@ -1250,11 +1235,11 @@ def _averaged(model: _Model, state: _State, expectation: LevelPosterior, evidenc
     Where nobody has a second reading the likelihood is flat, and p(u | z) is the prior. Its trapezoid takes steps of its own standard
     deviation at the fit, from its curvature there and at most the prior's, which for a normal or a logistic density leaves an error
     below 1e-8, and goes out until a side's last weight is below SHARE_TOLERANCE of the sum."""
-    person, log_smoothing = model.occasions.person_index, state.hyperparameters.log_smoothing
+    person, log_weight = model.occasions.person_index, state.density.log_weight
     _gradient, curvature, _by_level, across = model.information(state, expectation)
-    mapping = state.prior.coefficient_map[: state.prior.grid_size] @ _allowed(state.prior, log_smoothing)
-    allowed = _allowed(state.prior, log_smoothing)
-    block = mapping.T @ curvature @ mapping + allowed.T @ _penalty_matrix(state.prior, log_smoothing) @ allowed
+    mapping = state.lattice.coefficient_map @ _allowed(state.lattice, log_weight)
+    allowed = _allowed(state.lattice, log_weight)
+    block = mapping.T @ curvature @ mapping + allowed.T @ _penalty_matrix(state.lattice, log_weight) @ allowed
     left = expectation.level_information - float(across @ mapping @ scipy.linalg.pinvh(block) @ mapping.T @ across)
     step = 1.0 / np.sqrt(max(left, 0.0) + 3.0 / np.pi**2)
     points = {0: (state, expectation, model.penalized(state, expectation))}
@@ -1262,7 +1247,7 @@ def _averaged(model: _Model, state: _State, expectation: LevelPosterior, evidenc
         place = side
         while True:
             near = points[place - side][0]
-            moved, reached = model.converge(replace(near, log_ratio=state.log_ratio + place * step), log_smoothing, held=True)
+            moved, reached = model.converge(replace(near, log_ratio=state.log_ratio + place * step), log_weight, held=True)
             points[place] = (moved, reached, model.penalized(moved, reached))
             values = np.array([value for _state, _expectation, value in points.values()])
             weights = np.exp(values - values.max())
@@ -1281,7 +1266,7 @@ def _averaged(model: _Model, state: _State, expectation: LevelPosterior, evidenc
         share.append(at.level_variance / (at.level_variance + errors))
     repeatability = float(weights @ share)
     return OccasionModelFit(
-        exponent=model.exponent, fixed_effects=state.fixed_effects, level_variance=variance, prior=state.prior, hyperparameters=state.hyperparameters,
+        exponent=model.exponent, fixed_effects=state.fixed_effects, level_variance=variance, lattice=state.lattice, density=state.density,
         level_mean=mean, level_posterior_variance=square - np.square(mean), noise_second_moment=noise, log_likelihood=model.log_likelihood(expectation),
         log_evidence=evidence, reliability=reliability, repeatability=repeatability,
         repeatability_deviation=float(np.sqrt(max(float(weights @ np.square(share)) - repeatability**2, 0.0))),
@@ -1291,8 +1276,7 @@ def _averaged(model: _Model, state: _State, expectation: LevelPosterior, evidenc
 def _carried(start: _State, model: _Model) -> _State:
     """Another exponent's fit as this one's start. Both transforms touch the reading at the readings' geometric mean, so
     the fixed effects, the share and the noise density carry over; only the lattice is this exponent's."""
-    fresh = model.start().prior
-    moved = relattice(start.prior, start.hyperparameters, fresh.log_variance_grid, fresh.kernel_floor, fresh.kernel_top)
+    moved = relattice(start.lattice, start.density, model.start().lattice.log_variance_grid)
     return _State(start.fixed_effects, start.log_ratio, *_separated(*moved))
 
 

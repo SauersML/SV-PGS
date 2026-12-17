@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from all_of_us.noise_lattice import NoiseDensity, NoiseLattice
 from all_of_us.phenotype_measurement import LevelPosterior, OccasionModelFit, Occasions, _averaged, _Model, _State
 from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.draw_laws import ProductMixtureDraws
@@ -64,12 +65,11 @@ def fit_at_exponent(occasions: Occasions, exponent: float) -> OccasionModelFit:
 
 
 def level_posterior_at(
-    occasions: Occasions, exponent: float, fixed_effects: NDArray[np.float64], level_variance: float, prior: ScaleMixturePrior,
-    hyperparameters: MixtureHyperparameters,
+    occasions: Occasions, exponent: float, fixed_effects: NDArray[np.float64], level_variance: float, lattice: NoiseLattice, density: NoiseDensity,
 ) -> LevelPosterior:
     """Every person's exact level posterior at given model parameters, learning nothing: the levels of people
-    outside the fit, and the exactness checks. ``prior`` supplies the lattice of ``hyperparameters``."""
-    state = _State(np.asarray(fixed_effects, dtype=np.float64), 0.0, prior, hyperparameters)
+    outside the fit, and the exactness checks. ``density`` lies on ``lattice``."""
+    state = _State(np.asarray(fixed_effects, dtype=np.float64), 0.0, lattice, density)
     state = replace(state, log_ratio=float(np.log(level_variance / state.level_variance)))
     return _Model(occasions, exponent).expectation(state, False, None)
 

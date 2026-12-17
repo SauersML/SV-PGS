@@ -255,6 +255,8 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('related_traits.py', 'seen'): ('derived', frozenset({60}), "halvings of a bracket that begins at 0: they leave 2^-60 of its upper end, less than a double's rounding there (2^-53)"),
     ('related_traits.py', '_sampled'): ('derived', frozenset({700.0}), 'the largest double is e^709.8: past e^700 the chance is under 1e-304, nothing in any sum it enters, and the exponential stays finite'),
     ('annotation_design.py', '_SPLINE_DEGREE'): ('math', frozenset({3}), "the cubic spline: the lowest degree whose integral of f''^2 is finite with f'' continuous, and whose roughness penalty's null space is exactly the linear functions (Wahba 1990, section 1.3)"),
+    ('noise_lattice.py', 'ROUGHNESS_ORDER'): ('spec', frozenset({3}), 'third-difference roughness: its null space is a normal log-density, the proper limit of a large weight'),
+    ('noise_lattice.py', 'halved_lattice'): ('derived', frozenset({0.25}), 'halving midpoint cells of width h keeps the original boundaries: the first child midpoint is t0 - h/4'),
     ('scale_mixture.py', 'ROUGHNESS_ORDER'):('spec', frozenset({3}), 'third-difference roughness: its null space is a normal log-density, the proper lambda = infinity limit'),
     ('tilted_laws.py', '_HELD_ARRAYS_PER_ROW_SET'): ('definitional', frozenset({9}), 'the p x K arrays one held _KernelRows set keeps: its six forms and the three derivatives once formed'),
     ('tilted_laws.py', '_ROW_INTERMEDIATES'): ('derived', frozenset({20}), "byte accounting: the (rows x K) float64 arrays alive at once in a chunk"),
