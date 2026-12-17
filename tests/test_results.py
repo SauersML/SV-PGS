@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import math
+import os
+import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,10 +30,21 @@ def _rows(folder: Path) -> dict[tuple[object, ...], dict[str, object]]:
     return {(row["fits"], row["measure"], row["what"]): row for row in summarize.summary_rows(folder)}
 
 
+def _cells(text: str) -> list[float | str]:
+    """A table's cells, numbers without what rounding makes different on another processor: 2e-16 is 0."""
+    def cell(word: str) -> float | str:
+        try:
+            return round(float(word), 12)
+        except ValueError:
+            return word
+
+    return [cell(word) for word in re.split(r"[\t\n]", text)]
+
+
 def test_every_table_in_the_repository_is_what_the_fits_give() -> None:
     made = summarize.made_files(summarize.REPOSITORY)
     for path, text in made.items():
-        assert path.read_text(encoding="utf-8") == text, f"{path.name} in {path.parent.name}: run python -m benchmarks.summarize"
+        assert _cells(path.read_text(encoding="utf-8")) == _cells(text), f"{path.name} in {path.parent.name}: run python -m benchmarks.summarize"
         if path.name == "summary.tsv":
             assert sum(file.stat().st_size for file in path.parent.iterdir()) <= LARGEST_FOLDER
 
@@ -44,13 +57,12 @@ def test_every_fit_s_commit_can_still_be_fetched() -> None:
         pytest.skip("this checkout has no history")
     tables = [path for name in ("fits.tsv", "repeated.tsv") for path in (summarize.REPOSITORY / "benchmarks" / "results").glob(f"*/{name}")]
     commits = {row["commit"]: path for path in tables for row in summarize.read_table(path, ("commit",)) if row["commit"]}
-    elsewhere = {commit: path for commit, path in commits.items() if git("merge-base", "--is-ancestor", commit, "HEAD").returncode}
-    unknown = [commit for commit in elsewhere if git("cat-file", "-e", f"{commit}^{{commit}}").returncode]
-    for commit, path in elsewhere.items():
-        tagged = git("for-each-ref", f"--contains={commit}", "refs/tags/experiment").stdout
-        assert commit in unknown or tagged, f"{commit} in {path.parent.name}/{path.name} is neither in main nor under a tag experiment/..."
-    if unknown:
-        pytest.skip(f"this checkout lacks {', '.join(unknown)}: git fetch origin 'refs/tags/experiment/*:refs/tags/experiment/*'")
+    lost = [f"{path.parent.name}/{path.name}: {commit}" for commit, path in commits.items() if git("merge-base", "--is-ancestor", commit, "HEAD").returncode
+            and not git("for-each-ref", f"--contains={commit}", "refs/tags/experiment").stdout]
+    # A tag that isn't here may only not have been fetched. GitHub's run fetches them all.
+    if lost and "GITHUB_ACTIONS" not in os.environ:
+        pytest.skip(f"neither in main nor under a tag here: {', '.join(lost)}. git fetch origin 'refs/tags/experiment/*:refs/tags/experiment/*' brings the tags")
+    assert not lost, "neither in main nor under a tag experiment/FOLDER/COMMIT"
 
 
 def test_a_comparison_pairs_by_seed_and_names_what_it_leaves_out(tmp_path: Path) -> None:
@@ -100,6 +112,20 @@ def test_a_folder_s_own_tables_stand_beside_the_summary_or_instead_of_it(tmp_pat
         monkeypatch.setattr(summarize, "import_module", lambda name, own=own: SimpleNamespace(tables=lambda _folder: dict(own)))
         made = summarize.made_files(tmp_path)
         assert all(made[folder / name] == text for name, text in own.items()) and folder / "summary.tsv" in made
+
+
+def test_a_named_folder_is_made_without_the_others_modules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    results = tmp_path / "benchmarks" / "results"
+    for name in ("gain", "speed"):
+        _write(results / name, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5)])
+        (results / name / "README.md").write_text(f"# {name}?\n")
+    page = tmp_path / "benchmarks" / "README.md"
+    page.write_text("<!-- results -->\n<!-- /results -->\n")
+    monkeypatch.setitem(summarize.OWN_TABLES, "speed", "no_such_module")
+    made = summarize.made_files(tmp_path, "gain")
+    assert set(made) == {results / "gain" / "summary.tsv", page} and "speed?" in made[page]
+    with pytest.raises(ValueError, match="spede"):
+        summarize.made_files(tmp_path, "spede")
 
 
 def test_a_repeated_fit_is_compared_with_the_first(tmp_path: Path) -> None:

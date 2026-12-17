@@ -10,6 +10,7 @@ import pytest
 from sv_pgs import genotype_buffers
 from sv_pgs.genotype_buffers import CudaGenotypeBuffer, HostGenotypeBuffer, build_sample_layout
 from sv_pgs.genotype_statistics import plan_genotype_pass, run_genotype_pass
+from tests.budgets import cpu_budget
 from tests.stage0_support import InMemoryTileSource, bubble_groups, mosaic_codes
 
 cp = pytest.importorskip("cupy")
@@ -121,7 +122,7 @@ def test_cuda_rejects_missing_codes_only_for_included_samples() -> None:
 
 
 def test_cuda_projected_ld_equals_cpu(tmp_path) -> None:
-    from sv_pgs.compute_budget import ComputeBudget, detect_compute_budget
+    from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.genotype_statistics import compute_genotype_statistics
 
     source = _source(31, {"chr2": 500, "chr3": 300})
@@ -131,12 +132,10 @@ def test_cuda_projected_ld_equals_cpu(tmp_path) -> None:
     training = np.sort(rng.choice(SAMPLES, size=SAMPLES - 50, replace=False))
     covariates = np.column_stack([np.ones(training.shape[0]), rng.normal(size=(training.shape[0], 3))])
     targets = rng.normal(size=(training.shape[0], 2))
-    cpu_budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(),
-                               device_compute_capabilities=(), host_bytes=8 * 10**9, cpu_threads=2)
     results = [
         compute_genotype_statistics(source, training, covariates, targets, budget, BLOCK_CAP,
                                     tmp_path / name)
-        for name, budget in (("cpu", cpu_budget), ("cuda", detect_compute_budget()))
+        for name, budget in (("cpu", cpu_budget()), ("cuda", detect_compute_budget()))
     ]
     cpu, cuda = results
     np.testing.assert_array_equal(cpu.active_rows, cuda.active_rows)

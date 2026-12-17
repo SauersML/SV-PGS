@@ -16,7 +16,8 @@ After a change to any of them, run
 
     uv run python -m benchmarks.summarize
 
-It writes every `summary.tsv` and the overview in `benchmarks/README.md`. A test checks that they are up to date.
+It writes every `summary.tsv` and the overview in `benchmarks/README.md`. With folders' names behind it, it makes only those and the
+overview. A test checks that all of them are up to date.
 
 ## The columns of `fits.tsv`
 
@@ -30,7 +31,7 @@ The file is tab-separated. An unknown value stays empty. An experiment can add c
 | `method` | The method or the setting compared. In `compare.tsv` and `summary.tsv` its name has the variants behind it where they aren't `all`: `ldpred2, without SVs`. |
 | `scored` | The held-out people it was scored in: `all` or an ancestry group. |
 | `r2` | The squared correlation of the score with the true genetic value, or with what the README names. |
-| `slope` | The slope of that value on the score; 1 is right. |
+| `slope` | The slope of that value on the score, for a yes/no trait the slope of its log odds on the genetic score beside the covariates; 1 is right. |
 | `converged` | `yes` or `no`; empty if the method doesn't say. |
 | `seconds`, `peak_gb`, `cores` | The fit's time, peak memory and cores. |
 | `commit` | The commit of SV-PGS that made the fit. One that isn't in main has a tag: `git fetch origin tag experiment/FOLDER/COMMIT`, with its first eight digits. |

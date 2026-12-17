@@ -40,8 +40,7 @@ Before you use your own data, read [what the files hold](docs/formats.md). Three
 
 - Imputed genotypes must be posterior mean dosages, with a `quality` column that says how well each record is imputed.
 - Relatives of the test people must be left out of training. The fit does not look for them.
-- Where `converged` is false, the fit stopped before it could show that nothing was left to gain. The scores are the best state
-  it reached. They can be used, but they have no variances.
+- Where `converged` is false, the scores are the best state the fit reached, not its solution.
 
 ## The biobank pipeline
 
