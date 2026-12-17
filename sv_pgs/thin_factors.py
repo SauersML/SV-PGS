@@ -28,7 +28,7 @@ from sv_pgs._typing import F64Array
 from sv_pgs.code_products import random_rows
 from sv_pgs.dual_solve import BlockWork, covariate_whitener
 from sv_pgs.memory_broker import HOST, current_broker, to_host
-from sv_pgs.phase_timer import timing
+from sv_pgs.phase_timer import part, timing
 
 _EPSILON, _TINY = float(np.finfo(np.float64).eps), float(np.finfo(np.float64).tiny)
 _SINGLE = float(np.finfo(np.float32).eps)
@@ -66,6 +66,7 @@ def direction_count(samples: int, variants: int) -> int:
     return min(int(np.cbrt(float(samples) * variants)), samples, variants)
 
 
+@part("directions")
 def cohort_directions(source: Any, covariates: Any, group_starts: Sequence[int], seed: int) -> CohortDirections:
     """The directions of ``source``'s blocks (``dual_solve.DualTileSource``): two products with the genotypes and two back. A group
     of blocks begins where a block holds the first record of ``group_starts`` (a chromosome's), and shares ``direction_count``

@@ -137,25 +137,6 @@ def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:
     assert sorted(ended) == [0, 1, 2]
 
 
-def test_one_of_several_jobs_has_as_many_threads_alone_as_beside_others(monkeypatch: pytest.MonkeyPatch) -> None:
-    here, seen = threading.local(), {}
-
-    @contextlib.contextmanager
-    def one_free():
-        here.free = True
-        try:
-            yield
-        finally:
-            here.free = False
-
-    monkeypatch.setattr("sv_pgs.side_by_side.one_processor_free", one_free)
-    source = _Counted()
-    cases = {"beside others": (source, 3, 3), "one at a time": (source, 3, 1), "the last one left": (source.shared(), 1, 1), "the only one": (source, 1, 1)}
-    for name, (own, jobs, seats) in cases.items():
-        side_by_side(own, range(jobs), seats, lambda _job, _source: seen.setdefault(name, set()).add(getattr(here, "free", False)))
-    assert seen == {"beside others": {True}, "one at a time": {True}, "the last one left": {True}, "the only one": {False}}
-
-
 def test_a_free_seat_takes_the_next_job() -> None:
     source, answers = _Counted(), {}
     side_by_side(source, range(5), 2, _fit(1, answers))
@@ -237,7 +218,7 @@ def _parts(answer) -> list[np.ndarray]:
 
 def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone() -> None:
     _standardized, codes, means, scales, bounds, covariates, weights, variances, _prior_mean, _response = _coded_problem(5)
-    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26), fits=3)
+    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
     generator = np.random.default_rng(6)
     lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3, 6)]
     rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1, 9)]
@@ -271,8 +252,8 @@ def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tm
     alone, together, sweeps = [oracle_of([0]), oracle_of([1])], [oracle_of([0]), oracle_of([1])], []
     longer, starts[1] = extended_lattice(prior, starts[1])
     alone[1].prior = together[1].prior = longer
-    batched = full_data_fit.PanelSweeps
-    monkeypatch.setattr(full_data_fit, "PanelSweeps", lambda *arguments, **options: sweeps.append(len(options["names"])) or batched(*arguments, **options))
+    batched = full_data_fit.PieceSweeps
+    monkeypatch.setattr(full_data_fit, "PieceSweeps", lambda *arguments: sweeps.append(len(arguments[-1])) or batched(*arguments))
     source, totals = alone[0].gaussian.source, [[], []]
 
     def run(job: int, seat) -> None:

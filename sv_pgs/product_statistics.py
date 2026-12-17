@@ -40,8 +40,8 @@ from sv_pgs.genotype_statistics import (
 )
 from sv_pgs.ld_partition import cut_allowed_from_groups
 from sv_pgs.memory_broker import to_host
-from sv_pgs.packed_codes import PackedCodes, room, stretch
 from sv_pgs.phase_timer import timing
+from sv_pgs.shared_codes import SharedCodes, stretch
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes
 
@@ -60,7 +60,7 @@ _EXACT, _ESTIMATE = float(np.finfo(np.float64).eps) / 2.0, float(np.finfo(np.flo
 @compiled(nogil=True)
 def _product(codes, first, second, people):
     """The sum over the people of the products of two records' signed codes."""
-    mine, other = stretch(codes, first, 0, people, np.empty(room(people), np.int8)), stretch(codes, second, 0, people, np.empty(room(people), np.int8))
+    mine, other = stretch(codes, first, 0, people, np.empty(people, np.int8)), stretch(codes, second, 0, people, np.empty(people, np.int8))
     total = np.int64(0)
     for i in range(people):
         total += np.int64(np.int32(mine[i]) * np.int32(other[i]))
@@ -83,7 +83,7 @@ def block_borders(tiles: DosageStoreTileSource) -> dict[str, NDArray[np.int64]]:
 
 
 def _copies(
-    codes: PackedCodes, active: NDArray[np.int64], sums: NDArray[np.int64], variances: NDArray[np.int64], projection: NDArray[np.float64], tolerance: NDArray[np.float64],
+    codes: SharedCodes, active: NDArray[np.int64], sums: NDArray[np.int64], variances: NDArray[np.int64], projection: NDArray[np.float64], tolerance: NDArray[np.float64],
 ) -> tuple[NDArray[np.int64], NDArray[np.float32]]:
     """The representative of each of the records ``active`` of ``codes``, the first one it is a copy of, and its sign to it: +1, or -1
     for a negated copy.

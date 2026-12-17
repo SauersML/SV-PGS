@@ -1,6 +1,6 @@
-"""Stage 2's genotype blocks, from the fit's packed codes (``training_codes``).
+"""Stage 2's genotype blocks, from the codes the fit holds (``training_codes``).
 
-One read visits every LD block once. On the host a tile's products read the packed codes where they lie. A device takes signed
+One read visits every LD block once. On the host a tile's products read them where they lie. A device takes signed
 codes: it unpacks a block at a time from its own packed genotypes (``packed_genotypes``), which stay there from the first read on as
 far as it has room."""
 
@@ -98,7 +98,7 @@ class StoreGenotypeBlockSource:
 
     def fill(self) -> bool:
         """A read made now, so that the genotypes are on the device before the fit's first pass, on every device at once
-        (``device_plan.ShardedDualSource.fill``); whether all of them stay there. The host's products read the packed codes: nothing
+        (``device_plan.ShardedDualSource.fill``); whether all of them stay there. The host's products read the fit's own codes: nothing
         is done for them."""
         if self.packed is None:
             return False

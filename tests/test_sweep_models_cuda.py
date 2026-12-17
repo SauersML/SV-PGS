@@ -1,5 +1,5 @@
 """The batched mean-field sweep (``device_sweep.PanelSweeps``) on CUDA devices: its kernels against the dense sweep
-(``dense_sweep.sweep``) and the CPU's kernels (``CpuPanelKernels``) on the same problem, a model's sweep the same
+(``dense_sweep.sweep``) and kernels in NumPy (``panel_kernels``) on the same problem, a model's sweep the same
 to the bit whichever models share it, a layout over two devices (the residuals handed between them) the one-device
 sweep's, and the oracle's batched sweeps and calls on a store's held codes against the host oracle's."""
 from __future__ import annotations
@@ -12,9 +12,9 @@ import pytest
 
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.device_sweep import MOMENTS, PANEL, CudaPanelKernels
-from sv_pgs.host_sweep import CpuPanelKernels
 from tests.budgets import cpu_budget
 from tests.dense_sweep import oracle_sweep
+from tests.panel_kernels import PlainPanelKernels
 from tests.test_sweep_models import _NODES, assert_host_sweeps, assert_same_as_alone, batched_sweeps, sweep_problem
 
 cupy = _try_import_cupy()
@@ -32,14 +32,14 @@ def _assert_reference(outcomes, reference) -> None:
 
 @pytest.mark.parametrize("nodes", [20, _NODES, 100])
 @pytest.mark.parametrize("samples", [300, 20_000])
-def test_the_cuda_sweep_is_the_dense_sweep_and_the_cpu_s(samples: int, nodes: int) -> None:
+def test_the_cuda_sweep_is_the_dense_sweep_and_the_stand_in_s(samples: int, nodes: int) -> None:
     """At 20,000 samples each ``panel_step`` block holds several warps (a share of the samples per multiprocessor), as
     at the fits' sizes; a chain's team is one, two and four warps at the three lattices."""
     with cupy.cuda.Device(0):
         problem = sweep_problem(cupy, 3, devices=(0, 0, 0), samples=samples, nodes=nodes)
         outcomes = batched_sweeps(cupy, CudaPanelKernels(cupy, nodes), problem, range(3), 3)
     assert_host_sweeps(problem, outcomes)
-    _assert_reference(outcomes, batched_sweeps(np, CpuPanelKernels(), sweep_problem(np, 3, devices=(0, 0, 0), samples=samples, nodes=nodes), range(3), 3))
+    _assert_reference(outcomes, batched_sweeps(np, PlainPanelKernels(), sweep_problem(np, 3, devices=(0, 0, 0), samples=samples, nodes=nodes), range(3), 3))
 
 
 def test_a_model_s_cuda_sweep_is_the_same_whichever_models_share_it() -> None:
