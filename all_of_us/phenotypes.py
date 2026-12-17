@@ -16,8 +16,8 @@ from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Sequence, Ty
 
 import numpy as np
 
+from all_of_us.phenotype_measurement import Occasions, SplitNotIdentified, fit_occasion_model, marginal_transform
 from sv_pgs.compute_budget import detect_compute_budget
-from sv_pgs.phenotype_measurement import Occasions, SplitNotIdentified, fit_occasion_model, marginal_transform
 
 if TYPE_CHECKING:
     from google.cloud import bigquery

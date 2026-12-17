@@ -12,10 +12,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from all_of_us.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
 from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, sequential_map_reduce
-from sv_pgs.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
 from sv_pgs.scale_mixture_ep import (
     AnnotationGroup,
     Cavity,
