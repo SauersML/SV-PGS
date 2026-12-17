@@ -9,7 +9,8 @@ someone's score by more than the allowed .18 posterior standard deviations in 33
 **Compared.** The twelve settings of [correctness](../correctness/README.md), each with ten draws: 1,000 people in training and 500 to score, 600 records in
 blocks of 10. No LD and strong LD, every record causal or one in twenty, quantitative traits of heritability .05 and .2, yes/no traits with 30% and 5%
 cases. The public fit runs once on each draw as it is, and once after every change. All fits are of ecf34d31. It still had a second route, over the LD of neighbouring records (`the band's route`); a fit has one
-way now, over the genotypes.
+way now, over the genotypes. "Converged" means that the search for the prior ended by its own criterion; since 2ba1e8b8 the package also asks that it
+tried every penalty weight.
 
 | `kind` | The rule, for the largest change of any of the 500 scores |
 |---|---|

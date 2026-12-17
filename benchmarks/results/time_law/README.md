@@ -116,6 +116,15 @@ fit of this size gave a path. Three assumptions carried it:
 - *The prior's plans cost the same at both sizes*, because no people occur in them. This is the one that failed.
 - *About 22 forms.* It was 30.
 
+## Again
+
+The script has left main with the experiment. `f1518758` still holds it, and `fits --help` lists the other knobs:
+
+    git checkout f1518758
+    uv run --with msprime==1.4.5 python -m benchmarks.time_law cohort WORK
+    uv run python -m benchmarks.time_law fits WORK people > rows.tsv
+    uv run python -m benchmarks.time_law tables benchmarks/results/time_law
+
 ## Why the same factor takes 1 s one time and 70 s another
 
 **Our own threads wait for each other. When two of them share a processor, all the others compute in vain until those two are done. With each
