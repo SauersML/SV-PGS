@@ -6,9 +6,11 @@ from the record's commonest one: a rare record's genotypes would else be small d
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from typing import Any, NamedTuple
+from weakref import WeakKeyDictionary
 
 import numba
 import numpy as np
@@ -17,7 +19,7 @@ from numpy.typing import NDArray
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import _FOUR, _LINE, launch, workers_for
-from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.memory_broker import HOST, Lease, MemoryBroker, current_broker
 from sv_pgs.shared_codes import GROUP, PART, PARTS, PEOPLE, RUN, SharedCodes, stretch
 from sv_pgs.shared_numbers import add, give_way, load
 
@@ -27,7 +29,7 @@ _L64, _L16, _L8, _L4, _L1 = ((0,) * width for width in _WIDTHS)
 _TASKS = 24
 """``_back`` adds people up in about so many tasks a tile, each with sums of its own: groups of records, and stretches of people where the groups are fewer."""
 _ROOM = 65_536
-"""The rows of one tile that the sums may always take, and the kernels keep from one product to the next: 34 MB."""
+"""The rows of one tile that the sums may always take, 34 MB. Up to so much is kept from one product to the next (``_Kept``)."""
 _FAST = {"contract"}
 """No sum may change its order: a column has the same bits alone and beside others, whatever the number of lanes."""
 
@@ -449,22 +451,47 @@ def _standardize(form, place, means, scales, out):
             out[r, i] = (np.float64(row[i]) - means[r]) / scales[r]
 
 
-_kept = [np.empty(0)]
+def _asked(broker: MemoryBroker | None, size: int) -> Lease | None:
+    """The ledger's lease for ``size`` numbers, where there is a ledger."""
+    return None if broker is None else broker.reserve(HOST, np.dtype(np.float64).itemsize * size, "the sums over people who share genotypes")
+
+
+class _Kept:
+    """Room for the sums of the products with some genotypes, the same in every product: the system clears new memory slowly. Several threads may have it at
+    once, for a kernel fills and reads it in one go, and the kernels run one at a time (``launch``). It grows to what they need, and its lease on the ledger of
+    the fit that uses it ends when the genotypes and the last such thread have let it go."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.ledger: MemoryBroker | None = None
+        self.numbers: NDArray[np.float64] = np.empty(0)
+
+    def of(self, size: int, broker: MemoryBroker | None) -> NDArray[np.float64]:
+        """At least ``size`` numbers. The lock is held until the caller has them: another thread may be about to put larger ones in their place."""
+        with self.lock:
+            ledger = self.ledger if broker is None else broker
+            if size > self.numbers.size or ledger is not self.ledger:
+                size, self.numbers = max(size, self.numbers.size), np.empty(0)  # the old room goes first
+                numbers = np.empty(size)  # takes no memory before the kernels write to it
+                lease = _asked(ledger, size)
+                if lease is not None:
+                    lease.release_with(numbers)
+                self.numbers, self.ledger = numbers, ledger
+            return self.numbers
+
+
+_kept: WeakKeyDictionary[SharedCodes, _Kept] = WeakKeyDictionary()
 
 
 @contextmanager
-def _scratch(size: int) -> Iterator[NDArray[np.float64]]:
-    """Room for ``size`` numbers, asked of the ledger where there is one. A tile's is the same in every product: the kernels run one at a time (``launch``),
-    and the system clears new memory slowly."""
+def _scratch(codes: SharedCodes, size: int) -> Iterator[NDArray[np.float64]]:
+    """Room for ``size`` numbers in a product with ``codes``: what is kept for them, or new memory for more than a tile's."""
     broker = current_broker()
-    with nullcontext() if broker is None else broker.reserve(HOST, np.dtype(np.float64).itemsize * size, "the sums over people who share genotypes"):
-        if size > _ROOM * _WIDTHS[0]:
+    if size <= _ROOM * _WIDTHS[0]:
+        yield _kept.setdefault(codes, _Kept()).of(size, broker)
+    else:
+        with _asked(broker, size) or nullcontext():
             yield np.empty(size)
-        else:
-            if _kept[0].size < size:
-                _kept[0] = np.empty(0)  # the smaller one goes first
-                _kept[0] = np.empty(size)
-            yield _kept[0]
 
 
 class SharedRows:
@@ -522,7 +549,7 @@ class SharedRows:
         """(c + shift) * factor, for the codes c counted from each variant's base, or their squares: the products with ``left`` [p, K], whose columns' sums
         are ``whole``."""
         out, turns = np.empty((self.means.shape[0], left.shape[1])), list(self._turns(left.shape[1]))
-        with workers_for(self.size * left.shape[1]), _scratch(max((int(at[-1]) for *_turn, at in turns), default=0)) as scratch:
+        with workers_for(self.size * left.shape[1]), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as scratch:
             whole = column_sums(left) if whole is None else whole
             for part, stretches, wide, at in turns:
                 launch(_back, self._form, part, squared, left, shift, factor, stretches, wide, at, scratch, whole, out, numba.get_num_threads())
@@ -531,7 +558,7 @@ class SharedRows:
     def _spread(self, right: NDArray[np.float64], squared: bool, shift: NDArray[np.float64], factor: NDArray[np.float64], image: NDArray[np.float64]) -> None:
         """image += ((c + shift) * factor) right, for the codes c counted from each variant's base, or their squares."""
         turns = list(self._turns(right.shape[1]))
-        with workers_for(self.size * right.shape[1]), _scratch(max((int(at[-1]) for *_turn, at in turns), default=0)) as values:
+        with workers_for(self.size * right.shape[1]), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as values:
             for part, _stretches, wide, at in turns:
                 launch(_forward, self._form, part, squared, right, shift, factor, wide, at, values, image, numba.get_num_threads())
 

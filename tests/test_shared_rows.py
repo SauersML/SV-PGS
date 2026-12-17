@@ -1,3 +1,7 @@
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import numba
 import numpy as np
 import pytest
@@ -184,6 +188,56 @@ def test_the_number_of_workers_changes_no_bit():
             np.testing.assert_array_equal(actual, value)
     finally:
         numba.set_num_threads(workers)
+
+
+def test_products_of_different_sizes_at_once_have_the_bits_they_have_alone():
+    """Several threads multiply with the same genotypes, whose kept room grows meanwhile."""
+    codes, rng, columns = _cohort(0.02, True), np.random.default_rng(15), (1, 3, 8, 16, 40, 64)
+    lefts, rights = ({k: rng.standard_normal((rows, k)) for k in columns} for rows in (PEOPLE, VARIANTS))
+
+    def products(shared, k):
+        image = np.zeros((PEOPLE, k))
+        shared.accumulate(rights[k], image)
+        return shared.back(lefts[k]), image
+
+    expected = {k: products(_both(codes)[1], k) for k in columns}
+    with ThreadPoolExecutor(2 * len(columns)) as pool:
+        for _again in range(20):
+            shared = _both(codes)[1]  # new genotypes: nothing is kept for them yet
+            for k, found in [(k, pool.submit(products, shared, k)) for k in 2 * columns]:
+                for actual, value in zip(found.result(), expected[k]):
+                    np.testing.assert_array_equal(actual, value)
+
+
+class _Interrupted(shared_rows._Kept):
+    """Kept room where other threads run at every look at it. Python rarely lets them in there by itself, but promises nothing."""
+
+    @property
+    def numbers(self):
+        time.sleep(1e-5)
+        return vars(self)["numbers"]
+
+    @numbers.setter
+    def numbers(self, numbers):
+        vars(self)["numbers"] = numbers
+        time.sleep(1e-5)
+
+
+def test_threads_that_ask_at_once_get_the_room_they_ask_for(monkeypatch):
+    monkeypatch.setattr(shared_rows, "_Kept", _Interrupted)
+    codes, threads = SharedCodes.of(_cohort(0.0, False)[:GROUP]), 8
+    together = threading.Barrier(threads)
+
+    def smallest_excess(seed):
+        together.wait()
+        excess = []
+        for size in np.sort(np.random.default_rng(seed).integers(1, 200_000, 300)):  # so that the room grows again and again
+            with shared_rows._scratch(codes, int(size)) as room:
+                excess.append(room.size - size)
+        return min(excess)
+
+    with ThreadPoolExecutor(threads) as pool:
+        assert min(pool.map(smallest_excess, range(threads))) >= 0
 
 
 @pytest.mark.parametrize("others", [1, 3, 8, 15, 63, 99])
