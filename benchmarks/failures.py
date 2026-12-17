@@ -20,6 +20,8 @@ of its own that can be killed, so a crash, a hang and a dead process are results
 - ``sweeps``: the passes over the records in the fit's solves; ``plans``: how often the search planned its prior; ``most_values``,
   ``most_passes``, ``most_lines``: the most evaluations of the evidence, of the objective and of its line integrals that one plan
   took. They say where a loop needs a bound.
+- ``fallback``, ``fallback_r2``: outcome and r2 of a second fit whose search finds nothing, on purpose. It should always be
+  ``ridge``, as good as ``ridge_r2`` where the trait is quantitative.
 - ``again``: every ``STOPPED``th data set that was fitted is fitted once more, killed at a random moment, and started again with
   what that run left behind. ``same`` where outcome and r2 are then those of the undisturbed fit, else the outcome it had.
 """
@@ -39,6 +41,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from multiprocessing.connection import wait
 from pathlib import Path
+from unittest import mock
 
 for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS"):
     os.environ.setdefault(name, "1")
@@ -53,7 +56,7 @@ CLEARLY = 0.02
 STOPPED = 10
 COUNTED = {"most_values": ("_evidence_once",), "most_passes": ("_data_objective", "_data_value"), "most_lines": ("_line_log_integrals",)}
 COLUMNS = ("seed", "trait", "oddities", "people", "records", "kind", "cases", "heritability", "causal", "outcome", "converged", "collapse", "r2", "ridge_r2", "moment_r2",
-           "left_out", "modes", "seconds", "sweeps", "plans", *COUNTED, "again", "commit", "note")
+           "left_out", "modes", "seconds", "sweeps", "plans", *COUNTED, "fallback", "fallback_r2", "again", "commit", "note")
 
 
 @dataclass
@@ -350,11 +353,10 @@ def counted() -> list[dict[str, int]]:
     return plans
 
 
-def fit(seed: int, folder: Path, work_dir: Path, plans: list[dict[str, int]]) -> list[dict[str, object]]:
-    """The rows of one data set, whose store is in ``folder`` from its first fit on. ``plans`` is ``counted``'s list."""
-    from sv_pgs import fit_model
-    from sv_pgs.config import TraitType
-    from sv_pgs.data import InputError
+def fit(seed: int, folder: Path, kind: str, plans: list[dict[str, int]]) -> list[dict[str, object]]:
+    """The rows of one data set, whose store is in ``folder`` from its first fit on. ``kind`` is its ``Task``'s and ``plans``
+    ``counted``'s list."""
+    from sv_pgs import stage2_wiring
     from sv_pgs.dosage_store import DosageStore
     from tests.budgets import cpu_budget
     from tests.stores import write_store
@@ -363,10 +365,25 @@ def fit(seed: int, folder: Path, work_dir: Path, plans: list[dict[str, int]]) ->
     if not (folder / "store").exists():
         write_store(folder / "store", [{"chr22": data.dosage.T}])
     store, budget = DosageStore.open(folder / "store"), cpu_budget(data.memory, 1)
+    plans.clear()
+    rows = attempt(data, store, budget, folder / ("plain" if kind == "plain" else "stopped"))
+    counts = {"plans": len(plans), **{column: max((plan[column] for plan in plans), default=0) for column in COUNTED}}
+    if kind == "plain":
+        with mock.patch.object(stage2_wiring, "fit_empirical_bayes", side_effect=FloatingPointError("this search finds nothing, on purpose")):
+            for row, other in zip(rows, attempt(data, store, budget, folder / "ridge")):
+                row |= {"fallback": other["outcome"], "fallback_r2": other.get("r2", "")}
+    return [described(data, seed, index) | row | counts for index, row in enumerate(rows)]
+
+
+def attempt(data: Data, store, budget, work_dir: Path) -> list[dict[str, object]]:
+    """What the package makes of each trait of ``data``: ``fitted_rows``, or the error that ended the call."""
+    from sv_pgs import fit_model
+    from sv_pgs.config import TraitType
+    from sv_pgs.data import InputError
+
     work_dir.mkdir(exist_ok=True)
     everyone, traits, width = np.arange(data.targets.shape[0]), len(data.kinds), data.covariates.shape[1]
-    started = time.perf_counter()
-    plans.clear()
+    started, seconds = time.perf_counter(), None
     try:
         model = fit_model.fit(fit_model.FitRequest(
             store=store, store_columns=everyone, covariates=data.covariates, covariate_names=tuple(f"c{index}" for index in range(width)),
@@ -377,12 +394,11 @@ def fit(seed: int, folder: Path, work_dir: Path, plans: list[dict[str, int]]) ->
         seconds = time.perf_counter() - started
         rows = fitted_rows(data, model, store, budget)
     except Exception as error:  # a crash is what this script looks for
-        seconds = time.perf_counter() - started
         frames = [frame for frame in traceback.extract_tb(error.__traceback__) if "sv_pgs" in frame.filename]
         place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} {frames[-1].name}: " if frames else ""
         note = f"{place}{type(error).__name__}: {' '.join(str(error).split())}"[:300]
         rows = [{"outcome": "refused" if isinstance(error, InputError) else "crash", "note": note} for _kind in data.kinds]
-    return [described(data, seed, index) | row | {"seconds": seconds, "plans": len(plans), **{column: max((plan[column] for plan in plans), default=0) for column in COUNTED}} for index, row in enumerate(rows)]
+    return [row | {"seconds": time.perf_counter() - started if seconds is None else seconds} for row in rows]
 
 
 def described(data: Data, seed: int, index: int) -> dict[str, object]:
@@ -397,9 +413,9 @@ def work(connection, logs: Path) -> None:
     """A process that fits the data sets it is sent, each with its log in a file, so that the log outlives it."""
     plans = counted()
     while (task := connection.recv()) is not None:
-        seed, folder, work_dir, name = task
+        seed, folder, kind, name = task
         with (logs / name).open("w", buffering=1) as handle, contextlib.redirect_stderr(handle), contextlib.redirect_stdout(io.StringIO()):
-            rows = fit(seed, folder, work_dir, plans)
+            rows = fit(seed, folder, kind, plans)
         connection.send(rows)
 
 
@@ -414,9 +430,8 @@ class Task:
     kind: str = "plain"
     rows: list[dict[str, object]] = field(default_factory=list)
 
-    def message(self) -> tuple[int, Path, Path, str]:
-        folder = Path(self.folder.name)
-        return self.seed, folder, folder / ("plain" if self.kind == "plain" else "stopped"), self.log
+    def message(self) -> tuple[int, Path, str, str]:
+        return self.seed, Path(self.folder.name), self.kind, self.log
 
     @property
     def log(self) -> str:
@@ -515,7 +530,9 @@ def main() -> None:
                     counts["not converged"] += row.get("converged") == "no"
                     changed = row.get("again", "same") != "same"
                     counts["another fit after a stop"] += changed
-                    if row["outcome"] not in ("score", "refused") or row.get("collapse") == "yes" or changed:
+                    unsaved = row["outcome"] in ("score", "ridge") and row.get("fallback") != "ridge"
+                    counts["no ridge to fall back on"] += unsaved
+                    if row["outcome"] not in ("score", "refused") or row.get("collapse") == "yes" or changed or unsaved:
                         print(line, flush=True)
                 table.flush()
     print(dict(counts), flush=True)
