@@ -10,13 +10,13 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
+from all_of_us.held_out_comparison import auc_components
 from sv_pgs import fit_model
 from sv_pgs.artifact import predict
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, stage0_lattice
-from sv_pgs.held_out_comparison import auc_components
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
@@ -59,34 +59,6 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None):
     return store, covariate, labels, sites, statistics, prior, gaussian, standardized, store_covariates
 
 
-def test_the_weighted_dual_solve_matches_dense_algebra(tmp_path: Path) -> None:
-    _store_, _covariate, _labels_, sites, _statistics, _prior, gaussian, standardized, covariates = _problem(tmp_path, 3)
-    generator = np.random.default_rng(4)
-    moved = BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=SAMPLES), generator.random(SAMPLES))
-    weights = moved.weights
-    rows = moved.training
-    # The column squares in the new metric, by dense algebra: ||(I - H_W) W^1/2 x_j||^2.
-    root = np.sqrt(weights[rows])
-    whitened_covariates = root[:, None] * covariates[rows]
-    complement = np.eye(rows.sum()) - whitened_covariates @ np.linalg.pinv(whitened_covariates)
-    design = complement @ (root[:, None] * standardized[rows])
-    gaussian.reweight(
-        sample_weights=weights[:, None], targets=moved.response[:, None], unit_squares=np.sum(design * design, axis=0)[:, None], key=(moved.key,),
-    )
-    member_count = standardized.shape[1]
-    precision = generator.random(member_count) + 0.5
-    right = generator.normal(size=(member_count, 1))
-    gaussian.set_sites(site_precision=precision[:, None], noise_variance=np.ones(1))
-    solved, certificate, _duals = gaussian.posterior_solve(right, 0, 1e-9)
-    assert float(certificate[0]) <= 1e-9
-    # The joint Gaussian over (alpha, beta), alpha flat: precision [C'WC, C'WX; X'WC, X'WX + diag tau].
-    features = np.hstack([covariates[rows], standardized[rows]])
-    joint = features.T @ (weights[rows][:, None] * features)
-    joint[covariates.shape[1]:, covariates.shape[1]:] += np.diag(precision)
-    expected = np.linalg.solve(joint, np.concatenate([np.zeros((covariates.shape[1], 1)), right]))[covariates.shape[1]:]
-    assert np.allclose(np.asarray(solved), expected, rtol=1e-6, atol=1e-7)
-
-
 def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_ones(tmp_path: Path) -> None:
     _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
     moments = moment_starts(statistics, prior)
@@ -111,9 +83,6 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     assert np.allclose(mean[rows], c @ alpha + x @ effects, atol=1e-8)
     expected = (oblique**2) @ oracle.variance[:, 0] + np.einsum("ij,jk,ik->i", c, np.linalg.inv(gram), c)
     assert np.allclose(variance[rows], expected, rtol=1e-8, atol=1e-12)
-    # Without the regressions the column squares' read held, the moments' own read forms them.
-    oracle._square_cache.clear()
-    np.testing.assert_allclose(oracle._predictor_moments(0)[1], variance, rtol=1e-12, atol=0.0)
     np.testing.assert_allclose(oracle.covariate_coefficients(0), alpha, rtol=1e-8, atol=1e-10)
 
 
@@ -145,7 +114,7 @@ def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly
 
 
 def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: Path) -> None:
-    """``_group_squares`` holds a binary model's column squares for as long as anything holds its sites: moving the
+    """``_group_columns`` holds a binary model's column squares for as long as anything holds its sites: moving the
     metric back to sites still held reads nothing and returns the squares a read at those sites gives, bit for bit;
     sites nobody holds drop their entry and its cache lease at the next read; an evicted lease drops its entry, which
     the next move reads again; and the held squares do not keep the oracle alive or its leases on the ledger."""
@@ -162,7 +131,7 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         return BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=SAMPLES), generator.random(SAMPLES))
 
     def reads() -> int:
-        return sum(label == "column-squares" for label, _columns, _error in gaussian.count.records)
+        return sum(label == "column-squares" for label, _columns in gaussian.count.records)
 
     def held(broker) -> list:
         return [lease for lease in broker.leases if lease.purpose == purpose]
@@ -172,22 +141,23 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         entries = len(held(broker))
         first, second = moved(), moved()
         before = reads()
-        squares = oracle._group_squares(0, first)
+        columns = oracle._group_columns(0, first)
         assert reads() == before + 1
         single = DualModels(first.weights[:, None], np.zeros((gaussian.source.variant_count, 1)), gaussian.covariates, np)
-        np.testing.assert_array_equal(squares, column_squares(gaussian.source, single, gaussian.count)[:, 0])
+        np.testing.assert_array_equal(columns[0], column_squares(gaussian.source, single, gaussian.count)[:, 0])
         before = reads()
-        oracle._group_squares(0, second)
-        assert oracle._group_squares(0, first) is squares
+        oracle._group_columns(0, second)
+        assert oracle._group_columns(0, first) is columns
         assert reads() == before + 1 and len(held(broker)) == entries + 2
         released = oracle._square_cache[second.key][2]
         del second
-        oracle._group_squares(0, moved())
+        oracle._group_columns(0, moved())
         assert not released.live and len(held(broker)) == entries + 2
         broker.evict_idle(HOST)
         assert first.key not in oracle._square_cache and not held(broker)
         before = reads()
-        np.testing.assert_array_equal(oracle._group_squares(0, first), squares)
+        for again, held_before in zip(oracle._group_columns(0, first), columns, strict=True):
+            np.testing.assert_array_equal(again, held_before)
         assert reads() == before + 1 and len(held(broker)) == 1
         reference = weakref.ref(oracle)
         del oracle

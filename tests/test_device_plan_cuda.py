@@ -55,9 +55,9 @@ def test_a_sharded_source_solves_like_one_device() -> None:
             right = dual_solve.mean_right_hand_side(models, cupy.asarray(response), cupy.asarray(standardized @ prior_mean))
             count = dual_solve.PassCount()
             bound = cupy.asarray(_solve_bound(cupy.asnumpy(right)))
-            result = dual_solve.certified_block_cg(source, models, right, cupy.zeros_like(right), cupy.arange(MODEL_COUNT), bound, count)
-            assert bool(cupy.all(result.residual_norm <= bound))
-            solutions.append((cupy.asnumpy(result.solution), cupy.asnumpy(bound)))
+            solution, norms = dual_solve.certified_block_cg(source, models, right, cupy.arange(MODEL_COUNT), bound, count, "test")
+            assert bool(cupy.all(norms <= bound))
+            solutions.append((cupy.asnumpy(solution), cupy.asnumpy(bound)))
     (one, one_bound), (two, _two_bound) = solutions
     assert np.all(np.linalg.norm(one - two, axis=0) <= 2.0 * one_bound * (1.0 + standardized.shape[0] * EPS))
 

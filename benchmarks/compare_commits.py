@@ -30,13 +30,13 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import norm
 
+from all_of_us.held_out_comparison import auc_components, logistic_recalibration_coefficients, residualized
 from benchmarks import profile_log
 from benchmarks.simulate import SIZES
-from sv_pgs.held_out_comparison import auc_components, logistic_recalibration_coefficients, residualized
 
 BASELINE = "58517c3"
 RUNNER = "benchmarks/run_commit.py"
-ROUTE = re.compile(r"a pass costs .*: (.*) route")
+ROUTE = re.compile(r"a pass costs .*: (?:the curvature's solves )?(.*?)(?: route)?$", re.M)
 REFIT = re.compile(r"fitted again (?:alone )?on the sample route")
 REPOSITORY = Path(__file__).resolve().parents[1]
 THREADS = ("OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")
@@ -157,7 +157,7 @@ class Commit:
         phases: dict[str, float] = {}
         for phase in profile_log.parse(text.splitlines()).phases:
             phases[phase.name] = phases.get(phase.name, 0.0) + phase.seconds
-        return {**result, "phases": phases, "routes": ["band" if "band" in route else "samples" for route in ROUTE.findall(text)], "refits": len(REFIT.findall(text))}
+        return {**result, "phases": phases, "routes": ["band" if "band" in route and route != "take no band" else "samples" for route in ROUTE.findall(text)], "refits": len(REFIT.findall(text))}
 
 
 def beyond(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:

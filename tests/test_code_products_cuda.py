@@ -7,11 +7,19 @@ import pytest
 from sv_pgs.code_products import DIGIT_BITS, OPERAND_DIGITS, CodeBlockTile, operand_digits, recombine_digit_products
 from sv_pgs.compute_budget import _try_import_cupy
 from tests.budgets import cuda_budget
-from tests.test_code_products import _signed_codes, _reference_digits
+from tests.test_code_products import _reference_digits, _signed_codes, _standardized
 
 cupy = _try_import_cupy()
 FLOAT64_ROUNDING = float(np.finfo(np.float64).eps) / 2
 pytestmark = pytest.mark.cuda
+
+
+def _tiles(rng: np.random.Generator, variants: int, samples: int, workspace_bytes: int = 1 << 33):
+    """Codes' tile on the card and on the host, and the codes as float64 with their means and scales."""
+    codes = _signed_codes(rng, variants, samples)
+    _standardized_codes, means, scales = _standardized(codes)
+    device = CodeBlockTile(cupy.asarray(codes), cupy.asarray(means), cupy.asarray(scales), cupy, workspace_bytes)
+    return device, CodeBlockTile(codes, means, scales, np, 1 << 34), codes.astype(np.float64), means, scales
 
 
 def test_cuda_digit_gemm_is_exact_on_integers() -> None:
@@ -29,11 +37,7 @@ def test_cuda_digit_gemm_is_exact_on_integers() -> None:
 def test_cuda_tile_products_match_the_cpu_tile(workspace_bytes: int) -> None:
     rng = np.random.default_rng(7)
     variants, samples = 61, 5003
-    codes = _signed_codes(rng, variants, samples)
-    values = codes.astype(np.float64)
-    means, scales = values.mean(axis=1), values.std(axis=1)
-    cpu_tile = CodeBlockTile(codes, means, scales, np, 1 << 34)
-    cuda_tile = CodeBlockTile(cupy.asarray(codes), cupy.asarray(means), cupy.asarray(scales), cupy, workspace_bytes)
+    cuda_tile, cpu_tile, *_ = _tiles(rng, variants, samples, workspace_bytes)
     right = rng.standard_normal((variants, 5)) * np.exp(rng.uniform(-6, 6, 5))[None, :]
     left = rng.standard_normal((samples, 3))
 
@@ -68,13 +72,6 @@ def test_cuda_digits_match_the_numpy_digits(count, strided) -> None:
     )
 
 
-def _cuda_tile(rng: np.random.Generator, variants: int, samples: int, workspace_bytes: int) -> tuple[CodeBlockTile, np.ndarray]:
-    codes = _signed_codes(rng, variants, samples)
-    values = codes.astype(np.float64)
-    tile = CodeBlockTile(cupy.asarray(codes), cupy.asarray(values.mean(axis=1)), cupy.asarray(values.std(axis=1)), cupy, workspace_bytes)
-    return tile, codes
-
-
 def _bits(array) -> np.ndarray:
     return cupy.asnumpy(array).view(np.uint64)
 
@@ -82,7 +79,7 @@ def _bits(array) -> np.ndarray:
 @pytest.mark.parametrize(("variants", "samples", "columns"), [(37, 1003, 1), (130, 4099, 7), (61, 20011, 33)])
 def test_cuda_sample_operand_gives_the_array_rmatmat_bit_for_bit(variants: int, samples: int, columns: int) -> None:
     rng = np.random.default_rng(variants + columns)
-    tiles = [_cuda_tile(rng, variants, samples, 1 << 33)[0] for _ in range(3)]
+    tiles = [_tiles(rng, variants, samples)[0] for _ in range(3)]
     left = cupy.asarray(rng.standard_normal((samples, columns)) * np.exp(rng.uniform(-30, 30, columns))[None, :])
     operand = tiles[0].sample_operand(left, FLOAT64_ROUNDING)
     for tile in tiles:
@@ -95,7 +92,7 @@ def test_cuda_accumulate_matmat_adds_matmat_bit_for_bit(variants: int, samples: 
     expected = cupy.asarray(rng.standard_normal((samples, columns)))
     fused = expected.copy()
     for _ in range(3):
-        tile, _codes = _cuda_tile(rng, variants, samples, workspace_bytes)
+        tile = _tiles(rng, variants, samples, workspace_bytes)[0]
         right = cupy.asarray(rng.standard_normal((variants, columns)) * np.exp(rng.uniform(-30, 30, columns))[None, :])
         expected += tile.matmat(right)
         tile.accumulate_matmat(right, fused, FLOAT64_ROUNDING)
@@ -115,11 +112,7 @@ def test_cuda_operand_spanning_the_int32_exact_depth_matches_exact_integers() ->
 def test_cuda_weighted_column_squares_match_the_cpu_tile() -> None:
     rng = np.random.default_rng(16)
     variants, samples = 61, 5003
-    codes = _signed_codes(rng, variants, samples)
-    values = codes.astype(np.float64)
-    means, scales = values.mean(axis=1), values.std(axis=1)
-    cpu_tile = CodeBlockTile(codes, means, scales, np, 1 << 34)
-    cuda_tile = CodeBlockTile(cupy.asarray(codes), cupy.asarray(means), cupy.asarray(scales), cupy, 1 << 33)
+    cuda_tile, cpu_tile, values, means, scales = _tiles(rng, variants, samples)
     weights = rng.uniform(0.05, 0.25, (samples, 3))
     produced = cupy.asnumpy(cuda_tile.weighted_column_squares(cupy.asarray(weights)))
     expected = cpu_tile.weighted_column_squares(weights)
@@ -138,13 +131,10 @@ def test_cuda_weighted_column_squares_match_the_cpu_tile() -> None:
 def test_cuda_weighted_row_squares_match_the_cpu_tile(workspace_bytes: int) -> None:
     rng = np.random.default_rng(18)
     variants, samples = 61, 5003
-    codes = _signed_codes(rng, variants, samples)
-    values = codes.astype(np.float64)
-    means, scales = values.mean(axis=1), values.std(axis=1)
+    cuda_tile, cpu_tile, values, means, scales = _tiles(rng, variants, samples, workspace_bytes)
     weights = rng.uniform(0.0, 1.0, variants)
-    tile = CodeBlockTile(cupy.asarray(codes), cupy.asarray(means), cupy.asarray(scales), cupy, workspace_bytes)
-    produced = cupy.asnumpy(tile.weighted_row_squares(cupy.asarray(weights)))
-    expected = CodeBlockTile(codes, means, scales, np, 1 << 34).weighted_row_squares(weights)
+    produced = cupy.asnumpy(cuda_tile.weighted_row_squares(cupy.asarray(weights)))
+    expected = cpu_tile.weighted_row_squares(weights)
     # the digits quantize each weight / scale^2 to 2^-(7m-2) of their maximum, then both sides round their sums
     scaled = weights / np.square(scales)
     size = np.square(np.abs(values) + np.abs(means)[:, None]).T
@@ -157,12 +147,9 @@ def test_cuda_weighted_row_squares_match_the_cpu_tile(workspace_bytes: int) -> N
 def test_cuda_budgeted_products_stay_within_their_bound(relative_error: float) -> None:
     rng = np.random.default_rng(17)
     variants, samples, columns = 96, 6007, 4
-    codes = _signed_codes(rng, variants, samples)
-    values = codes.astype(np.float64)
-    means, scales = values.mean(axis=1), values.std(axis=1)
+    cuda_tile, _cpu_tile, values, means, scales = _tiles(rng, variants, samples)
     standardized = (values - means[:, None]) / scales[:, None]
     norm = float(np.linalg.norm(standardized, 2))
-    cuda_tile = CodeBlockTile(cupy.asarray(codes), cupy.asarray(means), cupy.asarray(scales), cupy, 1 << 33)
     left = rng.standard_normal((samples, columns))
     left[rng.random(samples) < 0.2] = 0.0
     operand = cuda_tile.sample_operand(cupy.asarray(left), relative_error)
@@ -191,7 +178,7 @@ def test_cuda_products_inside_a_tight_device_ledger_form_their_columns_by_blocks
 
     rng = np.random.default_rng(15)
     variants, samples, columns = 2000, 1003, 1000
-    tile, codes = _cuda_tile(rng, variants, samples, 1 << 33)
+    tile, _cpu_tile, codes, *_ = _tiles(rng, variants, samples)
     left = cupy.asarray(rng.standard_normal((samples, columns)) * np.exp(rng.uniform(-30, 30, columns))[None, :])
     operand = tile.sample_operand(left, FLOAT64_ROUNDING)
     weights = tile.sample_operand(cupy.asarray(rng.uniform(0.05, 0.25, (samples, columns))), FLOAT64_ROUNDING)
