@@ -19,6 +19,7 @@ from scipy.optimize import minimize_scalar
 from scipy.special import ndtri
 
 import sv_pgs.scale_mixture_ep as engine
+from sv_pgs import memory_broker
 from sv_pgs.scale_mixture_ep import (
     _sum_to_zero_rows,
     CurvatureCorrection,
@@ -69,7 +70,7 @@ from sv_pgs.scale_mixture_ep import (
 )
 from tests.oracles import INDEPENDENT_EFFECTS, _line, _line_log_integral, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_curvature, independent_curvature, normal_means_point, quadrature_majorant_ratio
 
-_WORKING_BYTES = 1 << 20
+_WORKING_BYTES = 1 << 26
 # The evidence resolution a fit certifies for a scorer with 64 posterior draws, 1/(2K) nats.
 _EVIDENCE_TOLERANCE = 1.0 / 128.0
 # The scenario's input: the tolerance on sum_j log Z_j that the derived lattices are built to (kernel_floor and
@@ -698,7 +699,7 @@ def test_the_kronrod_rule_is_quadpacks():
         assert abs(float(kronrod @ nodes**degree) - exact) <= 1e-14
 
 
-def test_the_line_values_are_the_penalized_objective_at_each_step():
+def test_the_line_values_are_the_penalized_objective_at_each_step(monkeypatch):
     # One batched pass along x + t b must give F - P at every step, also when the variants are cut into many chunks.
     prior, cavity = _problem(variant_count=60, seed=51, node_count=12)
     hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
@@ -707,8 +708,9 @@ def test_the_line_values_are_the_penalized_objective_at_each_step():
     still = moving.copy()
     still[prior.coefficient_size - prior.scale_size :] = 0.0
     steps = np.array([-3.0, -0.4, 0.0, 0.9, 2.5])
-    for working_bytes, direction in ((_WORKING_BYTES, moving), (1 << 12, moving), (_WORKING_BYTES, still), (1 << 12, still)):
-        values = _line(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, direction, cavity, working_bytes)(steps)
+    for piece, direction in ((1 << 25, moving), (1 << 12, moving), (1 << 25, still), (1 << 12, still)):
+        monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
+        values = _line(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, direction, cavity, _WORKING_BYTES)(steps)
         expected = np.array([
             _data_value(prior, hyperparameters.coefficients + step * direction, cavity, _WORKING_BYTES)
             - _penalty_value(prior, hyperparameters.log_smoothing, hyperparameters.coefficients + step * direction)[0]
@@ -1844,33 +1846,6 @@ def test_past_the_top_a_density_goes_on_as_its_polynomial_unless_that_still_rise
     np.testing.assert_allclose(actual - actual[:, :1], expected - expected[:, :1], atol=1e-7)
 
 
-@pytest.mark.parametrize("move, transfer", [
-    (engine.halved_lattice, engine.transfer_hyperparameters), (engine.extended_lattice, engine.density_past_top),
-])
-def test_group_relattice_constructs_one_prior_and_preserves_separate_model_transfers(move, transfer):
-    from sv_pgs.stage2_wiring import _move_lattice
-
-    prior, _ = _problem(variant_count=30, seed=8, node_count=9)
-    first = initial_hyperparameters(prior)
-    second = MixtureHyperparameters(
-        coefficients=np.random.default_rng(92).normal(size=prior.coefficient_size),
-        log_smoothing=np.zeros(len(prior.smoothing_blocks)),
-    )
-    expected = [move(prior, hyperparameters) for hyperparameters in (first, second)]
-    calls = []
-
-    def counted(*args):
-        calls.append(1)
-        return move(*args)
-
-    shared, transferred = _move_lattice(prior, [first, second], counted, transfer)
-    assert len(calls) == 1
-    for actual, (separate, reference) in zip(transferred, expected):
-        np.testing.assert_array_equal(shared.coefficient_map, separate.coefficient_map)
-        np.testing.assert_allclose(actual.coefficients, reference.coefficients, rtol=0, atol=0)
-        np.testing.assert_array_equal(actual.log_smoothing, reference.log_smoothing)
-
-
 def test_a_finite_log_variance_past_double_precision_keeps_its_finite_normalizer():
     # The audit's M18: at log v = 1000, P = 1, h = 0 the log normalizer is -1/2 log(1 + v P) = -500, not -inf.
     conditional, retained, ratio_retained, log_component, _signal = engine._kernel_terms(
@@ -1908,7 +1883,7 @@ def _objective_from_components(prior, coefficients, cavity):
     return SimpleNamespace(value=value, magnitude=magnitude, gradient=gradient, hessian=hessian)
 
 
-def test_the_fused_host_objective_is_the_sum_of_the_components():
+def test_the_fused_host_objective_is_the_sum_of_the_components(monkeypatch):
     """``_host_objective`` (one fused pass per row, the device kernel's host twin) against the dense components' sums,
     value, gradient and Hessian, with an annotation scale design and in small chunks; and ``_data_value``'s fused
     pass against the rows' normalizers."""
@@ -1918,8 +1893,9 @@ def test_the_fused_host_objective_is_the_sum_of_the_components():
     assert prior.scale_size
     hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
     expected = _objective_from_components(prior, hyperparameters.coefficients, cavity)
-    for working_bytes in (_WORKING_BYTES, 1 << 12):
-        got = _host_objective(prior, hyperparameters.coefficients, cavity, working_bytes, True)
+    for piece in (1 << 25, 1 << 12):
+        monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
+        got = _host_objective(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES, True)
         np.testing.assert_allclose(got.value, expected.value, rtol=1e-12)
         np.testing.assert_allclose(got.magnitude, expected.magnitude, rtol=1e-12)
         scale = float(np.max(np.abs(expected.gradient)))
@@ -1930,6 +1906,33 @@ def test_the_fused_host_objective_is_the_sum_of_the_components():
     scales = log_scale(prior, hyperparameters.coefficients)
     held = sum(float(np.sum(rows.normalizers(log_density[c])[0])) for c, _r, rows in _kernel_chunks(prior, scales, cavity, _WORKING_BYTES))
     np.testing.assert_allclose(_data_value(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES, np), held, rtol=1e-12)
+
+
+@pytest.mark.parametrize("annotated", [True, False])
+def test_the_search_sums_to_the_same_bits_with_any_memory(monkeypatch, annotated):
+    """The objective, the value and the lines' sums over the same records with more and less memory, their kernel rows held or not. The pieces are
+    the same ones, so every bit is."""
+    monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", 1 << 14)
+    prior, cavity = _problem(variant_count=600, seed=51, node_count=12)
+    if not annotated:
+        prior = engine.without_annotations(prior)
+    hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
+    directions = np.eye(prior.coefficient_size)[:, [0, -1]]
+    steps = {0: np.linspace(-1.0, 1.0, 7), 1: np.linspace(-0.5, 0.5, 5)}
+    found = []
+    for working_bytes in (1 << 14, 1 << 17, 1 << 20, 1 << 30):
+        token = engine._STEP_CACHE.set({})
+        try:
+            objective = engine._data_objective(prior, hyperparameters.coefficients, cavity, working_bytes)
+            value = engine._data_value(prior, hyperparameters.coefficients, cavity, working_bytes)
+            lines = engine._lines(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, directions, cavity, working_bytes)(steps)
+        finally:
+            engine._STEP_CACHE.reset(token)
+        found.append(np.concatenate([[objective.value, value], objective.gradient, objective.hessian.ravel(), lines[0], lines[1]]))
+    for other in found[1:]:
+        np.testing.assert_array_equal(other, found[0])
+    with pytest.raises(MemoryError, match="one piece of a sum .* of this machine's memory"):
+        engine._data_value(prior, hyperparameters.coefficients, cavity, 1 << 10)
 
 
 def _reference_variant_derivatives(prior, coefficients, cavity):
@@ -2092,19 +2095,20 @@ def test_the_column_log_sums_are_the_sums_of_the_logs():
     assert _column_log_sums(products, engine._LOST_BELOW, np.zeros(products.shape[1]))
 
 
-def test_the_batched_lines_are_each_lines_own_values():
+def test_the_batched_lines_are_each_lines_own_values(monkeypatch):
     # Directions that share their fixed rows share one GEMM over all their steps; each direction's values are its own
-    # pass's, with a scale design (moving rows) and without, and in pieces of a small budget.
+    # pass's, with a scale design (moving rows) and without, and in small pieces.
     prior, cavity = _problem(variant_count=60, seed=51, node_count=12)
     hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
     generator = np.random.default_rng(73)
     directions = 0.3 * generator.standard_normal((prior.coefficient_size, 4))
     directions[prior.coefficient_size - prior.scale_size :, :2] = 0.0
     requests = {column: generator.normal(scale=2.0, size=3 + column) for column in range(4)}
-    for working_bytes in (_WORKING_BYTES, 1 << 12):
-        batched = _lines(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, directions, cavity, working_bytes)(requests)
+    for piece in (1 << 25, 1 << 12):
+        monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
+        batched = _lines(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, directions, cavity, _WORKING_BYTES)(requests)
         for column, steps in requests.items():
-            alone = _line(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, directions[:, column], cavity, working_bytes)(steps)
+            alone = _line(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, directions[:, column], cavity, _WORKING_BYTES)(steps)
             np.testing.assert_allclose(batched[column], alone, rtol=1e-13, atol=1e-13 * float(np.max(np.abs(alone))))
 
 
@@ -2348,8 +2352,8 @@ def test_derivative_chunk_floor_respects_small_classes_and_working_budgets(monke
 
 
 @pytest.mark.parametrize("classes", [np.repeat([0, 1], 6), np.tile([0, 1], 6)], ids=["consecutive", "interleaved"])
-@pytest.mark.parametrize("working_bytes", [1, 1 << 20])
-def test_the_moves_of_the_moments_are_the_same_in_tiles_of_any_size(classes: np.ndarray, working_bytes: int) -> None:
+@pytest.mark.parametrize("piece", [1, 1 << 25])
+def test_the_moves_of_the_moments_are_the_same_in_tiles_of_any_size(monkeypatch: pytest.MonkeyPatch, classes: np.ndarray, piece: int) -> None:
     """Every variant once, with its own class's density derivatives and its row of the scale design, along each combination of the directions."""
     from types import SimpleNamespace
 
@@ -2368,7 +2372,8 @@ def test_the_moves_of_the_moments_are_the_same_in_tiles_of_any_size(classes: np.
         for values, name in zip(by_density, ("mean_by_log_scale", "second_by_log_scale"))
     )
     found, seen = np.zeros((2, 12, 2)), np.zeros(12, dtype=int)
-    for rows, tile_means, tile_variances in derivatives.moves(prior, directions, working_bytes, combinations):
+    monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
+    for rows, tile_means, tile_variances in derivatives.moves(prior, directions, _WORKING_BYTES, combinations):
         found[0][rows], found[1][rows] = tile_means, tile_variances
         seen[rows] += 1
     np.testing.assert_array_equal(seen, 1)

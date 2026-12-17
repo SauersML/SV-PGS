@@ -18,6 +18,7 @@ import platform
 import sys
 import threading
 import weakref
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -488,6 +489,34 @@ def current_broker() -> MemoryBroker | None:
     """The current scope's broker, None outside every scope (for code that is handed no budget: it charges the scope's
     ledger where there is one)."""
     return _CURRENT.get()
+
+
+def begin(pool: ThreadPoolExecutor, work: Callable[..., Any], *arguments: Any) -> Future[Any]:
+    """``pool.submit``, a MemoryError where the machine has no room for the stack of the thread it needs: that costs a trait its fit, as
+    an array without room does, and not the call."""
+    try:
+        return pool.submit(work, *arguments)
+    except RuntimeError as error:
+        if "start new thread" not in str(error):  # Python gives this failure no class of its own
+            raise
+        raise MemoryError(f"no room for another thread: {error}") from error
+
+
+HOST_PIECE_BYTES = 1 << 25
+DEVICE_PIECE_BYTES = 1 << 28
+"""The bytes of one piece of a sum over the records. A sum's last digits depend on where it is cut, and near a tie a search on
+its last digits: the memory that is free says how many pieces are held at once, never how large one is."""
+
+
+def piece_rows(array_module: Any, row_bytes: int, rows: int, room: int) -> int:
+    """How many of a sum's ``rows``, at ``row_bytes`` each, are one piece where ``array_module`` puts its arrays. MemoryError where
+    the ``room`` is less than the largest piece takes: a smaller one would be another sum."""
+    size = max(1, (HOST_PIECE_BYTES if array_module is np else DEVICE_PIECE_BYTES) // row_bytes)
+    needed = min(size, rows) * row_bytes
+    if needed > room:
+        whose = "this machine's" if array_module is np else "the graphics card's"
+        raise MemoryError(f"one piece of a sum over the records needs {needed / 1e6:.1f} MB of {whose} memory, and {room / 1e6:.1f} MB are left for it")
+    return size
 
 
 def grantable(array_module: Any, nbytes: int, evicting: bool = True) -> int:

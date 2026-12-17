@@ -40,13 +40,11 @@ from all_of_us.phenotypes import (
 from tests.oracles import fit_at_exponent
 from tests.phenotype_bounds import sampling_bound, within_rounding
 
-WORKING_BYTES = 1 << 28
-
 
 def _identity_transform_fit(monkeypatch) -> None:
     """The occasion model at the identity transform, for tests of the SQL feeding it (the exponent's search is
     tested in tests/test_all_of_us_phenotypes.py)."""
-    monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, working_bytes))
+    monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", lambda occasions: fit_at_exponent(occasions, 1.0))
 
 DATASET = "aou_workspace.cdr_dataset"
 
@@ -470,19 +468,19 @@ def test_egfr_readings_are_the_ckd_epi_2021_equation_of_each_days_creatinine(cdr
     cdr.measurement(1, "2015-03-01", 0.7, unit_concept_id=None)
     captured: dict[str, object] = {}
 
-    def stand_in(occasions, working_bytes):
+    def stand_in(occasions):
         captured["occasions"] = occasions
         persons = occasions.person_count
         return type("Fit", (), {
-            "exponent": 1.0, "level_variance": 1.0, "noise_second_moment": 1.0, "log_evidence": 0.0, "split_identified": True,
-            "level_mean": np.zeros(persons), "reliability": np.full(persons, 0.5),
+            "exponent": 1.0, "level_variance": 1.0, "noise_second_moment": 1.0, "log_evidence": 0.0, "repeatability": 0.5, "repeatability_deviation": 0.1,
+            "level_mean": np.arange(1.0, persons + 1.0), "reliability": np.arange(1.0, persons + 1.0) / 8.0,
         })()
 
     monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", stand_in)
     rows = cdr.measurement_rows(egfr)
-    training_rows, summary = measurement_targets(egfr, rows, WORKING_BYTES)
+    training_rows, summary = measurement_targets(egfr, rows)
     # A skipped sex at birth is not guessed: the eGFR is not one value, so the trait leaves the person out.
-    assert [row["person_id"] for row in training_rows] == ["1", "2"]
+    assert [(row["person_id"], row["target"], row["target_reliability"]) for row in training_rows] == [("1", 1.0, 0.125), ("2", 2.0, 0.25)]
     assert summary["n_persons_sex_at_birth_unknown"] == 1
     # Each day's creatinine (the same-day mean of 0.6 and 0.7 on the first) through the person's own equation.
     people = {person.person_id: person for person in person_occasions(rows)}
@@ -653,7 +651,7 @@ def test_query_rows_feed_the_target_builder_end_to_end(cdr: _Cdr, monkeypatch):
     generator = np.random.default_rng(0)
     mcv = trait_named("mean_corpuscular_volume")
     effects = _mcv_cohort(cdr, generator, 150)
-    training_rows, summary = measurement_targets(mcv, cdr.measurement_rows(mcv), WORKING_BYTES)
+    training_rows, summary = measurement_targets(mcv, cdr.measurement_rows(mcv))
     assert summary["n_persons"] == 150
     targets = np.array([row["target"] for row in training_rows])
     true_effects = np.array([effects[row["person_id"]] for row in training_rows])
@@ -677,8 +675,8 @@ def test_gross_errors_reach_the_model_and_are_downweighted_by_its_learned_densit
     typo_people = [str(person_id) for person_id in range(1, 151, 15)]
     for position, person_id in enumerate(typo_people):
         cdr.measurement(int(person_id), f"2019-0{1 + position % 9}-20", round(10.0 * (90.0 + effects[person_id]), 1), concept_id=3023599, unit_concept_id=8583)
-    contaminated_rows, contaminated_summary = measurement_targets(mcv, cdr.measurement_rows(mcv), WORKING_BYTES)
-    clean_rows, clean_summary = measurement_targets(mcv, clean.measurement_rows(mcv), WORKING_BYTES)
+    contaminated_rows, contaminated_summary = measurement_targets(mcv, cdr.measurement_rows(mcv))
+    clean_rows, clean_summary = measurement_targets(mcv, clean.measurement_rows(mcv))
     assert contaminated_summary["n_occasions"] == clean_summary["n_occasions"] + len(typo_people)
     contaminated = {row["person_id"]: row for row in contaminated_rows}
     reference = {row["person_id"]: row for row in clean_rows}
