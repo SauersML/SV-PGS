@@ -4,6 +4,7 @@ Synthetic data only: machinery checks, never accuracy."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -111,6 +112,33 @@ def test_a_solve_ends_the_same_whatever_its_carried_sums_are_off_by(tmp_path: Pa
     (plain, passes), (low, low_passes), (high, high_passes) = ends
     assert low_passes == high_passes <= passes + 4  # what they are off by is found once
     assert low == pytest.approx(high, rel=1e-10) and abs(low - plain) <= 0.5 / DRAWS
+
+
+def test_a_binary_trait_s_expected_rise_is_the_dense_one_and_has_the_evidence_s_slope(tmp_path: Path) -> None:
+    """``FixedPoint.rise`` at the working weights against dense arithmetic, and against the solved evidence, whose sites move as well: both have the
+    same slope, so a tenth of a short step leaves about a hundredth of what parts them."""
+    from tests.test_full_data_fit import _expected
+
+    _store_, _covariate, _labels, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
+    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
+    oracle, generator = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites]), np.random.default_rng(12)
+    oracle.draw_count = 1 << 30  # solved to the last digits, so that the differences are of the evidence
+    (point,) = oracle([start])
+    evidence, rows = float(oracle.elbo[0]), oracle.sites[0].training
+    weights, x, c = oracle.sites[0].weights[rows], standardized[rows], covariates[rows]
+    oblique = x - c @ np.linalg.solve(c.T @ (weights[:, None] * c), c.T @ (weights[:, None] * x))
+    precision = oblique.T @ (weights[:, None] * oblique)
+    for _ in range(6):
+        way = generator.standard_normal(prior.coefficient_size)
+        parted = []
+        for length in (0.03, 0.3, 30.0):
+            moved = replace(start, coefficients=start.coefficients + length * way / np.linalg.norm(way))
+            expected = point.rise(moved)
+            np.testing.assert_allclose(expected, _expected(prior, start, moved, point.cavity.precision, point.cavity.shift, precision), rtol=1e-5, atol=1e-5)
+            assert None not in oracle([moved])
+            parted.append(abs(float(oracle.elbo[0]) - evidence - expected))
+            point.restore()
+        assert parted[0] <= 0.03 * parted[1] + 1e-6, parted
 
 
 def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: Path) -> None:

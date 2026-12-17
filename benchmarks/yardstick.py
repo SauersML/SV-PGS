@@ -237,7 +237,7 @@ def unpacked(commit: str, folder: Path) -> str:
     """The checkout of ``commit`` in ``folder``, with this one's ``hunt.py``: its package, and the study code that belongs to it. Returns its short name."""
     short = subprocess.run(["git", "rev-parse", "--short=10", f"{commit}^{{commit}}"], cwd=REPOSITORY, check=True, capture_output=True, text=True).stdout.strip()
     folder.mkdir()
-    archive = subprocess.run(["git", "archive", short, "sv_pgs", "all_of_us", ":(glob)benchmarks/*.py", ":(glob)benchmarks/prior_study/*.py"], cwd=REPOSITORY, check=True, capture_output=True).stdout
+    archive = subprocess.run(["git", "archive", short, "sv_pgs", "all_of_us", ":(glob)benchmarks/*.py", ":(glob)benchmarks/prior_study/*.py", ":(glob)tests/*.py"], cwd=REPOSITORY, check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", str(folder)], input=archive, check=True)
     shutil.copy(Path(hunt.__file__), folder / "benchmarks" / "hunt.py")
     return short
