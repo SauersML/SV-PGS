@@ -1191,6 +1191,9 @@ share	0.05	all	10000	all	all	r2	exact, true size alone - exact, one for all	0			
 share	0.05	all	10000	all	all	r2	exact, size alone from annotations - exact, one for all	0			0.05				not measured	
 share	0.05	all	10000	all	all	r2	exact, true size in classes - exact, averages	0			0.036				not measured	
 share	0.05	all	10000	all	all	r2	exact, size in classes from annotations - exact, averages	0			0.028				not measured	
+share	0.05	all	10000	all	all	r2	exact, density without annotations - exact, averages	0			0.0				not measured	
+share	0.05	all	10000	all	all	r2	exact, density with the true variance - exact, averages	0			0.034				not measured	
+share	0.05	all	10000	all	all	r2	exact, density with annotations - exact, averages	0			0.026				not measured	
 share	0.05	all	10000	all	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0			0.02				not measured	
 share	0.05	all	10000	all	all	r2	every weight tried, useless - every weight tried, none	0			-0.0005				not measured	
 share, 200 cases	0.05	all	10000	all	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0			0.0				not measured	

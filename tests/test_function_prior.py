@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from benchmarks.function_prior import CAUSAL, COLUMNS, ENRICHMENT, SV_CLASS, classes_for, columns_for, criterion_kept, fitted_mean, law, merged, priors
+from benchmarks.function_prior import CAUSAL, COLUMNS, ENRICHMENT, LATTICE, SV_CLASS, classes_for, columns_for, criterion_kept, fitted_mean, law, merged, priors, shifted_density
 from sv_pgs import full_data_fit
 
 
@@ -59,6 +59,21 @@ def test_the_annotations_best_prior_finds_a_law_that_they_can_say() -> None:
         in_classes = known[f"size in classes, {name}"]
         np.testing.assert_array_equal(in_classes[0], known["classes"][0])
         np.testing.assert_allclose(in_classes[0] * in_classes[1], known[name][0] * known[name][1])
+
+
+def test_the_nearest_density_finds_a_truth_of_its_own_form() -> None:
+    rng = np.random.default_rng(6)
+    mark, classes = rng.integers(0, 2, 1_500).astype(float), (np.arange(1_500) >= 1_200).astype(np.int64)
+    share, variance, error = np.array([0.02, 0.3])[classes], np.exp(1.5 * mark), np.full(1_500, 0.05)
+    design = (mark - np.array([mark[classes == group].mean() for group in range(2)])[classes])[:, None]
+    log_density, variances = shifted_density(design, classes, share, variance, np.ones(1_500), error)
+    np.testing.assert_allclose(np.exp(log_density).sum(axis=1), 1.0)
+    shift = np.log(variances[:, 0]) - LATTICE[0]
+    assert abs((shift[(mark == 1) & (classes == 0)].mean() - shift[(mark == 0) & (classes == 0)].mean()) - 1.5) < 0.1
+    mean_variance = np.sum(np.exp(log_density)[classes] * variances, axis=1)
+    np.testing.assert_allclose(mean_variance, share * variance, rtol=0.1)
+    without, _same = shifted_density(np.zeros((1_500, 0)), classes, share, np.ones(1_500), np.ones(1_500), error)
+    np.testing.assert_allclose(np.exp(without) @ (LATTICE >= -2.0), [0.02, 0.3], rtol=0.15)
 
 
 def test_useless_columns_are_those_of_another_variant_of_the_same_sort() -> None:
