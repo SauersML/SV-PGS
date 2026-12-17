@@ -93,7 +93,7 @@ So 200 cases should still give four fifths of what SVs add to a measured trait i
 With the true prior I expect the fits to agree with this. With a learned one I expect them to stay below it: fits of yes/no traits find only 0.3 to 0.8 of the genetic variance ([`binary`](../binary/README.md)), so
 they shrink every effect too much. How far below is the price of that fault for SVs.
 
-`predicted.tsv` has all of these as `summary.tsv` will compare them.
+`predicted.tsv` has all of these, and `verdicts.tsv` will set the fits beside them by the rules that follow.
 
 ## How it will be judged
 
