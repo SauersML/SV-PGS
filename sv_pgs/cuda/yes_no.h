@@ -3,17 +3,22 @@
 #define NARROW 0.04f  // the variance of a node, in squared units, up to which the likelihood is a parabola across it, as in yes_no_terms.py
 #define WIDEST 80.0f  // e to this power is a number of single precision
 
+__device__ __forceinline__ float growth_of(const float power) { return expm1f(power); }
+__device__ __forceinline__ double growth_of(const double power) { return expm1(power); }
+__device__ __forceinline__ float log_with_one(const float value) { return log1pf(value); }
+__device__ __forceinline__ double log_with_one(const double value) { return log1p(value); }
+
 // K at ``far`` from the reference: an exponential, a logarithm and ten operations.
-__device__ __forceinline__ float lost(const float far, const float bend, const float share, const float square)
+template <typename Real> __device__ __forceinline__ Real lost(const Real far, const Real bend, const Real share, const Real square)
 {
-    const float along = bend * far, over = fmaxf(along - WIDEST, 0.0f);
-    return square / (bend * bend * share * (1.0f - share)) * (log1pf(share * expm1f(along - over)) + over - share * along);
+    const Real one = 1, along = bend * far, over = along > (Real)WIDEST ? along - (Real)WIDEST : (Real)0;
+    return square / (bend * bend * share * (one - share)) * (log_with_one(share * growth_of(along - over)) + over - share * along);
 }
 
 // K's slope there, and its curvature.
-__device__ __forceinline__ float leaning(const float far, const float bend, const float share, const float square, float* curvature)
+template <typename Real> __device__ __forceinline__ Real leaning(const Real far, const Real bend, const Real share, const Real square, Real* curvature)
 {
-    const float growth = expm1f(fminf(bend * far, WIDEST)), whole = 1.0f + share * growth;
-    *curvature = square * (1.0f + growth) / whole / whole;
+    const Real one = 1, along = bend * far, growth = growth_of(along > (Real)WIDEST ? (Real)WIDEST : along), whole = one + share * growth;
+    *curvature = square * (one + growth) / whole / whole;
     return square * growth / (bend * whole);
 }
