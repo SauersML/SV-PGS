@@ -14,6 +14,7 @@ from sv_pgs.cli import main
 from sv_pgs.fit_memory import GB, FitSize, Learning, learned_bytes, learned_within, peak_bytes, places_within, require, require_learned
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import table_bytes
+from sv_pgs.posterior_chains import LAYOUTS
 from tests.stores import trait_store
 
 SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
@@ -68,7 +69,7 @@ def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_sear
 
 
 def test_tables_of_their_own_take_the_shared_ones_place_once_all_traits_have_them() -> None:
-    table, three = table_bytes(SIZE.records), LEARNING.of(3)
+    table, three = LAYOUTS * table_bytes(SIZE.records), LEARNING.of(3)
     assert learned_bytes(SIZE, LEARNING._replace(own=1)) == learned_bytes(SIZE, LEARNING)
     assert [learned_bytes(SIZE, three._replace(own=own)) - learned_bytes(SIZE, three) for own in range(4)] == [0, table, 2 * table, 2 * table]
     # One card has all tables.
