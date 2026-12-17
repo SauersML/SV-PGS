@@ -3,8 +3,8 @@
     python -m benchmarks.one_strong_record OUT --method NAME [--seeds 0 48] [--workers 4] [--commit SHA]
 
 The search for the prior can start and end at "no effect". Then the whole signal is lost, r2 near 0 instead of near 1, which a mean over ordinary traits
-hides. A data set is a function of its seed: 140 people in training and 500 to score, 2,877 records in linkage disequilibrium, one of them causal with a fifth
-of the trait's variance. It is made as in ``benchmarks.failures``. ``OUT`` gets one row per fit, in the columns of ``summarize.FITS`` and ``ridge_r2``.
+hides. A data set is a function of its seed: 140 people in training and 500 to score, 2,877 records, from unlinked to closely linked, one of them causal with a
+fifth of the trait's variance. It is made as in ``benchmarks.failures``. ``OUT`` gets one row per fit, in the columns of ``summarize.FITS`` and ``ridge_r2``.
 
 ``tables`` makes ``lost.tsv`` in the results' folder: how many signals each method loses. One is lost where the method's r2 is less than half of the best that
 any method in the folder has for the same data set, and that best one is at least ``FOUND``.
