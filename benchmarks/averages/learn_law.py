@@ -480,12 +480,14 @@ def told(found: dict, names: list[str]) -> dict:
 
 
 def columns_of(records: dict[str, np.ndarray], spread: np.ndarray, bend: float) -> tuple[list[str], np.ndarray, np.ndarray]:
-    """The names, ``law_test``'s; the columns, centred: log(the genotype's variance + ``bend``), structural or not, and the annotations that the cohort names; and every record's log scale where all
-    their numbers are 0. There an effect's variance per allele goes with (the genotype's variance + ``bend``) to the published power, so the frequency's number is how far a trait is from it."""
+    """The names, ``law_test``'s; the columns, centred: log(the genotype's variance + ``bend``), structural or not, the log of a structural variant's length less their mean and 0 for all others, so that
+    the step to structural variants keeps its own number, and the annotations that the cohort names; and every record's log scale where all their numbers are 0. There an effect's variance per allele goes with (the genotype's variance + ``bend``) to the published power, so the frequency's number is how far a trait is from it."""
     names, bent = [str(name) for name in records["annotation_names"]], np.log(np.maximum(spread + bend, 1e-12))
     base = np.log(np.maximum(spread, 1e-12)) + FREQUENCY_SLOPE[0] * bent
-    found = [bent, records["kind"] >= STRUCTURAL, *(records[name] for name in names)]
-    return ["frequency", "SV", *names], np.stack([values.astype(np.float64) - values.mean() for values in found], axis=1), base - np.log(np.exp(base).mean())
+    structural, length = records["kind"] >= STRUCTURAL, np.log(np.maximum(records["sv_length"], 1).astype(np.float64))
+    length = np.where(structural, length - length[structural].sum() / max(np.count_nonzero(structural), 1), 0.0)
+    found = [bent, structural, length, *(records[name] for name in names)]
+    return ["frequency", "SV", "SV length", *names], np.stack([values.astype(np.float64) - values.mean() for values in found], axis=1), base - np.log(np.exp(base).mean())
 
 
 def write(path: Path, found: dict, names: list[str], columns: np.ndarray, base: np.ndarray, people: int, diagonal: np.ndarray, label: str, r2: float) -> None:
