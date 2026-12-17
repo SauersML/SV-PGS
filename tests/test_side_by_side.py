@@ -190,6 +190,49 @@ def test_as_many_have_their_turn_on_the_card_as_were_counted_and_share_their_rea
     assert time.monotonic() - began < 30.0
 
 
+def _with_room_for(most: int, begun: list[int], beside: list[int], ended: dict[int, int]):
+    """A fit that finds no room where more than ``most`` are inside after its first read; ``beside``: how many are when one ends."""
+    lock, inside = threading.Lock(), set()
+
+    def run(job: int, seat) -> None:
+        with lock:
+            begun.append(job)
+            inside.add(job)
+        for step in range(3 + job):
+            _times(seat, np.ones((30, 1)))
+            with lock:
+                if len(inside) > most:
+                    inside.discard(job)
+                    raise MemoryError(f"no room for {most + 1}")
+        with lock:
+            beside.append(len(inside))
+            inside.discard(job)
+            ended[job] = step
+
+    return run
+
+
+def test_who_finds_no_room_beside_the_others_is_run_again_with_fewer_of_them() -> None:
+    """Four seats on a machine that holds two fits: two give theirs up, and all six fits end."""
+    begun, beside, ended = [], [], {}
+    side_by_side(_Counted(), range(6), 4, _with_room_for(2, begun, beside, ended))
+    assert ended == {job: 2 + job for job in range(6)} and len(begun) == 8 and max(beside) == 2
+
+
+def test_who_finds_no_room_alone_has_none() -> None:
+    begun = []
+    with pytest.raises(MemoryError, match="no room for 1"):
+        side_by_side(_Counted(), range(3), 2, _with_room_for(0, begun, [], {}))
+    assert 2 <= len(begun) <= 4 and begun[-1] in begun[:-1]
+
+
+def test_a_seat_takes_no_further_fit_where_not_all_have_room_any_more() -> None:
+    """Three begin, and from the first end on there is room for two."""
+    begun, beside, ended = [], [], {}
+    side_by_side(_Counted(), range(6), 3, _with_room_for(3, begun, beside, ended), room=lambda models: models <= 2)
+    assert sorted(ended) == sorted(begun) == list(range(6)) and beside[0] == 3 and max(beside[1:]) == 2
+
+
 def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:
     ended = []
 

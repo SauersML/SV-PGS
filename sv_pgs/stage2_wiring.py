@@ -516,6 +516,8 @@ def _fit_group(
     broker = current_broker()
     if broker is not None and budget.device_kind == "cpu":
         broker.reserve(HOST, unasked_bytes(size), "the process, the store's table and the records' columns").release_with(codes)
+    if broker is not None:
+        broker.count_process()
     share = _share(budget, size)
     lacking = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
     # Those of a set one after another, so that no more sets are held than fits run side by side.
@@ -569,11 +571,15 @@ def _fit_group(
     if budget.device_kind == "cpu":
         memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_solutions)]
         seats, room, orders_beside, _turns = fit_places(memories, most, orders)
-        seats, orders_beside = places_within(size, budget.host_bytes, kept_solutions, seats, orders_beside)
+        seats, orders_beside = places_within(size, budget.host_bytes if broker is None else broker.countable(), kept_solutions, seats, orders_beside)
         log(f"stage2 wiring: these fits take up to {peak_bytes(size, kept_solutions, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
     elif not isinstance(source, ShardedDualSource):  # on several cards one at a time: what a model holds there isn't counted
         memories = [host_beside_card(size, kept_solutions, current_broker().reclaimable(HOST)), card_memory(source, statistics, size, budget)]
         seats, room, orders_beside, turns = fit_places(memories, most, orders)
+
+    def have_room(models: int) -> bool:
+        """Whether so many models still have room side by side: by what each may come to hold, beside what the process holds now that no lease names."""
+        return broker is None or peak_bytes(size, kept_solutions, models, orders_beside, on_card=budget.device_kind == "cuda") <= broker.countable()
 
     def fitted(column: int, source: DualTileSource) -> ModelFit:
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
@@ -726,6 +732,8 @@ def _fit_group(
         except TooLittleMemory:
             raise
         except _NO_FIT as error:
+            if isinstance(error, MemoryError) and not seat.alone:
+                raise  # it goes on from its journal, with fewer beside it (``side_by_side``)
             reason = f"its fit {'ran out of memory' if isinstance(error, MemoryError) else 'had no certified start'}: {error}"
             log(f"stage2 wiring: model {int(models[model])}: {reason}")
             results[model] = failed_model(trait_type, widths[model], draw_count, reason)
@@ -740,7 +748,7 @@ def _fit_group(
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
     for together in rounds:
-        side_by_side(source, together, seats, fit_one, turns)
+        side_by_side(source, together, seats, fit_one, turns, have_room)
     log(f"stage2 wiring: {statistics.ties.group_count:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, "
         f"{count} models on {len(kinds)} sets of people and covariates")
     return results

@@ -142,18 +142,22 @@ def test_the_runner_allotment_and_the_cgroup_both_cap_host_bytes(monkeypatch: py
     monkeypatch.setattr(compute_budget, "_detect_available_host_ram_bytes", lambda: 100 * 2**30)
     monkeypatch.setattr(compute_budget, "_cgroup_memory_headroom_bytes", lambda: 60 * 2**30)
     monkeypatch.setattr(compute_budget, "_address_space_headroom_bytes", lambda: None)
+    # The allotment is the whole process's, and it holds 3 GB before anything is fitted.
+    monkeypatch.setattr(compute_budget, "process_bytes", lambda: 3 * 2**30)
     monkeypatch.delenv(compute_budget.RUNQ_MEMORY_VARIABLE, raising=False)
-    assert compute_budget._usable_host_bytes() == 60 * 2**30
+    assert compute_budget.usable_host_bytes() == 60 * 2**30
     monkeypatch.setenv(compute_budget.RUNQ_MEMORY_VARIABLE, str(24 * 2**30))
-    assert compute_budget._usable_host_bytes() == 24 * 2**30
+    assert compute_budget.usable_host_bytes() == 21 * 2**30
     monkeypatch.setenv(compute_budget.RUNQ_MEMORY_VARIABLE, str(80 * 2**30))
-    assert compute_budget._usable_host_bytes() == 60 * 2**30
+    assert compute_budget.usable_host_bytes() == 60 * 2**30
     monkeypatch.setattr(compute_budget, "_cgroup_memory_headroom_bytes", lambda: None)
-    assert compute_budget._usable_host_bytes() == 80 * 2**30
+    assert compute_budget.usable_host_bytes() == 77 * 2**30
+    monkeypatch.setenv(compute_budget.RUNQ_MEMORY_VARIABLE, str(2 * 2**30))
+    assert compute_budget.usable_host_bytes() == 0
     for invalid in ("", "0", "-5", "12GB", "1.5e9"):
         monkeypatch.setenv(compute_budget.RUNQ_MEMORY_VARIABLE, invalid)
         with pytest.raises(ValueError, match="RUNQ_MEM_BYTES"):
-            compute_budget._usable_host_bytes()
+            compute_budget.usable_host_bytes()
 
 
 def test_cpu_budget_when_no_device_is_exposed(monkeypatch: pytest.MonkeyPatch) -> None:
