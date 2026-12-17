@@ -39,10 +39,6 @@ class CardCodes:
         self.people = self._covariates.shape[0]
         self._sweeps: CardSweeps | None = None
 
-    @property
-    def block_count(self) -> int:
-        return sum(-(-members.shape[0] // WIDTH) for members in self.member_blocks)
-
     def seated(self, source: Any, diseases: int) -> CardSweeps:
         """The sweeps over these codes, with room for ``diseases``."""
         if self._sweeps is None:
