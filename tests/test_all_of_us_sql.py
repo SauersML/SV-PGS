@@ -1,7 +1,7 @@
 """Execute the All of Us phenotype queries on synthetic OMOP CDM v5.4 tables.
 
-The BigQuery queries from build_all_of_us_measurement_sql and
-build_all_of_us_disease_sql are transpiled to DuckDB with sqlglot, their
+The BigQuery queries from measurement_sql and
+disease_sql are transpiled to DuckDB with sqlglot, their
 @parameters replaced by the literal values of the parameter builders, and run
 against in-memory tables laid out as `aou_workspace.cdr_dataset.<table>`. Each
 test checks the per-person output rows against values computed independently
@@ -19,23 +19,23 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 
-from sv_pgs.all_of_us import (
+from all_of_us.phenotypes import (
     DISEASE_DEFINITIONS,
     DiseaseDefinition,
     LabCriterion,
     MeasurementDefinition,
     PersonOccasions,
-    _prepare_training_rows,
-    build_all_of_us_disease_query_parameters,
-    build_all_of_us_disease_sql,
-    build_all_of_us_lab_criterion_query_parameters,
-    build_all_of_us_measurement_query_parameters,
-    build_all_of_us_measurement_sql,
-    build_all_of_us_measurement_targets,
+    cases_and_controls,
+    criterion_parameters,
+    disease_named,
+    disease_parameters,
+    disease_sql,
     lab_criterion_evidence,
+    measurement_parameters,
+    measurement_sql,
+    measurement_targets,
     person_occasions,
-    resolve_disease_definition,
-    resolve_measurement_definition,
+    trait_named,
 )
 from tests.oracles import fit_at_exponent
 from tests.phenotype_bounds import sampling_bound, within_rounding
@@ -46,7 +46,7 @@ WORKING_BYTES = 1 << 28
 def _identity_transform_fit(monkeypatch) -> None:
     """The occasion model at the identity transform, for tests of the SQL feeding it (the exponent's search is
     tested in tests/test_all_of_us_phenotypes.py)."""
-    monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, working_bytes))
+    monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, working_bytes))
 
 DATASET = "aou_workspace.cdr_dataset"
 
@@ -240,6 +240,7 @@ SYNTHETIC_CONCEPTS = (
      "Procedure", "CPT4", "CPT4", "S", "92928"),
     (91000052, "Extracapsular cataract removal with insertion of intraocular lens prosthesis", "Procedure", "CPT4", "CPT4", "S",
      "66984"),
+    (91000053, "millimole per mole", "Unit", "UCUM", "Unit", "S", "mmol/mol"),
 )
 SYNTHETIC_CONCEPT_ANCESTORS = (
     *((concept[0], concept[0], 0, 0) for concept in SYNTHETIC_CONCEPTS),
@@ -276,15 +277,11 @@ def _duckdb_query(sql: str, parameters: dict[str, tuple[str, object]]) -> str:
     def literal(parameter_type: str, value: object) -> exp.Expression:
         if isinstance(value, list):
             return exp.Array(expressions=[literal(parameter_type, element) for element in value])
-        if value is None:
-            return exp.cast(exp.Null(), "DOUBLE" if parameter_type == "FLOAT64" else "BIGINT")
-        if parameter_type == "BOOL":
-            return exp.Boolean(this=value)
         if parameter_type == "STRING":
             return exp.Literal.string(str(value))
-        if parameter_type == "INT64":
-            return exp.cast(exp.Literal.number(str(int(value))), "BIGINT")
-        return exp.cast(exp.Literal.number(repr(float(value))), "DOUBLE")
+        # Only the types the queries use: DuckDB would take a value whatever its type is called, BigQuery refuses it.
+        duckdb_type, number = {"INT64": ("BIGINT", int), "FLOAT64": ("DOUBLE", float)}[parameter_type]
+        return exp.cast(exp.Null() if value is None else exp.Literal.number(repr(number(value))), duckdb_type)
 
     def substitute(node: exp.Expression) -> exp.Expression:
         if isinstance(node, exp.Parameter):
@@ -374,17 +371,17 @@ class _Cdr:
         return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
 
     def measurement_rows(self, definition: MeasurementDefinition) -> list[dict[str, object]]:
-        return self._all_rows(build_all_of_us_measurement_sql(), build_all_of_us_measurement_query_parameters(definition))
+        return self._all_rows(measurement_sql(), measurement_parameters(definition))
 
     def measurement_people(self, definition: MeasurementDefinition) -> dict[str, PersonOccasions]:
         return {person.person_id: person for person in person_occasions(self.measurement_rows(definition))}
 
     def lab_evidence(self, criterion: LabCriterion) -> dict[str, dict[str, object]]:
-        rows = self._all_rows(build_all_of_us_measurement_sql(), build_all_of_us_lab_criterion_query_parameters(criterion))
+        rows = self._all_rows(measurement_sql(), criterion_parameters(criterion))
         return lab_criterion_evidence(criterion, person_occasions(rows))
 
     def disease_rows(self, definition: DiseaseDefinition) -> dict[str, dict[str, object]]:
-        return self._run(build_all_of_us_disease_sql(definition), build_all_of_us_disease_query_parameters(definition))
+        return self._run(disease_sql(), disease_parameters(definition))
 
 
 @pytest.fixture
@@ -413,7 +410,7 @@ def _excluded(person: PersonOccasions) -> dict[str, int]:
 
 
 def test_row_rules_units_and_same_day_collapse(cdr: _Cdr):
-    egfr = resolve_measurement_definition("egfr_ckd_epi_2021")
+    egfr = trait_named("egfr_ckd_epi_2021")
     cdr.person(1, 1960, FEMALE)
     cdr.measurement(1, "2015-03-01", 0.8)
     cdr.measurement(1, "2015-03-01", 0.9, unit_concept_id=None)
@@ -465,7 +462,7 @@ def test_row_rules_units_and_same_day_collapse(cdr: _Cdr):
 
 
 def test_egfr_readings_are_the_ckd_epi_2021_equation_of_each_days_creatinine(cdr: _Cdr, monkeypatch):
-    egfr = resolve_measurement_definition("egfr_ckd_epi_2021")
+    egfr = trait_named("egfr_ckd_epi_2021")
     for person_id, sex, creatinine in ((1, FEMALE, (0.6, 1.3)), (2, MALE, (0.8, 1.5)), (3, 903096, (1.0, 2.0))):
         cdr.person(person_id, 1960, sex)
         for year, value in zip((2015, 2016), creatinine, strict=True):
@@ -481,9 +478,9 @@ def test_egfr_readings_are_the_ckd_epi_2021_equation_of_each_days_creatinine(cdr
             "level_mean": np.zeros(persons), "reliability": np.full(persons, 0.5),
         })()
 
-    monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", stand_in)
+    monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", stand_in)
     rows = cdr.measurement_rows(egfr)
-    training_rows, _columns, summary = build_all_of_us_measurement_targets(egfr, rows, WORKING_BYTES)
+    training_rows, summary = measurement_targets(egfr, rows, WORKING_BYTES)
     # A skipped sex at birth is not guessed: the eGFR is not one value, so the trait leaves the person out.
     assert [row["person_id"] for row in training_rows] == ["1", "2"]
     assert summary["n_persons_sex_at_birth_unknown"] == 1
@@ -507,7 +504,7 @@ def test_egfr_readings_are_the_ckd_epi_2021_equation_of_each_days_creatinine(cdr
 
 
 def test_acute_care_windows_span_thirty_days_around_each_stay(cdr: _Cdr):
-    mcv = resolve_measurement_definition("mcv")
+    mcv = trait_named("mcv")
     cdr.person(1, 1960, FEMALE)
     cdr.visit(1, 8717, "2017-06-01", "2017-06-05")
     cdr.visit(1, 262, "2019-01-10", "2019-01-10")
@@ -528,7 +525,7 @@ def test_acute_care_windows_span_thirty_days_around_each_stay(cdr: _Cdr):
 
 
 def test_pregnancy_windows_come_from_conditions_and_antenatal_observations(cdr: _Cdr):
-    mcv = resolve_measurement_definition("mcv")
+    mcv = trait_named("mcv")
     cdr.person(1, 1985, FEMALE)
     cdr.condition(1, 4299535, "2019-06-01")
     cdr.condition(1, 4243056, "2012-01-01")
@@ -548,7 +545,7 @@ def test_pregnancy_windows_come_from_conditions_and_antenatal_observations(cdr: 
 
 
 def test_clinical_windows_cover_conditions_procedures_and_drugs(cdr: _Cdr):
-    mcv = resolve_measurement_definition("mcv")
+    mcv = trait_named("mcv")
     cdr.person(1, 1960, MALE)
     cdr.procedure(1, 2788717, "2016-01-01")  # ICD10PCS transfusion, a descendant of the SNOMED root
     cdr.procedure(1, 2108119, "2017-01-01")  # CPT 36430
@@ -572,7 +569,7 @@ def test_clinical_windows_cover_conditions_procedures_and_drugs(cdr: _Cdr):
 
 
 def test_diabetes_removes_every_hba1c_value_of_the_person(cdr: _Cdr):
-    hba1c = resolve_measurement_definition("hba1c")
+    hba1c = trait_named("hba1c")
     cdr.person(1, 1960, FEMALE)
     cdr.condition(1, 201826, "2021-01-01")
     cdr.person(2, 1960, FEMALE)
@@ -581,16 +578,24 @@ def test_diabetes_removes_every_hba1c_value_of_the_person(cdr: _Cdr):
     for person_id in (1, 2, 3):
         cdr.measurement(person_id, "2015-01-01", 5.6, concept_id=3004410, unit_concept_id=8554)
         cdr.measurement(person_id, "2016-01-01", 5.8, concept_id=3004410, unit_concept_id=None)
+    ifcc = 53.0
+    cdr.measurement(3, "2017-01-01", ifcc, concept_id=3004410, unit_concept_id=91000053)
     people = cdr.measurement_people(hba1c)
     assert _excluded(people["1"]) == {"clinical_exclusion": 2}
     assert _excluded(people["2"]) == {"clinical_exclusion": 2}
     assert _excluded(people["3"]) == {}
-    np.testing.assert_array_equal(people["3"].values, [5.6, 5.8])
+    *in_percent, converted = people["3"].values
+    assert in_percent == [5.6, 5.8]
+    # IFCC = 10.93 * NGSP - 23.50, so 53 mmol/mol is NGSP 7.0%. The two published
+    # equations are rounded forms of one line, so they agree to half a unit in the
+    # last digit of each of their four coefficients.
+    coefficient_rounding = 0.000005 * ifcc + 0.0005 + 0.005 / 10.93 + 0.005 * (ifcc + 23.50) / 10.93**2
+    assert abs(converted - (ifcc + 23.50) / 10.93) <= coefficient_rounding
 
 
 def test_physical_measurements_use_protocol_means_and_convert_inches(cdr: _Cdr):
-    height = resolve_measurement_definition("height")
-    systolic = resolve_measurement_definition("sbp")
+    height = trait_named("height")
+    systolic = trait_named("sbp")
     cdr.person(1, 1960, MALE)
     # Enrollment height (PPI source concept, cm) and EHR heights in inches and with no unit.
     cdr.measurement(1, "2018-05-01", 180.0, concept_id=903133, source_concept_id=903133, unit_concept_id=8582)
@@ -609,7 +614,7 @@ def test_physical_measurements_use_protocol_means_and_convert_inches(cdr: _Cdr):
 
 
 def test_occasions_on_or_after_the_first_exposure_are_treated(cdr: _Cdr):
-    ldl = resolve_measurement_definition("ldl_cholesterol")
+    ldl = trait_named("ldl_cholesterol")
     cdr.person(1, 1950, MALE)
     cdr.drug(1, 1545958, "2018-01-01")
     cdr.drug(1, 1545958, "2019-01-01")
@@ -646,9 +651,9 @@ def _mcv_cohort(cdr: _Cdr, generator: np.random.Generator, persons: int) -> dict
 def test_query_rows_feed_the_target_builder_end_to_end(cdr: _Cdr, monkeypatch):
     _identity_transform_fit(monkeypatch)
     generator = np.random.default_rng(0)
-    mcv = resolve_measurement_definition("mean_corpuscular_volume")
+    mcv = trait_named("mean_corpuscular_volume")
     effects = _mcv_cohort(cdr, generator, 150)
-    training_rows, _columns, summary = build_all_of_us_measurement_targets(mcv, cdr.measurement_rows(mcv), WORKING_BYTES)
+    training_rows, summary = measurement_targets(mcv, cdr.measurement_rows(mcv), WORKING_BYTES)
     assert summary["n_persons"] == 150
     targets = np.array([row["target"] for row in training_rows])
     true_effects = np.array([effects[row["person_id"]] for row in training_rows])
@@ -664,7 +669,7 @@ def test_gross_errors_reach_the_model_and_are_downweighted_by_its_learned_densit
     # moving a person's level. Both fits at the identity transform, so their levels share a scale.
     _identity_transform_fit(monkeypatch)
     generator = np.random.default_rng(5)
-    mcv = resolve_measurement_definition("mean_corpuscular_volume")
+    mcv = trait_named("mean_corpuscular_volume")
     clean = _Cdr()
     clean.connection.execute(f"SET search_path = '{DATASET}'")
     effects = _mcv_cohort(cdr, generator, 150)
@@ -672,8 +677,8 @@ def test_gross_errors_reach_the_model_and_are_downweighted_by_its_learned_densit
     typo_people = [str(person_id) for person_id in range(1, 151, 15)]
     for position, person_id in enumerate(typo_people):
         cdr.measurement(int(person_id), f"2019-0{1 + position % 9}-20", round(10.0 * (90.0 + effects[person_id]), 1), concept_id=3023599, unit_concept_id=8583)
-    contaminated_rows, _columns, contaminated_summary = build_all_of_us_measurement_targets(mcv, cdr.measurement_rows(mcv), WORKING_BYTES)
-    clean_rows, _columns, clean_summary = build_all_of_us_measurement_targets(mcv, clean.measurement_rows(mcv), WORKING_BYTES)
+    contaminated_rows, contaminated_summary = measurement_targets(mcv, cdr.measurement_rows(mcv), WORKING_BYTES)
+    clean_rows, clean_summary = measurement_targets(mcv, clean.measurement_rows(mcv), WORKING_BYTES)
     assert contaminated_summary["n_occasions"] == clean_summary["n_occasions"] + len(typo_people)
     contaminated = {row["person_id"]: row for row in contaminated_rows}
     reference = {row["person_id"]: row for row in clean_rows}
@@ -698,7 +703,7 @@ def _observed_with_early_ehr(cdr: _Cdr, person_id: int, year_of_birth: int, sex:
 
 
 def test_type2_diabetes_cases_need_two_dates_or_non_metformin_support(cdr: _Cdr):
-    type2_diabetes = resolve_disease_definition("t2d")
+    type2_diabetes = disease_named("t2d")
     for person_id in range(1, 8):
         _observed_with_early_ehr(cdr, person_id, 1950 + person_id, FEMALE if person_id % 2 else MALE)
     cdr.condition(1, 201826, "2015-01-01")
@@ -724,7 +729,7 @@ def test_type2_diabetes_cases_need_two_dates_or_non_metformin_support(cdr: _Cdr)
     assert rows["5"]["has_control_exclusion_medication"] is True
     assert rows["7"]["has_control_exclusion_medication"] is False
 
-    training_rows, _columns, counts = _prepare_training_rows(type2_diabetes, list(rows.values()), [{}])
+    training_rows, counts = cases_and_controls(type2_diabetes, list(rows.values()), [{}])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "2": 1, "7": 0}
     assert counts["n_excluded_one_date"] == 1
     assert counts["n_excluded_control_exclusion"] == 2
@@ -746,24 +751,40 @@ def test_diagnosis_roots_distinct_drug_dates_and_case_procedures(cdr: _Cdr):
     cdr.condition(4, 91000007, "2019-01-01")  # congenital cataract: ambiguous
     cdr.procedure(5, 91000052, "2020-06-01")  # a CPT-4 cataract extraction alone
 
-    atrial_fibrillation = cdr.disease_rows(resolve_disease_definition("afib"))
+    atrial_fibrillation = cdr.disease_rows(disease_named("afib"))
     assert atrial_fibrillation["1"]["phenotype_occurrence_count"] == 2
-    hypothyroidism = cdr.disease_rows(resolve_disease_definition("hypothyroidism"))
+    hypothyroidism = cdr.disease_rows(disease_named("hypothyroidism"))
     assert hypothyroidism["2"]["case_medication_dates"] == 2
     assert hypothyroidism["2"]["has_control_exclusion_medication"] is True
-    cataract_definition = resolve_disease_definition("cataract")
+    cataract_definition = disease_named("cataract")
     cataract = cdr.disease_rows(cataract_definition)
     assert cataract["3"]["case_procedure_dates"] == 1
     assert cataract["3"]["age_at_first_case_procedure"] == within_rounding(_age("2019-04-01", 1950), 1)
     assert cataract["4"]["has_ambiguous_code"] is True
 
-    training_rows, _columns, counts = _prepare_training_rows(cataract_definition, list(cataract.values()), [])
+    training_rows, counts = cases_and_controls(cataract_definition, list(cataract.values()), [])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 0, "2": 0, "3": 1, "5": 1}
     assert counts["n_cases_by_evidence"] == {"procedure": 2} and counts["n_excluded_ambiguous_code"] == 1
 
 
+def test_everyone_observed_is_a_row_with_their_first_and_last_dates(cdr: _Cdr):
+    # Person 1 has three observation periods and nothing else on record, not even a sex at birth.
+    cdr.person(1, 1950, None)
+    for start, end in (("2012-01-01", "2015-01-01"), ("2010-01-01", "2024-01-01"), ("2016-01-01", "2020-01-01")):
+        cdr.observation_period(1, start, end)
+    cdr.person(2, 1950, FEMALE)
+    cdr.observation_period(2, "2010-01-01", "2024-01-01")
+    for date in ("2019-04-01", "2017-04-01", "2018-04-01"):
+        cdr.procedure(2, 91000006, date)
+    rows = cdr.disease_rows(disease_named("cataract"))
+    assert (rows["1"]["observation_start_date"], rows["1"]["observation_end_date"]) == (_date("2010-01-01"), _date("2024-01-01"))
+    assert rows["1"]["sex_at_birth_name"] is None and rows["1"]["condition_dates"] == rows["1"]["case_procedure_dates"] == 0
+    assert rows["2"]["case_procedure_dates"] == 3
+    assert rows["2"]["age_at_first_case_procedure"] == within_rounding(_age("2017-04-01", 1950), 1)
+
+
 def test_egfr_lab_criterion_counts_retained_occasions_below_sixty(cdr: _Cdr):
-    kidney = resolve_disease_definition("ckd")
+    kidney = disease_named("ckd")
     egfr_criterion, albuminuria_criterion = kidney.lab_criteria
     for person_id in (1, 2, 3):
         _observed_with_early_ehr(cdr, person_id, 1960, FEMALE)
@@ -799,19 +820,19 @@ def test_egfr_lab_criterion_counts_retained_occasions_below_sixty(cdr: _Cdr):
     }
     assert egfr_evidence["2"]["qualifying_occasion_count"] == 1
     assert "3" not in egfr_evidence and "4" not in egfr_evidence
-    assert cdr.measurement_people(resolve_measurement_definition("egfr"))["4"].values.shape == (2,)
+    assert cdr.measurement_people(trait_named("egfr"))["4"].values.shape == (2,)
     assert egfr_evidence["5"] == {"qualifying_occasion_count": 0, "first_qualifying_date": None, "last_qualifying_date": None}
     assert egfr_evidence["6"]["qualifying_occasion_count"] == 2
 
     rows = list(cdr.disease_rows(kidney).values())
-    training_rows, _columns, counts = _prepare_training_rows(kidney, rows, [egfr_evidence, {}])
+    training_rows, counts = cases_and_controls(kidney, rows, [egfr_evidence, {}])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "3": 1, "4": 0, "6": 1}
     assert counts["n_cases_by_evidence"] == {"diagnosis": 1, "lab": 2} and counts["n_excluded_lab_evidence"] == 2
     assert albuminuria_criterion.measurement == "urine_albumin_creatinine_ratio"
 
 
 def test_hypertension_cases_need_codes_first_line_support_or_repeated_systolic_readings_of_160(cdr: _Cdr):
-    hypertension = resolve_disease_definition("hypertension")
+    hypertension = disease_named("hypertension")
     for person_id in range(1, 12):
         _observed_with_early_ehr(cdr, person_id, 1950 + person_id, FEMALE if person_id % 2 else MALE)
     cdr.condition(1, 320128, "2015-01-01")
@@ -843,7 +864,7 @@ def test_hypertension_cases_need_codes_first_line_support_or_repeated_systolic_r
     assert rows["5"]["has_ambiguous_code"] is True and rows["6"]["has_ambiguous_code"] is True
     assert rows["7"]["has_control_exclusion_code"] is True
 
-    training_rows, _columns, counts = _prepare_training_rows(hypertension, list(rows.values()), [evidence])
+    training_rows, counts = cases_and_controls(hypertension, list(rows.values()), [evidence])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "2": 1, "8": 1, "9": 0, "11": 0}
     assert counts["n_cases_by_evidence"] == {"diagnosis": 2, "lab": 1} and counts["n_excluded_lab_evidence"] == 1
     assert counts["n_excluded_ambiguous_code"] == 2 and counts["n_excluded_one_date"] == 1
@@ -851,7 +872,7 @@ def test_hypertension_cases_need_codes_first_line_support_or_repeated_systolic_r
 
 
 def test_coronary_artery_disease_cases_come_from_codes_or_revascularization(cdr: _Cdr):
-    coronary = resolve_disease_definition("coronary_artery_disease")
+    coronary = disease_named("coronary_artery_disease")
     for person_id in range(1, 10):
         _observed_with_early_ehr(cdr, person_id, 1945 + person_id, MALE if person_id % 2 else FEMALE)
     cdr.condition(1, 91000025, "2015-01-01")
@@ -871,14 +892,14 @@ def test_coronary_artery_disease_cases_come_from_codes_or_revascularization(cdr:
     assert rows["3"]["case_procedure_dates"] == 1
     assert rows["7"]["phenotype_occurrence_count"] == 2 and rows["7"]["has_ambiguous_code"] is True
 
-    training_rows, _columns, counts = _prepare_training_rows(coronary, list(rows.values()), [])
+    training_rows, counts = cases_and_controls(coronary, list(rows.values()), [])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "2": 1, "3": 1, "8": 0, "9": 1}
     assert counts["n_cases_by_evidence"] == {"diagnosis": 2, "procedure": 2} and counts["n_excluded_one_date"] == 1
     assert counts["n_excluded_control_exclusion"] == 2 and counts["n_excluded_ambiguous_code"] == 1
 
 
 def test_asthma_cases_need_two_dates_or_repeated_controllers_and_copd_is_ambiguous(cdr: _Cdr):
-    asthma = resolve_disease_definition("asthma")
+    asthma = disease_named("asthma")
     for person_id in range(1, 8):
         _observed_with_early_ehr(cdr, person_id, 1960 + person_id, FEMALE if person_id % 2 else MALE)
     cdr.condition(1, 91000030, "2015-01-01")
@@ -900,14 +921,14 @@ def test_asthma_cases_need_two_dates_or_repeated_controllers_and_copd_is_ambiguo
     assert rows["3"]["case_medication_dates"] == 1
     assert rows["4"]["case_medication_dates"] == 0 and rows["4"]["has_control_exclusion_medication"] is True
 
-    training_rows, _columns, counts = _prepare_training_rows(asthma, list(rows.values()), [])
+    training_rows, counts = cases_and_controls(asthma, list(rows.values()), [])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "2": 1, "7": 0}
     assert counts["n_excluded_one_date"] == 1 and counts["n_excluded_control_exclusion"] == 1
     assert counts["n_excluded_ambiguous_code"] == 2
 
 
 def test_hyperlipidemia_cases_come_from_codes_ldl_lowering_support_or_repeated_ldl_of_160(cdr: _Cdr):
-    hyperlipidemia = resolve_disease_definition("hyperlipidemia")
+    hyperlipidemia = disease_named("hyperlipidemia")
     for person_id in range(1, 11):
         _observed_with_early_ehr(cdr, person_id, 1955 + person_id, FEMALE if person_id % 2 else MALE)
     cdr.condition(1, 91000040, "2015-01-01")
@@ -933,7 +954,7 @@ def test_hyperlipidemia_cases_come_from_codes_ldl_lowering_support_or_repeated_l
     assert rows["2"]["case_medication_dates"] == 1
     assert rows["3"]["case_medication_dates"] == 0 and rows["3"]["has_control_exclusion_medication"] is True
 
-    training_rows, _columns, counts = _prepare_training_rows(hyperlipidemia, list(rows.values()), [evidence])
+    training_rows, counts = cases_and_controls(hyperlipidemia, list(rows.values()), [evidence])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "2": 1, "7": 1, "9": 0, "10": 0}
     assert counts["n_cases_by_evidence"] == {"diagnosis": 2, "lab": 1} and counts["n_excluded_lab_evidence"] == 1
     assert counts["n_excluded_one_date"] == 1 and counts["n_excluded_control_exclusion"] == 2
@@ -941,7 +962,7 @@ def test_hyperlipidemia_cases_come_from_codes_ldl_lowering_support_or_repeated_l
 
 
 def test_breast_cancer_cases_are_invasive_and_female_and_controls_are_women_of_40_or_more(cdr: _Cdr):
-    breast = resolve_disease_definition("breast_cancer")
+    breast = disease_named("breast_cancer")
     for person_id, year_of_birth, sex in (
         (1, 1950, FEMALE), (2, 1950, MALE), (3, 1955, FEMALE), (4, 1955, FEMALE),
         (5, 1960, FEMALE), (6, 1960, FEMALE), (7, 1990, FEMALE), (8, 1960, MALE),
@@ -962,7 +983,7 @@ def test_breast_cancer_cases_are_invasive_and_female_and_controls_are_women_of_4
     assert rows["3"]["phenotype_occurrence_count"] == 0 and rows["3"]["has_control_exclusion_code"] is True
     assert rows["5"]["phenotype_occurrence_count"] == 2 and rows["5"]["has_ambiguous_code"] is True
 
-    training_rows, _columns, counts = _prepare_training_rows(breast, list(rows.values()), [])
+    training_rows, counts = cases_and_controls(breast, list(rows.values()), [])
     # Person 7 is 33 at the end of observation, under the controls' 40; persons 2 and 8 are men.
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "4": 1, "6": 0}
     assert counts["n_excluded_sex"] == 2 and counts["n_excluded_age"] == 1
@@ -970,7 +991,7 @@ def test_breast_cancer_cases_are_invasive_and_female_and_controls_are_women_of_4
 
 
 def test_pre_landmark_depth_leaves_out_every_day_no_control_can_have(cdr: _Cdr):
-    coronary = resolve_disease_definition("coronary_artery_disease")
+    coronary = disease_named("coronary_artery_disease")
     for person_id in (1, 2, 3):
         cdr.person(person_id, 1950, MALE)
         cdr.observation_period(person_id, "2010-01-01", "2024-01-01")
@@ -996,13 +1017,13 @@ def test_pre_landmark_depth_leaves_out_every_day_no_control_can_have(cdr: _Cdr):
     assert rows["2"]["pre_landmark_condition_dates"] == 1
     assert rows["3"]["phenotype_occurrence_count"] == 2 and rows["3"]["pre_landmark_condition_dates"] == 1
 
-    training_rows, _columns, _counts = _prepare_training_rows(coronary, list(rows.values()), [])
+    training_rows, _counts = cases_and_controls(coronary, list(rows.values()), [])
     covariates = {row["person_id"]: (row["target"], row["log1p_pre_landmark_condition_dates"]) for row in training_rows}
     assert covariates == {"1": (1, 0.0), "2": (1, math.log1p(1)), "3": (1, math.log1p(1))}
 
 
 def test_pre_landmark_depth_of_a_control_is_every_condition_date_to_the_landmark_and_drug_days_stay(cdr: _Cdr):
-    hypertension = resolve_disease_definition("hypertension")
+    hypertension = disease_named("hypertension")
     for person_id in (1, 2):
         cdr.person(person_id, 1950, FEMALE)
         cdr.observation_period(person_id, "2010-01-01", "2024-01-01")
@@ -1022,7 +1043,7 @@ def test_pre_landmark_depth_of_a_control_is_every_condition_date_to_the_landmark
     assert rows["1"]["condition_dates"] == len(set(control_days))
     assert rows["2"]["case_medication_dates"] == 1 and rows["2"]["pre_landmark_condition_dates"] == 2
 
-    training_rows, _columns, _counts = _prepare_training_rows(hypertension, list(rows.values()), [{}])
+    training_rows, _counts = cases_and_controls(hypertension, list(rows.values()), [{}])
     covariates = {row["person_id"]: (row["target"], row["log1p_pre_landmark_condition_dates"]) for row in training_rows}
     assert covariates == {"1": (0, math.log1p(3)), "2": (1, math.log1p(2))}
 
@@ -1043,12 +1064,12 @@ def test_a_code_counts_in_its_own_vocabulary_only_and_a_disease_code_where_it_is
         cdr.measurement(1, date, 104.0, concept_id=3028437 + foreign)
     cdr.measurement(1, "2017-06-01", 5.5, concept_id=3004410, unit_concept_id=8554)
 
-    diabetes = cdr.disease_rows(resolve_disease_definition("t2d"))["1"]
+    diabetes = cdr.disease_rows(disease_named("t2d"))["1"]
     assert (diabetes["phenotype_occurrence_count"], diabetes["case_medication_dates"]) == (0, 0)
     assert not (diabetes["has_control_exclusion_code"] or diabetes["has_ambiguous_code"] or diabetes["has_control_exclusion_medication"])
-    assert cdr.disease_rows(resolve_disease_definition("cataract"))["1"]["case_procedure_dates"] == 0
-    assert "1" not in cdr.measurement_people(resolve_measurement_definition("ldl_cholesterol"))
-    np.testing.assert_array_equal(cdr.measurement_people(resolve_measurement_definition("hba1c"))["1"].values, [5.5])
+    assert cdr.disease_rows(disease_named("cataract"))["1"]["case_procedure_dates"] == 0
+    assert "1" not in cdr.measurement_people(trait_named("ldl_cholesterol"))
+    np.testing.assert_array_equal(cdr.measurement_people(trait_named("hba1c"))["1"].values, [5.5])
 
 
 def test_no_query_correlates_a_subquery_with_an_outer_table(monkeypatch):
@@ -1058,8 +1079,8 @@ def test_no_query_correlates_a_subquery_with_an_outer_table(monkeypatch):
     outer column by its table."""
     monkeypatch.setenv("WORKSPACE_CDR", DATASET)
     queries = {
-        "measurement": build_all_of_us_measurement_sql(),
-        **{definition.canonical_name: build_all_of_us_disease_sql(definition) for definition in DISEASE_DEFINITIONS},
+        "measurement": measurement_sql(),
+        **{definition.canonical_name: disease_sql() for definition in DISEASE_DEFINITIONS},
     }
     correlated = {
         name: sorted({column.sql() for scope in traverse_scope(sqlglot.parse_one(sql, read="bigquery")) for column in scope.external_columns if column.table})

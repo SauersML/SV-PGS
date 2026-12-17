@@ -30,7 +30,7 @@ SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted",
 REPEATED = ", repeated"
 OWN_TABLES = {
     "batched_factors": "benchmarks.batched_factors", "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest",
-    "convergence": "benchmarks.prior_study.convergence", "drivers": "benchmarks.drivers_map", "expression": "benchmarks.expression_gain",
+    "convergence": "benchmarks.prior_study.convergence", "correctness": "benchmarks.correctness", "drivers": "benchmarks.drivers_map", "expression": "benchmarks.expression_gain",
     "gene_sharing": "benchmarks.prior_study.gene_gain",
     "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
     "sv_gain_all_records": "benchmarks.prior_study.sv_gain", "sv_pays": "benchmarks.sv_pays",
@@ -124,15 +124,18 @@ def read_fits(folder: Path, own_columns: Iterable[str] = ()) -> dict[tuple[str, 
 
 def summary_rows(folder: Path) -> Iterator[dict[str, object]]:
     """Every method's means and every comparison's paired differences, over all fits with a number, and over the converged
-    ones where some did not converge. A prediction that nothing measures yet has a row without a mean."""
+    ones where some did not converge. A repeated fit has only its differences from the first one, in what that one measured.
+    A prediction that nothing measures yet has a row without a mean."""
     compare = read_table(folder / "compare.tsv", COMPARE)
     fits = read_fits(folder, {row[name] for row in compare for name in ("measure", "per")} - {""})
     predicted = {tuple(row[name] for name in (*CELL, "measure", "what")): row["predicted"] for row in read_table(folder / "predicted.tsv", PREDICTED)}
     every_row = [row for methods in fits.values() for seeds in methods.values() for row in seeds.values()]
     measures = [name for name in dict.fromkeys((*MEASURES, *(row["measure"] for row in compare))) if any(row[name] for row in every_row)]
     for cell, methods in fits.items():
-        repeats = [(name, name.removesuffix(REPEATED), measure, "") for name in methods if name.endswith(REPEATED) for measure in ("r2", "seconds") if measure in measures]
-        questions = [(name, "", measure, "") for name in methods for measure in measures]
+        repeats = [(name, first, measure, "") for name in methods if name.endswith(REPEATED) and (first := name.removesuffix(REPEATED)) in methods
+                   for measure in ("r2", "seconds") if any(row[measure] for row in methods[first].values())]
+        compared = {name for name, *_ in repeats}
+        questions = [(name, "", measure, "") for name in methods if name not in compared for measure in measures]
         questions += [question for question in (*(tuple(row[name] for name in COMPARE) for row in compare), *repeats) if {question[0], question[1]} <= set(methods)]
         for converged in (False, True):
             for first, second, measure, per in questions:
