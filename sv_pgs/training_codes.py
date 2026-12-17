@@ -123,16 +123,6 @@ class TrainingCodes:
                 launch(_take_rows, self.codes, positions, out)
         return True
 
-    def unsigned(self, rows: I64Array) -> U8Array | None:
-        """The store's own codes [rows, training samples] of the store rows ``rows``, as the store's ``read_codes``
-        gives them on these columns: each kept code plus SIGNED_CODE_OFFSET in uint8, the narrowing undone; None where a
-        row is not kept or the codes are off."""
-        with self.in_use():
-            positions = self.positions(rows)
-            if positions is None:
-                return None
-            return self.codes[positions].view(np.uint8) + np.uint8(SIGNED_CODE_OFFSET)
-
     def release(self, reason: str = "released") -> None:
         """The codes dropped, for ``reason``, and their lease released."""
         self._drop(self.off or reason)
