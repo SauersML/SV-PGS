@@ -8,7 +8,7 @@ product folds the centering into a rank-one correction, so ``X_b`` is never form
     (X_b * X_b)^T W = ((S * S) W - 2 mean (S W) + mean^2 (1^T W)) / scale^2  W [n, K]
     (X_b * X_b) v   = (S * S)^T u - 2 S^T (mean u) + 1 (mean^2)^T u          v [p_b], u = v / scale^2
 
-On the host ``host_kernels.HostCodes`` multiplies the packed codes, exact but for fp64 rounding. On CUDA the float operand is
+On the host ``shared_rows.SharedRows`` multiplies what the people share, exact but for fp64 rounding. On CUDA the float operand is
 split into ``m`` balanced base-128 int8 digits per entry with a power-of-two scale per column. int8 GEMMs compute every digit
 product exactly, over at most ``INT32_EXACT_DIGIT_ROWS`` rows a chunk, so only the split's error is left: 2^-(7m - 2) of the
 column's maximum. ``m`` is the least that keeps the caller's error budget, which is relative to the operand's column norms.
@@ -26,9 +26,9 @@ import numpy as np
 
 from sv_pgs.compiled import compiled
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET, int8_products
-from sv_pgs.host_kernels import HostCodes
-from sv_pgs.packed_codes import PackedCodes
-from sv_pgs.memory_broker import grantable
+from sv_pgs.shared_codes import SharedCodes
+from sv_pgs.shared_rows import SharedRows
+from sv_pgs.memory_broker import grantable, to_host
 
 DIGIT_BITS = 7
 """Each operand digit covers 7 bits: balanced digits lie in [-64, 63], safely inside int8."""
@@ -280,6 +280,13 @@ class SampleOperand:
         self.nbytes = int(column_sums.nbytes) + sum(int(digits.nbytes) + int(scale.nbytes) for _, _, digits, scale in chunks)
 
 
+def random_rows(generator: np.random.Generator, tile: Any, columns: int) -> np.ndarray:
+    """Standard normal numbers for each of a tile's records [records, columns]. They change their sign with the allele a record
+    counts, as its codes do about their mean, so that a fit is the same whichever allele that is."""
+    means = to_host(tile.means)
+    return np.where(means > 0.0, -1.0, 1.0)[:, None] * generator.standard_normal((means.shape[0], columns))
+
+
 class CodeBlockTile:
     """``X_b = (S - mean) / scale`` of one LD block from its int8 codes [p_b, n] on ``array_module``'s device; ``means`` and
     ``scales`` are per variant in signed-code units. The codes are held zero-padded to ``INT8_GEMM_ALIGNMENT`` on both axes; every
@@ -315,13 +322,13 @@ class CodeBlockTile:
         return tile
 
     @classmethod
-    def from_rows(cls, codes: PackedCodes, rows: np.ndarray, means: np.ndarray, scales: np.ndarray) -> CodeBlockTile:
+    def from_rows(cls, codes: SharedCodes, rows: np.ndarray, means: np.ndarray, scales: np.ndarray) -> CodeBlockTile:
         """A host tile whose variant j is record ``rows[j]`` of ``codes``, which its products read where they lie. It has no
         ``aligned_codes`` of its own (``host_codes``)."""
         tile = cls.__new__(cls)
         tile._array_module, tile._variant_count, tile._sample_count = np, int(rows.shape[0]), codes.people
         tile._means, tile._scales = means, scales
-        tile._host = HostCodes(codes, rows, means, scales)
+        tile._host = SharedRows(codes, rows, means, scales)
         return tile
 
     def _hold(
@@ -339,8 +346,8 @@ class CodeBlockTile:
         self._workspace_bytes = int(workspace_bytes)
         self._host = None
         if array_module is np:
-            packed = PackedCodes.of(aligned_codes[:variant_count, :sample_count])
-            self._host = HostCodes(packed, np.arange(variant_count), self._means, self._scales)
+            shared = SharedCodes.of(aligned_codes[:variant_count, :sample_count])
+            self._host = SharedRows(shared, np.arange(variant_count), self._means, self._scales)
 
     @property
     def variant_count(self) -> int:
@@ -356,7 +363,7 @@ class CodeBlockTile:
         return self._codes
 
     @property
-    def host_codes(self) -> HostCodes:
+    def host_codes(self) -> SharedRows:
         """A host tile's codes and the rows they lie in."""
         return self._host
 

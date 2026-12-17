@@ -31,7 +31,7 @@ from all_of_us.bucket import Remote
 from all_of_us.config import ARMS, REGIONS_DIRECTORY, WorkspaceBindings, WorkspaceConfig
 from all_of_us.direct_sv import direct_sv_inputs, direct_sv_step
 from all_of_us.effects import CONFIDENCE_LEVEL, JACKKNIFE_BLOCKS, arm_done, effects_step
-from all_of_us.fit import fit_budget, fit_step
+from all_of_us.fit import fit_memory, fit_ready, fit_step
 from all_of_us.measurement import measurement_step
 from all_of_us.mirror import fetch_units, supersede
 from all_of_us.output_tables import EXPORTABLE_FILE, exportable_tables
@@ -238,7 +238,7 @@ _STEPS = (
         None if config.fit_variant_sites is None else bytes_digest(Path(config.fit_variant_sites)), config.fit_region,
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
         *(() if config.fit_memory_gb is None else (("fit_memory_gb", config.fit_memory_gb),)),
-    ), fit_step, if_finished=_refit_cost, ready=lambda run: fit_budget(run.config, run.budget)),
+    ), fit_step, if_finished=_refit_cost, ready=fit_ready),
     Step("score", ("cohort", "fit"), lambda config: None, score_step),
     # The report reads no effects, so the held-out comparison is there before the per-record tables are written.
     Step("report", ("cohort", "score"), report_inputs, report_step),
@@ -378,6 +378,19 @@ def run_pipeline(
     for place, each in runs.items():
         summaries.update(_steps(each, later, through, place))
     return summaries
+
+
+def memory_report(config: WorkspaceConfig, bindings: WorkspaceBindings, budget: ComputeBudget) -> str:
+    """How much memory the fits of ``config`` take, counted from the steps before the fit in its run directory (``fit_memory``). Nothing is made."""
+    run = Run(config, bindings, budget, {})
+    for step in CARRIED:
+        if run.record(step) is None:
+            return f"the {step} step isn't finished in {config.run_directory}, and the fits' memory is counted from what it makes"
+    if config.fit_regions is None:
+        return fit_memory(run)
+    # Every region reads the shared steps, so none needs a directory of its own here.
+    regions = [(name, replace(config, fit_region=region.fit_region, fit_regions=None)) for name, region in config.region_runs()]
+    return "\n".join(f"{name}: {fit_memory(Run(region, bindings, budget, {}))}" for name, region in regions)
 
 
 def region_run(shared: Run, config: WorkspaceConfig) -> Run:

@@ -1,4 +1,4 @@
-"""A fit's genotypes (``sv_pgs.training_codes``): the store's codes, read once and packed, from which every step of the fit takes
+"""A fit's genotypes (``sv_pgs.training_codes``): the store's codes, read once, from which every step of the fit takes
 its own, on the host and on a device."""
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.training_codes import TrainingCodes, packed_bytes, sampled
+from sv_pgs.training_codes import TrainingCodes, held_bytes
 from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import BLOCK_CAP, TRAINING, all_codes, trait_request, trait_store, write_store
 from tests.test_dosage_store import _two_half_dosage
@@ -78,13 +78,17 @@ def test_the_ledger_holds_what_the_codes_take_and_refuses_what_it_has_no_room_fo
         assert broker.held(HOST) == 0
 
 
-def test_a_sample_of_the_records_says_how_large_the_codes_are(tmp_path: Path) -> None:
+def test_some_groups_of_records_say_how_large_the_codes_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """All of them where there are few, else evenly spread ones, less than half of the records here. Either way the codes come in several pieces."""
     store, *_trait = trait_store(tmp_path / "store", 7, counts=(6_000, 5_000))
-    codes = all_codes(store)
-    sample = sampled(codes.candidates)
-    assert sample.size < codes.candidates.size / 2
-    assert packed_bytes(store, sample, codes.columns) / sample.size == pytest.approx(codes.nbytes / codes.candidates.size, rel=0.1)
-    np.testing.assert_array_equal(sampled(codes.candidates[:5]), codes.candidates[:5])
+    codes, asked = all_codes(store), []
+    np.testing.assert_array_equal(codes.signed(np.arange(11_000)[::97]), store.read_codes(0, 11_000)[::97].astype(np.int64) - 127)
+    assert held_bytes(store, codes.candidates, codes.columns) == pytest.approx(codes.nbytes, rel=0.02)
+    read = training_codes.StoreRowReader.read
+    monkeypatch.setattr(training_codes, "DEFAULT_INNER_CHUNK_ROWS", 8)
+    monkeypatch.setattr(training_codes.StoreRowReader, "read", lambda reader, rows: asked.append(rows.size) or read(reader, rows))
+    assert held_bytes(store, codes.candidates, codes.columns) == pytest.approx(codes.nbytes, rel=0.1)
+    assert len(asked) > 1 and sum(asked) < 11_000 / 2
     store.close()
 
 
@@ -167,7 +171,7 @@ def test_without_a_device_fill_does_nothing(store: DosageStore) -> None:
 
 
 @pytest.mark.cuda
-def test_cuda_resident_codes_are_the_packed_ones(store: DosageStore) -> None:
+def test_cuda_resident_codes_are_the_fit_s(store: DosageStore) -> None:
     """``fill`` leaves every block's codes on the device in the bytes its ledger was asked for, and a later read's tiles have them all, the
     fractions too, with the padding cleared."""
     codes = TrainingCodes(store, np.arange(store.n_variants), np.arange(0, store.n_samples, 2))

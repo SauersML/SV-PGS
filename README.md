@@ -35,6 +35,7 @@ This simulates 2,000 people with 500 variants, learns a score from four fifths o
 
 ```bash
 uv run python examples/simulate.py                         # writes store, cohort.npz and people.npz
+uv run sv-pgs memory store cohort.npz                      # how much memory the next line takes
 uv run sv-pgs fit   store cohort.npz model
 uv run sv-pgs score model store people.npz scores.npz
 ```
@@ -97,6 +98,7 @@ the first fit, and the same command without it goes on from there. Within the fi
 disequilibrium and every finished group of traits; the traits that were being fitted start again.
 
 - The steps, in order: `_STEPS` in [`all_of_us/pipeline.py`](all_of_us/pipeline.py), and a module of [`all_of_us/`](all_of_us) for each.
+- Its input files, the public files it needs, and every key of the config: [`docs/biobank.md`](docs/biobank.md)
 - A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json)
 - The other commands: `uv run sv-pgs --help` and `uv run all-of-us --help`
 

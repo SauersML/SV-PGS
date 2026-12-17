@@ -33,7 +33,7 @@ OWN_TABLES = {
     "convergence": "benchmarks.prior_study.convergence", "correctness": "benchmarks.correctness", "drivers": "benchmarks.drivers_map",
     "expression": "benchmarks.expression_gain", "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
     "gene_sharing_yes_no": "benchmarks.prior_study.gene_gain", "hunt": "benchmarks.hunt",
-    "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
+    "one_strong_record": "benchmarks.one_strong_record", "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
     "sv_gain_all_records": "benchmarks.prior_study.sv_gain", "sv_pays": "benchmarks.sv_pays",
     "theory": "benchmarks.theory_score", "weak_signal": "benchmarks.prior_study.convergence",
     "wrong_priors": "benchmarks.wrong_priors",

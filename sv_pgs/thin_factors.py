@@ -25,9 +25,10 @@ from scipy.linalg import solve_triangular
 
 from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
+from sv_pgs.code_products import random_rows
 from sv_pgs.dual_solve import BlockWork, covariate_whitener
 from sv_pgs.memory_broker import HOST, current_broker, to_host
-from sv_pgs.phase_timer import timing
+from sv_pgs.phase_timer import part, timing
 
 _EPSILON, _TINY = float(np.finfo(np.float64).eps), float(np.finfo(np.float64).tiny)
 _SINGLE = float(np.finfo(np.float32).eps)
@@ -65,6 +66,15 @@ def direction_count(samples: int, variants: int) -> int:
     return min(int(np.cbrt(float(samples) * variants)), samples, variants)
 
 
+def direction_bytes(samples: int, chromosomes: Sequence[int], block_records: int) -> int:
+    """The most that the directions of blocks of ``block_records`` take, where each chromosome has so many records: their loadings in single precision, a
+    direction or more for each block, and the matrix between a chromosome's directions."""
+    counts = [direction_count(samples, records) for records in chromosomes]
+    loadings = sum(min(block_records, records) * count + records for records, count in zip(chromosomes, counts, strict=True))
+    return np.dtype(np.float32).itemsize * loadings + np.dtype(np.float64).itemsize * sum(count**2 for count in counts)
+
+
+@part("directions")
 def cohort_directions(source: Any, covariates: Any, group_starts: Sequence[int], seed: int) -> CohortDirections:
     """The directions of ``source``'s blocks (``dual_solve.DualTileSource``): two products with the genotypes and two back. A group
     of blocks begins where a block holds the first record of ``group_starts`` (a chromosome's), and shares ``direction_count``
@@ -96,7 +106,7 @@ def cohort_directions(source: Any, covariates: Any, group_starts: Sequence[int],
             if broker is not None:
                 lease = broker.reserve(HOST, samples * int(counts[members].sum()) * np.dtype(np.float64).itemsize, "the people's part of a chromosome's directions")
             people = np.empty((samples, int(counts[members].sum())))  # Z_b of the group's blocks
-        records = xp.asarray(generator.standard_normal((int(widths[index]), int(counts[index]))))
+        records = xp.asarray(random_rows(generator, tile, int(counts[index])))
         for _round in range(2):
             image = timed("products_s", tile.matmat, records)
             image -= _product(xp, basis, _cross(xp, basis, image))

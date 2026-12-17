@@ -227,13 +227,14 @@ def named_in(config: dict) -> list:
 
 def expected(settings: dict, jobs: list) -> str:
     """What the run's jobs of its first diseases (FIT_FIRST) have cost, and the hours and dollars of this fit job if each of the others
-    takes as much in each arm; empty where there was no such job."""
+    takes as much in each arm; empty where no such job has finished."""
     fitted, hours, usd, now = set(), 0.0, 0.0, datetime.datetime.now(datetime.timezone.utc)
     for job in jobs:
         run, slot = spend.run_of(job)
         theirs = settings_in(settings["OPS_BUCKET"], run, slot) if run == settings["RUN_ID"] and slot != "-" else {}
         if theirs.get("FIT_FIRST"):
-            fitted |= {(name, arm) for name in theirs["FIT_FIRST"].split() for arm in theirs["FIT_ARMS"].split() or ARMS}
+            if job.get("status", {}).get("state") == "SUCCEEDED":
+                fitted |= {(name, arm) for name in theirs["FIT_FIRST"].split() for arm in theirs["FIT_ARMS"].split() or ARMS}
             hours, usd = hours + spend.job_hours(job, now)[0], usd + budget_guard.so_far(job)
     config = json.loads(Gcloud(settings["OPS_BUCKET"], False).read(f"{settings['RUN_ID']}/run_config.json") or "{}")
     names = settings["FIT_FIRST"].split() or named_in(config)
@@ -256,7 +257,7 @@ def agreed(settings: dict, most_usd: float) -> bool:
         config = json.loads(cloud.read(f"{run}/run_config.json") or "{}")
         if unknown := sorted(set(settings["FIT_FIRST"].split()) - set(named_in(config))):
             raise RoundError(f"FIT_FIRST names {', '.join(unknown)}, none of the diseases and traits of {run}'s run config")
-    held, why, lost =steps_of(cloud, run, base, settings["STAGED_SOURCE"] or run)
+    held, why, lost = steps_of(cloud, run, base, settings["STAGED_SOURCE"] or run)
     shown = [name for name in why if name.rpartition("/")[2] in steps]
     for name in shown:
         print(f"  {name:<{max(map(len, shown))}}  " + (f"runs: {why[name]}" if why[name] else f"kept, finished in {held[name]}"))

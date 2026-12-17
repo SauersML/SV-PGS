@@ -93,7 +93,7 @@ GATKSV_ABSENT = ("5001", "5045")
 
 GATKSV_QUALITY = 30
 
-BUDGET = cpu_budget(1 << 29, 1)
+BUDGET = cpu_budget(1 << 32, 1)
 
 
 def _identifier(chromosome: str, record: int) -> str:
@@ -308,7 +308,7 @@ def _write_inputs(root: Path) -> _Synthetic:
         "codec": "zstd",
         "export": ["accuracy.tsv", "comparison.tsv", "effects_by_class.tsv", "genetic_variance.tsv"],
         "direct_sv": None,
-        "fit_memory_gb": {"host": 0.5, "card": 0.5},
+        "fit_memory_gb": {"host": 3.0, "card": 0.5},
     }
     gatksv_calls = _write_gatksv(root, persons, genotypes, rng)
     return _Synthetic(
