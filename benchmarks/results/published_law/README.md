@@ -15,8 +15,11 @@ The law is taken from papers about other traits, and the trait itself gives only
 | `faint`: the same, weaker | 2 | .619 | .621 | .621 |
 
 - `lost` in `fits.tsv` is the squared error about the genetic value less that of no score, over the trait's variance; above 0 a score does harm. It is above 0 for the published law in the four traits of `cases5` and `cases1`, in one of the two of `disease` (there for the true law too), and in both traits with nothing to find (.006 with 5 % cases, .0002 measured).
-- **The likely cause is the number of acting records, but that is not tested.** The published numbers say about 1 record in 700 for a measured trait and fewer for a disease. `disease` has 5 % cases as well, but that number is right there, and the law is only .004 below the true one on average.
-- **What follows:** published numbers can be the middle of a prior with a spread, not a law that is held fixed.
+- **The cause isn't known. There are two candidates, and nothing here separates them.**
+  - *The number of acting records.* The published numbers say about 1 record in 700 for a measured trait and fewer for a disease. `disease` has 5 % cases as well, but that number is right there, and the law is only .004 below the true one on average.
+  - *0 and 1 treated as measurements.* A rare record with a few cases among its carriers then looks far stronger than it is, and a law with few, large effects believes it. For this speaks that the law does harm at 5 % cases where there is nothing to find, so no number of acting records to get wrong; and that `measured` has the same wrong number and loses .045 but does no harm. The true laws of `cases5` and `cases1` have more and smaller effects, which may protect them.
+  - The same laws with the exact yes/no likelihood (`benchmarks/averages/yes_no.py`) would decide it. Not run.
+- **What follows:** published numbers can be the middle of a prior with a spread, not a law that is held fixed, as long as yes/no traits are treated as measured ones. With their own likelihood this is open.
 
 ## What it doesn't show
 
