@@ -36,6 +36,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | With few cases or weak power, is SV-PGS as accurate as the best other method? | Not known yet. | [`contest_few_cases`](results/contest_few_cases) |
 | On 24 fresh traits per scenario, where is SV-PGS more accurate than other methods, and where less? | Not known yet. | [`contest_fresh`](results/contest_fresh) |
 | Is SV-PGS right about how sure it is? | Not known yet. | [`correctness`](results/correctness) |
+| What must not change a score, and does it? | Not known yet. | [`harmless`](results/harmless) |
 | Where does the fit lose accuracy: in the prior it learns, or in its approximation? | Not known yet. | [`error_profile`](results/error_profile) |
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
