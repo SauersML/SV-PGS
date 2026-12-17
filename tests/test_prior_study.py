@@ -503,6 +503,69 @@ def test_the_solved_posterior_of_normal_effects_is_the_sampled_one():
     np.testing.assert_allclose((gram / 0.7 + np.diag(1.0 / variance)) @ solved, score / 0.7)
 
 
+def _two_classes(apart: bool):
+    """1,500 unlinked records seen in 5,000 people, 200 of them in a class that is like the others or has many large effects."""
+    rng, records = np.random.default_rng(8), 1_500
+    group = (np.arange(records) < 200).astype(np.int64)
+    share, spread = np.where(apart & (group == 1), 0.4, 0.05), np.where(apart & (group == 1), 0.1, 0.03)
+    effects = np.where(rng.random(records) < share, spread * rng.standard_normal(records), 0.0)
+    score = 5_000.0 * effects + np.sqrt(5_000.0) * rng.standard_normal(records)
+    return np.diag(np.full(records, 5_000.0)).astype(np.float32), score, group, np.full(records, 0.002)
+
+
+def test_a_class_learned_with_the_others_or_by_itself_is_what_the_sampler_of_the_best_score_gives():
+    from benchmarks.prior_study.ceiling import CAUSAL, linked, posterior_mean
+    from benchmarks.prior_study.own_class import RULES, learned_mean
+
+    gram, score, group, level = _two_classes(True)
+    for name, groups in (("together", np.zeros_like(group)), ("own", group)):
+        known, _present, prior = posterior_mean(gram, score, 1.0, np.full(score.size, CAUSAL), level, *linked(gram), 100, 400, 5, groups)
+        mean, learned, shared = learned_mean(gram, score, 1.0, level, group, RULES[name], *linked(gram), 100, 400, 5)
+        np.testing.assert_allclose(mean, known, rtol=1e-6, atol=1e-12)
+        np.testing.assert_allclose(learned[: len(prior)], prior)
+        assert shared == (name == "together")
+
+
+def test_the_evidence_of_a_classs_effects_is_the_integral_over_its_share_and_variance():
+    from benchmarks.prior_study.own_class import log_evidence
+
+    share, variance = np.linspace(0.0, 1.0, 20_001)[1:-1], np.exp(np.linspace(-14.0, 25.0, 40_001))
+    for members, effects, squares in ((11.0, 0.0, 0.0), (11.0, 3.0, 5.0), (200.0, 7.0, 0.3)):
+        over_share = np.trapezoid(share**effects * (1.0 - share) ** (members - effects), share)
+        # The variance's prior is a scaled inverse chi-square with 2 degrees of freedom at 1: exp(-1 / v) / v^2.
+        over_variance = np.trapezoid(np.exp(-1.0 / variance - 0.5 * squares / variance) / variance**2 * (2.0 * np.pi * variance) ** (-0.5 * effects) * variance, np.log(variance))
+        assert log_evidence(members, effects, squares) == pytest.approx(np.log(over_share * over_variance), abs=2e-3)
+
+
+def test_the_evidence_decides_whether_a_class_has_a_prior_of_its_own():
+    from benchmarks.prior_study.ceiling import linked
+    from benchmarks.prior_study.own_class import EITHER, learned_mean
+
+    shared = {}
+    for apart in (False, True):
+        gram, score, group, level = _two_classes(apart)
+        shared[apart] = learned_mean(gram, score, 1.0, level, group, EITHER, *linked(gram), 400, 2_000, 6)[2]
+    assert shared[True] < 0.01 and shared[False] > 0.5
+
+
+def test_a_class_of_svs_is_drawn_learned_and_scored(small_cohort, tmp_path, monkeypatch):
+    from benchmarks.prior_study import own_class
+
+    options = ["--heritability", "0.5", "--people", "600", "--seeds", "2", "--sizes", "5", "20", "--sweeps", "300", "--workers", "2", "--out", str(tmp_path / "rows.jsonl")]
+    monkeypatch.setattr(sys, "argv", ["own_class", "--cohort", str(small_cohort), *options])
+    own_class.main()
+    rows = [json.loads(line) for line in (tmp_path / "rows.jsonl").read_text().splitlines()]
+    assert len(rows) == 2 * 2 * 3 * 4 and all(-0.05 <= row["r2"] <= 1.0 for row in rows)
+    mean = {method: np.mean([row["r2"] for row in rows if row["method"] == method]) for method in ("best", *own_class.RULES)}
+    assert mean["best"] > 0.2 and all(mean[method] > 0.5 * mean["best"] for method in own_class.RULES)
+    table = dict(np.load(small_cohort / "study_table.npz"))
+    codes = np.load(small_cohort / "observed_truth.npy")[:, :600]
+    small, large = (own_class.drawn("apart", size, 3, np.load(small_cohort / "variants.npz")["cls"] == 3, codes.var(axis=1), table["frequency"], 0.5) for size in (5, 20))
+    assert small["group"].sum() == 5 and large["group"].sum() == 20 and np.all(large["group"] >= small["group"])
+    for trait in (small, large):
+        assert np.sum(trait["causal"] * trait["variance"] * codes.var(axis=1)) == pytest.approx(0.5)
+
+
 def test_the_best_start_is_the_fit_with_the_highest_last_criterion(tmp_path):
     from benchmarks.prior_study.medium_svs import BEST_START, STARTS, fit_folder
 
