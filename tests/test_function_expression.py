@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from benchmarks import function_expression
-from benchmarks.function_expression import OF_THE_GENE, OF_THE_SV, fitted, judge, mean_square, pair_columns, shuffled, single_effects
+from benchmarks.function_expression import ANY, OF_THE_GENE, OF_THE_SV, again, fitted, judge, mean_square, pair_columns, shuffled, single_effects
 from sv_pgs.gene_changes import Transcript, Variant, gene_table
 
 
@@ -57,7 +57,7 @@ def made(count: int, seed: int, strength: float) -> pd.DataFrame:
 def test_the_weights_of_the_annotations_are_found_again() -> None:
     table = made(40_000, 1, 1.0)
     columns = np.column_stack([np.log1p(table["distance"]), table["copy lost"], table["conservation"]])
-    np.testing.assert_allclose(fitted(columns, table["effect"].to_numpy(), table["error"].to_numpy()), [np.log(0.01), -0.2, 3.0, 0.5], atol=0.15)
+    np.testing.assert_allclose(fitted(columns, table["effect"].to_numpy(), table["error"].to_numpy())[:4], [np.log(0.01), -0.2, 3.0, 0.5], atol=0.15)
 
 
 @pytest.mark.parametrize("strength", [0.0, 1.0])
@@ -72,6 +72,18 @@ def test_annotations_gain_on_chromosomes_left_out_only_where_they_say_something(
     control = summary.loc["gain in log likelihood on genes left out, shuffled annotations over baseline, all pairs together"]
     assert control["value"] < 3
     assert gain["low"] > 20 if strength else gain["value"] < 3
+    again(SimpleNamespace(found=tmp_path, out=tmp_path / "out", shuffles=1))
+    second = pd.read_csv(tmp_path / "out" / "afterwards.tsv", sep="\t").set_index(["effects", "gain in log likelihood on genes left out"])["value"]
+    assert abs(second["normal effects", "annotations over baseline"] - gain["value"]) < 0.01 * max(1.0, abs(gain["value"]))
+    assert second["effects of any spread", "annotations over baseline"] > 20 if strength else second["effects of any spread", "annotations over baseline"] < 3
+
+
+def test_a_few_huge_effects_do_not_hide_the_weights_where_any_spread_is_allowed() -> None:
+    table = made(40_000, 3, 1.0)
+    columns = np.column_stack([np.log1p(table["distance"]), table["copy lost"], table["conservation"]])
+    effect = table["effect"].to_numpy().copy()
+    effect[np.random.default_rng(3).choice(np.flatnonzero(table["copy lost"] == 0), 40, replace=False)] *= 60.0
+    np.testing.assert_allclose(fitted(columns, effect, table["error"].to_numpy(), ANY)[1:4], [-0.2, 3.0, 0.5], atol=0.3)
 
 
 def test_mean_squares_are_compared_at_the_same_distances() -> None:

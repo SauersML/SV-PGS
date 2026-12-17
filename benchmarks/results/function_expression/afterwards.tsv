@@ -1,0 +1,17 @@
+effects	gain in log likelihood on genes left out	value	low	high	standard_error
+normal effects	annotations over baseline	2552	-90.79	5195	1348
+normal effects	the ten pairs that say most	649.7			
+normal effects	all pairs but these ten	1903	-301.6	4107	1125
+effects of any spread	annotations over baseline	299.6	29.35	569.9	137.9
+effects of any spread	the ten pairs that say most	28.04			
+effects of any spread	all pairs but these ten	271.6	6.578	536.6	135.2
+effects of any spread	shuffled annotations over baseline	-1.208	-8.274	5.858	3.605
+effects of any spread	lost without the change of the gene and its coding share	13.96	-9.067	36.98	11.75
+normal effects, beside the best SNV	annotations over baseline	-3404	-6839	31.51	1753
+normal effects, beside the best SNV	the ten pairs that say most	-2889			
+normal effects, beside the best SNV	all pairs but these ten	-515.2	-1681	650.7	594.8
+effects of any spread, beside the best SNV	annotations over baseline	174.9	41.53	308.2	68.02
+effects of any spread, beside the best SNV	the ten pairs that say most	20.85			
+effects of any spread, beside the best SNV	all pairs but these ten	154	28.95	279	63.8
+effects of any spread, beside the best SNV	shuffled annotations over baseline	-8.585	-14.87	-2.296	3.209
+effects of any spread, beside the best SNV	lost without the change of the gene and its coding share	32.84	0.3176	65.36	16.59
