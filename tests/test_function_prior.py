@@ -42,11 +42,11 @@ def test_effects_follow_the_enrichments_and_an_sv_adds_up_what_it_removes() -> N
 
 def test_the_annotations_best_prior_finds_a_law_that_they_can_say() -> None:
     counts, structural = made()
+    counts["enhancers"][100:200] = 0  # where two elements meet only the strongest counts, which no sum of annotations says
     share, size = law(counts, structural, "share")
     known = priors(share, size, structural, {"gene_change": np.where(counts["conserved exons"] > 0, 6, 0), "enhancers": np.log1p(counts["enhancers"])})
     small = ~structural
-    np.testing.assert_allclose(known["annotations"][0][:100], share[:100], rtol=0.02)
-    np.testing.assert_allclose(known["annotations"][0][3_000:20_000], share[3_000], rtol=0.02)
+    np.testing.assert_allclose(known["annotations"][0][small], share[small], rtol=0.02)
     np.testing.assert_allclose(known["classes"][0][small], share[small].mean())
     np.testing.assert_allclose(np.sum(known["classes"][0] * known["classes"][1]), np.sum(share * size), rtol=1e-4)
 
