@@ -30,11 +30,6 @@ FREQUENCY_POWER = -0.38  # effect variance per allele is (2p(1-p))^alpha: Schoec
 PREVALENCE = 0.15
 MINIMUM_MINOR_COUNT = 10
 PRINCIPAL_COMPONENTS = 5
-MUTATION_RATE = 1.25e-8
-HISTORY_PACE = 2.35e-8 / MUTATION_RATE
-"""The history's numbers of people and of generations were estimated with 2.35e-8 mutations a base and generation. At today's lower
-rate they are too small by this factor, and what they imply for people today comes out with both rates, of mutation and of
-recombination, this much higher."""
 
 
 @dataclass(frozen=True)
