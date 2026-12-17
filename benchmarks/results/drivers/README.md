@@ -108,7 +108,7 @@ standard errors of the map's own difference, the map can be trusted for that kno
 ## What it can't show
 
 These are regions of a genome, with at most 6,000 variants and 8,000 people. The shape of the LD comes from a simulation, not from people. With
-about one record per kilobase or fewer, an SV also has fewer neighbours that could stand in for it than in a real data set. What
+two records per kilobase at most, an SV also has fewer neighbours that could stand in for it than in a real data set. What
 only appears with hundreds of thousands of people, or with a trait spread over a whole genome, isn't here.
 
 ## Run it again
