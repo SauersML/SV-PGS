@@ -1602,7 +1602,7 @@ class _FullDataMeanField:
                     done("solved")
                     return
                 self._reweight(model, following)
-                elbo = ascent.bound
+                elbo = ascent.bound + (float(self.single_offset[model]) if single else 0.0)  # as the next sweep will tell it
                 gain = previous_gain = settled = None
 
     def _iterate(self, site_precision: F64Array, noise: F64Array, only: int | None = None) -> None:
