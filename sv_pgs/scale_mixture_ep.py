@@ -4140,8 +4140,10 @@ class _NewtonB:
     eigenvalues: F64Array
     definite: bool
     decrement: float
-    # The penalized objective's rounding at x.
+    # The penalized objective at x with the cavities held, its rounding, and the cavities' response C.
+    value: float = -np.inf
     rounding: float = 0.0
+    response: F64Array | None = None
 
 
 def _penalized_gradient(prior: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> F64Array:
@@ -4163,7 +4165,8 @@ def _newton_b(
     objective = _data_objective(view, origin, point.cavity, working_bytes)
     value, gradient, hessian = _penalized(view, objective, weights, _penalty_matrix(view, weights), origin)
     # At the fixed point the correction makes A + S exactly B + S.
-    total = -hessian + correction.on(view.coefficient_map)
+    response = correction.on(view.coefficient_map)
+    total = -hessian + response
     total = 0.5 * (total + total.T)
     rounding = objective.rounding + _EPSILON * abs(value)
     narrowing = _split_null(view, origin, total)[1]
@@ -4179,7 +4182,7 @@ def _newton_b(
     components = eigenvectors.T @ gradient
     return _NewtonB(
         view=view, allowed=allowed, log_smoothing=log_smoothing, origin=origin, gradient=gradient, total=total, eigenvectors=eigenvectors,
-        eigenvalues=eigenvalues, definite=definite, rounding=rounding,
+        eigenvalues=eigenvalues, definite=definite, value=value, rounding=rounding, response=response,
         decrement=0.5 * float(np.sum(components * components / eigenvalues)) + beyond if definite else np.inf,
     )
 
@@ -4208,6 +4211,27 @@ def _proposal(newton: _NewtonB, radius: float) -> F64Array:
     step is hundreds of units long on a direction the data barely curve and can land where the density has collapsed onto one
     node, where the vanished gradient reads as a maximum."""
     return _trust_region_step(newton.total, newton.gradient, radius, spectrum=(newton.eigenvalues, newton.eigenvectors))
+
+
+def _inner_step(newton: _NewtonB, radius: float, cavity: Cavity, working_bytes: int) -> tuple[float, F64Array]:
+    """The step inside ``radius``, or inside the first half, quarter and so on of it along which the evidence's model with the cavities held
+    does not fall (the penalized objective less 1/2 s'Cs for their response: ``_Anchor``), and that radius. Where the data barely curve,
+    the quadratic model reaches a prior so absurd that its fixed point takes minutes, only to be refused; this model needs none. A rise
+    past the objective's ceiling is the quadratic's own, and counts as a fall."""
+    weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
+    resolution = _HALF_PRECISION * (1.0 + float(np.max(np.abs(newton.origin))))
+    ceiling = _data_ceiling(cavity) - newton.value
+    while True:
+        proposal = _proposal(newton, radius)
+        length = float(np.linalg.norm(proposal))
+        if not (np.isfinite(newton.value) and np.isfinite(length) and length > resolution):
+            return radius, proposal
+        place = newton.origin + proposal
+        held = _data_value(newton.view, place, cavity, working_bytes) - _penalty_value(newton.view, weights, place)[0] - newton.value
+        rise = held - (0.0 if newton.response is None else 0.5 * float(proposal @ newton.response @ proposal))
+        if -newton.rounding <= rise <= ceiling + newton.rounding:
+            return radius, proposal
+        radius = 0.5 * length
 
 
 def _predicted_gain(newton: _NewtonB, proposal: F64Array) -> float:
@@ -4253,16 +4277,34 @@ def _penalized_evidence(view: ScaleMixturePrior, weights: F64Array, coefficients
     return value - _penalty_value(view, weights, coefficients)[0]
 
 
+def _entering_weights(start: MixtureHyperparameters, trial: MixtureHyperparameters) -> F64Array:
+    """The log weights at which a trial from a place without V is compared with that place: the trial's, the start's own where the trial's
+    is infinite (x has no roughness left there), and none where both are."""
+    own = np.where(start.log_smoothing < np.inf, start.log_smoothing, -np.inf)
+    return np.where(trial.log_smoothing < np.inf, trial.log_smoothing, own)
+
+
+def _entering_gain(
+    prior: ScaleMixturePrior, start: MixtureHyperparameters, trial: MixtureHyperparameters, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int,
+) -> tuple[float, float]:
+    """What the plan's model expects of such a trial, the start's cavities held: the rise of F - P, and -1/2 s'Cs for the cavities'
+    response. The second is a quadratic and grows with the distance, whether the response does or not."""
+    weights = _entering_weights(start, trial)
+    before, after = (
+        _data_value(prior, end.coefficients, cavity, working_bytes) - _penalty_value(prior, weights, end.coefficients)[0] for end in (start, trial)
+    )
+    along = (prior.coefficient_map @ (trial.coefficients - start.coefficients))[:, None]
+    return after - before, -0.5 * float(correction.on(along)[0, 0])
+
+
 def _enters_lower(
     prior: ScaleMixturePrior, start: MixtureHyperparameters, start_point: FixedPoint, trial: MixtureHyperparameters, trial_point: FixedPoint,
     working_bytes: int, tolerance: float,
 ) -> bool:
-    """Whether the start stands above the trial in E - P at the trial's weights, the start's own where those are infinite, and
-    none where both are; False where E has no value. A trial at finite weights was placed as the maximum there, so its basin
-    is then the worse one. V's determinants are not compared, so a right step to infinity can be refused: x then climbs from
-    the start."""
-    own = np.where(start.log_smoothing < np.inf, start.log_smoothing, -np.inf)
-    weights = np.where(trial.log_smoothing < np.inf, trial.log_smoothing, own)
+    """Whether the start stands above the trial in E - P at the same weights (``_entering_weights``); False where E has no value. A trial at
+    finite weights was placed as the maximum there, so its basin is then the worse one. V's determinants are not compared, so a right
+    step to infinity can be refused: x then climbs from the start."""
+    weights = _entering_weights(start, trial)
     before, after = (
         _penalized_evidence(prior, weights, end.coefficients, point, working_bytes) for end, point in ((start, start_point), (trial, trial_point))
     )
@@ -4793,7 +4835,13 @@ class _Search:
         self.course.tried.update(name for position, name in enumerate(self.names) if position not in held)
         if state is None:
             self.history.append(np.inf)
-            return _OuterTrial(step.hyperparameters, step, np.inf, False, enters=True)
+            trial = step.hyperparameters
+            rise, response = _entering_gain(self.prior, here, trial, self.place.point.cavity, self.place.correction, self.working_bytes)
+            log(
+                f"eb outer: model {self.model} trial from a place without V: |x| {np.linalg.norm(here.coefficients):.4g} to {np.linalg.norm(trial.coefficients):.4g}, "
+                f"largest log scale {np.max(log_scale(self.prior, trial.coefficients)):.4g}, expected of F - P {rise:+.4g} and of the cavities' response {response:+.4g}"
+            )
+            return _OuterTrial(trial, step, np.inf, False, enters=True)
         if not np.isfinite(self.remainder) and _same_point(step.hyperparameters, here):
             # A step of no length realizes 0 by definition: the model's error is measured without a trial.
             self.remainder = abs(step.evidence - state.value)
@@ -5143,7 +5191,8 @@ class _Search:
         if not radius > 0.0:
             self._end_walk(step, newton.decrement, f"trust radius {radius:.3g}, no inner step to take")
             return None
-        proposal = _proposal(newton, radius)
+        radius, proposal = _inner_step(newton, radius, self.place.point.cavity, self.working_bytes)
+        self.radius = radius
         trial = _trial(newton, proposal)
         if not (np.all(np.isfinite(proposal)) and np.all(np.isfinite(trial.coefficients))):
             self._end_walk(step, newton.decrement, f"the inner step at radius {radius:.3g} is not finite")
@@ -5210,8 +5259,7 @@ class _Search:
         if not resolved:
             self._at_resolution(entry, newton)
             return
-        self.radius = 0.5 * length
-        shorter = _proposal(newton, self.radius)
+        self.radius, shorter = _inner_step(newton, 0.5 * length, self.place.point.cavity, self.working_bytes)
         self.pending = replace(entry, hyperparameters=_trial(newton, shorter), proposal=shorter, radius=self.radius, fraction=0.5 * entry.fraction)
 
     def _may_stand(self, newton: _NewtonB, before: _State | None, after: _State | None, gain: float) -> bool:
