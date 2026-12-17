@@ -94,7 +94,7 @@ def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
     classes = np.char.replace(classes.astype(str), "sv_", "").astype(object)
     for trait in range(study.traits.shape[1]):
         ending = line[fit][trait]
-        if not ending["components"] or ending["found_nothing"]:
+        if not ending["components"] or ending["found_nothing"] == "yes":
             continue
         names = [name.removeprefix(f"trait{trait}_") for name in kept.files if name.startswith(f"trait{trait}_")]
         arrays = {name: kept[f"trait{trait}_{name}"] for name in names}
@@ -186,8 +186,8 @@ def counts(studies: Sequence[Mapping[str, Any]]) -> list[dict[str, object]]:
         if ended or stopped:
             made.append(dict(zip(COUNTS, (
                 fit, len(ended) + stopped, stopped, len(traits), sum(not trait["components"] for trait in traits),
-                sum(bool(trait["components"]) and trait["found_nothing"] for trait in traits),
-                sum(bool(trait["components"]) and not trait["found_nothing"] and trait["converged"] == "no" for trait in traits),
+                sum(bool(trait["components"]) and trait["found_nothing"] == "yes" for trait in traits),
+                sum(bool(trait["components"]) and trait["found_nothing"] == "no" and trait["converged"] == "no" for trait in traits),
             ))))
     return made
 
