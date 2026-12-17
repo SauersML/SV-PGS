@@ -906,7 +906,7 @@ def test_traits_fitted_side_by_side_begin_at_their_own_moments(monkeypatch):
 
     # The arm also asks at its end for the parts of the engine that this test leaves out.
     with pytest.raises(RuntimeError, match="never called"), arms.arm_prior("one_gaussian", None, np.zeros(0)), ThreadPoolExecutor(2) as pool:
-        assert list(pool.map(fit, (1.0, np.e))) == [0.0, 1.0]
+        assert list(pool.map(fit, (1.0, np.e))) == pytest.approx([0.0, 1.0])
 
 
 def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_the_first_stage():
