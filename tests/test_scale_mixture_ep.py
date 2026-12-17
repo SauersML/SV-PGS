@@ -15,6 +15,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from scipy.integrate import quad
+from scipy.optimize import minimize_scalar
+from scipy.special import ndtri
 
 import sv_pgs.scale_mixture_ep as engine
 from sv_pgs.scale_mixture_ep import (
@@ -1043,6 +1045,68 @@ def test_the_weights_remaining_gain_covers_every_nearby_weight(seed):
             if moved is not None:
                 gains.append(moved.value - base.value)
     assert max(gains) <= step.stationarity_gain + 2.0 * _EVIDENCE_TOLERANCE, (max(gains), step.stationarity_gain)
+
+
+def _one_variance_problem():
+    """Effects that all have one variance, which lies between two nodes of the lattice."""
+    variant_count, precision, variance = 400, 100.0, 0.04
+    nodes = np.linspace(np.log(1e-4), 0.0, 12)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(variant_count, np.int64), log_variance_offset=np.zeros(variant_count), annotation_design=np.zeros((variant_count, 0)),
+        annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    # Normal scores, whose tails are no heavier than one variance's.
+    shift = precision * ndtri((np.arange(variant_count) + 0.5) / variant_count) * np.sqrt(variance + 1.0 / precision)
+    cavity = Cavity(precision=np.full(variant_count, precision), shift=shift)
+    return prior, cavity
+
+
+def test_a_fit_whose_effects_have_one_variance_is_certified_at_the_narrowest_density():
+    """The data want one variance, between two nodes. The best density on the lattice is then the narrowest, two neighbours in one ratio:
+    the evidence has a limit along the width and no maximum. The search went there and found no value, because the sign of the
+    curvature along the width is rounding's. The reference is the best mixture of two neighbouring nodes, found by itself."""
+    prior, cavity = _one_variance_problem()
+
+    def fixed_points(models):
+        points = []
+        for model in models:
+            moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
+            points.append(FixedPoint(
+                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+                precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
+                effective_effects=float(np.sum(cavity.precision * moments.variance)),
+            ))
+        return points
+
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    variances, precision, shift = np.exp(prior.log_variance_grid), cavity.precision[:, None], cavity.shift
+    logs = -0.5 * np.log1p(variances * precision) + 0.5 * shift[:, None] ** 2 * variances / (1.0 + variances * precision)
+    best = max(
+        -float(minimize_scalar(
+            lambda share, node=node: -np.sum(np.logaddexp(np.log(share) + logs[:, node], np.log1p(-share) + logs[:, node + 1])),
+            bounds=(1e-9, 1.0 - 1e-9), method="bounded",
+        ).fun)
+        for node in range(variances.shape[0] - 1)
+    )
+    assert fit.certified, fit.refusal
+    assert np.all(np.isinf(fit.hyperparameters.log_smoothing))
+    assert abs(fit.step.evidence - best) <= _EVIDENCE_TOLERANCE, (fit.step.evidence, best)
+
+
+def test_a_density_of_any_narrowness_has_the_evidence_of_its_limit():
+    """The same data, at every density on the way to the narrowest. The curvature along the width falls through rounding there, and the
+    evidence had a value or none by its sign; now each start ends at the limit."""
+    prior, cavity = _one_variance_problem()
+    view, allowed = engine._restricted_prior(prior, frozenset(range(len(prior.smoothing_blocks))))
+    weights = np.zeros(0)
+    start = allowed.T @ initial_hyperparameters(prior).coefficients
+    narrow, objective = engine._maximize_coefficients(view, weights, start, cavity, _WORKING_BYTES, 0.0)
+    values = []
+    for size in np.geomspace(0.25, 16.0, 49):
+        found = _evidence(view, weights, size * narrow, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+        assert found is not None, size
+        values.append(found.laplace_value)
+    np.testing.assert_allclose(values, objective.value, atol=1e-6)
 
 
 @pytest.mark.parametrize("annotated", (False, True))
