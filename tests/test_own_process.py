@@ -1,6 +1,7 @@
 """A part of a fit in a process of its own (``own_process``)."""
 from __future__ import annotations
 
+import mmap
 import os
 import signal
 
@@ -8,6 +9,7 @@ import numba
 import numpy as np
 import pytest
 
+from sv_pgs import progress
 from sv_pgs.own_process import OwnProcess
 from sv_pgs.scale_mixture import MixtureHyperparameters
 from sv_pgs.shared_arrays import in_shared, place_of, shared
@@ -57,6 +59,21 @@ def test_an_array_in_shared_memory_is_not_copied(process) -> None:
     part[0, 0] = -1.0
     assert values[0, 0] == -1.0
     assert place_of(np.zeros(3_000)) is None and place_of(shared((3_000,))[5:]) is not None
+
+
+def keep_some(ask, held):
+    """Keeps the first of the arrays that it is given, and lets go of the second."""
+    kept = ask()
+    ask()
+    held()
+    del kept
+    held()
+
+
+def test_what_only_the_process_still_has_is_counted_here(process) -> None:
+    alone, counted = progress.helpers[process._process.pid], []
+    process.call(keep_some, lambda: np.ones(100_000), lambda: counted.append(alone()))
+    assert counted == [-(-800_000 // mmap.PAGESIZE) * mmap.PAGESIZE, 0] and alone() == 0
 
 
 @pytest.mark.parametrize("order", ["C", "F"])
