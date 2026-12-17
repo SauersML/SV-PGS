@@ -11,7 +11,6 @@ Called and imputed genotypes are held in the same way, and every code is kept as
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -29,12 +28,11 @@ _PART = 8
 product adds the people of a row, then the rows of a part, and multiplies only the parts' small tables."""
 _GROUP = 512
 """The variants a task of X' left takes, and whose lists stand together: by people first, then by variant."""
-_TOGETHER = 8
-"""The groups that a pass of X right over the people takes: with few, the threads wait for each other more often than they need to."""
 _PEOPLE = 1024
 """The people a pass takes at a time: their part of 64 float64 columns fills half a core's second-level cache."""
 _WIDTHS = (64, 16, 4, 1)
-"""The numbers of columns the kernels are compiled for; a tuple of that length tells them, so that every inner loop has a fixed length."""
+_L64, _L16, _L4, _L1 = ((0,) * width for width in _WIDTHS)
+"""The numbers of columns the kernels are compiled for. A tuple of that length tells them, so that every inner loop has a fixed length."""
 _FAST = {"reassoc", "contract"}
 
 
@@ -183,88 +181,134 @@ def _take_list(person, code, in_run, base, squared, value, tile, lanes):
             tile[i, k] += away * value[k]
 
 
-@compiled(parallel=True, nogil=True)
-def _back(form, squared, left, column, out, lanes):
-    """out[variant] = its codes, or their squares, counted from its base, times the columns of ``left`` from ``column`` on. A task is a group
-    of variants with sums of its own."""
-    near, first, split, spot, rows, few, table, edges, slot, runs, person, code, counts, begin, in_run, base = form
-    n, width = left.shape[0], len(lanes)
-    for task in numba.prange(begin.shape[0]):
-        g = np.int64(task)
-        low, before = g * _GROUP, few[runs[g]]
-        total = np.zeros((min(_GROUP, counts.shape[0] - low), width))
-        sums, held, tile = np.zeros((few[runs[g + 1]] - before, width)), np.empty((_PEOPLE, width)), np.zeros((_PEOPLE, width))
-        for b in range(counts.shape[1]):
-            start, stop = b * _PEOPLE, min(n, (b + 1) * _PEOPLE)
-            for i in range(stop - start):
-                for k in range(min(width, left.shape[1] - column)):
-                    tile[i, k] = left[start + i, column + k]
-            for u in range(runs[g], runs[g + 1]):
-                here = rows[(spot[u, b]) : spot[u, b + 1]]
-                held[: here.shape[0]] = 0.0
-                _add(held, near[u, start:stop], tile, lanes)
-                _to_parts(held, split[first[u] :], here, sums[few[u] - before :], lanes)
-            e = begin[g, b]
-            for v in range(total.shape[0]):
-                end = e + np.int64(counts[low + v, b])
-                _add_list(person[e:end], code[e:end], in_run[low + v], base[low + v], squared, tile, total[v], lanes)
-                e = end
-        for u in range(runs[g], runs[g + 1]):
-            for q in range(RUN // _PART):
-                for t in range(edges[u, q], edges[u, q + 1]):
-                    for j in range(_PART):
-                        variant, value = slot[u, q * _PART + j], np.float64(table[few[u] + t, j])
-                        if variant >= 0:
-                            _scale(total[variant - low], value * value if squared else value, sums[few[u] - before + t], lanes)
-        for v in range(total.shape[0]):
-            for k in range(min(width, out.shape[1] - column)):
-                out[low + v, column + k] = total[v, k]
-
-
 @compiled(nogil=True, fastmath=_FAST)
 def _scale(target, value, source, lanes):
     for k in range(len(lanes)):
         target[k] += value * source[k]
 
 
-@compiled(parallel=True, nogil=True)
-def _part_values(form, squared, low, high, right, values, lanes):
-    """values[row of a part] = that row, or its square, times ``right``, for the runs from ``low`` to ``high``."""
-    few, table, edges, slot = form[5], form[6], form[7], form[8]
-    for task in numba.prange(high - low):
-        u = low + np.int64(task)
+@compiled(nogil=True)
+def _back_group(form, g, squared, left, column, out, lanes):
+    """out[variant] = its codes, or their squares, counted from its base, times the columns of ``left`` from ``column`` on, for the group ``g``."""
+    near, first, split, spot, rows, few, table, edges, slot, runs, person, code, counts, begin, in_run, base = form
+    n, width, low, before = left.shape[0], len(lanes), g * _GROUP, few[runs[g]]
+    total = np.zeros((min(_GROUP, counts.shape[0] - low), width))
+    sums, held, tile = np.zeros((few[runs[g + 1]] - before, width)), np.empty((_PEOPLE, width)), np.zeros((_PEOPLE, width))
+    for b in range(counts.shape[1]):
+        start, stop = b * _PEOPLE, min(n, (b + 1) * _PEOPLE)
+        for i in range(stop - start):
+            for k in range(min(width, left.shape[1] - column)):
+                tile[i, k] = left[start + i, column + k]
+        for u in range(runs[g], runs[g + 1]):
+            here = rows[(spot[u, b]) : spot[u, b + 1]]
+            held[: here.shape[0]] = 0.0
+            _add(held, near[u, start:stop], tile, lanes)
+            _to_parts(held, split[first[u] :], here, sums[few[u] - before :], lanes)
+        e = begin[g, b]
+        for v in range(total.shape[0]):
+            end = e + np.int64(counts[low + v, b])
+            _add_list(person[e:end], code[e:end], in_run[low + v], base[low + v], squared, tile, total[v], lanes)
+            e = end
+    for u in range(runs[g], runs[g + 1]):
         for q in range(RUN // _PART):
             for t in range(edges[u, q], edges[u, q + 1]):
-                row = values[few[u] - few[low] + t]
-                row[:] = 0.0
                 for j in range(_PART):
                     variant, value = slot[u, q * _PART + j], np.float64(table[few[u] + t, j])
                     if variant >= 0:
-                        _scale(row, value * value if squared else value, right[variant], lanes)
+                        _scale(total[variant - low], value * value if squared else value, sums[few[u] - before + t], lanes)
+    for v in range(total.shape[0]):
+        for k in range(min(width, out.shape[1] - column)):
+            out[low + v, column + k] = total[v, k]
+
+
+@compiled(nogil=True)
+def _run_values(form, u, squared, right, column, values, lanes):
+    """values[row of a part] = that row, or its square, times the columns of ``right`` from ``column`` on, for the run ``u``."""
+    few, table, edges, slot = form[5], form[6], form[7], form[8]
+    held = np.zeros(len(lanes))
+    for q in range(RUN // _PART):
+        for t in range(edges[u, q], edges[u, q + 1]):
+            row = values[few[u] + t]
+            row[:] = 0.0
+            for j in range(_PART):
+                variant, value = slot[u, q * _PART + j], np.float64(table[few[u] + t, j])
+                if variant >= 0:
+                    for k in range(min(held.shape[0], right.shape[1] - column)):
+                        held[k] = right[variant, column + k]
+                    _scale(row, value * value if squared else value, held, lanes)
+
+
+@compiled(nogil=True)
+def _forward_block(form, b, squared, right, column, values, image, lanes):
+    """image += all variants' codes, or their squares, counted from their base, times the columns of ``right`` from ``column`` on, for the
+    block ``b`` of people."""
+    near, first, split, spot, rows, few, _, _, _, runs, person, code, counts, begin, in_run, base = form
+    width, start, stop = len(lanes), b * _PEOPLE, min(image.shape[0], (b + 1) * _PEOPLE)
+    columns = min(width, image.shape[1] - column)
+    tile, held, value = np.zeros((_PEOPLE, width)), np.empty((_PEOPLE, width)), np.zeros(width)
+    for g in range(begin.shape[0]):
+        for u in range(runs[g], runs[g + 1]):
+            _from_parts(values[few[u] :], split[first[u] :], rows[(spot[u, b]) : spot[u, b + 1]], held, lanes)
+            _take(tile, near[u, start:stop], held, lanes)
+        e = begin[g, b]
+        for v in range(g * _GROUP, min(counts.shape[0], (g + 1) * _GROUP)):
+            end = e + np.int64(counts[v, b])
+            if end > e:
+                for k in range(columns):
+                    value[k] = right[v, column + k]
+                _take_list(person[e:end], code[e:end], in_run[v], base[v], squared, value, tile, lanes)
+            e = end
+    for i in range(stop - start):
+        for k in range(columns):
+            image[start + i, column + k] += tile[i, k]
 
 
 @compiled(parallel=True, nogil=True)
-def _forward(form, squared, low, high, right, values, column, image, lanes):
-    """image += the variants of the groups from ``low`` to ``high``, or their squares, counted from their base, times ``right``. A task is a
-    block of people."""
-    near, first, split, spot, rows, few, _, _, _, runs, person, code, counts, begin, in_run, base = form
-    n, width = image.shape[0], len(lanes)
-    for task in numba.prange(counts.shape[1]):
-        b = np.int64(task)
-        start, stop = b * _PEOPLE, min(n, (b + 1) * _PEOPLE)
-        tile, held = np.zeros((_PEOPLE, width)), np.empty((_PEOPLE, width))
-        for g in range(low, high):
-            for u in range(runs[g], runs[g + 1]):
-                _from_parts(values[few[u] - few[runs[low]] :], split[first[u] :], rows[(spot[u, b]) : spot[u, b + 1]], held, lanes)
-                _take(tile, near[u, start:stop], held, lanes)
-            e = begin[g, b]
-            for v in range(g * _GROUP, min(counts.shape[0], (g + 1) * _GROUP)):
-                end = e + np.int64(counts[v, b])
-                _take_list(person[e:end], code[e:end], in_run[v], base[v], squared, right[v], tile, lanes)
-                e = end
-        for i in range(stop - start):
-            for k in range(min(width, image.shape[1] - column)):
-                image[start + i, column + k] += tile[i, k]
+def _back(form, squared, left, wide, out):
+    """All groups and tiles of columns, from one start of the threads: those take far longer to come together than to add, where other
+    programs use the processors too. ``wide``: the tiles' first columns for each of the numbers of lanes."""
+    groups = form[13].shape[0]
+    for task in numba.prange(groups * wide.shape[0]):
+        g, column, width = np.int64(task) // wide.shape[0], wide[np.int64(task) % wide.shape[0], 0], wide[np.int64(task) % wide.shape[0], 1]
+        if width == 64:
+            _back_group(form, g, squared, left, column, out, _L64)
+        elif width == 16:
+            _back_group(form, g, squared, left, column, out, _L16)
+        elif width == 4:
+            _back_group(form, g, squared, left, column, out, _L4)
+        else:
+            _back_group(form, g, squared, left, column, out, _L1)
+
+
+@compiled(parallel=True, nogil=True)
+def _values(form, squared, right, wide, at, values):
+    """The parts' rows times ``right`` for all runs and tiles, each tile's from ``at`` on."""
+    for task in numba.prange(form[8].shape[0] * wide.shape[0]):
+        u, c = np.int64(task) // wide.shape[0], np.int64(task) % wide.shape[0]
+        column, width, held = wide[c, 0], wide[c, 1], values[at[c] : at[c + 1]]
+        if width == 64:
+            _run_values(form, u, squared, right, column, held.reshape((-1, 64)), _L64)
+        elif width == 16:
+            _run_values(form, u, squared, right, column, held.reshape((-1, 16)), _L16)
+        elif width == 4:
+            _run_values(form, u, squared, right, column, held.reshape((-1, 4)), _L4)
+        else:
+            _run_values(form, u, squared, right, column, held.reshape((-1, 1)), _L1)
+
+
+@compiled(parallel=True, nogil=True)
+def _forward(form, squared, right, wide, at, values, image):
+    for task in numba.prange(form[12].shape[1] * wide.shape[0]):
+        b, c = np.int64(task) // wide.shape[0], np.int64(task) % wide.shape[0]
+        column, width, held = wide[c, 0], wide[c, 1], values[at[c] : at[c + 1]]
+        if width == 64:
+            _forward_block(form, b, squared, right, column, held.reshape((-1, 64)), image, _L64)
+        elif width == 16:
+            _forward_block(form, b, squared, right, column, held.reshape((-1, 16)), image, _L16)
+        elif width == 4:
+            _forward_block(form, b, squared, right, column, held.reshape((-1, 4)), image, _L4)
+        else:
+            _forward_block(form, b, squared, right, column, held.reshape((-1, 1)), image, _L1)
 
 
 @compiled(parallel=True, nogil=True)
@@ -392,34 +436,30 @@ class SharedRows:
         return operand
 
     @staticmethod
-    def _tiles(columns: int) -> Iterator[tuple[int, tuple[int, ...]]]:
-        """The first column and the lanes of each pass. A wide pass takes little longer than a narrow one, so it is taken where more than half its lanes have a column."""
-        column = 0
+    def _tiles(columns: int) -> NDArray[np.int64]:
+        """The first column and the lanes of each tile. A wide tile takes little longer than a narrow one, so it is taken where more than half its lanes have a column."""
+        tiles, column = [], 0
         while column < columns:
             width = next(width for width in _WIDTHS if width == 1 or 2 * (columns - column) > width)
-            yield column, (0,) * width
+            tiles.append((column, width))
             column += width
+        return np.reshape(tiles, (-1, 2)).astype(np.int64)
 
     def _counted(self, left: NDArray[np.float64], squared: bool) -> NDArray[np.float64]:
         """The codes, or their squares, counted from each variant's base: their products with ``left`` [p, K]."""
         out = np.empty((self.means.shape[0], left.shape[1]))
         with workers_for(self.size * left.shape[1]):
-            for column, lanes in self._tiles(left.shape[1]):
-                launch(_back, self._form, squared, left, column, out, lanes)
+            launch(_back, self._form, squared, left, self._tiles(left.shape[1]), out)
         return out
 
     def _spread(self, right: NDArray[np.float64], squared: bool, image: NDArray[np.float64]) -> None:
         """image += the codes, or their squares, counted from each variant's base, times ``right``."""
-        few, runs, groups = self._form[5], self._form[9], len(self._form[13])
+        tiles = self._tiles(right.shape[1])
+        at = np.cumsum([0, *(self._form[5][-1] * tiles[:, 1])])
+        values = np.empty(at[-1])
         with workers_for(self.size * right.shape[1]):
-            for column, lanes in self._tiles(right.shape[1]):
-                part = np.zeros((right.shape[0], len(lanes)))
-                part[:, : right.shape[1] - column] = right[:, column : column + len(lanes)]
-                for low in range(0, groups, _TOGETHER):
-                    high = min(groups, low + _TOGETHER)
-                    values = np.empty((few[runs[high]] - few[runs[low]], len(lanes)))
-                    launch(_part_values, self._form, squared, runs[low], runs[high], part, values, lanes)
-                    launch(_forward, self._form, squared, low, high, part, values, column, image, lanes)
+            launch(_values, self._form, squared, right, tiles, at, values)
+            launch(_forward, self._form, squared, right, tiles, at, values, image)
 
     def back(self, left: Any) -> NDArray[np.float64]:
         """X' left [p, K] for left [n, K]."""
