@@ -2969,9 +2969,19 @@ def _lines(
     return values
 
 
+def _rising(prior: ScaleMixturePrior, log_smoothing: F64Array, directions: F64Array) -> BoolArray:
+    """Per direction, whether the local model rises along it without end: the penalty's and C's curvature together are below zero by more than their
+    rounding, and the data's part is bounded above."""
+    if prior.anchor is None:
+        return np.zeros(directions.shape[1], dtype=bool)
+    curvature = _penalty_matrix(prior, log_smoothing) + prior.anchor.matrix
+    size = np.abs(directions)
+    return np.sum(directions * (curvature @ directions), axis=0) < -_EPSILON * np.sum(size * (np.abs(curvature) @ size), axis=0)
+
+
 def _line_log_integrals(
     prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float
-) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array]]]:
+) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array, float]]]:
     """For each standardized direction b (a column, unit curvature at the maximum x): the log of the line integral
     of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log,
     and the error it reached.
@@ -2986,6 +2996,13 @@ def _line_log_integrals(
     wherever in the cell it is, where the rule's own estimate can vanish by accident (at 30 nodes it missed .057 nats at
     two cliffs [sim-only]); so a first round that fails settles no interval by that estimate either. A second hill that
     lies wholly between two nodes breaks the assumption unseen: one of width .2 at 5.25, a sixth of the integral, is missed.
+    With a direction's nodes comes the Gaussian's mass outside the range they cover.
+
+    Where the local model rises without end (``_rising``), the integral over the whole line is infinite, and its nodes gave any number
+    up to e^709: V stood thousands of nats too high, and a fit that moved there called every later place worse [sim-only]. The model says
+    nothing about the place it rises to. The integral is taken over x's own basin, on each side up to the lowest node, where the objective
+    has fallen furthest before it rises. A cut there can miss about the height at that node times the distance to the next one, and that is
+    part of the error. Where the nodes past the lowest one add no more than the target, the first round stands with what they add as error.
 
     QUADPACK's rule for a half-infinite range on each half-line, vectorized: QAGI maps t in [0, inf) onto u in (0, 1]
     by t = (1 - u) / u (and t in (-inf, 0] by its mirror), and each interval takes QK15I's 15-point Kronrod rule with
@@ -3024,6 +3041,7 @@ def _line_log_integrals(
     logs, reached = np.full(count, np.nan), np.zeros(count)
     settled_rules: list[list[tuple[F64Array, F64Array]]] = [[] for _column in range(count)]
     open_, first_round = list(range(count)), True
+    rising, outside, missed = _rising(prior, log_smoothing, directions), np.zeros(count), np.zeros(count)
     while open_:
         points_of, steps_of = {}, {}
         for column in open_:
@@ -3053,11 +3071,6 @@ def _line_log_integrals(
                 estimates = kronrod_value * halves
                 total = done_value[column] + float(np.sum(estimates))
                 total_error = done_error[column] + float(np.sum(error))
-            if not np.isfinite(total + total_error):
-                # The objective along this line rises past the maximum's value by more than double precision holds, at
-                # a node or in the nodes' sum: x is not its maximum along it (an anchored model's indefinite C at a
-                # freed weight), and subdivision would take a nan error for "unsettled" without end.
-                raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
             if first_round:
                 with np.errstate(over="ignore", invalid="ignore"):
                     heights = (evaluated[column] - value).reshape(points.shape)
@@ -3070,12 +3083,33 @@ def _line_log_integrals(
                     by_height = ~(np.abs(far - near) <= np.abs(far_height - near_height))
                     far, near = np.where(by_height, far_height, far), np.where(by_height, near_height, near)
                     total_error = abs(total - 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(far + near))) + 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(np.abs(far - near)))
+                if rising[column]:
+                    # The nodes go inwards: the lowest one's neighbour before it is the next one out.
+                    lowest = np.argmin(heights, axis=1)
+                    with np.errstate(over="ignore", invalid="ignore"):
+                        beyond = sum(float(whole[side, :place] @ kronrod[:place] * halves[side]) for side, place in enumerate(lowest))
+                    if np.any(lowest) and not (beyond <= tolerance * total and total_error <= tolerance * total):
+                        cut = np.flatnonzero(lowest)
+                        ends = np.zeros(2)
+                        ends[cut] = points[cut, lowest[cut]]
+                        missed[column] = float(np.exp(heights[cut, lowest[cut]]) @ _FIRST_STEPS[lowest[cut] - 1])
+                        outside[column] = _GAUSSIAN_INTEGRAL * float(np.sum(np.exp(log_ndtr(-_FIRST_STEPS[lowest[cut]]))))
+                        done_value[column] -= outside[column]
+                        intervals[column] = (ends, np.ones(2), signs)
+                        still_open.append(column)
+                        continue
+                    missed[column] = beyond
+            if not np.isfinite(total + total_error):
+                # The objective along this line rises past the maximum's value by more than double precision holds, at
+                # a node or in the nodes' sum: x is not its maximum along it (an anchored model's indefinite C at a
+                # freed weight), and subdivision would take a nan error for "unsettled" without end.
+                raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
             target = tolerance * total
             node_weights = (halves[:, None] / np.square(points))[None] * np.stack([kronrod, gauss])[:, None, :]
             node_steps = steps_of[column].reshape(points.shape)
             if total_error <= target:
                 settled_rules[column].append((node_steps.ravel(), node_weights.reshape(2, -1)))
-                logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total
+                logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), (total_error + missed[column]) / total
                 continue
             settled = (error <= 0.5 * target * (highs - lows)) & (not first_round)
             if np.all(settled):
@@ -3110,7 +3144,9 @@ def _line_log_integrals(
                 raise FloatingPointError("the exact integral along a direction did not converge within the steps that one piece holds")
             still_open.append(column)
         open_, first_round = still_open, False
-    return logs, reached, [(np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1)) for rule in settled_rules]
+    return logs, reached, [
+        (np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1), float(left)) for rule, left in zip(settled_rules, outside)
+    ]
 
 
 # One hyper step's exact repeats are answered once: the structural starts of each basin search land in one basin, and
@@ -3346,7 +3382,7 @@ def _correction_slopes(
     if base is None:
         return slopes, errors
 
-    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
+    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array, float]]) -> F64Array | None:
         """Each line's correction a step ``length`` along one weight, by the base's nodes: Kronrod's row, then Gauss's."""
         at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
         at[position] += length
@@ -3356,13 +3392,13 @@ def _correction_slopes(
                 return None
             # An eigenvector comes with either sign, and the two half-lines have their own nodes.
             directions = np.where(np.sum(moved[1] * (evidence.precision @ base[1]), axis=0) < 0.0, -moved[1], moved[1])
-            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: steps for column, (steps, _rule) in enumerate(rules)})
+            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: steps for column, (steps, _rule, _outside) in enumerate(rules)})
         except FloatingPointError:
             return None
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             corrections = np.array([
-                np.log1p(rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) / _GAUSSIAN_INTEGRAL)
-                for column, (steps, rule) in enumerate(rules)
+                np.log1p((rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) - outside) / _GAUSSIAN_INTEGRAL)
+                for column, (steps, rule, outside) in enumerate(rules)
             ]).reshape(-1, 2).T
         return corrections if np.all(np.isfinite(corrections)) else None
 
