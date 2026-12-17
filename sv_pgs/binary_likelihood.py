@@ -24,7 +24,9 @@ metric W = diag(omega).
 
 **Ascent** (``SiteAscent``). Solving at the current sites and rebuilding them there is a natural-gradient step on L of
 length one. The quadratic is not a bound, so the step can overshoot: L is evaluated at every solve, and a step that
-lowers it is retaken, shorter, from where it began. Fixed points are L's own whatever the lengths taken.
+lowers it is retaken, shorter, from where it began. Fixed points are L's own whatever the lengths taken. A person whose
+outcome is all but certain under q leaves a site with next to no weight, which nothing holds in the next solve; L there is
+finite, linear in the predictor, so such a step is an overshoot like any other.
 
 **The covariates.** Given beta, q(alpha | beta) = N((C'WC)^+ C'W (z - X beta), (C'WC)^+), which profiling alpha by the
 projector H of W^1/2 C does, and the covariates add k/2 log(2 pi) - 1/2 log pdet(C'WC) (``covariate_evidence``, k the
@@ -212,8 +214,8 @@ class BernoulliSites:
     key: bytes = field(init=False, compare=False)
 
     def __post_init__(self) -> None:
-        if not np.all(self.weights[self.training] > 0.0) or not np.all(np.isfinite(self.pull)) or not np.all(np.isfinite(self.intercept)):
-            raise FloatingPointError("a binary model's sites are not finite with positive weights: its linear predictor diverged.")
+        if not (np.all(np.isfinite(self.weights)) and np.all(np.isfinite(self.pull)) and np.all(np.isfinite(self.intercept))):
+            raise FloatingPointError("a binary model's sites are not finite.")
         # Names the weighted metric and its response for every cache that holds one.
         object.__setattr__(self, "key", hashlib.sha256(self.training.tobytes() + self.weights.tobytes() + self.pull.tobytes()).digest())
 
@@ -250,6 +252,12 @@ class BernoulliSites:
         """The sum of the constant's terms' magnitudes, for the objective's rounding bound."""
         return float(np.sum(np.abs(self.intercept) + 0.5 * self.pull * self.response))
 
+    def rounding(self) -> float:
+        """The rounding of the constant. A weight near zero whose pull is not has its response, and the constant, near the weight's
+        inverse; one that underflowed leaves no constant (infinite or NaN)."""
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            return (self.labels.shape[0] + 1) * _EPSILON * self.constant_size()
+
     def updated(self, mean: F64Array, variance: F64Array) -> tuple["BernoulliSites", F64Array, float]:
         """(the sites at these moments, l_i less this site's quadratic there, a bound on what the new sites can gain).
 
@@ -264,6 +272,8 @@ class BernoulliSites:
         slope = new.pull - self.pull - change * center
         correction = new.intercept - self.intercept + (new.pull - self.pull) * center - 0.5 * change * (center * center + spread)
         weights = new.weights[rows]
+        if not np.all(weights > 0.0):
+            return new, correction, np.inf
         pending = float(np.sum(0.5 * slope[rows] ** 2 / weights + 0.25 * change[rows] ** 2 / weights * spread[rows]))
         return new, correction, pending
 
@@ -324,6 +334,9 @@ class SiteAscent:
         else:
             restore(self._taken[0])
         _state, base, proposal, correction = self._taken
+        if not proposal.rounding() <= max(self.tolerance, 2.0 * base.rounding()):
+            # Half way there every weight is at least half of what this solve had.
+            self._length = min(self._length, 0.5)
         return base.toward(proposal, correction, self._length)
 
 
@@ -343,7 +356,7 @@ def bernoulli_ascent(step: Callable[[BernoulliSites], GaussianStep], sites: Bern
     ascent = SiteAscent(tolerance)
     while True:
         state = step(sites)
-        rounding = state.rounding + (sites.labels.shape[0] + 1) * _EPSILON * sites.constant_size()
+        rounding = state.rounding + sites.rounding()
         following = ascent.advance(
             sites, state.value + sites.constant(), rounding, (state.mean, state.variance), 0.0, lambda: None, lambda _state: None,
         )
