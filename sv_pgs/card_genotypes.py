@@ -219,7 +219,7 @@ class CardGenotypes:
         columns = state.residuals.shape[0]
         self.sums[: 2 * columns * self.people] = 0.0
         self.moved_peaks[:columns], self.centres[:columns] = 0.0, 0.0
-        self._move(state)
+        self.move(state)
 
     def back(self, block: CardBlock, state: People, products: Any) -> None:
         """products [column][record] = X'r of the open block, in float64, a strided view's columns too."""
@@ -242,7 +242,7 @@ class CardGenotypes:
     def there(self, block: CardBlock, steps: Any, state: People) -> None:
         """r = r - W X d for the open block's steps d [column][record], in float64."""
         self._sums_there(block, steps, state.residuals.shape[0])
-        self._move(state)
+        self.move(state)
 
     def _sums_there(self, block: CardBlock, steps: Any, columns: int) -> None:
         records = block.last - block.first
@@ -268,7 +268,8 @@ class CardGenotypes:
                 self.open(block)
                 self.back(block, columns, products[part, block.first : block.last])
 
-    def _move(self, state: People) -> None:
+    def move(self, state: People) -> None:
+        """r = r - W X d for the products X d that ``sums`` holds, in the units of ``moved_peaks`` and ``centres``."""
         columns, own = state.residuals.shape[0], state.covariates.shape[0]
         kernel("genotypes", "move", COVARIATES=own)((columns, state.chunks), (_THREADS,), (
             self.sums, self.moved_peaks, self.centres, state.weights, state.owner, state.covariates, state.residuals, state.parts, np.int32(self.people),

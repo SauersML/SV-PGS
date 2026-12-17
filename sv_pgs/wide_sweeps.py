@@ -110,12 +110,13 @@ _RECORDS = ("squares", "log_scale", "mean", "variance", "shift", "divergence")
 
 
 @functools.cache
-def _sums(cupy: Any) -> tuple[Any, Any]:
-    """The sums over an axis of r^2 / w where w is positive, and of |v w|, in double without an array between."""
+def _sums(cupy: Any) -> tuple[Any, Any, Any]:
+    """The sums over an axis of r^2 / w where w is positive, of |v w| and of 1 + (v w)^2, in double without an array between."""
     over = "a + b", "y = a", "0.0"
     return (
         cupy.ReductionKernel("float32 r, float32 w", "float64 y", "w > 0 ? (double)r * r / w : 0.0", *over, "sv_pgs_weighted_square"),
         cupy.ReductionKernel("float64 v, float64 w", "float64 y", "fabs(v * w)", *over, "sv_pgs_product_sum"),
+        cupy.ReductionKernel("float64 v, float64 w", "float64 y", "1.0 + v * w * v * w", *over, "sv_pgs_size_square"),
     )
 
 
@@ -160,12 +161,12 @@ class WideSweeps:
         records = {name: cupy.ascontiguousarray(cupy.concatenate([getattr(given, name) for given in parts], axis=1)) for name in _RECORDS}
         self._laws = Laws(
             classes=self._classes, density=cupy.asarray(np.exp(self._log_density), dtype=np.float32), node_exp=cupy.asarray(np.exp(self._grid), dtype=np.float32),
-            noise=cupy.asarray(self._noise), **records,
+            noise=cupy.asarray(self._noise), settled=cupy.asarray(self._noise), **records,
         )
         self._objective = cupy.concatenate([given.objective for given in parts])
         self._weights, self._residuals = (cupy.concatenate([getattr(given, name) for given in parts]) for name in ("weights", "residuals"))
         self._people: People | None = None
-        self._weighted_square, self._product_sum = _sums(cupy)
+        self._weighted_square, self._product_sum, self._size_square = _sums(cupy)
 
     @property
     def model_count(self) -> int:
@@ -181,7 +182,7 @@ class WideSweeps:
 
     def sweep(self, source: Any, noise: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """One sweep of each model at its ``noise``: the residuals' squares (M), the ELBO pieces' totals (M, PIECE_COLUMNS), whose first makes the
-        ELBO the objective carried here, and how far rounding in single precision can have moved that objective (M)."""
+        ELBO the objective carried here, and what rounding in single precision moves that objective by from one sweep to the next (M)."""
         cupy, laws = self.codes.cupy, self._laws
         sweeps = self.codes.seated(source, self.model_count)
         if self._people is None:
@@ -203,8 +204,8 @@ class WideSweeps:
         totals[:, 0] = to_host(self._objective - 0.5 * (squares + variances) / laws.noise)
         totals[:, 1] = to_host(variances)
         totals[:, 2] = np.abs(totals[:, 0])
-        # A law's log Z is of the size of its shift times its mean, and so is its rounding.
-        return to_host(squares), totals, 2.0 * SINGLE * to_host(self._product_sum(laws.shift, laws.mean, axis=0))
+        # Each law's part is rounded by itself: as the log of a sum near 1 and as its shift times its mean.
+        return to_host(squares), totals, 2.0 * SINGLE * np.sqrt(to_host(self._size_square(laws.shift, laws.mean, axis=0)))
 
     def residuals(self, models: slice = slice(None)) -> np.ndarray:
         """Each of ``models``' residual W^1/2 (z - X m - C g) as carried, (M, n) on the host."""
