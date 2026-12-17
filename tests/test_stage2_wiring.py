@@ -424,6 +424,55 @@ def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkey
     np.testing.assert_array_equal(kept.noise_variance, expected.noise_variance)
 
 
+# Keep the band regression in the normal suite: its old convergence estimate admitted a fit with held-out
+# correlation 0.951 against the sample-route reference. The sample-only comparison remains an extended check.
+@pytest.mark.parametrize("route", [pytest.param("samples", marks=pytest.mark.slow), "gram"])
+def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+    """Three traits on two training sets: one fit per training set, with the traits as its columns, gives each model the
+    fit it gets alone, up to the Monte Carlo error of the probes and draws it shares with its group. Whether the outer criterion is met is the engine's own outcome on this store either way, and
+    it flips both ways between a model's fits.
+
+    Each model alone is fitted on the sample route, the full-data likelihood both routes share and the reference route:
+    alone on the band route this store's model 4 ends uncertified (its coefficients correlate 0.33 with its sample-route
+    fit's) and is fitted again on the sample route (the next test), while its group's band-route fit correlates 0.997 with
+    the group's sample-route fit. Timing alone chooses the route, so both are pinned."""
+
+    store, covariate, model_targets, training, held_out = _three_traits(tmp_path / "store")
+    pin_route(monkeypatch, route)
+    lines: list[str] = []
+    engine_log = scale_mixture_ep.log
+    monkeypatch.setattr(scale_mixture_ep, "log", lambda message: (lines.append(message), engine_log(message))[1])
+    together = _fit(store, covariate, model_targets, training, tmp_path / "together", 5)
+    # An inner step from a certified state never stands outside every basin (``fit_hyperparameters``: it is refused
+    # and shortened). On the Gram route a polish from a state of error 1.36 took 101 and then 217 units there and came
+    # back to a certified state of error 15.1 five fixed points later.
+    errors: dict[str, float] = {}
+    for line in lines:
+        found = re.search(r"model (\d+) (plan \d+|inner step accepted|joint trial)", line)
+        error = re.search(r"state error ([^\s,()]+)", line)
+        if found is None or error is None:
+            continue
+        model, kind, value = found.group(1), found.group(2), float(error.group(1))
+        if kind == "inner step accepted":
+            assert not (np.isfinite(errors.get(model, np.inf)) and value == np.inf), line
+        if kind != "joint trial" or line.endswith(": accepted"):
+            errors[model] = value
+    pin_route(monkeypatch, "samples")
+    for model in (1, 4):  # another trait on each training set
+        alone = _fit(store, covariate, model_targets[:, [model]], training[:, [model]], tmp_path / f"alone{model}", 5)
+        joint, single = together.scoring[model], alone.scoring[0]
+        np.testing.assert_array_equal(joint.store_rows, single.store_rows)
+        assert joint.posterior_draws.key == single.posterior_draws.key
+        assert np.corrcoef(joint.coefficients, single.coefficients)[0, 1] > 0.99, f"model {model}"
+        rows = held_out[model % 2]
+        scores = [
+            score_genetic(store, ScoringPlan.from_models([scoring]), cpu_budget()).means[rows, 0] for scoring in (joint, single)
+        ]
+        assert np.corrcoef(*scores)[0, 1] > 0.99
+        assert float(np.max(np.abs(scores[0] - scores[1]))) <= 0.25 * float(np.std(scores[1]))
+        np.testing.assert_allclose(together.noise_variance[model], alone.noise_variance[0], rtol=0.05)
+
+
 @pytest.mark.parametrize("route", ["samples", "gram"])
 def test_a_models_fit_does_not_depend_on_the_others_in_its_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
     """A strong trait, a weak one and a yes/no trait on the same people: each one's lattice is that of its fit alone, to the bit, and
