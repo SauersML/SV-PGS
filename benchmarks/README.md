@@ -30,6 +30,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 <!-- results -->
 | Question | Answer | Folder |
 |---|---|---|
+| How accurate are scores within each population of a study with several and mixed populations? | Not known yet. | [`ancestry`](results/ancestry) |
 | Does a card solve many small matrices at once faster than processors? | Not known yet. | [`batched_factors`](results/batched_factors) |
 | Does the fit of a yes/no trait learn how much genetic variance there is, and how good are its risks? | It learns too little: 0.3 to 0.8 where about 1 is true. Its score explains 0.020 ± 0.002 less of the genetic value than ridge regression that is told the true variance when half the people are cases, and 0.012 ± 0.001 less when a tenth are. With the evidence correction, which isn't in main, it learns 0.5 to 1.5 and gains 0.007 ± 0.004 and 0.0005 ± 0.0002, which still leaves it 0.013 ± 0.004 and 0.011 ± 0.001 below ridge. | [`binary`](results/binary) |
 | How good is SV-PGS for yes/no traits with 50, 10 and 2% cases, beside the best other methods? | Not known yet. | [`binary_contest`](results/binary_contest) |
