@@ -14,6 +14,7 @@ results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does
 | Where is SV-PGS more accurate than the best other methods, and where less? | `contest.py`; the plan is `CONTEST.md` | public 1000 Genomes haplotypes, and gene expression |
 | How well do the other records around a gene predict its structural variants? | `expression_tagging.py` | public 1000 Genomes genotypes |
 | On which traits does another method beat SV-PGS? | `hunt.py` | simulated (`drivers.py`) |
+| Does the fit find a single strong signal, or does its search stop before it? | `one_strong_record.py` | simulated |
 | Is the learned prior better than simpler ones, and how far is it from the true one? | `prior_study/`; [its page](prior_study/README.md) says how to make the people and the traits | public 1000 Genomes haplotypes |
 | Do structural variants raise accuracy in All of Us? | `bench_real/` | a finished run of the biobank pipeline, inside the workspace |
 | How much genetic variance does the fit of a yes/no trait learn? | `polygenic_binary.py` | simulated |
