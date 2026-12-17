@@ -8,7 +8,7 @@ import pytest
 from sv_pgs import window_rounds
 from sv_pgs.full_data_fit import _sweep_each
 from sv_pgs.host_sweep import CpuPanelKernels
-from sv_pgs.window_rounds import Laws, Members, Problem, _laws_of_means, _messages, cohort_windows, divergence, open_gains, shortened, swept, wide_records, wide_rows
+from sv_pgs.window_rounds import Laws, Members, Problem, _laws_of_means, _messages, climbed, cohort_windows, divergence, open_gains, swept, wide_records, wide_rows
 from tests.test_full_data_fit import _two_trait_oracle
 from tests.test_linked_effects import _tile
 
@@ -97,7 +97,8 @@ def test_a_move_that_goes_too_far_is_shortened_to_the_top_of_its_line() -> None:
     # Every record takes the whole of what the data say, as if it were alone: far too much where they go together.
     alone = laws(records.T @ outcome / problem.squares)
     before, after = records.T @ outcome, records.T @ (outcome - records @ alone.mean)
-    share, law = shortened(problem, members, begin, alone, before, after, outcome, records @ alone.mean, 1e-6)
+    climb = climbed(problem, members, begin, alone, before, after, outcome, records @ alone.mean, 1e-6)
+    share, law = climb.share, climb.laws
     assert 0.0 < share < 1.0
     around = [bound(laws(alone.mean * other)) for other in (share - 0.02, share, share + 0.02)]
     assert around[1] > max(around[0], around[2]) and around[1] > bound(begin)
@@ -171,7 +172,16 @@ def test_rounds_reach_the_one_top_beside_windows_without_directions(monkeypatch:
     _reach_the_top(records, prior)
 
 
-def _reach_the_top(records: np.ndarray, prior: float) -> None:
+def test_a_round_that_keeps_the_last_direction_needs_fewer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One stretch over fifteen windows and a wide prior: how the windows share what all their records have in common is known a thousand times less well than its sum."""
+    monkeypatch.setattr(window_rounds, "WINDOW", 12)
+    records = _far_reaching(180, 180, 11)
+    alone, together = (_reach_the_top(records, 1e-1, together) for together in (False, True))
+    assert together < 0.6 * alone
+
+
+def _reach_the_top(records: np.ndarray, prior: float, together: bool = True) -> int:
+    """Rounds from no effects to the ridge solution, each with the last one's direction where ``together``: how many it takes."""
     count, noise, generator, tolerance = records.shape[1], 0.8, np.random.default_rng(12), 1e-4
     outcome = records @ (np.sqrt(min(prior, 1e-3)) * generator.standard_normal(count)) + np.sqrt(noise) * generator.standard_normal(PEOPLE)
     outcome -= outcome.mean()
@@ -180,7 +190,7 @@ def _reach_the_top(records: np.ndarray, prior: float) -> None:
     problem = Problem(np.zeros((1, 1)), np.array([[np.log(prior)]]), np.zeros(count), np.zeros(count, dtype=np.int64), np.sum(records**2, axis=0), noise)
     found = np.empty((6, count))
     _laws_of_means(np.zeros(count), np.zeros(count), members.record, problem.squares, noise, problem.log_density, problem.grid, problem.log_scale, problem.classes, found)
-    laws, residual, bounds, gain = Laws(*found), outcome, [], np.inf
+    laws, residual, bounds, gain, climb = Laws(*found), outcome, [], np.inf, None
     for _round in range(400):
         products = records.T @ residual
         missing = np.array([record for record in wide_records(windows, members, problem, laws).tolist() if record not in windows.remainders], dtype=np.int64)
@@ -189,8 +199,8 @@ def _reach_the_top(records: np.ndarray, prior: float) -> None:
         windows.remainders.update(work.answers()[0])
         end, moved, _visits = swept(windows, members, problem, laws, products, tolerance)
         image = records @ moved
-        share, laws = shortened(problem, members, laws, end, products, records.T @ (residual - image), residual, image, tolerance)
-        residual = residual - share * image
+        climb = climbed(problem, members, laws, end, products, records.T @ (residual - image), residual, image, tolerance, climb if together else None)
+        laws, residual = climb.laws, climb.residual
         apart, weighted, _sizes = divergence(problem, laws, members.record)
         bounds.append(-0.5 * (residual @ residual + weighted) / noise - apart)
         gain = bounds[-1] - bounds[-2] if len(bounds) > 1 else np.inf
@@ -202,6 +212,7 @@ def _reach_the_top(records: np.ndarray, prior: float) -> None:
     print(f"ROUNDS prior {prior}: {len(bounds)} rounds, {best - bounds[-1]:.3g} nats below the top")
     assert np.all(np.diff(bounds) > -1e-8)
     assert best - bounds[-1] < 0.05
+    return len(bounds)
 
 
 def test_a_move_through_a_valley_to_a_higher_end_is_taken() -> None:
@@ -222,5 +233,6 @@ def test_a_move_through_a_valley_to_a_higher_end_is_taken() -> None:
 
     begin, end = laws(1e-6), laws(0.31)
     before, after = record.T @ (outcome - record @ begin.mean), record.T @ (outcome - record @ end.mean)
-    share, law = shortened(problem, members, begin, end, before, after, outcome - record @ begin.mean, record @ (end.mean - begin.mean), 1e-6)
+    climb = climbed(problem, members, begin, end, before, after, outcome - record @ begin.mean, record @ (end.mean - begin.mean), 1e-6)
+    share, law = climb.share, climb.laws
     assert 0.9 < share <= 1.0 and abs(law.mean[0] - 0.3) < 0.01

@@ -8,7 +8,7 @@ What E has in common between two records is left out, but for the records whose 
 1. Every record's x_j'r is exact where the round begins.
 2. Sweeps over the windows move the means until they gain little more (``_SETTLED``).
 3. The genotypes are read there and back: X dm moves the residual, X'r is every record's product again. Both are exact.
-4. The slope of the ELBO along the round's move, exact at both ends, says whether it went too far; then it is shortened to where the slope is zero.
+4. The round goes to the top of the ELBO on a line from where it began: along its own move and a multiple of the last round's (``climbed``).
 
 So the directions decide how many rounds a solve takes and never where it ends: the ELBO of a round's state is its own to rounding, and a
 round that moves nothing is a fixed point of coordinate ascent. A yes/no trait weighs the people by W: x_j'W x_k stands as x_j'x_k times the
@@ -486,55 +486,104 @@ def _laws_at(problem: Problem, members: Members, mean: F64Array, guess: F64Array
     return Laws(*found)
 
 
-def shortened(
-    problem: Problem, members: Members, begin: Laws, end: Laws, before: F64Array, after: F64Array, residual: F64Array, image: F64Array, tolerance: float,
-) -> tuple[float, Laws]:
-    """How far to go from ``begin``'s means to ``end``'s, and the laws there: the whole way where the bound is no lower at its end and still rises (both but for
-    rounding and what the solve may miss), or else to the first place found where its slope turns, which is never below the start. ``before`` and ``after`` are the records' products at both ends, and in between a
-    straight line; the move takes ``image`` from ``residual``.
+class Climb(NamedTuple):
+    """Where a round ended, and what the next one builds on: the direction it went by member, what that takes from the residual and from the records' products, the
+    ELBO's slope by member where it began, and how fast the round's own move rose there."""
 
-    The bound isn't concave along the line: a law can have two modes, and a move from one to the other goes through a valley to a higher end. A move whose end is no
+    share: float
+    kept: float
+    laws: Laws
+    residual: F64Array
+    products: F64Array
+    step: F64Array
+    image: F64Array
+    fall: F64Array
+    slope: F64Array
+    rise: float
+
+
+def climbed(
+    problem: Problem, members: Members, begin: Laws, end: Laws, before: F64Array, after: F64Array, residual: F64Array, image: F64Array, tolerance: float, last: Climb | None = None,
+) -> Climb:
+    """From ``begin`` to the top of the ELBO along the move to ``end`` and a multiple of the ``last`` round's direction, conjugate to it. ``before`` and ``after`` are the
+    records' products at both ends of the move, which takes ``image`` from ``residual``.
+
+    What the windows' form leaves out makes a round's own move too long in some directions and too short in others, and a round that only goes along it takes as many as
+    the ratio of the two; with the last direction it takes the root of that. The last direction's products are known, so it costs no read. Where the two together don't
+    rise, or the ELBO's slopes at both rounds' starts are alike, the round goes its own way."""
+    record, sign, square = members.record, members.sign, problem.squares[members.record]
+    first = _laws_at(problem, members, begin.mean, begin.shift)
+    slope = (sign * before[record] + square * first.mean) / problem.noise - first.shift
+    step, fall, kept = end.mean - begin.mean, before - after, 0.0
+    rise = float(step @ slope)
+    if last is not None and last.rise > 0.0:
+        kept = max(float(step @ (slope - last.slope)) / last.rise, 0.0)
+        kept = kept if rise + kept * float(last.step @ slope) > 0.0 else 0.0
+        if kept > 0.0:
+            step, image, fall = step + kept * last.step, image + kept * last.image, fall + kept * last.fall
+            end = _laws_at(problem, members, begin.mean + step, end.shift)
+    share, laws = _top_along(problem, members, begin.mean, first, end, step, before, fall, float(residual @ image), float(image @ image), tolerance)
+    return Climb(share, kept, laws, residual - share * image, before - share * fall, step, image, fall, slope, rise)
+
+
+class _Place(NamedTuple):
+    """A place on a line: how far, the bound there less a constant, its slope, and the laws."""
+
+    share: float
+    value: float
+    slope: float
+    laws: Laws
+
+
+def _top_along(
+    problem: Problem, members: Members, mean: F64Array, begin: Laws, end: Laws, step: F64Array, before: F64Array, fall: F64Array, straight: float, bend: float, tolerance: float,
+) -> tuple[float, Laws]:
+    """How far to go from ``mean`` along ``step``, and the laws there: to ``end``, a whole step away, where the bound is no lower and hardly rises any more, further where it does,
+    or else to the first place found where its slope turns, which is never below the start.
+
+    The bound isn't concave along the line: a law can have two modes, and a move from one to the other goes through a valley to a higher end. A round's own move whose end is no
     higher rises at the start, since every record's own step goes towards the best mean it can have there; where it doesn't, by more than ``tolerance``, the windows'
     form of the LD is wrong for these laws, and that is an error."""
-    record, sign = members.record, members.sign
-    step, square = end.mean - begin.mean, problem.squares[members.record]
-    straight, bend = float(residual @ image), float(image @ image)
+    record, sign, square = members.record, members.sign, problem.squares[members.record]
 
-    def slope(share: float, laws: Laws) -> float:
-        own = sign * ((1.0 - share) * before[record] + share * after[record])
-        return float(step @ ((own + square * laws.mean) / problem.noise - laws.shift))
-
-    def value(share: float, laws: Laws) -> float:
-        """The bound less its value for the residual at the start."""
+    def place(share: float, laws: Laws) -> _Place:
         apart, weighted, _sizes = divergence(problem, laws, record)
-        return (share * straight - 0.5 * share * share * bend - 0.5 * weighted) / problem.noise - apart
+        slope = float(step @ ((sign * (before - share * fall)[record] + square * laws.mean) / problem.noise - laws.shift))
+        return _Place(share, (share * straight - 0.5 * share * share * bend - 0.5 * weighted) / problem.noise - apart, slope, laws)
 
-    first = _laws_at(problem, members, begin.mean, begin.shift)
-    least, last, begun = value(0.0, first), slope(1.0, end), slope(0.0, first)
-    top = value(1.0, end)
-    higher = top >= least - _ROUNDING * divergence(problem, first, record)[2]
-    if higher and last >= -_SETTLED * tolerance:
-        return 1.0, end
-    if not higher and begun < -tolerance:
-        raise FloatingPointError(f"a round's move leads down from where it began: {begun:.3g} nats at the start's slope")
-    best = (top, 1.0, end) if higher else (least, 0.0, first)
-    low, high, near = 0.0, 1.0, first
-    rising, falling = begun if begun > 0.0 else np.nan, last if higher else np.nan
+    def at(share: float, near: Laws) -> _Place:
+        return place(share, _laws_at(problem, members, mean + share * step, near.shift))
+
+    low, high = place(0.0, begin), place(1.0, end)
+    begun, rounding = low, _ROUNDING * divergence(problem, begin, record)[2]
+    if high.value < low.value - rounding and low.slope < -tolerance:
+        raise FloatingPointError(f"a round's move leads down from where it began: {low.slope:.3g} nats at the start's slope")
+    while high.value >= low.value - rounding and high.slope > 0.0:
+        bent = (low.slope - high.slope) / (high.share - low.share)
+        ahead = min(high.slope / bent, high.share) if bent > 0.0 else high.share  # to where a straight slope would be 0, at most as far again
+        if 0.5 * ahead * high.slope <= _SETTLED * max(high.value - begun.value, tolerance):
+            return high.share, high.laws
+        low, high = high, at(high.share + ahead, high.laws)
+    higher = high.value >= low.value - rounding
+    if higher and high.slope >= -_SETTLED * tolerance:
+        return high.share, high.laws
+    best = high if higher else low
+    left, right, floor, near = low.share, high.share, low.value, low.laws
+    rising, falling = low.slope if low.slope > 0.0 else np.nan, high.slope if higher else np.nan
     for _step in range(_SWEEPS):
         part = rising / (rising - falling) if rising > 0.0 > falling else 0.5  # where a straight slope between the two would be 0
-        share = low + (high - low) * min(max(part, _SETTLED), 1.0 - _SETTLED)
-        near = _laws_at(problem, members, begin.mean + share * step, near.shift)
-        turn, reached = slope(share, near), value(share, near)
-        if reached >= best[0]:
-            best = reached, share, near
-        if reached >= least and abs(turn) <= _SETTLED * abs(begun):
+        found = at(left + (right - left) * min(max(part, _SETTLED), 1.0 - _SETTLED), near)
+        near = found.laws
+        if found.value >= best.value:
+            best = found
+        if found.value >= floor and abs(found.slope) <= _SETTLED * abs(begun.slope):
             break
-        if reached < least:  # a valley before a higher end, or past the top where the end is lower
-            low, high, rising, falling = (share, high, np.nan, falling) if higher else (low, share, rising, np.nan)
-        elif turn > 0.0:
-            low, rising = share, turn
+        if found.value < floor:  # a valley before a higher end, or past the top where the end is lower
+            left, right, rising, falling = (found.share, right, np.nan, falling) if higher else (left, found.share, rising, np.nan)
+        elif found.slope > 0.0:
+            left, rising = found.share, found.slope
         else:
-            high, falling = share, turn
-        if high - low <= _SETTLED * low:  # the bound is flat at its top: this costs less than its square of the gain
+            right, falling = found.share, found.slope
+        if right - left <= _SETTLED * left:  # the bound is flat at its top: this costs less than its square of the gain
             break
-    return best[1], best[2]
+    return best.share, best.laws
