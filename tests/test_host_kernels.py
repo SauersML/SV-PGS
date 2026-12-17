@@ -1,15 +1,13 @@
 """Host kernels: scheduling preserves results and the caller's mask; code products equal exact integer arithmetic."""
 import threading
-from contextlib import suppress
 from fractions import Fraction
-from types import SimpleNamespace
 
 import numba
 import numpy as np
 import pytest
 
 from sv_pgs import host_kernels
-from sv_pgs.host_kernels import HostCodes, _count_carriers, launch, row_kernel
+from sv_pgs.host_kernels import HostCodes, row_kernel
 from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_rows
 
 
@@ -325,44 +323,3 @@ def test_dense_products_without_columns_are_zero_or_empty():
     assert host_kernels.cross(some, none).shape == (2, 0) and host_kernels.cross(none, some).shape == (0, 2)
     assert host_kernels.product(some, np.empty((2, 0))).shape == (5, 0)
     np.testing.assert_array_equal(host_kernels.product(none, np.empty((0, 3))), np.zeros((5, 3)))
-
-
-def test_each_worker_of_a_launch_has_a_processor_of_its_own():
-    """Where all but at most one of the processors work, and also after another number of workers. The calling thread is free again."""
-    workers, processors = numba.get_num_threads(), os.sched_getaffinity(0)
-    most = min(numba.config.NUMBA_NUM_THREADS, len(processors))
-    if most < 3 or most < len(processors) - 1:
-        pytest.skip("needs three processors, and Numba on all but one of them")
-    codes = np.random.default_rng(0).integers(-127, 128, (64, 4096), dtype=np.int8)
-    carriers = np.empty(64, dtype=np.int64)
-
-    def alone() -> list[set[int]]:
-        launch(_count_carriers, codes, np.arange(64), np.zeros(64, dtype=bool), 4096, carriers)
-        assert os.sched_getaffinity(0) == processors
-        own = []
-        for task in os.listdir("/proc/self/task"):
-            with suppress(ProcessLookupError):  # a thread that fewer workers no longer need has ended meanwhile
-                own.append(os.sched_getaffinity(int(task)))
-        return [places for places in own if len(places) == 1]
-
-    try:
-        for count in (most, most - 1, 1, most):
-            numba.set_num_threads(count)
-            found = alone()
-            if count >= len(processors) - 1:
-                assert len(found) >= count - 1 and len(set.union(*found)) == len(found)
-    finally:
-        numba.set_num_threads(workers)
-
-
-def test_the_calling_thread_only_leaves_a_processor_that_is_another_worker_s(monkeypatch):
-    """And may use all of them again before the kernel starts; from any other processor nothing is set."""
-    moves, kept = [], host_kernels._Kept()
-    kept.workers, kept.processors, kept.taken = 3, (2, 5, 6, 9), frozenset({5, 6})
-    monkeypatch.setattr(host_kernels, "_kept", kept)
-    monkeypatch.setattr(host_kernels.numba, "get_num_threads", lambda: 3)
-    monkeypatch.setattr(host_kernels.os, "sched_setaffinity", lambda process, places: moves.append((process, places)), raising=False)
-    for processor, expected in ((2, []), (9, []), (6, [(0, (2,)), (0, (2, 5, 6, 9))])):
-        monkeypatch.setattr(host_kernels, "_libc", lambda here=processor: SimpleNamespace(sched_getcpu=lambda: here))
-        launch(lambda: None)
-        assert moves == expected

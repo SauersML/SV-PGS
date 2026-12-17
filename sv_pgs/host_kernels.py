@@ -34,59 +34,9 @@ _schedules = _Schedules()
 _LAUNCH = threading.Lock()
 
 
-_set_affinity = numba.types.ExternalFunction("sched_setaffinity", numba.types.int32(numba.types.int32, numba.types.uintp, numba.types.uintp))
-
-
-@compiled(parallel=True, nogil=True)
-def _keep(masks):
-    """Each worker stays on the processors whose bits are set in its row of ``masks``."""
-    for _ in numba.prange(masks.shape[0]):
-        _set_affinity(0, masks.shape[1], masks[numba.get_thread_id()].ctypes.data)
-
-
-class _Kept(threading.local):
-    """The workers that the calling thread's last launch had, the processors it may use, and those that are the other workers' own."""
-
-    workers = 0
-    processors: tuple[int, ...] = ()
-    taken: frozenset[int] = frozenset()
-
-
-_kept = _Kept()
-
-
-@cache
-def _libc() -> ctypes.CDLL:
-    return ctypes.CDLL(None)
-
-
-def _place_workers() -> None:
-    """A processor of its own for each worker of the next launch, where that leaves at most one of the process's processors free. The
-    workers wait for each other at every launch and compute while they wait, so two that the system puts on one processor hold
-    up all the others. With more processors than that it finds them room, and two fits that share the processors do not
-    choose the same ones.
-
-    The workers stay where they are; another number of them can mean new threads, so all are placed again. The calling thread, itself
-    a worker, only moves off a processor that is another's: the threads it starts may use every processor."""
-    workers = numba.get_num_threads()
-    if workers == 1:
-        return
-    if _kept.workers != workers:
-        _kept.workers, _kept.processors, _kept.taken = workers, tuple(sorted(os.sched_getaffinity(0))), frozenset()
-        if workers <= len(_kept.processors) <= workers + 1:
-            own = np.array(_kept.processors[:workers])[:, None]
-            _keep(np.packbits(np.arange(own[-1, 0] + 1) == own, axis=1, bitorder="little"))
-            os.sched_setaffinity(0, _kept.processors)
-            _kept.taken = frozenset(_kept.processors[1:workers])
-    elif _kept.taken and _libc().sched_getcpu() in _kept.taken:
-        os.sched_setaffinity(0, _kept.processors[:1])
-        os.sched_setaffinity(0, _kept.processors)
-
-
 def launch(kernel, *arguments):
     """``kernel(*arguments)`` with no other parallel kernel running in the process."""
     with _LAUNCH:
-        _place_workers()
         return kernel(*arguments)
 
 
@@ -131,7 +81,6 @@ def _launch_blas(kernel, *arguments):
     """``launch`` for a kernel whose workers call BLAS, on one thread each."""
     # inside the launch lock: a limit that another thread's outlived would restore one thread for good
     with _LAUNCH, nullcontext() if all(library.num_threads == 1 for library in _blas().lib_controllers) else _blas().limit(limits=1):
-        _place_workers()
         kernel(*arguments)
 
 
