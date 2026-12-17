@@ -305,44 +305,53 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     assert candidates.shape[0] < records
 
 
-def test_models_with_the_same_rows_covariates_and_likelihood_form_one_group() -> None:
+def test_models_with_the_same_covariates_and_likelihood_form_one_group_and_quantitative_ones_need_the_same_rows() -> None:
     generator = np.random.default_rng(3)
     rows = 30
-    store_columns = generator.permutation(rows + 10)[:rows].astype(np.int64)
     first = generator.uniform(size=rows) < 0.7
     second = first.copy()
     second[np.flatnonzero(first)[0]] = False
     covariates = np.array([True, False, True])
     # Models: two traits on the first rows, one on other rows, one on the first rows with other covariates, two binary
-    # models on the first rows, and a third trait on the first rows again.
-    training = np.column_stack([first, first, second, first, first, first, first])
+    # models, the second on other rows, and a third trait on the first rows again.
+    training = np.column_stack([first, first, second, first, first, second, first])
     covariate_columns = np.array([covariates, covariates, covariates, ~covariates, covariates, covariates, covariates])
     quantitative, binary = TraitType.QUANTITATIVE, TraitType.BINARY
-    groups = stage2_wiring.model_groups(store_columns, covariate_columns, training, (quantitative, quantitative, quantitative, quantitative, binary, binary, quantitative))
-    assert [group.tolist() for group in groups] == [[0, 1, 6], [2], [3], [4, 5]]
+    trait_types = (quantitative, quantitative, quantitative, quantitative, binary, binary, quantitative)
+    # A row that a binary model doesn't train on has no target and only doesn't count for it, or has one and is held out.
+    for elsewhere, binary_groups in ((np.nan, [[4, 5]]), (1.0, [[4], [5]])):
+        groups = stage2_wiring.model_groups(covariate_columns, np.where(training, 0.0, elsewhere), training, trait_types)
+        assert [group.tolist() for group in groups] == [[0, 1, 6], [2], [3], *binary_groups]
 
 
 def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_they_are_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point,
 ) -> None:
     """Five diseases of the same people. One has no case and one no certified start: both are failed, by name, and cost no other.
-    The job stops in the last one's fit, and the next goes on there, on the same Stage 0."""
+    Fitted one at a time, the job stops in the last one's fit, and the next goes on there, on the same Stage 0. Side by side, each is
+    the model it is alone."""
     store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
     noise = np.random.default_rng(3).standard_normal((store.n_samples, 2))
     liabilities = np.column_stack([trait, trait, genetic + noise[:, 0], trait, genetic + noise[:, 1]])
     labels = (liabilities > np.quantile(liabilities, [0.5, 0.5, 0.8, 0.7, 0.9], axis=0).diagonal()).astype(np.float64)
     labels[:, 1] = 0.0
     engine, stage0 = stage2_wiring.fit_empirical_bayes, stage2_wiring.compute_product_statistics
+    beside = stage2_wiring.side_by_side
     fitted: list[int] = []  # a disease once more for a fit on a moved lattice
     passes: list[int] = []
-    stopping = [True]
+    seated: list[int] = []
+    stopping, most = [True], [1]
+
+    def seats_of(source, jobs, seats, run):
+        seated.append(min(seats, most[0]))
+        beside(source, jobs, seated[-1], run)
 
     def watched(**arguments):
         response = np.asarray(arguments["gaussian"].targets)[:, 0]
         (disease,) = [column for column in range(5) if np.array_equal(response > 0.0, labels[:, column] == 1.0)]
         fitted.append(disease)
         if disease == 3:
-            raise FloatingPointError("a starting point has no certified fixed point (stub)")
+            raise (FloatingPointError if most[0] == 1 else MemoryError)("a starting point has no certified fixed point (stub)")
         if disease == 4 and stopping[0]:
             raise KeyboardInterrupt
         return engine(**arguments)
@@ -357,19 +366,53 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched)
     monkeypatch.setattr(stage2_wiring, "compute_product_statistics", counted)
+    monkeypatch.setattr(stage2_wiring, "side_by_side", seats_of)
     with pytest.raises(KeyboardInterrupt):
         fit([0, 1, 2, 3, 4], "together")
     assert list(dict.fromkeys(fitted)) == [0, 2, 3, 4] and len(passes) == 1
     fitted.clear()
     stopping[0] = False
-    together = fit([0, 1, 2, 3, 4], "together")
+    in_turn = fit([0, 1, 2, 3, 4], "together")
     assert set(fitted) == {4} and len(passes) == 1
-    assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, True, False]
-    assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
-    for disease in (0, 2, 4):
-        alone, own = fit([disease], f"alone{disease}").scoring[0], together.scoring[disease]
-        for name in ("coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
-            np.testing.assert_allclose(getattr(own, name), getattr(alone, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
+    fitted.clear()
+    most[0] = 4
+    side_by_side = fit([0, 1, 2, 3, 4], "side by side")
+    assert set(fitted) == {0, 2, 3, 4} and len(passes) == 2 and seated == [1, 1, 4]
+    alone = {disease: fit([disease], f"alone{disease}").scoring[0] for disease in (0, 2, 4)}
+    for together in (in_turn, side_by_side):
+        assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, True, False]
+        assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
+        for disease, expected in alone.items():
+            for name in ("coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
+                own = getattr(together.scoring[disease], name)
+                np.testing.assert_allclose(own, getattr(expected, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
+
+
+def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
+    """Two diseases that leave out different people share Stage 0, and each one's scores are those of its fit on its own people alone,
+    up to the records' means and scales, which are the group's. Nobody who counts for the second carries one of the records."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    labels = np.column_stack([trait > np.median(trait), trait > np.quantile(trait, 0.7)]).astype(np.float64)
+    training = np.random.default_rng(4).random(labels.shape) < [0.9, 0.7]
+    codes = store.read_codes(0, store.n_variants)
+    carried = codes != np.array([[np.bincount(record).argmax()] for record in codes])
+    carriers = carried.sum(axis=1)
+    rare = int(np.argmin(np.where(carriers < 10, store.n_samples, carriers)))
+    training[:, 1] &= ~carried[rare]
+    labels[~training] = np.nan
+    passes: list[int] = []
+    stage0 = stage2_wiring.compute_genotype_statistics
+    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", lambda *arguments, **keywords: passes.append(1) or stage0(*arguments, **keywords))
+
+    def fit(name: str, models: list[int]):
+        return _fit(store, covariate, labels[:, models], training[:, models], tmp_path / name, 5, trait_types=(TraitType.BINARY,) * len(models)).scoring
+
+    together = fit("together", [0, 1])
+    assert len(passes) == 1
+    alone = [fit(f"alone{model}", [model])[0] for model in range(2)]
+    assert [rare in scoring.store_rows for scoring in (*together, *alone)] == [True, True, True, False]
+    shared, own = (score_genetic(store, ScoringPlan.from_models(scorings), cpu_budget(), variances=False).means for scorings in (together, alone))
+    assert np.all(np.std(shared - own, axis=0) <= np.std(own, axis=0) / 8)
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:

@@ -302,7 +302,7 @@ def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
 
     def terms(omega: float) -> tuple[np.ndarray, np.ndarray]:
         base, conditional = np.empty((2, 1, nodes))
-        node_terms(np.array([0.4]), grid, np.array([omega]), np.zeros(1, dtype=np.int64), log_density, base, conditional)
+        node_terms(np.array([0.4]), grid[None], np.array([omega]), np.zeros(1, dtype=np.int64), log_density, base, conditional)
         return base[0], conditional[0]
 
     def minorizer(shift: float, h: float, omega: float, kappa: float, target: float) -> float:

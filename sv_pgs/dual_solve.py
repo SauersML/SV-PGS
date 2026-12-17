@@ -33,7 +33,7 @@ Tiles are code_products.CodeBlockTile: a read prepares its sample operand once, 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator, Protocol
+from typing import Any, Callable, Iterator, Protocol, Sequence
 
 import numpy as np
 
@@ -84,6 +84,8 @@ class DualTile(Protocol):
 
 
 class DualTileSource(Protocol):
+    """The genotypes in blocks. An implementation derives from this class for ``together``."""
+
     array_module: Any
     sample_count: int
     variant_count: int
@@ -101,6 +103,21 @@ class DualTileSource(Protocol):
         runs its blocks on all of them at once and sums the devices' images in a fixed order.
         """
         ...
+
+    def together(self, work: Callable[[Any, list[Any]], Sequence[Any]], request: Any) -> Any:
+        """``work``'s answer to ``request``, which other fits' requests may share (``side_by_side``): here none does."""
+        return work(self, [request])[0]
+
+
+def joined(array_module: Any, columns: Sequence[Any], axis: int = 1) -> Any:
+    """What several fits ask for side by side as one array; one fit's own as it is."""
+    return columns[0] if len(columns) == 1 else array_module.concatenate(columns, axis=axis)
+
+
+def shares(columns: Any, wanted: Sequence[Any]) -> list[Any]:
+    """Each of ``wanted``'s own of the ``columns`` made for them side by side."""
+    ends = np.cumsum([values.shape[1] for values in wanted]).tolist()
+    return [columns[:, end - values.shape[1] : end] for values, end in zip(wanted, ends, strict=True)]
 
 
 def _checked_bounds(block_bounds: list[tuple[int, int]], variant_count: int) -> list[tuple[int, int]]:
@@ -121,7 +138,7 @@ def sequential_map_reduce(source: DualTileSource, work: Callable[..., None], sha
     return image
 
 
-class StreamedDualSource:
+class StreamedDualSource(DualTileSource):
     """A streamed block source (store_block_source.StoreGenotypeBlockSource) as a DualTileSource.
 
     Its tiles are code_products.CodeBlockTile, which already has the DualTile interface; the blocks
@@ -250,13 +267,21 @@ def _operator_block(_start: int, _stop: int, tile: DualTile, shared: dict, rows:
 
 def apply_operator(source: DualTileSource, models: DualModels, values: Any, column_models: Any, count: PassCount, label: str) -> Any:
     """S V for every column, one read over every device of the source."""
-    left = models.sample_to_design(values, column_models)
-    image = source.map_reduce(_operator_block, {"left": left, "column_models": column_models}, {"variances": models.variances}, tuple(values.shape))
+    image = source.together(_operator_images, (models.sample_to_design(values, column_models), column_models, models.variances))
     count.note(int(values.shape[1]), label)
-    del left
     image = models.design_to_sample(image, column_models)
     image += values
     return image
+
+
+def _operator_images(source: DualTileSource, wanted: list[tuple[Any, Any, Any]]) -> list[Any]:
+    """X D_m X' L for each (L, its columns' models m, the models' D)."""
+    xp = source.array_module
+    lefts, column_models, variances = zip(*wanted)
+    firsts = np.cumsum([0, *(values.shape[1] for values in variances[:-1])]).tolist()
+    left = joined(xp, lefts)
+    shared = {"left": left, "column_models": joined(xp, [models + first for models, first in zip(column_models, firsts, strict=True)], axis=0)}
+    return shares(source.map_reduce(_operator_block, shared, {"variances": joined(xp, variances)}, tuple(left.shape)), lefts)
 
 
 def mean_right_hand_side(models: DualModels, working_response: Any, prior_image: Any) -> Any:
@@ -302,21 +327,29 @@ def _orthonormal_block(array_module: Any, values: Any) -> Any:
 
 def column_squares(source: DualTileSource, models: DualModels, count: PassCount, regressions: F64Array | None = None) -> Any:
     """||xt_k||^2 for every variant and model, one read: x_k'W x_k - ||b_k||^2, b_k = F'(C'W x_k), F F' = (C'WC)^+; the b_k go into
-    the host's ``regressions`` (variants, models, covariates) where it is given."""
-    array_module = source.array_module
-    squares = array_module.zeros((source.variant_count, models.model_count))
-    covariate_count = int(models.covariates.shape[1])
-    weighted_covariates = array_module.concatenate(
-        [models.weights[:, model : model + 1] * models.covariates for model in range(models.model_count)], axis=1
-    )
-    for start, stop, tile in source.blocks():
-        cross = tile.rmatmat(weighted_covariates).reshape(stop - start, models.model_count, covariate_count)
-        whitened = array_module.einsum("vma,mab->vmb", cross, models.covariate_factor)
-        squares[start:stop] = tile.weighted_column_squares(models.weights) - array_module.sum(whitened * whitened, axis=2)
-        if regressions is not None:
-            regressions[start:stop] = to_host(whitened)
-    count.note(models.model_count * (1 + covariate_count), "column-squares")
+    the host's ``regressions`` (variants, models, covariates) where it is given. A variant that the covariates span on a model's
+    rows, as one that nobody there carries, has none: where the two terms differ by no more than their rounding, it is 0."""
+    squares = source.together(_column_squares, (models, regressions))
+    count.note(models.model_count * (1 + int(models.covariates.shape[1])), "column-squares")
     return squares
+
+
+def _column_squares(source: DualTileSource, wanted: list[tuple[DualModels, F64Array | None]]) -> list[Any]:
+    xp = source.array_module
+    own_weights = [models.weights for models, _regressions in wanted]
+    weights, factor = joined(xp, own_weights), joined(xp, [models.covariate_factor for models, _regressions in wanted], axis=0)
+    weighted_covariates = joined(xp, [models.weights[:, model : model + 1] * models.covariates for models, _regressions in wanted for model in range(models.model_count)])
+    squares = xp.zeros((source.variant_count, int(weights.shape[1])))
+    rounding = (source.sample_count + int(factor.shape[1])) * np.finfo(np.float64).eps
+    for start, stop, tile in source.blocks():
+        cross = tile.rmatmat(weighted_covariates).reshape(stop - start, *factor.shape[:2])
+        whitened = xp.einsum("vma,mab->vmb", cross, factor)
+        whole, spanned = tile.weighted_column_squares(weights), xp.sum(whitened * whitened, axis=2)
+        squares[start:stop] = xp.where(whole - spanned > rounding * whole, whole - spanned, 0.0)
+        for (_models, regressions), own in zip(wanted, shares(whitened, own_weights), strict=True):
+            if regressions is not None:
+                regressions[start:stop] = to_host(own)
+    return shares(squares, own_weights)
 
 
 def certified_block_cg(
@@ -418,9 +451,9 @@ def certified_block_cg(
                 break
 
 
-def likelihood_bytes(sample_count: int, variant_count: int) -> int:
-    """What ``DualGaussian`` keeps for one model."""
-    return np.dtype(np.float64).itemsize * (len(_SAMPLE_ARRAYS) * sample_count + variant_count)
+def likelihood_bytes(sample_count: int, variant_count: int, regressed: int) -> int:
+    """What ``DualGaussian`` keeps for one model, with the records regressed on ``regressed`` covariates."""
+    return np.dtype(np.float64).itemsize * (len(_SAMPLE_ARRAYS) * sample_count + (1 + regressed) * variant_count)
 
 
 class DualGaussian:
@@ -443,7 +476,8 @@ class DualGaussian:
             # Its own host arrays for its lifetime, charged to the shared ledger before they are formed (on a device the
             # ledger's allocator meters them): over the samples (``_SAMPLE_ARRAYS``), and the column squares.
             sample_count, model_count = np.shape(training)
-            broker.reserve(HOST, model_count * likelihood_bytes(sample_count, source.variant_count), "the likelihood's arrays").release_with(self)
+            regressed = int(np.shape(covariates)[1]) if sample_weights is None else 0
+            broker.reserve(HOST, model_count * likelihood_bytes(sample_count, source.variant_count, regressed), "the likelihood's arrays").release_with(self)
         self.source = source
         self.array_module = array_module
         self.training = array_module.asarray(training, dtype=array_module.float64)
@@ -460,7 +494,11 @@ class DualGaussian:
         if bool(array_module.any((self.sample_weights != 0.0) & (self.training == 0.0))) or bool(array_module.any(self.sample_weights < 0.0)):
             raise ValueError("sample weights must be non-negative and zero off a model's training rows.")
         unweighted = DualModels(self.sample_weights, array_module.zeros((source.variant_count, self.model_count)), self.covariates, array_module)
-        self.unit_squares = column_squares(source, unweighted, self.count)
+        # A quantitative model's metric is this one for good, so its columns' regressions are held with it (variants x models x covariates,
+        # on the host), and their whitener.
+        self.unit_regressions = np.empty((source.variant_count, self.model_count, int(self.covariates.shape[1]))) if sample_weights is None else None
+        self.unit_factor = unweighted.covariate_factor
+        self.unit_squares = column_squares(source, unweighted, self.count, self.unit_regressions)
         self.metric_key: Any = None
         # Whether a device sweep of each model has had its products checked in every panel (``device_sweep.PanelSweeps``).
         self.panels_checked = np.zeros(self.model_count, dtype=bool)

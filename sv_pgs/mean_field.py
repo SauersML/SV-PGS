@@ -31,10 +31,10 @@ def _node_term(variance, log_variance, omega, log_density):
 
 @compiled(parallel=True, fastmath={"reassoc", "contract"})
 def node_terms(log_scale, grid, omega, rows, log_density, base, conditional):
-    """``base[j, k]`` and ``conditional[j, k]`` = the terms of member j's node of variance exp(log_scale[j] + grid[k])."""
+    """``base[j, k]`` and ``conditional[j, k]`` = the terms of member j's node of variance exp(log_scale[j] + grid[rows[j], k])."""
     for member in numba.prange(base.shape[0]):
-        for node in range(grid.shape[0]):
-            log_variance = log_scale[member] + grid[node]
+        for node in range(grid.shape[1]):
+            log_variance = log_scale[member] + grid[rows[member], node]
             base[member, node], conditional[member, node] = _node_term(np.exp(log_variance), log_variance, omega[member], log_density[rows[member], node])
 
 

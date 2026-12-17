@@ -46,14 +46,14 @@ def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> Non
 def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_its_mirrored_restart_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A request of one model is preempted at its oracle's eighth call; its units are pushed to a mirror and restored into a fresh run
+    """A request of one model is preempted at its oracle's eighth call; its units are pushed to a mirror and brought to a fresh run
     directory, where the same request runs again in a fresh work directory: Stage 0 is read, not made, and the fit is the
     undisturbed one to the last bit. A third run finds the finished model, and a fit whose engine changed is made again with
     the change logged.
 
     The request goes through ``fit_model.fit``, so whatever a fit keeps between runs is in play here."""
-    from all_of_us.mirror import push, restore
-    from tests.directory_remote import DirectoryRemote
+    from all_of_us.mirror import push
+    from tests.directory_remote import DirectoryRemote, bring
     from tests.stores import trait_request, trait_store
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 8)
@@ -83,7 +83,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     assert there(tmp_path / "first") == ["model0/stage0"]
     remote = DirectoryRemote(tmp_path / "mirror")
     push(tmp_path / "first", remote)
-    restore(tmp_path / "second", remote)
+    bring(tmp_path / "second", remote)
     capsys.readouterr()
 
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", original_call)
