@@ -1375,12 +1375,15 @@ class _FullDataMeanField:
         """``component``, a solution of ``model`` under the prior of these ``coefficients`` with all variances times exp(``log_factor``), with what its ELBO leaves out for its
         linked effects (``linked_effects``). Without it an average over variances leans on those that are too small: 90 percent intervals held 80 percent of the people.
         A yes/no trait's solutions go by their ELBO alone; what the term does there isn't measured yet."""
-        if self.sites[model] is None:
+        def term() -> float:
             prior = replace(self.prior, log_variance_offset=self.prior.log_variance_offset + log_factor)
             variance, = self._law_moments(coefficients, component.omega, component.shift, ("variance",), prior)
             shares, tables = np.minimum(variance * component.omega, DETERMINED), self._correlations
             with self.gaussian.source.apart():
-                component.linked = linked_effects(tables, self.pieces, shares, int(self.residual_dimension[model]), None, 0.5 / self.draw_count).term
+                return float(linked_effects(tables, self.pieces, shares, int(self.residual_dimension[model]), None, 0.5 / self.draw_count).term)
+
+        if self.sites[model] is None:
+            component.linked = once("linked effects", term, whole=True)
         return component
 
     def _part(self, requests: dict[int, MixtureHyperparameters]) -> Part:
