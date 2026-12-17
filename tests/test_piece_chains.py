@@ -1,9 +1,7 @@
 """The chains over pieces (``piece_chains``) against a posterior that is small enough to be summed over all its nodes."""
 from __future__ import annotations
 
-import gc
 import tracemalloc
-import weakref
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -262,18 +260,13 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
 
 
-def test_a_table_is_made_once_and_goes_with_the_last_chains_that_use_it() -> None:
-    """Chains that go on from others with the same weights take theirs. The table of all people alike isn't made for either."""
+def test_the_table_of_all_people_alike_is_made_for_a_trait_that_goes_by_it() -> None:
     problem, source = ancestry_problem(3), Source()
-    part = part_of(problem, 1, Pieces(problem["member_blocks"]))
-    first, second = (chains_over(problem, [chains_of(part, 2)], [0], source=source, sets=range(2), passes=1, seed=seed) for seed in (1, 2))
-    read(first, problem, np.ones(2))
-    (tables,), (others,) = first._by_weights, second._by_weights
-    assert others is tables and len(tables.made) == 4 and list(source.kept()) == [type(tables)]
-    gone = weakref.ref(tables)
-    del first, second, tables, others
-    gc.collect()
-    assert gone() is None
+    pieces = Pieces(problem["member_blocks"])
+    for model, tables in ((1, 0), (0, 1)):  # the people of the second trait have weights of their own
+        chains = chains_over(problem, [chains_of(part_of(problem, model, pieces), 2)], [0], source=source, sets=range(2), passes=1, seed=1)
+        read(chains, problem, np.ones(2))
+        assert len(source.kept()) == tables
 
 
 def in_part(codes: np.ndarray, outcome: np.ndarray, weights: np.ndarray, count: int) -> tuple[list[Adjusted], list[dict], list[Part]]:

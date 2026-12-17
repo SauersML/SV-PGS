@@ -26,7 +26,7 @@ from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
 from sv_pgs.piece_chains import explained_bytes
 from sv_pgs.piece_sweeps import PIECE, look_bytes, table_bytes
-from sv_pgs.posterior_chains import CHAINS, sampling_bytes
+from sv_pgs.posterior_chains import sampling_bytes
 from sv_pgs.shared_rows import sums_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
@@ -37,8 +37,6 @@ PROCESS_BYTES = 1 << 30
 OWN_PROCESS_BYTES = 1 << 28
 """What the process of a search for a prior takes whatever its data (``own_process``): Python, the libraries and the kernels it uses."""
 
-NODES = 1 << 8
-"""The nodes of a prior's lattice that the sampler is counted with, as many as a byte can name: a trait's has fewer."""
 
 CURVATURE_COLUMNS = 189
 """The most columns that one of 2,449 curvatures was solved for."""
@@ -80,7 +78,8 @@ _COLUMN_STEPS = ("the frequency", "the scale", "the variance over the reliabilit
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
-    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does unless one card has them. A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
+    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does unless one card has them, and
+    ``partly`` whether a model has only some of the people, so that its chains go by a table of its own. A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
 
     people: int
     covariates: int
@@ -92,6 +91,7 @@ class FitSize(NamedTuple):
     sets: int = 1
     traits: int = 1
     tables: bool = True
+    partly: bool = False
     columns: int = CURVATURE_COLUMNS
     strong: int = CURVATURE_STRONG
     products: int = CURVATURE_PRODUCTS
@@ -104,7 +104,7 @@ class FitSize(NamedTuple):
 class Learning(NamedTuple):
     """What decides, beside a ``FitSize``, the memory of measured traits whose laws are learned from samples: ``starts`` laws a trait of ``chains`` each, the most ``columns`` of a law
     (``annotation_design.most_law_columns``), the chains that ``sampling`` a posterior takes, how many ``traits`` are in the same reads, and how many of them have tables of products
-    of their ``own``, made with their own people. Where all have, nobody holds the shared ones."""
+    of their ``own``, made with their own people. Where all have, nobody asks for the shared ones."""
 
     starts: int
     chains: int
@@ -164,12 +164,10 @@ def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
 
 
 def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:
-    """What a model holds while its posterior is sampled, or a yes/no trait's modes are searched by ``orders``, ``beside`` at a time, whichever is more."""
-    searched = fit_bytes(size.records, size.people, _covariates(size, on_card), 2 + orders, on_card) + (beside - 1) * order_bytes(size.records, size.people, _covariates(size, on_card), on_card)
-    sampled = fit_bytes(size.records, size.people, _covariates(size, on_card), 1, on_card) + sampling_bytes(CHAINS, size.records, size.people, NODES) + explained_bytes(size.records, size.covariates)
-    if size.tables and not on_card:
-        sampled += table_bytes(size.records)  # of the trait's own people and weights
-    return max(searched, sampled) + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
+    """What a model holds while its modes are searched by ``orders``, ``beside`` at a time."""
+    covariates = _covariates(size, on_card)
+    searched = fit_bytes(size.records, size.people, covariates, 2 + orders, on_card) + (beside - 1) * order_bytes(size.records, size.people, covariates, on_card)
+    return searched + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
 
 
 def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_card: bool = False) -> int:

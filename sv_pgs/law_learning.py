@@ -146,13 +146,13 @@ class Starts:
         self._slopes: dict[int, list[np.ndarray]] = {}
         self.moving = self._chains(np.column_stack([start, chain]), sets, passes, passes // _BEFORE, NUMBERS)
 
-    def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0) -> PieceChains:
-        """Chains of these ``names``, each one's start and its number there, that have no effects yet."""
+    def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0, like: PieceChains | None = None) -> PieceChains:
+        """Chains of these ``names``, each one's start and its number there, that have no effects yet. ``like``: ``PieceChains``'."""
         main, count = self.trait.main, self.count
         alone = None if self.trait.labels is None else self._about(np.zeros(self._counted.size))
         return PieceChains(
             main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted] * count, [chains_of(nothing_yet(main, alone), len(names))], names=names,
-            sets=sets, passes=passes, before=before, numbers=numbers, seed=self._seed, yes_no=None if alone is None else dict.fromkeys(range(count), alone),
+            sets=sets, passes=passes, before=before, numbers=numbers, seed=self._seed, yes_no=None if alone is None else dict.fromkeys(range(count), alone), like=like,
         )
 
     def copied(self, chains: int, passes: int) -> PieceChains:
@@ -165,7 +165,7 @@ class Starts:
         (start, chain), held = np.divmod(origin, self._each), self.moving.held()
         # No number that one of these chains has: the random numbers go by it.
         number = self._each + copies * chain + np.arange(chains) % copies
-        moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes)
+        moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes, like=self.moving)
         moving.laws.update(self.moving.laws)
         moving.go_on(held["residuals"][origin], 0, held.get("about"), effect=held["effect"][origin])
         return moving

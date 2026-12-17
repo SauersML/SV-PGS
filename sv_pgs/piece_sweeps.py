@@ -27,7 +27,6 @@ and however many threads there are.
 from __future__ import annotations
 
 import hashlib
-import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, fields, replace
@@ -192,21 +191,17 @@ class _Tables:
         return tuple(self._table(piece) for piece in range(self._widths.shape[0]))
 
 
-def tables_of(source: Any, pieces: Pieces, shares: np.ndarray | None = None) -> _Tables:
-    """The tables of ``pieces``. Those of all people alike are one set for as long as ``source`` lives, those of people with ``shares`` for as long as somebody who asked for them does."""
-    if shares is None:
-        kept, name = source.kept(), (_Tables, pieces.key)
-    else:
-        kept, name = source.kept().setdefault(_Tables, weakref.WeakValueDictionary()), pieces.key + hashlib.blake2b(shares).digest()
-    found = kept.get(name)
-    if found is None:
-        kept[name] = found = _Tables(pieces, shares)
-    return found
+def _tables(source: Any, pieces: Pieces) -> _Tables:
+    """The tables of ``pieces``, one set for as long as ``source`` lives."""
+    kept, name = source.kept(), (_Tables, pieces.key)
+    if name not in kept:
+        kept[name] = _Tables(pieces)
+    return kept[name]
 
 
 def _made_tables(source: Any, wanted: list[tuple[Pieces, np.ndarray]]) -> BlockWork:
     """``held_tables`` of each of ``wanted``, in one read of the genotypes."""
-    held, begins = [tables_of(source, pieces) for pieces, _group in wanted], [np.cumsum([0, *pieces.of_block]) for pieces, _group in wanted]
+    held, begins = [_tables(source, pieces) for pieces, _group in wanted], [np.cumsum([0, *pieces.of_block]) for pieces, _group in wanted]
     block_of = {start: number for number, (start, _stop) in enumerate(source.block_bounds)}
 
     def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
@@ -705,8 +700,8 @@ class PieceSweeps:
 
     @cached_property
     def _tables(self) -> _Tables:
-        """Of all people alike. Chains whose people all count by weights of their own never ask for it."""
-        return tables_of(self._source, self._pieces)
+        """Of all people alike. Chains whose people all count by weights of their own never ask for them."""
+        return _tables(self._source, self._pieces)
 
     def _genotypes(self, number: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
         """Those of the piece ``number``, whose members have the ``rows`` of ``codes``."""
