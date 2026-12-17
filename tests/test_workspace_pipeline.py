@@ -2522,6 +2522,22 @@ def test_export_refuses_a_table_that_shows_a_level_another_hides_for_a_small_one
         check_exportable(_counts_table(tmp_path / "panel.tsv", [(495, 150)]), [accuracy])
 
 
+def test_export_refuses_a_level_one_arm_hides_where_that_arm_s_other_levels_give_it_back(tmp_path: Path) -> None:
+    """The other arm, read on more people, shows the level, so the largest counts of the two together leave nothing small."""
+    arms = {"with_sv": [("all", "all", 1240, 400), ("ancestry", "mid", 40, 0)], "snv_indel": [("all", "all", 1215, 400), ("ancestry", "mid", "1-20 (suppressed)", "suppressed")]}
+
+    def accuracy(*names: str) -> Path:
+        rows = [("t2d", arm, *row) for arm in names for row in [*arms[arm], ("ancestry", "eur", 1000, 330), ("ancestry", "sas", 200, 70)]]
+        path = tmp_path / "accuracy.tsv"
+        path.write_text("\n".join("\t".join(map(str, row)) for row in [("trait", "arm", "cell", "level", "n", "cases"), *rows]) + "\n")
+        return path
+
+    check_exportable(accuracy("with_sv"))
+    for names in (("snv_indel",), ("with_sv", "snv_indel")):
+        with pytest.raises(ValueError, match="all cell less the ancestry levels"):
+            check_exportable(accuracy(*names))
+
+
 def test_the_export_step_checks_a_table_beside_those_it_does_not_stage(tmp_path: Path) -> None:
     listed = {"report": {"accuracy.tsv": _CELLS}, "effects": {"genetic_variance.tsv": [(1388,)]}}
     for step, tables in listed.items():
