@@ -4,7 +4,7 @@ from __future__ import annotations
 import weakref
 from copy import copy
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
@@ -76,6 +76,22 @@ class CardBlock:
         self.stay()
 
 
+class Group:
+    """Blocks that follow each other and are multiplied as one: each begins in the tile at its place of ``starts``, on the card ``places``."""
+
+    def __init__(self, cupy: Any, blocks: Sequence[CardBlock]) -> None:
+        self.blocks, self.first, self.last = blocks, blocks[0].first, blocks[-1].last
+        self.starts = [block.first - self.first for block in blocks] + [self.last - self.first]
+        self.places = cupy.asarray(self.starts, dtype=np.int32)
+        self.means, self.scales = (cupy.concatenate([getattr(block, name) for block in blocks]) for name in ("means", "scales"))
+
+
+def far_apart(blocks: int, beside: int) -> list[range]:
+    """The blocks of each group, at most ``beside``, as far from each other as they can be."""
+    apart = -(-blocks // beside)
+    return [range(group, blocks, apart) for group in range(apart)]
+
+
 @dataclass(eq=False)
 class _Berth:
     """Room on the card for one block that is away: which one is in it, or on its way, and the event of its arrival."""
@@ -115,7 +131,7 @@ class People:
 
 
 class CardGenotypes:
-    """The blocks of one card and the arrays every product shares, laid out once: ``tile`` holds the block that is open.
+    """The blocks of one card and the arrays every product shares, laid out once: ``tile``, of ``width`` records, holds the block or group that is open.
 
     Of ``people``, the ``counted`` in whole groups, those past the last weigh nothing: every array of people has 0 for them."""
 
@@ -156,6 +172,12 @@ class CardGenotypes:
         ))
         self.blocks[-1].stay()
 
+    def arrange(self) -> None:
+        """The blocks in the order of their records, in whichever they were loaded."""
+        self.blocks.sort(key=lambda block: block.first)
+        for number, block in enumerate(self.blocks):
+            block.number = number
+
     def recall(self) -> None:
         """The blocks that are away come back where the card has room again without sending another one off."""
         broker, pool = current_broker(), device_pool(_current_device(self.cupy))
@@ -172,7 +194,7 @@ class CardGenotypes:
         cupy = self.cupy
         if not self._berths:
             self._sender = cupy.cuda.Stream(non_blocking=True)
-            self._berths = [_Berth(cupy.empty(self.tile.size, dtype=np.uint8)) for _berth in range(2)]
+            self._berths = [_Berth(cupy.empty(max(other.packed.nbytes for other in self.blocks), dtype=np.uint8)) for _berth in range(2)]
         berth = next((berth for berth in self._berths if berth.block is block), None) or self._send(block, self._berths[0])
         cupy.cuda.get_current_stream().wait_event(berth.arrived)
         following = self.blocks[(block.number + 1) % len(self.blocks)]
@@ -187,15 +209,19 @@ class CardGenotypes:
         berth.block, berth.arrived = block, self._sender.record()
         return berth
 
-    def open(self, block: CardBlock, what: int = _VALUES) -> None:
-        """``block`` into the tile: its values, or a part of their squares."""
+    def open_group(self, group: Group) -> None:
+        for block, start in zip(group.blocks, group.starts):
+            self.open(block, start=start)
+
+    def open(self, block: CardBlock, what: int = _VALUES, start: int = 0) -> None:
+        """``block`` into the tile from row ``start`` on: its values, or a part of their squares."""
         packed, whole = self._brought(block) if block.away else block.packed, block.word_rows.size * (self.people // 4)
         for name, codes, rows, shifts, wide in (
             ("decode_whole", packed[:whole], block.word_rows, block.word_shifts, 16), ("decode_bytes", packed[whole:], block.code_rows, block.code_shifts, 4),
         ):
             count, row = rows.size * (self.people // wide), self.people // wide
             if count:
-                kernel("genotypes", name, COVARIATES=1)((-(-count // _THREADS),), (_THREADS,), (codes, rows, shifts, self.tile, np.int64(count), np.int32(row), np.int32(what)))
+                kernel("genotypes", name, COVARIATES=1)((-(-count // _THREADS),), (_THREADS,), (codes, rows, shifts, self.tile[start:], np.int64(count), np.int32(row), np.int32(what)))
 
     def _product(self, right: Any, columns: int, records: int, back: bool) -> None:
         """sums [column][.] = right [column][.] times the open block, over the people (``back``) or over the records, both in float16."""
@@ -221,8 +247,8 @@ class CardGenotypes:
         self.moved_peaks[:columns], self.centres[:columns] = 0.0, 0.0
         self.move(state)
 
-    def back(self, block: CardBlock, state: People, products: Any) -> None:
-        """products [column][record] = X'r of the open block, in float64, a strided view's columns too."""
+    def back(self, block: CardBlock | Group, state: People, products: Any) -> None:
+        """products [column][record] = X'r of the open block or group, in float64, a strided view's columns too."""
         columns, records = state.residuals.shape[0], block.last - block.first
         self._settle(state)
         self._product(self.pieces, 2 * columns, records, True)
@@ -239,12 +265,12 @@ class CardGenotypes:
         ))
         state.steps[...] = 0.0
 
-    def there(self, block: CardBlock, steps: Any, state: People) -> None:
-        """r = r - W X d for the open block's steps d [column][record], in float64."""
+    def there(self, block: CardBlock | Group, steps: Any, state: People) -> None:
+        """r = r - W X d for the open block's or group's steps d [column][record], in float64."""
         self._sums_there(block, steps, state.residuals.shape[0])
         self.move(state)
 
-    def _sums_there(self, block: CardBlock, steps: Any, columns: int, finely: bool = False) -> None:
+    def _sums_there(self, block: CardBlock | Group, steps: Any, columns: int, finely: bool = False) -> None:
         records = block.last - block.first
         kernel("genotypes", "cut_records", COVARIATES=1)((columns,), (_THREADS,), (
             steps, np.int64(steps.strides[0] // 8 if steps.ndim == 2 else records), block.means, block.scales, np.int32(records), np.int32(finely), self.pieces,

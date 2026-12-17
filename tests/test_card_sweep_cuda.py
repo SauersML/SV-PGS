@@ -77,7 +77,7 @@ def _exact(design, covariates, weights, residuals, squares, log_density, grid, p
     return means, objective
 
 
-def _swept(problem, stretches, passes):
+def _swept(problem, stretches, passes, beside=(1, 1, 1)):
     """The card's laws after so many passes, with the residuals before and after them and every pass's objective."""
     codes, means, scales, design, covariates, weights, residuals = problem
     squares = np.empty((RECORDS, DISEASES))
@@ -87,12 +87,12 @@ def _swept(problem, stretches, passes):
     grid = np.linspace(-14.0, -1.0, NODES)
     density = np.exp(-0.5 * (grid + 11.0) ** 2) + 0.03 * np.exp(-0.5 * (grid + 2.4) ** 2)
     density /= density.sum()
-    genotypes = CardGenotypes(cupy, PEOPLE, WIDTH, DISEASES)
+    genotypes = CardGenotypes(cupy, PEOPLE, WIDTH * max(beside), DISEASES)
     for first in range(0, RECORDS, WIDTH):
         genotypes.load(first, codes[first : first + WIDTH, :PEOPLE], means[first : first + WIDTH], scales[first : first + WIDTH])
     assert sum(block.code_rows.size for block in genotypes.blocks) == RECORDS // 5
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.asarray(residuals.astype(np.float32)), np.arange(DISEASES))
-    sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), WIDTH, stretches)
+    sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), WIDTH, stretches, beside)
     sweeps.seat(DISEASES)
     shape = (RECORDS, DISEASES)
     laws = Laws(
@@ -122,12 +122,13 @@ def _drift(problem, start, end, means):
     return np.array(found)
 
 
-@pytest.mark.parametrize("stretches", (1, 8))
-def test_exact_coordinate_ascent_stays_where_the_sweeps_settle(stretches: int) -> None:
-    """Records in runs have several solutions, so ascent from zero can end at another one than the sweeps do."""
+@pytest.mark.parametrize(("stretches", "beside"), ((1, (1, 1, 1)), (8, (1, 1, 1)), (1, (2, 1)), (1, (3,))))
+def test_exact_coordinate_ascent_stays_where_the_sweeps_settle(stretches: int, beside: tuple[int, ...]) -> None:
+    """Records in runs have several solutions, so ascent from zero can end at another one than the sweeps do. A run goes on from block to block, so
+    blocks that step together have more in common here than blocks far apart."""
     problem, passes = _problem(False), 150
     _codes, _means, _scales, design, covariates, weights, residuals = problem
-    sweeps, laws, squares, density, grid, start, end, _objectives = _swept(problem, stretches, passes)
+    sweeps, laws, squares, density, grid, start, end, _objectives = _swept(problem, stretches, passes, beside)
     assert float(sweeps.largest.max()) < 1e-4
     found = laws.mean.get()
     wanted, _objective = _exact(design, covariates, weights, residuals, squares, np.log(density), grid, 20, found)

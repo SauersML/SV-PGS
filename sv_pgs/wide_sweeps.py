@@ -14,7 +14,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from sv_pgs.card_genotypes import GROUP, CardGenotypes, People
+from sv_pgs.card_genotypes import GROUP, CardGenotypes, People, far_apart
 from sv_pgs.card_sweep import CardSweeps, Laws
 from sv_pgs.column_space import column_space
 from sv_pgs.device_plan import block_devices
@@ -25,6 +25,11 @@ WIDTH = 1024
 """The records of a block that share one correlation. With 20,000 people, 20,000 records and eight yes/no traits, one round over such blocks took
 as many passes as panels of 32 with every trait's own Grams, and ended in the same solutions."""
 
+_BESIDE = 4
+_PEOPLE_A_BLOCK = 5_000
+"""The most blocks, far apart in the genome, that step from the same residuals, and how many people there have to be for each: unrelated records correlate by
+chance the more, the fewer people there are. Four blocks in 20,000 people needed a tenth more passes than one."""
+
 SINGLE = float(np.finfo(np.float32).eps)
 
 
@@ -34,9 +39,14 @@ class CardCodes:
 
     def __init__(self, cupy: Any, member_blocks: Sequence[np.ndarray], group: np.ndarray, sign: np.ndarray, covariates: Any) -> None:
         """``member_blocks``, ``group`` and ``sign`` as ``device_sweep.SweepLayout`` takes them; ``covariates`` [person][covariate]."""
-        self.cupy, self.member_blocks, self.members, self._group, self._sign = cupy, member_blocks, np.concatenate(member_blocks), group, sign
+        self.cupy, self.member_blocks, self._group, self._sign = cupy, member_blocks, group, sign
         self._covariates = np.asarray(to_host(covariates), dtype=np.float64)
         self.people = self._covariates.shape[0]
+        # Blocks that step together lie side by side: the positions follow the groups, not the genome.
+        blocks = [members[first : first + WIDTH] for members in member_blocks for first in range(0, members.shape[0], WIDTH)]
+        self._groups = far_apart(len(blocks), min(_BESIDE, max(1, self.people // _PEOPLE_A_BLOCK)))
+        self._order = [number for group_blocks in self._groups for number in group_blocks]
+        self.members = np.concatenate([blocks[number] for number in self._order])
         self._sweeps: CardSweeps | None = None
 
     def seated(self, source: Any, diseases: int) -> CardSweeps:
@@ -50,11 +60,14 @@ class CardCodes:
     def _loaded(self, source: Any, diseases: int) -> CardSweeps:
         cupy, people = self.cupy, self.people
         basis = column_space(self._covariates)[0].T * np.sqrt(people)
-        genotypes = CardGenotypes(cupy, people, WIDTH, max(diseases, 1 + basis.shape[0]))
+        genotypes = CardGenotypes(cupy, people, WIDTH * max(map(len, self._groups)), max(diseases, 1 + basis.shape[0]))
         covariates = cupy.zeros((basis.shape[0], genotypes.people), dtype=np.float32)
         exact = cupy.asarray(basis)
         covariates[:, :people] = exact
-        position, expected = 0, []
+        lengths = [min(WIDTH, members.shape[0] - first) for members in self.member_blocks for first in range(0, members.shape[0], WIDTH)]
+        firsts = np.empty(len(lengths), dtype=np.int64)
+        firsts[self._order] = np.cumsum([0, *(lengths[number] for number in self._order)])[:-1]
+        expected: list[Any] = []
         with contextlib.closing(source.blocks()) as tiles:
             for members, (start, _stop, tile) in zip(self.member_blocks, tiles, strict=True):
                 for first in range(0, members.shape[0], WIDTH):
@@ -62,11 +75,11 @@ class CardCodes:
                     rows, sign = cupy.asarray(self._group[own] - start), self._sign[own]
                     codes = tile.codes_of(rows) * cupy.asarray(sign, dtype=np.int8)[:, None]
                     means, scales = sign * to_host(tile.means[rows]), to_host(tile.scales[rows])
-                    genotypes.load(position, codes, means, scales)
+                    genotypes.load(int(firsts[len(expected)]), codes, means, scales)
                     few = (codes[:PANEL].astype(np.float64) - cupy.asarray(means[:PANEL])[:, None]) / cupy.asarray(scales[:PANEL])[:, None]
                     expected.append(exact @ few.T)
-                    position += own.shape[0]
-        return CardSweeps(cupy, genotypes, covariates, WIDTH, 1, expected)
+        genotypes.arrange()
+        return CardSweeps(cupy, genotypes, covariates, WIDTH, 1, [len(blocks) for blocks in self._groups], [expected[number] for number in self._order])
 
 
 _ORDERS: weakref.WeakKeyDictionary[Any, weakref.WeakValueDictionary[bytes, CardCodes]] = weakref.WeakKeyDictionary()
