@@ -950,8 +950,8 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
         alone = mixture([column])
         count = int(alone.counts[0])
         assert together.counts[column] == count
-        np.testing.assert_allclose(together.weights[column], alone.weights[0], rtol=1e-6, atol=1e-9)
-        np.testing.assert_array_equal(together.places[column], alone.places[0])
+        np.testing.assert_allclose(together.averages[column].weights, alone.averages[0].weights, rtol=1e-6, atol=1e-9)
+        np.testing.assert_array_equal(together.averages[column].place, alone.averages[0].place)
         np.testing.assert_allclose(together.mean[:, column], alone.mean[:, 0], rtol=1e-6, atol=1e-9)
         assert together.unresolved[column] == alone.unresolved[0]
 
