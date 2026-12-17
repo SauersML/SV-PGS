@@ -464,20 +464,6 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 
-def test_the_sparse_start_has_the_mean_variance_asked_for():
-    from benchmarks.prior_study.arms import SPARSE_SHARE, sparse_start
-    from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
-
-    table, nodes = _table(200, np.random.default_rng(5)), np.arange(-30.0, 5.0, 0.5)
-    prior = scale_mixture_prior(
-        class_index=table["class_index"], log_variance_offset=np.zeros(200), annotation_design=np.zeros((200, 0)), annotation_groups=(),
-        nodes=nodes, floor=nodes[0], top=nodes[-1],
-    )
-    density = np.exp(class_log_density(prior, sparse_start(prior, 1e-6).coefficients))
-    np.testing.assert_allclose(density @ np.exp(nodes), 1e-6, rtol=0.01)
-    assert np.all(density[:, nodes > np.log(1e-6 / SPARSE_SHARE) - 5.0].sum(axis=1) < 1.1 * SPARSE_SHARE)
-
-
 @pytest.mark.parametrize(("chosen", "refused"), [
     (["--seeds", "10"], False), (["--seeds", "11"], True), (["--first", "20", "--seeds", "10"], False), (["--first", "30", "--seeds", "1"], True),
     (["--seeds", "32", "--scenarios", "null"], False), (["--seeds", "32", "--scenarios", "null", "sparse"], True),

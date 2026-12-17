@@ -11,8 +11,6 @@ and scoring):
 - ``oracle``: the prior the effects were drawn from, given; nothing about it is learned.
 - ``svs_given``: the SVs' true prior given, everything else learned as in ``one_density``. For the traits whose truth
   tells only SVs from other records (``traits.SV_SCENARIOS``).
-- ``full_sparse_start``: ``full`` begun far from its own start, at a density of a few large effects. A fit that has
-  converged gives the same answer from both.
 
 ``--measurement without_svs`` hides the SVs from any arm: every record of at least 50 bp has one value in everybody. The
 people, the traits and the truth stay, so the difference from ``truth`` is what the SVs bring.
@@ -70,9 +68,7 @@ from sv_pgs.scale_mixture_ep import (
 )
 from sv_pgs.store_converter import overlap_group_first
 
-ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "svs_given", "full_sparse_start")
-SPARSE_SHARE = 0.01
-"""``full_sparse_start``: the share of records that hold all but 1% of the prior variance."""
+ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "svs_given")
 INTERVAL = 0.9
 HIDDEN_PART = {"own": genes.GENE, "genes": genes.VARIANT}
 """``--measurement`` in a cohort of ``genes.py``: what the fit doesn't see."""
@@ -172,17 +168,6 @@ def best_gaussian(priors, starts, oracle, working_bytes, tolerance, _courses) ->
     return [settled(entry, tolerance) for entry in chosen]
 
 
-def sparse_start(prior: ScaleMixturePrior, mean_variance: float) -> MixtureHyperparameters:
-    """A density of the given mean variance in two bells: ``SPARSE_SHARE`` of the records at a large variance, the others
-    at 1 / 10,000 of it."""
-    nodes = np.asarray(prior.log_variance_grid)
-    # A bell of width 1 in the log variance has e^(1/2) times its centre's variance as its mean.
-    large = np.log(mean_variance / (SPARSE_SHARE + 1e-4 * (1.0 - SPARSE_SHARE))) - 0.5
-    bells = [np.exp(-0.5 * np.square(nodes - centre)) for centre in (large - np.log(1e4), large)]
-    weights = (1.0 - SPARSE_SHARE) * bells[0] / bells[0].sum() + SPARSE_SHARE * bells[1] / bells[1].sum()
-    return density_hyperparameters(prior, np.tile(np.maximum(weights, 1e-15), (prior.class_count, 1)))
-
-
 @contextlib.contextmanager
 def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[None]:
     """The engine with the density of its class 1, the SVs, held at the true one: a share ``causal`` has an effect, whose log
@@ -233,10 +218,6 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
     """The engine with ``arm``'s prior in place of the production one."""
     if arm == "full":
         yield
-        return
-    if arm == "full_sparse_start":
-        with replaced(full_data_fit, initial_hyperparameters=sparse_start):
-            yield
         return
     if arm == "one_density":
         with replaced(stage2_wiring, frequency_annotation=lambda _values: {}):
