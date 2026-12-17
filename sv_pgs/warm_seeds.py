@@ -68,13 +68,14 @@ def component_mean(law: ProductMixtureDraws, working_bytes: int, component: int)
     step = tile_rows(law, working_bytes)
     grid = np.asarray(law.log_variance_grid, dtype=np.float64)
     classes = np.asarray(law.class_index)
+    scales, density = law.prior_of(component)
     for start in range(0, count, step):
         rows = np.arange(start, min(start + step, count))
         for position in np.unique(classes[rows]):
             members = rows[classes[rows] == position]
             shift = np.asarray(law.shift[component], dtype=np.float64)[members]
             terms = _components(
-                np.asarray(law.log_density[position], dtype=np.float64), np.asarray(law.log_scale, dtype=np.float64)[members], grid,
+                density[position], scales[members], grid,
                 np.asarray(law.omega[component], dtype=np.float64)[members], shift,
             )
             means[members] = shift * np.sum(np.asarray(terms.responsibility) * np.asarray(terms.conditional_variance), axis=1)
