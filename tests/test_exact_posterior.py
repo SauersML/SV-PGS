@@ -11,9 +11,9 @@ from benchmarks.gibbs import highest_evidence, log_evidence, sample
 from sv_pgs.binary_likelihood import BernoulliSites, bernoulli_ascent
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.full_data_fit import _FullDataMeanField, fitted_directions
+from sv_pgs.full_data_fit import _FullDataMeanField
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, log_normal_hyperparameters, scale_mixture_prior
+from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
 from tests.test_binary_likelihood import _dense_step
@@ -117,18 +117,6 @@ def test_linked_variants_bound_the_evidence(tmp_path):
     problem = _problem(tmp_path, linked=True)
     field, _mean, noise = _solved(problem)
     assert field.elbo[0] < _exact(problem, noise)[0]
-
-
-def test_the_joint_gain_is_all_the_bound_lacks_under_a_normal_prior(tmp_path):
-    problem = _problem(tmp_path, linked=True)
-    # The nodes lie six of these widths apart, so one of them has all but 1e-8 of the density.
-    narrow = log_normal_hyperparameters(problem.prior, float(_NODES[6]), 0.2)
-    problem = dataclasses.replace(problem, hyperparameters=narrow, log_weights=np.tile(class_log_density(problem.prior, narrow.coefficients)[0], (4, 1)))
-    field, _mean, noise = _solved(problem)
-    evidence = _exact(problem, noise)[0]
-    assert field.elbo[0] < evidence - 0.1
-    directions = fitted_directions(field.gaussian.source, field.gaussian.covariates, problem.statistics, 1)
-    np.testing.assert_allclose(field.elbo[0] + field.joint_gain(0, narrow, directions), evidence, atol=1e-3)
 
 
 def test_the_gibbs_reference_is_the_exact_posterior(tmp_path):

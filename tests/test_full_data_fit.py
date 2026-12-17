@@ -15,7 +15,7 @@ import pytest
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, lattice_end, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
@@ -491,6 +491,19 @@ def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkey
     assert np.all(np.isfinite(fit.member_mean)) and fit.member_mean.any()
 
 
+def test_a_lattice_ends_where_its_records_carry_the_trait() -> None:
+    """Each record at the end: together they carry as many times the trait's variance as there are records. One record more with a genotype
+    a hundred times as wide leaves the end where it was for an allele of the others, within a unit; by the widest record alone it would fall by 4.6."""
+    trait, genotype = 1.7, np.random.default_rng(3).uniform(0.02, 0.5, 600)
+    log_variance = np.log(genotype)
+    offsets = log_variance - log_variance.max()
+    end = lattice_end(trait, offsets)
+    assert np.sum(np.exp(end + offsets)) == pytest.approx(600 * trait)
+    wide = np.append(log_variance, np.log(50.0))
+    allele, beside = end - log_variance.max(), lattice_end(trait, wide - wide.max()) - wide.max()
+    assert 0.0 < allele - beside < 1.0
+
+
 def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An outer loop that ends at no effect (one log-normal at the lattice's lower end) from a start with more evidence: the
     fit returns the start, uncertified, and says how much was lost."""
@@ -758,7 +771,7 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
     calls = []
 
     class Oracle:
-        model_count, directions = 2, None
+        model_count = 2
 
         def __init__(self, *arguments, order_seed=None, **keywords):
             self.order_seed = order_seed
@@ -774,9 +787,6 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
             self._panel_grams = {}
-
-        def joint_gain(self, model, given, directions):
-            return 0.0
 
         def _solved(self, hyperparameters, solving):
             calls.append((self.order_seed, list(solving)))
@@ -814,14 +824,14 @@ def test_a_search_solves_every_start_before_its_orders() -> None:
     evidence; then the orders run. Model 1 has one start, so the others are model 0's alone."""
     from sv_pgs.full_data_fit import MixtureStart, _mode_mixture
 
-    # Where each start of model 0 ends, and its ELBO there, which lacks a nat at the new mode: two at one new mode, one refused, one back at the main fixed point.
-    ends = {2.0: (4.0, -2.0), 4.0: (4.0, 0.0), 6.0: (None, 0.0), 8.0: (0.0, 0.0)}
+    # Where each start of model 0 ends, and its evidence there: two at one new mode, one refused, one back at the main fixed point.
+    ends = {2.0: (4.0, -1.0), 4.0: (4.0, 1.0), 6.0: (None, 0.0), 8.0: (0.0, 0.0)}
     calls = []
     states = {**ends, 0.0: (0.0, 0.0)}
     draws = 2
 
     class Oracle:
-        model_count, directions = 2, None
+        model_count = 2
 
         def __init__(self, *arguments, order_seed=None, start_mean=None, **keywords):
             self.order_seed = order_seed
@@ -837,9 +847,6 @@ def test_a_search_solves_every_start_before_its_orders() -> None:
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
             self._panel_grams = {}
-
-        def joint_gain(self, model, given, directions):
-            return 0.25 * float(self.mean[0, model])
 
         def _solved(self, hyperparameters, solving):
             calls.append((self.order_seed, list(solving)))
