@@ -167,7 +167,9 @@ def genetic_risk(disease: dict[str, float | str], records: dict[str, np.ndarray]
     """The true genetic liability of every person, with the disease's heritability as its variance."""
     count = records["cls"].size
     causal = np.flatnonzero(rng.random(count) < float(disease["causal"]))
-    causal = causal if causal.size else rng.integers(count, size=1)
+    causal = causal[np.ptp(genotypes[causal], axis=1) > 0]  # a record that everybody here has alike explains nothing
+    if not causal.size:
+        raise ValueError(f"{disease['name']} has no causal record that differs between these people: simulate more records")
     frequency = genotypes[causal].mean(axis=1) / 2
     variance = (2 * frequency * (1 - frequency)) ** ALPHA * np.where(records["cls"][causal] == 3, float(disease["sv_variance"]), 1.0)
     risk = (rng.normal(size=causal.size) * np.sqrt(variance)) @ genotypes[causal].astype(np.float64)
