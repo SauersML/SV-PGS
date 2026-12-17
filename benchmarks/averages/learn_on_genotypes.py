@@ -3,7 +3,8 @@
     python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--burn 2] [--kept 8] [--truth] [--columns in_exon] [--bend 0]
 
 COHORT is a folder of ``law_test`` or of ``panel_cohort``, STORE its genotypes. The law, its columns and its learning are ``learn_law``'s (``nodes_of``, ``Update``); OUT/TRAIT.START.npz is a law
-for ``law_test test``.
+for ``law_test test``. OUT/means/TRAIT.START.npz has the ``mean`` of each effect per dosage under it, for every record of the store, and OUT/means/TRAIT.true.npz under the true law. A yes/no trait's are on
+the log odds.
 
 The chains are the package's (``piece_chains.PieceChains``), and so are the genotypes, the records' squares beyond the covariates and the pieces, as Stage 0 leaves them: nothing is solved or
 searched before. Every start has a law of its own and ``--chains`` chains, and all chains are columns of the same reads. In a round the law is held. The pieces that move are drawn ``--inner`` times over;
@@ -335,6 +336,14 @@ def write(path: Path, engine: Engine, records: int, found: dict, names: list[str
     learn_law.write(path, found, names, whole, scale, engine.people, diagonal, label, r2)
 
 
+def write_means(path: Path, engine: Engine, records: int, means: np.ndarray) -> None:
+    """The effects' ``means`` [..., records of the fit], averaged, per dosage and over every record of the store; one that is not in the fit has no effect."""
+    whole = np.zeros(records)
+    whole[engine.rows] = means.reshape(-1, engine.rows.size).mean(axis=0) / engine.scales * CODES_PER_ALLELE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(path, mean=whole)
+
+
 def main(arguments: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cohort", type=Path)
@@ -370,15 +379,18 @@ def main(arguments: list[str] | None = None) -> None:
                 starts.hold_at([one["numbers"] for one in found])
                 held = averaged(starts, given.burn, given.kept)
                 averaging = time.perf_counter() - here
-                own = judged(problem, engine, np.concatenate([held, late]))
+                own, records = judged(problem, engine, np.concatenate([held, late])), problem.records["kind"].size
                 slope = float(np.load(given.cohort / "traits.npz").get(f"slope_{trait}", 1.0))
                 law = true_law(given.cohort / "laws" / f"{trait}.true.npz", engine, slope) if given.truth else None
                 truth = [None] * starts.count
                 if law is not None:
                     starts.hold([law] * starts.count)
-                    truth = judged(problem, engine, averaged(starts, given.burn, given.kept))
-                for name, one, reached, last, best in zip(given.starts, found, own[: starts.count], own[starts.count :], truth, strict=True):
-                    write(given.out / f"{trait}.{name}.npz", engine, problem.records["kind"].size, one, names, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
+                    exact = averaged(starts, given.burn, given.kept)
+                    truth = judged(problem, engine, exact)
+                    write_means(given.out / "means" / f"{trait}.true.npz", engine, records, exact)
+                for name, one, reached, last, best, means in zip(given.starts, found, own[: starts.count], own[starts.count :], truth, held, strict=True):
+                    write_means(given.out / "means" / f"{trait}.{name}.npz", engine, records, means)
+                    write(given.out / f"{trait}.{name}.npz", engine, records, one, names, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
                     print("LEARNED", trait, name, json.dumps({
                         "rounds": given.rounds[0], "share": given.rounds[1], "chains": given.chains, "inner": given.inner, **reached, "from the last rounds": last, "with the true law": best,
                         "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, names), "way": one["way"],
