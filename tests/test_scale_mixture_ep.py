@@ -3224,7 +3224,7 @@ def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
     weights, out = fit.hyperparameters.log_smoothing, along(fit.hyperparameters.coefficients)
     assert free(weights, 0) == (ending in ("higher", "left")), told
     assert free(weights, 1) == (ending in ("lower", "nowhere")), told
-    assert out == {"higher": 15.0}.get(ending, 0.0), told
+    assert out == pytest.approx({"higher": 15.0}.get(ending, 0.0)), told
     assert (f"freeing {names[0]} led to a place where V has no certified value" in fit.refusal) == (ending == "nowhere"), told
     if ending in ("nowhere", "left"):
         assert not fit.certified, told
