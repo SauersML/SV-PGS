@@ -67,7 +67,7 @@ from sv_pgs.scale_mixture_ep import (
     spacing_bound,
     tilted_moments,
 )
-from tests.oracles import INDEPENDENT_EFFECTS, _line, _line_log_integral, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_curvature, independent_curvature, normal_means_point, quadrature_majorant_ratio
+from tests.oracles import INDEPENDENT_EFFECTS, _line, _line_log_integral, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_coupling, dense_mean_field_curvature, independent_curvature, normal_means_point, quadrature_majorant_ratio
 
 _WORKING_BYTES = 1 << 26
 # The evidence resolution a fit certifies for a scorer with 64 posterior draws, 1/(2K) nats.
@@ -1721,7 +1721,7 @@ def _dense_fixed_points(prior, likelihood_precision, linear_term):
             cavity, moments = dense_mean_field(prior, model.coefficients, likelihood_precision, linear_term, state["mean"], _WORKING_BYTES)
             state["mean"] = moments.mean
             points.append(FixedPoint(
-                cavity=cavity, curvature=dense_mean_field_curvature(likelihood_precision, moments), mean=moments.mean,
+                cavity=cavity, curvature=dense_mean_field_curvature(likelihood_precision, moments), coupling=dense_mean_field_coupling(likelihood_precision, moments), mean=moments.mean,
                 precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
                 effective_effects=float(np.sum(cavity.precision * moments.variance)), evidence_offset=0.5 * float(moments.mean @ apart @ moments.mean),
             ))
@@ -3300,7 +3300,7 @@ def _moments_by_hand(prior, cavity, z):
     return float(np.sum(logs)), means, variances
 
 
-def _response_by_hand(prior, cavity, center, matrix, place):
+def _response_by_hand(prior, cavity, center, matrix, place, ratio):
     """The response's term at one x from its definition, the first-order moves by a central difference at the fixed point."""
     away_z = prior.coefficient_map @ place - center
     away = place - np.linalg.lstsq(prior.coefficient_map, center, rcond=None)[0]
@@ -3308,10 +3308,12 @@ def _response_by_hand(prior, cavity, center, matrix, place):
     first = (_moments_by_hand(prior, cavity, center + step * away_z)[1] - _moments_by_hand(prior, cavity, center - step * away_z)[1]) / (2.0 * step)
     (_at, means_k, variances_k), (_there, means, variances) = _moments_by_hand(prior, cavity, center), _moments_by_hand(prior, cavity, prior.coefficient_map @ place)
     first_moves, against_start, against_own = np.sum(first**2 / variances_k), np.sum((means - means_k) ** 2 / variances_k), np.sum((means - means_k) ** 2 / variances)
+    explained = max(1.0 - float(np.sum((means - means_k - first) ** 2 / variances_k)) / first_moves, 0.0) ** 2
+    known = 0.5 * response
     if response > 0.0:
-        return 0.5 / (max(first_moves / response - 1.0, 0.0) / against_start + 1.0 / against_own)
-    along = max(float(np.sum(first * (means - means_k) / variances_k)) / first_moves, 0.0)
-    return 0.5 * response * min(max(2.0 * along**2 - against_start / first_moves, 0.0), 1.0)
+        known *= against_start / (max(first_moves - response, 0.0) + response * against_start / against_own)
+    coupled = ratio * float(cavity.precision @ (means - means_k) ** 2)
+    return explained * known + (1.0 - explained) * 0.5 * (coupled if coupled < 0.0 else coupled * against_own / (coupled + against_own))
 
 
 def _responses_to_try(prior, x, cavity):
@@ -3326,8 +3328,14 @@ def _responses_to_try(prior, x, cavity):
     return direction, [(center, size * np.outer(reading, reading)) for size in (-0.5 * whole, -3.0 * whole, 0.5 * whole, whole)]
 
 
+def _with_response(prior, matrix, center, cavity, ratio):
+    correction = CurvatureCorrection(coefficient_map=prior.coefficient_map, matrix=matrix, coupling=lambda _means: ratio)
+    return engine._anchored(prior, correction, center, cavity, _WORKING_BYTES)
+
+
+@pytest.mark.parametrize("ratio", [-0.6, 4.0])
 @pytest.mark.parametrize("annotated", [False, True])
-def test_a_line_and_a_place_take_the_response_at_the_moves_the_variants_make(annotated):
+def test_a_line_and_a_place_take_the_response_at_the_moves_the_variants_make(annotated, ratio):
     # By its quadratic in t a response below zero gives the line a second hill of hundreds of nats at a step of a thousand, or lets it rise
     # for ever, and one above zero takes more than the moves can cost. The variants' moments have stopped moving long before.
     prior, hyperparameters, cavity = _line_problem(annotated)
@@ -3337,9 +3345,9 @@ def test_a_line_and_a_place_take_the_response_at_the_moves_the_variants_make(ann
     data = np.array([_moments_by_hand(prior, cavity, mapping @ (x + step * direction))[0] for step in steps])
     penalties = np.array([engine._penalty_value(prior, weights, x + step * direction)[0] for step in steps])
     for center, matrix in responses:
-        anchored = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=matrix), center, cavity, _WORKING_BYTES)
+        anchored = _with_response(prior, matrix, center, cavity, ratio)
         found = _lines(anchored, weights, x, direction[:, None], cavity, _WORKING_BYTES)({0: steps})[0] + penalties
-        by_hand = np.array([_response_by_hand(prior, cavity, center, matrix, x + step * direction) for step in steps])
+        by_hand = np.array([_response_by_hand(prior, cavity, center, matrix, x + step * direction, ratio) for step in steps])
         rounding = 1e-6 * (1.0 + np.abs(by_hand)) + 1e-12 * penalties
         assert np.all(np.abs(found - (data - by_hand)) <= rounding), (found, data - by_hand)
         for step, term, value, penalty in zip(steps, by_hand, data, penalties):
@@ -3349,18 +3357,19 @@ def test_a_line_and_a_place_take_the_response_at_the_moves_the_variants_make(ann
             assert abs(alone - (value - term)) <= 1e-6 * (1.0 + abs(term)) + 1e-12 * penalty and abs(whole - term) <= 1e-6 * (1.0 + abs(term))
 
 
+@pytest.mark.parametrize("ratio", [-0.6, 4.0])
 @pytest.mark.parametrize("annotated", [False, True])
-def test_the_response_s_gradient_and_its_share_s_are_their_differences(annotated):
+def test_the_response_s_gradient_and_its_share_s_are_their_differences(annotated, ratio):
     prior, hyperparameters, cavity = _line_problem(annotated)
     x, mapping = hyperparameters.coefficients, prior.coefficient_map
     direction, responses = _responses_to_try(prior, x, cavity)
     for center, matrix in responses:
-        anchored = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=matrix), center, cavity, _WORKING_BYTES)
+        anchored = _with_response(prior, matrix, center, cavity, ratio)
         for place in (x, x + 3.0 * direction):
             here, step = engine._response(anchored, place, cavity, _WORKING_BYTES), 1e-5
             ends = [[engine._response(anchored, place + side * step * unit, cavity, _WORKING_BYTES) for side in (1.0, -1.0)] for unit in np.eye(x.shape[0])]
-            for gradient, name in ((here.gradient, "value"), (here.share_gradient, "share")):
-                numerical = np.array([(getattr(up, name) - getattr(down, name)) / (2.0 * step) for up, down in ends])
+            for gradient, read in ((here.gradient, lambda end: end.value), (here.share_gradient, lambda end: float(engine._loss(end.moves, ratio, end.rounding).share))):
+                numerical = np.array([(read(up) - read(down)) / (2.0 * step) for up, down in ends])
                 np.testing.assert_allclose(gradient, numerical, rtol=1e-5, atol=1e-6 * (1.0 + np.max(np.abs(numerical))))
 
 
@@ -3372,7 +3381,7 @@ def test_at_the_fixed_point_a_line_keeps_the_local_model_s_curvature(annotated):
     without = engine._anchored(prior, INDEPENDENT_EFFECTS, mapping @ x, cavity, _WORKING_BYTES)
     step = 1e-3 / np.linalg.norm(direction)
     for _center, matrix in responses:
-        with_response = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=matrix), mapping @ x, cavity, _WORKING_BYTES)
+        with_response = _with_response(prior, matrix, mapping @ x, cavity, 4.0)
         lines = [_lines(model, weights, x, direction[:, None], cavity, _WORKING_BYTES)({0: np.array([-step, 0.0, step])})[0] for model in (without, with_response)]
         term = lines[0] - lines[1]
         assert abs(term[1]) <= 1e-9

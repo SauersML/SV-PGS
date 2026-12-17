@@ -22,6 +22,7 @@ from sv_pgs.scale_mixture_ep import (
     Cavity,
     CurvatureCorrection,
     FixedPoint,
+    CavityCoupling,
     CavityCurvature,
     CavityMoves,
     MixtureHyperparameters,
@@ -207,6 +208,15 @@ def dense_mean_field_curvature(likelihood_precision: NDArray[np.float64], moment
         return mean.T @ apart @ np.linalg.solve(whole, mean), 0.0
 
     return curvature
+
+
+def dense_mean_field_coupling(likelihood_precision: NDArray[np.float64], moments: TiltedMoments) -> CavityCoupling:
+    """How the moves of the means from ``moments`` act together: D'OD over D'diag(Lambda) D, O = Lambda off its diagonal."""
+    def ratio(moves: NDArray[np.float64]) -> float:
+        alone = float(np.diag(likelihood_precision) @ np.square(moves))
+        return float(moves @ likelihood_precision @ moves) / alone - 1.0 if alone > 0.0 else 0.0
+
+    return lambda means: ratio(moments.mean if means is None else means - moments.mean)
 
 
 def _total_curvature(

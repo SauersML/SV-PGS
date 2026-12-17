@@ -155,7 +155,7 @@ def test_the_means_moves_over_condensed_records_are_the_sums_over_every_record()
         moves, away = moments.mean - derivatives.mean, mapping @ place - center
         sums = engine._move_sums(prior, place, away, cavity, _WORKING_BYTES, start)[0]
         first = first_order @ away
-        wanted = [np.sum(moves**2 / derivatives.variance), np.sum(moves**2 / moments.variance), np.sum(moves * first / derivatives.variance)]
+        wanted = [np.sum(moves**2 / derivatives.variance), np.sum(moves**2 / moments.variance), np.sum(moves * first / derivatives.variance), np.sum(cavity.precision * moves**2)]
         np.testing.assert_allclose(sums, wanted, rtol=1e-6)
 
 
