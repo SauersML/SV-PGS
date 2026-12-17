@@ -37,6 +37,7 @@ from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, modes_byte
 from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
+from sv_pgs.piece_sweeps import table_bytes
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.stage2_wiring import Memory, fit_places, host_beside_card, host_memory
 from sv_pgs.training_codes import TrainingCodes
@@ -1092,9 +1093,10 @@ def test_fits_on_a_card_leave_the_curvatures_their_room_on_the_host(records: int
             if seats > 1:
                 several, shared = several + 1, shared + (turns > 1)
                 fits = seats * (max(HOST_PIECE_BYTES, host.model) + (beside - 1) * max(HOST_PIECE_BYTES, host.order) + room)
-                assert unasked_bytes(size) + fits + turns * curvature_bytes(size, on_card=True) <= free
+                common = unasked_bytes(size) + table_bytes(records)
+                assert common + fits + turns * curvature_bytes(size, on_card=True) <= free
                 held = max(search_bytes(size, on_card=True), modes_bytes(size, orders, on_card=True))
-                assert unasked_bytes(size) + design_bytes(size) + min(seats, sets) * set_bytes(size) + seats * (held + room) + turns * curvature_bytes(size, on_card=True) <= free
+                assert common + design_bytes(size) + min(seats, sets) * set_bytes(size) + seats * (held + room) + turns * curvature_bytes(size, on_card=True) <= free
     assert several and shared
 
 
