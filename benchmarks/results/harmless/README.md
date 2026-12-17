@@ -1,4 +1,4 @@
-# What must not change a score
+# What must not change a score, and does it?
 
 *The fits that count have not been run. The rules and expectations were written before any fit. Since then one other draw, number 1000, was run to try
 the script; in one of four settings
