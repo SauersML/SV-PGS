@@ -31,7 +31,8 @@ class LogOdds:
         self._covariates = [own.among(self._wide) for own in covariates]
         self._places = cupy.asarray([own.data.ptr for own in self._covariates], dtype=np.uint64)
         self._prior = cupy.asarray(levels), cupy.asarray(1.0 / (self._sizes * LOGISTIC_VARIANCE))
-        self.predictor, self.chance, self.weights, self.pull = (cupy.empty_like(self._signs) for _what in range(4))
+        self.predictor, self.chance = cupy.empty_like(self._signs), cupy.empty_like(self._signs)
+        self.weights, self.pull = cupy.empty_like(self._signs), cupy.empty_like(self._signs)
         score = cupy.empty_like(self._signs)
         score[...] = self._prior[0][:, None]
         self.write_about(score)
