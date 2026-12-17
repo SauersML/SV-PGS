@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       max-parallel: 10
       matrix:
-        version: [ddc6839d52aeba5f0b220012915e8030d7a8cd2b, c97383204f882ade177d643c54f753698db7d017, fac006de96e1fa84ba0d1d556b97870a44fb1dce, 06a86966c3da726dfebd5085deecad138ed55d78, 79f935d0c2c21c04e7dc7122393e05d7edfb661e, d5dec3e5eff4451e8a7d1074cab6d1f3a3df99b9, 156b84880ba0aa906ab0798539bf8f874e0aa59f, b247a2f9d62fd9311a55d2ba2fca23aa92c3d6d8, 5599dd32ed3efda52e72d9b9e9f5dbe2722840fe, 89e3b86cf20eecf57511140c744b2afac61cabc1]
+        version: ["${{ github.sha }}"]
     steps:
       - uses: actions/checkout@v4
         with:
