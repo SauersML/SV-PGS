@@ -1,31 +1,22 @@
 """Scoring of every fitted model over the uint8 dosage store.
 
-Model. A fitted model is a posterior over standardized genotype columns x_j = (s_j - mu_j) / sigma_j of the signed
-dosage codes s = code - 127, with mu_j and sigma_j the training samples' mean and population SD. Its genetic score is
+A model is a posterior over standardized genotype columns x_j = (s_j - mu_j) / sigma_j of the signed codes s = code - 127, with
+the training samples' mean and population SD. Its genetic score is
 
     g_i = sum_j beta_j x_ij = sum_j w_j s_ij - sum_j w_j mu_j,   w_j = beta_j / sigma_j,
 
-so a coefficient vector is one column of weights and one offset, and one read of the codes scores every column of every
-model that fits in memory beside it. Only the store's inner chunks that hold a row some model uses are read.
+so a coefficient vector is one column of weights and one offset. One read of the codes, only of chunks with a row in use,
+scores every column that fits in memory beside it; more columns are another read.
 
-Exactness. Codes are exact in fp64, and weights and sums are fp64. On the CPU each score adds its rows one at a time in
-store order whatever the blocks, threads or other samples (``_add_products``), so a person's mean score is the same to
-the bit in any batch. On CUDA it is the same to fp64 rounding.
+Codes, weights and sums are fp64. On the CPU each score adds its rows one at a time in store order whatever the blocks,
+threads or other samples (``_add_products``), so a person's score is the same to the bit in any batch.
 
-Posterior draws. A model carries K draws beta^(k) of its effects from the law its fit represents the posterior by, a
-mixture of products conditional on the fitted hyperparameters (``draw_laws``). A direction that mixes members in LD has a
-variance under a product that is neither an upper nor a lower bound on the posterior's. Each draw is one more weight
-column, and as the mean score is known exactly,
+K draws beta^(k) of the effects from the law the fit represents the posterior by (``draw_laws``) are K more columns, and
 
     v_i = (1 / K) sum_k (g_i^(k) - g_i)^2
 
-is an unbiased estimate of the score's variance under that law, with relative standard error sqrt(2 / K) where the law
-is Gaussian. Mean scores alone generate no draw.
-
-Memory. Nothing of the size (store rows x columns) is formed: a block's weights and draws are made for that block and
-dropped. Models are scored in the widest batches whose sums (columns x samples) fit, since each batch is another read of
-the store. Every buffer is charged to the shared ledger (``memory_broker``) before it is allocated.
-"""
+estimates the score's variance under that law without bias, as g_i is known exactly. Under a product law that is neither an
+upper nor a lower bound on the posterior's variance where members are in LD."""
 
 from __future__ import annotations
 
@@ -75,14 +66,9 @@ class CodeStore(Protocol):
 
 @dataclass(frozen=True)
 class ScoringModel:
-    """One fitted model in store rows and signed-code units (see the module docstring).
-
-    ``coefficients`` are the posterior-mean effects of the standardized columns at
-    ``store_rows``, tied variants each with their own, and ``posterior_draws`` the law of
-    K draws of the same effects (the module docstring). ``alpha`` are the covariate
-    coefficients with the intercept first. ``predictive_intercept_shift`` calibrates the
-    damped binary predictive (0.0 for quantitative models).
-    """
+    """One fitted model in store rows and signed-code units: ``coefficients`` are the posterior-mean effects of the standardized
+    columns at ``store_rows``, tied variants each with their own, ``posterior_draws`` the law of K draws of them, ``alpha`` the
+    covariates' coefficients, the intercept first, and ``predictive_intercept_shift`` calibrates a binary model's predictive."""
 
     store_rows: I64Array
     signed_means: F64Array
@@ -239,12 +225,8 @@ def _batches(plan: ScoringPlan, samples: int, host_bytes: int, most_rows: int, v
 
 
 def _device_tile(columns: int, samples: int, device_bytes: int) -> tuple[int, int]:
-    """Block rows r and sample tile width t that minimize the kernel launches (R / r)(S / t).
-
-    The device holds the accumulator (8 C S bytes) and per block its codes (r S), its weights
-    (8 r C) and per tile the fp64 codes and product (8 t (r + C)). Maximizing r t under
-    r (S + 8 C) + 8 t (r + C) <= M gives r = sqrt(C^2 + M C / (S + 8 C)) - C, then the widest t.
-    """
+    """Block rows r and sample tile width t that minimize the kernel launches (R / r)(S / t). Maximizing r t under
+    r (S + 8 C) + 8 t (r + C) <= M, the codes, weights, fp64 codes and product, gives r = sqrt(C^2 + M C / (S + 8 C)) - C."""
     memory = device_bytes - _FLOAT64_BYTES * columns * samples
     per_block_row = samples + _FLOAT64_BYTES * columns
     if memory < per_block_row + _FLOAT64_BYTES * (1 + columns):
@@ -288,12 +270,9 @@ def _blocks(
 
 @numba.njit(cache=True, nogil=True, fastmath={"contract"})
 def _add_products(codes: U8Array, weights: F64Array, sums: F64Array, start: int, stop: int) -> None:
-    """sums[c, i] += sum_j weights[c, j] (codes[j, i] - 127) for the samples i in [start, stop).
-
-    Every sum takes its rows one at a time in order, through one loop of fixed length: a tile is always _TILE_SAMPLES
-    wide, and the rows past the block's last have weight 0, which adds nothing. So a sum's roundings do not depend on
-    the sample's place in the tile, on the panel, or on where the rows were cut into blocks.
-    """
+    """sums[c, i] += sum_j weights[c, j] (codes[j, i] - 127) for the samples i in [start, stop), one row at a time in order through
+    one loop of fixed length: tiles are always _TILE_SAMPLES wide and missing rows have weight 0, so a sum's roundings do not
+    depend on the sample's place in a tile or on where the rows were cut into blocks."""
     signed = np.zeros((_TILE_ROWS, _TILE_SAMPLES))
     held = np.zeros(_TILE_SAMPLES)
     rows = codes.shape[0]
