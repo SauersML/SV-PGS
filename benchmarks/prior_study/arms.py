@@ -39,7 +39,6 @@ import os
 import platform
 import resource
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -537,8 +536,6 @@ class Stage:
     outcomes: list[str]
     """``certified``, or why not."""
     unresolved: list[int]
-    untried: list[list[str]]
-    """The penalty weights no plan of this stage or an earlier one was free to move."""
     bounds: list[float]
     """The bound on the log evidence (the ELBO) at the stage's prior."""
     evidence: list[float]
@@ -551,32 +548,21 @@ class Watched(threading.local):
 
     def __init__(self) -> None:
         self.stages: list[Stage] = []
-        self.tried: dict[int, set[str]] = {}
 
 
 @contextlib.contextmanager
 def learning_watched() -> Iterator[Watched]:
-    """Every stage, as it ends. The outer loop holds the weights at infinity, where every annotation starts, until x is at
-    its maximum, and it certifies a fit whose first plan has nothing left to gain: an annotation can stay out unseen.
-    Where a fit begins again from the prior, only the last one's stages are kept."""
+    """Every stage, as it ends. Where a fit begins again from the prior, only the last one's stages are kept."""
     seen = Watched()
-    learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_empirical_bayes
+    learn, whole = full_data_fit._timed_hyperparameters, stage2_wiring.fit_empirical_bayes
     restore_best, take_better = full_data_fit._FullDataMeanField.restore_best, full_data_fit._FullDataMeanField.take_better
-
-    def searched(prior, *arguments, held_edges=frozenset(), **options) -> HyperStep:
-        caller = sys._getframe(2).f_locals  # the outer loop's ``plan(model)`` or its search of one model, past the wrapper of ``replaced``
-        model = caller["model"] if "model" in caller else caller["self"].model
-        step = search(prior, *arguments, held_edges=held_edges, **options)
-        seen.tried.setdefault(model, set()).update(block.name for position, block in enumerate(prior.smoothing_blocks) if position not in held_edges)
-        return step
 
     def watched(prior, starts, oracle, working_bytes, tolerance, *arguments) -> list[OuterFit]:
         started = time.time()
         fits = learn(prior, starts, oracle, working_bytes, tolerance, *arguments)
-        untried = [[block.name for block in prior.smoothing_blocks if block.name not in seen.tried.get(model, ())] for model in range(len(fits))]
         outcomes = ["certified" if fit.certified else fit.refusal or "uncertified" for fit in fits]
         evidence = [float(oracle.ended_at(model, fit, tolerance)) for model, fit in enumerate(fits)]
-        seen.stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried, [float(bound) for bound in oracle.elbo], evidence))
+        seen.stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], [float(bound) for bound in oracle.elbo], evidence))
         return fits
 
     def back_at_best(oracle, fits, tolerance) -> list[OuterFit]:
@@ -590,18 +576,17 @@ def learning_watched() -> Iterator[Watched]:
         kept, taken = take_better(oracle, other, fits, others, tolerance)
         if len(seen.stages) > 1:
             second, first = seen.stages.pop(), seen.stages.pop()
-            chosen = {name: [getattr(second if one else first, name)[model] for model, one in enumerate(taken)] for name in ("outcomes", "unresolved", "untried", "bounds", "evidence")}
+            chosen = {name: [getattr(second if one else first, name)[model] for model, one in enumerate(taken)] for name in ("outcomes", "unresolved", "bounds", "evidence")}
             seen.stages.append(Stage(seconds=first.seconds + second.seconds, **chosen))
         return kept, taken
 
     def begun(**arguments):
         if arguments.get("starts") is None:
             seen.stages.clear()
-            seen.tried.clear()
         return whole(**arguments)
 
     with (
-        replaced(full_data_fit, required=False, _timed_hyperparameters=watched), replaced(scale_mixture_ep, required=False, hyper_step=searched),
+        replaced(full_data_fit, required=False, _timed_hyperparameters=watched),
         replaced(stage2_wiring, required=False, fit_empirical_bayes=begun), replaced(full_data_fit._FullDataMeanField, required=False, restore_best=back_at_best),
         replaced(full_data_fit._FullDataMeanField, required=False, take_better=one_of_two),
     ):
@@ -671,7 +656,8 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
                 # The certificate speaks for the last stage of the empirical Bayes alone.
                 "converged": bool(certificate.outer_criterion_met[index]) and all(stage.outcomes[0] == "certified" for stage in stages),
                 "certified": bool(certificate.outer_criterion_met[index]), "stages": [stage.outcomes[0] for stage in stages],
-                "untried": stages[-1].untried[0] if stages and arm not in ("one_gaussian", "oracle") else None,
+                # The fit that is returned speaks for itself: a search on a finer lattice that was given up may have tried more.
+                "untried": None if arm in ("one_gaussian", "oracle") else [name for name in str(certificate.untried_weights[index]).split(", ") if name],
                 # A release whose trial had no fixed point counts as tried although nothing judged it: it is among these.
                 "unresolved": sum(stage.unresolved[0] for stage in stages),
                 "weights": None if prior is None else {

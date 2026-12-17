@@ -1,7 +1,7 @@
 # How long does a whole fit of 100,000 people take, and where does the time go?
 
-**Answer.** No fit of 100,000 people has converged yet. With 100,000 records and one quantitative trait a whole fit now ends in 28 minutes on 16 cores (1c515e1e); with the same scores it
-took 3.8 hours at 8d4c36ac. What it lacks is the average over the trait's other solutions: 64 orders found 66 of them, and the average was still moving. With 30,000 people one simulated trait
+**Answer.** No fit of 100,000 people has converged yet. With 100,000 records and one quantitative trait a whole fit ends in 25 to 59 minutes on 16 cores of busy machines
+(seven fits, 1c515e1e to 892c1401). At 1c515e1e it took 28 minutes, and 3.8 hours with the same scores at 8d4c36ac. What it lacks is the average over the trait's other solutions: 64 orders found 66 of them, and the average was still moving. With 30,000 people one simulated trait
 with 1,000 causal records took 15 minutes to converge (f614e62c), and 28 on an older processor (8d4c36ac, with the same r2). Another draw of 1,000 causal records took 43 minutes on a third
 processor. With 10,000 causal records the fit wasn't done after 55 minutes, and with 100 not after 52. All that finished were told to solve from the LD band, which the package no longer does. A
 disease that 10% of the people have took 21 minutes, and one that 1% have got no score at all (84a23460, and again at 5b690bb7).
@@ -10,6 +10,15 @@ disease that 10% of the people have took 21 minutes, and one that 1% have got no
 work), and the search for other solutions 1,034. That last part makes 827 of the fit's 950 sweeps over the genotypes, each of 1.1 to 1.2 seconds, and it can't just be cut short: after 0, 4, 16,
 32 and 64 orders r2 with the genetic part is .417, .421, .422, .423 and .425, while the weight of the heaviest solution falls from .996 after 4 to .894 after 64. Since b5d6f555 the data are read
 faster too. Alone, with the file in memory, that step took 7.4 seconds for the same people and records, where it took 242 within the fit at 1c515e1e, and 4.0 for half of the records.
+
+**Later versions, on busy machines.** The six fits from efbcce2e to 892c1401 have the same people and trait. With the same random seed they make the same 943 sweeps and the same scores (r2 with the
+genetic part .4227), so their seconds can be compared, but every one ran beside other programs. Two more random seeds at 892c1401 give .4293 and .4259: between two single fits a difference of .007 is
+chance. Since the orders of the search for other solutions are solved side by side (6e4ae5e7), that search took 2,030 seconds in place of 1,180 on the same kind of processor (892c1401 against
+fccbc62f, one fit each), the rest of the fit 13% longer, and the peak was 12.7 GB in place of 7.0. All six left penalty weights untried. Where the fit names them, all eight annotations' are among
+them, so those fits didn't use the annotations.
+
+**A curvature from few directions halves the rounds.** Prepared by a few directions of the people, made once in 51 seconds, the curvature of the evidence took 118 seconds in place of 440, and the
+rounds 349 in place of 698 (8367a624 against 4dad22be, one fit each, one after the other on the same machine). The scores agree to 1e-7 of their standard deviation.
 
 **Genotypes or band.** Until 6382431a the package timed one sweep over the people's genotypes and one over the band, and took the faster way. At 84a23460 and 16 cores a sweep took .5 seconds over the
 genotypes of 30,000 people and 10.2 over the band; with 100,000 people it was 1.1 against 4.4. The fits marked in the notes left out that choice, so their seconds say what the band costs. Now every
@@ -63,7 +72,8 @@ The first is the small version: one to two minutes on 8 to 16 cores. It converge
 has no value yet for a prior that has narrowed to one variance. The second makes a row of the table; without `--people` it takes all
 100,000. It needs Linux and 16 cores. With LD blocks of this width the fits took up to 41 GB of memory, and simulating the cohort takes 8 to 10 minutes, 39 GB of memory and 11 GB of disk. Both
 check the cohort's checksum before they fit. The third fits eight diseases together, each with causal records of its own and 1% cases; without `--cases` the
-traits are quantitative. `--orders 4` cuts the search for other modes from 64 orders to 4. The last makes `summary.tsv`.
+traits are quantitative. `--orders 4` cuts the search for other modes from 64 orders to 4. The last makes `summary.tsv`. For the rows with a note on the seed, 1 or 2 was added to what `fit_model.cohort_seed`
+returns.
 
 `speed.py` never forces the band, so it doesn't repeat the rows whose note says that it was forced.
 

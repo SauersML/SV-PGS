@@ -10,7 +10,8 @@
 - ``elastic``: LDAK's elastic net on the individuals (Hof and Speed 2025), at its defaults, on every record.
 - ``megaprs``, ``megaprs_annotated``: LDAK's MegaPRS from summary statistics with its default BayesR prior and, as its
   authors advise when the linkage disequilibrium comes from the same people, its Gibbs sampler. Of records correlated
-  above r^2 0.98 it keeps one, as it asks for on dense data. With annotations it runs with ``--no-scale``.
+  above r^2 0.98 it keeps one, as it asks for on dense data. With more than 10,000 people the correlations come from
+  5,000 random ones, as it asks for too. With annotations it runs with ``--no-scale``.
 - ``prscs``: PRS-CS (Ge et al. 2019, Nature Communications) on blocks of 4 cM, with its global scale at 1e-4, or
   learned from 100,000 people on, as its authors advise for large samples.
 
@@ -51,6 +52,10 @@ PRUNING = ("--maf", "0.0002", "--indep-pairwise", "1000kb", "0.8")  # Orliac et 
 CHAINS, ITERATIONS, KEPT, THIN = 2, 5_000, 2_000, 5
 MIXTURE = "0 0.00001 0.0001 0.001 0.01 0.1"
 FREQUENCY_BINS = (0.01, 0.05)
+ENOUGH_PEOPLE, SOME_PEOPLE = 10_000, 5_000
+"""From more people than the first LDAK's correlations come from as many random ones as the second, which is what LDAK asks for (CONTEST.md)."""
+MEGAPRS_FLOOR = 0.005
+"""The minor allele frequency below which LDAK leaves a record out of its correlations unless it is told otherwise."""
 LD_SCORE_PEOPLE = 5_000  # enough for a median split of the LD scores
 LD_SCORE_WINDOW = 1_000_000
 GVAMP_WEIGHTS = np.concatenate([[0.97], 0.03 * 0.5 ** np.arange(1, 23) / (0.5 ** np.arange(1, 23)).sum()])
@@ -222,8 +227,11 @@ def mega(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome:
     means, scale = np.empty(count), np.empty(count)
     with tempfile.TemporaryDirectory(prefix="megaprs.", ignore_cleanup_errors=True) as directory:
         folder = Path(directory)
-        deviations = write_plink(folder / "all", codes, records, outcome.size)
-        write_people(folder / "covariates.txt", covariates)
+        behind = np.arange(outcome.size)  # the people behind the correlations, and behind the deviations that LDAK divides by
+        if behind.size > ENOUGH_PEOPLE:
+            behind = np.sort(np.random.default_rng(0).choice(behind, SOME_PEOPLE, replace=False))
+        deviations = write_plink(folder / "all", lambda rows: codes(rows)[:, behind], records, behind.size)
+        write_people(folder / "covariates.txt", covariates[behind])
         with open(folder / "gwas.txt", "w") as gwas:
             gwas.write("Predictor A1 A2 n BETA SE A1Freq\n")
             for start in range(0, count, CHUNK):
@@ -231,8 +239,9 @@ def mega(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome:
                 means[part], effects, errors, _ = marginal(part)
                 scale[part] = np.sqrt(marginal.degrees * errors**2 + effects**2)  # the outcome's deviation over the dosage's, beyond the covariates
                 gwas.writelines(f"v{row} A C {outcome.size} {effect:.10g} {error:.10g} {mean / 2:.8f}\n" for row, effect, error, mean in zip(part, effects, errors, means[part]))
-        # With 30,000 people LDAK stops here, because 5,000 would be quicker, unless it is told to take them all.
-        finish(run(folder, "ldak", "--calc-cors", "cors", "--bfile", "all", "--covar", "covariates.txt", "--window-kb", 3000, "--max-cor", 0.98, "--allow-many-samples", "YES", "--max-threads", cores))
+        # LDAK leaves out what is rarer than its default here. A caller that hands over rarer records wants them in.
+        rarer = ["--min-maf", 0] if np.minimum(means, 2 - means).min() / 2 < MEGAPRS_FLOOR else []
+        finish(run(folder, "ldak", "--calc-cors", "cors", "--bfile", "all", "--covar", "covariates.txt", "--window-kb", 3000, "--max-cor", 0.98, *rarer, "--max-threads", cores))
         prior: list[object] = []
         if annotated:
             table = annotation_table(records)
@@ -294,8 +303,8 @@ RIVALS = {
     "bayesr": (lambda *data: mixture_sampler(*data, grouped=False), 0.0, True),
     "gvamp": (gvamp, 0.0, True),
     "elastic": (elastic, 0.0, True),
-    "megaprs": (lambda *data: mega(*data, annotated=False), 0.005, False),
-    "megaprs_annotated": (lambda *data: mega(*data, annotated=True), 0.005, False),
+    "megaprs": (lambda *data: mega(*data, annotated=False), MEGAPRS_FLOOR, False),
+    "megaprs_annotated": (lambda *data: mega(*data, annotated=True), MEGAPRS_FLOOR, False),
     "prscs": (prscs, 0.01, False),
 }
 

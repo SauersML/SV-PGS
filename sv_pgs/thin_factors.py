@@ -27,7 +27,7 @@ from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
 from sv_pgs.dual_solve import BlockWork, covariate_whitener
 from sv_pgs.memory_broker import HOST, current_broker, to_host
-from sv_pgs.phase_timer import timing
+from sv_pgs.phase_timer import part, timing
 
 _EPSILON, _TINY = float(np.finfo(np.float64).eps), float(np.finfo(np.float64).tiny)
 _SINGLE = float(np.finfo(np.float32).eps)
@@ -65,6 +65,7 @@ def direction_count(samples: int, variants: int) -> int:
     return min(int(np.cbrt(float(samples) * variants)), samples, variants)
 
 
+@part("directions")
 def cohort_directions(source: Any, covariates: Any, group_starts: Sequence[int], seed: int) -> CohortDirections:
     """The directions of ``source``'s blocks (``dual_solve.DualTileSource``): two products with the genotypes and two back. A group
     of blocks begins where a block holds the first record of ``group_starts`` (a chromosome's), and shares ``direction_count``
@@ -87,11 +88,15 @@ def cohort_directions(source: Any, covariates: Any, group_starts: Sequence[int],
         own = group == value
         total = int(widths[own].sum())
         counts[own] = np.maximum(widths[own] * direction_count(samples, total) // total, 1)
-    generator = np.random.default_rng(seed)
-    people: list[np.ndarray] = []  # Z_b of the blocks of the group at hand
+    generator, broker = np.random.default_rng(seed), current_broker()
     loadings: list[np.ndarray] = []
-    middles: dict[int, F64Array] = {}
+    middles: list[tuple[tuple[int, ...], F64Array]] = []
     for index, (_start, _stop, tile) in enumerate(source.blocks()):
+        members = np.flatnonzero(group == group[index])
+        if index == members[0]:
+            if broker is not None:
+                lease = broker.reserve(HOST, samples * int(counts[members].sum()) * np.dtype(np.float64).itemsize, "the people's part of a chromosome's directions")
+            people = np.empty((samples, int(counts[members].sum())))  # Z_b of the group's blocks
         records = xp.asarray(generator.standard_normal((int(widths[index]), int(counts[index]))))
         for _round in range(2):
             image = timed("products_s", tile.matmat, records)
@@ -101,13 +106,14 @@ def cohort_directions(source: Any, covariates: Any, group_starts: Sequence[int],
             directions = _product(xp, image, xp.linalg.inv(xp.linalg.cholesky(gram)).T)
             records = timed("products_s", tile.rmatmat, directions)
         loadings.append(np.asarray(to_host(records), dtype=np.float32))
-        value, own = int(group[index]), np.asarray(to_host(directions), dtype=np.float64)
-        if value not in middles:
-            people, middles[value] = [], np.zeros((0, 0))
-        beside = timed("between_s", _beside, people, own)
-        middles[value] = np.block([[middles[value], beside], [beside.T, np.eye(own.shape[1])]])
-        people.append(own.astype(np.float32))
-    found = CohortDirections(tuple(loadings), tuple((tuple(np.flatnonzero(group == value).tolist()), middle) for value, middle in middles.items()))
+        last = int(counts[members[0] : index + 1].sum())
+        people[:, last - int(counts[index]) : last] = to_host(directions)
+        if index == members[-1]:
+            middles.append((tuple(members.tolist()), timed("between_s", _between, people, counts[members])))
+            del people
+            if broker is not None:
+                lease.release()
+    found = CohortDirections(tuple(loadings), tuple(middles))
     timing("directions", time.perf_counter() - started, directions=found.count, blocks=len(loadings), groups=len(middles), **spent)
     return found
 
@@ -174,9 +180,14 @@ def _remainders(source: Any, wanted: list[tuple[CohortDirections, Any, np.ndarra
     return BlockWork(block=block, shared=bases, answers=lambda: found)
 
 
-def _beside(people: Sequence[np.ndarray], own: F64Array) -> F64Array:
-    """The products of a block's directions with those of the blocks before it."""
-    return np.vstack([np.zeros((0, own.shape[1])), *(host_kernels.promoted_product(other, own, transposed=True) for other in people)])
+def _between(people: F64Array, counts: Sequence[int]) -> F64Array:
+    """Z'Z over the directions of a group's blocks, ``counts`` of each: a block's own are orthonormal, the short ones too by what they stand for."""
+    square, stop = host_kernels.cross(people, people), 0
+    middle = 0.5 * (square + square.T)
+    for count in counts:
+        start, stop = stop, stop + int(count)
+        middle[start:stop, start:stop] = np.eye(stop - start)
+    return middle
 
 
 def _product(xp: Any, left: Any, right: Any) -> Any:
