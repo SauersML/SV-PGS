@@ -194,6 +194,19 @@ def acting_law(path: Path, chance: np.ndarray, variance: np.ndarray, unit: str, 
     write_law(path, np.column_stack([1.0 - chance, chance]), np.arange(chance.size), np.array([0.0, 1.0]), variance, unit, label=label, commit="true")
 
 
+def drawn(kind: str, seed: int, records: dict[str, np.ndarray], spread: np.ndarray, left: np.ndarray) -> tuple[dict[str, tuple[np.ndarray, np.ndarray]], np.ndarray, np.random.Generator]:
+    """A trait's laws by label, each record's chance to act and its effect's variance per allele if it does; the effects per allele that the true one gave; and what draws the rest of the trait."""
+    index, (heritability, _cases, form) = list(TRAITS).index(kind), TRAITS[kind]
+    rng = np.random.default_rng([SEED, 1, index, seed])
+    parts = true_parts(records, spread, (*form[:3], own_factors(form[3], records, index, seed) if isinstance(form[3], str) else form[3]))
+    laws = {}
+    for label, (chance, size, by_frequency) in {"true": parts, "no annotation": simplified(records, parts, "no annotation"), "one law": simplified(records, parts, "one law")}.items():
+        variance = size * by_frequency
+        laws[label] = chance, variance * (heritability / float(chance @ (variance * left)))
+    chance, variance = laws["true"]
+    return laws, np.where(rng.random(chance.size) < chance, 1.0, 0.0) * rng.standard_normal(chance.size) * np.sqrt(variance), rng
+
+
 def cohort(source: Path, out: Path, people: int | None, count: int | None, final: bool) -> None:
     own, traits = dict(np.load(source / "traits.npz")), {}
     if (out / "traits.npz").exists():
@@ -223,22 +236,17 @@ def cohort(source: Path, out: Path, people: int | None, count: int | None, final
             value += effects[acting[piece]] @ (codes[acting[piece]].astype(np.float32) / CODES_PER_ALLELE)
         return value - value.mean()
 
-    for index, (kind, (heritability, cases, form)) in enumerate(TRAITS.items()):
+    for kind, (heritability, cases, _form) in TRAITS.items():
         for seed in range(FINAL, FINAL + DRAWS) if final else range(DRAWS):
-            rng, name = np.random.default_rng([SEED, 1, index, seed]), f"{kind}_{seed}"
+            name = f"{kind}_{seed}"
             if name in traits:
                 continue
-            strengths = own_factors(form[3], records, index, seed) if isinstance(form[3], str) else form[3]
-            parts = true_parts(records, spread, (*form[:3], strengths))
-            laws = {"true": parts, "no annotation": simplified(records, parts, "no annotation"), "one law": simplified(records, parts, "one law")}
-            for label, (chance, size, by_frequency) in laws.items():
-                variance = size * by_frequency
-                variance = variance * (heritability / float(chance @ (variance * left)))
+            laws, effects, rng = drawn(kind, seed, records, spread, left)
+            for label, (chance, variance) in laws.items():
                 acting_law(out / "laws" / f"{name}.{label.replace(' ', '_')}.npz", chance, variance, "trait" if cases is None else "liability", label)
-                if label == "true":
-                    expected = chance * variance * left
-                    enriched = {mark: round(float(expected[records[mark] > 0].sum() / expected.sum() / np.mean(records[mark] > 0)), 2) if heritability else 0.0 for mark in ("in_exon", "conserved")}
-                    effects = np.where(rng.random(chance.size) < chance, 1.0, 0.0) * rng.standard_normal(chance.size) * np.sqrt(variance)
+            chance, variance = laws["true"]
+            expected = chance * variance * left
+            enriched = {mark: round(float(expected[records[mark] > 0].sum() / expected.sum() / np.mean(records[mark] > 0)), 2) if heritability else 0.0 for mark in ("in_exon", "conserved")}
             genetic = genetic_of(effects)
             values = genetic + 0.2 * crowd["covariates"][:, 0] + 0.2 * (crowd["covariates"][:, 1] - 0.5) + np.sqrt(1.0 - heritability) * rng.standard_normal(genetic.size)
             traits |= {name: values if cases is None else simulate.with_cases(values, cases), f"genetic_{name}": genetic,

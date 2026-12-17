@@ -208,19 +208,24 @@ class Tally:
         return means[0] / means[1]
 
 
-def quantities(tally: Tally, values: F64Array, size: float = 1.0) -> dict[tuple[str, str], F64Array]:
-    """Each group's quantities in every draw, by group and name, from the sums and the genetic ``values`` [types, people, draws] that each
-    type gives the people; one unit of both is ``size`` standard deviations of the trait."""
+def covariances(values: F64Array) -> F64Array:
+    """The covariances [types, types, draws] over the people of the genetic ``values`` [types, people, draws] that each type gives them."""
     centred = values - values.mean(axis=1, keepdims=True)
-    whole = centred.sum(axis=0)
-    total = np.mean(whole * whole, axis=0)
+    return np.einsum("ipd,jpd->ijd", centred, centred, optimize=True) / values.shape[1]
+
+
+def quantities(tally: Tally, covariance: F64Array, size: float = 1.0) -> dict[tuple[str, str], F64Array]:
+    """Each group's quantities in every draw, by group and name, from the sums and the ``covariance`` [types, types, draws] between what
+    the types give the people; one unit of an effect is ``size`` standard deviations of the trait."""
+    with_all = covariance.sum(axis=1)
+    total = with_all.sum(axis=0)
     records = np.bincount(tally.layout.index, minlength=len(tally.layout.types))
     found = {(ALL, "genetic_variance"): total * size**2}
     for name, group in tally.layout.groups().items():
-        part, count = centred[group].sum(axis=0), int(records[group].sum())
-        share = np.mean(part * whole, axis=0) / total
+        carried, count = with_all[group].sum(axis=0), int(records[group].sum())
+        share = carried / total
         found[name, "share"] = share
-        found[name, "share_with_others"] = np.mean(part * (whole - part), axis=0) / total
+        found[name, "share_with_others"] = (carried - covariance[np.ix_(group, group)].sum(axis=(0, 1))) / total
         found[name, "share_per_variant"] = share / (count / records.sum())
         found[name, "effective_variants"] = tally.effective(group)
         for part_held in HELD:
@@ -284,7 +289,7 @@ def finding(quantity: str, draws: F64Array) -> Finding:
 def drawn(
     law: ProductMixtureDraws, unit: F64Array, layout: Layout, genotypes: Callable[[int, int], NDArray], people: int, working_bytes: int, workers: int,
 ) -> tuple[Tally, F64Array]:
-    """What ``quantities`` reads, in every draw of ``law``: the sums over records, and the genetic values [types, people, draws] that each type
+    """What ``quantities`` and ``covariances`` read, in every draw of ``law``: the sums over records, and the genetic values [types, people, draws] that each type
     gives the people. ``unit`` turns an effect of a standardized genotype into one per allele, and ``genotypes(start, stop)`` gives the
     standardized genotypes [records, people] of some of the law's records. Each worker holds a run of records within its part of
     ``working_bytes``, half of it for their genotypes."""
@@ -357,13 +362,14 @@ def effect_report(
 
         unit = np.asarray(table.codes_per_unit, dtype=np.float64)[rows] / model.signed_scales
         tally, values = drawn(law, unit, layout, genotypes, people.size, working_bytes, workers)
+        covariance = covariances(values)
         if model.trait_type == TraitType.BINARY:
             cases = np.nan if prevalence is None else float(prevalence[place])
             size = 1.0 if np.isnan(cases) else cases * (1.0 - cases) / stats.norm.pdf(stats.norm.isf(cases))
         else:
-            cases, size = np.nan, 1.0 / np.sqrt(np.median(values.sum(axis=0).var(axis=0)) + noise_variance[place])
+            cases, size = np.nan, 1.0 / np.sqrt(np.median(covariance.sum(axis=(0, 1))) + noise_variance[place])
         counts = {ALL: rows.size} | {group: int(np.isin(layout.index, places).sum()) for group, places in layout.groups().items()}
-        for (group, quantity), draws in quantities(tally, values, size).items():
+        for (group, quantity), draws in quantities(tally, covariance, size).items():
             if quantity.startswith(("above_", "genetic_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
                 continue
             notes = [LOW] * (quantity == "genetic_variance") + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) +["the search for the prior did not settle"] * (not settled[place])

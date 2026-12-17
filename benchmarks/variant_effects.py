@@ -32,7 +32,7 @@ from scipy.stats import norm
 from benchmarks import drivers, panel_people
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.draw_laws import ProductMixtureDraws
-from sv_pgs.effects_by_type import ALL, ALL_STRUCTURAL, SMALL, UNKNOWN, Layout, Tally, drawn, finding, quantities, variant_types
+from sv_pgs.effects_by_type import ALL, ALL_STRUCTURAL, SMALL, UNKNOWN, Layout, Tally, covariances, drawn, finding, quantities, variant_types
 
 WORKING_BYTES = 500_000_000
 SOURCE = ("ratio_to_small", "slope_with_frequency", "slope_with_length")
@@ -124,13 +124,13 @@ def study_of(line: Mapping[str, Any]) -> tuple[int, int, str]:
     return line["point"], line["seed"], ",".join([*([REAL] if line.get("haplotypes") == "real" else []), *line["moved"]])
 
 
-def known(layout: Layout, variance: np.ndarray, square: np.ndarray, values: np.ndarray) -> dict[tuple[str, str], float]:
+def known(layout: Layout, variance: np.ndarray, square: np.ndarray, covariance: np.ndarray) -> dict[tuple[str, str], float]:
     """The quantities where the effects, or their expected squares, are known: ``variance`` and ``square`` as ``Tally.add`` takes them, one
-    number for each record, and ``values`` [types, people]."""
+    number for each record, and the ``covariance`` [types, types] between what the types give the people."""
     tally = Tally(layout, 1)
     tally.add(0, variance[:, None], square[:, None], np.ones((variance.size, 1)))
     with np.errstate(divide="ignore", invalid="ignore"):
-        return {key: float(found[0]) for key, found in quantities(tally, values[:, :, None]).items()}
+        return {key: float(found[0]) for key, found in quantities(tally, covariance[:, :, None]).items()}
 
 
 def best_r2(codes: np.ndarray, asked: np.ndarray, small: np.ndarray) -> np.ndarray:
@@ -220,9 +220,10 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
         about = (trait, settled, knobs["sv_variance"] is None, strength, knobs["cases"], tagged)
         for people, chosen in (("in training", slice(0, training)), ("new", slice(training, None))):
             values = np.array([effects[layout.index == kind] @ study.genotypes[fitted[layout.index == kind], chosen] for kind in range(len(layout.types))])
-            here = known(layout, effects**2 * study.spread[fitted], effects**2, values)
-            source = known(layout, expected * study.spread[fitted], expected, values)
-            for (kind, quantity), over_draws in quantities(tally, everybody[:, chosen], size).items():
+            true = covariances(values[:, :, None])[:, :, 0]
+            here = known(layout, effects**2 * study.spread[fitted], effects**2, true)
+            source = known(layout, expected * study.spread[fitted], expected, true)
+            for (kind, quantity), over_draws in quantities(tally, covariances(everybody[:, chosen]), size).items():
                 if people == "new" and not quantity.startswith(OVER_PEOPLE):
                     continue  # the others are sums over records alone
                 found, truth = finding(quantity, over_draws), (source if quantity in SOURCE else here)[kind, quantity]
