@@ -354,7 +354,7 @@ class SiteAscent:
     one (a longer one could leave a weight negative). For an exact solver c is how many times as much as the quadratic L bends.
 
     **A solve's end** (``enough``). The way still to go in the quadratic is at most half the way made where at most a quarter of its gain is
-    left; more sweeps would perfect sites that move next. A solve also ends where the whole step is within the tolerance, and where
+    left; more sweeps would perfect sites that move next. A solve also ends where what is left is within the tolerance, and where
     the quadratic is so far above any L that the step overshoots however its solve ends. And it ends where the quadratic rises by more than
     the new sites' gain t^2 G and the old ones' rest r allow, (t G^1/2 + r^1/2)^2: q was at a saddle of the old one and is leaving, however short
     the step. Near by L rises that way too, far off it need not, so the sites move along.
@@ -385,10 +385,15 @@ class SiteAscent:
         gained = max(value - self.bound, 0.0)
         return (
             remaining <= max(0.5**2 * gained, rounding)
-            or (gained + remaining) / self._length**2 <= self.tolerance * min(1.0, self._curvature)
+            or (gained + remaining) / self._length**2 <= self.tolerance * self._slowest
             or gained > 2.0 * max(ceiling - self.bound, self.tolerance)
             or gained > (self._length * np.sqrt(self._base.gain) + np.sqrt(self._base.remaining)) ** 2 + rounding
         )
+
+    @property
+    def _slowest(self) -> float:
+        """What a whole step takes, at least, of what is left."""
+        return min(1.0, self._curvature) * (1.0 - self.rate)
 
     def advance(
         self, sites: BernoulliSites, value: float, rounding: float, moments: tuple[F64Array, F64Array], remaining: float,
@@ -416,9 +421,8 @@ class SiteAscent:
                 if self._found is not None:
                     self.rate = 1.0 - min((self._found[0] - rise - remaining) / self._found[1], 1.0)
                 self._found = rise + remaining, rise
-        slowest = min(1.0, self._curvature) * (1.0 - self.rate)
         settled = max(gained, abs(rise)) + remaining <= rounding < np.inf
-        self.pending = rounding if settled else whole / slowest if slowest > 0.0 else np.inf
+        self.pending = rounding if settled else whole / self._slowest if self._slowest > 0.0 else np.inf
         if settled or self.pending <= self.tolerance and rise >= -rounding:
             self.bound = bound
             return None
