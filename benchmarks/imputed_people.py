@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.ld_reach import AUTOSOMES, SPAN, real_map
+from benchmarks.ld_reach import SPAN, stretch
 from benchmarks.simulate import ANCESTRY, demography
 from sv_pgs.dosage_store import encode_dosage_milli
 
@@ -33,20 +33,7 @@ MISSED_ALLELES = 2e-3
 SWITCHES_PER_MEGABASE = 1.0
 MUTATIONS = 1.3 * SPAN * 1.25e-8
 """A base and generation of the history. The 1.3 was chosen for the common variants a megabase and changes no variant's frequency or LD."""
-WIDEST_GAP = 100_000
-"""A stretch with a wider gap between two places of the map is drawn again: it lies at a centromere or beyond the map's end."""
 PAIRS = np.frombuffer(b"0|0\t0|1\t1|0\t1|1\t", dtype=np.uint8).reshape(4, 4)
-
-
-def stretch(maps: Path, length: int, rng: np.random.Generator):
-    """The recombination of a random stretch of the genome, a generation of people."""
-    while True:
-        chromosome = int(rng.choice(len(AUTOSOMES), p=np.array(AUTOSOMES) / sum(AUTOSOMES))) + 1
-        start = int(rng.integers(0, AUTOSOMES[chromosome - 1] * 1_000_000 - length))
-        rates = real_map(maps, chromosome, start, length)
-        if np.diff(rates.position).max() < WIDEST_GAP:
-            print(f"recombination of chromosome {chromosome} from {start}: {100 * rates.total_mass:.2f} cM", flush=True)
-            return rates
 
 
 def simulate(out: Path, maps: Path, panel: int, people: int, megabases: float, seed: int) -> None:
@@ -58,6 +45,7 @@ def simulate(out: Path, maps: Path, panel: int, people: int, megabases: float, s
     counts = {name: int(share * total) for name, share in ANCESTRY.items()}
     counts["CEU"] += total - sum(counts.values())
     rates = stretch(maps, length, rng)
+    print(f"recombination: {100 * rates.total_mass:.2f} cM", flush=True)
     paced = msprime.RateMap(position=rates.position, rate=SPAN * rates.rate)
     trees = msprime.sim_ancestry(counts, demography=demography(), recombination_rate=paced, random_seed=int(rng.integers(1, 2**31)))
     trees = msprime.sim_mutations(trees, rate=MUTATIONS, model=msprime.BinaryMutationModel(), random_seed=int(rng.integers(1, 2**31)))

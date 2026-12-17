@@ -510,7 +510,8 @@ def piece_rows(array_module: Any, row_bytes: int, rows: int, room: int) -> int:
     size = max(1, (HOST_PIECE_BYTES if array_module is np else DEVICE_PIECE_BYTES) // row_bytes)
     needed = min(size, rows) * row_bytes
     if needed > room:
-        raise MemoryError(f"one piece of a sum over the records needs {needed / 1e6:.1f} MB, and {room / 1e6:.1f} MB are left for it")
+        whose = "this machine's" if array_module is np else "the graphics card's"
+        raise MemoryError(f"one piece of a sum over the records needs {needed / 1e6:.1f} MB of {whose} memory, and {room / 1e6:.1f} MB are left for it")
     return size
 
 
