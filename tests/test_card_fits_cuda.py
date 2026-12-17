@@ -35,7 +35,8 @@ def _several_pieces(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class Made:
-    """Three measured traits of the same people, as Stage 0 leaves them, with their genotypes ``on`` the host or on cards."""
+    """Three measured traits, as Stage 0 leaves them, with their genotypes ``on`` the host or on cards. Everybody has the first, a twentieth of the people lack the second, and the third was measured
+    in people of one kind only, whom a covariate tells apart."""
 
     def __init__(self, root: Path, cards: int) -> None:
         store, covariate, target, self.genetic = trait_store(root, 7, counts=RECORDS)
@@ -43,6 +44,8 @@ class Made:
         traits = np.column_stack([target, 0.6 * self.genetic - 0.2 * covariate + 0.8 * noise[0], 0.3 * covariate + noise[1]])
         self.statistics, self.traits = training_statistics(store, covariate, traits), traits[:TRAINING]
         self.covariates, self.count = np.column_stack([np.ones(TRAINING), covariate[:TRAINING]]), self.statistics.active_rows.size
+        self.counted = np.column_stack([np.ones(TRAINING), noise[0, :TRAINING] < 1.64, covariate[:TRAINING] < 0.3]).astype(np.float64)
+        assert np.all(self.counted.mean(axis=0) > [0.99, 0.9, 0.3]) and self.counted[:, 2].mean() < 0.8
         self.moments, codes = moment_starts(self.statistics, np.zeros(self.count)), TrainingCodes(store, np.arange(store.n_variants), np.arange(TRAINING))
         self.on = {
             "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, self.statistics, cpu_budget(), WORKSPACE_BYTES)),
@@ -51,7 +54,8 @@ class Made:
         self.columns, self.base = np.random.default_rng(4).choice([-0.5, 0.5], (self.count, 1)), np.zeros(self.count)
 
     def main(self, trait: int, source: Any) -> Any:
-        gaussian = DualGaussian(source=source, training=np.ones((TRAINING, 1)), targets=self.traits[:, [trait]], covariates=self.covariates)
+        own = self.counted[:, [trait]]
+        gaussian = DualGaussian(source=source, training=own, targets=self.traits[:, [trait]] * own, covariates=self.covariates)
         return _FullDataMeanField(gaussian, self.statistics, None, DRAWS, WORKSPACE_BYTES, 1, np.array([self.moments[trait].noise]))
 
     def starts(self, trait: int, source: Any) -> Starts | CardStarts:
@@ -116,13 +120,14 @@ def test_the_posterior_under_a_given_law_is_the_processors_own(tmp_path: Path, m
         np.testing.assert_allclose(card["noise"], host["noise"], rtol=0.02)
 
 
-def test_the_slopes_on_a_card_are_the_processors_own(tmp_path: Path) -> None:
+@pytest.mark.parametrize("trait", (0, 2))
+def test_the_slopes_on_a_card_are_the_processors_own(tmp_path: Path, trait: int) -> None:
     """On average over many reads under the same laws, and by the whole genome: the two have other pieces."""
     with memory_scope(_cuda_budget(1)):
         made, reads, found = Made(tmp_path / "store", 1), 200, {}
         for on, source in made.on.items():
-            starts = made.starts(0, source)
-            starts.hold_at(made.numbers(0))
+            starts = made.starts(trait, source)
+            starts.hold_at(made.numbers(trait))
             for _read in range(20):
                 starts.read()
             whole, parts, slopes = range(len(starts.stretches)), effect_law.pieces_of(len(starts.stretches)), []

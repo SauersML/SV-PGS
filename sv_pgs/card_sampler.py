@@ -18,12 +18,12 @@ import numpy as np
 from sv_pgs.card_genotypes import PEOPLE_A_BLOCK, CardGenotypes, Covariates, People, far_apart
 from sv_pgs.card_log_odds import LogOdds
 from sv_pgs.card_shares import CHUNK, Share, Shares, alone, by_chunk
-from sv_pgs.card_sweep import correlate
+from sv_pgs.card_tables import WORD, Tables, tables_bytes
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import current_broker, device_pool, to_host
 from sv_pgs.packed_genotypes import GROUP, PackedGenotypes
-from sv_pgs.piece_chains import LINKED, SUMS
-from sv_pgs.piece_sweeps import _UNIT, PIECE
+from sv_pgs.piece_chains import SUMS
+from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.shared_codes import HeldRecords
 from sv_pgs.yes_no_terms import BEYOND, CURVE, DEVIATIONS, _points
 
@@ -35,8 +35,8 @@ _ADDED = 0.003
 
 def drawn_at_once(members: int, people: int) -> int:
     """How many pieces are drawn at once. What two of them have in common by chance is not foreseen, so each beside the first adds up to one piece's share of all to the variance of
-    people's scores."""
-    return min(max(1, people // PEOPLE_A_BLOCK), 1 + int(_ADDED * members / PIECE))
+    people's scores. How many the ``people`` of a trait allow is a power of two: so traits that nearly as many people have can be drawn together."""
+    return min(1 << max(1, people // PEOPLE_A_BLOCK).bit_length() - 1, 1 + int(_ADDED * members / PIECE))
 
 
 def _abreast(members: int, beside: int) -> int:
@@ -56,19 +56,18 @@ def _on_a_card(people: int, records: int, cards: int) -> tuple[int, int, int]:
 
 
 def laid_out_bytes(people: int, records: int, covariates: int, columns: int, cards: int = 1) -> int:
-    """The bytes of a ``LaidOut`` on each of ``cards``, for all samplers with these people and ``covariates``. The genotypes aren't in it, which give way, nor the partners for
-    trades: the data decide how many there are."""
+    """The bytes of a ``LaidOut`` on each of ``cards``, for all samplers with these people and ``covariates``. The genotypes aren't in it, which give way."""
     whole, long, short, half, single, double = _bytes(np.int32, np.int64, np.int16, np.float16, np.float32, np.float64)
     own, width, parts = _on_a_card(people, records, cards)
     factors = 2 * max(columns, covariates) * max(own, width)
     products = half * (width * own + factors) + single * max(factors, width**2)
-    tables = short * PIECE**2 * -(-(1 + -(-records // PIECE)) // parts)
+    tables = (short * PIECE**2 + whole * PIECE**2 // WORD) * -(-(1 + -(-records // PIECE)) // parts)
     return products + 2 * (tables + records * (6 * whole + 2 * single + 2 * long + double)) + single * covariates * own
 
 
-def sampler_bytes(people: int, records: int, covariates: int, traits: int, chains: int, sets: int, numbers: int = 0, terms: int = 0, points: int = 0, cards: int = 1) -> int:
+def sampler_bytes(people: int, records: int, covariates: int, traits: int, chains: int, sets: int, numbers: int = 0, terms: int = 0, points: int = 0, lacked: int = 0, cards: int = 1) -> int:
     """The bytes of a ``CardSampler`` on each of ``cards``, beside what is laid out: so many ``chains`` of each trait, whose sums are in so many ``sets``, and the law's ``numbers``. A card has
-    the sums of its own part of the records. Yes/no traits have so many ``terms`` of each record, and their draws are summed over so many ``points``, for every chain with a law of its own."""
+    the sums of its own part of the records. So many of the traits are ``lacked`` by some of the people. Yes/no traits have so many ``terms`` of each record, and their draws are summed over so many ``points``, for every chain with a law of its own."""
     whole, single, double = _bytes(np.int32, np.float32, np.float64)
     (own, width, parts), columns, laws = _on_a_card(people, records, cards), traits * chains, len(SUMS) + numbers
     kept = min(records, PIECE * -(-(-(-records // PIECE)) // parts))
@@ -76,7 +75,7 @@ def sampler_bytes(people: int, records: int, covariates: int, traits: int, chain
     crossing = 0 if parts == 1 else 2 * double
     by_group = columns * width * (2 * double + single * (laws + points * (1 + numbers)) + crossing)
     by_person = own * (single * (columns + 3 * traits)) + double * columns * max(own // GROUP, -(-people // CHUNK)) * (3 + covariates)
-    return by_record + by_group + by_person
+    return by_record + by_group + by_person + tables_bytes(own, width, -(-width // PIECE // parts), PIECE, covariates, lacked)
 
 
 def traits_within(limit: int, traits: int, people: int, records: int, covariates: int, chains: int, sets: int, **more: int) -> int:
@@ -95,7 +94,7 @@ class Layout:
     nearly the same mix well only inside one piece, so reads should take turns between layouts whose pieces end at other members.
 
     ``pieces`` are the numbers of each group's pieces, counted along the packed records, and ``numbers`` the members of each group, piece after piece. The card of a ``share`` draws
-    the pieces ``own`` [group] of each, and has the ``correlations`` and ``partners`` of these alone. ``spans`` [group][card] are the members that each card draws. The card that
+    the pieces ``own`` [group] of each, whose cards are ``homes`` [group][piece], and has the ``correlations`` and ``links`` of these alone (``Tables``). ``spans`` [group][card] are the members that each card draws. The card that
     draws a member in pieces which begin at the first one keeps its sums: ``kept`` are this card's, in their order, and ``seats`` [group] each member's place among them, -1 where
     another one keeps it. ``strays`` [group] are the members that another one draws here, by the drawing card and the keeping one.
 
@@ -111,7 +110,7 @@ class Layout:
         order = np.concatenate(self.numbers)
         self.genotypes = copy.copy(genotypes)
         self.genotypes.arrange([np.diff(bounds)[list(numbers)] for numbers in groups], group[order], sign[order])
-        homes = [np.array(numbers) * share.count // pieces for numbers in groups]
+        homes = self.homes = [np.array(numbers) * share.count // pieces for numbers in groups]
         borders = [np.searchsorted(home, np.arange(share.count + 1)).tolist() for home in homes]
         self.own = [slice(*border[share.number : share.number + 2]) for border in borders]
         self.spans = [
@@ -127,18 +126,16 @@ class Layout:
             by_pair = {divmod(pair, share.count): slice(begin, begin + size) for pair, begin, size in zip(pairs.tolist(), begins.tolist(), sizes.tolist(), strict=True)}
             self.strays.append({(drawing, keeping): here for (drawing, keeping), here in by_pair.items() if drawing != keeping})
         self.correlations = [cupy.empty((own.stop - own.start, PIECE, PIECE), dtype=np.int16) for own in self.own]
-        for group, home, own, tables in zip(self.genotypes.groups, homes, self.own, self.correlations, strict=True):
-            for number, block in enumerate(group.blocks):
-                correlate(self.genotypes, block, PIECE, 1, share, int(home[number]), tables[number - own.start] if home[number] == share.number else None)
+        self.links = [cupy.empty((own.stop - own.start, PIECE, PIECE // WORD), dtype=np.uint32) for own in self.own]
         padded = covariates.among(covariates.count).shape[1]
         everyone = cupy.zeros((1, padded), dtype=np.float32)
         everyone[:, :people] = 1.0
         alike = People(cupy, [covariates], everyone, cupy.zeros((1, padded), dtype=np.float32), np.zeros(1, dtype=np.int64), share)
-        starts = [group.starts[own.start : own.stop + 1] for group, own in zip(self.genotypes.groups, self.own, strict=True)]
-        for here, tables, (_here, found, regressions) in zip(starts, self.correlations, self.genotypes.squares(alike), strict=True):
-            _take_covariates_out(cupy, here, tables, found[:, 0], regressions[:, 0], alike.grams[0])
+        tables = Tables(self.genotypes, alike, PIECE)
+        for group, home, own, correlations, links in zip(self.genotypes.groups, homes, self.own, self.correlations, self.links, strict=True):
+            self.genotypes.open_group(group)
+            tables.make(group, own, home, [0], correlations[None], links[None])
         self.members = [cupy.asarray(numbers, dtype=np.int32) for numbers in self.numbers]
-        self.partners = [_partners(cupy, here, tables) for here, tables in zip(starts, self.correlations, strict=True)]
 
 
 def two_layouts(
@@ -152,11 +149,11 @@ def two_layouts(
 
 
 class LaidOut:
-    """A fit's members in pieces for samplers of so many ``columns``, on every card of its source: ``on_card`` has for each of ``shares.cards`` its ``covariates``, given as
+    """A fit's members in pieces for samplers of so many ``columns`` and traits that ``counted`` people have at least, on every card of its source: ``on_card`` has for each of ``shares.cards`` its ``covariates``, given as
     [person][covariate], and two layouts, the second one's borders in the middle of the first one's pieces. ``group`` and ``sign`` are as in ``Layout``."""
 
-    def __init__(self, cupy: Any, held: HeldRecords, group: np.ndarray, sign: np.ndarray, covariates: np.ndarray, columns: int) -> None:
-        self.shares, broker, beside = Shares(cupy, held.devices, held.codes.people), current_broker(), drawn_at_once(group.size, held.codes.people)
+    def __init__(self, cupy: Any, held: HeldRecords, group: np.ndarray, sign: np.ndarray, covariates: np.ndarray, columns: int, counted: int) -> None:
+        self.shares, broker, beside = Shares(cupy, held.devices, held.codes.people), current_broker(), drawn_at_once(group.size, counted)
 
         def lay(share: Share) -> tuple[Covariates, list[Layout]]:
             packed = held.packed
@@ -177,28 +174,18 @@ class LaidOut:
         return whole
 
 
-def _take_covariates_out(cupy: Any, starts: Sequence[int], tables: Any, squares: Any, regressions: Any, gram: np.ndarray) -> None:
-    """The raw correlations in ``tables`` become those of what the covariates leave of the records: their ``squares``, their ``regressions`` on the covariates and
-    the covariates' own products ``gram`` say what goes. A record of which nothing is left has none."""
-    values, vectors = np.linalg.eigh(gram)
-    explained = regressions.astype(np.float64) @ cupy.asarray(vectors * np.sqrt(np.maximum(values, 0.0)))
-    whole = cupy.sqrt(squares + cupy.sum(explained**2, axis=1))
-    per_left = cupy.where(squares > 0.0, 1.0 / cupy.sqrt(cupy.where(squares > 0.0, squares, 1.0)), 0.0)
-    for table, start, stop in zip(tables, starts[:-1], starts[1:], strict=True):
-        here, own = slice(start, stop), table[: stop - start, : stop - start]
-        left = own * whole[here, None] * whole[here] * _UNIT - explained[here] @ explained[here].T
-        own[...] = cupy.rint(cupy.clip(left * per_left[here, None] * per_left[here], -1.0, 1.0) / _UNIT).astype(np.int16)
-
-
-def _partners(cupy: Any, starts: Sequence[int], tables: Any) -> tuple[Any, Any]:
-    """Where the partners for a trade of each record of the ``tables`` begin [record of the group + 1], and all of them, as places in their piece."""
-    counts, partners = [cupy.zeros(starts[0] + 1, dtype=np.int64)], [cupy.empty(0, dtype=np.int16)]
-    for table, count in zip(tables, np.diff(starts).tolist(), strict=True):
-        near = cupy.abs(table[:count, :count].astype(np.int32)) > int(LINKED / _UNIT)
-        cupy.fill_diagonal(near, False)
-        counts.append(near.sum(axis=1))
-        partners.append(cupy.nonzero(near)[1].astype(np.int16))
-    return cupy.cumsum(cupy.concatenate(counts)).astype(np.int32), cupy.concatenate(partners)
+def _traits_lacked(cupy: Any, state: People) -> tuple[list[int], np.ndarray]:
+    """The first trait of each set of people that isn't everybody, where all who count weigh the same, and which of these sets each trait goes by [trait], -1 for none. A yes/no trait's people have
+    weights between 0 and 1, and it goes by everybody's tables."""
+    weights, share = state.weights, state.share
+    both, between = to_host(share.total(weights @ weights.T)), to_host(share.total(cupy.count_nonzero(weights * (1.0 - weights), axis=1)))
+    count, first, places = np.diagonal(both), [], np.full(len(both), -1)
+    for trait in np.flatnonzero((between == 0) & (count < share.everybody)):
+        same = [number for number, other in enumerate(first) if count[trait] == count[other] == both[trait, other]]
+        places[trait] = same[0] if same else len(first)
+        if not same:
+            first.append(int(trait))
+    return first, places
 
 
 def squares(cupy: Any, layout: Layout, people: People) -> Any:
@@ -301,6 +288,8 @@ class CardSampler:
         self.kept, self._visits = layouts[0].kept, [np.zeros((len(layout.members), self._chains.size), dtype=np.int64) for layout in layouts]
         """How often each of a set's chains has added the laws of a layout's group, on whichever card."""
         self._cupy, self._before, self._passes, self._numbers, self._seed, self.reads = cupy, before, passes, numbers, seed, np.zeros(effect.shape[1], dtype=np.int64)
+        lacked, self._table_of = _traits_lacked(cupy, state)
+        self._tables = Tables(layouts[0].genotypes, state.only(cupy, lacked), PIECE) if lacked else None
         longest = effect.shape[1] * max(members.size for layout in layouts for members in layout.members)
         self._products, self._steps, self._laws = cupy.empty(longest), cupy.empty(longest), cupy.empty((len(SUMS) + numbers) * longest, dtype=np.float32)
 
@@ -422,6 +411,20 @@ class CardSampler:
             laws, layout.seats[number], self._sets, sums, np.int64(self.kept.size), np.int32(members), np.int32(self.sizes.size), np.int32(self._chains.size),
         ))
 
+    def _tables_of(self, layout: Layout, number: int, moving: np.ndarray) -> tuple[Any, Any]:
+        """Where the correlations and the links are that each trait goes by [trait], in a group that is open: everybody's, or made now for one that some people lack and whose chains move."""
+        cupy, own = self._cupy, layout.own[number]
+        places = np.array([[held.data.ptr] * self._table_of.size for held in (layout.correlations[number], layout.links[number])], dtype=np.uint64)
+        asked = np.unique(self._table_of[self._owner[moving]])
+        if (asked := asked[asked >= 0]).size:
+            made = tuple(cupy.empty((asked.size, own.stop - own.start, PIECE, wide), dtype=kind) for wide, kind in ((PIECE, np.int16), (PIECE // WORD, np.uint32)))
+            self._tables.make(layout.genotypes.groups[number], own, layout.homes[number], asked.tolist(), *made)
+            which = np.searchsorted(asked, self._table_of)
+            for trait in np.flatnonzero(np.isin(self._table_of, asked)):
+                places[:, trait] = [held[which[trait]].data.ptr for held in made]
+        # What was made is given back here, but on the card it is written over by later work alone.
+        return tuple(cupy.asarray(places))
+
     def read(
         self, noise: np.ndarray, part: Sequence[int] | None = None, gather: Callable[[Layout, int, Any], None] | None = None, moves: np.ndarray | None = None,
     ) -> None:
@@ -455,6 +458,7 @@ class CardSampler:
             products, steps = (held[: columns * members.size].reshape(columns, members.size) for held in (self._products, self._steps))
             drawn = self._laws[: laws * columns * members.size].reshape(laws, columns, members.size)
             genotypes.open_group(group)
+            tables, links = self._tables_of(layout, number, moving)
             genotypes.back(group, state, products, spans=spans)
             if state.share.count > 1:
                 drawn[...] = 0.0
@@ -466,8 +470,8 @@ class CardSampler:
                         np.int32(here.size), np.int32(told.laws), np.int32(prior.density.shape[0]), np.int32(prior.density.shape[1]),
                     ))
                 self._launch("draw", points[0])((columns, own.stop - own.start), (_THREADS,), (
-                    products, layout.correlations[number], group.places[own.start :], members, prior.squares, prior.log_scale, prior.classes, prior.density, prior.node_exp, noises,
-                    sizes, state.owner, self._names, *more, *points[1], np.int32(here.size), *layout.partners[number], self.effect, steps, drawn, count, np.int32(columns),
+                    products, tables, group.places[own.start :], members, prior.squares, prior.log_scale, prior.classes, prior.density, prior.node_exp, noises,
+                    sizes, state.owner, self._names, *more, *points[1], np.int32(here.size), links, self.effect, steps, drawn, count, np.int32(columns),
                     np.int32(prior.density.shape[0]), np.int32(prior.density.shape[1]), np.int32(self._before), np.int32(self._passes), first_pass, np.uint64(self._seed),
                 ))
             if strays := layout.strays[number]:

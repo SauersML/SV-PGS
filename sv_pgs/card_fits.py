@@ -22,7 +22,7 @@ from sv_pgs import effect_law
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.card_genotypes import People
 from sv_pgs.card_law import NUMBERS, CardLaws
-from sv_pgs.card_sampler import CardSampler, LaidOut, Own, Prior
+from sv_pgs.card_sampler import CardSampler, LaidOut, Own, Prior, drawn_at_once
 from sv_pgs.card_shares import Share
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
@@ -58,12 +58,15 @@ class _Asked(NamedTuple):
     seed: int
 
     def beside(self, other: _Asked) -> bool:
-        """Whether one sampler can have both: the same members and covariates, as many columns, and all else but the trait."""
+        """Whether one sampler can have both: the same members and covariates, as many columns, and all else but the trait. Its people may be others, if as many pieces are drawn at once."""
         def told(own: _Asked) -> tuple[Any, ...]:
             main = own.trait.main
             return main.ties.group, main.sign, to_host(main.gaussian.covariates)
 
-        alike = self[3:] == other[3:] and self.columns.shape == other.columns.shape
+        def at_once(own: _Asked) -> int:
+            return drawn_at_once(len(own.base), int(own.trait.main.training_counts[0]))
+
+        alike = self[3:] == other[3:] and self.columns.shape == other.columns.shape and at_once(self) == at_once(other)
         return alike and all(map(_equal, told(self), told(other)))
 
 
@@ -108,7 +111,8 @@ class _Shared:
         main, count, each, self._count = first.trait.main, first.count, first.chains, first.count
         covariates = np.asarray(to_host(main.gaussian.covariates), dtype=np.float64)
         self._cupy, self._asked = cupy, asked
-        self.laid = LaidOut(cupy, source.held_records(), main.ties.group, main.sign, covariates, len(asked) * max(count * each, CHAINS))
+        counted = min(int(one.trait.main.training_counts[0]) for one in asked)
+        self.laid = LaidOut(cupy, source.held_records(), main.ties.group, main.sign, covariates, len(asked) * max(count * each, CHAINS), counted)
         self._law, chain = np.divmod(np.arange(len(asked) * count * each), each)
         self._learning: list[_Laws | None] = [None] * len(asked)
         self._sampling: list[_Laws | None] = [None] * len(asked)
@@ -405,8 +409,8 @@ class CardStarts(_Fit):
     """``law_learning.Starts`` of a measured trait whose genotypes are on cards. Its stretches are the pieces of the cards' first layout, and only that one is read."""
 
     def __init__(self, trait: Any, columns: F64Array, base: F64Array, count: int, chains: int, passes: int, before: int, seed: int) -> None:
-        if trait.labels is not None or not trait.counted.all():
-            raise ValueError("a law is learned on cards for measured traits that all people of their group have")
+        if trait.labels is not None:
+            raise ValueError("a law is learned on cards for measured traits")
         source = trait.main.gaussian.source
         super().__init__(source, *source.together(_seated, _Asked(trait, columns, base, count, chains, passes, before, seed), last=True))
         self.trait, self.count, self._columns, self._base, self._laws = trait, count, columns, base, _Laws()

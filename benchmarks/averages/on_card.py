@@ -35,7 +35,7 @@ from benchmarks.card_sweeps import clocked
 from benchmarks.compare_commits import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, codes_of
-from sv_pgs import card_sampler, effect_law
+from sv_pgs import card_sampler, card_tables, effect_law
 from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_log_odds import LogOdds
 from sv_pgs.card_sampler import CardSampler, Prior, likelihoods, squares, two_layouts
@@ -189,7 +189,7 @@ def main() -> None:
             chained.sampler.restart()
             for _read in range(reads):
                 number, here, spent = number + 1, time.perf_counter(), defaultdict(float)
-                before = clocked(cupy, spent, card_sampler) if number == 2 else []  # the second read waits for every launch, to tell where its seconds go
+                before = clocked(cupy, spent, card_sampler, card_tables) if number == 2 else []  # the second read waits for every launch, to tell where its seconds go
                 chained.read()
                 for module, name, value in before:
                     setattr(module, name, value)
