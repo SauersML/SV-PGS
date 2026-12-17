@@ -43,3 +43,39 @@ published, start wide	0.05	all	10000	all	all	seconds	products of all records, 60
 published, start wide	0.05	all	10000	all	all	peak_gb	products of all records, 60 rounds	8	1.1	0		36.7		0		fda3bdd7
 published, start wide	0.05	all	10000	all	all	r2	genotypes, 60 rounds - products of all records, 60 rounds	8	0.000335	0.001485				0		fda3bdd7
 published, start wide	0.05	all	10000	all	all	r2	genotypes, 65 rounds of an eighth - products of all records, 60 rounds	8	0.0078975	0.0065043				0		fda3bdd7
+measured, start few	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth	1	0.7034			69.3		0		f08f85f6
+measured, start few	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth	1	69.3			69.3		0		f08f85f6
+measured, start few	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth	1	3.2			69.3		0		f08f85f6
+measured, start few	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth, means of the last 32	1	0.70018			69.3		0		f08f85f6
+measured, start few	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth, means of the last 32	1	69.3			69.3		0		f08f85f6
+measured, start few	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth, means of the last 32	1	3.2			69.3		0		f08f85f6
+measured, start few	0.05	all	100000	all	all	r2	genotypes, under the true law	1	0.70228					0		f08f85f6
+measured, start few	0.05	all	100000	all	all	seconds	genotypes, under the true law	0						1	1 the same chains as in the row with the learned law	
+measured, start few	0.05	all	100000	all	all	peak_gb	genotypes, under the true law	1	3.2					0		f08f85f6
+measured, start wide	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth	1	0.68851			69.3		0		f08f85f6
+measured, start wide	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth	1	69.3			69.3		0		f08f85f6
+measured, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth	1	3.2			69.3		0		f08f85f6
+measured, start wide	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth, means of the last 32	1	0.67581			69.3		0		f08f85f6
+measured, start wide	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth, means of the last 32	1	69.3			69.3		0		f08f85f6
+measured, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth, means of the last 32	1	3.2			69.3		0		f08f85f6
+measured, start wide	0.05	all	100000	all	all	r2	genotypes, under the true law	1	0.70486					0		f08f85f6
+measured, start wide	0.05	all	100000	all	all	seconds	genotypes, under the true law	0						1	1 the same chains as in the row with the learned law	
+measured, start wide	0.05	all	100000	all	all	peak_gb	genotypes, under the true law	1	3.2					0		f08f85f6
+published, start few	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth	1	0.92534			67.7		0		f08f85f6
+published, start few	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth	1	67.7			67.7		0		f08f85f6
+published, start few	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth	1	3.4			67.7		0		f08f85f6
+published, start few	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth, means of the last 32	1	0.92244			67.7		0		f08f85f6
+published, start few	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth, means of the last 32	1	67.7			67.7		0		f08f85f6
+published, start few	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth, means of the last 32	1	3.4			67.7		0		f08f85f6
+published, start few	0.05	all	100000	all	all	r2	genotypes, under the true law	1	0.92497					0		f08f85f6
+published, start few	0.05	all	100000	all	all	seconds	genotypes, under the true law	0						1	1 the same chains as in the row with the learned law	
+published, start few	0.05	all	100000	all	all	peak_gb	genotypes, under the true law	1	3.4					0		f08f85f6
+published, start wide	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth	1	0.92254			67.7		0		f08f85f6
+published, start wide	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth	1	67.7			67.7		0		f08f85f6
+published, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth	1	3.4			67.7		0		f08f85f6
+published, start wide	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth, means of the last 32	1	0.91579			67.7		0		f08f85f6
+published, start wide	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth, means of the last 32	1	67.7			67.7		0		f08f85f6
+published, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth, means of the last 32	1	3.4			67.7		0		f08f85f6
+published, start wide	0.05	all	100000	all	all	r2	genotypes, under the true law	1	0.92515					0		f08f85f6
+published, start wide	0.05	all	100000	all	all	seconds	genotypes, under the true law	0						1	1 the same chains as in the row with the learned law	
+published, start wide	0.05	all	100000	all	all	peak_gb	genotypes, under the true law	1	3.4					0		f08f85f6
