@@ -556,6 +556,25 @@ def test_the_evidence_of_a_classs_effects_is_the_integral_over_its_share_and_var
         assert log_evidence(members, effects, squares) == pytest.approx(np.log(over_share * over_variance), abs=2e-3)
 
 
+def test_a_class_leans_on_the_others_as_the_integral_over_the_width_says():
+    """The means that ``lean`` draws, against sums over a grid of the class's two numbers, the others' known so well that they stand still."""
+    from benchmarks.prior_study.own_class import WIDTHS, lean
+
+    counted = np.array([[4e6, 4e4, 4e4], [40.0, 6.0, 30.0]])
+    odds, size = np.log(0.01 / 0.99), 0.0
+    grid_odds, grid_size = np.meshgrid(np.linspace(-14.0, 6.0, 801), np.linspace(-9.0, 12.0, 841), indexing="ij")
+    likelihood = 6.0 * grid_odds - 40.0 * np.logaddexp(0.0, grid_odds) - 3.0 * grid_size - 15.0 * np.exp(-grid_size)
+    apart = np.square(grid_odds - odds) + np.square(grid_size - size)
+    weight = sum(np.exp(likelihood - likelihood.max() - 0.5 * apart / width**2) / width**2 for width in WIDTHS)
+    expected = [np.sum(weight * grid_odds) / weight.sum(), np.sum(weight * grid_size) / weight.sum()]
+    place, width, drawn = np.array([[odds, size], [odds, size]]), 1.0, []
+    for step in range(60_000):
+        width = lean(place, counted, width)
+        if step >= 1_000:
+            drawn.append(place[1].copy())
+    np.testing.assert_allclose(np.mean(drawn, axis=0), expected, atol=0.05)
+
+
 def test_the_evidence_decides_whether_a_class_has_a_prior_of_its_own():
     from benchmarks.prior_study.ceiling import linked
     from benchmarks.prior_study.own_class import EITHER, learned_mean
@@ -574,7 +593,7 @@ def test_a_class_of_svs_is_drawn_learned_and_scored(small_cohort, tmp_path, monk
     monkeypatch.setattr(sys, "argv", ["own_class", "--cohort", str(small_cohort), *options])
     own_class.main()
     rows = [json.loads(line) for line in (tmp_path / "rows.jsonl").read_text().splitlines()]
-    assert len(rows) == 2 * 2 * 3 * 4 and all(-0.05 <= row["r2"] <= 1.0 for row in rows)
+    assert len(rows) == 2 * 2 * 3 * 5 and all(-0.05 <= row["r2"] <= 1.0 for row in rows)
     mean = {method: np.mean([row["r2"] for row in rows if row["method"] == method]) for method in ("best", *own_class.RULES)}
     assert mean["best"] > 0.2 and all(mean[method] > 0.5 * mean["best"] for method in own_class.RULES)
     table = dict(np.load(small_cohort / "study_table.npz"))

@@ -1,12 +1,14 @@
 """When does a class of variants gain from a prior of its own? Exact learning, so that nothing else is in the comparison.
 
 A class of ``--sizes`` structural variants, drawn from the region's, differs from the other records as ``KINDS`` say. Three ways to
-learn the prior see the same trait. All know how the variance falls with the frequency, and each class's effects are zero or normal:
+learn the prior see the same trait, and a fourth. All know how the variance falls with the frequency, and each class's effects are zero or normal:
 
 - ``together``: one share of records with an effect, and one variance per allele, for all records.
 - ``own``: a share and a variance for the class and for the others.
 - ``either``: in every sweep the evidence of the effects at hand decides between the two, which were as likely before. Its
   score is so the average over both, weighted by what the data say.
+- ``leaning``: the class has a share and a variance, but its log odds of an effect and its log variance are normal around the
+  others', with a standard deviation that is learned too: one of ``WIDTHS``, each as likely before.
 
 ``best`` is told the prior the effects were drawn with.
 
@@ -45,8 +47,13 @@ from benchmarks.prior_study.traits import ALPHA, STUDY_SEED
 
 KINDS = {"alike": (0.01, 1.0), "between": (0.03, 3.0), "apart": (0.1, 10.0)}
 """The share of the class with an effect, and the variance of one relative to another record's. Of the others 1% have one."""
-TOGETHER, OWN, EITHER = 0, 1, 2
-RULES = {"together": TOGETHER, "own": OWN, "either": EITHER}
+TOGETHER, OWN, EITHER, LEANING = 0, 1, 2, 3
+RULES = {"together": TOGETHER, "own": OWN, "either": EITHER, "leaning": LEANING}
+WIDTHS = np.array([0.1, 0.3, 1.0, 3.0])
+"""How far a class may be from the others, in log odds and in log variance: at the first it is as good as one with them, and at the
+last a share or a variance 20 times theirs is nothing unusual."""
+STEPS = 10
+"""How often ``lean`` moves every number in a sweep. It needs only the classes' sums, so this costs nothing beside the sweep."""
 
 
 @numba.njit(cache=True, nogil=True)
@@ -58,13 +65,58 @@ def log_evidence(members: float, effects: float, squares: float) -> float:
 
 
 @numba.njit(cache=True, nogil=True)
+def log_density(place, counted, width) -> float:
+    """Of the others' log odds and log variance ``place[0]`` and the class's ``place[1]``, given the effects' sums ``counted``: with the
+    others' own prior (``log_evidence``), and the class's normal around them."""
+    total = 0.0
+    for g in range(2):
+        odds, size = place[g, 0], place[g, 1]
+        members, effects, squares = counted[g, 0], counted[g, 1], counted[g, 2]
+        total += effects * odds - members * np.logaddexp(0.0, odds) - 0.5 * effects * size - 0.5 * squares * np.exp(-size)
+    odds, size = place[0, 0], place[0, 1]
+    total += odds - 2.0 * np.logaddexp(0.0, odds) - size - np.exp(-size)
+    return total - 0.5 * ((place[1, 0] - odds) ** 2 + (place[1, 1] - size) ** 2) / width**2 - 2.0 * np.log(width)
+
+
+@numba.njit(cache=True, nogil=True)
+def lean(place, counted, width) -> float:
+    """Moves ``place`` in place, by random steps that keep its law given the effects, and returns the next width."""
+    for _step in range(STEPS):
+        now = log_density(place, counted, width)
+        for g in range(3):  # the others, the class, and both together
+            for part in range(2):
+                reach = 2.4 / np.sqrt((counted[g, 1] if g < 2 else counted[0, 1] + counted[1, 1]) + (1.0 if g != 1 else 1.0 + 1.0 / width**2))
+                step = reach * np.random.standard_normal()
+                others, own = place[0, part], place[1, part]
+                if g != 1:
+                    place[0, part] += step
+                if g != 0:
+                    place[1, part] += step
+                then = log_density(place, counted, width)
+                if np.log(np.random.random()) < then - now:
+                    now = then
+                else:
+                    place[0, part], place[1, part] = others, own
+        apart = np.sum((place[1] - place[0]) ** 2)
+        weight = np.exp(-0.5 * apart / WIDTHS**2 + 0.5 * apart / WIDTHS[-1] ** 2) / WIDTHS**2
+        target, chosen = np.random.random() * weight.sum(), 0
+        while chosen < WIDTHS.size - 1 and target >= weight[chosen]:
+            target -= weight[chosen]
+            chosen += 1
+        width = WIDTHS[chosen]
+    return width
+
+
+@numba.njit(cache=True, nogil=True)
 def learned_mean(gram, score, noise, level, group, rule, starts, partners, burn, sweeps, seed):
-    """The effects' posterior mean, the mean share and log variance of the two classes, and how often they had one prior."""
+    """The effects' posterior mean, the mean share and log variance of the two classes, and how often they had one prior. For
+    ``LEANING`` that is how often the class was held at the smallest width."""
     np.random.seed(seed)
     records = score.size
     beta, field, mean, present = np.zeros(records), score.copy(), np.zeros(records), np.zeros(records)
     conditional, offset, causal, variance = np.zeros(records), np.full(records, -np.inf), np.full(records, CAUSAL), level.copy()
     counted, learned, shared = np.zeros((2, 3)), np.zeros((2, 2)), 0
+    place, width = np.array([[np.log(CAUSAL / (1.0 - CAUSAL)), 0.0], [np.log(CAUSAL / (1.0 - CAUSAL)), 0.0]]), 1.0
     conditional_terms(gram, noise, causal, variance, conditional, offset)
     room = int(np.diff(starts).max())
     here, there = np.empty(room), np.empty(room)
@@ -82,8 +134,13 @@ def learned_mean(gram, score, noise, level, group, rule, starts, partners, burn,
             whole = counted[0] + counted[1]
             apart = log_evidence(counted[0, 0], counted[0, 1], counted[0, 2]) + log_evidence(counted[1, 0], counted[1, 1], counted[1, 2]) - log_evidence(whole[0], whole[1], whole[2])
             one = np.random.random() * (1.0 + np.exp(min(apart, 700.0))) < 1.0
+        if rule == LEANING:
+            width = lean(place, counted, width)
+            one = width == WIDTHS[0]
         for g in range(2):
-            if g == 0 or not one:
+            if rule == LEANING:
+                share, size = min(1.0 / (1.0 + np.exp(-place[g, 0])), 1.0 - 1e-12), np.exp(place[g, 1])
+            elif g == 0 or not one:
                 seen = counted[0] + counted[1] if one else counted[g].copy()
                 share = min(max(np.random.beta(1.0 + seen[1], 1.0 + seen[0] - seen[1]), 1e-12), 1.0 - 1e-12)
                 size = (2.0 + seen[2]) / np.random.chisquare(2.0 + seen[1])

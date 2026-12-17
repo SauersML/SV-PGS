@@ -61,11 +61,32 @@ If `own` - `together` is above .03 by more than two standard errors, the gain of
 16 traits of `sv_1` (heritability .05, seeds 0 to 15) are also fitted by the package, with and without a class of the SVs' own (`prior_sv_class`).
 There SVs are like the other records, as in `alike` with 176 variants, so the same is expected: `own` - `together` -.002 (-.006 to .001), `either` - `together` 0 (-.001 to .001).
 
+## Leaning by degrees
+
+*Added after the first 12 seeds at heritability .005 were in, and before any at .05.* There `own` cost .012 to .024 in r2 where the class is like the others, more than expected.
+`either` cost nothing, but had only half of what `own` gains at 176 variants that are `apart`. Between one prior and two there is nothing in it.
+
+`leaning` has that: the class's log odds of an effect and its log variance are normal around the others', with a standard deviation of .1, .3, 1 or 3 that is learned as well.
+The package's densities lean on a shared one in the same spirit, with a learned weight on the difference.
+Because `leaning` was thought of with those results in view, it is judged on the fresh seeds 12 to 23, where all five run. Expected for `leaning` - `together`:
+
+| Class | Its size | .05 | .005 |
+|---|---|---|---|
+| apart | 176 | 0.06 (0.04 to 0.08) | 0.07 (0.03 to 0.11) |
+| apart | 44 | 0.03 (0.01 to 0.06) | 0.05 (0.01 to 0.1) |
+| apart | 11 | 0.008 (-0.002 to 0.025) | 0.02 (0 to 0.05) |
+| between | 176 | 0.008 (0 to 0.02) | 0.002 (-0.005 to 0.01) |
+| between | 44 | 0.001 (-0.002 to 0.008) | -0.002 (-0.01 to 0.005) |
+| between | 11 | 0 (-0.002 to 0.003) | -0.002 (-0.006 to 0.002) |
+| alike | 176 | 0 (-0.002 to 0.001) | -0.003 (-0.01 to 0.001) |
+| alike | 44 | 0 (-0.002 to 0.001) | -0.003 (-0.01 to 0.001) |
+| alike | 11 | 0 (-0.002 to 0.001) | -0.003 (-0.01 to 0.001) |
+
 ## How it will be read
 
 1. **`own` costs too much** where it is below `together` by more than .003 on average and by more than two standard errors.
 2. **A class is large enough** from the smallest size at which `own` is above `together` by more than two standard errors in `apart`.
-3. **`either` is the better default** if it is nowhere below `together` by more than .003 and has at least four fifths of what `own` brings at 176 variants that are `apart`.
+3. **`either`, or `leaning`, is the better default** if it is nowhere below `together` by more than .003 and has at least four fifths of what `own` brings at 176 variants that are `apart`.
 4. Traits whose two chains differ by .005 or more in r2 stay in, and the table is given again without them.
 
 ## What it can't show
