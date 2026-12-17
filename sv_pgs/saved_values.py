@@ -12,6 +12,8 @@ from typing import Any
 
 import numpy as np
 
+from sv_pgs.shared_arrays import shared
+
 FORM, ARRAYS = "form.json", "arrays.bin"
 _PACKAGE = "sv_pgs."
 _COLLECTIONS = {kind.__name__: kind for kind in (tuple, list, set, frozenset)}
@@ -96,12 +98,18 @@ def write(folder: Path, value: Any) -> None:
 
 def read(folder: Path, in_memory: bool = False) -> Any:
     """The value that ``write`` put in ``folder``. Unless they shall be ``in_memory``, its arrays stay in their file and are read where they are looked at, so
-    it takes no memory that another fit couldn't have. It is one map, since every map keeps a file open."""
-    arrays = np.memmap(folder / ARRAYS, mode="r") if (folder / ARRAYS).stat().st_size else np.empty(0, dtype=np.uint8)
+    it takes no memory that another fit couldn't have. In memory, another process can map them (``shared_arrays``). It is one map, since every map keeps a
+    file open."""
+    size = (folder / ARRAYS).stat().st_size
+    if in_memory:
+        arrays = shared((size,), np.uint8)
+        with open(folder / ARRAYS, "rb") as file:
+            file.readinto(arrays)
+    else:
+        arrays = np.memmap(folder / ARRAYS, mode="r") if size else np.empty(0, dtype=np.uint8)
 
     def array(place: list[Any]) -> np.ndarray:
         start, kind, order, *shape = place
-        found = np.ndarray(shape, dtype=kind, buffer=arrays, offset=start, order=order)
-        return found.copy(order="K") if in_memory else found
+        return np.ndarray(shape, dtype=kind, buffer=arrays, offset=start, order=order)
 
     return decode(json.loads((folder / FORM).read_text(encoding="utf-8")), array)

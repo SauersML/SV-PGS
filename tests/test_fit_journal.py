@@ -18,6 +18,7 @@ from sv_pgs.fit_journal import Gone, Journal, OtherCourse, carried, keeping, kep
 from sv_pgs.full_data_fit import _Component, fit_empirical_bayes
 from sv_pgs.own_process import OwnProcess
 from sv_pgs.saved_values import encode
+from sv_pgs.shared_arrays import place_of
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.units import Unit
 from tests.stores import DRAWS, trait_problem
@@ -191,7 +192,7 @@ def test_what_nothing_held_is_gone(tmp_path: Path) -> None:
     def course() -> Any:
         with keeping(tmp_path, FACTS):
             kept(lambda: _large(np.ones(2)))
-            large = kept(lambda: _large(np.zeros(2)))
+            large = kept(lambda: _large(np.arange(1_000.0)))
             once("answer", lambda: 1)
             if stopping:
                 fit_journal._CURRENT.get().save()
@@ -203,7 +204,8 @@ def test_what_nothing_held_is_gone(tmp_path: Path) -> None:
     with keeping(tmp_path, FACTS):
         first, second = kept(lambda: None), kept(lambda: None)
         assert isinstance(first, Gone) and first.image.size == 0
-        np.testing.assert_array_equal(second.image, np.zeros(2))
+        np.testing.assert_array_equal(second.image, np.arange(1_000.0))
+        assert place_of(second.image) is not None  # a search in another process has it without a copy
 
 
 def test_a_newer_save_that_did_not_come_back_whole_is_passed_over_and_goes(tmp_path: Path) -> None:
