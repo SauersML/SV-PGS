@@ -154,10 +154,15 @@ def update(change) -> dict:
             return ledger
 
 
+def jobs() -> list:
+    """Every job that Batch lists."""
+    return json.loads(gcloud("batch", "jobs", "list", *_in_region(), "--format=json") or "[]")
+
+
 def bring_up_to_date(ledger: dict) -> None:
     """Every job Batch lists that the ledger lacks entered at the most it can cost, and every ended one at what it cost.
     A job that had ended before the ledger was opened is in ``before_usd``."""
-    for job in json.loads(gcloud("batch", "jobs", "list", *_in_region(), "--format=json") or "[]"):
+    for job in jobs():
         name, ended = job["name"].rsplit("/", 1)[-1], job.get("status", {}).get("state") in ENDED
         if name not in ledger["jobs"]:
             if ended and spend.moment(job["createTime"]).timestamp() < ledger["opened_at"]:

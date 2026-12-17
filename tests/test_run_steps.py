@@ -34,6 +34,8 @@ def _submit(environment: dict, answer=None, **changes) -> tuple:
     done = study_budget._submit({**environment, "THROUGH": "report"}, None if answer is None else [answer], **changes)
     submitted = (root / "submitted.jsonl").exists() and (root / "submitted.jsonl").read_text() != before
     assert submitted == (done.returncode == 0), done.stderr
+    if submitted:
+        study_budget._end(root, f"svpgs-study-{ {**environment, **changes}['BUDGET_SLOT'] }", "FAILED")  # so that the run's next job may start
     return submitted, done.stdout + done.stderr
 
 

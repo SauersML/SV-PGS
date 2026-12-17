@@ -91,6 +91,7 @@ def _submitted(environment: dict, **changes: str) -> tuple[dict, str]:
     ran = _submit(environment, **changes)
     assert ran.returncode == 0, ran.stderr
     root, slot = Path(environment["FAKE_CLOUD"]), {**environment, **changes}["BUDGET_SLOT"]
+    _end(root, f"svpgs-study-{slot}", "FAILED")  # so that the run's next job may start
     script = stored(root, f"gs://workspace/svpgs/study/launcher/{slot}/run_step.sh").read_text()
     return json.loads((root / "submitted.jsonl").read_text().splitlines()[-1]), script
 
@@ -220,8 +221,8 @@ def test_a_failed_submission_gives_its_dollars_back_unless_batch_has_the_job(tmp
     _refused(environment, "Batch may have it: its reservation stays", FAKE_SUBMIT="unanswered")
     assert set(_ledger(tmp_path)["jobs"]) == {"svpgs-study-pilot"}
     # The login fails while Batch is asked for the job: that is no answer, though its error names a 404.
-    _refused(environment, "Batch may have it: its reservation stays", BUDGET_SLOT="train-1", FAKE_SUBMIT="unanswered", FAKE_NO_LOGIN="jobs describe")
-    assert set(_ledger(tmp_path)["jobs"]) == {"svpgs-study-pilot", "svpgs-study-train-1"}
+    _refused(environment, "Batch may have it: its reservation stays", RUN_ID="other", FAKE_SUBMIT="unanswered", FAKE_NO_LOGIN="jobs describe")
+    assert set(_ledger(tmp_path)["jobs"]) == {"svpgs-study-pilot", "svpgs-other-pilot"}
 
 
 def test_no_script_starts_a_job_past_the_ledger():
@@ -343,6 +344,33 @@ def test_the_study_s_cap_covers_both_jobs_of_a_run(tmp_path):
         else:
             _refused(environment, "more than is left", **second)
         assert sorted(_ledger(cloud)["jobs"]) == [f"svpgs-study-train-{number}" for number in range(1, 3 if fits else 2)]
+
+
+def test_a_run_s_second_job_starts_only_beside_the_other_arm_s_or_other_chromosomes_of_the_same_source(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "THROUGH": "report"}
+
+    def started(job="fit", **changes) -> bool:
+        ran = _submit(environment, job=job, **changes)
+        assert ran.returncode == 0 or "has not ended: wait for it or delete it first" in ran.stderr, ran.stderr
+        return ran.returncode == 0
+
+    assert started(FIT_ARMS="snv_indel", BUDGET_SLOT="train-1")
+    assert not started(BUDGET_SLOT="train-2") and not started(FIT_ARMS="snv_indel", BUDGET_SLOT="train-2")
+    assert not started(FIT_ARMS="with_sv", STAGED_SOURCE="_rounds/r7", BUDGET_SLOT="train-2")
+    assert not started("store", THROUGH="store", STORE_SHARDS="3", BUDGET_SLOT="train-2")
+    assert started(RUN_ID="other") and started(FIT_ARMS="with_sv", BUDGET_SLOT="train-2")
+    _end(tmp_path, "svpgs-study-train-1", "FAILED")
+    assert not started(BUDGET_SLOT="train-3") and started(FIT_ARMS="snv_indel", BUDGET_SLOT="train-3")
+    for name in ("svpgs-study-train-2", "svpgs-study-train-3"):
+        _end(tmp_path, name, "SUCCEEDED")
+    assert started("store", THROUGH="store", TASK_COUNT="2", BUDGET_SLOT="store-1")
+    assert not started("store", THROUGH="store", STORE_SHARDS="1", BUDGET_SLOT="store-2") and started("store", THROUGH="store", STORE_SHARDS="2 3", BUDGET_SLOT="store-2")
+    # A job whose script does not say what it makes, such as one of an older launcher.
+    for name in ("svpgs-study-store-1", "svpgs-study-store-2"):
+        _end(tmp_path, name, "SUCCEEDED")
+    assert started(FIT_ARMS="snv_indel", BUDGET_SLOT="train-4")
+    put(tmp_path, "gs://workspace/svpgs/study/launcher/train-4/run_step.sh", "#!/bin/bash\nfor arm in snv_indel; do\n")
+    assert not started(FIT_ARMS="with_sv", BUDGET_SLOT="train-5")
 
 
 def test_an_after_script_is_one_of_the_source_tree(tmp_path):

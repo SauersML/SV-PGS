@@ -57,7 +57,7 @@ makes again, from other inputs or in a new version, stays in its mirror as `<ste
 arm's models, scores and effects, sends them, and then looks: where the other arm's are there too, it finishes the run, and otherwise
 it ends and names the arm it leaves the rest to (the marker `fit_left-to-<arm>`). It never waits. If that arm's job has died, start
 it again with the same `FIT_ARMS`: it goes on from the mirror, even where only the finish is missing. A fit job without `FIT_ARMS`
-makes whatever the run still lacks. A trait is finished once its run holds the round's last step, whatever its jobs' states say, and
+makes whatever the run still lacks. `submit.py` refuses a job while another of the same run goes on, unless they are its two arms. A trait is finished once its run holds the round's last step, whatever its jobs' states say, and
 `--follow` ends by naming every trait that is not. Each job's markers are in `markers/<arm>/`.
 
 **Failures.** `--follow` submits a failed job again only where the next one can go on from the mirror: after preemptions, after an

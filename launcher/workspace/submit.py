@@ -19,10 +19,11 @@ import sys
 import tempfile
 
 try:
-    from launcher.workspace import budget_guard
+    from launcher.workspace import budget_guard, spend
     from launcher.workspace.cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, steps_of
 except ImportError:  # run as a script, from its own directory
     import budget_guard
+    import spend
     from cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, steps_of
 
 HERE = Path(__file__).resolve().parent
@@ -166,6 +167,31 @@ def job_spec(job: str, settings: dict) -> dict:
     }
 
 
+def part_of(settings: dict) -> set:
+    """What a job makes of its run where others may make the rest at the same time: its arms, or its chromosomes by their places in the
+    run config. Empty for a job that makes all there is to make."""
+    if settings["TASK_COUNT"] != "1" and not settings["STORE_SHARDS"]:
+        return set(range(int(settings["TASK_COUNT"])))
+    return set(settings["FIT_ARMS"].split()) or set(map(int, settings["STORE_SHARDS"].split()))
+
+
+def refuse_a_second_job(settings: dict, jobs: list) -> None:
+    """Raise where one of ``jobs`` still works on the run, unless both are of one source and each makes another part of the same step: two
+    jobs that make the same part pay twice, and two of different code or config set each other's steps aside."""
+    for job in jobs:
+        run, slot = spend.run_of(job)
+        if run != settings["RUN_ID"] or slot in ("-", settings["BUDGET_SLOT"]) or job.get("status", {}).get("state") in budget_guard.ENDED:
+            continue
+        script = Gcloud(settings["OPS_BUCKET"], False).read(f"{launcher_of({**settings, 'BUDGET_SLOT': slot})}/run_step.sh") or ""
+        theirs = {name: "".join(shlex.split(value)) for name, value in re.findall(r"^([A-Z_]+)=(.*)$", script.split("\n#", 1)[0], re.M)}
+        if set(TASK) <= set(theirs) and theirs["STAGED_SOURCE"] == settings["STAGED_SOURCE"]:
+            own, other = part_of(settings), part_of(theirs)
+            if own and other and not own & other and set(map(type, own)) == set(map(type, other)):
+                continue
+        raise RoundError(f"the job {slot} of {run} has not ended: wait for it or delete it first. Only the run's other arm (FIT_ARMS), or other chromosomes of "
+                         "its store (STORE_SHARDS), can be made beside it, from the same STAGED_SOURCE")
+
+
 def agreed(settings: dict, most_usd: float) -> bool:
     """Say what the job will keep and what it will run, and whether a person says yes to a finished fit being run again, where it would
     be. A changed config or input also makes a step again, which only the job can see: it stops before a finished store or fit, and
@@ -200,6 +226,7 @@ def main() -> None:
         settings = settings_of(job, os.environ)
         spec = job_spec(job, settings)
         budget_guard.read()  # a ledger that cannot be read is named before a person is asked anything
+        refuse_a_second_job(settings, budget_guard.jobs())
         print(f"{job} job {settings['BUDGET_SLOT']} of {settings['RUN_ID']}, through {settings['THROUGH']}: {settings['TASK_COUNT']} task(s), "
               f"at most {int(settings['MAX_RETRIES']) + 1} attempts of {settings['MAX_RUN_HOURS']} hours")
         settings["REFIT"] = "1" if agreed(settings, budget_guard.most(spec)) else ""
