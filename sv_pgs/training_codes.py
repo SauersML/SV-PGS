@@ -71,7 +71,7 @@ class TrainingCodes:
             self._lease.release_with(self)
         self.codes = np.empty((self.candidates.shape[0], self.columns.shape[0]), dtype=np.int8)
         self.filled = np.zeros(self.candidates.shape[0], dtype=bool)
-        launch(_take_rows, self.codes[:0], self.candidates[:0], self.codes[:0])  # compiled here, not in the read ``gram_space.pass_costs`` times
+        launch(_take_rows, self.codes[:0], self.candidates[:0], self.codes[:0])  # compiled here, not in a fit's first read
         log(f"training codes: {nbytes / 1e9:.2f} GB kept from Stage 0's pass for Stage 2's reads")
 
     def _drop(self, reason: str) -> None:

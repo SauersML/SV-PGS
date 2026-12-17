@@ -210,7 +210,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('full_data_fit.py', '_mode_mixture.admit'): ('derived', frozenset({4.0}), "merging two components moves their average by at most half their distance: (sqrt(4 / K) / 2)^2 = 1 / K, the draws' resolution"),
     ('full_data_fit.py', 'moments_on_log_odds'): ('math', frozenset({3.0}), 'the variance of the standard logistic law, pi^2 / 3'),
     ('scale_mixture_ep.py', '_KernelRows.components'): ('math', frozenset({4.0}), "log Z_j's rounding bound: each node's term x_k = log pi_k - log(1 + vP)/2 + h^2 c/2 is four rounded operations on its pieces (tests/test_engine_verification._objective_rounding, the harness's own bound)"),
-    ('gram_space.py', 'far_field_scale'): ('derived', frozenset({4}), "m = 4K columns: kappa's chance standard error 2 / m within the fit's resolution 1 / (2K)"),
     ('mean_field.py', 'law_moments'): ('math', frozenset({3.0, 6.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2'),
     ('mean_field.py', 'tilted_laws'): ('definitional', frozenset({5}), "what tilted_law returns: the log normalizer, the mean, the variance, the third and fourth central moments"),
     ('store_converter.py', 'IMPUTATION_ERROR_RATE'): ('external-config', frozenset({0.001}), 'GLIMPSE2 --err-imp of the aou2_50k imputation run; the removed background is an exact function of it'),

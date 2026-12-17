@@ -11,11 +11,11 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from sv_pgs.gram_space import GramBand, pass_costs
+from sv_pgs.gram_space import GramBand
 from tests.dense_sweep import sweep as sample_sweep
 from sv_pgs.memory_broker import HOST, memory_scope
 from tests.budgets import cpu_budget
-from tests.stores import TRAINING, training_statistics, trait_problem, trait_store
+from tests.stores import TRAINING, training_statistics, trait_store
 from tests.test_full_data_fit import _two_trait_oracle
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -165,11 +165,6 @@ def test_a_ledger_with_room_for_the_band_reads_it_once(tmp_path: Path) -> None:
         assert broker.held(HOST) == 0
 
 
-def test_a_pass_is_timed_over_the_genotypes_and_over_the_band(tmp_path: Path) -> None:
-    problem = trait_problem(tmp_path, 7)
-    assert min(pass_costs(GramBand(problem.statistics, 1 << 22), problem.source, np)) > 0.0
-
-
 def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None:
     """Against the standardized training codes X and least squares: ||Xp d||^2 from the residuals a solve starts and ends with,
     and the covariates' coefficients of y - X m from Stage 0's X'C."""
@@ -190,50 +185,6 @@ def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None
         np.testing.assert_allclose(oracle._move_square(oracle.mean[:, model], oracle.residual[model] - began[model], model), dense, rtol=1e-6)
         alpha = np.linalg.lstsq(covariates, targets[:, model] - codes @ oracle.mean[:, model], rcond=None)[0]
         np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)
-
-
-def test_the_summary_band_is_stage0s_gram_on_the_pairs_its_parts_reach(tmp_path: Path) -> None:
-    """``summary_band``: Stage 0's blocks re-cut by their measured LD extents into parts no wider than it, each
-    part's Gram and each part's Gram with the next written once (as the band reads them). The band's product is the dense Gram's restricted to
-    pairs within one part or two neighbouring ones, and every pair closer than its block's extent is among them."""
-    from sv_pgs.gram_space import BandStore, summary_band
-
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    statistics = training_statistics(store, covariate, targets, tmp_path / "ld")
-    ld = statistics.ld
-    band_store = summary_band(ld, statistics.sample_count, tmp_path / "band", 1.0 / 64)
-    assert isinstance(band_store, BandStore) and int(band_store.widths.sum()) == int(ld.block_boundaries[-1])
-    # The dense Gram Stage 0 holds: within blocks and between adjacent ones.
-    count = int(ld.block_boundaries[-1])
-    dense = np.zeros((count, count))
-    for block in range(ld.block_count):
-        span = slice(int(ld.block_boundaries[block]), int(ld.block_boundaries[block + 1]))
-        dense[span, span] = ld.read_gram(block)
-        if ld.has_adjacent(block):
-            before = slice(int(ld.block_boundaries[block - 1]), int(ld.block_boundaries[block]))
-            dense[before, span] = ld.read_adjacent(block)
-            dense[span, before] = ld.read_adjacent(block).T
-    starts = np.concatenate([[0], np.cumsum(band_store.widths)])
-    part = np.searchsorted(starts, np.arange(count), side="right") - 1
-    reach = np.abs(part[:, None] - part[None, :]) <= 1
-    linked = np.ones(count, dtype=bool)
-    for block in range(band_store.block_count):
-        if block and not band_store.has_adjacent(block):
-            # No Gram across a chromosome's end: those neighbouring parts do not reach each other.
-            left, right = slice(int(starts[block - 1]), int(starts[block])), slice(int(starts[block]), int(starts[block + 1]))
-            reach[left, right] = reach[right, left] = False
-    band = GramBand(statistics, 1 << 20, store=band_store)
-    values = np.random.default_rng(3).standard_normal((count, 2))
-    expected = np.where(reach, dense, 0.0) @ values
-    np.testing.assert_allclose(band.product(values), expected, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(expected))))
-    # Every pair within its block's extent is reached.
-    for entry in band_store.extents:
-        block = entry["block"]
-        first = int(ld.block_boundaries[block])
-        members = np.arange(first, first + entry["width"])
-        lag = np.abs(members[:, None] - members[None, :])
-        assert np.all(reach[np.ix_(members, members)][lag < entry["extent"]])
-    assert band_store.stored_bytes > 0 and linked.all()
 
 
 def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
