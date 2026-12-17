@@ -706,8 +706,9 @@ class PieceSweeps:
                     state.log_density[own], state.grid[own], state.node_counts[own], self._noise[own], held[None],
                 )
 
-    def _open(self, noise: np.ndarray) -> None:
-        """Before the first block: each model's weighted residuals beside each other."""
+    def _open(self, noise: np.ndarray, pieces: Sequence[int] | None = None) -> None:
+        """Before the first block: each model's weighted residuals beside each other. ``pieces``: those that the sweep moves, where not all."""
+        self._moving = frozenset(range(len(self._pieces.bounds) - 1) if pieces is None else pieces)
         self._noise, self._ahead, self._next = np.array(noise, dtype=np.float64), iter(self._pieces.of_block), 0
         self._carried = np.ascontiguousarray((self._models.masks * self._models.residuals).T)
         self._sums = column_sums(self._carried)
@@ -725,6 +726,8 @@ class PieceSweeps:
         if count is None:
             raise ValueError("a sweep has no block left")
         for number in range(self._next, self._next + count):
+            if number not in self._moving:
+                continue
             here = slice(*self._pieces.bounds[number : number + 2])
             rows = self._rows[here] - start
             if rows.min() < 0 or rows.max() >= tile.host_codes.place.shape[0]:

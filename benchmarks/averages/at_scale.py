@@ -83,17 +83,17 @@ def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: P
     if state.exists():
         with np.load(state) as saved:
             kept = list(saved["means"])
-            moving.go_on(saved["effect"], saved["node"], saved["residuals"], len(kept))
+            moving.go_on(saved)
     print("CHAINS", json.dumps({"members": int(moving.effect.shape[1]), "nodes": int(moving._models.grid[0].shape[1]), "reads there already": len(kept), "seconds to begin": round(time.perf_counter() - began, 1), "peak_gb": peak()}), flush=True)
     while len(kept) < given.burn + given.kept:
         before, began = dict(moving.seconds), time.perf_counter()
         moving.restart()
-        residuals = source.together(in_package._one_read, (moving, noise))
+        source.together(in_package._one_read, (moving, noise))
         seconds, means = time.perf_counter() - began, np.empty((2, moving.effect.shape[1]), dtype=np.float32)
-        means[:, main.pieces.members] = moving.sums[:, SUMS.index("mean")] / moving.visits[:, None]
+        means[:, main.pieces.members] = moving.averages()[:, SUMS.index("mean")]
         kept.append(means)
         saving = time.perf_counter()
-        np.savez(state.with_suffix(".new.npz"), effect=moving.effect, node=moving.node, residuals=residuals, means=np.stack(kept))
+        np.savez(state.with_suffix(".new.npz"), means=np.stack(kept), **moving.standing())
         os.replace(state.with_suffix(".new.npz"), state)
         print("READ", json.dumps({"read": len(kept), "seconds": round(seconds, 1), **{part: round(value - before[part], 1) for part, value in moving.seconds.items()},
                                   "saving": round(time.perf_counter() - saving, 1), "peak_gb": peak()}), flush=True)

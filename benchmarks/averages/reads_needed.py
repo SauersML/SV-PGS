@@ -32,7 +32,8 @@ from benchmarks.law_test import Law, Trait
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
-from sv_pgs.piece_chains import SUMS, _draw, links
+from sv_pgs.piece_chains import SUMS, _draw, _Laws, laid, links
+from sv_pgs.piece_chains import Law as EffectLaw
 from sv_pgs.piece_sweeps import _UNIT, PIECE, _add_row, _law, _nodes
 
 NEAR_COPY = 0.9
@@ -113,7 +114,8 @@ def settled(gram: np.ndarray, scores: np.ndarray, law: Numbers, pieces: list[Pie
 def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[list[Piece]], start: np.ndarray, chains: int, inner: int, reads: int, seed: int):
     """Read after read, every chain's conditional means over its ``inner`` sweeps [chains, records], and the seconds in them. The boards take turns."""
     effect, node, rng = np.tile(start.astype(np.float32), (chains, 1)), np.zeros((chains, start.size), dtype=np.int64), np.random.default_rng([seed, 3])
-    single, signs, log_density, grid = np.ascontiguousarray(effect.T), np.ones(start.size), np.tile(law.log_density, (chains, 1, 1)), np.tile(law.grid, (chains, 1, 1))
+    single, signs, shared = np.ascontiguousarray(effect.T), np.ones(start.size), laid([EffectLaw(law.log_density, law.grid, law.log_scale)])
+    owner, size, noise = np.zeros(chains, dtype=np.int64), np.zeros(chains), np.full(chains, law.noise)
     for turn in range(reads):
         means, drawing = np.empty(effect.shape), 0.0
         for first, stop, table, linked in boards[turn % len(boards)]:
@@ -121,11 +123,11 @@ def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[lis
             products = scores[here, None] - (gram[here] @ single).astype(np.float64)
             own, nodes = effect[:, here].copy(), node[:, here].copy()
             steps, sums = own.astype(np.float64), np.empty((chains, len(SUMS), stop - first))
-            classes, squares, log_scale = (np.tile(values[here], (chains, 1)) for values in (law.classes, law.squares, law.log_scale))
+            own_law = _Laws(*shared, law.classes[None, here], law.log_scale[None, here], np.ones((1, stop - first)))
             began = time.perf_counter()
             launch(
-                _draw, products, np.arange(stop - first), signs[here], table, *linked, classes, squares, log_scale, log_density, grid, np.full(chains, grid.shape[-1]),
-                np.full(chains, law.noise), inner, rng.integers(2**32, size=chains), own, nodes, steps, sums,
+                _draw, products, np.arange(stop - first), signs[here], table, *linked, own_law, owner, size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner,
+                rng.integers(2**32, size=chains), own, nodes, steps, sums,
             )
             drawing += time.perf_counter() - began
             effect[:, here], node[:, here], single[here], means[:, here] = own, nodes, own.T, sums[:, SUMS.index("mean")] / inner

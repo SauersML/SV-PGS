@@ -47,13 +47,16 @@ def _one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> Bloc
 
 
 AVERAGED = [SUMS.index(name) for name in ("mean", "shift", "variance")]
-"""What the correction takes of a set's sums."""
+"""What the correction takes of a set's averages."""
 
 
 def chains_from(main: Any, part: Part, chains: int, groups: int, inner: int, seed: int, kind: type[PieceChains] = PieceChains) -> PieceChains:
     """``chains`` chains of ``part``'s only model, one group after the other."""
-    sets = np.arange(chains) * groups // chains
-    return kind(main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], sets=sets, passes=inner, seed=seed)
+    every = np.arange(chains)
+    return kind(
+        main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], names=np.column_stack([0 * every, every]),
+        sets=every * groups // chains, passes=inner, seed=seed,
+    )
 
 
 def _corrected(main: Any, part: Part, noise: np.ndarray, mean: np.ndarray, shift: np.ndarray, spread: np.ndarray) -> np.ndarray:
@@ -81,7 +84,7 @@ def sampled(main: Any, hyperparameters: Any, chains: int, inner: int, burn: int,
             moving.restart()
         main.gaussian.source.together(_one_read, (moving, np.repeat(noise, chains)))
     swept = time.perf_counter()
-    mean, shift, spread = moving.sums[0, AVERAGED] / moving.visits[0]
+    mean, shift, spread = moving.averages()[0, AVERAGED]
     members = np.empty(mean.size)
     members[main.pieces.members] = mean
     corrected, ended = _corrected(main, part, noise, mean, shift, spread), time.perf_counter()
@@ -100,7 +103,7 @@ class Trace:
             moving.restart()
             main.gaussian.source.together(_one_read, (moving, np.repeat(self._noise, chains)))
             self.seconds.append(time.perf_counter() - began)
-            self.sums[read] = moving.sums[:, AVERAGED] / moving.visits[:, None, None]
+            self.sums[read] = moving.averages()[:, AVERAGED]
 
     def means(self, groups: slice, reads: slice) -> np.ndarray:
         """[members], the average of those groups over those reads."""
