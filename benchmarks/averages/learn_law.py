@@ -377,14 +377,16 @@ class Update:
         return gain
 
     def found(self) -> dict:
-        """The numbers' mean, draws of them and each column's chance to matter, from the quadratic averaged over the second half of the rounds. ``moved``: how far the numbers' mean over the last
+        """The numbers' mean, draws of them and each column's chance to matter, from the quadratic averaged over the second half of the rounds: the trait's log evidence without any prior is
+        -1/2 x'Mx + b'x at the numbers x, with M the ``matrix`` and b ``linear``. ``moved``: how far the numbers' mean over the last
         quarter of the rounds is from that over the quarter before, in standard errors."""
         where, slopes, matrices = (np.stack(values) for values in zip(*self.late))
         whole = positive(matrices.mean(axis=0))
-        found = posterior(whole, slopes.mean(axis=0) + whole @ where.mean(axis=0), self.centre, 2000, self.seed, self.spread)
+        linear = slopes.mean(axis=0) + whole @ where.mean(axis=0)
+        found = posterior(whole, linear, self.centre, 2000, self.seed, self.spread)
         half = len(where) // 2
         moved = (where[half:].mean(axis=0) - where[:half].mean(axis=0)) / found.draws.std(axis=0)
-        return {"numbers": found.mean, "draws": found.draws, "matters": found.matters, "moved": np.round(moved[:4], 2).tolist()}
+        return {"numbers": found.mean, "draws": found.draws, "matters": found.matters, "matrix": whole, "linear": linear, "moved": np.round(moved[:4], 2).tolist()}
 
 
 def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int, share: int = 1,
@@ -517,7 +519,7 @@ def write(path: Path, found: dict, names: list[str], columns: np.ndarray, base: 
     variance = np.exp(np.concatenate([[found["numbers"][3]], found["numbers"][1] + width * SPREAD]))
     scale = np.exp(small - found["numbers"][3]) * CODES_PER_ALLELE**2 * people / np.maximum(diagonal, 1.0) * (diagonal > 0.0)
     write_law(path, np.column_stack([1.0 - chance, chance[:, None] * SHARES]), np.arange(chance.size), variance, scale, "trait", label=label, commit=commit(), seconds=found["seconds"], converged=True, r2_fit=round(r2, 5),
-              names=np.array(names), low=ends[0], high=ends[1])
+              names=np.array(names), low=ends[0], high=ends[1], numbers=found["numbers"], matrix=found["matrix"], linear=found["linear"])
 
 
 def schedule(asked: str) -> tuple[int, int]:
