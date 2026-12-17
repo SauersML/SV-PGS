@@ -519,7 +519,7 @@ def _settle(which, turns, begins, ends, models, laws, held):
                 held[models[k], quantity, j] = laws[k, quantity, j]
 
 
-@compiled(nogil=True)
+@compiled(nogil=True, inline="always")
 def _look_up(values, covariates, person, place, shared, owns, counts):
     """``values`` [column]: the person's value of the covariate that each column has at ``place``, 0 where it has none. Only this goes by which columns are
     moved together: what is calculated with them is one loop for all, so a column's last digits don't depend on the others."""
