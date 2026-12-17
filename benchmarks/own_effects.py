@@ -15,6 +15,9 @@ left each variant, which have the same fixed points as the bound. The methods:
 - ``own_after_shared``: ``shared_effects`` first. Then the own effects of variant j on what is left, with a variance of (what the first fit expects of v_j) times a factor
   from a lattice with learned weights.
 - ``own_averaged``: ``shared_effects`` first, whose weights stay. From there the model above is solved at each of ``RATIOS``, and the solutions are averaged by exp(bound).
+
+``--axes components`` puts the ancestry components among the covariates in the place of p, as a study has them that knows nobody's proportions: less their mean, and in one
+unit for all in which their variances add up to 1. How they are rotated makes no difference. The results' names then end in ``_components``.
 """
 from __future__ import annotations
 
@@ -215,19 +218,30 @@ def fitted(method: str, design: np.ndarray, grams: np.ndarray, outcome: np.ndarr
     return means, learned
 
 
+def ancestry_axes(cohort: Path, kind: str) -> np.ndarray:
+    """What an ancestry's own effects are multiplied by [axes, people]."""
+    if kind == "proportions":
+        return np.load(cohort / "populations.npz")["proportions"].T
+    known = np.load(cohort / "people.npz")
+    components = known["covariates"][:, [str(name).startswith("pc") for name in known["covariate_names"]]]
+    centred = components - components[known["training"]].mean(axis=0)
+    return centred.T / np.sqrt(centred[known["training"]].var(axis=0).sum())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--cohort", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--traits", nargs="+", required=True, help="patterns of measured traits")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=METHODS)
+    parser.add_argument("--axes", choices=("proportions", "components"), default="proportions")
     parser.add_argument("--workers", type=int, default=1)
     arguments = parser.parse_args()
     cohort = arguments.cohort
     known, codes, traits = np.load(cohort / "people.npz"), np.load(cohort / "codes.npy", mmap_mode="r"), np.load(cohort / "traits.npz")
-    training, proportions = known["training"], np.load(cohort / "populations.npz")["proportions"].astype(np.float32)
+    training = known["training"]
     trained, basis = int(training.sum()), methods.covariate_basis(known["covariates"][training]).astype(np.float32)
-    axes = np.column_stack([np.ones(training.size, dtype=np.float32), proportions]).T
+    axes = np.concatenate([np.ones((1, training.size)), ancestry_axes(cohort, arguments.axes)]).astype(np.float32)
     design, centres = np.empty((codes.shape[0], len(axes), trained), dtype=np.float32), np.empty(codes.shape[0], dtype=np.float32)
     for start in range(0, codes.shape[0], 512):
         part = slice(start, start + 512)
@@ -241,7 +255,7 @@ def main() -> None:
 
     def one(task: tuple[str, str]) -> None:
         name, method = task
-        target = arguments.out / cohort.name / name / f"{method}.json"
+        target = arguments.out / cohort.name / name / f"{method}{'_components' if arguments.axes == 'components' else ''}.json"
         if target.exists():
             return
         outcome = traits_of[name] - basis @ (basis.T @ traits_of[name])
