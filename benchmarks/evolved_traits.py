@@ -563,6 +563,42 @@ def fit(arguments: argparse.Namespace) -> None:
         list(pool.map(one, names))
 
 
+LABELS = {"African": "AFR", "European": "EUR", "East Asian": "EAS", "admixed": "admixed"}
+OWN_COLUMNS = ("cases", "r2_svs", "r2_others", "sv_share", "genetic_variance", "causal", "causal_svs", "svs", "unseen", "open_gain", "best_other", "refusals", *profile_log.ROW)
+"""Beside ``summarize.FITS``: the score's SV part against the genetic value's SV part, the same for the rest, the SVs' share of the genetic
+variance in these people, that variance, and the share of it in Europeans that is in variants too rare to be records."""
+
+
+def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
+    """A row of ``fits.tsv`` for each fit and group scored."""
+    for line in lines:
+        if line["method"] is None:
+            continue
+        trait, _, form = str(line["trait"]).partition("_")
+        train, facts = line["train"], line["facts"]
+        about = {
+            "scenario": " ".join(filter(None, (line["strength"], trait, form))) + (f", {line['cases']} cases" if line["cases"] else ""), "heritability": line["heritability"], "seed": line["seed"],
+            "trained": LABELS[next(iter(train))] if len(train) == 1 else "all", "people": sum(train.values()), "records": line["records"], "variants": "without SVs" if line["method"] == "without_svs" else "all",
+            "method": {"without_svs": "svpgs", "given": "svpgs_given"}.get(line["method"], line["method"]), "converged": {True: "yes", False: "no"}.get(line.get("converged"), line.get("converged")),
+            "note": line.get("failed", ""), "refusals": len(line.get("refusals") or ()), "cases": line["cases"] or None, "causal": facts["causal"], "causal_svs": facts["causal_svs"], "svs": line["svs"], "unseen": facts["unseen"],
+            **{name: line.get(name) for name in ("seconds", "peak_gb", "cores", "commit", "python", "processor", "open_gain", "best_other", *profile_log.ROW)},
+        }
+        for group, label in LABELS.items():
+            scored = line.get("scored", {}).get(group, {})
+            yield about | {"scored": label, "sv_share": facts[group]["sv_share"], "genetic_variance": facts[group]["variance"], **{name: scored.get(name) for name in ("r2", "slope", "r2_svs", "r2_others")}}
+
+
+def table(arguments: argparse.Namespace) -> None:
+    from benchmarks.summarize import FITS, table_text
+
+    lines = {}
+    for path in arguments.fits:
+        for text in path.read_text().splitlines():
+            line = json.loads(text)
+            lines[line["plan"], line["region"], line["trait"], line["method"], line["commit"]] = line  # a fit made again at the same commit replaces the first
+    arguments.out.write_text(table_text((*FITS, *OWN_COLUMNS), rows([lines[key] for key in sorted(lines, key=str)])))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
@@ -579,6 +615,10 @@ def main() -> None:
     command.add_argument("--keep", type=Path, help="an existing folder for each fit's effects and log")
     command.add_argument("--out", type=Path)
     command.set_defaults(run=fit)
+    command = commands.add_parser("table", help="the fits as fits.tsv")
+    command.add_argument("fits", type=Path, nargs="+")
+    command.add_argument("--out", type=Path, required=True)
+    command.set_defaults(run=table)
     arguments = parser.parse_args()
     arguments.run(arguments)
 
