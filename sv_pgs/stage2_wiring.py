@@ -44,13 +44,13 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource, likelihood_bytes
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes, structural_shift
 from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
-    LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
+    LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record, structural_records,
 )
 from sv_pgs.packed_genotypes import PIECE
 from sv_pgs.phase_timer import timing
@@ -550,6 +550,7 @@ def _fit_group(
         exclude=RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS,
     )
     log(f"stage2 wiring: {annotations.design.shape[1]} annotation columns in {len(annotations.groups)} groups: {', '.join(annotations.names) or 'none'}")
+    structural = structural_records(class_labels, class_index, np.asarray(table.annotations["sv_length"])[member_rows] if "sv_length" in table.annotations else None)
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
     # model has likelihood weight zero in it. Scoring still reads the original full store.
     mask = training[:, genetic].astype(np.float64)
@@ -600,7 +601,7 @@ def _fit_group(
             scoring, = scoring_models(searched, prior, view, [trait_type], draw_count, seed=_seed(seed, 2))
             digest = _prior_schema_digest(
                 nodes=prior.log_variance_grid, floor=np.array([prior.kernel_floor]), top=np.array([prior.kernel_top]),
-                class_index=class_index.astype(np.int64), offsets=offsets, rows=member_rows, annotations=annotations.design,
+                class_index=class_index.astype(np.int64), offsets=prior.log_variance_offset, rows=member_rows, annotations=annotations.design,
                 annotation_names=annotations.names, codes_per_unit=codes_per_unit, log_reliability=member_reliability,
             )
             certificate = searched.certificate
@@ -627,10 +628,17 @@ def _fit_group(
                 sites=[own_sites], directions=directions, mode_orders=mode_orders, orders_beside=orders_beside, **start,
             )
 
+        measure = offsets
+        if structural.any() and not structural.all():
+            measure = offsets + structural * structural_shift(
+                gaussian=gaussian, statistics=view, offsets=offsets, structural=structural, start_noise=float(start_noise[column]), highest=highest,
+                draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=own_sites,
+            )
+            measure -= measure.max()
         with source.apart():
-            nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), offsets, tolerance, highest, int(mask[:, column].sum()))
+            nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), measure, tolerance, highest, int(mask[:, column].sum()))
         prior = scale_mixture_prior(
-            class_index=class_index.astype(np.int64), log_variance_offset=offsets, annotation_design=annotations.design, annotation_groups=annotations.groups,
+            class_index=class_index.astype(np.int64), log_variance_offset=measure, annotation_design=annotations.design, annotation_groups=annotations.groups,
             nodes=nodes, floor=floor, top=top,
         )
         fit = solve(prior, **modes)
