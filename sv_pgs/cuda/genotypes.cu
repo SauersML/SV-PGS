@@ -148,15 +148,17 @@ extern "C" __global__ void cut_records(
 }
 
 // r = r - w (X d), and what the next step needs of the new r, a CHUNK of people to a block:
-// parts [column][chunk][3 + COVARIATES] = largest |r|, sum of r, sum of w (X d)^2, C'r.
+// parts [column][chunk][3 + COVARIATES] = largest |r|, sum of r, sum of w (X d)^2, C'r. ``again``: right after another move, a column without a step
+// has all that already.
 #define CHUNK 8192
 #define PARTS (3 + COVARIATES)
 extern "C" __global__ void move(
     const float* const sums, const float* const peaks, const double* const centres, const float* const weights, const int* const owner,
-    const float* const covariates, float* const residuals, double* const parts, const int people, const int chunks)
+    const float* const covariates, float* const residuals, double* const parts, const int people, const int chunks, const int again)
 {
     __shared__ double part_of[8][PARTS];
     const int column = blockIdx.x, chunk = blockIdx.y, lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    if (again && peaks[column] == 0.0f) return;
     const float* const high = sums + (2LL * column) * people;
     const float* const low = high + people;
     const float* const weight = weights + (long long)owner[column] * people;

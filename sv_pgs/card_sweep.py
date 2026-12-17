@@ -125,7 +125,7 @@ class CardSweeps:
                 self.products, *prior, *held, laws.settled, starts, stops, state.curvatures, self.lengths, self.outcomes, self.steps, self.proposed,
                 self.divergences, self.objective, records, diseases, classes,
             ))
-            genotypes.move(state)
+            genotypes.move(state, again=True)
         kernel("chain", "settle", **constants)((int(records), groups), (32,), (
             self.outcomes, self.lengths, self.steps, starts, stops, laws.squares[here], self.proposed, self.divergences, *held, records, diseases,
         ))

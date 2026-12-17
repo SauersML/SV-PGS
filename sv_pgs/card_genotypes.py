@@ -269,12 +269,13 @@ class CardGenotypes:
                 self.open(block)
                 self.back(block, columns, products[part, block.first : block.last])
 
-    def move(self, state: People) -> None:
-        """r = r - W X d for the products X d that ``sums`` holds, in the units of ``moved_peaks`` and ``centres``."""
+    def move(self, state: People, again: bool = False) -> None:
+        """r = r - W X d for the products X d that ``sums`` holds, in the units of ``moved_peaks`` and ``centres``; ``again``, right after a move, only
+        for the columns whose peak is not 0."""
         columns, own = state.residuals.shape[0], state.covariates.shape[0]
         kernel("genotypes", "move", COVARIATES=own)((columns, state.chunks), (_THREADS,), (
             self.sums, self.moved_peaks, self.centres, state.weights, state.owner, state.covariates, state.residuals, state.parts, np.int32(self.people),
-            np.int32(state.chunks),
+            np.int32(state.chunks), np.int32(again),
         ))
         kernel("genotypes", "covariate_steps", COVARIATES=own)((-(-columns // 32),), (32,), (
             state.parts, state.inverses, state.weighted, state.owner, np.int32(columns), np.int32(state.chunks), state.steps, state.peaks, state.totals,
