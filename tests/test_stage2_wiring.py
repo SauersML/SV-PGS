@@ -397,9 +397,9 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
         passes.append(1)
         return stage0(*arguments, **keywords)
 
-    def fit(columns: list[int], name: str):
+    def fit(columns: list[int], name: str, **changes):
         training = np.ones((store.n_samples, len(columns)), dtype=bool)
-        return _fit(store, covariate, labels[:, columns], training, tmp_path / name, 5, trait_types=(TraitType.BINARY,) * len(columns), identity={"store": "store"})
+        return _fit(store, covariate, labels[:, columns], training, tmp_path / name, 5, trait_types=(TraitType.BINARY,) * len(columns), identity={"store": "store"}, **changes)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched)
     monkeypatch.setattr(stage2_wiring, "compute_product_statistics", counted)
@@ -413,7 +413,7 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     assert set(fitted) == {4} and len(passes) == 2
     fitted.clear()
     most[0] = 4
-    side_by_side = fit([0, 1, 2, 3, 4], "side by side")
+    side_by_side = fit([0, 1, 2, 3, 4], "side by side", budget=cpu_budget(1 << 32))
     assert set(fitted) == {0, 2, 3, 4} and len(passes) == 4 and seated == [1, 1, 4]
     alone = {disease: fit([disease], f"alone{disease}").scoring[0] for disease in (0, 2, 4)}
     for together in (in_turn, side_by_side):

@@ -20,7 +20,8 @@ from sv_pgs.dosage_store import VariantTable
 from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
-from sv_pgs.piece_sweeps import table_bytes
+from sv_pgs.piece_sweeps import PIECE, look_bytes, table_bytes
+from sv_pgs.shared_rows import sums_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
@@ -110,8 +111,9 @@ def design_bytes(size: FitSize) -> int:
 
 
 def once_bytes(size: FitSize, on_card: bool = False) -> int:
-    """What all fits of the group share."""
-    return unasked_bytes(size) + size.genotypes + (0 if on_card else table_bytes(size.records))
+    """What all fits of the group share: the sums of a product and the look at the end of a solve are one fit's at a time."""
+    shared = sums_bytes(size.people, 1) + look_bytes(min(PIECE, size.records))
+    return unasked_bytes(size) + size.genotypes + shared + (0 if on_card else table_bytes(size.records))
 
 
 def _covariates(size: FitSize, on_card: bool) -> int:
@@ -128,7 +130,8 @@ def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
     """What the one curvature takes that is under way at a time."""
     if on_card:
         return turn_bytes(size.records, RANK + size.annotations + 1)
-    return _FLOAT_BYTES * size.columns * size.records + solve_bytes(size.people, size.columns + size.strong, size.products)
+    columns, strong = min(size.columns, size.records), min(size.strong, size.records)
+    return _FLOAT_BYTES * columns * size.records + solve_bytes(size.people, columns + strong, size.products) + sums_bytes(size.people, columns + strong)
 
 
 def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:
