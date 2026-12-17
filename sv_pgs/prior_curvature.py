@@ -343,8 +343,6 @@ class _Response(NamedTuple):
     gradient: F64Array
     curvature: F64Array | float
     share_gradient: F64Array
-    # The part of ``curvature`` that is C's share.
-    shared: F64Array | float
     moves: _Moves | None = None
     rounding: float = 0.0
     # The most another coupling could take away.
@@ -375,11 +373,10 @@ def _response(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, 
         is F_k - G at least.
 
     o is a number of the genotypes, not of the cavities: within one plan it is taken as ``CurvatureCorrection.ratio`` times sum_j P_j D_j^2, and
-    ``hyper_step`` measures it where the plan ends. Away from x_k the curvature is C's share w K / (1/2 c) and G's at the moves held first order;
-    V's determinant takes C's share alone (``shared``), whose slope in x is known whole."""
+    ``hyper_step`` measures it where the plan ends. Away from x_k the curvature is C's share w K / (1/2 c) and G's at the moves held first order."""
     anchor = prior.anchor
     if anchor is None:
-        return _Response(0.0, np.zeros_like(coefficients), 0.0, np.zeros_like(coefficients), 0.0)
+        return _Response(0.0, np.zeros_like(coefficients), 0.0, np.zeros_like(coefficients))
     mapping = prior.coefficient_map
     response, by_response, first, by_first, rounding = anchor.quadratics(coefficients)
     start, place = anchor.start(), mapping @ coefficients
@@ -397,8 +394,9 @@ def _response(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, 
     else:
         by_sums, metric = moved.gradients(wanted[:, 2:]), moved.place.metric(*loss.metrics)
     gradient, share_gradient = wanted[:, :2] @ np.vstack([by_response, by_first]) + by_sums @ mapping
-    shared = float(loss.share) * anchor.matrix
-    return _Response(float(loss.value), gradient, shared + mapping.T @ metric @ mapping, share_gradient, shared, moves, rounding, float(loss.open))
+    return _Response(
+        float(loss.value), gradient, float(loss.share) * anchor.matrix + mapping.T @ metric @ mapping, share_gradient, moves, rounding, float(loss.open),
+    )
 
 
 @part("correction")
@@ -743,7 +741,7 @@ def _derivative_pieces(
 def _trace_gradient(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, weight: F64Array, response: _Response, working_bytes: int
 ) -> F64Array:
-    """d tr(W B) / dx, B the curvature in V's determinant: the data's (``_curvature_trace_gradient``), and the response's through its share."""
+    """d tr(W (-H)) / dx of the penalized objective: the data's (``_curvature_trace_gradient``), and the response's through its share."""
     by_data = _curvature_trace_gradient(prior, coefficients, cavity, weight, working_bytes)
     return by_data if prior.anchor is None else by_data + float(np.sum(weight * prior.anchor.matrix)) * response.share_gradient
 
