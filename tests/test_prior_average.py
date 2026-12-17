@@ -239,7 +239,7 @@ def test_scores_that_cancel_say_that_the_data_leave_them_open(monkeypatch) -> No
     monkeypatch.setattr(full_data_fit, "_average", _one_place)
     for other, noted in ((-0.9, True), (0.5, False)):
         held = [_solutions((size * np.ones(3), 0.0)) for size in (1.0, other)]
-        parts = [_Prior(given.coefficients, at, mass, own) for at, mass, own in zip((0.0, 0.5), (0.0, -0.1), held)]
+        parts = [(at, mass, own.components) for at, mass, own in zip((0.0, 0.5), (0.0, -0.1), held)]
         monkeypatch.setattr(full_data_fit, "_over_variances", lambda *_arguments, parts=parts: (parts, []))
         averaged = _average_priors(_Stub(), None, 13, _plain(held[0]), [0], [_Peak("fitted", [given], [held[0]], [None])])
         assert averaged.counts[0] == 2
