@@ -758,10 +758,10 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
     assert again.certificate.refusals == ("model 0: stand-in", "model 1: stand-in", "model 2: stand-in")
 
 
-@pytest.mark.parametrize("first_certified, refit", [(False, "uncertified"), (True, "uncertified"), (False, "quadratic"), (True, "memory"), (False, "certified")])
+@pytest.mark.parametrize("first_certified, refit", [(False, "uncertified"), (True, "uncertified"), (False, "quadratic"), (False, "certified")])
 def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_certified: bool, refit: str, one_fixed_point) -> None:
     """An uncertified fit and refit cost one lattice move and keep the coarser scoring model with an open check.
-    A failed quadratic, or a refit with no room, does the same; certified refits still advance until their lattice check
+    A failed quadratic does the same; certified refits still advance until their lattice check
     passes. The modes are searched once, at the fit that is kept."""
     store, covariate, targets, training = _one_trait(tmp_path / "store")
     pin_route(monkeypatch, "samples")
@@ -769,13 +769,11 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     engine = stage2_wiring.fit_empirical_bayes
     fits, nodes, searched = [], [], []
 
-    failures = {"quadratic": np.linalg.LinAlgError, "memory": MemoryError}
-
     def fitting(**arguments):
         nodes.append(arguments["prior"].grid_size)
         assert len(nodes) <= (3 if refit == "certified" else 2), "an uncertified refit moved the lattice again"
-        if len(nodes) > 1 and refit in failures:
-            raise failures[refit]("the lattice refit failed")
+        if len(nodes) > 1 and refit == "quadratic":
+            raise np.linalg.LinAlgError("the lattice refit failed")
         fit = engine(**arguments)
         certified = np.full_like(fit.certified, first_certified if len(nodes) == 1 else refit == "certified")
 
@@ -811,10 +809,30 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     else:
         assert not fitted.certificate.outer_criterion_met[0]
         assert any("lattice check unresolved" in reason for reason in refusals)
-        if refit in failures:
+        if refit == "quadratic":
             assert any("the lattice refit failed" in reason for reason in refusals)
         elif not first_certified:
             assert any("uncertified as well, and the lattice is not moved again" in reason for reason in refusals)
+
+
+def test_a_refit_without_room_fails_the_trait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
+    """The fit on the finer lattice has no room (a stub). The coarser fit doesn't stand in for it, or the memory that is free would choose the result."""
+    store, covariate, targets, training = _one_trait(tmp_path / "store")
+    pin_route(monkeypatch, "samples")
+    engine, nodes = stage2_wiring.fit_empirical_bayes, []
+
+    def fitting(**arguments):
+        nodes.append(arguments["prior"].grid_size)
+        if len(nodes) > 1:
+            raise MemoryError("no room (stub)")
+        return engine(**arguments)
+
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *_arguments: scale_mixture_ep.LatticeCheck(1.0, 0.0, 0.0, 0.5))
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
+    assert nodes[1] == 2 * nodes[0]
+    (reason,) = failures(fitted.certificate.refusals, 1)
+    assert "no room (stub)" in reason and not fitted.scoring[0].store_rows.size
 
 
 @pytest.mark.parametrize("gives_up", [None, 0, 1])

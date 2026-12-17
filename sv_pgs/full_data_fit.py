@@ -1352,11 +1352,9 @@ class _FullDataMeanField:
                     moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
                     lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
                 )
-            except (np.linalg.LinAlgError, MemoryError) as error:
-                # What has no room is a trial refused, but for the first points, which have nothing to fall back to.
-                if isinstance(error, MemoryError) and self.refreshes == 1:
-                    raise
-                raise self._unanswered(state, model, f"the curvature has no {'room' if isinstance(error, MemoryError) else 'solution'} at q's sites: {error}") from error
+            except np.linalg.LinAlgError as error:
+                # One without room ends the fit: a trial refused for the memory that is free would lead to another result.
+                raise self._unanswered(state, model, f"the curvature has no solution at q's sites: {error}") from error
             self._responds(model, state.version)
             return answer
 
@@ -1836,7 +1834,7 @@ def fit_empirical_bayes(
                 failed = ""
                 try:
                     others, other_fits = solve(base, own, noise, None, model_sites)
-                except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
+                except (FloatingPointError, np.linalg.LinAlgError) as error:
                     taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
                     log(f"eb starts: the one from one variance stands alone{failed}")
                     # What it held can be in cycles, and the annotated stage needs the room.
