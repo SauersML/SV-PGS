@@ -40,7 +40,7 @@ from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
 from sv_pgs.shared_codes import SharedCodes, stretch
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.tie_map import tie_map_from_representatives
+from sv_pgs.tie_members import TieGroups
 from sv_pgs.training_codes import TrainingCodes
 
 BLOCK_RECORDS = 8192
@@ -194,7 +194,7 @@ def compute_product_statistics(
     boundaries = np.cumsum([0, *(rows.shape[0] for rows in chosen)])
     statistics = GenotypeSufficientStatistics(
         sample_count=count, active_rows=codes.candidates[records], means=means[records], scales=scales[records],
-        tie_map=tie_map_from_representatives(whole.pop("representatives"), whole.pop("signs")), block_boundaries=boundaries,
+        ties=TieGroups.of_representatives(whole.pop("representatives"), whole.pop("signs")), block_boundaries=boundaries,
         chromosome_starts=boundaries[np.cumsum([0, *(cuts.shape[0] - 1 for cuts in borders)])[:-1]],
         covariate_gram_pseudo_inverse=(directions / singular**2) @ directions.T, covariate_rank=rank, covariate_target=covariate_target,
         target_gram=targets.T @ targets, **whole,

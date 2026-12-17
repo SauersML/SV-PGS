@@ -28,9 +28,9 @@ def test_a_card_finds_the_processors_records_scores_and_sizes(tmp_path: Path, mo
         assert not [lease for lease in broker.leases if lease.cache]
     for name in ("active_rows", "means", "scales", "block_boundaries", "chromosome_starts"):
         np.testing.assert_array_equal(getattr(card, name), getattr(host, name))
-    for name in ("kept_indices", "original_to_reduced", "signs"):
-        np.testing.assert_array_equal(getattr(card.tie_map, name), getattr(host.tie_map, name))
-    assert card.tie_map.kept_indices.shape[0] < card.active_rows.shape[0] < store.n_variants
+    for name in ("kept", "group", "sign"):
+        np.testing.assert_array_equal(getattr(card.ties, name), getattr(host.ties, name))
+    assert card.ties.kept.shape[0] < card.active_rows.shape[0] < store.n_variants
     np.testing.assert_allclose(card.score, host.score, rtol=0.0, atol=1e-10)
     np.testing.assert_allclose(card.covariate_cross, host.covariate_cross, rtol=0.0, atol=1e-10)
     np.testing.assert_allclose(card.square_columns, host.square_columns, rtol=1e-5)

@@ -62,7 +62,6 @@ from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.thin_factors import CohortDirections
-from sv_pgs.tie_members import TieGroups
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
 from sv_pgs.units import Unit, clean, discard, facts
 from sv_pgs.warm_seeds import Seed, start_components
@@ -369,7 +368,7 @@ def host_beside_card(size: FitSize, models: int, orders: int, columns: int, free
 def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatistics, directions: CohortDirections, columns: int, budget: ComputeBudget) -> Memory:
     """The card that ``source`` is on, less what the models share there and one curvature with so many ``columns``, the usual number. The genotypes give
     way: what has no room is sent again for every read. TooLittleMemory where one model has none even with a single column."""
-    ties, people = TieGroups.from_tie_map(statistics.tie_map), statistics.sample_count
+    ties, people = statistics.ties, statistics.sample_count
     of_block = np.bincount(np.searchsorted(statistics.block_boundaries, ties.group, side="right") - 1)
     codes = codes_bytes(people, ties.member_count, int(np.sum(-(-of_block // PIECE))))
     shared, least = (codes + solves_bytes(directions, people, count) for count in (columns, 1))
@@ -412,7 +411,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 9}
+UNIT_VERSIONS = {"stage0": 10}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -596,7 +595,7 @@ def _fit_group(
     statistics = load_statistics(stage0.place)
     if np.asarray(statistics.active_rows).shape[0] == 0:
         return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
-    kept_rows = np.asarray(statistics.active_rows, dtype=np.int64)[np.asarray(statistics.tie_map.kept_indices, dtype=np.int64)]
+    kept_rows = np.asarray(statistics.active_rows, dtype=np.int64)[statistics.ties.kept]
     # The prior is over every active row: tie members keep their own class and offset (tie_members).
     member_rows = np.asarray(statistics.active_rows, dtype=np.int64)
     codes_per_unit, member_reliability = store.variant_table.codes_per_unit[member_rows], log_reliability[member_rows]

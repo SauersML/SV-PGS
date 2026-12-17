@@ -305,7 +305,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     # scores are the untied route's in every respect the test above checks.
     problem = trait_problem(tmp_path, 7, tied=True)
     member_count = problem.prior.variant_count
-    assert int(np.asarray(problem.statistics.tie_map.kept_indices).shape[0]) < member_count
+    assert int(np.asarray(problem.statistics.ties.kept).shape[0]) < member_count
     fit = problem.fit()
     certificate = fit.certificate
     # q's sites here are a linear response's (members with v omega up to 2.8, R's least eigenvalue -12.7): every
