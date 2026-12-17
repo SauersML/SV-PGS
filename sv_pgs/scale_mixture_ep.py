@@ -1956,8 +1956,8 @@ def _maximize_coefficients(
 CavityMoves = Callable[[F64Array], Iterator[tuple[slice | I64Array, F64Array, F64Array]]]
 """T (r x s) -> for one tile of variants after the other its rows and what its means and variances change by at fixed cavities along
 the directions E T: (m_x E T, v_x E T), rows x s each. The directions of all variants at once would be the largest arrays of a fit."""
-CavityCurvature = Callable[[CavityMoves, int, float], F64Array]
-"""(those changes, r, e) -> E'(B - A)E (r x r) to relative error e: what the cavities' response to the prior adds to the fixed-cavity
+CavityCurvature = Callable[[CavityMoves, int, float], tuple[F64Array, float]]
+"""(those changes, r, e) -> E'(B - A)E (r x r) and the relative error of its solve, e or less where float64 has that: what the cavities' response to the prior adds to the fixed-cavity
 curvature (``band_solve.mean_field_curvature``)."""
 
 
@@ -1982,8 +1982,8 @@ class CurvatureCorrection:
 
     Either given whole (``coefficient_map`` and ``matrix``), or formed only where it is asked (``form``, from
     ``curvature_correction``): first on the free coefficients of the current edges, and once more, on all of them, when a
-    view releases an edge. ``form(E, e)`` is E'B_z E with its response to relative error e; ``tightened`` forms it again where
-    that error stops a certificate.
+    view releases an edge. ``form(E, e)`` is E'B_z E with its response to relative error e, and the error it
+    reached; ``tightened`` forms it again where that one stops a certificate.
     """
 
     def __init__(
@@ -1992,7 +1992,7 @@ class CurvatureCorrection:
         matrix: F64Array | None = None,
         *,
         mapping: F64Array | None = None,
-        form: Callable[[F64Array, float], F64Array] | None = None,
+        form: Callable[[F64Array, float], tuple[F64Array, float]] | None = None,
         fixed_curvature: F64Array | None = None,
         relative_tolerance: float = 0.0,
     ) -> None:
@@ -2001,28 +2001,33 @@ class CurvatureCorrection:
         self._mapping = mapping
         self._form = form
         self._fixed = fixed_curvature
-        # The relative error of B's response; none for a given C.
-        self.resolution = relative_tolerance
-        # The directions Q it was formed on (x coordinates, orthonormal) and Q'M'B_z M Q.
-        self._solved: tuple[F64Array, F64Array] | None = None
+        # The relative error B's response is asked for; none for a given C.
+        self._relative_tolerance = relative_tolerance
+        # The directions Q it was formed on (x coordinates, orthonormal), Q'M'B_z M Q and the relative error that reached.
+        self._solved: tuple[F64Array, F64Array, float] | None = None
+
+    @property
+    def resolution(self) -> float:
+        """The relative error of B's response: none for a correction given whole."""
+        return 0.0 if self._solved is None else self._solved[2]
 
     def tightened(self, relative_tolerance: float) -> CurvatureCorrection:
         """C with B's response to ``relative_tolerance``, on the directions this one has. This correction itself where it is that
-        accurate already, or where there is no finer answer: the one it gave stands."""
+        accurate already, or where there is no finer answer: its solve missed what it was asked for, at float64's floor, or a finer
+        one has no answer."""
         relative_tolerance = max(relative_tolerance, _EPSILON)
-        if self.resolution <= relative_tolerance:
+        if self._solved is None or self.resolution <= relative_tolerance or self.resolution > self._relative_tolerance:
             return self
         tightened = CurvatureCorrection(mapping=self._mapping, form=self._form, fixed_curvature=self._fixed, relative_tolerance=relative_tolerance)
         try:
-            if self._solved is not None:
-                tightened._solve(self._solved[0])
+            tightened._solve(self._solved[0])
         except NoResponse:
             return self
         return tightened
 
     def _solve(self, directions: F64Array) -> None:
         assert self._mapping is not None and self._form is not None
-        self._solved = directions, self._form(self._mapping @ directions, self.resolution)
+        self._solved = directions, *self._form(self._mapping @ directions, self._relative_tolerance)
 
     def on(self, coefficient_map: F64Array) -> F64Array:
         size = int(coefficient_map.shape[1])
@@ -2047,7 +2052,7 @@ class CurvatureCorrection:
             # solve takes the columns' few independent ones.
             self._solve(np.linalg.qr(missing @ vectors[:, new] / np.sqrt(values[new]))[0] if self._solved is None else np.eye(self._mapping.shape[1]))
         assert self._solved is not None
-        directions, solved = self._solved
+        directions, solved, _reached = self._solved
         weights = directions.T @ view
         total = weights.T @ solved @ weights
         return 0.5 * (total + total.T) - coefficient_map.T @ self._fixed @ coefficient_map
@@ -2123,18 +2128,19 @@ def curvature_correction(
     # The variants' derivatives at this fixed point serve every direction the correction is asked for.
     formed: list[_VariantDerivatives] = []
 
-    def form(directions: F64Array, relative_tolerance: float) -> F64Array:
+    def form(directions: F64Array, relative_tolerance: float) -> tuple[F64Array, float]:
         started = time.perf_counter()
         if not formed:
             formed.append(_variant_derivatives(prior, coefficients, cavity, working_bytes))
         formed_at = time.perf_counter()
         moves = functools.partial(formed[0].moves, prior, directions, working_bytes)
-        total = directions.T @ fixed @ directions + curvature(moves, directions.shape[1], relative_tolerance)
+        part, reached = curvature(moves, directions.shape[1], relative_tolerance)
+        total = directions.T @ fixed @ directions + part
         log(
             f"eb curvature: {directions.shape[1]} directions over {prior.variant_count} variants, {prior.class_count} classes x "
-            f"{prior.grid_size} nodes; derivatives {formed_at - started:.1f} s, form {time.perf_counter() - formed_at:.1f} s to {relative_tolerance:.2g} asked"
+            f"{prior.grid_size} nodes; derivatives {formed_at - started:.1f} s, form {time.perf_counter() - formed_at:.1f} s to {reached:.2g} of {relative_tolerance:.2g} asked"
         )
-        return 0.5 * (total + total.T)
+        return 0.5 * (total + total.T), reached
 
     return CurvatureCorrection(mapping=prior.coefficient_map, form=form, fixed_curvature=0.5 * (fixed + fixed.T), relative_tolerance=relative_tolerance)
 
@@ -3582,7 +3588,7 @@ def _evidence_once(
         inner_tolerance = max(2.0 * tolerance * tolerance / sensitivity, rounding)
     penalty_log_determinant, penalty_shares = _penalty_determinant(prior, log_smoothing)
     # B + S at x_rho: the fixed-cavity A + S there plus the cavities' response held at the fixed point; a relative residual
-    # e of that response moves 1/2 log|B + S| by about D e / 2, charged below at the residual the solve was asked for
+    # e of that response moves 1/2 log|B + S| by about D e / 2, charged below at the residual the solve reached
     # (``CurvatureCorrection.resolution``: 0 for a correction given whole).
     # That charge is first order in e and blind to conditioning: near a singular B + S the log-determinant moves
     # more than D e / 2 for the same residual (a whitened bound, d (-log(1 - eta)) for eta the whitened

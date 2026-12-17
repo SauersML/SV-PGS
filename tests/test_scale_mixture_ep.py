@@ -1322,12 +1322,16 @@ def test_total_curvature_matches_differences_of_the_evidence_gradient_between_fi
 
     # Solved coarsely and then tightened, it is the whole correction as well. The dense answer is exact whatever error it is
     # asked for; this one errs by just that.
-    erring = lambda mean, variance, error: (1.0 + error) * posterior(mean, variance, error)
+    erring = lambda moves, count, error: ((1.0 + error) * posterior(moves, count, error)[0], error)
     coarse = curvature_correction(prior, coefficients, cavity, erring, _WORKING_BYTES, 0.1 * coefficients.shape[0])
     far = float(np.max(np.abs(coarse.on(mapping) - whole)))
     fine = coarse.tightened(1e-12)
     assert solved(fine) == solved(coarse) and fine.resolution == 1e-12 and np.isclose(coarse.resolution, 0.1)
     assert coarse.tightened(coarse.resolution) is coarse
+    # An answer that missed what it was asked for is at float64's floor: a finer one would be the same solve again.
+    floored = curvature_correction(prior, coefficients, cavity, lambda moves, count, error: (posterior(moves, count, error)[0], 0.3), _WORKING_BYTES, 0.1 * coefficients.shape[0])
+    floored.on(mapping)
+    assert floored.resolution == 0.3 and floored.tightened(1e-12) is floored
 
     def unanswered(_directions, _relative_tolerance):
         raise engine.NoResponse("no finer answer (the test's)")

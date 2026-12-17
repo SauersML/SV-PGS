@@ -44,12 +44,13 @@ def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.nda
     right = lower @ right
     dense = right.T @ np.linalg.solve(total, right)
     stored = lower.astype(np.float32).astype(np.float64)
-    form, _rank, products, _negative = inverse_form(lambda values: total @ values, lambda values: np.linalg.solve(stored.T, np.linalg.solve(stored, values)), right, tolerance)
+    form, reached, _rank, products, _negative = inverse_form(lambda values: total @ values, lambda values: np.linalg.solve(stored.T, np.linalg.solve(stored, values)), right, tolerance)
     # T'|R|^-1 T, |R| in the preconditioner's metric; T'R^-1 T itself where R is positive definite.
     size = np.linalg.solve(lower, right).T @ (basis / np.abs(spectrum)) @ basis.T @ np.linalg.solve(lower, right)
     whitened = np.linalg.inv(np.linalg.cholesky(size))
     resolved = np.finfo(np.float64).eps * count * np.max(np.abs(spectrum)) / np.min(np.abs(spectrum))
-    assert np.max(np.abs(np.linalg.eigvalsh(whitened @ (form - dense) @ whitened.T))) <= max(tolerance, resolved)
+    error = np.max(np.abs(np.linalg.eigvalsh(whitened @ (form - dense) @ whitened.T)))
+    assert error <= max(tolerance, resolved) and error <= max(reached, resolved) and reached <= max(tolerance, resolved)
     assert products < count
 
 
@@ -103,11 +104,11 @@ def test_the_thin_preparation_is_its_own_matrix_s_inverse_and_the_form_the_dense
     assert (np.linalg.eigvalsh(total)[0] < 0.0) == (wider > 0)
     right = np.sqrt(diagonal)[:, None] * generator.standard_normal((count, 5))
     dense = right.T @ np.linalg.solve(total, right)
-    form, _rank, products, negative = inverse_form(lambda values: total @ values, preparation.solve, right, 1e-8)
+    form, _error, _rank, products, negative = inverse_form(lambda values: total @ values, preparation.solve, right, 1e-8)
     assert (negative > 0) == (wider > 0) and negative <= np.count_nonzero(np.linalg.eigvalsh(total) < 0.0)
     assert np.linalg.norm(form - dense) <= 1e-7 * np.linalg.norm(dense)
     if directions == 40 and over == "all" and not wider:  # as many as a block has records, and weights that vary by .7 of their mean
-        bare = inverse_form(lambda values: total @ values, lambda values: values / diagonal[:, None], right, 1e-8)[2]
+        bare = inverse_form(lambda values: total @ values, lambda values: values / diagonal[:, None], right, 1e-8).products
         assert products < bare, (products, bare)
 
 
@@ -131,7 +132,7 @@ def _dense_curvature(oracle: _FullDataMeanField, columns: np.ndarray) -> CavityC
     moments = tuple(getattr(oracle, name)[:, 0].copy() for name in ("mean", "variance", "shift", "third", "fourth"))
     residual_dimension = None if oracle.sites[0] is not None else float(oracle.residual_dimension[0])
     return lambda moves, count, _error: mean_field_curvature(
-        moves, count, omega, moments, residual_dimension, lambda right: right[live].T @ np.linalg.solve(precision, right[live])
+        moves, count, omega, moments, residual_dimension, lambda right: (right[live].T @ np.linalg.solve(precision, right[live]), 0.0)
     )
 
 
@@ -164,9 +165,9 @@ def test_the_form_holds_the_independent_directions_alone(residual_dimension: flo
 
     def form(columns):
         widths.append(columns.shape[1])
-        return columns.T @ inverse @ columns
+        return columns.T @ inverse @ columns, 1e-9
 
-    part = mean_field_curvature(moves, 12, omega, (mean, variance, shift, third, fourth), residual_dimension, form)
+    part, error = mean_field_curvature(moves, 12, omega, (mean, variance, shift, third, fourth), residual_dimension, form)
     scaled = means / variance[:, None]
     expected = means.T @ scaled - scaled.T @ inverse @ scaled
     if residual_dimension is not None:
@@ -174,7 +175,7 @@ def test_the_form_holds_the_independent_directions_alone(residual_dimension: flo
         slope = 0.5 * (omega @ variances - (omega * third / variance) @ means) - noise @ inverse @ scaled
         rest = np.sum(omega**2 * (fourth - variance**2 - third**2 / variance))
         expected -= 2.0 * np.outer(slope, slope) / (residual_dimension - 2.0 * noise @ inverse @ noise - 0.5 * rest)
-    assert widths == [3 + (residual_dimension is not None)]
+    assert widths == [3 + (residual_dimension is not None)] and error == 1e-9
     np.testing.assert_allclose(part, expected, rtol=0.0, atol=1e-10 * np.max(np.abs(expected)))
 
 
@@ -182,17 +183,18 @@ def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path
     """The form is asked on the free coefficients first and once more, on all of them, when an edge is released."""
     oracle, starts, _statistics, prior = _two_trait_oracle(tmp_path)
     (point,) = oracle([0])([starts[0]])
-    correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.curvature, 1 << 22, 1e-9)
+    correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.curvature, 1 << 22, 1e-7 * starts[0].coefficients.shape[0])
     form, asked = correction._form, []
     correction._form = lambda directions, error: asked.append((directions.shape[1], error)) or form(directions, error)
     few, more, whole = (correction.on(prior.coefficient_map[:, :count]) for count in (2, 4, None))
     np.testing.assert_allclose(few, whole[:2, :2], atol=1e-6 * np.linalg.norm(whole))
     np.testing.assert_allclose(more, whole[:4, :4], atol=1e-6 * np.linalg.norm(whole))
-    every, request = prior.coefficient_map.shape[1], correction.resolution
+    every, request, reached = prior.coefficient_map.shape[1], correction._relative_tolerance, correction.resolution
     assert asked == [(2, request), (every, request)]
-    # Asked for less error it is solved once more, on what it had; asked for no less, not at all.
-    finer = correction.tightened(0.01 * request)
-    assert asked[2:] == [(every, 0.01 * request)] and finer.resolution == 0.01 * request and correction.tightened(request) is correction
+    # Asked for less error than it reached it is solved once more, on what it had; asked for no less, not at all.
+    assert 0.0 < reached <= request and correction.tightened(reached) is correction
+    finer = correction.tightened(0.1 * reached)
+    assert asked[2:] == [(every, 0.1 * reached)] and finer.resolution <= 0.1 * reached
     np.testing.assert_allclose(finer.on(prior.coefficient_map), whole, atol=1e-6 * np.linalg.norm(whole))
 
 

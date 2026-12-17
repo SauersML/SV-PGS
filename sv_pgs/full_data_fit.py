@@ -842,8 +842,8 @@ class _FullDataMeanField:
         """The residual at the model's current means."""
         return self._sample_residuals([model])[0]
 
-    def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> F64Array:
-        """T'R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
+    def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> tuple[F64Array, float]:
+        """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
         their groups' sums, and the groups' form over the samples."""
         started = time.perf_counter()
         grouped = self.ties.sums(split.weight, right)
@@ -877,15 +877,15 @@ class _FullDataMeanField:
             return precision[:, None] * values + _transposed_times(source, projected) / noise
 
         try:
-            form, rank, products, negative = inverse_form(timed(0, product), timed(1, prepared.solve), grouped, tolerance)
+            solved = inverse_form(timed(0, product), timed(1, prepared.solve), grouped, tolerance)
         finally:
             for lease in leases:
                 lease.release()
         timing(
             "curvature_form", time.perf_counter() - started, factor=factored - started, directions=self.directions.count,
-            columns=right.shape[1], rank=rank, products=products, products_s=spent[0], solves_s=spent[1], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=negative,
+            columns=right.shape[1], rank=solved.rank, products=solved.products, error=solved.error, products_s=spent[0], solves_s=spent[1], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=solved.negative,
         )
-        return split.conditional_form(right) + form
+        return split.conditional_form(right) + solved.form, solved.error
 
     def _fitted_square(self, values: F64Array, model: int) -> float:
         """||Xp d||^2 for a member vector d."""
@@ -1328,9 +1328,9 @@ class _FullDataMeanField:
                 return np.inf
             return float(np.sum(np.square(values[live]) / variance[live]))
 
-        def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> F64Array:
+        def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
-                part = mean_field_curvature(
+                answer = mean_field_curvature(
                     moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
                     lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
                 )
@@ -1340,7 +1340,7 @@ class _FullDataMeanField:
                     raise
                 raise self._unanswered(state, model, f"the curvature has no {'room' if isinstance(error, MemoryError) else 'solution'} at q's sites: {error}") from error
             self._responds(model, state.version)
-            return part
+            return answer
 
         cavity = Cavity(precision=omega, shift=state.shift)
         offset = float(self.elbo[model]) - _data_value(self.prior, hyperparameters.coefficients, cavity, self.working_bytes)

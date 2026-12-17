@@ -12,7 +12,7 @@ place, which is positive definite.
 
 from __future__ import annotations
 
-from typing import Callable, Sequence
+from typing import Callable, NamedTuple, Sequence
 
 import numpy as np
 from scipy.linalg import solve_triangular
@@ -76,19 +76,29 @@ class ThinPreparation:
         return values
 
 
-def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float) -> tuple[F64Array, int, int, int]:
-    """T'R^-1 T for ``right`` = T (groups x k) and a symmetric nonsingular R, T's rank, the products it took and the negative
-    eigenvalues of H below, of which R has at least as many: ``product`` is P -> R P and ``solve`` a positive definite
-    preconditioner M^-1. It stops where the error is estimated at ``tolerance`` relative to T'|R|^-1 T (|R| in M's metric: the
+class InverseForm(NamedTuple):
+    """T'R^-1 T, the relative error it reached, T's rank, the products it took, and how many negative directions of R it met."""
+
+    form: F64Array
+    error: float
+    rank: int
+    products: int
+    negative: int
+
+
+def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float) -> InverseForm:
+    """T'R^-1 T for ``right`` = T (groups x k) and a symmetric nonsingular R: ``product`` is P -> R P and ``solve`` a positive
+    definite preconditioner M^-1. It stops where the error is estimated at ``tolerance`` relative to T'|R|^-1 T (|R| in M's metric: the
     form itself where R is positive definite) in every direction, or where a step changes less than float64 resolves: its
-    rounding times the spread of M^-1 R's eigenvalues, which over five orders of magnitude can be all there is to have.
+    rounding times the spread of M^-1 R's eigenvalues, which over five orders of magnitude can be all there is to have. The error it
+    returns is that estimate, and that rounding where it is larger: mostly far below what was asked, since a step gains one or two digits.
 
     Block Lanczos: blocks Q_i with Q_i'M^-1 Q_j = I or 0, T = Q_1 C, on which M^-1 R is the block tridiagonal H, so the form
-    is C'(H^-1)_11 C. It divides by no pivot, as conjugate gradients do, so a negative direction of R is no breakdown. A column
-    that has converged leaves a small row in the next link and not a nearly dependent block, which would turn rounding into
-    errors of order one. What is left is r'R^-1 r with r = Q (link) (H^-1)_last,1 C, at most the square of that over the least
-    |eigenvalue| of M^-1 R. H's least stands for it: an estimate and not a bound, since a direction the columns hardly touch
-    can hide a smaller one.
+    is C'(H^-1)_11 C, and R has at least as many negative eigenvalues as H. It divides by no pivot, as conjugate gradients
+    do, so a negative direction of R is no breakdown. A column that has converged leaves a small row in the next link and
+    not a nearly dependent block, which would turn rounding into errors of order one. What is left is r'R^-1 r with r = Q
+    (link) (H^-1)_last,1 C, at most the square of that over the least |eigenvalue| of M^-1 R. H's least stands for it: an
+    estimate and not a bound, since a direction the columns hardly touch can hide a smaller one.
 
     The recurrence makes a block orthogonal to the two before it, and to the rest only in exact arithmetic: over six orders of
     magnitude rounding brought converged directions back, and blocks of four took 250 steps in a space of 200. So the blocks
@@ -117,7 +127,7 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
     block, direction, scale = orthonormal(right)
     rank = scale.shape[0]
     if not rank:
-        return np.zeros((right.shape[1], right.shape[1])), 0, 0, 0
+        return InverseForm(np.zeros((right.shape[1], right.shape[1])), 0.0, 0, 0, 0)
     ritz, form = np.zeros((0, 0)), np.zeros((rank, rank))
     link, products = np.zeros((rank, 0)), 0
     while True:
@@ -139,17 +149,18 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
             # The share of T'|R|^-1 T, whose factor is ``size``, that a part is in the direction where it is largest.
             size = np.linalg.cholesky((first / sizes) @ first.T)
             error, change = (np.linalg.solve(size, np.linalg.solve(size, part).T) for part in (left.T @ left, form - earlier))
-            if np.linalg.norm(error, 2) <= tolerance * np.min(sizes) or np.linalg.norm(change, 2) <= _EPSILON * rank * np.max(sizes) / np.min(sizes):
-                return scale.T @ form @ scale, rank, products, int(np.count_nonzero(values < 0.0))
+            reached, rounding = float(np.linalg.norm(error, 2) / np.min(sizes)), float(_EPSILON * rank * np.max(sizes) / np.min(sizes))
+            if reached <= tolerance or np.linalg.norm(change, 2) <= rounding:
+                return InverseForm(scale.T @ form @ scale, max(reached, rounding), rank, products, int(np.count_nonzero(values < 0.0)))
         elif not link.shape[0] or ritz.shape[0] >= right.shape[0]:
             raise np.linalg.LinAlgError("the mean-field posterior's precision is singular: its linear response has no solution")
 
 
 def mean_field_curvature(
     moves: CavityMoves, count: int, omega: F64Array, moments: tuple[F64Array, F64Array, F64Array, F64Array, F64Array],
-    residual_dimension: float | None, inverse_form: Callable[[F64Array], F64Array],
-) -> F64Array:
-    """The cavities' part of B at a mean-field fixed point: B is the fixed-cavity curvature plus this k x k matrix.
+    residual_dimension: float | None, inverse_form: Callable[[F64Array], tuple[F64Array, float]],
+) -> tuple[F64Array, float]:
+    """The cavities' part of B at a mean-field fixed point, and its solve's relative error: B is the fixed-cavity curvature plus this k x k matrix.
 
     With Y and W the derivatives of every variant's mean and variance in the ``count`` coefficients at its fixed cavity (``moves``), and (m, v, h,
     k3, k4) its ``moments`` (mean, variance, shift, third and fourth central moment), the means respond by
@@ -158,7 +169,7 @@ def mean_field_curvature(
         Y'U - U'R^-1 U - (2 / s) a a',   a = (W'omega - Y'(omega k3 / v)) / 2 - U'R^-1 c,
         s = n' - 2 c'R^-1 c - sum_j omega_j^2 (k4 - v^2 - k3^2 / v) / 2,
     the last term the noise's own response; a known noise (``residual_dimension`` None) has none. ``inverse_form`` is
-    T -> T'R^-1 T. A variant with no variance does not respond.
+    T -> T'R^-1 T and its error. A variant with no variance does not respond.
 
     Of many coefficients few move the variants independently: a class density's 700 did so in about 150 directions. Y'U tells which, to
     float64, and U is held on those alone; over all variants it is the largest array of a fit."""
@@ -178,10 +189,10 @@ def mean_field_curvature(
         columns[rows, :rank] = inverse[rows, None] * means
     if residual_dimension is not None:
         columns[:, rank] = np.where(live, shift - omega * mean - 0.5 * skewed, 0.0)
-    form = inverse_form(columns)
+    form, error = inverse_form(columns)
     part = own - axes @ form[:rank, :rank] @ axes.T
     if residual_dimension is None:
-        return part
+        return part, error
     slope = 0.5 * pull - axes @ form[rank, :rank]
     scalar = residual_dimension - 2.0 * float(form[rank, rank]) - 0.5 * float(np.sum(np.square(omega) * (fourth - np.square(variance) - np.square(third) * inverse)))
-    return part - (2.0 / scalar) * np.outer(slope, slope)
+    return part - (2.0 / scalar) * np.outer(slope, slope), error

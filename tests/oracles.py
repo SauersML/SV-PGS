@@ -115,10 +115,10 @@ def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_c
     )
 
 
-def independent_curvature(_moves: CavityMoves, count: int, _relative_tolerance: float) -> NDArray[np.float64]:
+def independent_curvature(_moves: CavityMoves, count: int, _relative_tolerance: float) -> tuple[NDArray[np.float64], float]:
     """Independent effects (orthogonal design, normal means): the cavities do not move with the prior, so B is the fixed-cavity
     curvature."""
-    return np.zeros((count, count))
+    return np.zeros((count, count)), 0.0
 
 
 def normal_means_point(prior: ScaleMixturePrior, cavity: Cavity, hyperparameters: MixtureHyperparameters, working_bytes: int) -> FixedPoint:
@@ -188,11 +188,11 @@ def dense_mean_field_curvature(likelihood_precision: NDArray[np.float64], moment
     apart = likelihood_precision - np.diag(np.diag(likelihood_precision))
     whole = np.eye(apart.shape[0]) + moments.variance[:, None] * apart
 
-    def curvature(moves: CavityMoves, count: int, _tolerance: float) -> NDArray[np.float64]:
+    def curvature(moves: CavityMoves, count: int, _tolerance: float) -> tuple[NDArray[np.float64], float]:
         mean = np.empty((apart.shape[0], count))
         for rows, means, _variances in moves(np.eye(count)):
             mean[rows] = means
-        return mean.T @ apart @ np.linalg.solve(whole, mean)
+        return mean.T @ apart @ np.linalg.solve(whole, mean), 0.0
 
     return curvature
 
