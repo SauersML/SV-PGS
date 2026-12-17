@@ -35,6 +35,7 @@ import time
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.column_space import column_space, covariance_root
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices
@@ -2239,9 +2240,10 @@ def scoring_models(
     class_index = np.asarray(prior.class_index, dtype=np.int64)
     models = []
     covariates = np.asarray(to_host(fit.gaussian.covariates), dtype=np.float64)
+    _basis, singular, directions = column_space(covariates)
     for model, trait_type in enumerate(trait_types):
         model_alpha = alpha[:, model]
-        covariate_covariance = fit.noise_variance[model] * statistics.covariate_gram_pseudo_inverse
+        covariate_spread = np.sqrt(fit.noise_variance[model]) * directions / singular
         shift_value = 0.0
         parts = fit.member_components or ((fit.member_shift, fit.member_omega),)
         weights = np.ones(len(parts)) / len(parts) if fit.component_weights is None else fit.component_weights[:, model]
@@ -2264,6 +2266,7 @@ def scoring_models(
                 columns, component = chosen == index, binary[index]
                 loaded[:, columns] = component.covariance @ ((component.weights[:, None] * covariates).T @ predictors[:, columns])
             model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
+            covariate_spread = covariance_root(covariate_covariance)
         else:
             crosses = [statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)]
             conditional_loading = statistics.covariate_gram_pseudo_inverse @ np.concatenate(crosses, axis=0).T
@@ -2280,6 +2283,6 @@ def scoring_models(
             trait_type=trait_type,
             predictive_intercept_shift=shift_value,
             covariate_draws=covariate_draws,
-            covariate_covariance=covariate_covariance,
+            covariate_spread=covariate_spread,
         ))
     return models
