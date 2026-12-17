@@ -470,7 +470,7 @@ def test_the_score_command_leaves_out_the_models_whose_fit_failed(tmp_path: Path
         broken = replace(model, certificate={**model.certificate, "outer_criterion_met": np.array(met)}, refusals=refusals)
         save_model(tmp_path / name, broken)
         assert main(["score", str(tmp_path / name), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / f"{name}.scores.npz")]) == status
-    assert f"{failed} HAS NO MODEL" in caplog.text and "Model cannot be scored: fit_failed" in capsys.readouterr().err
+    assert f"{failed} FAILED: " in caplog.text and "Model cannot be scored: fit_failed" in capsys.readouterr().err
     with np.load(tmp_path / "one.scores.npz") as scores:
         assert scores["model_names"].tolist() == [scored]
         expected = predict(model, DosageStore.open(store_root), samples, covariates, cpu_budget())

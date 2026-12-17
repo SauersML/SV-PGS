@@ -43,7 +43,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import acceptance, ending_notes, failed_models, found_nothing, require_scorable, subset_refusals
+from sv_pgs.model_acceptance import acceptance, ending_notes, failures, found_nothing, require_scorable, subset_refusals
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
@@ -220,14 +220,18 @@ class FittedModel:
         return np.asarray(self.certificate["outer_criterion_met"], dtype=bool)
 
     @property
-    def failed(self) -> tuple[str, ...]:
-        """The names of the models whose fit failed, which cannot be scored."""
-        return tuple(self.model_names[index] for index in failed_models(self.refusals))
+    def failed(self) -> dict[str, str]:
+        """The models without a fit, each with the reason. Such a model has no effects and is never scored."""
+        return {name: reason for name, reason in zip(self.model_names, failures(self.refusals, len(self.model_names))) if reason}
 
     def warn_endings(self) -> None:
-        """One warning for each model that failed or did not converge, with the fit's own reasons, or that converged with something
-        left to say (``ending_notes``)."""
+        """One warning for each model whose fit failed or did not converge, with the fit's own reasons, or that converged
+        with something left to say (``ending_notes``)."""
+        failed = self.failed
         for index, converged in enumerate(self.converged):
+            if self.model_names[index] in failed:
+                LOGGER.error("%s FAILED: it has no effects and is never scored; %s", self.model_names[index], failed[self.model_names[index]])
+                continue
             own, notes = f"model {index}: ", ending_notes(self.certificate, index)
             if not converged:
                 notes += [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
@@ -235,7 +239,6 @@ class FittedModel:
                 continue
             LOGGER.warning("%s %s", self.model_names[index], "; ".join((
                 "converged at the place it reached" if converged
-                else "HAS NO MODEL" if self.model_names[index] in self.failed
                 else "DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution", *notes,
             )))
 

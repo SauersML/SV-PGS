@@ -45,7 +45,7 @@ from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, 
 from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
 from sv_pgs.lag_profiles import certificate_level
 from sv_pgs.memory_broker import memory_scope
-from sv_pgs.model_acceptance import FAILED, acceptance
+from sv_pgs.model_acceptance import FIT_FAILED, acceptance
 from sv_pgs.genotype_buffers import build_sample_layout
 from sv_pgs.genotype_statistics import (
     BLOCK_CAP_STEP, DosageStoreTileSource, GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, compute_genotype_statistics,
@@ -340,9 +340,9 @@ def _failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, 
     """The place of a model whose fit failed, so that the request still returns one fit per model: no effect, not even the
     covariates', its outer criterion unmet and ``reason`` as its refusal, by which ``model_acceptance`` knows it. It is saved
     and never scored."""
-    log(f"stage2 wiring: {FAILED}{reason}")
+    log(f"stage2 wiring: {FIT_FAILED}{reason}")
     nothing = np.zeros((covariate_count, covariate_count))
-    empty = _null_genetic_model(_CovariateFit(alpha=nothing[0], noise=0.0, degrees=0, explained=False, gram_pseudo_inverse=nothing), draw_count, f"{FAILED}{reason}")
+    empty = _null_genetic_model(_CovariateFit(alpha=nothing[0], noise=0.0, degrees=0, explained=False, gram_pseudo_inverse=nothing), draw_count, f"{FIT_FAILED}{reason}")
     return dataclasses.replace(
         empty, scoring=dataclasses.replace(empty.scoring, trait_type=trait_type),
         certificate=dataclasses.replace(empty.certificate, outer_criterion_met=np.zeros(1, dtype=bool)),

@@ -18,13 +18,8 @@ FINITE_TERMS = ("remaining_gain", "mean_move", "noise_gain", "prediction_move")
 """The certificate's measured terms, one number a model: one that is not finite was not measured."""
 
 
-FAILED = "the fit failed: "
-"""What the refusal of a model without a fit begins with."""
-
-
-def failed_models(refusals: Sequence[str]) -> list[int]:
-    """The indices of the models whose fit failed (``FAILED``): they have no effects and no scores."""
-    return sorted({int(refusal.partition(": ")[0].removeprefix("model ")) for refusal in refusals if f": {FAILED}" in refusal})
+FIT_FAILED = "the fit failed: "
+"""How the refusal begins of a model whose fit has no solution on any route: the model has no effects, not even its covariates'."""
 
 
 def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[str, ...]:
@@ -87,7 +82,7 @@ def acceptance(certificate: Mapping[str, NDArray], refusals: Sequence[str]) -> d
         for note in ending_notes(certificate, index):
             issue("fit_ending", "info", f"model {index}: {note}")
     for reason in refusals:
-        if f": {FAILED}" in reason:
+        if f": {FIT_FAILED}" in reason:
             issue("fit_failed", "fatal", reason)
         elif "lattice check unresolved" in reason:
             issue("quadrature_unresolved", "fatal", reason)
@@ -100,6 +95,16 @@ def unscorable_codes(decision: dict) -> list[str]:
     """The codes of an ``acceptance`` verdict that stop the model being scored: every other fatal code leaves it
     uncertified but scored."""
     return sorted({i["code"] for i in decision["issues"]} & {"fit_failed"})
+
+
+def failures(refusals: Sequence[str], model_count: int) -> list[str]:
+    """Per model, why its fit failed, empty where it didn't."""
+    reasons = [""] * model_count
+    for refusal in refusals:
+        label, found, reason = refusal.partition(f": {FIT_FAILED}")
+        if found:
+            reasons[int(label.split(":")[0].removeprefix("model "))] = reason
+    return reasons
 
 
 def require_scorable(model) -> None:

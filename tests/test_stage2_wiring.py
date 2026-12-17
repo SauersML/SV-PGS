@@ -33,7 +33,7 @@ from sv_pgs.dosage_store import (
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-from sv_pgs.model_acceptance import acceptance, failed_models
+from sv_pgs.model_acceptance import acceptance, failures
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget, pin_route
 from tests.stores import trait_request, trait_store, write_store
@@ -368,7 +368,7 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     stopping[0] = False
     together = fit([0, 1, 2, 3, 4], "together")
     assert set(fitted) == {4} and len(passes) == 1
-    assert failed_models(together.certificate.refusals) == [1, 3]
+    assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, True, False]
     assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
     for disease in (0, 2, 4):
         alone, own = fit([disease], f"alone{disease}").scoring[0], together.scoring[disease]
@@ -597,10 +597,12 @@ def test_a_model_with_no_fit_on_any_route_costs_the_group_no_other(tmp_path: Pat
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
     fitted = _fit(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
     assert [scoring.store_rows.shape[0] > 0 for scoring in fitted.scoring] == [True, False]
-    assert not fitted.certificate.outer_criterion_met[1] and failed_models(fitted.certificate.refusals) == [1]
+    assert not fitted.certificate.outer_criterion_met[1]
     reasons = [reason for reason in fitted.certificate.refusals if reason.startswith("model 1: ")]
     assert any("joint fit of models 0, 1 had no certified start" in reason for reason in reasons)
     assert any("alone on the sample route it had no certified start" in reason for reason in reasons)
+    first, second = failures(fitted.certificate.refusals, 2)
+    assert not first and "a starting point has no certified fixed point (stub)" in second
 
 
 def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
