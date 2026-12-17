@@ -1004,6 +1004,40 @@ def test_the_profiled_determinant_and_its_slopes_hold_for_weights_far_apart(infi
             assert slopes[position] == pytest.approx(measured, rel=1e-5, abs=1e-6)
 
 
+def test_an_edge_s_promise_is_the_evidence_s_change_where_the_objective_is_quadratic(monkeypatch):
+    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
+    mapping, rng = prior.coefficient_map, np.random.default_rng(5)
+    root, pull = rng.standard_normal((mapping.shape[0], mapping.shape[0])), 10.0 * rng.standard_normal(mapping.shape[0])
+    information, weights = root @ root.T, rng.uniform(-3.0, 5.0, len(prior.smoothing_blocks))
+
+    def quadratic(_prior, coefficients, *_rest):
+        moved = information @ (mapping @ coefficients)
+        value = float((pull - 0.5 * moved) @ (mapping @ coefficients))
+        return engine._Objective(value=value, gradient=pull - moved, hessian=-information, magnitude=abs(value), rounding=0.0)
+
+    monkeypatch.setattr(engine, "_data_objective", quadratic)
+    curvature, slope = mapping.T @ information @ mapping, mapping.T @ pull
+
+    def evidence(infinite):
+        """V and the maximum with ``infinite`` at infinity."""
+        view, allowed = _restricted_prior(prior, infinite)
+        data, own, free = allowed.T @ curvature @ allowed, allowed.T @ slope, view.null_basis
+        penalty = engine._penalty_matrix(view, np.delete(weights, sorted(infinite)))
+        total, penalized = data + penalty, np.linalg.eigvalsh(penalty)[free.shape[1] :]
+        determinants = np.sum(np.log(penalized)) - np.linalg.slogdet(total)[1] + np.linalg.slogdet(free.T @ data @ free)[1]
+        highest = np.linalg.solve(total, own)
+        return 0.5 * float(own @ highest + determinants), allowed @ highest
+
+    here, coefficients = evidence(frozenset())
+    promises = engine._edge_promises(prior, weights, coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES)
+    assert len(promises) == len(weights)
+    for position, (most, modelled, moved) in enumerate(promises):
+        there, highest = evidence(frozenset({position}))
+        assert modelled == pytest.approx(there - here, rel=1e-6, abs=1e-6)
+        assert most >= modelled
+        np.testing.assert_allclose(moved, highest, atol=1e-6 * float(np.max(np.abs(highest))))
+
+
 def test_starts_that_find_one_basin_are_corrected_once(monkeypatch):
     prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
     hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
