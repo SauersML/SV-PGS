@@ -204,6 +204,8 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
         for log in Path(scratch).glob("work.*/fit.log"):
             result |= profile_log.row(log.read_text())
             put(target.with_suffix(".log"), partial(shutil.copy, log))
+        for model in Path(scratch).glob("work.*/model/arrays.npz"):  # what the fit learned: without it nobody can tell afterwards whether its law or its means were off
+            put(target.with_suffix(".model.npz"), partial(shutil.copy, model))
     put(target, lambda path: path.write_text(json.dumps(result, indent=1)))
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {value:.4f}" for key in MEASURES if (value := {**result, **found}.get(key)) is not None)), flush=True)
 
