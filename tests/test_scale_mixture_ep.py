@@ -1239,7 +1239,7 @@ def test_x_asked_for_full_accuracy_reaches_its_maximum_from_nearby():
         np.testing.assert_allclose(found.laplace_value, exact.laplace_value, atol=1e-6)
 
 
-@pytest.mark.parametrize("seed", [101, 107])
+@pytest.mark.parametrize("seed", [101, 103, 107])
 def test_the_curvature_of_a_check_is_that_of_the_evidence_itself(seed):
     """V at distances of .1 to .4 along each weight, x at its maximum each time, against the parabola of the check's slope and curvature.
     The corrections' second difference over 1e-4 stood in for their curvature: it was rounding, of either sign, and larger than V's own."""
@@ -1252,9 +1252,15 @@ def test_the_curvature_of_a_check_is_that_of_the_evidence_itself(seed):
         assert found is not None
         return found.value
 
-    base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, precise)
-    check = engine._stationarity(prior, weights, base, interior, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert check.better is None and np.any(interior)
+    # A search can stop beside a better place. Each one the check finds raises V by more than the tolerance, so this ends.
+    better = weights, evidence
+    while better is not None:
+        weights, evidence = better
+        base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, precise)
+        assert base is not None
+        check = engine._stationarity(prior, weights, base, interior, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+        better = check.better
+    assert np.any(interior)
     for position in np.flatnonzero(interior):
         rows = []
         for step in (0.1, 0.2, 0.4):
