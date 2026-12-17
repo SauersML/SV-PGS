@@ -2482,7 +2482,8 @@ def test_a_closed_weight_is_promised_a_gain_where_the_evidence_of_a_quadratic_ob
     _view, allowed = _restricted_prior(prior, every)
     edge = allowed @ np.linalg.solve(allowed.T @ curvature @ allowed, allowed.T @ slope)
     lower, upper = np.full(count, -8.5), np.full(count, 12.0)
-    promised = engine._promised_places(prior, upper, every, range(count), edge, cavity, _WORKING_BYTES, lower, upper, _EVIDENCE_TOLERANCE)
+    middle = 0.5 * (lower + upper)
+    promised = engine._promised_places(prior, upper, every, range(count), edge, cavity, _WORKING_BYTES, lower, middle, upper, _EVIDENCE_TOLERANCE)
     assert len(promised) == count and any(promised)
     grid = np.linspace(-8.5, 12.0, 2051)
     for position, places in enumerate(promised):
@@ -2501,7 +2502,8 @@ def test_a_direction_that_only_rounding_curves_promises_nothing(monkeypatch):
     ))
     lower, upper = np.full(count, -8.0), np.full(count, 12.0)
     promised = engine._promised_places(
-        prior, upper, frozenset(range(count)), range(count), np.zeros(prior.coefficient_size), cavity, _WORKING_BYTES, lower, upper, _EVIDENCE_TOLERANCE
+        prior, upper, frozenset(range(count)), range(count), np.zeros(prior.coefficient_size), cavity, _WORKING_BYTES, lower, 0.5 * (lower + upper), upper,
+        _EVIDENCE_TOLERANCE,
     )
     assert not any(promised)
 

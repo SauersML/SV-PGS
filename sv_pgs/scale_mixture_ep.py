@@ -3842,14 +3842,15 @@ def _evidence_once(
 
 
 def _smoothing_bounds(prior: ScaleMixturePrior, objective: _Objective) -> list[tuple[float, float]]:
-    """The range of rho over which a fit at that weight is resolved in double precision, per weight.
+    """The range of rho over which the penalty and the data are both seen in double precision, per weight.
 
-    With D the data curvature of the weight's block and s_min, s_max the extreme nonzero eigenvalues of S_i:
-    below lambda s_min = sqrt(eps) ||D|| the weakest penalized direction of -H has a condition number past
-    1/sqrt(eps), and above lambda s_max = ||D|| / sqrt(eps) the penalty swamps the data's curvature past
-    1/sqrt(eps), so a fit there loses half of double precision. Beyond the upper end the lambda = infinity edge is
-    evaluated exactly; below the lower end V only falls (with slope r_i / 2 in rho), so the lower end is the range's
-    end, and there is no lambda = 0 edge.
+    With D the data curvature of the weight's block and s_min, s_max the extreme nonzero eigenvalues of S_i: below
+    lambda s_min = eps ||D|| the penalty on its weakest direction is rounding beside the data, and there is no lambda = 0 edge. Above
+    lambda s_max = ||D|| / sqrt(eps) the penalty swamps the data's curvature, and a fit there loses half of double precision; beyond
+    that end the lambda = infinity edge is evaluated exactly. V tells whether a place in between is resolved: its error, or no value.
+
+    ||D|| belongs to the best-seen direction. The weakest ones can have the penalty alone to hold them long before
+    lambda s_min = sqrt(eps) ||D||, and V rises on below that place: a range that ended there cut searches off up to 0.8 nats under their start.
     """
     data = -(prior.coefficient_map.T @ objective.hessian @ prior.coefficient_map)
     bounds = []
@@ -3859,7 +3860,7 @@ def _smoothing_bounds(prior: ScaleMixturePrior, objective: _Objective) -> list[t
         penalty_eigenvalues = np.linalg.eigvalsh(block.matrix)
         penalty_eigenvalues = penalty_eigenvalues[penalty_eigenvalues > _EPSILON * penalty_eigenvalues.shape[0] * penalty_eigenvalues[-1]]
         bounds.append((
-            float(np.log(_HALF_PRECISION * data_norm / penalty_eigenvalues[0])),
+            float(np.log(_EPSILON * data_norm / penalty_eigenvalues[0])),
             float(np.log(data_norm / (_HALF_PRECISION * penalty_eigenvalues[-1]))),
         ))
     return bounds
@@ -4080,10 +4081,10 @@ def _edge_evidence(
 
 def _promised_places(
     prior: ScaleMixturePrior, weights: F64Array, infinite: frozenset[int], asked: Sequence[int], coefficients: F64Array, cavity: Cavity, working_bytes: int,
-    lower: F64Array, upper: F64Array, tolerance: float,
+    lower: F64Array, middle: F64Array, upper: F64Array, tolerance: float,
 ) -> list[list[float]]:
     """For each weight in ``asked``, all of them at infinity, where in its range the model at the edge promises more than ``tolerance``, one place a
-    hill, besides the middle of the range. ``coefficients`` is the certified maximum with ``infinite`` at infinity, the other weights at ``weights``.
+    hill, besides ``middle``. ``coefficients`` is the certified maximum with ``infinite`` at infinity, the other weights at ``weights``.
 
     The quadratic model of the objective there gives V over the weight's whole range in closed form, and one evaluation serves every
     weight. Let B and g be the objective's curvature and gradient on the block's penalized directions with all that stays free profiled
@@ -4115,10 +4116,9 @@ def _promised_places(
         slopes, lengths = axes.T @ (moves.T @ slope), np.linalg.norm(moves @ axes, axis=0)
         values[np.abs(values) <= rounding * np.square(lengths)] = 0.0
         squares = np.where(np.abs(slopes) <= rounding * lengths, 0.0, np.square(slopes))
-        # Both ends, the middle, and places at most one unit of the log weight apart, a factor of e, the scale on which each term changes.
-        half = 0.5 * (upper[position] - lower[position])
-        reach = int(np.ceil(half))
-        places = lower[position] + half + np.linspace(-half, half, 2 * reach + 1)
+        # At most one unit of the log weight apart, a factor of e, the scale on which each term changes.
+        places = np.linspace(lower[position], upper[position], 1 + int(np.ceil(upper[position] - lower[position])))
+        tried = int(np.argmin(np.abs(places - middle[position])))
         total = values[:, None] + np.exp(places)
         with np.errstate(divide="ignore", invalid="ignore"):
             gains = 0.5 * np.sum(squares[:, None] / total - np.log(total) + places, axis=0)
@@ -4126,7 +4126,7 @@ def _promised_places(
         around = np.concatenate([[-np.inf], gains, [-np.inf]])
         hills = np.flatnonzero((gains > tolerance) & (gains >= around[:-2]) & (gains >= around[2:]))
         tops = [run[run.size // 2] for run in np.split(hills, np.flatnonzero(np.diff(hills) > 1) + 1) if run.size]
-        found.append([float(places[top]) for top in tops if top != reach])
+        found.append([float(places[top]) for top in tops if top != tried])
     return found
 
 
@@ -4154,6 +4154,8 @@ def _maximize_evidence(
     """
     lower = np.array([bound[0] for bound in bounds])
     upper = np.array([bound[1] for bound in bounds])
+    # Where the penalty weighs as much as the data: the lower end is half of double precision further from it than the upper.
+    middle = 0.5 * (lower + upper - np.log(_HALF_PRECISION))
     # A finite start weight past its range's resolvable end (the range moves with the data curvature at x: on
     # ENSG00000274602.5 [real] a block's weight of 2.27, found by an earlier search, lay past the range's upper end
     # at a later state) is clipped to the range, never remapped to the lambda = infinity edge: the edge's view
@@ -4173,7 +4175,7 @@ def _maximize_evidence(
         # seed 23 [sim-only]).
         log(f"eb plan: no certified maximum at the weights it came with, searched again from the middle of {len(bounds) - len(held_edges)} ranges")
         infinite = frozenset(held_edges)
-        weights = np.where(np.isin(np.arange(start_weights.shape[0]), list(infinite)), upper, 0.5 * (lower + upper))
+        weights = np.where(np.isin(np.arange(start_weights.shape[0]), list(infinite)), upper, middle)
         first = _edge_evidence(prior, weights, infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
     if first is None:
         raise FloatingPointError("no structural start reaches a certified maximum at the starting penalty weights")
@@ -4238,10 +4240,10 @@ def _maximize_evidence(
             # the edge is missed, and the fit ends at the edge with its certificate as a local one. What the screen
             # buys: on ENSG00000274602.5 [real] the corrections are 59% of a 412 s fit.
             asked = sorted(edges - released_once)
-            promised = _promised_places(prior, weights, infinite, asked, coefficients, cavity, working_bytes, lower, upper, tolerance) if asked else []
+            promised = _promised_places(prior, weights, infinite, asked, coefficients, cavity, working_bytes, lower, middle, upper, tolerance) if asked else []
             for position, places in zip(asked, promised):
                 trial_infinite, count, highest = infinite - {position}, 0, -np.inf
-                for place in (0.5 * (lower[position] + upper[position]), *places):
+                for place in (middle[position], *places):
                     trial_weights = weights.copy()
                     trial_weights[position] = place
                     trial = _edge_evidence(
