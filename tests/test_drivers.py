@@ -123,8 +123,8 @@ def test_the_yes_no_posterior_mean_is_the_integral():
 
 
 def test_a_failed_fit_leaves_its_cells_empty_and_its_reason():
-    study = {"point": 3, "seed": 3, "knobs": drivers.setting(3) | {"traits": 1}, "failed": {"package": {"why": "Stopped: at the limit"}}, "best": [{"r2": 0.4, "apart": 0.01}],
-             "ridge": [{"r2": 0.3}], "without_svs": [{"r2": 0.2, "converged": True}], "commit": "c"}
+    study = {"point": 3, "seed": 3, "knobs": drivers.setting(3) | {"traits": 1}, "moved": [], "failed": {"package": {"why": "Stopped: at the limit"}}, "best": [{"r2": 0.4, "apart": 0.01}],
+             "ridge": [{"r2": 0.3}], "without_svs": [{"r2": 0.2, "converged": "yes"}], "commit": "c"}
     row, = drivers_map.rows_of(study)
     assert row["note"] == "package: Stopped: at the limit" and row["converged_without_svs"] == "yes"
     told = {name: "" if row.get(name) is None else str(row[name]) for name in drivers_map.FITS}
