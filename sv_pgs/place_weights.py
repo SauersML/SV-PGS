@@ -4,10 +4,10 @@ A mean-field ascent ends in one of many solutions (``full_data_fit._mode_mixture
 one somewhere. One weight for a whole solution puts nearly everything on the one or two with the most evidence in total. So the
 posterior is averaged place by place: q = prod_b sum_c w_cb prod_(j in b) q_cj.
 
-The places are weighed in turn along the genome, each beside the average of those before it, and the ones behind it still have the
-first solution: one round of the ascent of the evidence over all weights. With d_c a solution's means less the first solution's, r the
-residual y - Xp m of that average and everything in the first solution's metric and at its noise sigma^2, solution c raises the evidence at
-place b by
+Every place begins with the weights of the whole solutions, exp(their evidence), and then they are weighed in turn along the genome, each
+beside the average elsewhere: one round of the ascent of the evidence over all weights. Without that average a signal which linkage shares
+between two places would count in both. With d_c a solution's means less the first one's, r the residual y - Xp m of the average elsewhere and
+of the first solution at b, and everything in the first solution's metric and at its noise sigma^2, solution c raises the evidence at b by
 
     E_cb = r'Xp_b d_c / sigma^2 - |Xp_b d_c|^2 / (2 sigma^2) - sum_(j in b) [|xp_j|^2 (v_cj - v_0j) / (2 sigma^2) + KL_cj - KL_0j],
 
@@ -40,7 +40,8 @@ STRETCH = 512
 class Solutions:
     """One model's solutions, the first of them the reference. ``means``, ``shift`` and ``omega`` are solutions x members, and ``only``
     (solutions x orders) says which solution was found by that order of the search and by nothing else.
-    ``root``, ``basis`` (Xp = X W^1/2 less its part along the basis), ``residual``, ``squares`` and ``noise`` are the reference's metric."""
+    ``root``, ``basis`` (Xp = X W^1/2 less its part along the basis), ``residual``, ``squares`` and ``noise`` are the reference's metric.
+    ``bounds`` are the solutions' evidences, and ``moves`` (samples x solutions) their fitted values Xp m less the reference's."""
 
     ties: TieGroups
     class_index: I64Array
@@ -57,6 +58,8 @@ class Solutions:
     squares: F64Array
     noise: float
     resolution: float
+    bounds: F64Array
+    moves: F64Array
 
 
 class PlaceWeights(NamedTuple):
@@ -117,8 +120,8 @@ def _apart(evidence, squares, held, shared, resolution):
 
 @dataclass
 class _Place:
-    """The place that is being read: its members, their variances (solutions x members), each solution's evidence, the moves Xp d
-    (samples x solutions) and their products."""
+    """The place that is being read: its members, their variances (solutions x members), each solution's evidence beside the first one everywhere
+    else, the moves Xp d (samples x solutions) and their products."""
 
     members: list[I64Array]
     variances: list[F64Array]
@@ -129,7 +132,8 @@ class _Place:
 
 @dataclass
 class _Reading:
-    """One model's places, up to where the genotypes have been read."""
+    """One model's places, up to where the genotypes have been read. ``averages`` (samples x averages) are the moves of the average of all
+    solutions and of those without each order, which ``held`` (averages x solutions) names; ``whole`` are the weights they begin with."""
 
     asked: Solutions
     array_module: Any
@@ -137,12 +141,20 @@ class _Reading:
     weights: list[F64Array] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        asked, samples, members = self.asked, self.asked.residual.shape[0], self.asked.ties.member_count
+        asked, members = self.asked, self.asked.ties.member_count
         self.order = np.argsort(asked.ties.group, kind="stable")
         self.groups = asked.ties.group[self.order]
-        self.place, self.variance = np.zeros(members, dtype=np.int64), np.zeros(members)
-        self.move, self.spread, self.without = np.zeros(samples), np.zeros(samples), np.zeros((samples, asked.only.shape[1]))
-        self.every = np.ones(asked.only.shape[0], dtype=np.bool_)
+        self.place, self.variance, self.spread = np.zeros(members, dtype=np.int64), np.zeros(members), np.zeros(asked.residual.shape[0])
+        self.held = np.vstack([np.ones(asked.only.shape[0], dtype=np.bool_), ~asked.only.T])
+        self.whole = self._weighed(np.tile(asked.bounds, (self.held.shape[0], 1)), asked.moves.T @ asked.moves / asked.noise)
+        self.averages = asked.moves @ self.whole.T
+
+    def _weighed(self, evidence: F64Array, squares: F64Array) -> F64Array:
+        """Every average's weights (averages x solutions) where the solutions have this ``evidence`` (likewise)."""
+        weights = np.empty(self.held.shape)
+        for own, values, held in zip(weights, evidence, self.held):
+            _weigh(values, squares, held, self.asked.resolution, own)
+        return weights
 
     def read(self, start: int, stop: int, tile: Any) -> None:
         """The records ``start`` to ``stop`` of the genome, whose standardized columns are ``tile``."""
@@ -177,45 +189,40 @@ class _Reading:
 
     def _add(self, new: _Place) -> None:
         """The next stretch joins the current place, or closes it and begins one."""
-        held, resolution, weights = self.every, self.asked.resolution, np.empty(self.every.shape[0])
-        new.evidence -= new.moves.T @ self.move / self.asked.noise
         if self.current is not None:
-            old = self.current
-            shared = old.moves.T @ new.moves / self.asked.noise
-            evidence, squares = old.evidence + new.evidence - np.diagonal(shared), old.squares + new.squares + shared + shared.T
-            if _weigh(evidence, squares, held, resolution, weights) > _apart(
-                np.stack([old.evidence, new.evidence]), np.stack([old.squares, new.squares]), held, shared, resolution
-            ):
+            old, held, resolution, noise = self.current, self.held[0], self.asked.resolution, self.asked.noise
+            shared = old.moves.T @ new.moves / noise
+            squares = old.squares + new.squares + shared + shared.T
+            elsewhere = self.averages[:, 0] - (old.moves + new.moves) @ self.whole[0]
+            beside = np.stack([place.evidence - elsewhere @ place.moves / noise for place in (old, new)])
+            together = _weigh(beside.sum(axis=0) - np.diagonal(shared), squares, held, resolution, np.empty(held.shape[0]))
+            if together > _apart(beside, np.stack([old.squares, new.squares]), held, shared, resolution):
+                evidence = old.evidence + new.evidence - np.diagonal(shared)
                 old.moves += new.moves
                 self.current = _Place(old.members + new.members, old.variances + new.variances, evidence, old.moves, squares)
                 return
-            new.evidence -= self._close() @ shared
+            self._close()
         self.current = new
 
-    def _close(self) -> F64Array:
-        """The current place's weights, now that its last stretch is read; without an order, they follow its own average of the places before."""
-        place, only = self.current, self.asked.only
+    def _close(self) -> None:
+        """The current place gets its weights, in every average beside that average elsewhere."""
+        place = self.current
         assert place is not None
-        weights, members = np.empty(self.every.shape[0]), np.concatenate(place.members)
-        _weigh(place.evidence, place.squares, self.every, self.asked.resolution, weights)
+        members, elsewhere = np.concatenate(place.members), self.averages - place.moves @ self.whole.T
+        weights = self._weighed(place.evidence - elsewhere.T @ place.moves / self.asked.noise, place.squares)
+        moves = place.moves @ weights.T
+        self.averages = elsewhere + moves
+        self.spread += np.maximum(place.moves**2 @ weights[0] - moves[:, 0] ** 2, 0.0)
         self.place[members] = len(self.weights)
-        self.variance[members] = weights @ np.concatenate(place.variances, axis=1)
-        self.weights.append(weights)
-        fewer, beside = np.empty(only.shape[::-1]), place.evidence + (self.move[:, None] - self.without).T @ place.moves / self.asked.noise
-        for order, own in enumerate(fewer):
-            _weigh(beside[order], place.squares, ~only[:, order], self.asked.resolution, own)
-        self.without += place.moves @ fewer.T
-        average = place.moves @ weights
-        self.move += average
-        self.spread += np.maximum(place.moves**2 @ weights - average**2, 0.0)
-        return weights
+        self.variance[members] = weights[0] @ np.concatenate(place.variances, axis=1)
+        self.weights.append(weights[0])
 
     def ended(self) -> PlaceWeights:
         self._close()
-        orders = self.without.shape[1]
-        apart = self.without - self.without.mean(axis=1, keepdims=True) if orders else self.without
-        error = float(np.sum(apart**2)) * (orders - 1) / orders if orders > 1 else np.nan
-        return PlaceWeights(np.stack(self.weights, axis=1), self.place, self.variance, self.move, self.spread, error)
+        move, without = self.averages[:, 0], self.averages[:, 1:]
+        orders = without.shape[1]
+        error = float(np.sum((without - without.mean(axis=1, keepdims=True)) ** 2)) * (orders - 1) / orders if orders > 1 else np.nan
+        return PlaceWeights(np.stack(self.weights, axis=1), self.place, self.variance, move, self.spread, error)
 
 
 def weigh_places(source: Any, wanted: list[Solutions]) -> BlockWork:

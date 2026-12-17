@@ -489,13 +489,13 @@ _ORACLE_MEMBER_ARRAYS = ("member_squares", "group_squares", "training_squares")
 _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
 _KEPT_STATES = ("the best", "the best with a curvature", "the first", "the accepted fixed point's", "the trial's")
 _COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
-_COMPONENT_SAMPLE_ARRAYS = ("predictor", "the place's moves", "the next stretch's moves", "the average without an order")
+_COMPONENT_SAMPLE_ARRAYS = ("predictor", "its move", "the place's moves", "the next stretch's moves", "the average without an order")
 
 
 def fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
     """The host's bytes that a model's fit holds beside its ``working_bytes``: the main fixed point's oracle and a mode's,
     each with its column squares and regressions; the main one's kept states and panel Grams; and ``components`` modes with what weighing them
-    takes (``place_weights``: two places' moves over the samples, and the average without each order)."""
+    takes (``place_weights``: their moves over the samples, whole and at two places, and the average without each order)."""
     state = len(_MODEL_STATE_ARRAYS) - 1
     per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 1 + covariates) + len(_KEPT_STATES) * state + PANEL + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
     per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + len(_COMPONENT_SAMPLE_ARRAYS) * components
@@ -2145,13 +2145,15 @@ def _average(
     """``components`` of ``model``, the first of them ``main``'s fixed point, weighed at every place in its metric."""
     prior, root, residual = main.prior, main.root[:, model], main.residual[model]
     means = np.stack([component.mean for component in components])
+    moves = root[:, None] * np.column_stack([component.predictor - components[0].predictor for component in components])
     factor, covariates = (np.asarray(to_host(values), dtype=np.float64) for values in (main.models.covariate_factor[model], main.gaussian.covariates))
+    basis = root[:, None] * covariates @ factor
     found: PlaceWeights = main.gaussian.source.together(weigh_places, Solutions(
         ties=main.ties, class_index=main.class_index, log_scale=log_scale(prior, hyperparameters.coefficients),
         log_density=class_log_density(prior, hyperparameters.coefficients), grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
         means=means, shift=np.stack([component.shift for component in components]), omega=np.stack([component.omega for component in components]),
         only=np.array([[component.orders == {order} for order in range(1, orders + 1)] for component in components], dtype=bool).reshape(len(components), orders),
-        root=root, basis=root[:, None] * covariates @ factor, residual=residual, squares=main.member_squares[:, model], noise=float(main.noise[model]),
+        bounds=np.array([component.elbo for component in components]), moves=moves - basis @ (basis.T @ moves), root=root, basis=basis, residual=residual, squares=main.member_squares[:, model], noise=float(main.noise[model]),
         resolution=resolution,
     ))
     main.gaussian.count.note(len(components), "place-weights")

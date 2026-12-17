@@ -100,6 +100,7 @@ class _Case:
             ties=self.ties, class_index=np.zeros(members, dtype=np.int64), log_scale=np.zeros(members), log_density=np.log(SHARES)[None, :], grid=GRID,
             means=self.means, shift=self.shift, omega=self.omega, only=only, root=np.ones(SAMPLES), basis=self.basis,
             residual=self.outcome - self.projected @ self.means[0], squares=self.squares, noise=NOISE, resolution=resolution,
+            bounds=self.gains(np.arange(members), np.zeros(SAMPLES)), moves=self.projected @ (self.means - self.means[0]).T,
         ))
 
 
@@ -176,35 +177,40 @@ def _linked(seed: int, records: int, solutions: int) -> _Case:
     return _Case(design, generator.normal(scale=0.15, size=records), generator.normal(scale=20.0, size=(solutions, records)), seed)
 
 
+def _in_turn(case: _Case, place: np.ndarray, held: np.ndarray) -> tuple[list[np.ndarray], np.ndarray]:
+    """The weights at each of these places, and the average's move: from the ``held`` solutions' whole weights, one place after the other beside the rest."""
+    places = [np.flatnonzero(place == index) for index in range(place.max() + 1)]
+    begin = softmax(np.where(held, case.gains(np.arange(place.shape[0]), np.zeros(SAMPLES)), -np.inf))
+    weights = [begin for _place in places]
+    for index, members in enumerate(places):
+        elsewhere = sum((case.move(own, others) for own, others in zip(weights, places) if others is not members), np.zeros(SAMPLES))
+        weights[index] = softmax(np.where(held, case.gains(members, elsewhere), -np.inf))
+    return weights, sum((case.move(own, members) for own, members in zip(weights, places)), np.zeros(SAMPLES))
+
+
 @pytest.mark.parametrize("seed", range(4))
-def test_each_place_is_weighed_beside_the_average_of_those_before_it(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A signal that linkage shares between two places counts once. So the average's evidence is never below the first solution's."""
+def test_each_place_is_weighed_beside_the_average_elsewhere(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signal that linkage shares between two places counts once: the average's evidence is above that of the whole solutions' weights at every place, from
+    which it begins."""
     monkeypatch.setattr(place_weights, "STRETCH", 2)
     case = _linked(seed, 12, 4)
     found = case.weighed(np.zeros((4, 0), dtype=bool))
-    before = np.zeros(SAMPLES)
-    for place, weights in enumerate(found.weights.T):
-        members = np.flatnonzero(found.place == place)
-        np.testing.assert_allclose(weights, softmax(case.gains(members, before)), atol=1e-9)
-        before = before + case.move(weights, members)
-    np.testing.assert_allclose(found.move, before, atol=1e-9)
-    assert case.bound(found) >= 0.0
+    weights, move = _in_turn(case, found.place, np.ones(4, dtype=bool))
+    np.testing.assert_allclose(found.weights.T, weights, atol=1e-9)
+    np.testing.assert_allclose(found.move, move, atol=1e-9)
+    begin = np.tile(softmax(case.gains(np.arange(12), np.zeros(SAMPLES)))[:, None], (1, found.weights.shape[1]))
+    assert found.weights.shape[1] > 1 and case.bound(found) >= case.bound(found._replace(weights=begin))
 
 
 def test_the_error_is_the_jackknife_over_the_orders(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each order left out takes the solutions along that nothing else found, at the same places, and every later place follows. The average itself
-    keeps them all, the last order's too."""
+    """Each order left out takes the solutions along that nothing else found, from the first weights on, at the same places. The average itself keeps them
+    all, the last order's too."""
     monkeypatch.setattr(place_weights, "STRETCH", 2)
     case = _linked(1, 12, 4)
     only = np.array([[False, False, False], [True, False, False], [False, False, True], [False, False, False]])
     found = case.weighed(only)
     np.testing.assert_array_equal(found.weights, case.weighed(np.zeros((4, 0), dtype=bool)).weights)
-    assert found.weights.shape[1] > 1
-    without = np.zeros((3, SAMPLES))
-    for order, move in enumerate(without):
-        for place in range(found.weights.shape[1]):
-            members = np.flatnonzero(found.place == place)
-            move += case.move(softmax(np.where(only[:, order], -np.inf, case.gains(members, move))), members)
+    without = np.array([_in_turn(case, found.place, ~only[:, order])[1] for order in range(3)])
     assert found.error == pytest.approx(2.0 / 3.0 * np.sum((without - without.mean(axis=0)) ** 2), rel=1e-7)
 
 
