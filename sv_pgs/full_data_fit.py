@@ -847,8 +847,8 @@ class _FullDataMeanField:
         # their moments and residuals are with the sweeps' kernels until ``_fetch_moments``.
         self._layout: SweepLayout | None = None
         self._swept: _Swept | None = None
-        # How far rounding beyond float64's can have moved the models' objectives in their last sweep (``wide_sweeps``).
-        self.single_rounding = np.zeros(model_count)
+        # What rounding beyond float64's moves the models' objectives by from sweep to sweep (``wide_sweeps``), and by how much they were off where a solve last ended.
+        self.single_rounding, self.single_offset = np.zeros(model_count), np.zeros(model_count)
         # The visiting order's genotypes on a card (``card_codes``), and each model's last sweep there with its laws in double and its exact residual.
         self._codes: Any = None
         self._exact: dict[int, tuple[float, float, float, float]] = {}
@@ -1497,9 +1497,9 @@ class _FullDataMeanField:
         ``assert_no_separation``), so the sweeps end.
 
         Sweeps in single precision carry an ELBO that is off by a part of its own, which stays, and by a part that drifts. Where they settle, or
-        seem to lose, the state is valued in double. If what they are off by has moved by more than the tolerance, they go on from the exact
-        state, as long as its value has risen by more than the tolerance since the last time. So that ends too, whatever rounding does, and
-        ``mean_move`` then counts what the sweeps could no longer tell, or lost.
+        seem to lose, the state is valued in double. If what they are off by has moved by more than the tolerance since the last time, in this solve
+        or the one before, they go on from the exact state, as long as its value has risen by more than the tolerance in this solve. So that ends
+        too, whatever rounding does, and ``mean_move`` then counts what the sweeps could no longer tell, or lost.
         ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent.
 
         A generator: it yields where it needs its model's next sweep and is sent the sweep's (divergence, weighted
@@ -1513,8 +1513,7 @@ class _FullDataMeanField:
         gain: float | None = None
         previous_gain: float | None = None
         pending_noise: float | None = None
-        settled: float | None = None  # the exact ELBO where sweeps in single precision last settled, and what theirs was off by
-        offset = 0.0
+        settled: float | None = None  # the exact ELBO where sweeps in single precision last settled
         passes_at_entry = int(self.model_passes[model])
         started = time.perf_counter()
         sweeps = 0
@@ -1570,7 +1569,8 @@ class _FullDataMeanField:
                 if single:
                     told, (value, rounding, pending_noise) = value, measured(self._exact_sweep(model))
                     elbo = self.elbo[model] = value
-                    unlike, offset = max(abs(told - value - offset), lost, 0.0 if settled is None else settled - value), told - value
+                    unlike = max(abs(told - value - float(self.single_offset[model])), lost, 0.0 if settled is None else settled - value)
+                    self.single_offset[model] = told - value
                     if (unlike > tolerance or float(self.noise_gain[model]) > tolerance) and (settled is None or value - settled > tolerance):
                         # The next sweep's sums begin anew at this state, so they aren't compared with its exact value.
                         settled, elbo, gain, previous_gain = value, None, None, None

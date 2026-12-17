@@ -581,3 +581,7 @@ def test_a_solve_judged_in_double_ends_whatever_its_sums_are_off_by(tmp_path: Pa
         assert single.mean_move[0] > 2.0 * tolerance
     else:
         assert abs(single.elbo[0] - plain.elbo[0]) <= tolerance and single.mean_move[0] <= 2.0 * tolerance
+        # What the sums are off by is known from the first solve: the second takes no sweep more than the plain one.
+        before = int(plain.model_passes[0]), len(rounds)
+        assert plain._solve_models([0], starts, [None]) == single._solve_models([0], starts, [None]) == [None]
+        assert len(rounds) - before[1] <= int(plain.model_passes[0]) - before[0]
