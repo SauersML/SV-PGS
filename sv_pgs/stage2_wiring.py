@@ -517,7 +517,7 @@ def _product_stage0(
     """``_stage0`` for a group whose fit reads the samples alone: no Gram (``product_statistics``). The host's threads are among
     its facts, since the products' last digits go by them, and so is the random columns' ``seed``. ``keep`` gives the codes to fill
     on the way."""
-    unit = Unit(units / "stage0", facts({
+    unit = Unit(units / "products", facts({
         "store": store_key, "candidates": candidates, "training": training_columns, "covariates": covariates, "targets": targets,
         "threads": numba.get_num_threads(), "seed": str(seed), "version": UNIT_VERSIONS["products"],
     }))
