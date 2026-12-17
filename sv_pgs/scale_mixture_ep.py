@@ -4160,6 +4160,64 @@ def _edge_evidence(
     return None if evidence is None else (allowed, evidence)
 
 
+def _promised_gains(
+    prior: ScaleMixturePrior, weights: F64Array, infinite: frozenset[int], asked: Sequence[int], coefficients: F64Array, cavity: Cavity, working_bytes: int,
+    lower: F64Array, upper: F64Array,
+) -> list[float]:
+    """How much freeing each weight in ``asked``, all of them at infinity, promises to raise V. ``coefficients`` is the certified maximum
+    with ``infinite`` at infinity, the other weights at ``weights``.
+
+    The quadratic model of the objective there gives V over the weight's whole range in closed form, and one evaluation serves every
+    weight. Let B and g be the objective's curvature and gradient on the block's penalized directions with all that stays free profiled
+    out, in coordinates where the block's penalty is lambda I, and b_k and c_k B's eigenvalues and g along its axes. Then
+        V(lambda) - V(infinity) = 1/2 sum_k c_k^2 / (b_k + lambda) - 1/2 sum_k log(1 + b_k / lambda).
+    Where some b_k < -lambda inside the range, the model has no maximum and promises an infinite gain.
+
+    It decides which weights need no trial, not what a trial finds: a density's x moves far beyond where the model holds. Without LD (412
+    weights in 144 problems of 600 records, V at 17 places over each range [sim-only]) V rose by more than 1/128 nat somewhere for 239
+    weights. The model promised no more than that for 16 of them, whose V rose by .016 at most, and for 123 of the 173 others."""
+    finite = [position for position in range(weights.shape[0]) if position not in infinite]
+    free = replace(prior, smoothing_blocks=tuple(prior.smoothing_blocks[position] for position in finite))
+    objective = _data_objective(prior, coefficients, cavity, working_bytes)
+    _value, gradient, hessian = _penalized(free, objective, weights[finite], _penalty_matrix(free, weights[finite]), coefficients)
+    # The entries of the data's curvature are differences of sums as large as a class, and a unit direction adds up at most
+    # one per node of them. Where the density stands on one node, nothing but their rounding is left.
+    rounding = _EPSILON * prior.variant_count * prior.grid_size
+    promises = []
+    for position in asked:
+        view, allowed = _restricted_prior(prior, infinite - {position})
+        block = view.smoothing_blocks[sum(other < position for other in finite)]
+        curvature, slope = -(allowed.T @ hessian @ allowed), allowed.T @ gradient
+        _left, sizes, right = np.linalg.svd(block.factor)
+        rank = int(np.sum(sizes > _EPSILON * max(block.factor.shape) * sizes[0]))
+        penalized, kept = right[:rank].T / sizes[:rank], right[rank:].T
+        # The free directions follow the penalized ones, but for those that only rounding curves.
+        curvatures, directions = np.linalg.eigh(kept.T @ curvature @ kept)
+        followed = kept @ directions[:, curvatures > rounding]
+        moves = penalized - (followed / curvatures[curvatures > rounding]) @ (followed.T @ curvature @ penalized)
+        values, axes = np.linalg.eigh(moves.T @ curvature @ moves)
+        slopes, lengths = axes.T @ (moves.T @ slope), np.linalg.norm(moves @ axes, axis=0)
+        values[np.abs(values) <= rounding * np.square(lengths)] = 0.0
+        squares = np.where(np.abs(slopes) <= rounding * lengths, 0.0, np.square(slopes))
+
+        def gain(log_weight: float) -> float:
+            total = values + np.exp(log_weight)
+            return 0.5 * float(np.sum(squares / total) - np.sum(np.log(total) - log_weight)) if np.all(total > 0.0) else -np.inf
+
+        # One unit of a log weight is a factor of e, the scale on which each term changes; between two of them the maximum is searched.
+        places = np.append(np.arange(upper[position], lower[position], -1.0), lower[position])
+        gains = [gain(place) for place in places]
+        best = int(np.argmax(gains))
+        promised = gains[best]
+        if gains[-1] == -np.inf:
+            promised = np.inf
+        else:
+            around = minimize_scalar(lambda log_weight: -gain(log_weight), bounds=(places[min(best + 1, len(places) - 1)], places[max(best - 1, 0)]), method="bounded")
+            promised = max(promised, -float(around.fun))
+        promises.append(promised)
+    return promises
+
+
 def _edge_promises(
     view: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int,
 ) -> list[tuple[float, float, F64Array]]:
@@ -4294,9 +4352,10 @@ def _maximize_evidence(
             # lowering elsewhere), so a trial whose Laplace V sits within such a correction below
             # the edge is missed, and the fit ends at the edge with its certificate as a local one. What the screen
             # buys: on ENSG00000274602.5 [real] the corrections are 59% of a 412 s fit.
-            for position in sorted(edges):
-                if position in released_once:
-                    continue
+            # A weight whose release the quadratic model at the edge promises no more than the tolerance for isn't tried.
+            asked = sorted(edges - released_once)
+            promises = _promised_gains(prior, weights, infinite, asked, coefficients, cavity, working_bytes, lower, upper) if asked else []
+            for position in (position for position, promised in zip(asked, promises) if promised > tolerance):
                 trial_infinite = infinite - {position}
                 trial_weights = weights.copy()
                 trial_weights[position] = 0.5 * (lower[position] + upper[position])
