@@ -133,43 +133,43 @@ def normal_expectation(function: Callable[[F64Array], F64Array], mean: F64Array,
     return result
 
 
-_WIDE = 3.0
-"""The predictor's standard deviation from which ``logistic_expectations`` sums over the logistic law and not over the normal one."""
-_FARTHEST_NORMAL = 38.0
-"""The standard deviation past which it always does: the normal rule's nodes grow with it."""
-_LOGISTIC_STRIP = 0.75 * np.pi
-_LOGISTIC_STEP = 2.0 * np.pi * _LOGISTIC_STRIP / math.log1p(2.0 * 10.0 / _EPSILON)
-_LOGISTIC_NODES = _LOGISTIC_STEP * np.arange(-math.ceil(2.0 * math.log(2.0 / _EPSILON) / _LOGISTIC_STEP), math.ceil(2.0 * math.log(2.0 / _EPSILON) / _LOGISTIC_STEP) + 1)
+_LOGISTIC_STEP = math.pi**2 / math.log1p(2.0 * (2.0 * math.sqrt(math.e)) / _EPSILON)
+_LOGISTIC_HALF_WIDTH = math.ceil(2.0 * math.log(2.0 / _EPSILON) / _LOGISTIC_STEP)
+_FARTHEST_NORMAL = 2.0 * math.sqrt(2.0 * math.log(1.0 / float(np.finfo(np.float64).tiny)))
+"""The standard deviation s past which e^(-s^2 / 8) is below every normal double (``_wide_expectations``)."""
 
 
 def _wide_expectations(mean: F64Array, spread: F64Array) -> F64Array:
-    """``logistic_expectations`` at standard deviations ``spread`` of at least ``_WIDE``, by as many nodes whatever they are.
+    """``logistic_expectations`` at standard deviations ``spread`` of at least pi / 2, by as many nodes whatever they are.
 
     Sigmoid is the distribution function of a logistic U, so with t = (m - U) / s, over U's law,
 
         E sigmoid(eta) = E Phi(t),   E sigmoid'(eta) = E phi(t) / s,   E log(1 + e^eta) = s E [t Phi(t) + phi(t)].
 
-    The trapezoid rule runs over U. Its density sigmoid'(u) has its poles at +-i pi; on |Im u| <= a = 3 pi / 4 it is at most 6.9
-    times itself on the real line, and the normal factors grow by at most e^(a^2 / (2 s^2)) < 1.4, so the step
-    2 pi a / ln(1 + 20 / eps) errs by eps relative to E sigmoid' (``_trapezoid_rule``'s theorem). The mass past u is 2 e^-u. In E sigmoid' it
-    counts up to e^(u |m| / s^2) times as much as at zero, so twice the range that leaves eps is enough for |m| <= s^2 / 2; farther out
-    E sigmoid' is below e^(-s^2 / 8) and comes out too small."""
-    density = _LOGISTIC_STEP * _logistic_terms(_LOGISTIC_NODES)[1]
+    The trapezoid rule runs over U, with the strip |Im u| <= a = pi / 2, half way to the poles of its density as in ``_trapezoid_rule``.
+    There |sigmoid'(u)| = 1 / (2 cosh Re u) is at most twice its value on the real line, and the normal factors grow by at most
+    e^(a^2 / (2 s^2)) <= sqrt(e), so the step 2 pi a / ln(1 + 4 sqrt(e) / eps) errs by eps of each expectation. The mass past u is
+    2 e^-u. In E sigmoid' it counts up to e^(u |m| / s^2) times as much as at zero, so twice the range that leaves eps is enough for
+    |m| <= s^2 / 2. Farther out E sigmoid' is below e^(-s^2 / 8) and comes out too small."""
     total = np.zeros((3, mean.shape[0]))
-    for node, share in zip(_LOGISTIC_NODES, density):
+    for node in _LOGISTIC_STEP * np.arange(-_LOGISTIC_HALF_WIDTH, _LOGISTIC_HALF_WIDTH + 1):
         t = (mean - node) / spread
         below, at = ndtr(t), _INVERSE_ROOT_TWO_PI * np.exp(-0.5 * t * t)
-        total += share * np.stack([below, at / spread, spread * (t * below + at)])
+        total += _LOGISTIC_STEP * expit(node) * expit(-node) * np.stack([below, at / spread, spread * (t * below + at)])
     return total
 
 
 def logistic_expectations(mean: F64Array, variance: F64Array) -> F64Array:
-    """E sigmoid, E sigmoid' and E log(1 + e^eta) for eta ~ N(``mean``, ``variance``) [3, entries]. No entry takes more than about
-    2,300 values of the integrand, whatever its variance: ``normal_expectation`` where the predictor is narrow or its mean far out
-    in units of its variance, else ``_wide_expectations``."""
+    """E sigmoid, E sigmoid' and E log(1 + e^eta) for eta ~ N(``mean``, ``variance``) [3, entries], in a bounded number of nodes
+    per entry whatever its variance.
+
+    The nodes of ``normal_expectation`` grow with the predictor's standard deviation: ``_wide_expectations`` takes over where it has
+    fewer, unless the mean lies past s^2 / 2 and s is not past ``_FARTHEST_NORMAL``."""
     center, square = np.asarray(mean, dtype=np.float64), np.asarray(variance, dtype=np.float64)
     spread = np.sqrt(square)
-    wide = (spread >= _WIDE) & ((np.abs(center) <= 0.5 * square) | (spread > _FARTHEST_NORMAL))
+    # The count itself is only formed up to the farthest standard deviation: beyond any integer's range it would wrap.
+    fewer = _trapezoid_rule(np.minimum(square, _FARTHEST_NORMAL**2))[1] > _LOGISTIC_HALF_WIDTH
+    wide = fewer & ((np.abs(center) <= 0.5 * square) | (spread > _FARTHEST_NORMAL))
     values = np.empty((3, center.shape[0]))
     values[:, ~wide] = normal_expectation(_logistic_terms, center[~wide], square[~wide])
     values[:, wide] = _wide_expectations(center[wide], spread[wide])
@@ -281,11 +281,10 @@ class BernoulliSites:
 
         A solve at them ends no lower in L than it began in their own objective, whatever the prior."""
         outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, variance))
-        half = 0.5 * np.sqrt(center * center + spread)
-        # tanh(x) / x, from its series where the quotient would lose digits.
-        small = half < 1e-4
-        weights = 0.25 * np.where(small, 1.0 - half * half / 3.0, np.tanh(half) / np.where(small, 1.0, half))
-        intercept = 2.0 * weights * half * half - np.logaddexp(half, -half)
+        xi = np.sqrt(center * center + spread)
+        # tanh(xi / 2) / (2 xi) goes to 1 / 4 at xi = 0.
+        weights = np.divide(np.tanh(0.5 * xi), 2.0 * xi, out=np.full_like(xi, 0.5**2), where=xi > 0.0)
+        intercept = 0.5 * weights * xi * xi - np.logaddexp(0.5 * xi, -0.5 * xi)
         return cls(outcome, training, *(np.where(training, values, 0.0) for values in (weights, outcome - 0.5, intercept)))
 
     @classmethod
@@ -440,8 +439,8 @@ def fit_binary_covariates(covariates: F64Array, labels: F64Array, tolerance: flo
     return state, ascent
 
 
-LARGEST_LOG_ODDS = 40.0
-"""An effect on the log odds that decides an outcome as surely as any larger one: 1 - sigmoid(40) is below float64's resolution of 1."""
+LARGEST_LOG_ODDS = math.log(1.0 / _EPSILON)
+"""An effect on the log odds that decides an outcome as surely as any larger one: 1 - sigmoid of it is float64's resolution of 1."""
 
 
 def training_prevalence(labels: F64Array) -> float:

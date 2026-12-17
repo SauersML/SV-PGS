@@ -284,7 +284,7 @@ def test_the_predictive_is_the_logistic_normal_integral_at_every_variance():
             assert abs(value - exact) <= entry_bound + quadrature_error
 
 
-@pytest.mark.parametrize("spread", [0.5, 2.999, 3.0, 12.0, 37.9, 38.1, 200.0])
+@pytest.mark.parametrize("spread", [0.5, 3.0, 8.0, 10.0, 12.0, 38.0, 75.0, 76.0, 200.0])
 def test_wide_and_narrow_predictors_have_the_same_expectations(spread: float) -> None:
     """The three expectations against an adaptive integral over the logistic law, E sigmoid' to its own size."""
     centers = np.array([-0.5, -0.45, -0.1, 0.0, 0.3, 0.5]) * min(spread * spread, 12.0 * spread)
