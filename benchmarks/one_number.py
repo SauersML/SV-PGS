@@ -44,6 +44,14 @@ stays if for the truths published and bent, at both ranges of rare records, its 
 straight slope with N(-.35, .15^2), and no kind of trait loses more than .002 against no slope. Otherwise the straight one takes its place.
 Expected: within .001 of each other everywhere, because at .1 to .5 % both say that an allele's variance is about four times a common one's.
 
+An annotation of one record in 40 is ``sv`` with ``--sv-every 4``. Conserved places are 2.6 % of the common variants with 13.3 times the heritability of
+the average one (O'Connor et al., preprint, bioRxiv 420497, supplementary table 6), so with 20 times that of the others, log 20 = 3. May a published
+factor be the centre of a learned one? The rule, fixed before its first run (truths 20, 1 and .05, seeds 1880 to 1919, one record in 20 and one in 100
+acting): the first of these priors is used that, at its peak, loses at most .002 in every kind of trait at the truths 1 and .05 against no number,
+and at 20 gains more than N(0, 1.5^2) by two standard errors: N(3, .5^2) or N(0, 1.5^2), N(3, 1.5^2), N(3, .5^2). If none does, a published factor stays
+out and the centre is 0. Expected: N(3, .5^2) misses clearly at 1; either of two keeps within .002 there but for the weakest traits, h2 .02 and 50
+cases, whose data can't tell 20 from 1. Here a factor enlarges the effects that act; in people it may raise their number, which this doesn't test.
+
 ``weighed``, fixed before its first run (seeds 1620 to 1779, slope, all records, one in 20 and one in 100 acting): it is worth having if for the
 prior a fit uses, at its peak, it is nowhere worse by more than .001 on average over the traits' kinds at any true slope and share acting, and
 better by more than two standard errors at one in 100. Expected: no change where all act; at one in 100 and h2 .2 the squared error falls from
@@ -73,7 +81,7 @@ LEVELS = np.arange(np.log(1e-4), np.log(2.0), 0.4)  # log of the effects' varian
 GRIDS = {"sv": np.arange(-4.0, 6.1, 0.5), "slope": np.arange(-2.0, 1.3, 0.125), "turned": np.arange(-2.0, 1.3, 0.125)}
 RARE_VARIANCE = 0.012  # as in the package, sv_pgs/prior_search.py
 PRIORS = {
-    "sv": ((0.0, 1.5), (0.0, 1.0), (0.0, 0.8), (1.1, 1.5)),
+    "sv": ((0.0, 1.5), (0.0, 1.0), (0.0, 0.8), (1.1, 1.5), (3.0, 0.5), (3.0, 1.5), ((3.0, 0.5), (0.0, 1.5))),  # the last: either of two, equally likely
     "slope": ((0.0, 1.0), (0.0, 0.5), (0.0, 0.35), (0.0, 0.25), (0.0, 0.15), (-0.38, 0.5), (-0.38, 0.2), (-0.48, 0.3), (-0.5, 0.15), (-0.35, 0.15)),
     "turned": ((-0.5, 0.15), (-0.5, 0.3), (0.0, 0.5)),
 }
@@ -208,9 +216,11 @@ def fit(task: tuple) -> list[dict]:
     model = Measured(training, trait, freedom) if cases is None else YesNo(raw, draw.covariates[:count], draw.trait[:count])
     powers = {"": (1.0, PRIORS[number]), ", weighed": (power_of(model, root, column[:, None]), WEIGHED[number]), ", weighed by all": (power_of(model, root, np.eye(root.size)), WEIGHED[number])}
     for note, (power, priors) in powers.items():
-        for centre, width in priors:
-            name_of = f"N({centre:g}, {width:g}){note}"
-            share = say(name_of, grid, evidence, scores, -0.5 * np.square((grid - centre) / width), power, (centre, width))
+        for prior in priors:
+            parts = prior if isinstance(prior[0], tuple) else (prior,)
+            name_of = " or ".join(f"N({centre:g}, {width:g})" for centre, width in parts) + note
+            beforehand = np.logaddexp.reduce([-0.5 * np.square((grid - centre) / width) - np.log(width) for centre, width in parts])
+            share = say(name_of, grid, evidence, scores, beforehand, power, parts[0] if len(parts) == 1 else None)
             alone(f"{name_of} at its mean", float(share @ grid))
             at_place(f"{name_of} at its peak", int(np.argmax(share)))
     return rows
