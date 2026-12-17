@@ -293,9 +293,10 @@ def record_lengths(table: VariantTable) -> F64Array:
     return np.where(np.isfinite(stated), stated, lengths)
 
 
-REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "low", "high", "says")
+REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "low", "high", "note")
 STATUS = "experimental, interval not calibrated"
-"""What every row says of itself until the intervals are shown to hold (``benchmarks/results/variant_effects``)."""
+"""What every row says of itself until the intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives no
+``verdict`` either."""
 
 
 def effect_report(
@@ -335,6 +336,6 @@ def effect_report(
             if quantity.startswith(("above_", "genetic_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
                 continue
             found = finding(quantity, draws)
-            shown = (found.low, found.high, found.verdict) if converged[place] else (np.nan, np.nan, "the fit did not converge")
+            shown = (found.low, found.high, "") if converged[place] else (np.nan, np.nan, "the fit did not converge")
             lines.append((name, STATUS, group, counts[group], quantity, found.estimate, *shown))
     return lines

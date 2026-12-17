@@ -472,7 +472,7 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     assert [shares[name]["variants"] for name in model.model_names] == ["20", "12"]
     settled, other = (shares[name] for name in model.model_names)
     assert float(settled["estimate"]) == float(settled["low"]) == float(settled["high"]) == 1.0
-    assert (other["low"], other["high"], other["says"]) == ("nan", "nan", "the fit did not converge")
+    assert (other["low"], other["high"], other["note"]) == ("nan", "nan", "the fit did not converge")
     # Without the share of cases in the population, no effect of a yes/no trait has a size on the liability scale.
     sized = [{line.split("\t")[0] for line in (tmp_path / f"{name}.tsv").read_text(encoding="utf-8").splitlines() if "\tabove_" in line} for name in ("people", "cases")]
     assert sized == [{model.model_names[0]}, set(model.model_names)]

@@ -69,7 +69,7 @@ rest. The truth of a genome quantity comes from the effects that were drawn, tha
    corrected or named as a limit.
 5. **Beside other tools** on the same studies: GREML with one component per type, stratified LD score regression, and SBayesS or SBayesRC.
 
-Until 1 to 3 hold, every row of the report says "experimental, interval not calibrated", and this page names the coverage reached so far.
+Until 1 to 3 hold, every row of the report says "experimental, interval not calibrated", it draws no conclusions, and this page names the coverage reached so far.
 
 **Known before the first fit here:** for traits that few variants carry, the intervals are too narrow. In blocks of 10 variants in LD, where the exact answer can be worked out,
 the posterior that the draws come from states .39 to .81 of the real squared error of single effects. Averaging over the fit's solutions doesn't repair it.
