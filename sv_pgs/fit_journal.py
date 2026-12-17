@@ -32,7 +32,7 @@ import numpy as np
 
 from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
-from sv_pgs.saved_values import decode, encode, read, write
+from sv_pgs.saved_values import Memory, decode, encode, read, write
 from sv_pgs.shared_arrays import shared
 from sv_pgs.units import Unit, discard, empty
 
@@ -195,7 +195,7 @@ class Journal(_Course):
         self._lasting: set[int] = set()
         # What the answer that is written down names, held until then.
         self._mentioned: dict[int, Apart] = {}
-        self._saves, self._running, self._new = 0, None, False
+        self._saves, self._running, self._new = 0, False, False
         self._began, self._seconds, self._last = time.monotonic(), 0.0, 0.0
         self._load()
         self._left = sum(answer.count() for answer in self._answers)
@@ -274,8 +274,7 @@ class Journal(_Course):
             if record is not None and all(self._unit(f"held{number}").record() is not None for number in record["values"]["held"]):
                 self._here[:], self._lasting = read(place, np.empty)
                 self._written, self._saves = set(record["values"]["held"]), int(place.name.removeprefix("course"))
-                if -self._saves in self._written:
-                    self._running = read(self._unit(f"held{-self._saves}").place, shared)
+                self._running = -self._saves in self._written
                 break
             # The machine was taken away while this one was sent to the mirror, and the one before is whole there.
             discard(place)
@@ -310,16 +309,16 @@ class Journal(_Course):
             discard(place)
         for number in self._written - needed:
             discard(self._unit(f"held{number}").place)
-        self._written, self._new = set(needed), False
+        self._written, self._running, self._new = set(needed), False, False
         self._last = time.monotonic() - began
         self._seconds += self._last
         timing("fit_journal", self._last, saves=self._saves, answers=len(self._answers), held=len(needed))
 
-    def arrived(self) -> Any:
-        if self._left:
+    def arrived(self, memory: Memory | None) -> Any:
+        if self._left or not self._running:
             return None
-        running, self._running = self._running, None
-        return running
+        self._running = False
+        return read(self._unit(f"held{-self._saves}").place, memory)
 
 
 _OPEN: weakref.WeakSet[Journal] = weakref.WeakSet()
@@ -382,10 +381,11 @@ def pause() -> None:
         journal.pause()
 
 
-def arrived() -> Any:
-    """What was ``journal_running`` when the fit was stopped, given once, after the last answer; else None."""
+def arrived(memory: Memory | None = None) -> Any:
+    """What was ``journal_running`` when the fit was stopped, given once, after the last answer; else None. ``memory`` is ``saved_values.read``'s: without it the arrays stay in their file, for
+    whoever copies them into its own."""
     journal = _CURRENT.get()
-    return None if journal is None else journal.arrived()
+    return None if journal is None else journal.arrived(memory)
 
 
 @contextlib.contextmanager
