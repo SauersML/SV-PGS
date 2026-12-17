@@ -39,7 +39,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
+from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
@@ -90,13 +90,22 @@ SOLVE_PASSES = EB_PASSES
 """The most sweeps of a solve that no allowance ends: a stage's first one, and the one that puts the oracle back at the state a fit returns."""
 
 
+def lattice_end(variance: float, log_variance_offset: F64Array, sites: BernoulliSites | None = None) -> float:
+    """The log variance past which a trait's prior holds no effect. On the log odds none is past ``LARGEST_LOG_ODDS``. Else it is where the
+    records, each there, would carry the trait's ``variance`` on average: records there then add at most their expected number times that
+    variance to the prior's total, and one record with a wide genotype doesn't lower the end for the others."""
+    if sites is not None:
+        return 2.0 * float(np.log(LARGEST_LOG_ODDS))
+    return float(np.log(variance) - np.log(np.mean(np.exp(log_variance_offset))))
+
+
 def stage0_lattice(
     statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float,
     highest: float = np.inf, rows: int | None = None,
 ) -> tuple[F64Array, float, float]:
     """The start lattice for one trait from Stage 0's single-variant likelihoods: precision n R_jj / sigma^2 and shift
     X~_j' y / sigma^2, which bound every cavity's; one per tie member (its group's column, signed), with
-    ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: the log variance past which one effect is as good as another.
+    ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: ``lattice_end``.
     ``rows``: how many of Stage 0's count for the trait, all where None."""
     ld = statistics.ld
     ties = TieGroups.from_tie_map(statistics.tie_map)
@@ -273,15 +282,19 @@ class FitCertificate:
     state_digest: np.ndarray
     # What a met criterion does not say, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
     # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
-    # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
-    # that nothing says what they would gain, and their names; how many stand there after their release was taken back;
-    # and how far, in nats, a stage ended below an earlier place of its own, 0 where none did.
+    # of those, how many stand at infinity (their part of the prior is off) without one trial that gave a value, so
+    # that nothing says what they would gain, and their names; how many stand there after their release was taken back; and how far, in
+    # nats, a stage ended below an earlier place of its own, 0 where none did. Then for each of the prior's weights, in its order, what
+    # stands behind it where it is at infinity: at how many places of its range a trial gave a value (-1 for a weight that is not at
+    # infinity), and the most V gained at them, in nats.
     open_stages: I64Array
     penalty_weights: I64Array
     never_tried: I64Array
     untried_weights: np.ndarray
     refused_releases: I64Array
     fell: F64Array
+    closed_places: tuple[tuple[int, ...], ...]
+    closed_gains: tuple[tuple[float, ...], ...]
 
 
 @dataclass(frozen=True)
@@ -1848,6 +1861,7 @@ def _searched_fit(
     """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its mode ``mixture``."""
     blocks = fixed_points.prior.smoothing_blocks
     infinite = [{block.name for block, weight in zip(blocks, fitted.log_smoothing) if weight == np.inf} for fitted in hyperparameters]
+    untried = [sorted(name for name in names if not course.tried.get(name, (0,))[0]) for names, course in zip(infinite, courses)]
     model_count = gaussian.model_count
     unresolved = unresolved + mixture.unresolved
     # The residual variance of the mixture: each component's own at its weight, as its mean and draws are.
@@ -1905,8 +1919,10 @@ def _searched_fit(
             state_digest=digests,
             open_stages=np.array([len(course.open) for course in courses], dtype=np.int64),
             penalty_weights=np.full(model_count, len(blocks), dtype=np.int64),
-            never_tried=np.array([len(names - course.tried) for names, course in zip(infinite, courses)], dtype=np.int64),
-            untried_weights=np.array([", ".join(sorted(names - course.tried)) for names, course in zip(infinite, courses)]),
+            never_tried=np.array([len(names) for names in untried], dtype=np.int64),
+            untried_weights=np.array([", ".join(names) for names in untried]),
+            closed_places=tuple(tuple(course.tried.get(block.name, (0,))[0] if block.name in names else -1 for block in blocks) for names, course in zip(infinite, courses)),
+            closed_gains=tuple(tuple(course.tried.get(block.name, (0, np.nan))[1] if block.name in names else np.nan for block in blocks) for names, course in zip(infinite, courses)),
             refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),
             fell=np.array([course.fell for course in courses], dtype=np.float64),
         ),
