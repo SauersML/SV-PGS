@@ -424,7 +424,8 @@ def test_one_step_takes_a_common_shift_of_all_readings_into_the_design_s_constan
     person_index, values, _gross_values, design, _gross = _simulated(60, 4.0, 1.0, seed=15)
     model = _Model(_as_recorded(person_index, values, design), 1.0)
     np.testing.assert_allclose(design @ model.constant, 1.0, rtol=1e-12)
-    assert _Model(_as_recorded(person_index, values, design[:, 1:]), 1.0).constant is None
+    # A column that is 1 for half of the people is no constant.
+    assert _Model(_as_recorded(person_index, values, (person_index % 2.0)[:, None]), 1.0).constant is None
     start = model.start()
     shifted = dataclasses.replace(start, log_ratio=2.0, fixed_effects=start.fixed_effects - 5.0 * model.constant)
     reached, _gain = model.ascent(shifted, model.expectation(shifted, True, None), start.hyperparameters.log_smoothing, True)(0.0)
@@ -494,7 +495,14 @@ def test_a_refined_lattice_past_its_limit_raises_before_it_is_built(monkeypatch)
     # So small a tolerance asks for a spacing several times finer than the start's.
     monkeypatch.setattr(phenotype_measurement, "EVIDENCE_TOLERANCE", 1e-300)
     assert model._refined(start, expectation).prior.grid_size > 2 * start.prior.grid_size
-    monkeypatch.setattr(phenotype_measurement, "LATTICE_BYTES", 1 << 12)
+    # The tables of the lattice it starts from are within the limit, and only the matrices of the next one, as many rows as nodes, are not.
+    check = phenotype_measurement._check_lattice
+
+    def limited(rows, node_count):
+        return check(1 << 20, 1 << 20) if rows == node_count == 2 * start.prior.grid_size else check(rows, node_count)
+
+    monkeypatch.setattr(phenotype_measurement, "_check_lattice", limited)
+    monkeypatch.setattr(phenotype_measurement, "halved_lattice", lambda *_: pytest.fail("the lattice past the limit is built"))
     with pytest.raises(PastMemoryBudget):
         model._refined(start, expectation)
 
