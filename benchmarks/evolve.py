@@ -1,11 +1,12 @@
 """Traits that evolved: people whose variants, frequencies, LD and effects all come out of one forward simulation.
 
     benchmarks/slim_environment.sh SLIM
-    uv run --with msprime --with pyslim python -m benchmarks.evolve genomes --slim SLIM/bin/slim --strength middle --seeds 0 16 --workers 16 --out GENOMES
+    uv run --with msprime --with pyslim python -m benchmarks.evolve genomes --slim SLIM/bin/slim --maps MAPS --strength middle --seeds 0 16 --workers 16 --out GENOMES
 
 ``evolve.slim`` holds the history of the four groups and what a mutation does. This module writes the region's layout for it: where the
-genes' exons and the regulatory elements are, what losing each one costs, and what it does to each of three traits, which differ in how many
-places of the genome they depend on. ``STRENGTHS`` scales what a loss costs.
+genes' exons and the regulatory elements are, what losing each one costs, what it does to each of three traits, which differ in how many
+places of the genome they depend on, and the recombination of a random stretch of the human genome, from Beagle's maps (``MAPS``, the zip file in
+``fetch.FILES``). ``STRENGTHS`` scales what a loss costs.
 """
 from __future__ import annotations
 
@@ -18,10 +19,12 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.simulate import recombination_map
+from benchmarks.ld_reach import AUTOSOMES, real_map
 
 SEED = 20261217
 LENGTH = 2_000_000
+WIDEST_GAP = 100_000
+"""The most bases between two neighbouring points of the recombination map."""
 OLDEST = 7_310
 """People in the oldest epoch, as in ``evolve.slim``."""
 BURN_IN = 10 * OLDEST
@@ -52,7 +55,10 @@ DAMAGE = (0.3, 0.7)
 """The beta distribution of the share of a unit's work that a new letter in it takes away."""
 WIDTH = 20.0
 """The variance of the fitness curve of each trait, in units of the trait's variance."""
-STRENGTHS = {"weak": 0.2, "middle": 1.0, "strong": 5.0}
+STRENGTHS = {"weak": 0.05, "middle": 0.2, "strong": 1.0}
+"""What every cost below is multiplied by. Set by the true effects alone, before any score was fitted: in eight regions each, the effects of small
+variants went with 2p(1 - p) to the power -.36 at .2, -.67 at 1 and -.96 at 5, on average over the traits. Published are -.38 (Schoech et al. 2019),
+-.58 (Zeng et al. 2021) and -.74 in coding sequence."""
 GENE_SPACING, EXONS, EXON, GENE_SPAN = 145_000, 9, 150, 27_000
 REGULATORY_SHARE, REGULATORY = 0.068, 250
 """The share of the sequence in regulatory elements, and their mean length. With the exons it is the 8% that selection keeps (Rands et al. 2014)."""
@@ -60,11 +66,22 @@ GENE_HARM, REGULATORY_HARM = (5e-3, 1.5), (4e-4, 1.2)
 """What losing one copy costs: the median and the standard deviation of the logarithm."""
 TRAITS = {"few": 0.003, "some": 0.01, "many": 0.04}
 """Each trait's target: the share of the sequence it depends on."""
-PLACE_VARIANCE = 1.8e-6
-"""The variance of what losing a unit does to a trait, times the trait's target."""
+PLACE_VARIANCE = {"weak": 1.5e-6, "middle": 3.4e-6, "strong": 1.35e-5}
+"""The variance of what losing a unit does to a trait, times the trait's target. It is larger where selection takes more away, so that a megabase
+always has about the variance of a trait with a heritability of .5 over 2,900 megabases, .00017."""
 
 
-def layout(folder: Path, seed: int, strength: str) -> None:
+def stretch(maps: Path, seed: int):
+    """The recombination of a random stretch of the genome, drawn again where the map has a gap, as at a centromere."""
+    rng = np.random.default_rng([SEED, seed, 4])
+    while True:
+        chromosome = int(rng.choice(22, p=np.array(AUTOSOMES) / sum(AUTOSOMES))) + 1
+        rates = real_map(maps, chromosome, int(rng.integers(0, AUTOSOMES[chromosome - 1] * 1_000_000 - LENGTH)), LENGTH)
+        if np.diff(rates.position).max() < WIDEST_GAP:
+            return rates
+
+
+def layout(folder: Path, seed: int, strength: str, maps: Path) -> None:
     """Write the region's elements, units and recombination map to ``folder``. The places are those of the seed, whatever the strength."""
     rng = np.random.default_rng([SEED, seed])
     taken = np.zeros(LENGTH, dtype=bool)
@@ -93,20 +110,20 @@ def layout(folder: Path, seed: int, strength: str) -> None:
     relative = np.exp(spread * rng.standard_normal(units))
     working = REGULATORY_SHARE + EXONS * EXON / GENE_SPACING
     harm = np.minimum(STRENGTHS[strength] * median * relative, 0.5)
-    effects = [(rng.random(units) < target / working) * rng.standard_normal(units) * np.sqrt(PLACE_VARIANCE / target * median * relative / REGULATORY_HARM[0]) for target in TRAITS.values()]
+    effects = [(rng.random(units) < target / working) * rng.standard_normal(units) * np.sqrt(PLACE_VARIANCE[strength] / target * median * relative / REGULATORY_HARM[0]) for target in TRAITS.values()]
     pieces.sort()
     (folder / "elements.csv").write_text("start,end,unit\n" + "".join(f"{start},{end},{unit}\n" for start, end, unit in pieces))
     rows = zip(gene.astype(int), harm, *effects)
     (folder / "units.csv").write_text(f"gene,harm,{','.join(TRAITS)}\n" + "".join(",".join(f"{value:.6g}" for value in row) + "\n" for row in rows))
-    rates = recombination_map(LENGTH, rng)
+    rates = stretch(maps, seed)
     ends = rates.position[1:].astype(np.int64) - 1
     (folder / "recombination.csv").write_text("rate,end\n" + "".join(f"{rate:.8g},{end}\n" for rate, end in zip(rates.rate, ends)))
 
 
-def evolved(slim: Path, folder: Path, seed: int, strength: str, burn_in: int) -> str:
+def evolved(slim: Path, folder: Path, seed: int, strength: str, burn_in: int, maps: Path) -> str:
     """Evolve one region in the new directory ``folder``; the program's last line."""
     folder.mkdir(parents=True)
-    layout(folder, seed, strength)
+    layout(folder, seed, strength, maps)
     constants = {
         "SEED": seed + 1, "FOLDER": f"'{folder}'", "LENGTH": LENGTH, "BURN_IN": burn_in, "SPAN": SPAN, "SMALL_RATE": SPAN * SMALL_RATE * (1 - SILENT), "SV_RATE": SPAN * SV_RATE, "INDEL_SHARE": INDEL_SHARE,
         "DAMAGE_A": DAMAGE[0], "DAMAGE_B": DAMAGE[1], "SV_SHARES": SV_SHARES, "SV_TAIL": SV_TAIL, "LONGEST_SV": LONGEST_SV, "INSERTION_SIZES": INSERTION_SIZES,
@@ -183,7 +200,7 @@ def genomes(arguments: argparse.Namespace) -> None:
         if (folder / "sites.npz").exists():
             return
         try:
-            told = evolved(arguments.slim, folder, seed, arguments.strength, arguments.burn_in)
+            told = evolved(arguments.slim, folder, seed, arguments.strength, arguments.burn_in, arguments.maps)
         except RuntimeError as error:
             print(error, flush=True)
             return
@@ -255,6 +272,7 @@ def main() -> None:
     commands = parser.add_subparsers(required=True)
     command = commands.add_parser("genomes", help="evolve regions")
     command.add_argument("--slim", type=Path, required=True)
+    command.add_argument("--maps", type=Path, required=True)
     command.add_argument("--strength", choices=STRENGTHS, required=True)
     command.add_argument("--seeds", type=int, nargs=2, required=True, metavar=("FIRST", "END"))
     command.add_argument("--workers", type=int, default=1)

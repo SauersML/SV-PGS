@@ -1,6 +1,7 @@
 # Does the score hold for traits that evolved?
 
-*Written before any fit of this folder. The regions and the calibration come first; the calibration looks at the true effects and at no score.*
+*Written before any fit of this folder. The regions and the calibration come first; the calibration looks at the true effects and at no score. The
+program was tried on regions that aren't part of this study.*
 
 **Question.** In our other simulations we set the effects: which share of the variants acts, how large an effect is, and how it depends on
 the frequency. Here nobody sets that. Mutations arise, damage genes and regulatory elements, and selection decides which of them become
@@ -21,11 +22,13 @@ common. Does the prior learn the relation of size and frequency that comes out, 
 | Harm | A mutation takes away a share of a unit's work, and pays that share of what losing the unit costs. An SV hits every unit it removes, so its harm grows with what it removes. A second copy of a whole unit does a quarter of the opposite. | |
 | Traits | Three in each region, which depend on .3%, 1% and 4% of the sequence (`few`, `some`, `many`). A unit's squared effect on a trait is proportional to the cost of losing it, and a mutation's effect is the share it takes away times that. | targets: Zeng et al. 2021, Simons et al. 2025 |
 | Selection | Direct, through the harm, and stabilizing on each trait around the group's own mean | |
-| Strength | The cost of losing a unit is that of the middle case times .2 (`weak`), 1 or 5 (`strong`) | |
+| Strength | The cost of losing a unit is multiplied by .05 (`weak`), .2 (`middle`) or 1 (`strong`) | |
+| Recombination | That of random stretches of the human genome, without its gaps | Beagle's maps for GRCh38 |
 
 **What decides the strengths.** Not a score. Effects per allele grow with rarity as (2p(1 - p))^alpha. Published: alpha -.38, with a standard
 deviation of .08 between 25 traits, and 8.9% of the variance of common and rare small variants below a frequency of 1% (Schoech et al. 2019); a
-median of -.58 over 44 traits (Zeng et al. 2021). The three strengths should cover that range. For SVs: 7,439 in a genome, half of all seen
+median of -.58 over 44 traits, and -.74 in coding sequence (Zeng et al. 2021). A first set of regions had -.36 at a strength of .2, -.67 at 1 and
+-.96 at 5, so .05, .2 and 1 were taken. For SVs: 7,439 in a genome, half of all seen
 only once among 14,891 people, 92% rarer than 1% (Collins et al. 2020). `python -m benchmarks.evolve census` compares these with what evolved.
 
 ## The heritability
