@@ -1,8 +1,9 @@
 """Simulated people whose records are imputed from a simulated reference panel.
 
-    python -m benchmarks.imputed_people OUT --beagle <jar> [--panel 1000] [--people 4000] [--megabases 1]
+    python -m benchmarks.imputed_people OUT --beagle <jar> --maps <zip> [--panel 1000] [--people 4000] [--megabases 1]
 
-msprime draws panel and people from one out-of-Africa history (``benchmarks.simulate``), and every site that at least
+msprime draws panel and people from one out-of-Africa history (``benchmarks.simulate``), at the pace and with the recombination of a
+random stretch of the genome that give them the LD of real people (``benchmarks.ld_reach``), and every site that at least
 MINIMUM_COUNT panel haplotypes carry is a record. The people are typed at some sites, with errors and phase switches,
 and Beagle imputes from the panel. "dense" types every second site, as sequencing does; "sparse" one common site in
 SPARSE_STEP bases, as an array does. A typed record is no use here: Beagle returns its call, not a dosage.
@@ -20,7 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.simulate import ANCESTRY, demography, recombination_map
+from benchmarks.ld_reach import AUTOSOMES, SPAN, real_map
+from benchmarks.simulate import ANCESTRY, demography
 from sv_pgs.dosage_store import encode_dosage_milli
 
 MINIMUM_COUNT = 5
@@ -28,10 +30,23 @@ SPARSE_STEP = 5_000
 MISSED_ALLELES = 2e-3
 """The share of alternate alleles read as reference; as many reference alleles are read as alternate."""
 SWITCHES_PER_MEGABASE = 1.0
+WIDEST_GAP = 100_000
+"""A stretch with a wider gap between two places of the map is drawn again: it lies at a centromere or beyond the map's end."""
 PAIRS = np.frombuffer(b"0|0\t0|1\t1|0\t1|1\t", dtype=np.uint8).reshape(4, 4)
 
 
-def simulate(out: Path, panel: int, people: int, megabases: float, seed: int) -> None:
+def stretch(maps: Path, length: int, rng: np.random.Generator):
+    """The recombination of a random stretch of the genome, a generation of people."""
+    while True:
+        chromosome = int(rng.choice(len(AUTOSOMES), p=np.array(AUTOSOMES) / sum(AUTOSOMES))) + 1
+        start = int(rng.integers(0, AUTOSOMES[chromosome - 1] * 1_000_000 - length))
+        rates = real_map(maps, chromosome, start, length)
+        if np.diff(rates.position).max() < WIDEST_GAP:
+            print(f"recombination of chromosome {chromosome} from {start}: {100 * rates.total_mass:.2f} cM", flush=True)
+            return rates
+
+
+def simulate(out: Path, maps: Path, panel: int, people: int, megabases: float, seed: int) -> None:
     """Write the haplotypes of both groups and the records they are typed at."""
     import msprime
 
@@ -39,9 +54,10 @@ def simulate(out: Path, panel: int, people: int, megabases: float, seed: int) ->
     total, length = panel + people, int(megabases * 1e6)
     counts = {name: int(share * total) for name, share in ANCESTRY.items()}
     counts["CEU"] += total - sum(counts.values())
-    rates = recombination_map(length, rng)
-    trees = msprime.sim_ancestry(counts, demography=demography(), recombination_rate=rates, random_seed=int(rng.integers(1, 2**31)))
-    trees = msprime.sim_mutations(trees, rate=1.25e-8, model=msprime.BinaryMutationModel(), random_seed=int(rng.integers(1, 2**31)))
+    rates = stretch(maps, length, rng)
+    paced = msprime.RateMap(position=rates.position, rate=SPAN * rates.rate)
+    trees = msprime.sim_ancestry(counts, demography=demography(), recombination_rate=paced, random_seed=int(rng.integers(1, 2**31)))
+    trees = msprime.sim_mutations(trees, rate=SPAN * 1.25e-8, model=msprime.BinaryMutationModel(), random_seed=int(rng.integers(1, 2**31)))
     order = rng.permutation(total)
     columns = np.column_stack([2 * order, 2 * order + 1]).ravel()
     carried = trees.sample_count_stat([columns[: 2 * panel]], lambda count: count, 1, windows="sites", polarised=True, span_normalise=False, strict=False)[:, 0]
@@ -152,6 +168,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("out", type=Path)
     parser.add_argument("--beagle", type=Path, required=True)
+    parser.add_argument("--maps", type=Path, required=True, help="the zip of recombination maps (benchmarks.fetch)")
     parser.add_argument("--panel", type=int, default=1_000)
     parser.add_argument("--people", type=int, default=4_000, help="a multiple of 4, as is --batch")
     parser.add_argument("--megabases", type=float, default=1.0)
@@ -161,7 +178,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
     args.out.mkdir(parents=True)
-    simulate(args.out, args.panel, args.people, args.megabases, args.seed)
+    simulate(args.out, args.maps, args.panel, args.people, args.megabases, args.seed)
     for density in ("dense", "sparse"):
         with tempfile.TemporaryDirectory() as work:
             impute(args.out, Path(work), density, args.people, args.beagle, args.batch, args.threads, args.memory_gb, args.seed)
