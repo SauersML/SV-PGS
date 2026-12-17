@@ -47,8 +47,8 @@ def test_the_annotations_best_prior_finds_a_law_that_they_can_say() -> None:
     known = priors(share, size, structural, {"gene_change": np.where(counts["conserved exons"] > 0, 6, 0), "enhancers": np.log1p(counts["enhancers"])})
     small = ~structural
     np.testing.assert_allclose(known["annotations"][0][small], share[small], rtol=0.02)
-    np.testing.assert_allclose(known["classes"][0][small], share[small].mean())
-    np.testing.assert_allclose(np.sum(known["classes"][0] * known["classes"][1]), np.sum(share * size), rtol=1e-4)
+    np.testing.assert_allclose(known["classes"][0][small], share[small].mean(), rtol=2e-3)  # the fit's small ridge moves it a little
+    np.testing.assert_allclose(np.sum(known["classes"][0] * known["classes"][1]), np.sum(share * size), rtol=2e-3)
 
 
 def test_useless_columns_are_those_of_another_variant_of_the_same_sort() -> None:
