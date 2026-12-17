@@ -3164,7 +3164,8 @@ def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
     """The first plan frees block 0. From its fixed point the penalized evidence rises along one direction of x, through places
     where V has no value. Ten units out, V is 2 nats above the state the release left, and the release stands; or a nat below it,
     though the penalized evidence rose all the way, and the release falls. Where the rise ends without a V the release is taken
-    back, the result names it and is not certified, and block 1 is still tried. Where only the release's own fixed point had a V
+    back, block 1 is still tried, and as V rises with it, block 0 is asked again there: it leads nowhere again, so the result names it and
+    is not certified. Where only the release's own fixed point had a V
     and the polish left it, that one is judged. It is followed as far where the fixed point stands during the first, short steps."""
     slow, ending = ending == "slow", "higher" if ending == "slow" else ending
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
@@ -3204,9 +3205,9 @@ def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
     def step(view, hyperparameters, *arguments, held_edges=frozenset(), **keywords):
         weights = np.array(hyperparameters.log_smoothing, copy=True)
         for block, promised in ((0, 5.0 if ending == "left" else 2.0), (1, 1.0)):
-            if block not in held_edges and not np.any(np.isfinite(weights)):
+            if block not in held_edges and not free(weights, 0) and not free(weights, block):
                 weights[block] = 2.0
-                return _stub_step(replace(hyperparameters, log_smoothing=weights), promised)
+                return _stub_step(replace(hyperparameters, log_smoothing=weights), promised + (value(hyperparameters) or 0.0))
         found = value(hyperparameters)
         return _stub_step(hyperparameters, np.nan if found is None else found, held_edges)
 
@@ -3276,7 +3277,8 @@ def test_a_refused_move_of_a_weight_that_nothing_judged_leaves_its_promise_open(
 
 def test_a_plan_after_a_refused_release_is_a_new_one(monkeypatch):
     """The first plan frees a penalty weight, which loses a nat at its own fixed point and is put back. The next plan, from
-    the same state with that weight held, promises a nat by a move of x: it is tried, and the fit certifies where it leads."""
+    the same state with that weight held, promises a nat by a move of x: it is tried. V is a nat higher where it leads, so the weight is
+    asked again there, and the fit certifies once it has nothing to offer."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = initial_hyperparameters(prior)
     size, target, holds = start.coefficients.size, start.coefficients + 1.0, []
@@ -3292,7 +3294,7 @@ def test_a_plan_after_a_refused_release_is_a_new_one(monkeypatch):
 
     def step(_prior, hyperparameters, *arguments, held_edges, **keywords):
         holds.append(0 in held_edges)
-        freed = (np.arange(start.log_smoothing.size) == 0) & (not holds[-1])
+        freed = (np.arange(start.log_smoothing.size) == 0) & (len(holds) == 1)
         moved = MixtureHyperparameters(coefficients=target if holds[-1] else hyperparameters.coefficients, log_smoothing=np.where(freed, 0.0, np.inf))
         return _stub_step(moved, 1.0, held_edges)
 
@@ -3307,7 +3309,7 @@ def test_a_plan_after_a_refused_release_is_a_new_one(monkeypatch):
         eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
     ))
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert fit.certified and holds == [False, True, True]
+    assert fit.certified and holds == [False, True, True, False]
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, target)
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
 
@@ -3493,7 +3495,7 @@ def _most_gained_by_opening_one(prior, cavity, fit, place_count):
     """The most V rises where one weight that ``fit`` left at infinity stands at one of ``place_count`` places over its range, the other weights held."""
     ends = fit.hyperparameters
     point = normal_means_point(prior, cavity, ends, _WORKING_BYTES)
-    correction = curvature_correction(prior, ends.coefficients, cavity, point.posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    correction = curvature_correction(prior, ends.coefficients, cavity, point.curvature, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     bounds = _smoothing_bounds(prior, _data_objective(prior, ends.coefficients, cavity, _WORKING_BYTES))
     closed = frozenset(int(position) for position in np.flatnonzero(ends.log_smoothing == np.inf))
     starts = [ends.coefficients, initial_hyperparameters(prior).coefficients]
