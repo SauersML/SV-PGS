@@ -149,7 +149,7 @@ def test_the_linked_effects_go_by_the_card_s_own_correlations(tmp_path: Path, mo
             signs, beside = sign[pieces.members[first:last]].astype(np.float64), ~np.eye(last - first, dtype=bool)
             np.testing.assert_allclose(found(piece)[beside], (signs[:, None] * host._correlations(piece) * signs)[beside], rtol=0.0, atol=2.0)
         shares = np.random.default_rng(6).uniform(0.0, 0.95, sign.size)
-        terms = [linked_effects(oracle._correlations, pieces, shares, oracle._spanned_parts(0), TRAINING - 2, None, 1e-6).term for oracle in (device, host)]
+        terms = [linked_effects(oracle._correlations, pieces, shares, oracle._spanned, TRAINING - 2, None, 1e-6).term for oracle in (device, host)]
         assert terms[1] > 1.0 and terms[0] == pytest.approx(terms[1], rel=1e-3)
         assert list(device.gaussian.source.kept()) == [wide_sweeps.CardCodes]
 
