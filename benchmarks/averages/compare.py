@@ -22,7 +22,7 @@ import numpy as np  # noqa: E402
 from scipy.sparse import csr_matrix  # noqa: E402
 from scipy.sparse.csgraph import connected_components  # noqa: E402
 
-from benchmarks import correctness  # noqa: E402
+from benchmarks import correctness, gibbs  # noqa: E402
 from benchmarks.averages import problems, solvers  # noqa: E402
 
 LINKED = 0.8
@@ -107,6 +107,11 @@ def one(task: tuple) -> list[dict]:
 
         judged("exact", exact, time.time() - began, {"halves": float(np.sqrt(np.mean((half[0] - half[1]) ** 2)) / 2.0) / unit})
         judged("package", rest["package"], fitted, {"solutions": rest["solutions"], "package_r2": rest["package_r2"], "squares": rest["squares"], "shifts": rest["shifts"]})
+        if cohort is None:
+            began = time.time()
+            variance = np.exp(problem.log_scale[:, None] + problem.nodes[None, :])
+            other = gibbs.sample(problem.precision, problem.score, 1.0, problem.log_density, problem.class_index, variance, 3000, seed + 30_000)
+            judged("exact, by gibbs.sample", other.mean.mean(axis=0), time.time() - began, {})
         judged("first solution", problem.first, 0.0, {})
         began = time.time()
         found = solvers.solutions(problem, 64, seed, np.array([0, problem.count]))
