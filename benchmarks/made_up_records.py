@@ -65,11 +65,19 @@ TABLES = {
 LEVELS = {
     "white_blood_cell_count": (lambda level, female: 6.8 * np.exp(0.22 * level), 0.9, (("thousand per microliter", 1.0, 0.7), ("billion per liter", 1.0, 0.2), ("", 1.0, 0.1)), None),
     "ldl_cholesterol": (lambda level, female: 115.0 * np.exp(0.25 * level), 12.0, (("milligram per deciliter", 1.0, 0.95), ("millimole per liter", 1 / 38.67, 0.05)), lambda value: 0.7 * value),
-    "systolic_blood_pressure": (lambda level, female: 124.0 + 12.0 * level, 9.0, (("millimeter mercury column", 1.0, 1.0),), lambda value: value - 15.0),
+    "systolic_blood_pressure": (lambda level, female: 124.0 + 17.0 * level, 9.0, (("millimeter mercury column", 1.0, 1.0),), lambda value: value - 15.0),
     "egfr_ckd_epi_2021": (lambda level, female: (0.95 - 0.2 * female) * np.exp(-0.18 * level), 0.06, (("milligram per deciliter", 1.0, 1.0),), None),
 }
 """Each measured trait's value at a person's level (a standard normal number), the noise of one reading, the units it is written in with
 their scale and share, and what its treatment does to it."""
+
+
+def usual_value(name: str, level: np.ndarray, female: np.ndarray, age: np.ndarray) -> np.ndarray:
+    """Everybody's value of a measured trait without the noise of a reading, as a disease's lab criterion reads it: of creatinine the eGFR."""
+    value = LEVELS[name][0](level, female)
+    if phenotypes.trait_named(name).value_formula == "identity":
+        return value
+    return np.where(female == 1, *(phenotypes.ckd_epi_2021(value, age, sex)[0] for sex in ("female", "male")))
 
 
 class Vocabulary:
