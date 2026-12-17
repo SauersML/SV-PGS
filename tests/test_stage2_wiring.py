@@ -525,8 +525,8 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
 
 @pytest.mark.parametrize("route", ["samples", "gram"])
 def test_a_models_fit_does_not_depend_on_the_others_in_its_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
-    """A strong trait, a weak one and a yes/no trait on the same people: each one's lattice is that of its fit alone, to the bit, and
-    its scores and noise are too, to what a fit resolves. The last digits differ, since a product's depend on how many columns it is
+    """A strong trait, a weak one and a yes/no trait on the same people: each one's lattice is that of its fit alone, to rounding (the
+    learned slope over frequency sets it), and its scores and noise are too, to what a fit resolves. The last digits differ, since a product's depend on how many columns it is
     formed for, and a search that starts from them ends elsewhere within the draws' resolution: two fits that each stop within
     1/(2K) nats of one solution are at most ||Xp d||^2 / sigma^2 = 4/K apart, K the draws. Timing chooses the route, for a group and
     for a model alone, so it is pinned."""
@@ -570,7 +570,7 @@ def test_a_models_fit_does_not_depend_on_the_others_in_its_request(tmp_path: Pat
         joint, single = together.scoring[model], alone.scoring[0]
         np.testing.assert_array_equal(joint.store_rows, single.store_rows)
         assert joint.posterior_draws.key == single.posterior_draws.key
-        np.testing.assert_array_equal(joint.posterior_draws.log_variance_grid, single.posterior_draws.log_variance_grid)
+        np.testing.assert_allclose(joint.posterior_draws.log_variance_grid, single.posterior_draws.log_variance_grid, rtol=0, atol=1e-9)
         scores = [score_genetic(store, ScoringPlan.from_models([scoring]), cpu_budget()).means[held_out, 0] for scoring in (joint, single)]
         apart = float(np.sum(np.square(scores[0] - scores[1]))) / float(alone.noise_variance[0])
         assert apart <= 4.0 / 16, f"model {model}"
