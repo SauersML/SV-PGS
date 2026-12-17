@@ -35,11 +35,14 @@ than .002 on average. Expected: the first holds, by .002 to .005; the second doe
 .002 at 0 and gains a third as much; it is shown beside it.
 
 ``bent`` as a truth of the slope: an allele's effect variance goes with 1 / (1 + h / t), h the genotype's variance 2p(1 - p), and each seed has its
-own t, log t from N(log .085, .6^2). No power of h does that: it is nearly flat below a frequency of 1 % and steep among common variants, and both
-published slopes, found over different ranges of frequency, fit it. ``the truth`` is this curve itself. The rule, fixed before its first run (seeds
-1800 to 1959, one record in 20 and one in 100 acting): a straight slope stays in the fit if with N(-.5, .15^2) at its peak the mean gain over the
-traits' kinds is above 0 by two standard errors and no kind loses more than .002; otherwise the fit learns t in its place. Expected: the best
-straight slope lies near -.5 here; it gains .002 to .01 at h2 .2 and within .002 of nothing in weak traits, and stays .001 to .003 below the truth.
+own t, log t from N(log .085, .6^2). No power of h does that: it is flat among rare variants and steeper among common ones than the published -.35
+above 5 %, so it is a hard case. ``flattened`` as a truth: it goes with (h + .012)^a, each seed's a from N(-.5, .08^2).
+
+``turned`` learns the power a of (h + .012) in place of that of h. The fit uses it with N(-.5, .15^2), at its peak. The rule, fixed before its
+first run (seeds 1800 to 1879, one record in 20 and one in 100 acting): it stays if for each of the truths published, bent and flattened its mean
+gain over the traits' kinds is no more than .001 below that of the straight slope with N(-.35, .15^2), and no kind of trait loses more than .002
+against no slope. Otherwise the straight one takes its place. Expected: within .001 of each other everywhere, because here two thirds of the
+records are common; ``turned`` is ahead on the last two and behind on the first. These records say nothing about frequencies below .5 %.
 
 ``weighed``, fixed before its first run (seeds 1620 to 1779, slope, all records, one in 20 and one in 100 acting): it is worth having if for the
 prior a fit uses, at its peak, it is nowhere worse by more than .001 on average over the traits' kinds at any true slope and share acting, and
@@ -67,16 +70,18 @@ from benchmarks.normal_effects import ENOUGH, MOST_STEPS, Measured, YesNo, power
 
 TRAITS = {"measured, h2 .2": (0.2, None), "measured, h2 .05": (0.05, None), "measured, h2 .02": (0.02, None), "300 cases": (0.2, 0.3), "50 cases": (0.2, 0.05)}
 LEVELS = np.arange(np.log(1e-4), np.log(2.0), 0.4)  # log of the effects' variance over the noise variance; its share g / (1 + g) is uniform
-GRIDS = {"sv": np.arange(-4.0, 6.1, 0.5), "slope": np.arange(-2.0, 1.3, 0.125)}
+GRIDS = {"sv": np.arange(-4.0, 6.1, 0.5), "slope": np.arange(-2.0, 1.3, 0.125), "turned": np.arange(-2.0, 1.3, 0.125)}
+RARE_VARIANCE = 0.012  # as in the package, sv_pgs/prior_search.py
 PRIORS = {
     "sv": ((0.0, 1.5), (0.0, 1.0), (0.0, 0.8), (1.1, 1.5)),
-    "slope": ((0.0, 1.0), (0.0, 0.5), (0.0, 0.35), (0.0, 0.25), (0.0, 0.15), (-0.38, 0.5), (-0.38, 0.2), (-0.48, 0.3), (-0.5, 0.15)),
+    "slope": ((0.0, 1.0), (0.0, 0.5), (0.0, 0.35), (0.0, 0.25), (0.0, 0.15), (-0.38, 0.5), (-0.38, 0.2), (-0.48, 0.3), (-0.5, 0.15), (-0.35, 0.15)),
+    "turned": ((-0.5, 0.15), (-0.5, 0.3), (0.0, 0.5)),
 }
 PUBLISHED = ((-0.38, 0.08), (-0.58, 0.08))
 BEND = (np.log(0.085), 0.6)
-DRAWN = ("published", "bent")  # truths that each seed has its own of
+DRAWN = ("published", "bent", "flattened")  # truths that each seed has its own of
 FIELDS = ("number", "sv_every", "trait", "ld", "causal", "truth", "seed", "method", "r2", "slope", "mean", "sd", "honest", "power", "seconds")
-WEIGHED = {"sv": ((0.0, 1.5), (0.0, 1.0)), "slope": ((0.0, 0.5), (0.0, 0.25), (-0.38, 0.5), (-0.38, 0.2))}
+WEIGHED = {"sv": ((0.0, 1.5), (0.0, 1.0)), "slope": ((0.0, 0.5), (0.0, 0.25), (-0.38, 0.5), (-0.38, 0.2)), "turned": ()}
 
 
 def linear(training: np.ndarray, trait: np.ndarray, root: np.ndarray, scored: np.ndarray, freedom: int) -> tuple[np.ndarray, np.ndarray]:
@@ -134,9 +139,15 @@ def fit(task: tuple) -> list[dict]:
     correctness.SV_EVERY = sv_every
     asked, own, bent = truth, np.random.default_rng([1, seed]), truth == "bent"
     bend = float(np.exp(own.normal(*BEND))) if bent else np.inf
-    truth = 0.0 if bent else float(own.normal(*PUBLISHED[seed % 2]) if truth == "published" else truth)
-    correctness.SV_FOLD, correctness.FREQUENCY_POWER = (truth, -0.38) if number == "sv" else (1.0, truth)
-    draw = correctness.drawn(correctness.Setting(ld, causal, heritability, cases), seed, lambda variance: -np.log1p(variance / bend))
+    flat = truth == DRAWN[2]
+    truth = 0.0 if bent else float(own.normal(-0.5, 0.08) if flat else own.normal(*PUBLISHED[seed % 2]) if truth == "published" else truth)
+    correctness.SV_FOLD, correctness.FREQUENCY_POWER = (truth, -0.38) if number == "sv" else (1.0, 0.0)
+
+    def over_frequency(variance: np.ndarray) -> np.ndarray:
+        """The records' true log variance per allele over their genotypes' variance, but for a constant; ``sv`` has its own."""
+        return 0.0 * variance if number == "sv" else -np.log1p(variance / bend) if bent else truth * np.log(variance + RARE_VARIANCE * flat)
+
+    draw = correctness.drawn(correctness.Setting(ld, causal, heritability, cases), seed, over_frequency)
     genotypes, scale = correctness.standardized(draw)
     kept, count = scale > 0.0, correctness.TRAINED
     if not np.any(draw.effects[kept]):
@@ -144,7 +155,11 @@ def fit(task: tuple) -> list[dict]:
     raw, scored = genotypes[kept, :count], genotypes[kept, count:]
     training, trait = correctness.beyond_covariates(draw, raw), correctness.beyond_covariates(draw, draw.trait[:count])
     true_score, log_variance = draw.effects[kept] * scale[kept] @ scored, 2.0 * np.log(scale[kept])
-    column = draw.is_sv[kept].astype(np.float64) if number == "sv" else log_variance - log_variance.mean()
+    if number == "sv":
+        column = draw.is_sv[kept].astype(np.float64)
+    else:
+        column = np.logaddexp(log_variance, np.log(RARE_VARIANCE)) if number == "turned" else log_variance
+        column = column - column.mean()
     freedom, squares = count - draw.covariates.shape[1], np.square(training).sum(axis=1)
 
     def solved(shift: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -154,7 +169,7 @@ def fit(task: tuple) -> list[dict]:
 
     of_level, rows = LEVELS - 2.0 * np.log1p(np.exp(LEVELS)), []
 
-    right = None if bent else float(np.log(truth)) if number == "sv" else truth
+    right = float(np.log(truth)) if number == "sv" else truth if not bent and flat == (number == "turned") else None
 
     def say(method: str, values: np.ndarray, evidence: np.ndarray, scores: np.ndarray, beforehand: np.ndarray, power: float = 1.0, prior: tuple[float, float] | None = None) -> np.ndarray:
         total = power * evidence + beforehand[:, None] + of_level
@@ -180,7 +195,7 @@ def fit(task: tuple) -> list[dict]:
     evidence, scores = map(np.array, zip(*(solved(value * column) for value in grid), strict=True))
     alone("none learned", 0.0)
     if right is None:
-        alone("the truth", np.nan, -np.log1p(np.exp(log_variance) / bend))
+        alone("the truth", np.nan, over_frequency(np.exp(log_variance)))
     else:
         alone("the truth", right)
 
@@ -236,7 +251,7 @@ if __name__ == "__main__":
         for name in ("first", "last", "workers"):
             parser.add_argument(name, type=int)
         parser.add_argument("number", choices=GRIDS)
-        parser.add_argument("truths", nargs="+", help="numbers, ``published`` for slopes drawn as found in traits, or ``bent``")
+        parser.add_argument("truths", nargs="+", help="numbers, ``published`` for slopes drawn as found in traits, ``bent``, or ``flattened``")
         parser.add_argument("--sv-every", type=int, default=1)
         parser.add_argument("--acting", type=float, nargs="+", default=[1.0, 0.05], help="the shares of records that act")
         asked = parser.parse_args()

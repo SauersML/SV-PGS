@@ -57,7 +57,7 @@ from sv_pgs.phase_timer import GB, timing
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
-from sv_pgs.prior_search import FREQUENCY_SLOPE, STRUCTURAL_SPREAD
+from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE, STRUCTURAL_SPREAD
 from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, scale_mixture_prior
 from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -529,9 +529,11 @@ def _fit_group(
             )
 
         # The two numbers a fit starts from. A prior without a frequency function (one record, or a study's arm) has no slope over it either.
-        measure = offsets
-        for name, values, (centre, spread) in (("log Var(genotype)", log_genotype_variance, FREQUENCY_SLOPE), ("being a structural variant", structural, (0.0, STRUCTURAL_SPREAD))):
-            if np.ptp(values) == 0.0 or values is log_genotype_variance and all(group.name != FREQUENCY for group in annotations.groups):
+        measure, numbers = offsets, [("being a structural variant", structural, (0.0, STRUCTURAL_SPREAD))]
+        if any(group.name == FREQUENCY for group in annotations.groups):
+            numbers.insert(0, (f"log(Var(genotype) + {RARE_VARIANCE})", np.logaddexp(log_genotype_variance, np.log(RARE_VARIANCE)), FREQUENCY_SLOPE))
+        for name, values, (centre, spread) in numbers:
+            if np.ptp(values) == 0.0:
                 continue
             measure = measure + centre * values
             shift = learned_shift(

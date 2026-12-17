@@ -45,7 +45,7 @@ with no point mass at zero.
   coefficient exactly 1 by derivation: the prior is on the raw effect per
   unit of the true genotype, and a standardized column carries sd(D_j) of it.
   To it a fit adds two numbers, each learned before anything else of the
-  prior (``fit_shift``): the slope over log Var(G_j), where 0 is one variance
+  prior (``fit_shift``): the slope over log Var(G_j) among common variants, where 0 is one variance
   per allele and -1 one per standardized genotype, and the structural
   variants' own log variance.
 - d_j is the annotation row centred within its class; theta splits into
