@@ -455,7 +455,8 @@ block, before = 2**28, process_bytes()
 def freed() -> None:
     np.empty(block // 8).fill(1.0)
 
-with memory_scope(ComputeBudget("cpu", (), (), (), (), int(sys.argv[1]) * block, 1)) as broker:
+with memory_scope(ComputeBudget("cpu", (), (), (), (), int(float(sys.argv[1]) * block), 1)) as broker:
+    broker.count_process()
     freed()
     thread = threading.Thread(target=freed)
     thread.start()
@@ -468,8 +469,8 @@ with memory_scope(ComputeBudget("cpu", (), (), (), (), int(sys.argv[1]) * block,
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the host allocator setting is Linux/glibc only")
 def test_freed_blocks_go_back_where_the_next_lease_has_no_room_beside_them():
-    """Two threads have each freed a block. A host of eight blocks keeps what they left through the next lease of one; one of a block and no more gives it back."""
-    for blocks, left in ((8, True), (1, False)):
+    """Two threads have each freed a block. A host of eight blocks keeps what they left through the next lease of one; one of little more than a block gives it back."""
+    for blocks, left in ((8, True), (1.25, False)):
         ran = subprocess.run([sys.executable, "-c", _GIVEN_BACK, str(blocks)], capture_output=True, text=True, check=True, cwd=Path(__file__).resolve().parents[1])
         kept, after = map(float, ran.stdout.split())
         assert kept > 0.9 and (after > 0.9) == left and (left or after < 0.2), (blocks, kept, after)
@@ -479,8 +480,34 @@ def test_the_host_allocator_setting_does_nothing_off_glibc(monkeypatch):
     from sv_pgs import memory_broker
 
     monkeypatch.setattr(memory_broker.sys, "platform", "darwin")
-    with memory_broker._retain_freed_host_memory(1) as freed:
-        assert freed is None
+    with memory_broker._retain_freed_host_memory() as give_back:
+        assert give_back is None
+
+
+def test_the_hosts_pool_holds_what_the_process_has_taken_once_it_counts_that(monkeypatch):
+    """The process holds 60 bytes more than when the scope began, 30 of them freed, and 20 have a lease."""
+    from sv_pgs import memory_broker
+
+    process, machine = {"live": 1_030, "freed": 30}, {"free": 10**6}
+    monkeypatch.setattr(memory_broker, "process_bytes", lambda: process["live"] + process["freed"])
+    monkeypatch.setattr(memory_broker, "usable_host_bytes", lambda: machine["free"])
+    broker = MemoryBroker({HOST: 100}, settles={HOST: lambda: process.update(freed=0)}, began=1_000)
+    named = broker.reserve(HOST, 20, "an array with a lease")
+    assert broker.held(HOST) == 20 and process["freed"] == 30
+    broker.count_process()
+    assert broker.held(HOST) == 60
+    # 40 more have room beside the freed blocks, which stay; 60 only where those go.
+    broker.reserve(HOST, 40, "beside the freed blocks").release()
+    assert process["freed"] == 30
+    broker.reserve(HOST, 60, "in their place").release()
+    assert process["freed"] == 0 and broker.held(HOST) == 30
+    with pytest.raises(MemoryError, match="host 0.000/0.000 GB"):
+        broker.reserve(HOST, 71, "more than is left beside the array without a lease")
+    # Ten bytes are held without a lease. What other programs have taken since the fit began isn't there either.
+    assert broker.countable() == 90
+    machine["free"] = 25
+    assert broker.countable() == 30 + 25 - 10
+    named.release()
 
 
 def test_a_main_thread_settle_first_runs_every_devices_queued_work():

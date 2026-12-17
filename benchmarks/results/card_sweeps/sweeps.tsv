@@ -1,0 +1,109 @@
+run	traits	beside	products	what	repeat	seconds	objective
+1	100	4	tile	load	1	64.4867	
+1	100	4	tile	sweep	1	0.9417	20159726.8221
+1	100	4	tile	sweep	2	0.8875	19968815.9814
+1	100	4	tile	sweep	3	0.8602	19926028.6781
+1	100	4	tile	sweep	4	0.8454	19906370.7589
+1	100	4	tile	sweep	5	0.8393	19894557.6328
+1	100	4	tile	sweep	6	0.8347	19886521.5905
+1	100	4	tile	sweep, waited for	1	0.9864	19880672.5778
+1	15	4	tile	load	1	1.9891	
+1	15	4	tile	sweep	1	0.6999	2987459.5829
+1	15	4	tile	sweep	2	0.6959	2958864.7575
+1	15	4	tile	sweep	3	0.6700	2952427.4151
+1	15	4	tile	sweep	4	0.6588	2949464.6615
+1	15	4	tile	sweep	5	0.6527	2947690.4320
+1	15	4	tile	sweep	6	0.6479	2946484.3579
+1	15	4	tile	sweep, waited for	1	0.8002	2945602.1035
+1	1	4	direct	load	1	1.9895	
+1	1	4	direct	sweep	1	0.9693	290251.6078
+1	1	4	direct	sweep	2	0.8121	287653.8240
+1	1	4	direct	sweep	3	0.8349	286993.5468
+1	1	4	direct	sweep	4	0.8221	286684.8287
+1	1	4	direct	sweep	5	0.8128	286496.0066
+1	1	4	direct	sweep	6	0.8021	286364.0221
+1	1	4	direct	sweep, waited for	1	0.9989	286265.0638
+1	100	1	tile	load	1	65.2207	
+1	100	1	tile	sweep	1	2.0890	20158069.7488
+1	100	1	tile	sweep	2	1.9263	19968300.5399
+1	100	1	tile	sweep	3	1.8420	19925812.8896
+1	100	1	tile	sweep	4	1.8043	19906248.6167
+1	100	1	tile	sweep, waited for	1	2.2586	19894473.6660
+1	1	1	direct	load	1	2.1348	
+1	1	1	direct	sweep	1	1.8444	290218.4795
+1	1	1	direct	sweep	2	1.5488	287639.4468
+1	1	1	direct	sweep	3	1.4852	286987.3772
+1	1	1	direct	sweep	4	1.4590	286681.5189
+1	1	1	direct	sweep, waited for	1	1.7699	286494.3736
+1	100	8	tile	load	1	1.9727	
+1	100	8	tile	sweep	1	0.7503	20161857.2440
+1	100	8	tile	sweep	2	0.7847	19969492.5021
+1	100	8	tile	sweep	3	0.7638	19926331.7256
+1	100	8	tile	sweep	4	0.7568	19906544.6048
+1	100	8	tile	sweep, waited for	1	0.8590	19894676.6302
+1	1	8	direct	load	1	1.9776	
+1	1	8	direct	sweep	1	0.5481	290305.3586
+1	1	8	direct	sweep	2	0.6970	287675.9392
+1	1	8	direct	sweep	3	0.7349	287005.5899
+1	1	8	direct	sweep	4	0.7297	286693.3442
+1	1	8	direct	sweep, waited for	1	0.9025	286502.5197
+2	1	4	tile	load	1	64.4408	
+2	1	4	tile	sweep	1	0.9355	290477.0301
+2	1	4	tile	sweep	2	0.6583	287784.7619
+2	1	4	tile	sweep	3	0.6348	287095.5443
+2	1	4	tile	sweep	4	0.6233	286761.4686
+2	1	4	tile	sweep, waited for	1	0.7634	286551.4263
+2	4	4	tile	load	1	2.0614	
+2	4	4	tile	sweep	1	0.6807	807578.1232
+2	4	4	tile	sweep	2	0.6709	799813.9952
+2	4	4	tile	sweep	3	0.6492	798057.5051
+2	4	4	tile	sweep	4	0.6382	797239.1107
+2	4	4	tile	sweep, waited for	1	0.7824	796743.2975
+2	8	4	tile	load	1	1.9988	
+2	8	4	tile	sweep	1	0.6919	1615089.5907
+2	8	4	tile	sweep	2	0.6865	1599623.3367
+2	8	4	tile	sweep	3	0.6607	1596134.4327
+2	8	4	tile	sweep	4	0.6506	1594504.3086
+2	8	4	tile	sweep, waited for	1	0.7948	1593519.6365
+2	15	4	tile	load	1	2.0126	
+2	15	4	tile	sweep	1	0.6967	2989103.9488
+2	15	4	tile	sweep	2	0.6966	2960736.0895
+2	15	4	tile	sweep	3	0.6705	2954389.2123
+2	15	4	tile	sweep	4	0.6599	2951451.7988
+2	15	4	tile	sweep, waited for	1	0.8024	2949683.3162
+2	24	4	tile	load	1	1.9991	
+2	24	4	tile	sweep	1	0.7215	4844380.0447
+2	24	4	tile	sweep	2	0.7307	4797852.3881
+2	24	4	tile	sweep	3	0.7034	4787352.4529
+2	24	4	tile	sweep	4	0.6924	4782495.9052
+2	24	4	tile	sweep, waited for	1	0.8354	4779569.2758
+2	1	4	direct	load	1	2.0101	
+2	1	4	direct	sweep	1	0.7622	290477.0305
+2	1	4	direct	sweep	2	0.8141	287784.7621
+2	1	4	direct	sweep	3	0.8193	287095.5445
+2	1	4	direct	sweep	4	0.8043	286761.4687
+2	1	4	direct	sweep, waited for	1	0.9980	286551.4265
+2	4	4	direct	load	1	2.0461	
+2	4	4	direct	sweep	1	1.8343	807578.1237
+2	4	4	direct	sweep	2	1.3412	799813.9956
+2	4	4	direct	sweep	3	1.3289	798057.5053
+2	4	4	direct	sweep	4	1.3189	797239.1109
+2	4	4	direct	sweep, waited for	1	1.5343	796743.2977
+2	8	4	direct	load	1	2.0412	
+2	8	4	direct	sweep	1	2.6786	1615089.5908
+2	8	4	direct	sweep	2	2.8865	1599623.3367
+2	8	4	direct	sweep	3	2.8625	1596134.4327
+2	8	4	direct	sweep	4	2.8520	1594504.3086
+2	8	4	direct	sweep, waited for	1	3.0801	1593519.6366
+2	15	4	direct	load	1	2.0120	
+2	15	4	direct	sweep	1	2.5939	2989103.9404
+2	15	4	direct	sweep	2	4.1560	2960736.0794
+2	15	4	direct	sweep	3	4.1334	2954389.2011
+2	15	4	direct	sweep	4	4.1202	2951451.7873
+2	15	4	direct	sweep, waited for	1	4.3542	2949683.3045
+2	24	4	direct	load	1	2.0104	
+2	24	4	direct	sweep	1	3.9497	4844380.0448
+2	24	4	direct	sweep	2	6.5209	4797852.3879
+2	24	4	direct	sweep	3	6.5103	4787352.4527
+2	24	4	direct	sweep	4	6.4964	4782495.9050
+2	24	4	direct	sweep, waited for	1	6.7431	4779569.2757

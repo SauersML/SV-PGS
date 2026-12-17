@@ -11,13 +11,14 @@ import dataclasses
 import errno
 import os
 import re
+import threading
 from pathlib import Path
 
 import numpy as np
 import pytest
 from threadpoolctl import threadpool_info, threadpool_limits
 
-from sv_pgs import fit_model, full_data_fit, null_fit, prior_search, stage2_wiring, tilted_laws
+from sv_pgs import fit_model, full_data_fit, memory_broker, null_fit, prior_search, stage2_wiring, tilted_laws
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
@@ -378,9 +379,9 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     seated: list[int] = []
     stopping, most = [True], [1]
 
-    def seats_of(source, jobs, seats, run):
+    def seats_of(source, jobs, seats, run, *more):
         seated.append(min(seats, most[0]))
-        beside(source, jobs, seated[-1], run)
+        beside(source, jobs, seated[-1], run, *more)
 
     def watched(**arguments):
         response = np.asarray(arguments["gaussian"].targets)[:, 0]
@@ -523,6 +524,43 @@ def test_yes_no_traits_with_their_own_people_and_covariates_tell_each_other_what
         assert not people.weights[~counts].any() and after.draw_spread is not None
         np.testing.assert_array_equal(after.store_rows, before.store_rows)
         np.testing.assert_array_equal(after.alpha != 0.0, np.append(True, chosen[model]))
+
+
+def test_traits_that_hold_far_more_than_their_leases_are_fitted_with_fewer_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], one_fixed_point: None,
+) -> None:
+    """By the count four have room side by side in 4 GB. Each holds 1.5 GB in arrays that no lease names, so two have: the others stop and go on later."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    targets = trait[:, None] + np.random.default_rng(8).normal(0.0, 0.3 * np.std(trait), (store.n_samples, 4))
+    training = np.repeat((np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None], 4, axis=1)
+    lock, fitting, beside, unnamed = threading.Lock(), [], [], {"bytes": 0}
+    monkeypatch.setattr(memory_broker, "process_bytes", lambda: len(fitting) * unnamed["bytes"])
+    monkeypatch.setattr(memory_broker, "usable_host_bytes", lambda: 1 << 40)
+
+    def holding(real=stage2_wiring.fit_empirical_bayes, **arguments):
+        with lock:
+            fitting.append(1)
+        try:
+            fit = real(**arguments)
+            beside.append(len(fitting))
+            return fit
+        finally:
+            with lock:
+                fitting.pop()
+
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", holding)
+    roomy = _fit(store, covariate, targets, training, tmp_path / "roomy", 3, budget=cpu_budget(4 << 30))
+    assert "4 side by side" in "".join(capfd.readouterr()) and not fitting
+    beside.clear()
+    unnamed["bytes"] = 3 << 29
+    fit = _fit(store, covariate, targets, training, tmp_path / "unnamed", 3, budget=cpu_budget(4 << 30))
+    said = "".join(capfd.readouterr())
+    assert "4 side by side" in said and "no room for one more beside the others" in said and "ran out of memory" not in said
+    assert len(beside) >= 4 and max(beside) <= 2
+    for own, other in zip(fit.scoring, roomy.scoring, strict=True):
+        assert np.any(other.coefficients)
+        np.testing.assert_array_equal(own.store_rows, other.store_rows)
+        np.testing.assert_allclose(own.coefficients, other.coefficients, rtol=0.0, atol=1e-6 * np.max(np.abs(other.coefficients)))
 
 
 def test_a_trait_s_prior_is_in_the_scale_of_the_group_also_where_all_its_records_vary_among_its_people(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

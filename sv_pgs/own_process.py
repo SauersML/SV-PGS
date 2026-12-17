@@ -46,8 +46,8 @@ _MOST_FILES = 253
 """The most open files that Linux sends with a message (SCM_MAX_FD)."""
 
 
-class _Ended(Exception):
-    """The other side is gone."""
+class _Ended(BaseException):
+    """The other side is gone. No Exception, since it is nothing that a calculation here came to (``fit_journal``)."""
 
 
 class _There:
@@ -113,13 +113,14 @@ class _Writer(pickle.Pickler):
             placed = self._placed[id(value)] = "array", index, start, value.shape, value.dtype.str, strides, order
         return placed
 
-    def lay_down(self) -> None:
-        """Copies the arrays that no other process can map yet into memory of their own, the last of ``memories``."""
+    def lay_down(self) -> int:
+        """Copies the arrays that no other process can map yet into memory of their own, the last of ``memories``; gives its bytes."""
         if self._new:
             memory = new_memory(self._size)
             for start, value, order in self._new:
                 np.ndarray(value.shape, value.dtype, memory, start, order=order)[...] = value
             self.memories.append(memory)
+        return self._size
 
 
 class _Reader(pickle.Unpickler):
@@ -131,6 +132,8 @@ class _Reader(pickle.Unpickler):
         kind, *said = place
         if kind == "array":
             index, start, shape, dtype, strides, order = said
+            if index is None:
+                self._line.laid_down.add(self._memories[-1])
             return np.ndarray(shape, dtype, self._memories[-1 if index is None else index], start, strides, order)
         return self._line.found(kind, *said)
 
@@ -147,6 +150,10 @@ class _Line:
         self.forgotten: deque[int] = deque()
         """The numbers of what stayed there and nobody here has any more."""
         self.answered = True
+        self.laid_down: weakref.WeakSet[Memory] = weakref.WeakSet()
+        """The memories that were made for a message to here, as long as an array here lies in one. The other side has let go of them."""
+        self.left_there = 0
+        """The bytes of those made for the other side that it still had when it was last heard of, and of those sent since."""
 
     def keep(self, value: Any) -> int:
         number = next(self._numbers)
@@ -179,13 +186,14 @@ class _Line:
         self._kept.clear()
         self._values.clear()
         self._number_of.clear()
+        self.left_there = 0
 
     def _send(self, kind: str, content: Any, parts: dict[str, float]) -> None:
         forgotten = [self.forgotten.popleft() for _number in range(len(self.forgotten))]
         written = io.BytesIO()
         writer = _Writer(written, self)
-        writer.dump((kind, content, parts, forgotten, 0 if self._workers is None else self._workers()))
-        writer.lay_down()
+        writer.dump((kind, content, parts, forgotten, 0 if self._workers is None else self._workers(), sum(map(len, self.laid_down))))
+        self.left_there += writer.lay_down()
         body = written.getbuffer()
         try:
             socket.send_fds(self._end, [_LENGTH.pack(body.nbytes)], [memory.file for memory in writer.memories])
@@ -205,7 +213,7 @@ class _Line:
             raise _Ended from error
         if not body or left.nbytes:
             raise _Ended
-        kind, content, parts, forgotten, workers = _Reader(body, memories, self).load()
+        kind, content, parts, forgotten, workers, self.left_there = _Reader(body, memories, self).load()
         for number in forgotten:
             self._kept.pop(number, None)
         if workers:
@@ -260,7 +268,8 @@ class OwnProcess:
                 env={**os.environ, "PYTHONPATH": os.pathsep.join(path or os.getcwd() for path in sys.path), "OPENBLAS_NUM_THREADS": "1"},
             )
         self._end = here
-        self._line = _Line(here, workers)
+        self._line = line = _Line(here, workers)
+        progress.helpers[self._process.pid] = lambda: line.left_there
 
     @property
     def ended(self) -> bool:
@@ -273,7 +282,7 @@ class OwnProcess:
         except _Ended:
             code = self._process.wait()
             kind = MemoryError if code == -signal.SIGKILL else RuntimeError
-            raise kind(f"the process of {getattr(function, '__name__', function)} ended with {code}") from None
+            raise kind(f"a fit's own process ended with {code}") from None
         finally:
             self._line.clear()
 
@@ -281,6 +290,7 @@ class OwnProcess:
         """Ends it, whatever it is doing. Another thread's ``call`` raises then."""
         self._process.terminate()
         self._process.wait()
+        progress.helpers.pop(self._process.pid, None)
 
     def close(self) -> None:
         self.end()

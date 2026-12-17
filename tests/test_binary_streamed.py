@@ -231,6 +231,32 @@ def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly
     assert 0.5 * weights @ error <= 1e-3 * (0.5 / DRAWS) ** 2
 
 
+def test_a_further_oracle_has_the_metric_of_the_fit_s_own_until_its_sites_move(tmp_path: Path) -> None:
+    """It reads nothing to begin with, nor where it goes back to where it began, and what it makes of other sites is its own."""
+    _store_, _covariate, _labels_, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path, 9)
+    generator = np.random.default_rng(10)
+    names = "weights", "root", "targets", "group_squares", "member_squares", "projected_targets", "_cold_residual"
+    settings = gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1)
+    main, alone = (_FullDataMeanField(*settings, sites=[sites]) for _oracle in range(2))
+    held = {name: np.array(getattr(main, name)) for name in names}
+    before = len(gaussian.count.records)
+    order = _FullDataMeanField(*settings, order_seed=1, sites=[sites], metric_of=main)
+    assert len(gaussian.count.records) == before
+    assert order.member_squares is main.member_squares and order.visits != main.visits and order.visits == _FullDataMeanField(*settings, order_seed=1, sites=[sites]).visits
+    moved = BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=SAMPLES), generator.random(SAMPLES))
+    for oracle in (order, alone):
+        oracle._move_sites(0, moved)
+    for name in names:
+        np.testing.assert_array_equal(getattr(order, name), getattr(alone, name))
+        np.testing.assert_array_equal(getattr(main, name), held[name])
+    before = len(gaussian.count.records)
+    order._move_sites(0, sites)
+    assert len(gaussian.count.records) == before
+    np.testing.assert_array_equal(order.member_squares, main.member_squares)
+    with pytest.raises(ValueError, match="other sites"):
+        _FullDataMeanField(*settings, order_seed=1, sites=[moved], metric_of=main)
+
+
 def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: Path) -> None:
     """``_group_columns`` holds a binary model's column squares for as long as anything holds its sites: moving the
     metric back to sites still held reads nothing and returns the squares a read at those sites gives, bit for bit;

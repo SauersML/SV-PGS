@@ -23,7 +23,7 @@ from all_of_us import bucket, run as study_run
 from all_of_us.bucket import DownloadFailed, GcsRemote
 from all_of_us.mirror import PushIncomplete, bases_of, fetch_units, push, supersede
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, key_at, superseded
-from sv_pgs.units import RECORD, Unit, discard, facts
+from sv_pgs.units import RECORD, UNDER_WAY, Unit, discard, facts
 from tests.directory_remote import DirectoryRemote, bring
 
 
@@ -1227,6 +1227,71 @@ def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(t
     # Parts of at least the default chunk, and no more than compose takes: 4 of 7 bytes, 32 of 768.
     assert sum(name.split("/")[-1].startswith("small.part") for name in deleted) == 4
     assert sum(name.split("/")[-1].startswith("large.part") for name in deleted) == bucket.COMPOSE_SOURCES
+
+
+def _saved(journal: Path, number: int) -> None:
+    """The save ``number`` of a fit under way (``fit_journal``), and the value that it names; what the one before needed goes."""
+    named = [f"held{number}", f"course{number}"]
+    for name in named:
+        with Unit(journal / name, facts({"inputs": "inputs"})).make() as folder:
+            _write(folder / "arrays.bin", f"{name} of {journal.name}")
+    for place in journal.iterdir():
+        if place.name not in named:
+            discard(place)
+
+
+def _under_way(run: Path, model: int) -> Path:
+    return run / "restart" / "with_sv" / "model0" / UNDER_WAY / str(model)
+
+
+def test_fits_that_are_saved_during_every_push_each_have_their_newest_save_on_the_mirror_and_no_older_one(tmp_path: Path) -> None:
+    """And what was released besides goes too, though something moves all the time."""
+    run, mirror, numbers = tmp_path / "run", tmp_path / "mirror", itertools.count(1)
+    fits = [_under_way(run, model) for model in range(3)]
+    for fit in fits:
+        _saved(fit, next(numbers))
+    _unit(run, STAGE0)
+    push(run, DirectoryRemote(mirror))
+    discard(run / "restart" / STAGE0)
+    for fit in fits:
+        _saved(fit, next(numbers))
+
+    class Saving(DirectoryRemote):
+        def upload(self, path: Path, name: str) -> None:
+            super().upload(path, name)
+            for fit in fits:
+                if "/course" in name and fit not in path.parents:
+                    _saved(fit, next(numbers))
+
+    push(run, Saving(mirror))
+    assert not (mirror / "restart" / STAGE0).exists()
+    bring(tmp_path / "again", DirectoryRemote(mirror))
+    # Each one's newest when its turn came.
+    came = [sorted(place.name for place in _under_way(tmp_path / "again", model).iterdir()) for model in range(3)]
+    assert came == [["course4", "held4"], ["course7", "held7"], ["course10", "held10"]]
+    assert _tree(_under_way(tmp_path / "again", 2)) == _tree(fits[2])
+
+
+def test_a_save_that_the_next_one_overtakes_leaves_the_one_before_on_the_mirror(tmp_path: Path) -> None:
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    fit = _under_way(run, 0)
+    _saved(fit, 1)
+    push(run, DirectoryRemote(mirror))
+    first = _tree(fit)
+    _saved(fit, 2)
+
+    class Overtaken(DirectoryRemote):
+        def upload(self, path: Path, name: str) -> None:
+            if "/course" in name:
+                _saved(fit, 3)
+            super().upload(path, name)
+
+    push(run, Overtaken(mirror))
+    bring(tmp_path / "between", DirectoryRemote(mirror))
+    assert first.items() <= _tree(_under_way(tmp_path / "between", 0)).items()
+    push(run, DirectoryRemote(mirror))
+    bring(tmp_path / "after", DirectoryRemote(mirror))
+    assert _tree(_under_way(tmp_path / "after", 0)) == _tree(fit)
 
 
 def test_a_released_unit_stays_on_the_mirror_while_what_replaced_it_moves_during_the_push(tmp_path: Path) -> None:

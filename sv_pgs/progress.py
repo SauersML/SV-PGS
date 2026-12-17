@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import faulthandler
 import re
 import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 _QUIET_SECONDS = 60.0
@@ -30,16 +32,26 @@ def begin_at(moment: float) -> None:
     _start_time = moment
 
 
-def _sizes(*names: str) -> list[int]:
-    """This process's sizes in bytes by their names in /proc/self/status."""
-    with open("/proc/self/status", encoding="ascii") as status:
+helpers: dict[int, Callable[[], int]] = {}
+"""The processes that compute for this one (``own_process``), by their numbers, each with what says how many bytes of shared memory it has and this one
+hasn't any more."""
+
+
+def _sizes(*names: str, process: int | str = "self") -> list[int]:
+    """A process's sizes in bytes by their names in /proc/<process>/status."""
+    with open(f"/proc/{process}/status", encoding="ascii") as status:
         sizes = dict(line.split(":", 1) for line in status)
     return [1024 * int(sizes[name].split()[0]) for name in names]
 
 
 def process_bytes() -> int:
-    """What this process holds now: its anonymous and shared pages. The kernel can drop a mapped file's pages, so they are left out."""
-    return sum(_sizes("RssAnon", "RssShmem"))
+    """What this process and its ``helpers`` hold now: its anonymous and shared pages, their anonymous ones, and the shared ones that only they have. The
+    kernel can drop a mapped file's pages, so they are left out."""
+    held = sum(_sizes("RssAnon", "RssShmem"))
+    for helper, alone in list(helpers.items()):
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError, KeyError):  # it has just ended
+            held += _sizes("RssAnon", process=helper)[0] + alone()
+    return held
 
 
 def mem() -> str:

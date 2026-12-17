@@ -49,7 +49,10 @@ from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, search_bytes, set_bytes, table_size, unasked_bytes
+from sv_pgs.fit_memory import (
+    OWN_PROCESS_BYTES, FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, search_bytes, set_bytes, table_size,
+    unasked_bytes,
+)
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, scoring_models, solve_bytes, stage0_lattice
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
@@ -67,10 +70,11 @@ from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, OwnPlaces, PriorRecords, ScaleMixturePrior, extended_lattice, halved_lattice, over_more_records, prior_over, prior_records,
 )
 from sv_pgs.tilted_laws import Cavity, lattice_check
+from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
-from sv_pgs.units import Unit, clean, discard, empty, facts
+from sv_pgs.units import UNDER_WAY, Unit, clean, discard, empty, facts
 from sv_pgs.warm_seeds import Seed, start_components
 from sv_pgs.wide_sweeps import codes_bytes
 
@@ -400,7 +404,7 @@ class _OwnRecords:
     def scaled(self, offsets: F64Array) -> F64Array:
         """The ``offsets`` over the group's records and in their scale. A record's effect there is its effect in the model's own scale times the ratio of the two,
         and so is its prior deviation."""
-        grouped = np.zeros(self.grouped.class_index.shape[0])
+        grouped = shared((self.grouped.class_index.shape[0],))
         grouped[self.places] = offsets + self.log_ratio
         return grouped
 
@@ -518,6 +522,8 @@ def _fit_group(
     broker = current_broker()
     if broker is not None and budget.device_kind == "cpu":
         broker.reserve(HOST, unasked_bytes(size), "the process, the store's table and the records' columns").release_with(codes)
+    if broker is not None:
+        broker.count_process()
     share = _share(budget, size)
     lacking = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
     # Those of a set one after another, so that no more sets are held than fits run side by side.
@@ -570,11 +576,15 @@ def _fit_group(
     if budget.device_kind == "cpu":
         memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_solutions)]
         seats, room, orders_beside, _turns = fit_places(memories, len(missing), orders)
-        seats, orders_beside = places_within(size, budget.host_bytes, kept_solutions, seats, orders_beside)
+        seats, orders_beside = places_within(size, budget.host_bytes if broker is None else broker.countable(), kept_solutions, seats, orders_beside)
         log(f"stage2 wiring: these fits take up to {peak_bytes(size, kept_solutions, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
     elif not isinstance(source, ShardedDualSource):  # on several cards one at a time: what a model holds there isn't counted
         memories = [host_beside_card(size, kept_solutions, current_broker().reclaimable(HOST)), card_memory(source, statistics, size, budget)]
         seats, room, orders_beside, turns = fit_places(memories, len(missing), orders)
+
+    def have_room(models: int) -> bool:
+        """Whether so many models still have room side by side: by what each may come to hold, beside what the process holds now that no lease names."""
+        return broker is None or peak_bytes(size, kept_solutions, models, orders_beside, on_card=budget.device_kind == "cuda") <= broker.countable()
 
     def fitted(column: int, source: DualTileSource) -> ModelFit:
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
@@ -709,7 +719,7 @@ def _fit_group(
 
     def fit_one(column: int, seat: DualTileSource) -> None:
         model = genetic[column]
-        journal = units / "underway" / str(int(models[model]))
+        journal = units / UNDER_WAY / str(int(models[model]))
 
         def journaled() -> ModelFit:
             # What a fit that ran out of memory held can be in cycles.
@@ -727,6 +737,8 @@ def _fit_group(
         except TooLittleMemory:
             raise
         except _NO_FIT as error:
+            if isinstance(error, MemoryError) and not seat.alone:
+                raise  # it goes on from its journal, with fewer beside it (``side_by_side``)
             reason = f"its fit {'ran out of memory' if isinstance(error, MemoryError) else 'had no certified start'}: {error}"
             log(f"stage2 wiring: model {int(models[model])}: {reason}")
             results[model] = failed_model(trait_type, widths[model], draw_count, reason)
@@ -740,7 +752,7 @@ def _fit_group(
             empty(journal)
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
-    side_by_side(source, missing, seats, fit_one, turns)
+    side_by_side(source, missing, seats, fit_one, turns, have_room, OWN_PROCESS_BYTES)
     log(f"stage2 wiring: {statistics.ties.group_count:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, "
         f"{count} models on {len(kinds)} sets of people and covariates")
     return results

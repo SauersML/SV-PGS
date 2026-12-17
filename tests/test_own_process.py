@@ -1,6 +1,7 @@
 """A part of a fit in a process of its own (``own_process``)."""
 from __future__ import annotations
 
+import mmap
 import os
 import signal
 
@@ -8,10 +9,13 @@ import numba
 import numpy as np
 import pytest
 
+from sv_pgs import progress
+from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.own_process import OwnProcess
 from sv_pgs.scale_mixture import MixtureHyperparameters
 from sv_pgs.shared_arrays import in_shared, place_of, shared
 from sv_pgs.side_by_side import side_by_side
+from tests.budgets import cpu_budget
 from tests.oracles import DenseDualSource
 
 
@@ -57,6 +61,21 @@ def test_an_array_in_shared_memory_is_not_copied(process) -> None:
     part[0, 0] = -1.0
     assert values[0, 0] == -1.0
     assert place_of(np.zeros(3_000)) is None and place_of(shared((3_000,))[5:]) is not None
+
+
+def keep_some(ask, held):
+    """Keeps the first of the arrays that it is given, and lets go of the second."""
+    kept = ask()
+    ask()
+    held()
+    del kept
+    held()
+
+
+def test_what_only_the_process_still_has_is_counted_here(process) -> None:
+    alone, counted = progress.helpers[process._process.pid], []
+    process.call(keep_some, lambda: np.ones(100_000), lambda: counted.append(alone()))
+    assert counted == [-(-800_000 // mmap.PAGESIZE) * mmap.PAGESIZE, 0] and alone() == 0
 
 
 @pytest.mark.parametrize("order", ["C", "F"])
@@ -110,9 +129,32 @@ def die(how: int):
 @pytest.mark.parametrize(("how", "raised"), [(signal.SIGKILL, MemoryError), (signal.SIGTERM, RuntimeError)])
 def test_the_end_of_the_process_ends_the_call(how: int, raised: type[Exception]) -> None:
     own = OwnProcess(lambda: 1)
-    with pytest.raises(raised, match="the process of die ended"):
+    with pytest.raises(raised, match="a fit's own process ended"):
         own.call(die, how)
     assert own.ended
+    own.close()
+
+
+def end_when_asked(ask):
+    def end():
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    ask(end)
+
+
+def test_the_end_of_the_process_is_no_error_of_what_it_was_asked() -> None:
+    """A fit's journal would keep that as the calculation's answer."""
+    own, heard = OwnProcess(lambda: 1), []
+
+    def ask(end):
+        try:
+            end()
+        except Exception as error:
+            heard.append(error)
+
+    with pytest.raises(MemoryError, match="own process ended"):
+        own.call(end_when_asked, ask)
+    assert own.ended and not heard
     own.close()
 
 
@@ -160,3 +202,19 @@ def test_searches_side_by_side_have_a_process_each_and_share_the_reads() -> None
     assert len({where for _values, where in together.values()} | {os.getpid()}) == 4
     for job in range(3):
         np.testing.assert_allclose(together[job][0], alone[job][0], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("each", [300, 600])
+def test_a_process_has_a_lease_while_it_runs(each: int) -> None:
+    """Where there is no room for a second one, its search waits for the first."""
+    source, held, done = DenseDualSource(np.ones((4, 3)), [(0, 3)]), [], []
+
+    def run(job: int, own) -> None:
+        with own.apart():
+            own.elsewhere(survive, lambda: held.append(broker.held(HOST)))
+        done.append(job)
+
+    with memory_scope(cpu_budget(1_000)) as broker:
+        side_by_side(source, range(3), 2, run, process_bytes=each)
+        assert broker.held(HOST) == 0
+    assert sorted(done) == [0, 1, 2] and each in held and max(held) <= 1_000
