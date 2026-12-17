@@ -1,8 +1,8 @@
 name: fits
 run-name: "Does ${{ github.sha }} fit at all?"
 
-# Does main fit at all, now? Every module imported, the two smallest fits (a measured and a yes/no trait) and the tests that only read the
-# source, in a few minutes; cpu-tests takes half an hour. One run goes at a time and only the newest push waits. A red one ends with the commits
+# Does main fit at all, now? Every module imported, the two smallest fits (a measured and a yes/no trait) and tests that
+# take seconds, in a few minutes; cpu-tests takes half an hour. One run goes at a time and only the newest push waits. A red one ends with the commits
 # since the last green one. By hand:
 #   gh workflow run fits.yml
 on:
@@ -20,6 +20,7 @@ concurrency:
 
 env:
   UV_PYTHON: "3.12"
+  UV_PYTHON_PREFERENCE: only-managed  # as on the machines of the real runs, whose Python lacks what older systems lack
 
 jobs:
   fits:
@@ -81,9 +82,9 @@ jobs:
           path: kernels
           key: kernels-${{ env.DAY }}-${{ hashFiles('sv_pgs/**/*.py') }}
 
-      - name: Run the tests that only read the source
+      - name: Run the tests that take seconds, on the source and on what this check itself uses
         if: ${{ !cancelled() }}
-        run: uv run pytest -q -rf tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py
+        run: uv run pytest -q -rf tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py
 
       - name: Name the commits since the last green run
         if: failure()

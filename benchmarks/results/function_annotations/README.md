@@ -27,8 +27,11 @@ We first asked what is left if every record of a class has the same share of var
 Over the averages, r2 then rises by .008 (standard error .003), a fifth of the annotations' .037. The true sizes give no more. We had guessed three quarters, and **that was wrong**.
 
 But this is not the package's limit. Its density is broad, and a shift of a broad density also moves how many variants have a noticeable effect. In two of the traits that were
-read by then, fits with the true variance gained more than this prior allows. The right limit takes a density in the package's own form, shifted by the true variance. We tried it once:
-the calculation ran out of time, and its test isn't passed yet, so there is no number for it.
+read by then, fits with the true variance gained more than this prior allows. The right limit takes densities in the package's own form,
+one for each class, as near to the truth as they come, and lets the annotations shift them. Its r2 is .7099 over the 32 traits. The annotations' exact law gives .7151, the averages .6779, and
+the same densities without a shift .6789. So the package's form can hold .032 of the annotations' .037, and **.005, a seventh, is out of reach by design** (standard error .002, on twelve traits
+compared one by one). For SVs it is .006 of .068, for small variants .008 of .030. To reach the rest, an annotation would have to change a density's shape, which says how many variants have an effect,
+and not only shift it. These densities are given: a fit has to learn them, so it gets less.
 
 **The predictions.** Five of the seven for the exact limit are in `summary.tsv`, and all five lie in their ranges, those for tenfold SVs near the lower end. The
 other two are ratios. The annotations reach .80 (.04) of the true prior's gain; expected was .65, between .45 and .85. The gain in Africans over the gain

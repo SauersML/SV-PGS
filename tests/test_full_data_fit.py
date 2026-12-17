@@ -1108,6 +1108,21 @@ def test_a_trial_whose_curvature_has_no_room_ends_the_fit(tmp_path: Path, monkey
     assert len(places) == place and not oracle.refusals
 
 
+def test_a_curvature_s_solve_answers_by_member(tmp_path: Path) -> None:
+    """R^-1 c by member, tied ones too, against the form that holds T'R^-1 c, for more directions than are asked for."""
+    from sv_pgs.tie_members import MemberSplit
+
+    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
+    oracle = oracle_of([0, 1])
+    oracle(list(starts[:2]))
+    for model in (0, 1):
+        omega, tau, _live = oracle._sites(model)
+        right = np.random.default_rng(model).standard_normal((omega.size, 8)) / np.sqrt(oracle.variance[:, [model]])
+        form, _error, answers = oracle._inverse_form(right.copy(), MemberSplit(oracle.ties, tau), omega, float(oracle.noise[model]), model, (oracle.models, oracle.root), 1e-8, answers=2)
+        assert answers.shape == (omega.size, 2)
+        np.testing.assert_allclose(right.T @ answers, form[:, 6:], atol=1e-6 * np.abs(np.diagonal(form)).max())
+
+
 def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A trial of a higher ELBO is the best state only while its curvature can be solved: where it has no solution, the best state is
     the one before it, where ``restore_best`` goes back to."""
