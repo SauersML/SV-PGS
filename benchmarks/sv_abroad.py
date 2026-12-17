@@ -16,42 +16,32 @@ own frequency, which multiplies everything by the ratio of its variances.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
+from itertools import product
+
 import numpy as np
 
 DRAWS = 40_000
-CASES = np.array([[False, False], [True, False], [False, True], [True, True]])
-"""Which of the two effects, the SV's and the tag's, are not zero."""
+Slabs = tuple[tuple[float, float], ...]
+"""One record's prior: its effect is normal with variance v with probability p for each (p, v), and otherwise zero."""
 
 
-def posterior(estimate: np.ndarray, gram: np.ndarray, causal: np.ndarray, scale: np.ndarray | None = None) -> np.ndarray:
+def posterior(estimate: np.ndarray, gram: np.ndarray, priors: Sequence[Slabs]) -> np.ndarray:
     """[draws, records]: the exact posterior means of the effects. The data are ``estimate``, x'y over the noise's
-    standard deviation, with x'x = ``gram``. An effect is normal with variance ``scale``, 1 if not given, with
-    probability ``causal``, or zero."""
-    scale = np.ones(len(gram)) if scale is None else np.asarray(scale, dtype=float)
+    standard deviation, with x'x = ``gram``."""
     logs, means = [], []
-    for case in CASES if len(gram) == 2 else CASES[:2, :1]:
-        on = np.flatnonzero(case)
-        weight = np.full(len(estimate), np.log(np.where(case, causal, 1.0 - causal)).sum())
-        mean = np.zeros_like(estimate)
+    for case in product(*(((1.0 - sum(chance for chance, _variance in slabs), 0.0), *slabs) for slabs in priors)):
+        chances, variances = np.array(case).T
+        on = np.flatnonzero(variances)
+        weight, mean = np.full(len(estimate), np.log(chances).sum()), np.zeros_like(estimate)
         if on.size:
-            covariance = np.linalg.inv(gram[np.ix_(on, on)] + np.diag(1.0 / scale[on]))
+            covariance = np.linalg.inv(gram[np.ix_(on, on)] + np.diag(1.0 / variances[on]))
             mean[:, on] = estimate[:, on] @ covariance
-            weight += 0.5 * (np.linalg.slogdet(covariance)[1] - np.log(scale[on]).sum() + np.einsum("ij,ij->i", estimate[:, on], mean[:, on]))
+            weight += 0.5 * (np.linalg.slogdet(covariance)[1] - np.log(variances[on]).sum() + np.einsum("ij,ij->i", estimate[:, on], mean[:, on]))
         logs.append(weight)
         means.append(mean)
     weights = np.exp(np.array(logs) - np.max(logs, axis=0))
     return np.einsum("cd,cdr->dr", weights / weights.sum(axis=0), np.array(means))
-
-
-def mixture_mean(estimate: np.ndarray, precision: float, chances: tuple[float, ...], scales: tuple[float, ...]) -> np.ndarray:
-    """[draws]: the posterior mean of one record's effect, which is normal with variance ``scales[k]`` with probability
-    ``chances[k]`` and otherwise zero. ``precision`` is the record's x'x and ``estimate`` its x'y, as in ``posterior``."""
-    spreads = np.array([1.0 / (precision + 1.0 / scale) for scale in scales])
-    means = estimate[:, None] * spreads
-    logs = np.log(chances) + 0.5 * (np.log(spreads) - np.log(scales) + estimate[:, None] * means)
-    top = np.maximum(logs.max(axis=1, keepdims=True), 0.0)
-    weights = np.exp(logs - top)
-    return (weights * means).sum(axis=1) / (weights.sum(axis=1) + (1.0 - sum(chances)) * np.exp(-top[:, 0]))
 
 
 def effects(signal: float, tagging: float, causal: float, typed: bool, ratio: float = 1.0, draws: int = DRAWS,
@@ -70,11 +60,11 @@ def effects(signal: float, tagging: float, causal: float, typed: bool, ratio: fl
     effect, noise = np.concatenate([half, -half]), np.concatenate([noise, noise])
     data = effect[:, None] * gram[0] + noise
     if typed:
-        return effect, posterior(data, gram, np.array([causal, others]), np.array([1.0, 1.0 / ratio]))
+        return effect, posterior(data, gram, [((causal, 1.0),), ((others, 1.0 / ratio),)])
     if hidden is not None:
-        return effect, np.column_stack([np.zeros(draws), mixture_mean(data[:, 1], signal, (others, hidden), (1.0 / ratio, tagging))])
+        return effect, np.column_stack([np.zeros(draws), posterior(data[:, 1:], gram[1:, 1:], [((others, 1.0 / ratio), (hidden, tagging))])])
     # The tag stands for the SV: its effect is the SV's times the link, and it is as likely.
-    alone = posterior(data[:, 1:] * link, gram[1:, 1:] * link**2, np.full(1, causal))
+    alone = posterior(data[:, 1:] * link, gram[1:, 1:] * link**2, [((causal, 1.0),)])
     return effect, np.column_stack([np.zeros(draws), alone[:, 0] * link])
 
 

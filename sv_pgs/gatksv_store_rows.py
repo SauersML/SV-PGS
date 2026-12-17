@@ -166,14 +166,11 @@ def pairing_evidence(gatksv: GatksvBlock, imputed: ImputedSvRecords, sample_grou
 def _filled_row(
     calls: F64Array, called: BoolArray, errors: F64Array, groups: I64Array, group_count: int, codes: U8Array | None, slope: float
 ) -> tuple[F64Array, float]:
-    """One record's values with every no-call filled, and the row's reported r^2. A fill is the best linear prediction of the call in the
-    person's ancestry group, from the paired record's ``codes`` where there is one. The store's mean instead would tell the called
-    people of a group from the others.
+    """One record's values with every no-call filled, and the row's r^2. A fill is the best linear prediction in the person's
+    ancestry group, from the paired record's ``codes`` if any: the store's mean would tell its called people from the others.
 
-    With S the row's sum of squares about its group means, E the sum of the calls' error variances (``errors``; for a copy number an
-    upper bound, so its r^2 is too low) and F that of the fills', n Cov(D, G) = S - E and n Var(G) = S - E + F within groups:
-
-        r^2 = (S - E)^2 / (S (S - E + F)), and 0 where S <= E."""
+    With S the row's sum of squares about its group means, E the calls' summed error variances (an upper bound for a copy number)
+    and F the fills': r^2 = (S - E)^2 / (S (S - E + F)), and 0 where S <= E."""
     called_groups = groups[called]
     counts = np.bincount(called_groups, minlength=group_count)
     prediction = _group_means(calls[called], called_groups, group_count)[groups]
