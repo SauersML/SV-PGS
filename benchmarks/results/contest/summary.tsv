@@ -55,6 +55,10 @@ annotated	0.05	all	10000	all	all	r2	svpgs	5	0.56702	0.037503		452.55	0	0		9616e2
 annotated	0.05	all	10000	all	all	slope	svpgs	5	1.0614	0.10101		452.55	0	0		9616e254
 annotated	0.05	all	10000	all	all	seconds	svpgs	5	980.34	437.06		452.55	0	0		9616e254
 annotated	0.05	all	10000	all	all	peak_gb	svpgs	5	4.5475	0.027381		452.55	0	0		9616e254
+annotated	0.05	all	10000	all	all	r2	svpgs, repeated	1	0.67363			362.26	1	0		9616e254
+annotated	0.05	all	10000	all	all	slope	svpgs, repeated	1	1.0313			362.26	1	0		9616e254
+annotated	0.05	all	10000	all	all	seconds	svpgs, repeated	1	362.26			362.26	1	0		9616e254
+annotated	0.05	all	10000	all	all	peak_gb	svpgs, repeated	1	4.5042			362.26	1	0		9616e254
 annotated	0.05	all	10000	all	all	r2	bayesr - svpgs	5	-0.014897	0.0079815				0		83fc9e9f 9616e254
 annotated	0.05	all	10000	all	all	r2	elastic - svpgs	5	-0.028361	0.010447				0		83fc9e9f 9616e254 60f1a579
 annotated	0.05	all	10000	all	all	r2	gblup - svpgs	5	-0.32128	0.047595				0		83fc9e9f 9616e254 60f1a579
@@ -68,6 +72,8 @@ annotated	0.05	all	10000	all	all	r2	prscs - svpgs	5	-0.10538	0.027829				0		60f1
 annotated	0.05	all	10000	all	all	r2	ridge - svpgs	5	-0.32467	0.06093				0		83fc9e9f 9616e254 60f1a579
 annotated	0.05	all	10000	all	all	r2	sbayesrc - svpgs	3	-0.088603	0.031685				2	2 sbayesrc: failed: Rscript stopped with 1	60f1a579 9616e254
 annotated	0.05	all	10000	all	all	r2	sbayesrc_plain - svpgs	4	-0.080546	0.02955				1	1 sbayesrc_plain: failed: Rscript stopped with 1	60f1a579 9616e254
+annotated	0.05	all	10000	all	all	r2	svpgs, repeated - svpgs	1	-0.001088					0		9616e254
+annotated	0.05	all	10000	all	all	seconds	svpgs, repeated - svpgs	1	81.559					0		9616e254
 annotated	0.05	all	10000	all	converged	r2	svpgs	4	0.55555	0.046096		388.81		1	1 not converged	9616e254
 annotated	0.05	all	10000	all	converged	slope	svpgs	4	1.11	0.11434		388.81		1	1 not converged	9616e254
 annotated	0.05	all	10000	all	converged	seconds	svpgs	4	908.06	556.48		388.81		1	1 not converged	9616e254
@@ -85,6 +91,8 @@ annotated	0.05	all	10000	all	converged	r2	prscs - svpgs	4	-0.10232	0.035709				1
 annotated	0.05	all	10000	all	converged	r2	ridge - svpgs	4	-0.33265	0.077981				1	1 svpgs: not converged	83fc9e9f 9616e254 60f1a579
 annotated	0.05	all	10000	all	converged	r2	sbayesrc - svpgs	2	-0.11817	0.019748				3	1 svpgs: not converged; 2 sbayesrc: failed: Rscript stopped with 1	60f1a579 9616e254
 annotated	0.05	all	10000	all	converged	r2	sbayesrc_plain - svpgs	3	-0.099523	0.032033				2	1 svpgs: not converged; 1 sbayesrc_plain: failed: Rscript stopped with 1	60f1a579 9616e254
+annotated	0.05	all	10000	all	converged	r2	svpgs, repeated - svpgs	1	-0.001088					0		9616e254
+annotated	0.05	all	10000	all	converged	seconds	svpgs, repeated - svpgs	1	81.559					0		9616e254
 binary_20	0.05	all	10000	all	all	r2	bayesr	5	0.21605	0.0531		403.19		0		83fc9e9f
 binary_20	0.05	all	10000	all	all	slope	bayesr	0						5	5 not measured	
 binary_20	0.05	all	10000	all	all	seconds	bayesr	5	423.35	16.51		403.19		0		83fc9e9f
@@ -175,7 +183,7 @@ binary_5	0.05	all	10000	all	all	slope	gvamp	0						5	5 not measured
 binary_5	0.05	all	10000	all	all	seconds	gvamp	5	103.21	10.67		93.023		0		60f1a579 48eb7e86
 binary_5	0.05	all	10000	all	all	peak_gb	gvamp	5	1.0746	0.015201		93.023		0		60f1a579 48eb7e86
 binary_5	0.05	all	10000	all	all	r2	lasso	5	0.025522	0.0095334		98.217		0		60f1a579 48eb7e86
-binary_5	0.05	all	10000	all	all	slope	lasso	5	0.89993	0.038099		98.217		0		60f1a579 48eb7e86
+binary_5	0.05	all	10000	all	all	slope	lasso	4	0.90496	0.048755		98.263		1	1 not measured	60f1a579 48eb7e86
 binary_5	0.05	all	10000	all	all	seconds	lasso	5	88.481	7.3587		98.217		0		60f1a579 48eb7e86
 binary_5	0.05	all	10000	all	all	peak_gb	lasso	5	0.5877	0.0011038		98.217		0		60f1a579 48eb7e86
 binary_5	0.05	all	10000	all	all	r2	ldpred2	5	0.09	0.025234		20.768		0		60f1a579 48eb7e86
@@ -279,6 +287,10 @@ classes	0.05	all	10000	all	all	r2	svpgs	5	0.63888	0.049336		2538.6		0		9616e254
 classes	0.05	all	10000	all	all	slope	svpgs	5	1.0467	0.041867		2538.6		0		9616e254
 classes	0.05	all	10000	all	all	seconds	svpgs	5	3189	1149.2		2538.6		0		9616e254
 classes	0.05	all	10000	all	all	peak_gb	svpgs	5	4.713	0.078924		2538.6		0		9616e254
+classes	0.05	all	10000	all	all	r2	svpgs, repeated	1	0.72429			4023.6	0	0		9616e254
+classes	0.05	all	10000	all	all	slope	svpgs, repeated	1	0.97852			4023.6	0	0		9616e254
+classes	0.05	all	10000	all	all	seconds	svpgs, repeated	1	4023.6			4023.6	0	0		9616e254
+classes	0.05	all	10000	all	all	peak_gb	svpgs, repeated	1	4.9194			4023.6	0	0		9616e254
 classes	0.05	all	10000	all	all	r2	bayesr - svpgs	5	-0.029705	0.010403				0		83fc9e9f 9616e254
 classes	0.05	all	10000	all	all	r2	elastic - svpgs	5	-0.038331	0.016744				0		60f1a579 9616e254 48eb7e86
 classes	0.05	all	10000	all	all	r2	gblup - svpgs	5	-0.42026	0.048861				0		60f1a579 9616e254 48eb7e86
@@ -292,6 +304,14 @@ classes	0.05	all	10000	all	all	r2	prscs - svpgs	5	-0.13254	0.026915				0		60f1a5
 classes	0.05	all	10000	all	all	r2	ridge - svpgs	5	-0.41987	0.048419				0		60f1a579 9616e254 48eb7e86
 classes	0.05	all	10000	all	all	r2	sbayesrc - svpgs	4	-0.0823	0.029937				1	1 sbayesrc: failed: Rscript stopped with 1	60f1a579 9616e254 48eb7e86
 classes	0.05	all	10000	all	all	r2	sbayesrc_plain - svpgs	4	-0.093425	0.028208				1	1 sbayesrc_plain: failed: Rscript stopped with 1	60f1a579 9616e254 a9629492 48eb7e86
+classes	0.05	all	10000	all	all	r2	svpgs, repeated - svpgs	1	2.4e-05					0		9616e254
+classes	0.05	all	10000	all	all	seconds	svpgs, repeated - svpgs	1	-1988.9					0		9616e254
+classes	0.05	all	10000	all	converged	r2	svpgs, repeated	0						1	1 not converged	
+classes	0.05	all	10000	all	converged	slope	svpgs, repeated	0						1	1 not converged	
+classes	0.05	all	10000	all	converged	seconds	svpgs, repeated	0						1	1 not converged	
+classes	0.05	all	10000	all	converged	peak_gb	svpgs, repeated	0						1	1 not converged	
+classes	0.05	all	10000	all	converged	r2	svpgs, repeated - svpgs	0						1	1 svpgs, repeated: not converged	
+classes	0.05	all	10000	all	converged	seconds	svpgs, repeated - svpgs	0						1	1 svpgs, repeated: not converged	
 infinitesimal	0.05	all	10000	all	all	r2	bayesr	5	0.25345	0.020817		471.74		0		83fc9e9f
 infinitesimal	0.05	all	10000	all	all	slope	bayesr	5	0.89035	0.037199		471.74		0		83fc9e9f
 infinitesimal	0.05	all	10000	all	all	seconds	bayesr	5	497.85	37.701		471.74		0		83fc9e9f
@@ -352,6 +372,10 @@ infinitesimal	0.05	all	10000	all	all	r2	ridge, repeated	1	0.45611			150.23		0		d
 infinitesimal	0.05	all	10000	all	all	slope	ridge, repeated	1	0.97555			150.23		0		d53a11a2
 infinitesimal	0.05	all	10000	all	all	seconds	ridge, repeated	1	150.23			150.23		0		d53a11a2
 infinitesimal	0.05	all	10000	all	all	peak_gb	ridge, repeated	1	4.7677			150.23		0		d53a11a2
+infinitesimal	0.05	all	10000	all	all	r2	svpgs, repeated	1	0.41584			1493.3	0	0		9616e254
+infinitesimal	0.05	all	10000	all	all	slope	svpgs, repeated	1	1.2969			1493.3	0	0		9616e254
+infinitesimal	0.05	all	10000	all	all	seconds	svpgs, repeated	1	1493.3			1493.3	0	0		9616e254
+infinitesimal	0.05	all	10000	all	all	peak_gb	svpgs, repeated	1	4.931			1493.3	0	0		9616e254
 infinitesimal	0.05	all	10000	all	all	r2	bayesr - svpgs	5	-0.14742	0.014033				0		83fc9e9f 9616e254
 infinitesimal	0.05	all	10000	all	all	r2	elastic - svpgs	5	0.014454	0.0054732				0		60f1a579 9616e254 a9629492 48eb7e86
 infinitesimal	0.05	all	10000	all	all	r2	gblup - svpgs	5	-0.033247	0.005204				0		60f1a579 9616e254 a9629492 48eb7e86
@@ -367,6 +391,14 @@ infinitesimal	0.05	all	10000	all	all	r2	sbayesrc - svpgs	4	-0.062142	0.011765			
 infinitesimal	0.05	all	10000	all	all	r2	sbayesrc_plain - svpgs	5	-0.042237	0.0064792				0		60f1a579 9616e254 a9629492 48eb7e86
 infinitesimal	0.05	all	10000	all	all	r2	ridge, repeated - ridge	1	0					0		d53a11a2 60f1a579
 infinitesimal	0.05	all	10000	all	all	seconds	ridge, repeated - ridge	1	-17.234					0		d53a11a2 60f1a579
+infinitesimal	0.05	all	10000	all	all	r2	svpgs, repeated - svpgs	1	-0.0009					0		9616e254
+infinitesimal	0.05	all	10000	all	all	seconds	svpgs, repeated - svpgs	1	154.86					0		9616e254
+infinitesimal	0.05	all	10000	all	converged	r2	svpgs, repeated	0						1	1 not converged	
+infinitesimal	0.05	all	10000	all	converged	slope	svpgs, repeated	0						1	1 not converged	
+infinitesimal	0.05	all	10000	all	converged	seconds	svpgs, repeated	0						1	1 not converged	
+infinitesimal	0.05	all	10000	all	converged	peak_gb	svpgs, repeated	0						1	1 not converged	
+infinitesimal	0.05	all	10000	all	converged	r2	svpgs, repeated - svpgs	0						1	1 svpgs, repeated: not converged	
+infinitesimal	0.05	all	10000	all	converged	seconds	svpgs, repeated - svpgs	0						1	1 svpgs, repeated: not converged	
 sparse	0.05	all	10000	all	all	r2	bayesr	5	0.73025	0.040743		509.01		0		83fc9e9f
 sparse	0.05	all	10000	all	all	slope	bayesr	5	0.95441	0.033424		509.01		0		83fc9e9f
 sparse	0.05	all	10000	all	all	seconds	bayesr	5	520.59	39.992		509.01		0		83fc9e9f
@@ -819,6 +851,10 @@ sv_10	0.05	all	10000	all	all	r2	sbayesrc_plain	9	0.56162	0.040907		14.857		1	1 f
 sv_10	0.05	all	10000	all	all	slope	sbayesrc_plain	9	1.1318	0.044708		14.857		1	1 failed: Rscript stopped with 1	3a9b702d
 sv_10	0.05	all	10000	all	all	seconds	sbayesrc_plain	9	17.881	1.9315		14.857		1	1 failed: Rscript stopped with 1	3a9b702d
 sv_10	0.05	all	10000	all	all	peak_gb	sbayesrc_plain	9	1.7011	0.0019689		14.857		1	1 failed: Rscript stopped with 1	3a9b702d
+sv_10	0.05	all	10000	all	all	r2	svpgs	10	0.56356	0.045675		471.19	0.6	0		77bc4475
+sv_10	0.05	all	10000	all	all	slope	svpgs	10	1.032	0.039073		471.19	0.6	0		77bc4475
+sv_10	0.05	all	10000	all	all	seconds	svpgs	10	819.56	218.27		471.19	0.6	0		77bc4475
+sv_10	0.05	all	10000	all	all	peak_gb	svpgs	10	3.5082	0.041439		471.19	0.6	0		77bc4475
 sv_10	0.05	all	10000	all	all	r2	bayesr, without SVs	10	0.52647	0.031518		361.58		0		072cea94
 sv_10	0.05	all	10000	all	all	slope	bayesr, without SVs	10	1.0892	0.0365		361.58		0		072cea94
 sv_10	0.05	all	10000	all	all	seconds	bayesr, without SVs	10	368.2	11.149		361.58		0		072cea94
@@ -831,6 +867,10 @@ sv_10	0.05	all	10000	all	all	r2	gblup, without SVs	10	0.28231	0.025591		140.76		
 sv_10	0.05	all	10000	all	all	slope	gblup, without SVs	10	1.0353	0.041806		140.76		0		3a9b702d
 sv_10	0.05	all	10000	all	all	seconds	gblup, without SVs	10	146.37	3.24		140.76		0		3a9b702d
 sv_10	0.05	all	10000	all	all	peak_gb	gblup, without SVs	10	4.9107	0.0027662		140.76		0		3a9b702d
+sv_10	0.05	all	10000	all	all	r2	gmrm, without SVs	10	0.49267	0.03507		459.44		0		3a9b702d
+sv_10	0.05	all	10000	all	all	slope	gmrm, without SVs	10	0.99985	0.031229		459.44		0		3a9b702d
+sv_10	0.05	all	10000	all	all	seconds	gmrm, without SVs	10	465.99	13.519		459.44		0		3a9b702d
+sv_10	0.05	all	10000	all	all	peak_gb	gmrm, without SVs	10	1.7334	0.0094057		459.44		0		3a9b702d
 sv_10	0.05	all	10000	all	all	r2	gvamp, without SVs	10	0.50614	0.029571		104.47		0		3a9b702d
 sv_10	0.05	all	10000	all	all	slope	gvamp, without SVs	10	1.2603	0.049587		104.47		0		3a9b702d
 sv_10	0.05	all	10000	all	all	seconds	gvamp, without SVs	10	104.51	1.8238		104.47		0		3a9b702d
@@ -867,10 +907,50 @@ sv_10	0.05	all	10000	all	all	r2	sbayesrc_plain, without SVs	7	0.57823	0.026579		
 sv_10	0.05	all	10000	all	all	slope	sbayesrc_plain, without SVs	7	1.0796	0.032769		13.88		3	3 failed: Rscript stopped with 1	3a9b702d
 sv_10	0.05	all	10000	all	all	seconds	sbayesrc_plain, without SVs	7	14.132	0.39986		13.88		3	3 failed: Rscript stopped with 1	3a9b702d
 sv_10	0.05	all	10000	all	all	peak_gb	sbayesrc_plain, without SVs	7	1.6864	0.0021693		13.88		3	3 failed: Rscript stopped with 1	3a9b702d
+sv_10	0.05	all	10000	all	all	r2	svpgs, without SVs	9	0.52347	0.045318		336.27	0.66667	1	1 stopped at the time limit	77bc4475
+sv_10	0.05	all	10000	all	all	slope	svpgs, without SVs	9	1.0427	0.048618		336.27	0.66667	1	1 stopped at the time limit	77bc4475
+sv_10	0.05	all	10000	all	all	seconds	svpgs, without SVs	9	773.56	234.31		336.27	0.66667	1	1 stopped at the time limit	77bc4475
+sv_10	0.05	all	10000	all	all	peak_gb	svpgs, without SVs	9	3.3707	0.0080355		336.27	0.66667	1	1 stopped at the time limit	77bc4475
+sv_10	0.05	all	10000	all	all	r2	bayesr - svpgs	10	0.002491	0.011448				0		072cea94 77bc4475
+sv_10	0.05	all	10000	all	all	r2	elastic - svpgs	10	-0.030874	0.021816				0		3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	all	r2	gblup - svpgs	10	-0.27541	0.022348				0		3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	all	r2	gmrm - svpgs	10	-0.038098	0.014148				0		3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	all	r2	gvamp - svpgs	10	-0.021874	0.013627				0		3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	all	r2	lasso - svpgs	10	-0.015803	0.010198				0		3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	all	r2	ldpred2 - svpgs	10	-0.0090007	0.012533				0		072cea94 77bc4475
+sv_10	0.05	all	10000	all	all	r2	megaprs - svpgs	10	-0.071807	0.0345				0		072cea94 77bc4475
+sv_10	0.05	all	10000	all	all	r2	megaprs_annotated - svpgs	10	-0.068769	0.023386				0		3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	all	r2	prscs - svpgs	10	-0.073171	0.013575				0		3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	all	r2	ridge - svpgs	10	-0.27405	0.023433				0		3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	all	r2	sbayesrc - svpgs	6	-0.026328	0.014943				4	4 sbayesrc: failed: Rscript stopped with 1	3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	all	r2	sbayesrc_plain - svpgs	9	-0.031344	0.014902				1	1 sbayesrc_plain: failed: Rscript stopped with 1	3a9b702d 77bc4475
 sv_10	0.05	all	10000	all	all	r2	bayesr - bayesr, without SVs	10	0.039576	0.022303				0		072cea94
 sv_10	0.05	all	10000	all	all	r2	elastic - elastic, without SVs	10	0.025011	0.026918				0		3a9b702d
 sv_10	0.05	all	10000	all	all	r2	ldpred2 - ldpred2, without SVs	10	0.019264	0.016093				0		072cea94
 sv_10	0.05	all	10000	all	all	r2	megaprs - megaprs, without SVs	10	-0.011885	0.029705				0		072cea94
+sv_10	0.05	all	10000	all	all	r2	svpgs - svpgs, without SVs	9	0.045259	0.020756				1	1 svpgs, without SVs: stopped at the time limit	77bc4475
+sv_10	0.05	all	10000	all	converged	r2	svpgs	6	0.5985	0.057252		371.16	1	4	4 not converged	77bc4475
+sv_10	0.05	all	10000	all	converged	slope	svpgs	6	1.0712	0.055267		371.16	1	4	4 not converged	77bc4475
+sv_10	0.05	all	10000	all	converged	seconds	svpgs	6	388.03	28.182		371.16	1	4	4 not converged	77bc4475
+sv_10	0.05	all	10000	all	converged	peak_gb	svpgs	6	3.4461	0.014061		371.16	1	4	4 not converged	77bc4475
+sv_10	0.05	all	10000	all	converged	r2	svpgs, without SVs	6	0.53585	0.045891		312.34	1	4	3 not converged; 1 stopped at the time limit	77bc4475
+sv_10	0.05	all	10000	all	converged	slope	svpgs, without SVs	6	1.0887	0.054531		312.34	1	4	3 not converged; 1 stopped at the time limit	77bc4475
+sv_10	0.05	all	10000	all	converged	seconds	svpgs, without SVs	6	321.85	29.125		312.34	1	4	3 not converged; 1 stopped at the time limit	77bc4475
+sv_10	0.05	all	10000	all	converged	peak_gb	svpgs, without SVs	6	3.3573	0.0038732		312.34	1	4	3 not converged; 1 stopped at the time limit	77bc4475
+sv_10	0.05	all	10000	all	converged	r2	bayesr - svpgs	6	-0.014088	0.011235				4	4 svpgs: not converged	072cea94 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	elastic - svpgs	6	-0.025877	0.019572				4	4 svpgs: not converged	3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	gblup - svpgs	6	-0.30789	0.024437				4	4 svpgs: not converged	3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	gmrm - svpgs	6	-0.059657	0.018887				4	4 svpgs: not converged	3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	gvamp - svpgs	6	-0.043374	0.011478				4	4 svpgs: not converged	3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	lasso - svpgs	6	-0.036242	0.0096521				4	4 svpgs: not converged	3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	ldpred2 - svpgs	6	-0.02801	0.014252				4	4 svpgs: not converged	072cea94 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	megaprs - svpgs	6	-0.079767	0.052271				4	4 svpgs: not converged	072cea94 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	megaprs_annotated - svpgs	6	-0.058001	0.022941				4	4 svpgs: not converged	3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	prscs - svpgs	6	-0.089068	0.017112				4	4 svpgs: not converged	3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	ridge - svpgs	6	-0.29735	0.028917				4	4 svpgs: not converged	3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	sbayesrc - svpgs	3	-0.046471	0.021403				7	3 svpgs: not converged; 1 sbayesrc: failed: Rscript stopped with 1 and svpgs: not converged; 3 sbayesrc: failed: Rscript stopped with 1	3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	sbayesrc_plain - svpgs	6	-0.046779	0.017208				4	3 svpgs: not converged; 1 sbayesrc_plain: failed: Rscript stopped with 1 and svpgs: not converged	3a9b702d 77bc4475
+sv_10	0.05	all	10000	all	converged	r2	svpgs - svpgs, without SVs	6	0.062654	0.028951				4	3 svpgs: not converged and svpgs, without SVs: not converged; 1 svpgs: not converged and svpgs, without SVs: stopped at the time limit	77bc4475
 sv_10_often	0.05	all	10000	all	all	r2	bayesr	10	0.56111	0.031155		497.42		0		a9629492
 sv_10_often	0.05	all	10000	all	all	slope	bayesr	10	1.029	0.046815		497.42		0		a9629492
 sv_10_often	0.05	all	10000	all	all	seconds	bayesr	10	498.56	16.757		497.42		0		a9629492
@@ -883,10 +963,10 @@ sv_10_often	0.05	all	10000	all	all	r2	gblup	10	0.26328	0.026312		148.55		0		3a9b
 sv_10_often	0.05	all	10000	all	all	slope	gblup	10	1.0487	0.061259		148.55		0		3a9b702d
 sv_10_often	0.05	all	10000	all	all	seconds	gblup	10	150.98	3.2545		148.55		0		3a9b702d
 sv_10_often	0.05	all	10000	all	all	peak_gb	gblup	10	4.7633	0.003733		148.55		0		3a9b702d
-sv_10_often	0.05	all	10000	all	all	r2	gmrm	1	0.31551			431.15		0		3a9b702d
-sv_10_often	0.05	all	10000	all	all	slope	gmrm	1	0.91624			431.15		0		3a9b702d
-sv_10_often	0.05	all	10000	all	all	seconds	gmrm	1	431.15			431.15		0		3a9b702d
-sv_10_often	0.05	all	10000	all	all	peak_gb	gmrm	1	1.7564			431.15		0		3a9b702d
+sv_10_often	0.05	all	10000	all	all	r2	gmrm	10	0.46014	0.035955		477.1		0		3a9b702d
+sv_10_often	0.05	all	10000	all	all	slope	gmrm	10	0.95949	0.040715		477.1		0		3a9b702d
+sv_10_often	0.05	all	10000	all	all	seconds	gmrm	10	473.69	14.807		477.1		0		3a9b702d
+sv_10_often	0.05	all	10000	all	all	peak_gb	gmrm	10	1.744	0.0098925		477.1		0		3a9b702d
 sv_10_often	0.05	all	10000	all	all	r2	gvamp	10	0.55066	0.031358		100.48		0		3a9b702d
 sv_10_often	0.05	all	10000	all	all	slope	gvamp	10	1.3005	0.054364		100.48		0		3a9b702d
 sv_10_often	0.05	all	10000	all	all	seconds	gvamp	10	102.45	2.146		100.48		0		3a9b702d
@@ -923,6 +1003,10 @@ sv_10_often	0.05	all	10000	all	all	r2	sbayesrc_plain	4	0.58295	0.063067		13.967	
 sv_10_often	0.05	all	10000	all	all	slope	sbayesrc_plain	4	1.0488	0.029762		13.967		6	6 failed: Rscript stopped with 1	3a9b702d
 sv_10_often	0.05	all	10000	all	all	seconds	sbayesrc_plain	4	13.752	0.55736		13.967		6	6 failed: Rscript stopped with 1	3a9b702d
 sv_10_often	0.05	all	10000	all	all	peak_gb	sbayesrc_plain	4	1.7046	0.0001631		13.967		6	6 failed: Rscript stopped with 1	3a9b702d
+sv_10_often	0.05	all	10000	all	all	r2	svpgs	9	0.57334	0.035047		351.05	0.88889	1	1 stopped at the time limit	77bc4475
+sv_10_often	0.05	all	10000	all	all	slope	svpgs	9	1.0266	0.049798		351.05	0.88889	1	1 stopped at the time limit	77bc4475
+sv_10_often	0.05	all	10000	all	all	seconds	svpgs	9	595.15	241.75		351.05	0.88889	1	1 stopped at the time limit	77bc4475
+sv_10_often	0.05	all	10000	all	all	peak_gb	svpgs	9	3.4387	0.0036907		351.05	0.88889	1	1 stopped at the time limit	77bc4475
 sv_10_often	0.05	all	10000	all	all	r2	bayesr, without SVs	10	0.39219	0.022002		488.55		0		a9629492
 sv_10_often	0.05	all	10000	all	all	slope	bayesr, without SVs	10	1.062	0.0619		488.55		0		a9629492
 sv_10_often	0.05	all	10000	all	all	seconds	bayesr, without SVs	10	507.62	24.853		488.55		0		a9629492
@@ -935,6 +1019,10 @@ sv_10_often	0.05	all	10000	all	all	r2	gblup, without SVs	10	0.2333	0.02491		147.
 sv_10_often	0.05	all	10000	all	all	slope	gblup, without SVs	10	1.0533	0.065782		147.17		0		3a9b702d
 sv_10_often	0.05	all	10000	all	all	seconds	gblup, without SVs	10	146.75	3.2186		147.17		0		3a9b702d
 sv_10_often	0.05	all	10000	all	all	peak_gb	gblup, without SVs	10	4.9117	0.0039617		147.17		0		3a9b702d
+sv_10_often	0.05	all	10000	all	all	r2	gmrm, without SVs	10	0.37899	0.020774		459.97		0		3a9b702d
+sv_10_often	0.05	all	10000	all	all	slope	gmrm, without SVs	10	0.95352	0.050457		459.97		0		3a9b702d
+sv_10_often	0.05	all	10000	all	all	seconds	gmrm, without SVs	10	462.6	16.845		459.97		0		3a9b702d
+sv_10_often	0.05	all	10000	all	all	peak_gb	gmrm, without SVs	10	1.7279	0.0035105		459.97		0		3a9b702d
 sv_10_often	0.05	all	10000	all	all	r2	gvamp, without SVs	10	0.37714	0.023111		105.14		0		3a9b702d
 sv_10_often	0.05	all	10000	all	all	slope	gvamp, without SVs	10	1.3036	0.088588		105.14		0		3a9b702d
 sv_10_often	0.05	all	10000	all	all	seconds	gvamp, without SVs	10	104.66	2.6973		105.14		0		3a9b702d
@@ -971,7 +1059,47 @@ sv_10_often	0.05	all	10000	all	all	r2	sbayesrc_plain, without SVs	5	0.43686	0.02
 sv_10_often	0.05	all	10000	all	all	slope	sbayesrc_plain, without SVs	5	1.1846	0.095667		13.87		5	5 failed: Rscript stopped with 1	3a9b702d
 sv_10_often	0.05	all	10000	all	all	seconds	sbayesrc_plain, without SVs	5	14.434	1.1034		13.87		5	5 failed: Rscript stopped with 1	3a9b702d
 sv_10_often	0.05	all	10000	all	all	peak_gb	sbayesrc_plain, without SVs	5	1.6862	0.0031496		13.87		5	5 failed: Rscript stopped with 1	3a9b702d
+sv_10_often	0.05	all	10000	all	all	r2	svpgs, without SVs	10	0.40793	0.0241		655.59	0.5	0		77bc4475
+sv_10_often	0.05	all	10000	all	all	slope	svpgs, without SVs	10	1.0463	0.070186		655.59	0.5	0		77bc4475
+sv_10_often	0.05	all	10000	all	all	seconds	svpgs, without SVs	10	1094	307.97		655.59	0.5	0		77bc4475
+sv_10_often	0.05	all	10000	all	all	peak_gb	svpgs, without SVs	10	3.4044	0.016078		655.59	0.5	0		77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	bayesr - svpgs	9	-0.015626	0.0080092				1	1 svpgs: stopped at the time limit	a9629492 77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	elastic - svpgs	9	-0.014213	0.011186				1	1 svpgs: stopped at the time limit	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	gblup - svpgs	9	-0.31321	0.03308				1	1 svpgs: stopped at the time limit	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	gmrm - svpgs	9	-0.11985	0.025744				1	1 svpgs: stopped at the time limit	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	gvamp - svpgs	9	-0.027885	0.0075438				1	1 svpgs: stopped at the time limit	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	lasso - svpgs	9	-0.025627	0.010358				1	1 svpgs: stopped at the time limit	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	ldpred2 - svpgs	9	-0.046208	0.01672				1	1 svpgs: stopped at the time limit	a9629492 77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	megaprs - svpgs	9	-0.076387	0.027814				1	1 svpgs: stopped at the time limit	a9629492 77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	megaprs_annotated - svpgs	9	-0.065872	0.030101				1	1 svpgs: stopped at the time limit	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	prscs - svpgs	9	-0.080376	0.016051				1	1 svpgs: stopped at the time limit	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	ridge - svpgs	9	-0.34525	0.034797				1	1 svpgs: stopped at the time limit	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	sbayesrc - svpgs	7	-0.054717	0.016281				3	2 sbayesrc: failed: Rscript stopped with 1; 1 sbayesrc: failed: Rscript stopped with 1 and svpgs: stopped at the time limit	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	all	r2	sbayesrc_plain - svpgs	4	-0.053535	0.03051				6	5 sbayesrc_plain: failed: Rscript stopped with 1; 1 sbayesrc_plain: failed: Rscript stopped with 1 and svpgs: stopped at the time limit	3a9b702d 77bc4475
 sv_10_often	0.05	all	10000	all	all	r2	bayesr - bayesr, without SVs	10	0.16892	0.028344				0		a9629492
 sv_10_often	0.05	all	10000	all	all	r2	elastic - elastic, without SVs	10	0.17764	0.03455				0		3a9b702d
 sv_10_often	0.05	all	10000	all	all	r2	ldpred2 - ldpred2, without SVs	10	0.11273	0.024688				0		a9629492
 sv_10_often	0.05	all	10000	all	all	r2	megaprs - megaprs, without SVs	10	0.13199	0.040291				0		a9629492
+sv_10_often	0.05	all	10000	all	all	r2	svpgs - svpgs, without SVs	9	0.16815	0.029878				1	1 svpgs: stopped at the time limit	77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	svpgs	8	0.57038	0.039597		337.56	1	2	1 stopped at the time limit; 1 not converged	77bc4475
+sv_10_often	0.05	all	10000	all	converged	slope	svpgs	8	1.0079	0.052314		337.56	1	2	1 stopped at the time limit; 1 not converged	77bc4475
+sv_10_often	0.05	all	10000	all	converged	seconds	svpgs	8	354.73	28.695		337.56	1	2	1 stopped at the time limit; 1 not converged	77bc4475
+sv_10_often	0.05	all	10000	all	converged	peak_gb	svpgs	8	3.4357	0.0023373		337.56	1	2	1 stopped at the time limit; 1 not converged	77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	svpgs, without SVs	5	0.43306	0.037306		269.75	1	5	5 not converged	77bc4475
+sv_10_often	0.05	all	10000	all	converged	slope	svpgs, without SVs	5	1.0814	0.0942		269.75	1	5	5 not converged	77bc4475
+sv_10_often	0.05	all	10000	all	converged	seconds	svpgs, without SVs	5	323.06	69.128		269.75	1	5	5 not converged	77bc4475
+sv_10_often	0.05	all	10000	all	converged	peak_gb	svpgs, without SVs	5	3.3802	0.021391		269.75	1	5	5 not converged	77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	bayesr - svpgs	8	-0.016421	0.0090367				2	1 svpgs: stopped at the time limit; 1 svpgs: not converged	a9629492 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	elastic - svpgs	8	-0.018748	0.011594				2	1 svpgs: stopped at the time limit; 1 svpgs: not converged	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	gblup - svpgs	8	-0.29788	0.033241				2	1 svpgs: stopped at the time limit; 1 svpgs: not converged	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	gmrm - svpgs	8	-0.12381	0.028843				2	1 svpgs: stopped at the time limit; 1 svpgs: not converged	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	gvamp - svpgs	8	-0.027479	0.0085415				2	1 svpgs: stopped at the time limit; 1 svpgs: not converged	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	lasso - svpgs	8	-0.023584	0.011514				2	1 svpgs: stopped at the time limit; 1 svpgs: not converged	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	ldpred2 - svpgs	8	-0.038871	0.017036				2	1 svpgs: stopped at the time limit; 1 svpgs: not converged	a9629492 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	megaprs - svpgs	8	-0.068051	0.030088				2	1 svpgs: stopped at the time limit; 1 svpgs: not converged	a9629492 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	megaprs_annotated - svpgs	8	-0.041188	0.019534				2	1 svpgs: stopped at the time limit; 1 svpgs: not converged	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	prscs - svpgs	8	-0.0726	0.015921				2	1 svpgs: stopped at the time limit; 1 svpgs: not converged	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	ridge - svpgs	8	-0.3279	0.034206				2	1 svpgs: stopped at the time limit; 1 svpgs: not converged	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	sbayesrc - svpgs	7	-0.054717	0.016281				3	1 sbayesrc: failed: Rscript stopped with 1; 1 sbayesrc: failed: Rscript stopped with 1 and svpgs: stopped at the time limit; 1 sbayesrc: failed: Rscript stopped with 1 and svpgs: not converged	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	sbayesrc_plain - svpgs	4	-0.053535	0.03051				6	4 sbayesrc_plain: failed: Rscript stopped with 1; 1 sbayesrc_plain: failed: Rscript stopped with 1 and svpgs: stopped at the time limit; 1 sbayesrc_plain: failed: Rscript stopped with 1 and svpgs: not converged	3a9b702d 77bc4475
+sv_10_often	0.05	all	10000	all	converged	r2	svpgs - svpgs, without SVs	4	0.1657	0.06421				6	4 svpgs, without SVs: not converged; 1 svpgs: stopped at the time limit and svpgs, without SVs: not converged; 1 svpgs: not converged	77bc4475

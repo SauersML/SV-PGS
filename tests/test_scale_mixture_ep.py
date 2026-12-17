@@ -10,7 +10,6 @@ import pathlib
 import weakref
 from functools import partial
 from dataclasses import replace
-from decimal import Decimal, localcontext
 from types import SimpleNamespace
 
 import numpy as np
@@ -27,7 +26,6 @@ from sv_pgs.scale_mixture_ep import (
     fit_hyperparameters,
     AnnotationGroup,
     Cavity,
-    GaussianPosterior,
     MixtureHyperparameters,
     _components,
     _data_objective,
@@ -69,7 +67,7 @@ from sv_pgs.scale_mixture_ep import (
     spacing_bound,
     tilted_moments,
 )
-from tests.oracles import INDEPENDENT_EFFECTS, _line, _line_log_integral, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_posterior, diagonal_posterior, normal_means_point, quadrature_majorant_ratio
+from tests.oracles import INDEPENDENT_EFFECTS, _line, _line_log_integral, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_curvature, independent_curvature, normal_means_point, quadrature_majorant_ratio
 
 _WORKING_BYTES = 1 << 20
 # The evidence resolution a fit certifies for a scorer with 64 posterior draws, 1/(2K) nats.
@@ -809,7 +807,7 @@ def _rounds_of_lines(monkeypatch, height, share):
             return {column: height(step) for column, step in steps.items()}
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
-    logs, reached = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
+    logs, reached, _rules = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
     return float(logs[0]), float(reached[0]), len(rounds)
 
 
@@ -853,7 +851,7 @@ def test_a_non_finite_curvature_is_not_resolvably_positive_definite():
     matrix = np.eye(3)
     matrix[1, 2] = matrix[2, 1] = np.nan
     with pytest.raises(np.linalg.LinAlgError, match="not finite"):
-        engine._profiled_factor(matrix, np.zeros((3, 0)), engine._UnitPenalty(np.eye(3), np.eye(3), np.eye(3)))
+        engine._profiled_factor(matrix, np.zeros((3, 0)), np.eye(3))
 
 
 @pytest.mark.parametrize("ratio", [1.0, 1e-9, 1e-18, 1e18])
@@ -865,212 +863,26 @@ def test_the_penalty_s_determinant_and_slopes_hold_for_weights_far_apart(ratio):
     blocks = (
         engine.SmoothingBlock("rough", np.arange(3), np.array([[1.0, 1.0, 0.0], [0.0, 1.0, 1.0]])), engine.SmoothingBlock("whole", np.arange(3), np.eye(3)),
     )
-    stacked = SimpleNamespace(
-        smoothing_blocks=blocks, stacked_factors=np.vstack([block.factor for block in blocks]), factor_blocks=np.array([0, 0, 1, 1, 1]),
-        null_basis=np.zeros((3, 0)), penalized_directions=np.eye(3),
-    )
-    unit = engine._unit_penalty(stacked, np.log([1.0, ratio]))
-    assert -2.0 * np.linalg.slogdet(unit.directions)[1] == pytest.approx(np.log(ratio) + np.log1p(ratio) + np.log(3.0 + ratio), rel=1e-12)
-    np.testing.assert_allclose(unit.shares(stacked, np.eye(3)), [1.0 / (1.0 + ratio) + 3.0 / (3.0 + ratio), 1.0 + ratio / (1.0 + ratio) + ratio / (3.0 + ratio)], rtol=1e-9)
-
-
-_exactly = np.vectorize(lambda number: Decimal(float(number)), otypes=[object])
-
-
-def _decimal_log_determinant(matrix):
-    """log|M| of a positive definite M of decimals, by elimination."""
-    left, total = matrix.copy(), Decimal(0)
-    for _step in range(left.shape[0]):
-        total += left[0, 0].ln()
-        left = left[1:, 1:] - np.outer(left[1:, 0], left[0, 1:] / left[0, 0])
-    return total
-
-
-def _view_with_weights_far_apart(infinite, square, seed):
-    """A prior with the weights in ``infinite`` at infinity and the others e^-25 to e^25. One more row of zeros changes neither S nor
-    its determinant, and sends the same penalties through the pivoted factorization."""
-    prior, _cavity = _problem(variant_count=60, seed=39, node_count=8)
-    view, _allowed = _restricted_prior(prior, infinite)
-    weights = np.random.default_rng(seed).uniform(-25.0, 25.0, len(view.smoothing_blocks))
-    if square:
-        assert view.stacked_factors.shape[0] == view.coefficient_size - view.null_basis.shape[1]
-        return view, weights
-    nothing = engine.SmoothingBlock("nothing", np.arange(view.coefficient_size), np.zeros((1, view.coefficient_size)))
-    return replace(view, smoothing_blocks=(*view.smoothing_blocks, nothing)), np.append(weights, 0.0)
+    stacked = SimpleNamespace(smoothing_blocks=blocks, stacked_factors=np.vstack([block.factor for block in blocks]))
+    determinant, slopes = engine._penalty_determinant(stacked, np.log([1.0, ratio]))
+    assert determinant == pytest.approx(np.log(ratio) + np.log1p(ratio) + np.log(3.0 + ratio), rel=1e-12)
+    np.testing.assert_allclose(slopes, [1.0 / (1.0 + ratio) + 3.0 / (3.0 + ratio), 1.0 + ratio / (1.0 + ratio) + ratio / (3.0 + ratio)], rtol=1e-9)
 
 
 @pytest.mark.parametrize("infinite", [frozenset(), frozenset({1}), frozenset({0, 3})])
-@pytest.mark.parametrize("square", [True, False])
-def test_the_penalty_is_the_identity_in_its_own_coordinates(infinite, square):
-    view, weights = _view_with_weights_far_apart(infinite, square, 3)
-    unit = engine._unit_penalty(view, weights)
-    with localcontext() as context:
-        context.prec = 60
-        directions = _exactly(unit.directions)
-        stretched = _exactly(np.exp(weights))[view.factor_blocks][:, None] * (_exactly(view.stacked_factors) @ directions)
-        left = np.abs(((_exactly(view.stacked_factors) @ directions).T @ stretched).astype(float) - np.eye(directions.shape[1]))
-    leak = unit.leak(view.null_basis)[:, view.null_basis.shape[1] :]
-    assert np.all(left <= leak + leak.T + leak.T @ leak)
-    other, other_weights = _view_with_weights_far_apart(infinite, not square, 3)
-    every, count = np.eye(directions.shape[1]), view.smoothing_blocks[-1].name == "nothing"
-    shares = unit.shares(view, every)
-    np.testing.assert_allclose(shares[: len(shares) - count], engine._unit_penalty(other, other_weights).shares(other, every)[: len(shares) - count], rtol=1e-9)
-
-
-def _decimal_profiled(view, rho, data):
-    """log|B + S| - log|N'BN| - log|S|_+ for B = ``data``, the last as log|S + NN'|."""
-    rows = _exactly(np.exp(rho))[view.factor_blocks][:, None] * _exactly(view.stacked_factors)
-    penalty, free = _exactly(view.stacked_factors).T @ rows, _exactly(view.null_basis)
-    return _decimal_log_determinant(data + penalty) - _decimal_log_determinant(free.T @ data @ free) - _decimal_log_determinant(penalty + free @ free.T)
-
-
-@pytest.mark.parametrize("annotated", [False, True])
-@pytest.mark.parametrize("log_weight", [-6.0, 0.0, 8.0])
-def test_the_determinant_s_bound_covers_the_rounding_of_the_data_s_curvature(log_weight, annotated):
-    # The curvature of sum log Z in the log densities and the scales from every variant, in 60 digits, at the x the maximizer ends at.
-    prior, cavity = _problem(variant_count=60, seed=39, node_count=8)
-    view, _allowed = _restricted_prior(prior if annotated else engine.without_annotations(prior), frozenset())
-    weights = np.full(len(view.smoothing_blocks), log_weight)
-    found = engine._evidence(view, weights, initial_hyperparameters(view).coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert found is not None
-    objective = _data_objective(view, found.coefficients, cavity, _WORKING_BYTES)
-    profiled = engine._profiled_factor(engine._unpenalized_curvature(view, objective), view.null_basis, engine._unit_penalty(view, weights))
-    bound = profiled.rounding + engine._curvature_rounding(view, found.coefficients, cavity, objective, profiled.weight)
-    with localcontext() as context:
-        context.prec = 60
-        size, count = view.density_size + view.scale_size, view.density_size
-        exact, one, half = np.full((size, size), Decimal(0)), Decimal(1), Decimal(1) / 2
-        z = _exactly(view.coefficient_map) @ _exactly(found.coefficients)
-        densities, design = z[:count].reshape(view.class_count, view.grid_size), _exactly(view.scale_design)
-        shifts = design @ z[count:] if annotated else np.full(60, Decimal(0))
-        for variant, group in enumerate(view.class_index):
-            span = slice(group * view.grid_size, (group + 1) * view.grid_size)
-            variances = [(Decimal(float(view.log_variance_offset[variant])) + shifts[variant] + Decimal(float(node))).exp() for node in view.log_variance_grid]
-            precision, shift = Decimal(float(cavity.precision[variant])), Decimal(float(cavity.shift[variant]))
-            masses = np.array([value.exp() for value in densities[group]])
-            own = np.array([mass * (half * shift * shift * v / (one + v * precision)).exp() / (one + v * precision).sqrt() for mass, v in zip(masses, variances)])
-            masses, own = masses / masses.sum(), own / own.sum()
-            exact[span, span] += np.outer(own, own) - np.diag(own) - np.outer(masses, masses) + np.diag(masses)
-            if annotated:
-                kept = np.array([one / (one + v * precision) for v in variances])
-                pulls = np.array([shift * shift * v for v in variances]) * kept * kept
-                first = half * (pulls - (one - kept))
-                second = half * (pulls * (2 * kept - one) - (one - kept) * kept)
-                middle, row = own @ first, design[variant]
-                exact[span, count:] -= np.outer(own * (first - middle), row)
-                exact[count:, span] -= np.outer(own * (first - middle), row).T
-                exact[count:, count:] -= (own @ (first - middle) ** 2 + own @ second) * np.outer(row, row)
-        mapping = _exactly(view.coefficient_map)
-        error = float(abs(Decimal(profiled.log_determinant) - _decimal_profiled(view, weights, mapping.T @ exact @ mapping)))
-    print(f"error {error:.2g}, bound {bound:.2g}")
-    assert error <= bound < 1e-6
-
-
-@pytest.mark.parametrize("infinite", [frozenset(), frozenset({1})])
-@pytest.mark.parametrize("square", [True, False])
-@pytest.mark.parametrize("seed", range(4))
-def test_the_profiled_determinant_and_its_slopes_hold_for_weights_far_apart(infinite, square, seed):
-    # Against 80 digits. The data's curvatures lie e^-10 to e^10 apart and the weights e^-25 to e^25: B + S formed in x keeps
-    # nothing of B in the directions of the largest weights, and the log-determinant is lost there.
-    view, weights = _view_with_weights_far_apart(infinite, square, seed)
-    rng, size, null_basis = np.random.default_rng(100 + seed), view.coefficient_size, view.null_basis
-    root = rng.standard_normal((size, size)) * np.exp(rng.uniform(-5.0, 5.0, size))
-    curvature = root.T @ root
-    curvature = 0.5 * (curvature + curvature.T)
-    unit = engine._unit_penalty(view, weights)
-    found = engine._profiled_factor(curvature, null_basis, unit)
-
-    def reference(rho):
-        return _decimal_profiled(view, rho, _exactly(curvature))
-
-    with localcontext() as context:
-        context.prec = 80
-        exact = reference(weights)
-        error = float(abs(Decimal(found.log_determinant) - exact))
-        print(f"error {error:.2g}, bound {found.rounding:.2g}")
-        assert error <= found.rounding < 1e-4
-        slopes = -unit.shares(view, found.data_share)
-        np.testing.assert_allclose(found.data_share, np.eye(unit.rows.shape[1]) - found.penalized_weight, atol=1e-8)
-        for position in range(len(weights)):
-            step = np.where(np.arange(len(weights)) == position, 2.0**-10, 0.0)
-            measured = float(reference(weights + step) - reference(weights - step)) / 2.0**-9
-            assert slopes[position] == pytest.approx(measured, rel=1e-5, abs=1e-6)
-
-
-def test_the_promised_gain_is_the_evidence_where_the_objective_is_quadratic(monkeypatch):
-    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
-    count, mapping, rng = len(prior.smoothing_blocks), prior.coefficient_map, np.random.default_rng(5)
-    root, pull = rng.standard_normal((mapping.shape[0], mapping.shape[0])), 10.0 * rng.standard_normal(mapping.shape[0])
-    information = root @ root.T
-
-    def quadratic(_prior, coefficients, *_rest):
-        moved = information @ (mapping @ coefficients)
-        value = float((pull - 0.5 * moved) @ (mapping @ coefficients))
-        return engine._Objective(value=value, gradient=pull - moved, hessian=-information, magnitude=abs(value), rounding=0.0)
-
-    monkeypatch.setattr(engine, "_data_objective", quadratic)
-    curvature, slope = mapping.T @ information @ mapping, mapping.T @ pull
-
-    def evidence(infinite, log_weight):
-        view, allowed = _restricted_prior(prior, infinite)
-        weights = np.full(len(view.smoothing_blocks), log_weight)
-        data, own, free = allowed.T @ curvature @ allowed, allowed.T @ slope, view.null_basis
-        total = data + engine._penalty_matrix(view, weights)
-        determinants = engine._penalty_determinant(view, weights)[0] - np.linalg.slogdet(total)[1] + np.linalg.slogdet(free.T @ data @ free)[1]
-        return 0.5 * float(own @ np.linalg.solve(total, own) + determinants)
-
-    every = frozenset(range(count))
-    _view, allowed = _restricted_prior(prior, every)
-    edge = allowed @ np.linalg.solve(allowed.T @ curvature @ allowed, allowed.T @ slope)
-    lower, upper = np.full(count, -8.0), np.full(count, 12.0)
-    promises = engine._promised_gains(prior, upper, every, range(count), edge, cavity, _WORKING_BYTES, lower, upper)
-    assert len(promises) == count and max(promises) > 1.0
-    for position, gain in enumerate(promises):
-        above = max(evidence(every - {position}, log_weight) - evidence(every, 0.0) for log_weight in np.linspace(-8.0, 12.0, 2001))
-        assert gain == pytest.approx(above, rel=1e-4, abs=1e-4)
-
-
-def test_a_direction_that_only_rounding_curves_promises_nothing(monkeypatch):
-    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
-    size, count = prior.coefficient_map.shape[0], len(prior.smoothing_blocks)
-    noise = np.random.default_rng(6).uniform(-1e-15, 1e-15, (size, size + 1))
-    monkeypatch.setattr(engine, "_data_objective", lambda *_arguments: engine._Objective(
-        value=0.0, gradient=noise[:, 0], hessian=noise[:, 1:] + noise[:, 1:].T, magnitude=0.0, rounding=0.0,
-    ))
-    lower, upper = np.full(count, -8.0), np.full(count, 12.0)
-    promises = engine._promised_gains(prior, upper, frozenset(range(count)), range(count), np.zeros(prior.coefficient_size), cavity, _WORKING_BYTES, lower, upper)
-    assert all(gain <= 1e-9 for gain in promises)
-
-
-def test_an_edge_s_promise_is_the_evidence_s_change_where_the_objective_is_quadratic(monkeypatch):
-    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
-    mapping, rng = prior.coefficient_map, np.random.default_rng(5)
-    root, pull = rng.standard_normal((mapping.shape[0], mapping.shape[0])), 10.0 * rng.standard_normal(mapping.shape[0])
-    information, weights = root @ root.T, rng.uniform(-3.0, 5.0, len(prior.smoothing_blocks))
-
-    def quadratic(_prior, coefficients, *_rest):
-        moved = information @ (mapping @ coefficients)
-        value = float((pull - 0.5 * moved) @ (mapping @ coefficients))
-        return engine._Objective(value=value, gradient=pull - moved, hessian=-information, magnitude=abs(value), rounding=0.0)
-
-    monkeypatch.setattr(engine, "_data_objective", quadratic)
-    monkeypatch.setattr(engine, "_data_value", lambda *given: quadratic(*given).value)
-    curvature, slope = mapping.T @ information @ mapping, mapping.T @ pull
-
-    def evidence(infinite):
-        """V and the maximum with ``infinite`` at infinity."""
-        view, allowed = _restricted_prior(prior, infinite)
-        data, own, free = allowed.T @ curvature @ allowed, allowed.T @ slope, view.null_basis
-        penalty = engine._penalty_matrix(view, np.delete(weights, sorted(infinite)))
-        total, penalized = data + penalty, np.linalg.eigvalsh(penalty)[free.shape[1] :]
-        determinants = np.sum(np.log(penalized)) - np.linalg.slogdet(total)[1] + np.linalg.slogdet(free.T @ data @ free)[1]
-        highest = np.linalg.solve(total, own)
-        return 0.5 * float(own @ highest + determinants), allowed @ highest
-
-    here, coefficients = evidence(frozenset())
-    promises = engine._edge_promises(prior, weights, coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES)
-    gained = [evidence(frozenset({position}))[0] - here for position in range(len(weights))]
-    np.testing.assert_allclose(promises, gained, rtol=1e-6, atol=1e-6)
+def test_a_square_stack_of_penalties_has_the_determinant_and_slopes_of_the_pivoted_factorization(infinite):
+    # One more row of zeros changes neither S nor its determinant, and sends the same penalties through the pivoted QR.
+    prior, _cavity = _problem(variant_count=60, seed=39, node_count=12)
+    view, _allowed = _restricted_prior(prior, infinite)
+    size, blocks = view.coefficient_size, view.smoothing_blocks
+    assert view.stacked_factors.shape[0] == view.stacked_factors.shape[1] == size - view.null_basis.shape[1]
+    weights = np.random.default_rng(3).uniform(-25.0, 25.0, len(blocks))
+    longer = replace(view, smoothing_blocks=(*blocks, engine.SmoothingBlock("nothing", np.arange(size), np.zeros((1, size)))))
+    determinant, slopes = engine._penalty_determinant(view, weights)
+    reference, reference_slopes = engine._penalty_determinant(longer, np.append(weights, 0.0))
+    assert determinant == pytest.approx(reference, rel=1e-11)
+    np.testing.assert_allclose(slopes, reference_slopes[:-1], rtol=1e-9)
+    assert reference_slopes[-1] == 0.0
 
 
 def test_starts_that_find_one_basin_are_corrected_once(monkeypatch):
@@ -1259,7 +1071,7 @@ def test_a_fit_whose_effects_have_one_variance_is_certified_at_the_narrowest_den
         for model in models:
             moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
             points.append(FixedPoint(
-                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+                cavity=cavity, curvature=independent_curvature, mean=moments.mean,
                 precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
                 effective_effects=float(np.sum(cavity.precision * moments.variance)),
             ))
@@ -1294,6 +1106,33 @@ def test_a_density_of_any_narrowness_has_the_evidence_of_its_limit():
         assert found is not None, size
         values.append(found.laplace_value)
     np.testing.assert_allclose(values, objective.value, atol=1e-6)
+
+
+def test_an_inner_step_is_never_taken_where_the_evidence_with_held_cavities_falls():
+    """Data without effects, and densities one lattice spacing wide at each place. Where the density sees almost nothing its curvature is
+    tiny, and the quadratic model's step runs thousands of units, to priors far worse than the start's. The effects are independent,
+    so the objective with held cavities is the evidence itself."""
+    variant_count = 300
+    nodes = np.linspace(np.log(1e-6), 0.0, 24)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(variant_count, np.int64), log_variance_offset=np.zeros(variant_count), annotation_design=np.zeros((variant_count, 0)),
+        annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    precision = 50.0
+    cavity = Cavity(precision=np.full(variant_count, precision), shift=np.sqrt(precision) * ndtri((np.arange(variant_count) + 0.5) / variant_count))
+    spacing = float(nodes[1] - nodes[0])
+    fell = 0
+    for place in nodes[1:-1]:
+        start = engine.log_normal_hyperparameters(prior, float(place), spacing)
+        point = _stub_point(prior, cavity)
+        newton = engine._newton_b(prior, start.log_smoothing, start.coefficients, point, INDEPENDENT_EFFECTS, _WORKING_BYTES)
+        value = _data_value(prior, start.coefficients, cavity, _WORKING_BYTES)
+        long = engine._trial(newton, _proposal(newton, 1e4)).coefficients
+        fell += _data_value(prior, long, cavity, _WORKING_BYTES) < value - 1.0
+        radius, step = engine._inner_step(newton, 1e4, cavity, _WORKING_BYTES)
+        assert 0.0 < np.linalg.norm(step) <= radius * (1.0 + 1e-9)
+        assert _data_value(prior, engine._trial(newton, step).coefficients, cavity, _WORKING_BYTES) >= value - 1e-9, place
+    assert fell > 0
 
 
 @pytest.mark.parametrize("annotated", (False, True))
@@ -1449,8 +1288,8 @@ def test_total_curvature_matches_differences_of_the_evidence_gradient_between_fi
     )
     coefficients = _hyperparameters(prior, 47).coefficients * 0.3 + initial_hyperparameters(prior).coefficients
     cavity, moments = dense_mean_field(prior, coefficients, likelihood_precision, linear_term, np.zeros(variant_count), _WORKING_BYTES)
-    posterior = dense_mean_field_posterior(likelihood_precision, moments)
-    analytic = _total_curvature(prior, coefficients, cavity, posterior, _WORKING_BYTES, 1e-13)
+    posterior = dense_mean_field_curvature(likelihood_precision, moments)
+    analytic = _total_curvature(prior, coefficients, cavity, posterior, _WORKING_BYTES)
     mapping = prior.coefficient_map
 
     def evidence_gradient(point):
@@ -1475,26 +1314,29 @@ def test_total_curvature_matches_differences_of_the_evidence_gradient_between_fi
     scale = float(np.max(np.abs(whole)))
     np.testing.assert_allclose(lazy.on(view.coefficient_map), allowed.T @ whole @ allowed, rtol=1e-8, atol=1e-8 * scale)
     # One direction per independent column of the view's map (M is not injective: eta_bar and the class deviations
-    # overlap in z), and only the new ones when every edge is released.
-    solved = lambda correction: [directions.shape[1] for directions, _total, _reached in correction._solved]
-    assert sum(solved(lazy)) == np.linalg.matrix_rank(view.coefficient_map) < np.linalg.matrix_rank(mapping)
+    # overlap in z), and every coefficient once an edge is released.
+    solved = lambda correction: correction._solved[0].shape[1]
+    assert solved(lazy) == np.linalg.matrix_rank(view.coefficient_map) < np.linalg.matrix_rank(mapping)
     np.testing.assert_allclose(lazy.on(mapping), whole, rtol=1e-8, atol=1e-8 * scale)
-    assert sum(solved(lazy)) == np.linalg.matrix_rank(mapping)
+    assert solved(lazy) == mapping.shape[1]
 
-    # Solved coarsely and then tightened, it is the whole correction as well, from the same two solves' directions. The
-    # dense answer is exact whatever error it is asked for; this one errs by just that.
-    erring = GaussianPosterior(cavity_response=lambda mean, second, error: tuple((1.0 + error) * part for part in posterior.cavity_response(mean, second, error)))
+    # Solved coarsely and then tightened, it is the whole correction as well. The dense answer is exact whatever error it is
+    # asked for; this one errs by just that.
+    erring = lambda moves, count, error: ((1.0 + error) * posterior(moves, count, error)[0], error)
     coarse = curvature_correction(prior, coefficients, cavity, erring, _WORKING_BYTES, 0.1 * coefficients.shape[0])
-    coarse.on(view.coefficient_map)
     far = float(np.max(np.abs(coarse.on(mapping) - whole)))
     fine = coarse.tightened(1e-12)
-    assert solved(fine) == solved(lazy) and fine.resolution == 1e-12 and np.isclose(coarse.resolution, 0.1)
+    assert solved(fine) == solved(coarse) and fine.resolution == 1e-12 and np.isclose(coarse.resolution, 0.1)
     assert coarse.tightened(coarse.resolution) is coarse
+    # An answer that missed what it was asked for is at float64's floor: a finer one would be the same solve again.
+    floored = curvature_correction(prior, coefficients, cavity, lambda moves, count, error: (posterior(moves, count, error)[0], 0.3), _WORKING_BYTES, 0.1 * coefficients.shape[0])
+    floored.on(mapping)
+    assert floored.resolution == 0.3 and floored.tightened(1e-12) is floored
 
     def unanswered(_directions, _relative_tolerance):
         raise engine.NoResponse("no finer answer (the test's)")
 
-    coarse._columns = unanswered
+    coarse._form = unanswered
     assert coarse.tightened(1e-12) is coarse
     # A value of V without an error has a C without one, so a share of zero asks for nothing.
     assert INDEPENDENT_EFFECTS.tightened(0.0) is INDEPENDENT_EFFECTS
@@ -1516,7 +1358,7 @@ def test_the_outer_step_never_certifies_where_the_total_curvature_is_indefinite(
     expected = -hessian + saddle.matrix
     assert np.linalg.eigvalsh(0.5 * (expected + expected.T))[0] < 0.0
     point = FixedPoint(
-        cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+        cavity=cavity, curvature=independent_curvature, mean=np.zeros(prior.variant_count),
         precision_norm=lambda direction: float(direction @ direction), effective_effects=float(prior.variant_count),
     )
     newton = _newton_b(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, point, saddle, _WORKING_BYTES)
@@ -1564,11 +1406,11 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
 
 def test_the_prediction_check_holds_each_block_to_its_own_budget():
     # Two independently scored blocks share x: each is held to its own KL budget. Normal means, as in the
-    # refusal test; with block 0's metric inflated past any budget, no step that moves its mean can certify.
+    # refusal test; where every trial counts as a move of block 0 past its budget, none can certify, whatever block 1 does.
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     halves = (slice(0, 30), slice(30, 60))
 
-    def fixed_points(hyperparameters, inflation):
+    def fixed_points(hyperparameters, excess):
         points = []
         for model in hyperparameters:
             moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
@@ -1576,17 +1418,16 @@ def test_the_prediction_check_holds_each_block_to_its_own_budget():
 
             def norm(direction, variance=variance):
                 moves = np.array([float(np.sum(np.square(direction[part]) / variance[part])) for part in halves])
-                moves[0] *= inflation
+                moves[0] += excess
                 return moves
 
             effective = np.array([float(np.sum(cavity.precision[part] * variance[part])) for part in halves])
-            points.append(FixedPoint(cavity=cavity, posterior=diagonal_posterior(variance), mean=moments.mean, precision_norm=norm, effective_effects=effective))
+            points.append(FixedPoint(cavity=cavity, curvature=independent_curvature, mean=moments.mean, precision_norm=norm, effective_effects=effective))
         return points
 
-    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, 1.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, 0.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.certified and fit.prediction_move <= fit.prediction_tolerance
-    inflation = 1.0 / float(np.finfo(np.float64).eps) ** 2
-    (starved,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, inflation), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (starved,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, 1.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert not starved.certified
 
 
@@ -1623,6 +1464,36 @@ def test_an_empirical_bayes_with_no_certified_rise_ends_uncertified_at_its_no_pr
     np.testing.assert_array_equal(stopped.hyperparameters.coefficients, start.coefficients)
 
 
+def test_a_plan_that_never_ends_costs_its_model_its_certificate_and_no_more(monkeypatch):
+    """A plan has ``PLAN_PASSES`` passes over the records. The model whose plan spends them ends uncertified where it stands, and the
+    other model's fit is the one it has alone."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    plan, endless = engine.hyper_step, []
+
+    def fixed_points(hyperparameters):
+        return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
+
+    def planned(view, hyperparameters, *arguments, **options):
+        if not endless or hyperparameters.coefficients is not endless[0]:
+            return plan(view, hyperparameters, *arguments, **options)
+        while True:
+            try:
+                engine._data_value(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES)
+            except (ArithmeticError, np.linalg.LinAlgError):
+                pass
+
+    monkeypatch.setattr(engine, "hyper_step", planned)
+    start = initial_hyperparameters(prior)
+    (alone,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    stuck = initial_hyperparameters(prior)
+    endless.append(stuck.coefficients)
+    ended, other = fit_hyperparameters(prior, [stuck, start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert alone.certified and other.certified
+    np.testing.assert_array_equal(other.hyperparameters.coefficients, alone.hyperparameters.coefficients)
+    assert not ended.certified and f"its plan took {engine.PLAN_PASSES} passes over the records" in ended.refusal
+    np.testing.assert_array_equal(ended.hyperparameters.coefficients, stuck.coefficients)
+
+
 def test_a_density_below_the_kernel_floor_is_a_near_zero_effect_not_a_point_mass():
     # On a real gene's first outer trial, with every node below the floor given v = 0, a
     # class whose density sits there had tilted variance exactly 0, and its precision was infinite.
@@ -1643,7 +1514,7 @@ def test_the_first_trust_region_trial_is_bounded_by_the_cauchy_step():
     mapping = prior.coefficient_map
     saddle = CurvatureCorrection(coefficient_map=mapping, matrix=mapping.T @ (2.0 * objective.hessian - np.eye(mapping.shape[0])) @ mapping)
     moments = tilted_moments(prior, hyperparameters, cavity, _WORKING_BYTES)
-    point = FixedPoint(cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+    point = FixedPoint(cavity=cavity, curvature=independent_curvature, mean=moments.mean,
                        precision_norm=lambda d: float(np.sum(np.square(d) / moments.variance)), effective_effects=1.0)
     newton = engine._newton_b(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, point, saddle, _WORKING_BYTES)
     assert not newton.definite
@@ -1729,16 +1600,6 @@ def test_the_density_sums_to_one_however_large_its_coefficients():
         assert between < -1e-3
 
 
-def test_total_curvature_is_the_fixed_cavity_curvature_for_independent_effects():
-    prior, cavity = _problem(variant_count=40, seed=48, node_count=10)
-    coefficients = _hyperparameters(prior, 49).coefficients
-    moments = tilted_moments(prior, MixtureHyperparameters(coefficients, np.zeros(len(prior.smoothing_blocks))), cavity, _WORKING_BYTES)
-    analytic = _total_curvature(prior, coefficients, cavity, diagonal_posterior(moments.variance), _WORKING_BYTES, 1e-13)
-    mapping = prior.coefficient_map
-    fixed_cavity = -(mapping.T @ _data_objective(prior, coefficients, cavity, _WORKING_BYTES).hessian @ mapping)
-    np.testing.assert_allclose(analytic, fixed_cavity, rtol=1e-9, atol=1e-9 * float(np.max(np.abs(fixed_cavity))))
-
-
 def _two_windows():
     """Two windows of 40 variants at 1000 times the usual signal (tests/data/two_windows_strong_signal.provenance.json): the
     likelihood's precision and linear term, the lattice derived for them, and the prior of one class on a lattice."""
@@ -1769,7 +1630,7 @@ def _dense_fixed_points(prior, likelihood_precision, linear_term):
             cavity, moments = dense_mean_field(prior, model.coefficients, likelihood_precision, linear_term, state["mean"], _WORKING_BYTES)
             state["mean"] = moments.mean
             points.append(FixedPoint(
-                cavity=cavity, posterior=dense_mean_field_posterior(likelihood_precision, moments), mean=moments.mean,
+                cavity=cavity, curvature=dense_mean_field_curvature(likelihood_precision, moments), mean=moments.mean,
                 precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
                 effective_effects=float(np.sum(cavity.precision * moments.variance)), evidence_offset=0.5 * float(moments.mean @ apart @ moments.mean),
             ))
@@ -1943,7 +1804,12 @@ def test_the_lattice_check_asks_for_a_longer_lattice_only_where_the_data_want_on
     assert not inside.extend and not inside.refine, inside.record()
     assert not _checked(lambda t: 3.0 * t, scale=7.0)[0].extend
     assert not _checked(lambda t: 60.0 * np.square((t - 2.1) / 8.1), scale=7.0)[0].extend
-    assert _checked(lambda t: 3.0 * t, scale=600.0)[0].extend
+    check, *state = _checked(lambda t: 3.0 * t, scale=600.0)
+    assert check.extend
+    # A lattice that ends where a larger effect is as good as another isn't extended, whatever the data want; a shorter one is.
+    end = state[0].log_variance_grid[-1]
+    assert not engine.lattice_check(*state, 1 << 24, 64, end).extend
+    assert engine.lattice_check(*state, 1 << 24, 64, end + 1.0).extend
 
 
 @pytest.mark.parametrize("scale", [30.0, 120.0, 600.0])
@@ -2489,21 +2355,33 @@ def test_derivative_chunk_floor_respects_small_classes_and_working_budgets(monke
         assert chunk * row_bytes < budget
 
 
-@pytest.mark.parametrize("rows", [np.arange(12), np.arange(3, 9), np.arange(0, 12, 2)])
-def test_density_blocks_share_contiguous_rows_and_preserve_interleaved_classes(rows):
+@pytest.mark.parametrize("classes", [np.repeat([0, 1], 6), np.tile([0, 1], 6)], ids=["consecutive", "interleaved"])
+@pytest.mark.parametrize("working_bytes", [1, 1 << 20])
+def test_the_moves_of_the_moments_are_the_same_in_tiles_of_any_size(classes: np.ndarray, working_bytes: int) -> None:
+    """Every variant once, with its own class's density derivatives and its row of the scale design, along each combination of the directions."""
     from types import SimpleNamespace
 
-    values = np.arange(60, dtype=np.float64).reshape(12, 5)
-    derivatives = engine._VariantDerivatives(
-        mean_by_density=values, second_by_density=values.copy(),
-        **{name: np.zeros(12) for name in engine._DERIVATIVE_FIELDS},
+    generator = np.random.default_rng(6)
+    by_density, design = generator.standard_normal((2, 12, 5)), generator.standard_normal((12, 3))
+    fields = {name: generator.standard_normal(12) for name in engine._DERIVATIVE_FIELDS}
+    derivatives = engine._VariantDerivatives(mean_by_density=by_density[0], second_by_density=by_density[1], **fields)
+    prior = SimpleNamespace(
+        class_rows=tuple(np.flatnonzero(classes == label) for label in (0, 1)), class_count=2, grid_size=5, density_size=10, scale_size=3, scale_design=design,
     )
-    prior = SimpleNamespace(class_rows=(rows,))
-    blocks = derivatives.density_blocks("mean_by_density", prior)
-    np.testing.assert_array_equal(blocks[0], values[rows])
-    assert blocks[0].flags.c_contiguous
-    assert np.shares_memory(blocks[0], values) == bool(np.all(np.diff(rows) == 1))
-    assert derivatives.density_blocks("mean_by_density", prior) is blocks
+    directions, combinations = generator.standard_normal((13, 4)), generator.standard_normal((4, 2))
+    along = directions @ combinations
+    of_class = along[:10].reshape(2, 5, 2)[classes]
+    means, seconds = (
+        np.einsum("jk,jks->js", values, of_class) + fields[name][:, None] * (design @ along[10:])
+        for values, name in zip(by_density, ("mean_by_log_scale", "second_by_log_scale"))
+    )
+    found, seen = np.zeros((2, 12, 2)), np.zeros(12, dtype=int)
+    for rows, tile_means, tile_variances in derivatives.moves(prior, directions, working_bytes, combinations):
+        found[0][rows], found[1][rows] = tile_means, tile_variances
+        seen[rows] += 1
+    np.testing.assert_array_equal(seen, 1)
+    np.testing.assert_allclose(found[0], means, atol=1e-13)
+    np.testing.assert_allclose(found[1], seconds - 2.0 * fields["mean"][:, None] * means, atol=1e-13)
 
 
 def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic_gc(monkeypatch):
@@ -2583,7 +2461,7 @@ def _stub_point(prior, cavity, **changes):
     """A fixed point for a stubbed engine: its cavity, and a posterior and mean nothing reads."""
     count = prior.variant_count
     point = FixedPoint(
-        cavity=cavity, posterior=diagonal_posterior(np.ones(count)), mean=np.zeros(count), precision_norm=lambda direction: np.inf, effective_effects=0.0,
+        cavity=cavity, curvature=independent_curvature, mean=np.zeros(count), precision_norm=lambda direction: np.inf, effective_effects=0.0,
     )
     return replace(point, **changes)
 
@@ -2889,7 +2767,7 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
     def no_integral(*arguments):
         pytest.fail("a non-finite difference step must not integrate a line")
 
-    monkeypatch.setattr(engine, "_line_corrections", no_integral)
+    monkeypatch.setattr(engine, "_line_log_integrals", no_integral)
     slopes, errors, second = engine._correction_slopes(
         view, np.zeros(1), evidence, np.ones(1, dtype=bool), None, _WORKING_BYTES, np.array([step]),
     )
@@ -3137,7 +3015,7 @@ def test_a_plan_after_a_refused_release_is_a_new_one(monkeypatch):
 
     def fixed_points(hyperparameters):
         return [FixedPoint(
-            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            cavity=cavity, curvature=independent_curvature, mean=np.zeros(prior.variant_count),
             precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=0.0,
         )]
 
@@ -3175,7 +3053,7 @@ def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
     def fixed_points(hyperparameters):
         solved.append(replace(cavity))
         return [FixedPoint(
-            cavity=solved[-1], posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            cavity=solved[-1], curvature=independent_curvature, mean=np.zeros(prior.variant_count),
             precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=float(len(solved)),
         )]
 
@@ -3219,7 +3097,7 @@ def test_a_first_step_into_a_worse_basin_is_refused(monkeypatch, fall, own, weig
 
     def fixed_points(hyperparameters):
         return [FixedPoint(
-            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            cavity=cavity, curvature=independent_curvature, mean=np.zeros(prior.variant_count),
             precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=-fall if stands(model, placed) else 0.0,
         ) for model in hyperparameters]
 

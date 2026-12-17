@@ -1,8 +1,6 @@
 """Standardized-genotype products of one LD block from its signed dosage codes.
 
-The store delivers a block as signed codes ``s = code - 127`` in [-127, 127] (int8,
-variant-major ``[p_b, n]``). The model's standardized genotypes are
-``x_j = (s_j - mean_j) / scale_j`` (training mean, population SD, in signed-code units), and every
+A block is int8 codes ``s = code - 127`` ``[p_b, n]``, and x_j = (s_j - mean_j) / scale_j (training mean, population SD). Every
 product folds the centering into a rank-one correction, so ``X_b`` is never formed:
 
     X_b R       = S^T (R / scale) - 1 (mean / scale)^T R                     R [p_b, K]
@@ -10,34 +8,12 @@ product folds the centering into a rank-one correction, so ``X_b`` is never form
     (X_b * X_b)^T W = ((S * S) W - 2 mean (S W) + mean^2 (1^T W)) / scale^2  W [n, K]
     (X_b * X_b) v   = (S * S)^T u - 2 S^T (mean u) + 1 (mean^2)^T u          v [p_b], u = v / scale^2
 
-Both devices return fp64-accurate products.
+On the host ``host_kernels.HostCodes`` multiplies the codes, exact but for fp64 rounding. On CUDA the float operand is
+split into ``m`` balanced base-128 int8 digits per entry with a power-of-two scale per column. int8 GEMMs compute every digit
+product exactly, over at most ``INT32_EXACT_DIGIT_ROWS`` rows a chunk, so only the split's error is left: 2^-(7m - 2) of the
+column's maximum. ``m`` is the least that keeps the caller's error budget, which is relative to the operand's column norms.
 
-* CUDA: the float operand of ``S`` is written as ``m`` balanced base-128 int8 digits per entry
-  (``OPERAND_DIGITS`` for fp64-equivalent products, fewer for a caller's error budget), with a
-  power-of-two scale per column, laid side by side. One int8 x int8 ->
-  int32 cuBLAS GEMM per sample chunk (IMMA tensor cores on sm_75+, DP4A on sm_70) computes every
-  digit product exactly (``INT32_EXACT_DIGIT_ROWS`` rows per chunk keep int32 exact), and
-  recombining the digits in fp64 leaves only the operand's quantization: at most
-  ``2^-(7 m - 2)`` of its column maximum per entry.
-* CPU: ``host_kernels.HostCodes`` multiplies the codes themselves, exact but for fp64 rounding.
-
-One Stage 2 read multiplies every block by the same sample-side operand ``L``, so
-``CodeBlockTile.sample_operand(L, relative_error)`` prepares it once on CUDA (its digits and its column sums)
-and every block's ``rmatmat`` reuses it.
-``accumulate_matmat(R, image, relative_error)`` adds ``X_b R`` into the read's image in place,
-with the recombination, centering and sum fused on CUDA. The error budget is normwise per
-column: the operand the GEMMs multiply is within ``relative_error * ||L_k||_2`` of ``L_k`` (so the
-product is within ``||X_b||_2`` times that), and the digit count is the least that guarantees it.
-At a budget of fp64 rounding both give exactly the values of ``rmatmat(L)`` and
-``image += matmat(R)``.
-
-Memory: the caller's plan hands each tile ``workspace_bytes`` for the transients of one product on CUDA (the CPU's take
-a few cache-sized blocks a worker).
-Every product counts its fixed buffers (padded operand, output, integer products) and its
-per-sample ones from the expressions that allocate them, and its sample chunk is the most that
-fits. A ``SampleOperand`` lives for a whole read, so the plan counts its ``nbytes`` separately.
-CuPy is passed in by the caller as the array module; this module never imports it.
-"""
+A CUDA product's transients fit in the tile's ``workspace_bytes``. A ``SampleOperand`` serves a whole read and is planned apart."""
 
 from __future__ import annotations
 
@@ -47,8 +23,8 @@ from types import ModuleType
 from typing import Any
 
 import numpy as np
-import numba
 
+from sv_pgs.compiled import compiled
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET, int8_products
 from sv_pgs.host_kernels import HostCodes
 from sv_pgs.memory_broker import grantable
@@ -72,11 +48,7 @@ _INT32_BYTES = 4
 
 
 def _digit_working_bytes(digit_count: int) -> int:
-    """Conservative bytes per entry for digits and fp64 scaling/reduction buffers.
-
-    Keep the existing workspace allowance; the fused split itself holds no
-    dense integer scratch, leaving more headroom for the surrounding solve.
-    """
+    """Bytes per entry for the digits and the fp64 buffers of the split and the sums, more than the split itself needs."""
     return digit_count + 4 * _FLOAT64_BYTES
 
 
@@ -94,12 +66,8 @@ def _digits_for_ratio(ratio: float, relative_error: float) -> int:
 
 
 def operand_digits_for(dense: Any, relative_error: float, array_module: ModuleType) -> int:
-    """The fewest digits whose split of ``dense`` [rows, K] moves no column k by more than
-    ``relative_error * ||dense_k||_2`` (2-norm), at most ``OPERAND_DIGITS``.
-
-    The split rounds each entry to within 2^-(7m-2) of its column's largest magnitude and keeps
-    zeros exact, so column k moves by at most sqrt(nnz_k) 2^-(7m-2) max|dense_k|.
-    """
+    """The fewest digits, at most ``OPERAND_DIGITS``, whose split of ``dense`` [rows, K] moves no column k by more than
+    ``relative_error * ||dense_k||_2``: it moves by at most sqrt(nnz_k) 2^-(7m-2) max|dense_k|, exact zeros staying zero."""
     xp = array_module
     values = xp.asarray(dense, dtype=xp.float64)
     if values.size == 0:
@@ -112,13 +80,9 @@ def operand_digits_for(dense: Any, relative_error: float, array_module: ModuleTy
 
 
 def operand_digits(dense: Any, array_module: ModuleType, digit_count: int = OPERAND_DIGITS) -> tuple[Any, Any]:
-    """Split ``dense`` [rows, K] into ``digit_count`` balanced base-128 digits.
-
-    Returns ``(digits, scale)``: ``digits`` is int8 [rows, digit_count * K] in column-major
-    order, digit ``d`` of column ``k`` in column ``d * K + k``, and
-    ``sum_d digits[:, d * K + k] * 128^d == rint(dense[:, k] * scale[k])`` exactly. ``scale`` is a
-    power of two per column that puts the column maximum in (2^(7m-3), 2^(7m-2)].
-    """
+    """``(digits, scale)`` of ``dense`` [rows, K]: int8 digits [rows, digit_count * K], column-major, with
+    ``sum_d digits[:, d * K + k] * 128^d == rint(dense[:, k] * scale[k])`` exactly. ``scale`` is a power of two per column that puts
+    the column maximum in (2^(7m-3), 2^(7m-2)]."""
     if not isinstance(digit_count, (int, np.integer)) or not 1 <= digit_count <= OPERAND_DIGITS:
         raise ValueError(f"digit_count must be an integer in [1, {OPERAND_DIGITS}]")
     values = array_module.asarray(dense, dtype=array_module.float64)
@@ -135,14 +99,13 @@ def operand_digits(dense: Any, array_module: ModuleType, digit_count: int = OPER
         # One float64 layout copy makes input loads and all digit stores
         # coalesced. Avoid a strided store for each digit of a C-order operand.
         by_column = array_module.asfortranarray(values)
-        # A raw argument that is not C-contiguous is indexed in C order over its shape and strides (CuPy's
-        # CArray::operator[]), not as a memory offset: the kernel writes into the C-contiguous transpose, where its
-        # index is the column-major digits' offset.
+        # CuPy indexes a raw argument in C order over its shape, not by memory offset: the kernel writes into the C-contiguous
+        # transpose, where its index is the column-major digits' offset.
         _split_digits_cuda(array_module)(by_column.T, scale, np.int64(rows), np.int64(columns), np.int32(digit_count), digits.T)
     return digits, scale
 
 
-@numba.njit(cache=True, nogil=True, fastmath=False)
+@compiled(nogil=True, fastmath=False)
 def _split_digits_cpu(values, scale, digits, digit_count):
     """The balanced integer recurrence, with each entry's temporaries in registers."""
     rows, columns = values.shape
@@ -157,12 +120,7 @@ def _split_digits_cpu(values, scale, digits, digit_count):
 
 @cache
 def _split_digits_cuda(cupy):
-    """One CUDA launch replaces the per-digit array expressions; no dense int64 scratch.
-
-    Input is traversed column first, matching the column-major cuBLAS output.
-    Explicit round-to-nearest operations
-    preserve the reference multiply, rint, and signed integer recurrence.
-    """
+    """The split in one launch, without a dense int64 array. The rounding is spelled out, so the digits are the host's."""
     return cupy.ElementwiseKernel(
         "float64 value, raw float64 scale, int64 rows, int64 columns, int32 count",
         "raw int8 digits",
@@ -197,12 +155,8 @@ multiples of 4 on both axes: a zero signed code adds nothing to any product."""
 
 
 def _column_max(values: Any, array_module: ModuleType) -> Any:
-    """The largest entry of each column of a C-order [rows, K] array.
-
-    On CUDA in two stages over groups of ceil(sqrt(rows)) rows: a reduction along the leading axis of a
-    C-order array otherwise runs one thread block per column, which K columns cannot fill. The maximum is
-    exact in any order.
-    """
+    """The largest entry of each column of a C-order [rows, K] array. On CUDA over groups of ceil(sqrt(rows)) rows first: one
+    reduction along the leading axis runs a single thread block per column."""
     rows = int(values.shape[0])
     if array_module is np or rows == 0:
         return values.max(axis=0)
@@ -282,11 +236,7 @@ _KERNELS: dict[tuple[int, int, str], Any] = {}
 
 
 def _cuda_kernel(cupy: ModuleType, name: str) -> tuple[Any, int]:
-    """The named kernel for the current device, compiled once, with its warp-wide tile edge.
-
-    The tile edge is the device's warp size, so each warp moves one contiguous tile row; a block
-    holds as many warp rows as the device allows, up to one per tile row.
-    """
+    """The named kernel for the current device, compiled once, and its tile edge: the warp size, so a warp moves one tile row."""
     device = cupy.cuda.Device()
     key = (id(cupy), int(device.id), name)
     if key not in _KERNELS:
@@ -330,12 +280,9 @@ class SampleOperand:
 
 
 class CodeBlockTile:
-    """Standardized genotypes ``X_b = (S - mean) / scale`` of one LD block, from its signed codes.
-
-    ``signed_codes`` is int8 [p_b, n] on the device of ``array_module`` (``numpy`` or ``cupy``);
-    ``means`` and ``scales`` are per variant in signed-code units. Its products are accurate to fp64. The codes are
-    held zero-padded to ``INT8_GEMM_ALIGNMENT`` on both axes; every product returns the unpadded shape.
-    """
+    """``X_b = (S - mean) / scale`` of one LD block from its int8 codes [p_b, n] on ``array_module``'s device; ``means`` and
+    ``scales`` are per variant in signed-code units. The codes are held zero-padded to ``INT8_GEMM_ALIGNMENT`` on both axes; every
+    product returns the unpadded shape."""
 
     def __init__(self, signed_codes: Any, means: Any, scales: Any, array_module: ModuleType, workspace_bytes: int) -> None:
         codes = array_module.asarray(signed_codes)
@@ -353,12 +300,8 @@ class CodeBlockTile:
         cls, aligned_codes: Any, variant_count: int, sample_count: int, means: Any, scales: Any, scale_spread: float,
         array_module: ModuleType, workspace_bytes: int,
     ) -> CodeBlockTile:
-        """A tile over codes the caller already holds in an ``INT8_GEMM_ALIGNMENT``-aligned buffer (a
-        streamed block's device buffer, say), without copying them. The alignment padding, at most
-        three rows and three columns, is cleared in place.
-
-        ``scale_spread`` is max(scales) / min(scales), which the caller knows on the host: ``accumulate_matmat`` takes its
-        digits from it without waiting on the device."""
+        """A tile over codes in a buffer that is already aligned to ``INT8_GEMM_ALIGNMENT``, not copied; the padding is cleared
+        in place. ``scale_spread`` is max(scales) / min(scales), given so that ``accumulate_matmat`` need not wait for the device."""
         codes = array_module.asarray(aligned_codes)
         if codes.dtype != array_module.int8 or codes.shape != (_aligned(variant_count), _aligned(sample_count)):
             raise ValueError(f"aligned_codes must be int8 [{_aligned(variant_count)}, {_aligned(sample_count)}]")
@@ -437,18 +380,9 @@ class CodeBlockTile:
         return self._codes_transposed_times(scaled) - (self._means @ scaled)[None, :]
 
     def accumulate_matmat(self, right: Any, image: Any, relative_error: float) -> None:
-        """``image += X_b R~`` in place for an R~ with ``||R~_k - right_k||_2 <= relative_error ||right_k||_2``.
-
-        ``image`` is the read's C-contiguous float64 (n, K) sum. No (n, K) temporary is formed: on
-        CUDA one kernel recombines each chunk's integer products, centers them and adds them in.
-        The CUDA split holds R / scale, whose rounding moves column k of R by at most
-        2^-(7m-2) max|R_k / scale| (sum of scale^2 over R_k's nonzero rows)^(1/2) <= sqrt(p_b)
-        (max scale / min scale) 2^-(7m-2) ||R_k||_2. The tile's scale spread sets m by the right-hand
-        bound without waiting on the device. At a budget of fp64
-        rounding (m = OPERAND_DIGITS) the values equal ``image += self.matmat(right)`` to the rounding of
-        two fp64 sums of the same terms in different orders (the device GEMM's order is the hardware's:
-        an H100's FP64 tensor cores and an A40 differ); the CPU products are exact fp64 whatever the budget.
-        """
+        """``image += X_b R~`` in place, ``image`` C-contiguous float64 (n, K), with ``||R~_k - right_k||_2 <= relative_error
+        ||right_k||_2``. The CUDA split holds R / scale, so it moves R's column k by at most sqrt(p_b) (max scale / min scale)
+        2^-(7m-2) ||R_k||_2, which sets m. At a budget of fp64 rounding the values are ``matmat``'s but for the order of the sums."""
         xp = self._array_module
         columns = int(right.shape[1])
         if image.shape != (self._sample_count, columns) or image.dtype != xp.float64 or not image.flags.c_contiguous:
@@ -486,16 +420,9 @@ class CodeBlockTile:
             )
 
     def sample_operand(self, left: Any, relative_error: float) -> Any:
-        """``left`` [n, K] prepared once for the ``rmatmat`` of every block of a read.
-
-        Every tile of the read shares this tile's sample count. ``rmatmat(operand)`` is X_b' L~ for
-        an L~ with ``||L~_k - left_k||_2 <= relative_error ||left_k||_2`` (``operand_digits_for``;
-        exact zeros, such as a fold's masked rows, stay zero); the CPU products are exact fp64
-        whatever the budget. At a budget of fp64 rounding it equals ``rmatmat(left)`` bit for bit
-        whenever ``left``'s product fits one chunk of its own (a workspace that holds it and n
-        within the int32-exact depth); otherwise the two group the fp64 sum over samples
-        differently.
-        """
+        """``left`` [n, K] prepared once for the ``rmatmat`` of every block of a read, as an L~ with ``||L~_k - left_k||_2 <=
+        relative_error ||left_k||_2``; the host's products are exact fp64 at any budget. At a budget of fp64 rounding it gives
+        ``rmatmat(left)``'s own bits where that product fits one chunk, and else another order of the same sum."""
         xp = self._array_module
         values = xp.asarray(left, dtype=xp.float64)
         if values.ndim != 2 or values.shape[0] != self._sample_count:
@@ -530,12 +457,8 @@ class CodeBlockTile:
         return centered / self._scales[:, None]
 
     def weighted_column_squares(self, weights: Any) -> Any:
-        """(X_b * X_b).T @ weights for weights of shape (n, c); returns (p_b, c).
-
-        With x = (s - mean) / scale, sum_i w_i x_i^2 = (S2 w - 2 mean (S w) + mean^2 (1' w)) / scale^2
-        for S2 = s * s. On CUDA, S2 = 128 A + B with A = S2 >> 7 and B = S2 & 127, both in [0, 127],
-        so each digit GEMM stays within the int32-exact bound of the codes themselves.
-        """
+        """(X_b * X_b).T @ weights, weights (n, c); returns (p_b, c). On CUDA s * s = 128 A + B with A and B in [0, 127], so each
+        digit GEMM stays within the int32-exact bound of the codes themselves."""
         if self._host is not None:
             return self._host.back_squared(weights)
         operand = self.sample_operand(weights, _FLOAT64_ROUNDING)
@@ -586,10 +509,8 @@ class CodeBlockTile:
         return max(1, grantable(self._array_module, columns * per_column_bytes) // max(per_column_bytes, 1))
 
     def _codes_times(self, operand: Any) -> Any:
-        """S @ operand for operand [n, K] float64; returns [p_b, K] float64. On a device a block of columns at a time
-        (``_column_block``): per column the operand's copy and padding, the block's total, its integer products, three
-        fp64 recombination terms live at once (``recombine_digit_products``: the running sum, its scaled copy and their
-        sum) and the digit split of one sample chunk."""
+        """S @ operand, [n, K] to [p_b, K] in float64. On a device a block of columns at a time (``_column_block``), whose room holds
+        the operand's padded copy, the integer products, three fp64 terms of the recombination and one chunk's digits."""
         xp = self._array_module
         columns = int(operand.shape[1])
         if columns > 1:

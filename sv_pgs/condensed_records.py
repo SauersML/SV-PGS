@@ -5,17 +5,14 @@ prior scale): with q_k = e^(s + t_k) at the lattice's nodes t_k and pi the class
 
     log Z(s, a) = log sum_k pi_k (1 + q_k)^-1/2 exp(a q_k / (2 (1 + q_k))).
 
-So over a box of the (s, a) plane log Z is interpolated from its values at a tensor grid of Chebyshev points, and a sum over the
-box's records is a sum over the grid's points, each weighted by its Lagrange polynomials summed over the records. The weights
-depend on the records alone: one set serves log Z and its derivatives in log pi at every density.
+Over a box of the (s, a) plane log Z is interpolated at a tensor grid of Chebyshev points, so the box's records become the
+grid's points, weighted by their summed Lagrange polynomials, for log Z and its derivatives in log pi at every density.
 
-The error is bounded for every density. For real s and a = alpha + i beta the terms of Z keep their size at alpha and their
-phases lie in (0, beta / 2), so Z has no zero while |beta| < 2 pi. For real a >= 0 and s = x + i y, |y| < pi, the phases lie in
-(-y / 2, a tan(y / 2) / 4), so Z has no zero while y / 2 + a tan(y / 2) / 4 < pi. Inside these strips log Z less a linear function
-is analytic and bounded by M (``_signal_order``, ``_scale_order``), and n Chebyshev points on an interval whose Bernstein
-ellipse of parameter rho lies in the strip interpolate it to 4 M rho^(1 - n) / (rho - 1) (Trefethen, Approximation Theory and
-Approximation Practice, Theorem 8.2). The responsibilities pi_k (...) / Z are analytic in the same strips.
-"""
+The error is bounded for every density. For real s and a = alpha + i beta the phases of Z's terms lie in (0, beta / 2), and for
+real a >= 0 and s = x + i y in (-y / 2, a tan(y / 2) / 4): Z has no zero while their spread is below pi. In that strip log Z
+less a linear function is bounded by M (``_signal_order``, ``_scale_order``), and n Chebyshev points interpolate it to
+4 M rho^(1 - n) / (rho - 1), rho the Bernstein ellipse's parameter (Trefethen, Approximation Theory and Approximation
+Practice, Theorem 8.2)."""
 
 from __future__ import annotations
 
@@ -103,13 +100,9 @@ class _Box:
 
 
 def _cover(scales: F64Array, signals: F64Array, records: I64Array, tolerance: float) -> list[_Box]:
-    """Boxes that hold the records, each the smallest about its own, with few rows together: a box as it is or its halves'
-    covers, whichever has fewer.
-
-    A box is cut only while it is wider than the strip free of zeros. There the count of points is proportional to the width, so
-    halves full of records cost what the box did and halves nearly empty cost less; below, the count hardly falls with
-    the width. The cut across a comes first: a smaller largest a widens the strip in s. A tensor interpolation errs by at most
-    the error in s plus that in a times the Lebesgue constant of the points in s, at most 1 + (2 / pi) log n."""
+    """Boxes that hold the records with few rows together: a box as it is, or its halves' covers where they have fewer. It is cut
+    only while wider than the strip free of zeros, first across a, since a smaller largest a widens the strip in s. A tensor
+    interpolation errs by its error in s plus that in a times at most 1 + (2 / pi) log n, the Lebesgue constant in s."""
     s, a = scales[records], signals[records]
     scale_range, signal_range = (float(s.min()), float(s.max())), (float(a.min()), float(a.max()))
     in_scale, scale_wide = _scale_order(*scale_range, signal_range[1], 0.5 * tolerance)

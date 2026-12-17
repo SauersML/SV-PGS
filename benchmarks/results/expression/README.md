@@ -1,6 +1,6 @@
 # Do structural variants help to predict gene expression?
 
-*The fits are running. Everything on this page but the table of `svs.tsv` was written before anyone had looked at a score.*
+*The fits are running. Everything on this page but the table of `svs.tsv` and the section on the first 192 genes was written before anyone had looked at a score.*
 
 **Question.** In real people and with a real outcome: does SV-PGS predict better when it also gets the structural variants (SVs, 50 bp or more)?
 For which genes, and is it where the other records predict the SV badly?
@@ -13,6 +13,9 @@ Repeats and small indels are in both.
 **Which genes.** 369 of the 419 in `expression.py`. The other fifty are kept for the final comparison of `CONTEST.md` and stay
 out. The 369 are fitted in an order fixed by a hash of their names, so whatever is finished is a fair sample. For half an hour this page
 said that only the first 192 would be fitted, because an older version of SV-PGS was slower. Nobody had looked at a score when either was written.
+
+**In two steps.** The first 192 genes of that order are read first. What they lead to expect of the other 177 is then added to `predicted.tsv`, before anyone
+looks at those. The answer is the one on all 369, by the rules below. This too was written before anyone had looked at a score.
 
 **Answer.** Not known yet.
 
@@ -35,6 +38,21 @@ over that of the covariates alone. The contest's r2 is given beside it.
 
 `predicted.tsv`. For most genes nothing should change, and more than half of the whole gain of all 369 should come
 from fewer than twenty genes.
+
+## The first 192 genes, and what they lead to expect of the other 177
+
+Written after reading the first 192 genes and before anyone looked at a score of the others.
+
+Both fits of 168 genes ended; 24 genes are left out by rule 5. The mean gain is 0.0019, with a 95% interval from -0.0002 to 0.0052, so by rule 1
+nothing is shown yet. No gene gains or loses surely. Seven gain more than 0.01 and three lose more. Half of the summed gain comes from one
+gene, ENSG00000189306.11, which goes from 0.60 to 0.76, and its fit with SVs ended without having converged. Without that gene the mean is 0.0009.
+
+The slopes of rule 3 are 0.99 and -0.05, as the theory says, but they rest on two genes: only in two does the SVs' own part pass 0.01. Draws that miss
+both give senseless slopes, so the intervals are thousands wide, and the slopes show nothing.
+
+For the other 177, the rows of `predicted.tsv` that name them say what is expected: again a small mean gain made by a few genes, and hardly a gene that is sure.
+The interval for all 369 will lie above 0 with a chance of about one in three. The rules stay as they are. Two numbers are added beside them, because of what the
+first genes showed: the mean gain over the genes whose fits both converged, and the number of genes whose SVs' own part passes 0.01.
 
 ## What so few people can't show
 

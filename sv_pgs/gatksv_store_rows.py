@@ -18,6 +18,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, U8Array
 from sv_pgs.copy_number import copy_number_codes_per_unit, modal_copy_numbers
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.gatksv_source import MISSING_QUALITY, GatksvBlock
+from sv_pgs.group_means import drawn_means
 from sv_pgs.sv_pairs import MINIMUM_CORRELATION_SAMPLES, MINIMUM_PAIRING_Z, SvSites, _fisher_z, candidate_pairs
 
 MAXIMUM_ALLELE_COUNT = 2
@@ -110,10 +111,8 @@ def _copy_number_codes(values: F64Array, calls: U8Array, observed: BoolArray) ->
 
 
 def _group_means(values: F64Array, groups: I64Array, group_count: int) -> F64Array:
-    """Each group's mean of ``values``, the mean of all of them for a group without any."""
-    counts = np.bincount(groups, minlength=group_count)
-    sums = np.bincount(groups, weights=values, minlength=group_count)
-    return np.where(counts > 0, sums / np.maximum(counts, 1), values.mean())
+    """Each group's mean of ``values``, which are centred on it; 0 for a group without any."""
+    return np.bincount(groups, weights=values, minlength=group_count) / np.maximum(np.bincount(groups, minlength=group_count), 1)
 
 
 def _within_groups(dosage: F64Array, values: F64Array, groups: I64Array, group_count: int) -> tuple[float, float]:
@@ -166,21 +165,19 @@ def pairing_evidence(gatksv: GatksvBlock, imputed: ImputedSvRecords, sample_grou
 def _filled_row(
     calls: F64Array, called: BoolArray, errors: F64Array, groups: I64Array, group_count: int, codes: U8Array | None, slope: float
 ) -> tuple[F64Array, float]:
-    """One record's values with every no-call filled, and the row's reported r^2. A fill is the best linear prediction of the call in the
-    person's ancestry group, from the paired record's ``codes`` where there is one. The store's mean instead would tell the called
-    people of a group from the others.
+    """One record's values with every no-call filled, and the row's r^2. A fill is what ``drawn_means`` gives the person's ancestry
+    group, plus ``slope`` times the paired record's ``codes`` if any: the store's mean would tell its called people from the others.
 
-    With S the row's sum of squares about its group means, E the sum of the calls' error variances (``errors``; for a copy number an
-    upper bound, so its r^2 is too low) and F that of the fills', n Cov(D, G) = S - E and n Var(G) = S - E + F within groups:
-
-        r^2 = (S - E)^2 / (S (S - E + F)), and 0 where S <= E."""
+    With S the row's sum of squares about its group means, E the calls' summed error variances (an upper bound for a copy number)
+    and F the fills': r^2 = (S - E)^2 / (S (S - E + F)), and 0 where S <= E."""
     called_groups = groups[called]
     counts = np.bincount(called_groups, minlength=group_count)
-    prediction = _group_means(calls[called], called_groups, group_count)[groups]
-    if codes is not None:
-        prediction += slope * (codes - _group_means(codes[called].astype(np.float64), called_groups, group_count)[groups])
-    values = np.where(called, calls, prediction)
-    departures = (calls[called] - prediction[called]) ** 2
+    explained = np.zeros(calls.shape[0]) if codes is None else slope * codes
+    remainder = (calls - explained)[called]
+    sums = np.bincount(called_groups, weights=remainder, minlength=group_count)
+    values = np.where(called, calls, drawn_means(sums[None], counts[None], remainder.var(keepdims=True))[0, groups] + explained)
+    # About the groups' plain means, each of which costs one degree of freedom below.
+    departures = (remainder - _group_means(remainder, called_groups, group_count)[called_groups]) ** 2
     squares = np.bincount(called_groups, weights=departures, minlength=group_count)
     # The mean of equal calls is exact, so squares of 0 without a paired record are calls constant in every group.
     if codes is None and not squares.any():

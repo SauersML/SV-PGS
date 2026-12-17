@@ -24,9 +24,9 @@ the band. True LD between blocks two apart is what Stage 0's partition cuts at t
 data's (``lag_profiles.extent_from_profile``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
 field adds to each field c_j a term sum_{k beyond j's band} G_jk E beta_k, of variance G_jj (1/n) sum_k G_kk E beta_k^2
 (``far_field_ratio``): relative to the noise's own G_jj sigma^2 that is the far variants' share of the genetic variance
-over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField`` with the dual solver):
+over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField``):
 the band's sweeps with the far field corrected from the samples by iterative refinement, a few reads of the store per
-solve in place of one per sweep, and the dual solver's solves. The far field's size at the fitted state is logged
+solve in place of one per sweep. The far field's size at the fitted state is logged
 (``far_field_ratio``).
 
 Memory. The band is read block by block from Stage 0's files, never mapped whole (``LdGramStore.read_gram``); each
@@ -45,11 +45,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import numba
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.column_space import column_space
+from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import promoted_product, row_kernel
 from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host, transient_device_arrays
@@ -61,7 +61,7 @@ _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
 
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+@compiled(fastmath={"reassoc", "contract"})
 def _proximal_shift(h, kappa, target, base, conditional, weights):
     """The shift of a member's coordinate update under the proximal term -(kappa / 2) (m_j - target)^2 on its mean m_j = E_q b_j
     (``GramBand.sweep``'s), ``base`` and ``conditional`` its nodes' terms (``mean_field.node_terms``): q_j is then its law at shift
@@ -88,7 +88,7 @@ def _proximal_shift(h, kappa, target, base, conditional, weights):
     return h - kappa * (mean - target)
 
 
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+@compiled(fastmath={"reassoc", "contract"})
 def _gram_sweep(
     gram, field, groups, signs, squares, base, conditional, noise, mean, variance, shift, third, fourth, moved, proximal, anchor,
 ):

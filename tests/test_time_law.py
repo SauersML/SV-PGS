@@ -4,10 +4,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from benchmarks.factor_spread import Band
 from benchmarks.profile_log import Phase
-from benchmarks.time_law import BOTH, COUNTS, PARTS, VALUES, Knobs, covered, law, parts, rows_of
-from sv_pgs.band_solve import BandFactor
+from benchmarks.time_law import BOTH, COUNTS, PARTS, VALUES, Knobs, covered, factor_arms, law, parts, rows_of
 
 LOG = """\
 [2026-01-01 00:00:10 | 10s | peak 100 MB | 90 MB] timing: stage0 9.0 s blocks=3 ld_gb=0.5 genotype_pass=8.0
@@ -26,7 +24,7 @@ def test_the_seconds_of_a_log_go_to_their_parts() -> None:
         "seconds_reading": 9.0, "seconds_factor": 3.0, "seconds_band_solves": 4.0, "seconds_products": 1.5, "seconds_means": 4.0, "seconds_around_means": 0.5, "seconds_prior": 6.0,
         "seconds_other_solutions": 7.0,
     })
-    assert {name: found[name] for name in COUNTS} == pytest.approx({
+    assert {name: found[name] for name in COUNTS if name in found} == pytest.approx({
         "rounds": 1, "forms": 1, "factor_least": 3.0, "factor_most": 3.0, "products": 4, "product_columns": 400, "solves": 1, "sweeps": 8, "other_solves": 2, "other_sweeps": 22,
         "ld_gb": 0.5, "band_gb": 0.25,
     })
@@ -50,9 +48,9 @@ def test_a_law_finds_the_exponents_it_was_made_with() -> None:
     assert dict(zip(VALUES, found[1:])) == pytest.approx({"people": 0.0, "records": 1.0, "width": 2.0, "share": 0.0, "traits": 0.0, "cores": -0.5}, abs=1e-9)
 
 
-def test_the_band_of_the_repeated_factor_is_one_the_package_factors_right() -> None:
-    band, omega = Band(blocks=2, width=30, people=400), np.full(60, 0.8)
-    whole = np.block([[band.within(0), band.cross(0)], [band.cross(0).T, band.within(1)]]).astype(np.float64)
-    factor, right = BandFactor(band, omega + 0.2, omega), np.random.default_rng(0).standard_normal((60, 2))
-    assert factor.coupling == 1.0
-    assert factor.solve(right) == pytest.approx(np.linalg.solve(0.2 * np.eye(60) + 0.8 * whole / np.sqrt(np.outer(band.squares, band.squares)), right), abs=1e-5)
+def test_the_spread_of_a_factor_is_told_by_setting_and_machine() -> None:
+    same = {"processor": "one", "commit": "c", "busy": "0", "seconds_spotrf": "0.5", "queued_seconds": "", "others_seconds": "2"}
+    rows = [same | {"arm": arm, "seconds": seconds} for arm, seconds in (("free", "1"), ("bound", "1.5"), ("free", "9"), ("free", "1.5"))]
+    free, bound = factor_arms(rows)
+    assert (free["arm"], free["factors"], free["least"], free["median"], free["most"], free["over_twice_the_least"]) == ("free", 3, 1.0, 1.5, 9.0, 1)
+    assert (bound["factors"], bound["others_seconds_median"]) == (1, 2.0) and np.isnan(bound["queued_seconds_median"])
