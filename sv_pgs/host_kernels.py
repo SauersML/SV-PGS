@@ -39,39 +39,39 @@ def launch(kernel, *arguments):
         return kernel(*arguments)
 
 
-def _one_worker(kernel, workers, arguments):
+def _one_worker(start, kernel, workers, arguments):
     numba.set_num_threads(1)
     try:
-        return launch(kernel, *arguments)
+        return start(kernel, *arguments)
     finally:
         numba.set_num_threads(workers)
 
 
-def row_kernel(kernel, node_visits: int, *arguments):
+def row_kernel(kernel, node_visits: int, *arguments, blas: bool = False):
     """``kernel(*arguments)`` on one worker or on the caller's pool, whichever ran faster for this shape of work.
 
     The first call of a shape warms up, then times both schedules and remembers the faster one. A shape is the kernel,
     the worker count, and the octave of ``node_visits`` and of every array extent: exact sizes would be timed again at
     nearly every call of a kernel whose step count changes. A kernel must overwrite its outputs completely, since a
-    timing runs it three times. The arithmetic is the same in either schedule.
+    timing runs it three times. The arithmetic is the same in either schedule. ``blas``: its workers call BLAS.
     """
-    workers = numba.get_num_threads()
+    start, workers = _launch_blas if blas else launch, numba.get_num_threads()
     if workers == 1:
-        return launch(kernel, *arguments)
+        return start(kernel, *arguments)
     shapes = tuple((tuple(int(extent).bit_length() for extent in argument.shape), argument.dtype.str) for argument in arguments if hasattr(argument, "shape"))
     key = (kernel, workers, int(node_visits).bit_length(), shapes)
     single = _schedules.choices.get(key)
     if single is None:
-        launch(kernel, *arguments)  # compilation and pool initialization are not timed
+        start(kernel, *arguments)  # compilation and pool initialization are not timed
         started = time.perf_counter()
-        _one_worker(kernel, workers, arguments)
+        _one_worker(start, kernel, workers, arguments)
         single_seconds = time.perf_counter() - started
         started = time.perf_counter()
-        result = launch(kernel, *arguments)
+        result = start(kernel, *arguments)
         parallel_seconds = time.perf_counter() - started
         _schedules.choices[key] = single_seconds < parallel_seconds
         return result
-    return _one_worker(kernel, workers, arguments) if single else launch(kernel, *arguments)
+    return _one_worker(start, kernel, workers, arguments) if single else start(kernel, *arguments)
 
 
 @cache
