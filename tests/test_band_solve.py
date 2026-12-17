@@ -10,8 +10,9 @@ import pytest
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.full_data_fit import _FullDataMeanField, fitted_directions, moment_starts
+from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.scale_mixture_ep import (
-    CavityCurvature, FixedPoint, MixtureHyperparameters, NoResponse, ScaleMixturePrior, _data_objective, curvature_correction, initial_hyperparameters,
+    CavityCurvature, FixedPoint, MixtureHyperparameters, ScaleMixturePrior, _data_objective, curvature_correction, initial_hyperparameters,
 )
 from tests.stores import DRAWS, TRAINING
 from tests.test_binary_streamed import _problem
@@ -83,7 +84,7 @@ def test_the_thin_preparation_is_its_own_matrix_s_inverse_and_the_form_the_dense
     omega, precision = np.diagonal(gram).copy(), 100.0 * np.exp(generator.normal(size=count))
     pairs = (np.arange(wider) * 53)[:, None] + np.arange(2)
     precision[pairs] = -0.5 * omega[pairs]
-    preparation = ThinPreparation(loadings, middles, precision, omega)
+    preparation = ThinPreparation([(part,) for part in loadings], middles, precision, omega)
     held = np.zeros((count, count))
     for members, middle in middles:
         rows = np.concatenate([np.arange(spans[block].start, spans[block].stop) for block in members])
@@ -242,9 +243,9 @@ def test_a_quantitative_model_s_curvature_is_the_dense_one(tmp_path: Path, relea
     np.testing.assert_allclose(found, expected, atol=1e-6 * np.linalg.norm(expected))
 
 
-def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The solve keeps its blocks, more with every step, so a hard trial can outgrow the host. That ends the trial and not the fit;
-    the first points, with nothing to fall back to, raise."""
+def test_a_curvature_without_room_ends_the_fit_and_refuses_no_trial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The solve keeps its blocks, more with every step, so a hard trial can outgrow the host. A trial refused for that would let the free memory choose
+    between two results."""
     oracle, starts, _statistics, prior = _two_trait_oracle(tmp_path)
     thin = oracle([0])
 
@@ -252,11 +253,11 @@ def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypa
         raise MemoryError("the band solve's blocks needs 90.000 GB")
 
     monkeypatch.setattr(thin, "_inverse_form", full)
-    for refusal, message in ((MemoryError, "90.000 GB"), (NoResponse, "no room")):
+    for _trial in range(2):
         (point,) = thin([starts[0]])
-        with pytest.raises(refusal, match=message):
+        with pytest.raises(TooLittleMemory, match="90.000 GB.*What would fit"):
             _curvature(prior, starts[0], point, point.curvature)
-    assert len(thin.refusals) == 1
+    assert not thin.refusals
 
 
 def test_a_binary_model_s_curvature_is_the_dense_one(tmp_path: Path) -> None:

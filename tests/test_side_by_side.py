@@ -1,6 +1,7 @@
 """Fits side by side on one source (``side_by_side``): what they ask for runs together, and each gets its own answer."""
 from __future__ import annotations
 
+import contextlib
 import threading
 from pathlib import Path
 
@@ -9,7 +10,8 @@ import pytest
 
 from sv_pgs import dual_solve, full_data_fit
 from sv_pgs.device_sweep import MOMENTS
-from sv_pgs.full_data_fit import _times, _transposed_times
+from sv_pgs.dual_solve import BlockWork
+from sv_pgs.full_data_fit import _products, _times, _transposed_products, _transposed_times
 from sv_pgs.side_by_side import side_by_side
 from tests.oracles import DenseDualSource
 from tests.test_dual_solve import _coded_problem, _CodeTileSource
@@ -22,9 +24,9 @@ class _Counted(DenseDualSource):
         super().__init__(np.random.default_rng(1).normal(size=(40, 30)), [(0, 12), (12, 30)])
         self.reads: list[int] = []
 
-    def map_reduce(self, work, shared, rows, image_shape):
-        self.reads.append(image_shape[1] if len(image_shape) > 1 else shared["samples"].shape[1])
-        return super().map_reduce(work, shared, rows, image_shape)
+    def read(self, works):
+        self.reads.append(sum(sum(work.images) + sum(values.shape[1] for values in work.shared.values()) for work in works))
+        return super().read(works)
 
 
 def _fit(steps: int, answers: dict):
@@ -50,6 +52,91 @@ def test_what_the_fits_ask_for_runs_together_and_each_has_its_own_answer() -> No
             np.testing.assert_allclose(together[job], alone[job], rtol=1e-12, atol=1e-12)
 
 
+def test_nobody_waits_for_long_for_a_fit_that_works_apart() -> None:
+    """Fit 0 leaves the work on its prior only when the others are done. In step it is waited for: every read is then for all three."""
+    source, answers, others = _Counted(), {}, threading.Semaphore(0)
+
+    def run(job: int, source) -> None:
+        values = np.ones((30, 1))
+        if job == 0:
+            with source.apart():
+                assert others.acquire(timeout=60) and others.acquire(timeout=60)
+                with source.in_step():
+                    answers[job] = _times(source, values)
+            return
+        for _step in range(5):
+            values = _transposed_times(source, _times(source, values)) / 40.0
+        answers[job] = values
+        others.release()
+
+    side_by_side(source, range(3), 3, run)
+    assert sum(source.reads) == 21 and max(source.reads) == 2
+    np.testing.assert_allclose(answers[1], answers[2], rtol=1e-12, atol=1e-12)
+
+
+def test_a_fit_apart_shares_a_read_when_it_asks_in_time() -> None:
+    source, asked = _Counted(), threading.Event()
+
+    def run(job: int, seat) -> None:
+        with seat.apart() if job == 0 else contextlib.nullcontext():
+            if job == 0:
+                asked.wait(60)
+                _times(seat, np.ones((30, 1)))
+            else:
+                seat.meeting._read_seconds = 60.0
+                asked.set()
+                _times(seat, np.ones((30, 1)))
+
+    side_by_side(source, range(2), 2, run)
+    assert source.reads == [2]
+
+
+def test_one_fit_at_a_time_has_its_turn_while_the_others_go_on() -> None:
+    source, alone, together, within = _Counted(), {}, {}, []
+
+    def run(answers: dict):
+        def fit(job: int, source) -> None:
+            values = np.random.default_rng([3, job]).normal(size=(30, 1))
+            for step in range(4 if job < 3 else 9):
+                with source.turn() if job < 3 and step == 1 else contextlib.nullcontext():
+                    within.append((job, step == 1))
+                    values = _transposed_times(source, _times(source, values)) / 40.0
+                    within.append((job, False))
+            answers[job] = values
+
+        return fit
+
+    side_by_side(source, range(4), 1, run(alone))
+    for _repeat in range(2):
+        source.reads.clear()
+        within.clear()
+        side_by_side(source, range(4), 4, run(together))
+        inside, most = set(), 0
+        for job, enters in within:
+            (inside.add if enters and job < 3 else inside.discard)(job)
+            most = max(most, len(inside))
+        assert most == 1 and sum(source.reads) == 42
+        for job in range(4):
+            np.testing.assert_allclose(together[job], alone[job], rtol=1e-12, atol=1e-12)
+
+
+def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:
+    ended = []
+
+    def fit(job: int, source) -> None:
+        try:
+            with source.turn():
+                _times(source, np.ones((30, 1)))
+                if job == 0:
+                    raise FloatingPointError("this one")
+        except FloatingPointError:
+            pass
+        ended.append(job)
+
+    side_by_side(_Counted(), range(3), 3, fit)
+    assert sorted(ended) == [0, 1, 2]
+
+
 def test_a_free_seat_takes_the_next_job() -> None:
     source, answers = _Counted(), {}
     side_by_side(source, range(5), 2, _fit(1, answers))
@@ -61,13 +148,17 @@ def test_work_that_fails_is_done_again_in_halves(reason: str, runs: list[int]) -
     """So a request that fails costs no other fit its answer, and what the memory doesn't hold at once is done in parts."""
     sizes, failed, answers = [], [], {}
 
-    def halves(_source, numbers: list[int]) -> list[float]:
-        sizes.append(len(numbers))
-        if reason == "a request" and 3 in numbers:
-            raise FloatingPointError("no half of 3")
-        if reason == "the memory" and len(numbers) > 3:
-            raise MemoryError
-        return [number / 2 for number in numbers]
+    def halves(_source, numbers: list[int]) -> BlockWork:
+        def block(start: int, *_arguments) -> None:
+            if start:
+                return
+            sizes.append(len(numbers))
+            if reason == "a request" and 3 in numbers:
+                raise FloatingPointError("no half of 3")
+            if reason == "the memory" and len(numbers) > 3:
+                raise MemoryError
+
+        return BlockWork(block=block, answers=lambda: [number / 2 for number in numbers])
 
     def run(job: int, source) -> None:
         try:
@@ -78,6 +169,32 @@ def test_work_that_fails_is_done_again_in_halves(reason: str, runs: list[int]) -
     side_by_side(_Counted(), range(8), 8, run)
     assert sizes == runs and failed == ([3] if reason == "a request" else [])
     assert answers == {job: job / 2 for job in range(8) if job not in failed}
+
+
+def test_a_round_is_one_read_whatever_the_fits_ask_for_and_work_that_fails_leaves_the_others_theirs() -> None:
+    """Two fits multiply forth, two back and one asks for what no block can do: one read answers four, and one more tells of the
+    fifth that it fails alone too."""
+    source, answers = _Counted(), {}
+    generator = np.random.default_rng(3)
+    asked = [(_products, generator.normal(size=(30, 2))), (_transposed_products, generator.normal(size=(40, 1)))] * 2
+
+    def breaks(_source, _requests) -> BlockWork:
+        def block(start: int, *_arguments) -> None:
+            if start:
+                raise FloatingPointError("the second block")
+
+        return BlockWork(block=block, images=(1,), answers=list)
+
+    def run(job: int, seat) -> None:
+        try:
+            answers[job] = seat.together(*([*asked, (breaks, None)][job]))
+        except FloatingPointError as error:
+            answers[job] = str(error)
+
+    side_by_side(source, range(5), 5, run)
+    assert source.reads == [2 + 2 + 1 + 1 + 1, 1] and answers.pop(4) == "the second block"
+    for job, answer in answers.items():
+        np.testing.assert_allclose(answer, source.together(*asked[job]), rtol=1e-12, atol=1e-12)
 
 
 def test_a_job_that_raises_stops_those_that_wait() -> None:
@@ -99,31 +216,32 @@ def _parts(answer) -> list[np.ndarray]:
     return [answer] if isinstance(answer, np.ndarray) else [part for own in answer for part in _parts(own)]
 
 
-def test_every_read_answers_each_of_several_requests_as_it_does_alone() -> None:
+def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone() -> None:
     _standardized, codes, means, scales, bounds, covariates, weights, variances, _prior_mean, _response = _coded_problem(5)
     source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
     generator = np.random.default_rng(6)
-    lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3)]
-    rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1)]
+    lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3, 6)]
+    rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1, 9)]
     models = [dual_solve.DualModels(weights[:, own], variances[:, own], covariates) for own in ([0, 3], [1])]
     held = generator.normal(size=(source.variant_count, covariates.shape[1]))
     wanted = {
         full_data_fit._products: rights,
         full_data_fit._transposed_products: lefts,
-        full_data_fit._variance_sums: [(variances[:, 0], held), (variances[:, 1], 2.0 * held)],
+        full_data_fit._variance_sums: [(variances[:, 0], held, held[:, 0]), (variances[:, 1], 2.0 * held, held[:, 1])],
         dual_solve._operator_images: [(lefts[0], np.array([1]), models[0].variances), (lefts[1], np.zeros(3, dtype=np.int64), models[1].variances)],
         dual_solve._column_squares: [(own, None) for own in models],
     }
     for work, requests in wanted.items():
-        for request, answer in zip(requests, work(source, requests), strict=True):
-            alone, = work(source, [request])
+        together, = dual_solve.one_read(source, [(work, requests)])
+        for request, answer in zip(requests, together, strict=True):
+            alone = source.together(work, request)
             for own, expected in zip(_parts(answer), _parts(alone), strict=True):
-                np.testing.assert_allclose(own, expected, rtol=1e-10, atol=1e-12, err_msg=work.__name__)
+                np.testing.assert_array_equal(own, expected, err_msg=work.__name__)
     together, alone = ([np.empty((source.variant_count, own.model_count, covariates.shape[1])) for own in models] for _way in range(2))
-    dual_solve._column_squares(source, list(zip(models, together, strict=True)))
+    dual_solve.one_read(source, [(dual_solve._column_squares, list(zip(models, together, strict=True)))])
     for own, regressions, expected in zip(models, together, alone, strict=True):
-        dual_solve._column_squares(source, [(own, expected)])
-        np.testing.assert_allclose(regressions, expected, rtol=1e-10, atol=1e-12)
+        source.together(dual_solve._column_squares, (own, expected))
+        np.testing.assert_array_equal(regressions, expected)
 
 
 def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,8 +252,8 @@ def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tm
     alone, together, sweeps = [oracle_of([0]), oracle_of([1])], [oracle_of([0]), oracle_of([1])], []
     longer, starts[1] = extended_lattice(prior, starts[1])
     alone[1].prior = together[1].prior = longer
-    batched = full_data_fit.PanelSweeps
-    monkeypatch.setattr(full_data_fit, "PanelSweeps", lambda *arguments, **options: sweeps.append(len(options["names"])) or batched(*arguments, **options))
+    batched = full_data_fit.PieceSweeps
+    monkeypatch.setattr(full_data_fit, "PieceSweeps", lambda *arguments: sweeps.append(len(arguments[-1])) or batched(*arguments))
     source, totals = alone[0].gaussian.source, [[], []]
 
     def run(job: int, seat) -> None:
@@ -153,3 +271,47 @@ def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tm
         for name in MOMENTS:
             np.testing.assert_allclose(getattr(together[job], name), getattr(alone[job], name), rtol=1e-9, atol=1e-12, err_msg=name)
         np.testing.assert_allclose(together[job].residual[0], alone[job].residual[0], rtol=1e-9, atol=1e-10)
+
+
+def _with_jobs_of_its_own(answers: dict, raising: int | None = None):
+    """A fit that multiplies back and forth, then has three jobs of its own do so, then goes on from their sum."""
+    def run(fit: int, source) -> None:
+        def own(job: int, seat) -> None:
+            if (fit, job) == (0, raising):
+                _times(seat, np.ones((30, 1)))
+                raise FloatingPointError("a fit's own job")
+            parts[job] = _transposed_times(seat, _times(seat, begun * (job + 1.0))) / 40.0
+
+        begun, parts = np.random.default_rng([4, fit]).normal(size=(30, 1)), {}
+        begun = _transposed_times(source, _times(source, begun)) / 40.0
+        try:
+            side_by_side(source, range(3), 2, own)
+        except FloatingPointError as error:
+            answers[fit] = str(error)
+            return
+        answers[fit] = _times(source, sum(parts[job] for job in range(3)))
+
+    return run
+
+
+def test_a_fit_s_own_jobs_take_its_place_and_give_it_back() -> None:
+    source, alone, together = _Counted(), {}, {}
+    side_by_side(source, range(3), 1, _with_jobs_of_its_own(alone))
+    assert source.reads == [1, 1, 2, 2, 1, 1, 1] * 3
+    for _repeat in range(5):
+        source.reads.clear()
+        side_by_side(source, range(3), 3, _with_jobs_of_its_own(together))
+        # Two of each fit's jobs at a time, then its third, then the fit itself: all three fits in step.
+        assert source.reads == [3, 3, 6, 6, 3, 3, 3]
+        for fit in range(3):
+            np.testing.assert_allclose(together[fit], alone[fit], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("raising", [0, 1, 2])
+def test_a_fit_s_own_job_that_raises_stops_that_fit_alone(raising: int) -> None:
+    alone, together = {}, {}
+    side_by_side(_Counted(), range(3), 1, _with_jobs_of_its_own(alone))
+    side_by_side(_Counted(), range(3), 3, _with_jobs_of_its_own(together, raising))
+    assert together.pop(0) == "a fit's own job"
+    for fit in (1, 2):
+        np.testing.assert_allclose(together[fit], alone[fit], rtol=1e-12, atol=1e-12)

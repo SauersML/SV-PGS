@@ -265,10 +265,8 @@ def engine_log(columns: dict) -> Iterator[None]:
 
 
 def by_the_package(draw: Draw, arm: str) -> dict:
-    """The package's fit over the samples (its choice between two routes goes by the clock), with its own prior (``full``) or
-    the true one (``oracle``)."""
+    """The package's fit, with its own prior (``full``) or the true one (``oracle``)."""
     from benchmarks.prior_study import arms, traits
-    from sv_pgs import stage2_wiring
     from sv_pgs.config import VariantClass
     from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
@@ -296,9 +294,8 @@ def by_the_package(draw: Draw, arm: str) -> dict:
             training=np.arange(TRAINED), test=np.arange(TRAINED, TRAINED + SCORED), annotations={},
         )
         # Put back afterwards: other fits in this process score as they do elsewhere.
-        samples = patch.object(stage2_wiring, "pass_costs", lambda *_arguments: (0.0, np.inf))
-        with patch.object(traits, "FIT_ANNOTATIONS", ()), patch.object(arms, "engine_scores", keep), samples:
-            (result,) = arms.fit_arm(cohort, [trait], arm, band=False)
+        with patch.object(traits, "FIT_ANNOTATIONS", ()), patch.object(arms, "engine_scores", keep):
+            (result,) = arms.fit_arm(cohort, [trait], arm)
     meta = result["meta"]
     shown = {"converged": meta["certified"], "open_gain": meta["remaining_gain"], "noise": meta["noise_variance"] / draw.noise if np.unique(draw.trait).size > 2 else None, "note": "; ".join(meta["refusals"])[:200]}
     if not kept:
@@ -335,7 +332,7 @@ def one(out: Path, setting: Setting, seeds: range, method: str, commit: str) -> 
             else:
                 with engine_log(parts):
                     found = by_the_package(draw, "oracle" if method == "true_prior" else "full")
-        except (ArithmeticError, ValueError, RuntimeError, TimeoutError, np.linalg.LinAlgError) as error:
+        except Exception as error:  # noqa: BLE001 - whatever ends a fit is its row, and the next ones go on
             found = {"note": f"no score: {type(error).__name__}: {error}"[:200]}
         signal.alarm(0)
         row = {
@@ -373,7 +370,9 @@ def fits(out: Path, methods: dict[str, str], settings: list[Setting], draws: ran
                     continue
                 command = [sys.executable, os.path.abspath(__file__), "one", str(out), "--settings", str(part[1]), "--draws", str(part[0]), str(min(part[0] + 5, draws.stop)), "--methods", f"{method}={commit}"]
                 with (out / "rows" / f"{part[1]}.{method}.{part[0]}.log").open("a") as log:
-                    subprocess.run(["taskset", "-c", ",".join(map(str, mine)), *command], cwd=trees[commit], env=os.environ | threads, check=True, stderr=log)
+                    ended = subprocess.run(["taskset", "-c", ",".join(map(str, mine)), *command], cwd=trees[commit], env=os.environ | threads, stderr=log)
+                if ended.returncode:
+                    print(f"{log.name}: ended with {ended.returncode}, its other draws have no row", file=sys.stderr)
             lanes.put(mine)
 
         list(pool.map(few, itertools.product(range(draws.start, draws.stop, 5), settings)))

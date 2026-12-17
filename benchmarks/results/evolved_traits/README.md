@@ -2,7 +2,8 @@
 
 *Written before any fit of this folder. The regions and the calibration come first; the calibration looks at the true effects and at no score. The
 program was tried on regions that aren't part of this study. The guesses below were written before those trials and stay as they were, though the
-trials spoke against the first one: in three of four traits SV-PGS didn't converge and stayed near ridge regression.*
+trials spoke against the first one: in three of four traits SV-PGS didn't converge and stayed near ridge regression. Two of the three were fitted
+again with a newer version of SV-PGS; both converged, with an r2 of .32 instead of .11 and .30 instead of .08. The study uses the newer one.*
 
 **Question.** In our other simulations we set the effects: which share of the variants acts, how large an effect is, and how it depends on
 the frequency. Here nobody sets that. Mutations arise, damage genes and regulatory elements, and selection decides which of them become
@@ -23,14 +24,69 @@ common. Does the prior learn the relation of size and frequency that comes out, 
 | Harm | A mutation takes away a share of a unit's work, and pays that share of what losing the unit costs. An SV hits every unit it removes, so its harm grows with what it removes. A second copy of a whole unit does a quarter of the opposite. | |
 | Traits | Three in each region, which depend on .3%, 1% and 4% of the sequence (`few`, `some`, `many`). A unit's squared effect on a trait is proportional to the cost of losing it, and a mutation's effect is the share it takes away times that. | targets: Zeng et al. 2021, Simons et al. 2025 |
 | Selection | Direct, through the harm, and stabilizing on each trait around the group's own mean | |
-| Strength | The cost of losing a unit is multiplied by .05 (`weak`), .2 (`middle`) or 1 (`strong`) | |
+| Strength | The cost of losing a unit is multiplied by .05 (`weak`), .2 (`middle`), 1 (`strong`) or 5 (`harsh`) | |
 | Recombination | That of random stretches of the human genome, without its gaps | Beagle's maps for GRCh38 |
 
 **What decides the strengths.** Not a score. Effects per allele grow with rarity as (2p(1 - p))^alpha. Published: alpha -.38, with a standard
 deviation of .08 between 25 traits, and 8.9% of the variance of common and rare small variants below a frequency of 1% (Schoech et al. 2019); a
 median of -.58 over 44 traits, and -.74 in coding sequence (Zeng et al. 2021). A first set of regions had -.36 at a strength of .2, -.67 at 1 and
--.96 at 5, so .05, .2 and 1 were taken. For SVs: 7,439 in a genome, half of all seen
+-.96 at 5, so .05, .2 and 1 were taken. With larger effects, which bring the variance to that of a real trait, they came out closer together (next
+section), and `harsh` was added for the upper end, after the first fits of the other strengths. For SVs: 7,439 in a genome, half of all seen
 only once among 14,891 people, 92% rarer than 1% (Collins et al. 2020). `python -m benchmarks.evolve census` compares these with what evolved.
+
+## How large effects are at each frequency
+
+True effects, 24 regions at each strength, the three traits together, standard errors from leaving out one region at a time (`shape.tsv`).
+
+| | `weak` | `middle` | `strong` |
+|---|---|---|---|
+| Power of h = 2p(1 - p), small variants | -.36 (.04) | -.34 (.05) | -.48 (.04) |
+| The same for SVs | -.29 (.26) | -.72 (.10) | -.95 (.20) |
+| Curvature, small variants; 0 is a straight line | -.04 (.03) | -.09 (.03) | -.10 (.03) |
+| The h where it turns from flat to steep | .063 (.017) | .063 (.018) | .029 (.007) |
+
+So one power is too simple for small variants at `middle` and `strong`: up to a frequency of about 3% the variance per allele falls slowly, and
+beyond it fast. SVs fall more steeply than small variants at `middle` (by .38, error .10) and at `strong` (by .47, error .21). That rests on 72 to
+187 causal SVs a strength; about their curvature it says nothing.
+
+### Predicted before it was measured
+
+`benchmarks/evolved_law.py`, at the tag `experiment/evolved_traits/9bb1103e`, calculates these numbers without the simulation, from the history, the
+selection on the traits and the direct harm. The h where the curve turns and the power, both for small variants:
+
+| Strength | Predicted, 17 December | Turn, predicted | Turn, measured | Power, predicted | Power, measured |
+|---|---|---|---|---|---|
+| `weak` | 01:27 | .10 (.07 to .13) | .063 (.017) | -.29 | -.36 (.04) |
+| `middle` | 01:27 | .047 | .063 (.018) | -.41 | -.34 (.05) |
+| `strong` | 01:27 | .013 (.008 to .022) | .029 (.007) | -.63 | -.48 (.04) |
+| `harsh`, first | 02:58 | .0035 (.002 to .008) | .0018 (.0012) | -.85 (-.95 to -.73) | -.91 (.07) |
+| `harsh`, second, which counts | 03:36 | .0024 (.0016 to .0047) | .0018 (.0012) | -.90 (-1.0 to -.82) | -.91 (.07) |
+
+The second prediction for `harsh` uses the genes and elements of the regions themselves, seeds 0 to 23. It also gives the curvature, -.15 (-.23 to
+-.10), and the variance per allele in eight classes of frequency, from the rarest: 2.0, 1.5, .7, .5, .23, .06, .04 and .01; the first had 1.9, 1.3,
+.9, .6, .24, .12, .03 and .015. The regions of `harsh` were counted at 04:45, after both. **The second prediction holds for the
+curve as a whole:** turn, power and curvature, measured -.12 (.04), lie in its ranges. By class of frequency it holds only in part:
+
+| Frequency | Variance per allele, predicted (16% to 84%) | Measured (error) | |
+|---|---|---|---|
+| .07% to .2% | 1.97 (1.77 to 2.04) | 2.03 (.09) | inside |
+| .2% to .5% | 1.46 (1.17 to 1.60) | 1.03 (.14) | below |
+| .5% to 1% | .72 (.59 to .94) | .86 (.23) | inside |
+| 1% to 2% | .49 (.37 to .83) | .20 (.06) | far below |
+| 2% to 5% | .23 (.16 to .38) | .20 (.05) | inside |
+| 5% to 10% | .06 (.05 to .10) | .14 (.10) | above |
+| 10% to 20% | .04 (.03 to .09) | .023 (.016) | below |
+| 20% to 50% | .01 (.01 to .02) | .012 (.004) | inside |
+
+Four of eight are inside, where five or six would be expected. The ranges come from 15 imitated counts, too few to say how rare the .20 at 1% to 2%
+is.
+
+If only the selection on the traits acted, the turn would be at .28, .20 and .13 for the first three and at .08 for `harsh`. The measured turns are far
+below that, so the direct harm of the variants makes most of the relation. The range for `strong` was wrong: it came from too few variants and left
+out how much a count of 24 regions scatters. Calculated again with the regions' own genes, after the measured values were known, 16% to 84% of the
+imitated counts have the turn at .074 to .161 for `weak`, .038 to .080 for `middle` and .015 to .027 for `strong`. So the standard error of .017 for
+`weak` is probably too small; the imitated counts give about .04. Between `weak` and `strong` the measured difference is smaller than the calculated
+one by 1.7 standard deviations, which neither shows nor rules out that something is missing.
 
 ## The heritability
 
@@ -44,7 +100,7 @@ The genetic value counts every variant, also those too rare to be given to a met
 - **The traits:** as they evolved; `shuffled`, the same effects dealt out again among the records of the same type, which breaks only the
   relation to frequency; and `drawn`, as our other simulations set them (1% of the variants and 10% of the SVs act, an SV with ten times the
   variance).
-- **The scores:** SV-PGS; the same without SVs; SV-PGS with the true relation given; ridge regression; LDpred2 and MegaPRS, each as usual on variants with a frequency of 1% or more and once more on all; and the best possible
+- **The scores:** SV-PGS; the same without SVs; SV-PGS with the true relation given; ridge regression; LDpred2, as usual on variants with a frequency of 1% or more and once more on all; MegaPRS twice on those from .5% on (see the correction below); and the best possible
   score, the exact posterior mean under the true relation, once with and once without its dependence on frequency. The true relation comes from
   the other regions, never from the one scored.
 - **Trained on** 10,000 Europeans, and for the middle strength also on 5,000, on 30,000, and on 2,500 of each group. Scored in people held
@@ -69,3 +125,47 @@ says otherwise.
    one, for indels within a factor of two. For SVs it is wrong by a factor of three or more, and mostly too small.
 6. **Against the others.** SV-PGS beats ridge regression by .06 and LDpred2 and MegaPRS by .015 each. The largest risk of a loss is `few` with
    `weak` selection: one or two common variants carry nearly everything there, and MegaPRS and LDpred2 are good at that.
+
+**The bar**, set after the trials and before the study's first fit. A loss is an r2 more than .03 below MegaPRS, in the better of its two runs for
+that trait, which is a choice that nobody could make in practice. SV-PGS passes if it loses in at most 1 of 10 traits at each strength, 24 regions
+with three traits each, and isn't behind on average. A fit that ends without a result or without having converged counts as it is; none is left
+out. Every loss is listed with its seed.
+
+**The bar was missed.** The first 42 traits with all scores, 25 at `middle` and 17 at `strong`, had 12 losses where 4 were allowed: 8 at `middle`,
+4 at `strong`. On average SV-PGS was ahead (r2 .466 against .415), and behind where many small effects act (`many` at `middle`: .350 against .383, 5 of
+7 lost). The other traits of the plan wait, and there will be no second bar.
+
+**Where it loses.** In 13 of the 42 the learned prior ended at "every variant has a small effect", close to ridge regression: the sum of the expected
+squared effects before the data was less than 1.5 times that after them, a line drawn after seeing the numbers. Nine of the 12 losses are there.
+
+| r2, means | Traits | Losses | SV-PGS | True relation given | MegaPRS, better run | Ridge |
+|---|---|---|---|---|---|---|
+| Prior ended near ridge | 13 | 9 | .284 | .362 | .317 | .265 |
+| All others | 29 | 3 | .547 | .543 | .459 | .210 |
+
+Ten of the 13 said that they had converged. Those at `middle` were fitted at commit 64ce801d and those at `strong` at 78ae7313.
+
+**The test set** for repairs is these 13 and 6 of the other 29, drawn at random (`random.Random(17).sample` from the list sorted by strength, seed and
+trait) before any result of a repair was seen: `middle` 13, 16 and 20 `few`, `middle` 21 `some`, `strong` 12 `some` and `strong` 13 `few`.
+
+**A correction to MegaPRS, 17 December.** This page said that MegaPRS had run once on variants from 1% on and once on all. Both runs had the variants
+from .5% on: the first by our choice of its default, the second because LDAK leaves out the rarer ones by itself unless told otherwise. So the two
+are nearly the same calculation done twice, and still they differ by more than .03 in 13 of the 42 traits, by up to .55 (`strong` 6 `few`). "The better of
+its two runs" therefore picks the luckier one. The bar was written with that choice and stays missed. SV-PGS was given variants down to
+.1%, which MegaPRS never saw here; how much it gains from them is being measured.
+
+## `harsh`, fixed before its first fit
+
+Written on 17 December, before any fit of a `harsh` trait. The 24 regions are new, seeds 24 to 47, so that no version was tuned on their genes; the
+true relation comes from the 47 other `harsh` regions. Three traits each, 72 in all, plan `main`.
+
+- **Versions of SV-PGS:** main at 6e4ae5e7, 781b3d2c (the search that tries every weight) and 9258a8a8 (the same, climbing until its objective has a
+  value). None is exchanged for a newer one afterwards. The last two have red tests and are not on main.
+- **Beside them:** the true relation given, the best possible score with and without frequency, SV-PGS without SVs, ridge regression, LDpred2 and
+  MegaPRS. MegaPRS appears as two rows: on variants from .5% on, its default, and on all, with its own frequency filter switched off. Each is run three
+  times for each trait, and the mean of the three counts.
+- **What is compared:** the mean difference in r2 from the MegaPRS row that is better on average over all 72 traits, with an error from leaving out
+  one region at a time, and the number of traits more than .03 behind it. A fit that ends without a result, unconverged or out of time counts as it is, out of time as r2 0.
+- **No bar**, because the study's bar was missed and gets no successor.
+
+Guesses for the mean r2: main .33, 781b3d2c .37, 9258a8a8 .37, the true relation given .39, the best possible .40, MegaPRS .20 from .5% on and .27 on all.

@@ -1,0 +1,77 @@
+quantity	value	low	high	standard_error	predicted	predicted_low	predicted_high
+genes looked at	9495						
+genes with SVs	622				600	300	1200
+genes with two different SVs	115				100	40	200
+genes with two different SVs on chromosome 22	8				3	0	8
+genes with small variants	1299						
+genes with two different small variants	383						
+genes with variants	1743						
+genes with two different variants	554						
+genes with SVs in introns	4695						
+genes with two different SVs in introns	3047						
+mean effect of SVs per lost copy	-0.6138	-0.6849	-0.5406	0.03658	-0.9	-1.3	-0.5
+variance of the genes' parts, SVs	0.4954	0.379	0.6066	0.05827			
+variance of the variants' own parts, SVs	0.1345	0.06813	0.2309	0.04198			
+rho of SVs	0.8664	0.7685	0.9327	0.04211	0.75	0.5	0.9
+rho of SVs without the mean	0.7864	0.6311	0.891	0.0668	0.4	0.1	0.7
+mean effect of small variants per lost copy	-0.3944	-0.4404	-0.3517	0.02239	-0.5	-0.8	-0.3
+variance of the genes' parts, small variants	0.3593	0.2588	0.4553	0.05038			
+variance of the variants' own parts, small variants	0.1341	0.06918	0.2209	0.03816			
+rho of small variants	0.7933	0.6582	0.8939	0.06024	0.6	0.4	0.8
+rho of small variants without the mean	0.7282	0.5502	0.8589	0.07858			
+mean effect of variants per lost copy	-0.4712	-0.5099	-0.4318	0.01985			
+variance of the genes' parts, variants	0.3809	0.2935	0.4637	0.04252			
+variance of the variants' own parts, variants	0.1655	0.1095	0.241	0.03398			
+rho of variants	0.7847	0.6844	0.8593	0.04493			
+rho of variants without the mean	0.6972	0.5584	0.7994	0.06223			
+mean effect of SVs in introns per lost copy	0.001007	-0.002312	0.004419	0.001745			
+variance of the genes' parts, SVs in introns	0.0009285	0.0002097	0.001955	0.0004348			
+variance of the variants' own parts, SVs in introns	0.01733	0.01544	0.01924	0.0009668			
+rho of SVs in introns	0.05091	0.01187	0.1044	0.02322	0.2	0	0.5
+rho of SVs in introns without the mean	0.05085	0.01186	0.1042	0.02321			
+change of the mean expression, whole genes lost	-0.3251	-0.4255	-0.2031	0.0563	-0.5	-0.55	-0.4
+number of whole genes lost	62						
+change of the mean expression, whole genes gained	0.5645	0.3123	1.018	0.2046	0.4	0.3	0.55
+number of whole genes gained	260						
+mean product of two SVs of a gene	0.06127	-0.2005	0.323	0.1335			
+mean product of two SVs of different genes	0.1275	0.01913	0.2359	0.05531			
+mean square of the effects of the same SVs	0.5571	0.2956	0.8186	0.1334			
+rho of SVs from products	0.11	-0.2769	0.4969	0.1974			
+rho of SVs without the mean, from products	-0.1543	-0.5898	0.2813	0.2222			
+genes behind the products of SVs	115						
+pairs behind the products of SVs	1395						
+mean product of two SVs of a gene, each gene by its variants	0.4277	0.1854	0.67	0.1236			
+rho of SVs from products, each gene by its variants	0.7677	0.6223	0.9132	0.07422			
+rho of SVs without the mean, from products, each gene by its variants	0.6988	0.514	0.8836	0.0943			
+mean product of two small variants of a gene	0.03615	-0.1499	0.2222	0.09494			
+mean product of two small variants of different genes	0.04724	0.01911	0.07537	0.01435			
+mean square of the effects of the same small variants	0.3143	0.2114	0.4173	0.05254			
+rho of small variants from products	0.115	-0.4123	0.6423	0.269			
+rho of small variants without the mean, from products	-0.04152	-0.6369	0.5539	0.3038			
+genes behind the products of small variants	383						
+pairs behind the products of small variants	5930						
+mean product of two small variants of a gene, each gene by its variants	0.1992	0.1147	0.2837	0.04311			
+rho of small variants from products, each gene by its variants	0.6338	0.4952	0.7724	0.0707			
+rho of small variants without the mean, from products, each gene by its variants	0.569	0.4108	0.7273	0.08074			
+mean product of two variants of a gene	0.02924	-0.164	0.2225	0.0986			
+mean product of two variants of different genes	0.07504	0.03905	0.111	0.01836			
+mean square of the effects of the same variants	0.4049	0.3011	0.5086	0.05294			
+rho of variants from products	0.07222	-0.3577	0.5022	0.2194			
+rho of variants without the mean, from products	-0.1388	-0.6311	0.3534	0.2512			
+genes behind the products of variants	554						
+pairs behind the products of variants	1.212e+04						
+mean product of two variants of a gene, each gene by its variants	0.2394	0.1594	0.3193	0.0408			
+rho of variants from products, each gene by its variants	0.5912	0.497	0.6855	0.04809			
+rho of variants without the mean, from products, each gene by its variants	0.4982	0.3864	0.61	0.05704			
+mean product of two SVs in introns of a gene	0.000371	-0.0002285	0.0009705	0.0003059			
+mean product of two SVs in introns of different genes	-6.178e-06	-9.552e-06	-2.805e-06	1.721e-06			
+mean square of the effects of the same SVs in introns	0.01573	0.01226	0.0192	0.001771			
+rho of SVs in introns from products	0.02358	-0.01397	0.06114	0.01916			
+rho of SVs in introns without the mean, from products	0.02397	-0.01364	0.06157	0.01919			
+genes behind the products of SVs in introns	3047						
+pairs behind the products of SVs in introns	3.875e+05						
+mean product of two control SNVs of a gene	-0.0006011	-0.005227	0.004025	0.00236	0	-0.02	0.02
+genes behind the products of control SNVs	499						
+pairs behind the products of control SNVs	1.131e+04						
+mean product of an SV and a small variant of a gene	0.01121	-0.1145	0.1369	0.06415			
+pairs behind the products of an SV and a small variant	4799						

@@ -9,12 +9,12 @@ import numpy as np
 import pytest
 from scipy import stats
 
+from all_of_us import held_out_comparison as comparison, output_tables
 from all_of_us import report
 from all_of_us.config import PanelInputs, WorkspaceConfig
-from sv_pgs import held_out_comparison as comparison, output_tables
+from all_of_us.output_tables import read_table
+from all_of_us.probability_calibration import frozen_gain_influence, paired_frozen_gain, proper_scores
 from sv_pgs.config import TraitType
-from sv_pgs.output_tables import read_table
-from sv_pgs.probability_calibration import frozen_gain_influence, paired_frozen_gain, proper_scores
 
 
 def test_hommel_matches_its_closed_form_and_never_falls_below_the_raw_p_value():
@@ -179,7 +179,7 @@ def test_the_panel_config_is_refused_unless_frozen_and_complete(panel, message):
 
 
 def test_the_template_freezes_a_panel_over_every_disease():
-    from tests.test_workspace_pipeline import LAUNCHER, _filled
+    from tests.test_launcher_files import LAUNCHER, _filled
     config = WorkspaceConfig.from_mapping(json.loads(_filled((LAUNCHER / "run_config.template.json").read_text())))
     assert config.panel is not None and config.panel.primary_fold == 0
     assert [name for name, _weight in config.panel.weights] == list(config.diseases + config.traits)

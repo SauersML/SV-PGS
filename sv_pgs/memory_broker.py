@@ -2,8 +2,8 @@
 before it is made, so consumers that each plan against the whole ``ComputeBudget`` cannot together exceed it.
 
 ``reserve`` is a mandatory lease: it evicts idle caches, newest first, or raises a MemoryError that names every live lease. ``admit`` is
-a cache's lease, from what is left, or None. A host pool holds the sum of its leases; only these two raise it, under the ledger's lock
-and never past the capacity. Per-block temporaries too small to charge are outside.
+a cache's lease, from what is left, or None. A host pool holds the sum of its leases; only these two and ``Lease.resize`` raise it,
+under the ledger's lock and never past the capacity. Per-block temporaries too small to charge are outside.
 
 A device pool holds what CuPy's pool has reserved, free blocks included, plus what the device gave outside it (``_DeviceMeter``): live
 bytes alone would admit what the device then refuses. ``_LedgerAllocator`` makes room before every CuPy allocation, so a device cache's
@@ -18,6 +18,7 @@ import platform
 import sys
 import threading
 import weakref
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -55,7 +56,6 @@ class Lease:
     purpose: str
     evict: Callable[[], None] | None = None
     live: bool = True
-    users: int = 0
     outlives_eviction: bool = False
 
     @property
@@ -64,6 +64,14 @@ class Lease:
 
     def release(self) -> None:
         self.broker._release(self)
+
+    def resize(self, nbytes: int) -> None:
+        """Hold ``nbytes`` from here on: more as ``MemoryBroker.reserve`` grants it, or less. Not on a metered pool."""
+        with self.broker._lock:
+            if nbytes > self.nbytes:
+                self.broker._make_room(self.pool, nbytes - self.nbytes, self.purpose)
+            self.nbytes = int(nbytes)
+            self.broker._note_peak(self.pool)
 
     def release_with(self, owner: Any) -> None:
         """Release this lease once ``owner`` is freed. Its finalizer holds the lease weakly: a lease holds its ledger, and the ledger
@@ -78,17 +86,6 @@ class Lease:
             self.evict = evict
             self.outlives_eviction = True
 
-    @contextmanager
-    def in_use(self) -> Iterator["Lease"]:
-        """While inside, a cache lease is not evicted: its holder is reading what it holds."""
-        with self.broker._lock:
-            self.users += 1
-        try:
-            yield self
-        finally:
-            with self.broker._lock:
-                self.users -= 1
-
     def __enter__(self) -> "Lease":
         return self
 
@@ -100,6 +97,11 @@ def _release_held(lease: weakref.ref[Lease]) -> None:
     held = lease()
     if held is not None:
         held.release()
+
+
+class TooLittleMemory(MemoryError):
+    """The machine is too small for what was asked. Its message says what is needed, what is free and what would do. It ends the whole request and not one
+    model, so that the same request goes on from its finished models on a larger machine."""
 
 
 @dataclass
@@ -171,7 +173,7 @@ class MemoryBroker:
             return f"{pools} | leases: {leases or 'none'}"
 
     def _idle(self, pool: str) -> list[Lease]:
-        return [lease for lease in self.leases if lease.cache and not lease.users and lease.pool == pool]
+        return [lease for lease in self.leases if lease.cache and lease.pool == pool]
 
     def _fits(self, pool: str, nbytes: int) -> bool:
         bound = self.bounds.get(pool)
@@ -488,6 +490,34 @@ def current_broker() -> MemoryBroker | None:
     """The current scope's broker, None outside every scope (for code that is handed no budget: it charges the scope's
     ledger where there is one)."""
     return _CURRENT.get()
+
+
+def begin(pool: ThreadPoolExecutor, work: Callable[..., Any], *arguments: Any) -> Future[Any]:
+    """``pool.submit``, a MemoryError where the machine has no room for the stack of the thread it needs: that costs a trait its fit, as
+    an array without room does, and not the call."""
+    try:
+        return pool.submit(work, *arguments)
+    except RuntimeError as error:
+        if "start new thread" not in str(error):  # Python gives this failure no class of its own
+            raise
+        raise MemoryError(f"no room for another thread: {error}") from error
+
+
+HOST_PIECE_BYTES = 1 << 25
+DEVICE_PIECE_BYTES = 1 << 28
+"""The bytes of one piece of a sum over the records. A sum's last digits depend on where it is cut, and near a tie a search on
+its last digits: the memory that is free says how many pieces are held at once, never how large one is."""
+
+
+def piece_rows(array_module: Any, row_bytes: int, rows: int, room: int) -> int:
+    """How many of a sum's ``rows``, at ``row_bytes`` each, are one piece where ``array_module`` puts its arrays. MemoryError where
+    the ``room`` is less than the largest piece takes: a smaller one would be another sum."""
+    size = max(1, (HOST_PIECE_BYTES if array_module is np else DEVICE_PIECE_BYTES) // row_bytes)
+    needed = min(size, rows) * row_bytes
+    if needed > room:
+        whose = "this machine's" if array_module is np else "the graphics card's"
+        raise MemoryError(f"one piece of a sum over the records needs {needed / 1e6:.1f} MB of {whose} memory, and {room / 1e6:.1f} MB are left for it")
+    return size
 
 
 def grantable(array_module: Any, nbytes: int, evicting: bool = True) -> int:

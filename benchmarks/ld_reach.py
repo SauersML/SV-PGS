@@ -29,6 +29,7 @@ LEAST, MOST = 0.05, 2_500
 """The least frequency of the rarer allele, and the most variants compared in a window, drawn at random."""
 FEWEST = 500
 """A window with fewer common variants lies in a gap of the reference and is left out."""
+COPIES, RARE = 5, (0.01, 0.05)
 AUTOSOMES = (249, 242, 198, 190, 182, 171, 159, 145, 138, 134, 135, 133, 114, 107, 102, 90, 83, 80, 59, 64, 47, 51)
 """Megabases of chromosomes 1 to 22: a window's chromosome is drawn by its length."""
 SPAN = 2.35e-8 / 1.25e-8
@@ -40,6 +41,11 @@ SOURCES = {
 }
 """What both rates are multiplied by, what the mutations are multiplied by besides, to have as many common variants as people, and whether
 recombination is that of the real window instead of ``simulate.recombination_map``."""
+
+
+WIDEST_GAP = 100_000
+"""The most bases between two neighbouring points of the recombination map."""
+Measure = Callable[[np.ndarray, np.ndarray, int], np.ndarray | None]
 
 
 def place(window: int) -> tuple[int, int]:
@@ -61,6 +67,23 @@ def real_map(maps: Path, chromosome: int, start: int, length: int):
     return msprime.RateMap(position=edges - start, rate=np.maximum(np.diff(morgans), 0) / np.diff(edges))
 
 
+def stretch(maps: Path, length: int, rng: np.random.Generator):
+    """The recombination of a random stretch of the genome, drawn again where the map has a gap, as at a centromere."""
+    while True:
+        chromosome = int(rng.choice(22, p=np.array(AUTOSOMES) / sum(AUTOSOMES))) + 1
+        rates = real_map(maps, chromosome, int(rng.integers(0, AUTOSOMES[chromosome - 1] * 1_000_000 - length)), length)
+        if np.diff(rates.position).max() < WIDEST_GAP:
+            return rates
+
+
+def spectrum(position: np.ndarray, dosages: np.ndarray, _seed: int) -> np.ndarray | None:
+    """The variants in a megabase with ``COPIES`` copies of the rarer allele or more: those below each of ``RARE``, and the rest."""
+    copies = dosages.sum(axis=1, dtype=np.int64)
+    copies = np.minimum(copies, 2 * dosages.shape[1] - copies)
+    counts = np.bincount(np.digitize(copies[copies >= COPIES] / (2 * dosages.shape[1]), RARE), minlength=len(RARE) + 1) / (WINDOW / 1e6)
+    return np.append(counts, counts[0] / counts.sum()) if counts[-1] * (WINDOW / 1e6) >= FEWEST else None
+
+
 def reach(position: np.ndarray, dosages: np.ndarray, seed: int) -> np.ndarray | None:
     """The mean r2 in each class of distance, and behind it the common variants in a megabase."""
     frequency = dosages.mean(axis=1) / 2
@@ -79,7 +102,7 @@ def reach(position: np.ndarray, dosages: np.ndarray, seed: int) -> np.ndarray | 
     return np.append(np.bincount(where[inside], r2[inside], EDGES.size - 1) / np.bincount(where[inside], minlength=EDGES.size - 1), common.size / (WINDOW / 1e6))
 
 
-def real(panels: Path, people: list[str], window: int) -> np.ndarray | None:
+def real(measure: Measure, panels: Path, people: list[str], window: int) -> np.ndarray | None:
     from cyvcf2 import VCF
 
     chromosome, start = place(window)
@@ -89,18 +112,18 @@ def real(panels: Path, people: list[str], window: int) -> np.ndarray | None:
         if variant.is_snp and len(variant.ALT) == 1 and max(variant.num_hom_ref, variant.num_hom_alt) < len(people):
             position.append(variant.POS)
             dosages.append(variant.gt_types.astype(np.int8))
-    return reach(np.array(position), np.array(dosages), window) if position else None
+    return measure(np.array(position), np.array(dosages), window) if position else None
 
 
-def simulated(span: float, more: float, maps: Path | None, people: int, window: int) -> np.ndarray | None:
+def simulated(measure: Measure, span: float, more: float, maps: Path | None, people: int, window: int) -> np.ndarray | None:
     import msprime
 
     rates = recombination_map(WINDOW, np.random.default_rng([2, window])) if maps is None else real_map(maps, *place(window), WINDOW)
     rates = msprime.RateMap(position=rates.position, rate=rates.rate * span)
-    trees = msprime.sim_ancestry({GROUP: people}, demography=demography(), recombination_rate=rates, random_seed=window + 1)
+    trees = msprime.sim_ancestry({"CEU": people}, demography=demography(), recombination_rate=rates, random_seed=window + 1)
     trees = msprime.sim_mutations(trees, rate=1.25e-8 * span * more, model=msprime.BinaryMutationModel(), random_seed=window + 1)
     copies = trees.genotype_matrix()
-    return reach(trees.sites_position, copies[:, 0::2] + copies[:, 1::2], window)
+    return measure(trees.sites_position, copies[:, 0::2] + copies[:, 1::2], window)
 
 
 def main() -> None:
@@ -110,14 +133,18 @@ def main() -> None:
     parser.add_argument("--maps", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--windows", type=int, default=100)
+    parser.add_argument("--rare", action="store_true", help="count rare and common variants in all Europeans of the panel instead of measuring LD in one group")
     parser.add_argument("--workers", type=int, default=8)
     arguments = parser.parse_args()
     with open(arguments.people) as handle:
         rows = list(csv.DictReader(handle, delimiter=" "))
-    unrelated = [row["SampleID"] for row in rows if row["Population"] == GROUP and row["FatherID"] == row["MotherID"] == "0"]
-    sources: dict[str, Callable[[int], np.ndarray | None]] = {f"{len(unrelated)} real people": partial(real, arguments.panels, unrelated)}
-    sources |= {name: partial(simulated, span, more, arguments.maps if real_maps else None, len(unrelated)) for name, (span, more, real_maps) in SOURCES.items()}
+    unrelated = [row["SampleID"] for row in rows if row["Superpopulation" if arguments.rare else "Population"] == ("EUR" if arguments.rare else GROUP) and row["FatherID"] == row["MotherID"] == "0"]
+    measure = spectrum if arguments.rare else reach
+    sources: dict[str, Callable[[int], np.ndarray | None]] = {f"{len(unrelated)} real people": partial(real, measure, arguments.panels, unrelated)}
+    sources |= {name: partial(simulated, measure, span, more, arguments.maps if real_maps else None, len(unrelated)) for name, (span, more, real_maps) in SOURCES.items()}
     labels = [*(f"r2, {low // 1000} to {high // 1000} kb" for low, high in zip(EDGES, EDGES[1:])), "common variants a megabase"]
+    if arguments.rare:
+        labels = [f"variants a megabase, {COPIES} copies to 1%", "variants a megabase, 1% to 5%", "variants a megabase, 5% and more", "share below 1%"]
     with ProcessPoolExecutor(arguments.workers) as pool, open(arguments.out, "w") as out:
         print("source", "windows", "measure", "mean", "se", sep="\t", file=out)
         windows: list[int] = list(range(arguments.windows))

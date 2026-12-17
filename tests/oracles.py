@@ -7,15 +7,16 @@ Test infrastructure, kept out of the package: a route that agrees with one of th
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
+from all_of_us.phenotype_measurement import LevelPosterior, OccasionModelFit, Occasions, _averaged, _Model, _State
 from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.draw_laws import ProductMixtureDraws
-from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, sequential_map_reduce
-from sv_pgs.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
+from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds
 from sv_pgs.scale_mixture_ep import (
     AnnotationGroup,
     Cavity,
@@ -72,22 +73,21 @@ def reassociation_bound(block_images: Sequence[Any], array_module: Any) -> Any:
     return 2.0 * gamma * magnitude
 
 
-def fit_at_exponent(occasions: Occasions, exponent: float, working_bytes: int) -> OccasionModelFit:
+def fit_at_exponent(occasions: Occasions, exponent: float) -> OccasionModelFit:
     """The per-occasion model's fit at one Box-Cox exponent (``fit_occasion_model`` without the exponent search)."""
-    model = _Model(occasions, exponent, working_bytes)
-    return _result(model, *model.fit(model.start()))
+    model = _Model(occasions, exponent)
+    return _averaged(model, *model.fit(model.start()))
 
 
 def level_posterior_at(
     occasions: Occasions, exponent: float, fixed_effects: NDArray[np.float64], level_variance: float, prior: ScaleMixturePrior,
-    hyperparameters: MixtureHyperparameters, working_bytes: int,
-) -> OccasionModelFit:
+    hyperparameters: MixtureHyperparameters,
+) -> LevelPosterior:
     """Every person's exact level posterior at given model parameters, learning nothing: the levels of people
     outside the fit, and the exactness checks. ``prior`` supplies the lattice of ``hyperparameters``."""
-    model = _Model(occasions, exponent, working_bytes)
-    state = _State(np.asarray(fixed_effects, dtype=np.float64), float(level_variance), prior, hyperparameters)
-    expectation = model.expectation(state, False, None)
-    return _result(model, state, expectation, model.log_likelihood(expectation))
+    state = _State(np.asarray(fixed_effects, dtype=np.float64), 0.0, prior, hyperparameters)
+    state = replace(state, log_ratio=float(np.log(level_variance / state.level_variance)))
+    return _Model(occasions, exponent).expectation(state, False, None)
 
 
 INDEPENDENT_EFFECTS = CurvatureCorrection()
@@ -261,6 +261,7 @@ class DenseDualTile:
     def __init__(self, values: Any, array_module: Any) -> None:
         self.values = values
         self.array_module = array_module
+        self.means = array_module.zeros(values.shape[1])
 
     def sample_operand(self, left: Any, relative_error: float) -> Any:
         return rounded_operand(left, relative_error, self.array_module)
@@ -296,9 +297,6 @@ class DenseDualSource(DualTileSource):
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         for start, stop in self.block_bounds:
             yield start, stop, DenseDualTile(self.genotypes[:, start:stop], self.array_module)
-
-    def map_reduce(self, work: Callable[..., None], shared: dict, rows: dict, image_shape: tuple[int, ...]) -> Any:
-        return sequential_map_reduce(self, work, shared, rows, image_shape)
 
 
 def mean_from_dual(source: DualTileSource, models: DualModels, prior_mean: Any, duals: Any, count: PassCount) -> Any:

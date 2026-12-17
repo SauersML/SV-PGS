@@ -57,7 +57,8 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
         else:
             values[field.name] = generator.uniform(size=model_count)
     values.update(outer_criterion_met=np.arange(model_count) != 1, unresolved=np.zeros(model_count, dtype=np.int64),
-                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool))
+                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool),
+                  untried_weights=np.array(["length"] * model_count))
     return FitCertificate(**values)
 
 
@@ -108,7 +109,7 @@ class _StubDriver:
                     posterior_draws=normal_law(coefficients, np.full(store.n_variants, np.abs(coefficients).mean()), _DRAWS),
                     alpha=alpha,
                     covariate_draws=np.repeat(alpha[:, None], _DRAWS, axis=1),
-                    covariate_covariance=np.zeros((alpha.size, alpha.size)),
+                    covariate_spread=np.zeros((alpha.size, alpha.size)),
                     trait_type=trait_type,
                     predictive_intercept_shift=float(generator.normal()) if trait_type == TraitType.BINARY else 0.0,
                 )

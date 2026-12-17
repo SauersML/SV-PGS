@@ -30,6 +30,8 @@ dependencies = [
     "threadpoolctl>=3.1",
     # CPU inference kernels; required even without the GPU extra.
     "numba>=0.60",
+    # Numba's compiler, which says what the processor can do. Numba chooses its version.
+    "llvmlite",
     # Persist runs across Batch jobs through the workspace bucket.
     "google-cloud-storage>=2.18",
 ]
@@ -54,10 +56,14 @@ all-of-us = "all_of_us.cli:main"
 [tool.setuptools.packages.find]
 include = ["sv_pgs*", "all_of_us*", "benchmarks*"]
 
+[tool.setuptools.package-data]
+sv_pgs = ["cuda/*.cu", "cuda/*.h"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
     "slow: takes over a minute; CI leaves it out (-m 'not slow') and the full run before landing takes it",
+    "cuda(count): needs a graphics card, or count of them; pytest -m cuda runs all of these",
 ]
 
 [dependency-groups]
@@ -70,4 +76,6 @@ dev = [
     # on synthetic OMOP tables: sqlglot transpiles it to DuckDB.
     "duckdb>=1.1",
     "sqlglot>=30",
+    # NVIDIA's compiler, without a card or CuPy: tests/test_kernels_compile.py.
+    "nvidia-cuda-nvrtc-cu12; sys_platform == 'linux'",
 ]

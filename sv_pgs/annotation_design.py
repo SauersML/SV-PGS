@@ -4,7 +4,9 @@ Record j's raw-unit log prior variance has the term d_j' theta, d_j its row of t
 the level). A group's penalty has a weight that empirical Bayes learns with the rest.
 
 - A continuous annotation is a cubic spline f with knots at the quartiles of its distinct values, penalized by the integral of
-  f''(x)^2 (Wand and Ormerod 2008): one linear column, which the penalty leaves free, and one per direction it acts on.
+  f''(x)^2 (Wand and Ormerod 2008): one linear column, which that penalty doesn't see, and one per direction it acts on. The linear
+  column has a ridge penalty with a weight of its own, which starts at infinity as every weight does. Until the search opens it, the
+  annotation has no effect at all: with allele frequency, the variance per allele is the same at every frequency.
 - A factor (coded by a legend, or with no other values than 0 and 1) has one exchangeable level per distinct value.
 - A missing value is a state of its own: one more column, or one more level.
 
@@ -27,6 +29,7 @@ _EPSILON = float(np.finfo(np.float64).eps)
 # A cubic spline: f'' continuous and piecewise linear, the lowest degree whose roughness integral f''^2 is finite and
 # whose penalty null space is exactly the linear functions.
 _SPLINE_DEGREE = 3
+_INTERIOR_KNOTS = (0.25, 0.5, 0.75)
 
 LOG_SCALE_ANNOTATIONS = ("sv_length",)
 """Annotations that enter on their log scale: lengths reach from 1 bp to megabases, and a smooth of the raw length would be
@@ -79,7 +82,7 @@ def spline_basis(standardized: F64Array) -> tuple[F64Array, F64Array, F64Array]:
     roughness penalty S_ik = integral of B_i''(x) B_k''(x) dx. The interior knots are quartiles of the distinct values:
     of the rows' lengths nearly all are 1, and so would be their quartiles."""
     distinct = np.unique(standardized)
-    interior = np.quantile(distinct, [0.25, 0.5, 0.75])
+    interior = np.quantile(distinct, _INTERIOR_KNOTS)
     knots = np.concatenate([np.full(_SPLINE_DEGREE + 1, distinct[0]), interior, np.full(_SPLINE_DEGREE + 1, distinct[-1])])
     basis = BSpline.design_matrix(standardized, knots, _SPLINE_DEGREE).toarray()
     # B'' is linear between knots, so the two-point Gauss rule on each interval integrates the products exactly.
@@ -149,6 +152,14 @@ def _on_its_scale(name: str, values: np.ndarray) -> np.ndarray:
     if np.any(lengths[observed] <= 0.0):
         raise ValueError(f"annotation {name!r} is a length, so every observed value must be positive")
     return np.where(observed, np.log(np.where(observed, lengths, 1.0)), np.nan)
+
+
+def most_columns(annotations: Mapping[str, np.ndarray], annotation_legends: Mapping[str, Sequence[str]], exclude: Sequence[str] = ()) -> int:
+    """The most columns that ``annotation_design`` can make of these annotations and the frequency function: a contrast for each level of a factor but
+    one, the missing values a level of their own, or a line, a spline's rough directions and the missing values."""
+    # The spline has a function more than its knots and its degree, and two of them are lines.
+    smooth = 1 + (len(_INTERIOR_KNOTS) + _SPLINE_DEGREE - 1) + 1
+    return smooth + sum(len(annotation_legends[name]) if name in annotation_legends else smooth for name in annotations if name not in exclude)
 
 
 def annotation_design(

@@ -53,6 +53,7 @@ SIZES = {
     "large": Size(training=40_000, test=5_000, records=300_000, chromosomes=10, megabases=20.0, causal=2_000, heritability=0.5),
     # speed.py: 100,000 people take 40 GB of memory and 10 minutes to simulate; 2,000 people have the same records a megabase.
     "2k": Size(training=2_000, test=500, records=4_000, chromosomes=1, megabases=1.4, causal=40, heritability=0.05),
+    "5k": Size(training=5_000, test=2_000, records=20_000, chromosomes=1, megabases=7.0, causal=200, heritability=0.05, early_migration=False),  # results/forty_cases
     "100k": Size(training=100_000, test=10_000, records=100_000, chromosomes=1, megabases=35.0, causal=1_000, heritability=0.05, early_migration=False),
     # Its still stretch has about 17,000 records in LD, more than two blocks of 8,192.
     "linked": Size(training=30_000, test=10_000, records=100_000, chromosomes=1, megabases=35.0, causal=1_000, heritability=0.05, still_megabases=6.0),
@@ -179,6 +180,8 @@ def causal_effects(kind: np.ndarray, in_exon: np.ndarray, frequency: np.ndarray,
 
 
 def liability(genetic: np.ndarray, age: np.ndarray, sex: np.ndarray, heritability: float, rng: np.random.Generator) -> np.ndarray:
+    if not 0 <= heritability <= 1:
+        raise ValueError(f"a heritability lies between 0 and 1, not at {heritability:g}")
     return genetic + 0.2 * age + 0.2 * (sex - 0.5) + np.sqrt(1 - heritability) * rng.normal(size=genetic.size)
 
 

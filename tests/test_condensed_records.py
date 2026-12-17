@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs import scale_mixture_ep as engine
+from sv_pgs import memory_broker, scale_mixture_ep as engine
 from sv_pgs.condensed_records import condense
 from tests.oracles import INDEPENDENT_EFFECTS
 from tests.test_scale_mixture_ep import _WORKING_BYTES, _hyperparameters, _problem
@@ -88,16 +88,17 @@ def _plain_problem(count=20000):
     return prior, cavity, _hyperparameters(prior, 62, log_smoothing=1.0)
 
 
-def test_the_objective_over_condensed_records_is_the_pass_over_every_record():
+def test_the_objective_over_condensed_records_is_the_pass_over_every_record(monkeypatch):
     prior, cavity, hyperparameters = _plain_problem()
     x = hyperparameters.coefficients
     records, _cavity, weights = engine._condensed(prior, x, cavity)
     assert weights.shape[0] < prior.variant_count / 2 and records.variant_count == weights.shape[0]
-    direct = engine._host_objective(prior, x, cavity, _WORKING_BYTES, True)
-    for working_bytes in (_WORKING_BYTES, 1 << 14):
-        few = engine._data_objective(prior, x, cavity, working_bytes)
+    direct = engine._host_objective(prior, x, cavity, True)
+    for piece in (1 << 25, 1 << 14):
+        monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
+        few = engine._data_objective(prior, x, cavity, _WORKING_BYTES)
         assert abs(few.value - direct.value) <= few.rounding + direct.rounding
-        assert abs(engine._data_value(prior, x, cavity, working_bytes) - direct.value) <= few.rounding + direct.rounding
+        assert abs(engine._data_value(prior, x, cavity, _WORKING_BYTES) - direct.value) <= few.rounding + direct.rounding
         np.testing.assert_allclose(few.gradient, direct.gradient, rtol=0.0, atol=1e-11 * np.max(np.abs(np.diag(direct.hessian))))
         np.testing.assert_allclose(few.hessian, direct.hessian, rtol=0.0, atol=1e-11 * np.max(np.abs(direct.hessian)))
     gradient_alone = engine._data_objective(prior, x, cavity, _WORKING_BYTES, hessian_too=False)
@@ -113,25 +114,26 @@ def test_the_curvature_trace_gradient_over_condensed_records_is_the_sum_over_eve
     step = 1e-5
 
     def trace_at(point):
-        return -float(np.sum(weight * (mapping.T @ engine._host_objective(prior, point, cavity, _WORKING_BYTES, True).hessian @ mapping)))
+        return -float(np.sum(weight * (mapping.T @ engine._host_objective(prior, point, cavity, True).hessian @ mapping)))
 
     numerical = np.array([(trace_at(x + step * unit) - trace_at(x - step * unit)) / (2.0 * step) for unit in np.eye(x.shape[0])])
     analytic = engine._curvature_trace_gradient(prior, x, cavity, weight, _WORKING_BYTES)
     np.testing.assert_allclose(analytic, numerical, rtol=1e-6, atol=1e-6 * np.max(np.abs(numerical)))
 
 
-def test_the_lines_over_condensed_records_are_the_passes_over_every_record():
+def test_the_lines_over_condensed_records_are_the_passes_over_every_record(monkeypatch):
     # Also far out, where a density of few nodes leaves most records' sums below the normal range.
     prior, cavity, hyperparameters = _plain_problem()
     x, log_smoothing = hyperparameters.coefficients, hyperparameters.log_smoothing
     directions = np.random.default_rng(64).standard_normal((prior.coefficient_size, 3))
     requests = {0: np.linspace(-3.0, 3.0, 40), 1: np.array([0.0, 30.0]), 2: np.array([-300.0, 0.5, 300.0])}
-    for working_bytes in (_WORKING_BYTES, 1 << 14):
-        got = engine._lines(prior, log_smoothing, x, directions, cavity, working_bytes)(requests)
+    for piece in (1 << 25, 1 << 14):
+        monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
+        got = engine._lines(prior, log_smoothing, x, directions, cavity, _WORKING_BYTES)(requests)
         for column, steps in requests.items():
             for value, t in zip(got[column], steps):
                 point = x + t * directions[:, column]
-                direct = engine._host_objective(prior, point, cavity, _WORKING_BYTES, False)
+                direct = engine._host_objective(prior, point, cavity, False)
                 penalty = engine._penalty_value(prior, log_smoothing, point)[0]
                 assert abs(value - (direct.value - penalty)) <= 1e-12 * (direct.magnitude + abs(penalty)) + direct.rounding
 
@@ -141,3 +143,31 @@ def test_a_hyper_step_of_many_records_is_certified():
     assert engine._condensed(prior, hyperparameters.coefficients, cavity)[2].shape[0] < prior.variant_count
     step = engine.hyper_step(prior, hyperparameters, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1.0 / 128.0)
     assert step is not None and np.isfinite(step.evidence)
+
+
+class _NoDevice:
+    """An array module none of whose functions may be called."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"the condensed records went to the device, to its {name}")
+
+
+def test_the_condensed_records_stay_on_the_host_in_a_fit_on_a_device():
+    # Their weights are the host's: rows formed on the device ended every device fit without annotations with a TypeError.
+    prior, cavity, hyperparameters = _plain_problem()
+    x = hyperparameters.coefficients
+    directions = np.random.default_rng(64).standard_normal((x.shape[0], 2))
+
+    def passes():
+        objective = engine._data_objective(prior, x, cavity, _WORKING_BYTES)
+        lines = engine._lines(prior, hyperparameters.log_smoothing, x, directions, cavity, _WORKING_BYTES)({0: np.array([-0.5, 1.0]), 1: np.array([0.3])})
+        return [
+            engine._data_value(prior, x, cavity, _WORKING_BYTES), objective.value, objective.gradient, objective.hessian,
+            engine._curvature_trace_gradient(prior, x, cavity, np.eye(x.shape[0]), _WORKING_BYTES), lines[0], lines[1],
+        ]
+
+    expected = passes()
+    with engine.device_scope(_NoDevice()):
+        found = passes()
+    for value, wanted in zip(found, expected, strict=True):
+        np.testing.assert_array_equal(value, wanted)

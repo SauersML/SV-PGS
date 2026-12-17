@@ -3,7 +3,7 @@
     uv run python benchmarks/harmless.py OUT --draws 0 10 --at-once 8
 
 Each draw of ``correctness.py`` goes through the public fit once as it is and once after every change; the scores of 500 other people are
-compared. All fits take the samples route, except in ``route``. ``CHANGES`` says what each change may do:
+compared. ``CHANGES`` says what each change may do:
 
 ``rounding``  The numbers of the fit are the same: no score may move by more than 1e-4 of the scores' spread.
 ``bounded``   The fit may end at another state it certifies. A fit stops within 1 / (2 K) nats of its optimum, K = 64 draws; two of them are
@@ -24,7 +24,6 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 
@@ -45,7 +44,6 @@ class Given:
     position: np.ndarray
     covariates: np.ndarray  # without the intercept
     traits: np.ndarray  # people x models; the first is compared
-    route: str = "samples"
     threads: int = 2
     seed: int = 0
     reloaded: bool = False
@@ -128,7 +126,6 @@ CHANGES: dict[str, tuple[str, Callable[[Given, np.random.Generator], Given]]] = 
     "records that don't vary": ("rounding", _inserted(lambda record, _rng: np.ones_like(record))),
     "records in another order": ("bounded", _mirrored),
     "another seed": ("bounded", lambda given, _rng: dataclasses.replace(given, seed=1)),
-    "the band's route": ("bounded", lambda given, _rng: dataclasses.replace(given, route="band")),
     "beside a trait of noise": ("bounded", _beside),
     "twice in a group": ("bounded", lambda given, _rng: dataclasses.replace(given, traits=np.column_stack([given.traits, given.traits]))),
     "exact copies of records": ("bounded", _inserted(lambda record, _rng: record)),
@@ -139,16 +136,19 @@ CHANGES: dict[str, tuple[str, Callable[[Given, np.random.Generator], Given]]] = 
 }
 
 
+def as_drawn(draw: correctness.Draw) -> Given:
+    position = 1 + 2000 * np.arange(draw.is_sv.size, dtype=np.int64)
+    return Given(dosage=draw.dosage, is_sv=draw.is_sv, position=position, covariates=draw.covariates[:, 1:], traits=draw.trait[:, None])
+
+
 def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
     """The other people's scores and their posterior standard deviations by the public fit, and what the fit says of itself."""
-    from sv_pgs import stage2_wiring
     from sv_pgs.artifact import load_model, save_model
     from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.config import TraitType, VariantClass
     from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, VariantTable, code_sums, write_dosage_store
     from sv_pgs.fit_model import FitRequest, fit
 
-    costs = {"samples": (0.0, np.inf), "band": (np.inf, 0.0)}[given.route]
     trained, (records, people) = correctness.TRAINED, given.dosage.shape
     codes = np.rint(given.dosage[:, :trained] * CODES_PER_DOSAGE).astype(np.uint8)
     names, sums = [f"v{record}".encode() for record in range(records)], code_sums(codes)
@@ -165,7 +165,7 @@ def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
         folder = Path(directory)
         write_dosage_store(folder / "store", trained, table, iter([codes]), codec="raw")
         (folder / "fit").mkdir()
-        with DosageStore.open(folder / "store") as store, patch.object(stage2_wiring, "pass_costs", lambda *_arguments: costs):
+        with DosageStore.open(folder / "store") as store:
             model = fit(FitRequest(
                 store=store, store_columns=np.arange(trained), covariates=given.covariates[:trained], covariate_names=tuple(f"covariate{column}" for column in range(columns)),
                 covariate_columns=np.ones((models, columns), dtype=bool), targets=given.traits[:trained], training=np.ones((trained, models), dtype=bool),
@@ -181,15 +181,15 @@ def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
             effects, draws = np.asarray(scoring.coefficients), scoring.posterior_draws.tile(0, scoring.coefficients.size)
             score = standardized.T @ effects
             spread = np.sqrt(np.square(standardized.T @ (draws - effects[:, None])).mean(axis=1))
-    said = {"converged": bool(model.certificate["outer_criterion_met"][0]), "open_gain": float(model.certificate["remaining_gain"][0])}
+    # ``prior_settled``: the search ended by its own criterion. ``outer_criterion_met`` also asks that it tried every penalty weight.
+    said = {"converged": bool(model.certificate["prior_settled"][0]), "open_gain": float(model.certificate["remaining_gain"][0])}
     return given.back * (score - score.mean()), abs(given.back) * spread, said
 
 
 def one(out: Path, setting: str, seed: int) -> None:
     """A draw's fits in this process, each change against the fit as it is."""
     draw = correctness.drawn(correctness.SETTINGS[setting], seed)
-    position = 1 + 2000 * np.arange(draw.is_sv.size, dtype=np.int64)
-    given = Given(dosage=draw.dosage, is_sv=draw.is_sv, position=position, covariates=draw.covariates[:, 1:], traits=draw.trait[:, None])
+    given = as_drawn(draw)
     true = draw.effects @ draw.dosage[:, correctness.TRAINED :]
     base, deviation, said = scored(given)
     rows = []

@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.cohort import (
+from all_of_us.cohort import (
     DUPLICATE_KINSHIP,
     SECOND_DEGREE_KINSHIP,
     AncestryPcs,
@@ -18,8 +18,9 @@ from sv_pgs.cohort import (
     kinship_folds,
     resolve_cohort_rows,
 )
+from all_of_us.sample_crosswalk import SampleCrosswalk
+from all_of_us.samples import _save_groups
 from sv_pgs.dosage_store import HalfSamples
-from sv_pgs.sample_crosswalk import SampleCrosswalk
 from sv_pgs.sample_ids import ResearchId, SequencingId
 
 
@@ -38,7 +39,7 @@ def test_ancestry_pcs_keep_every_component_and_follow_the_requested_order(tmp_pa
     np.testing.assert_array_equal(
         ancestry.for_samples([ResearchId("R2"), ResearchId("R1")]), [[0.4, 0.5, -0.6], [0.1, -0.2, 0.3]]
     )
-    with pytest.raises(ValueError, match="1 samples have no genetic PCs"):
+    with pytest.raises(ValueError, match=r"^1-20 \(suppressed\) samples have no genetic PCs"):
         ancestry.for_samples([ResearchId("R1"), ResearchId("R3")])
     with pytest.raises(TypeError, match="keyed by ResearchId"):
         ancestry.for_samples([SequencingId("R1")])
@@ -286,7 +287,7 @@ def test_a_duplicate_genome_across_halves_keeps_the_truth_row_but_twins_within_a
     [
         ([_long_read("R1"), _long_read("R1")], {}, [], "truth halves list a research ID more than once"),
         ([_imputed("D2"), _imputed("D2")], {"D2": "R2"}, [], "two imputed halves list the same sequencing sample"),
-        ([_imputed("D2", "D3")], {"D2": "R2"}, [], "1 store samples have no crosswalk row"),
+        ([_imputed("D2", "D3")], {"D2": "R2"}, [], r"^1-20 \(suppressed\) store samples have no crosswalk row"),
         ([_imputed("D2"), _long_read("R1")], {"D2": "R2", "D9": "R9"}, [("D9", "R1")], "no store half lists"),
     ],
 )
@@ -297,17 +298,25 @@ def test_repeats_and_unmapped_samples_are_errors(halves, crosswalk, pairs, messa
 
 
 def test_replaced_row_counts_of_one_to_twenty_are_suppressed_in_the_log(caplog: pytest.LogCaptureFixture) -> None:
-    def resolve(overlap: int) -> None:
-        crosswalk = _crosswalk({f"D{index}": f"R{index}" for index in range(overlap)})
-        resolve_cohort_rows([_imputed(*crosswalk.sequencing_ids), _long_read(*crosswalk.research_ids)], crosswalk, [])
+    def resolve(shared: int, genomes: int) -> str:
+        """``shared`` people in both halves by their ID, and ``genomes`` in both under two IDs."""
+        same, twins = ([f"{letter}{index}" for index in range(count)] for letter, count in (("D", shared), ("G", genomes)))
+        crosswalk = _crosswalk({name: f"R{name}" for name in [*same, *twins]})
+        pairs = [(ResearchId(f"T{name}"), SequencingId(name), 0.5) for name in twins]
+        caplog.clear()
+        with caplog.at_level("INFO", logger="all_of_us.cohort"):
+            resolve_cohort_rows([_imputed(*same, *twins), _long_read(*(f"R{name}" for name in same), *(f"T{name}" for name in twins))], crosswalk, pairs)
+        return caplog.records[0].getMessage().partition("replaced by a truth row: ")[2]
 
-    with caplog.at_level("INFO", logger="sv_pgs.cohort"):
-        resolve(3)
-        resolve(25)
+    assert resolve(3, 4) == "1-20 (suppressed) sharing a research ID, 1-20 (suppressed) duplicating a truth genome"
+    assert resolve(25, 30) == "25 sharing a research ID, 30 duplicating a truth genome"
 
-    first, second = (record.getMessage() for record in caplog.records)
-    assert "1-20 (suppressed) sharing a research ID" in first and "3" not in first
-    assert "25 sharing a research ID" in second
+
+@pytest.mark.parametrize("count,shown", [(3, r"1-20 \(suppressed\)"), (25, "25")])
+def test_the_number_of_samples_without_a_predicted_ancestry_is_shown_from_21_on(tmp_path: Path, count: int, shown: str) -> None:
+    names = [f"D{index}" for index in range(count)]
+    with pytest.raises(ValueError, match=f"^{shown} store samples have no predicted ancestry"):
+        _save_groups(tmp_path, [_imputed(*names)], _crosswalk({name: f"R{name}" for name in names}), {})
 
 
 def test_relatives_across_the_two_halves_share_a_fold() -> None:

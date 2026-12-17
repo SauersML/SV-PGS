@@ -16,6 +16,23 @@ person decides whether to stage, submit or follow anything, never an agent.**
 | `run_step.sh` | the task that a job runs |
 | `runtime_pack.py`, `sample_resources.py` | used by the task: a built environment for later jobs, and a line of the machine's use each minute |
 
+## Only the steps before the fit
+
+    RUN_ID=<run> BUDGET_SLOT=prepare THROUGH=direct_sv python3 launcher/workspace/submit.py store
+
+with a machine, its disk and its hours from the settings that `submit.py` lists, after `stage.sh` has staged the run. It needs no GPU.
+With `BASE_RUN` it takes the steps that another run has finished, such as its store. A later commit makes none of these steps again
+because its fit has changed, so they can be run before the commit for the fits is chosen. A round then names this run as its traits' `base_run`.
+
+Some settings have to be right before these steps start. None of them makes a finished store again.
+
+| A later change of | makes again, before the fit |
+| --- | --- |
+| `disease_likelihood`, `annotated_prior`, `fit_memory_gb`, `fit_minimum_minor_allele_frequency`, `fit_minimum_r2` | nothing |
+| `calibration_fraction`, `cross_fit` | `cohort`, `measurement`, `direct_sv` |
+| `fold_count`, `seed` | `samples`, `cohort`, `measurement`, `direct_sv` |
+| `diseases`, `traits` | `phenotypes`, `cohort`, `measurement`, `direct_sv` |
+
 ## A round
 
     python3 launcher/workspace/round.py ROUND.json [--offline]
@@ -39,7 +56,7 @@ and a check marked FAIL stops it before it does. `--offline` does not read the b
 | `provisioning_model`, `max_retries` | `SPOT` or `STANDARD`; how often Batch starts a job again whose VM went away | `SPOT`; 1 on Spot, else 0 |
 | `max_run_hours` | the cap of each attempt | 8 |
 | `max_resubmissions` | how many more jobs `--follow` may submit for a planned one | 4 |
-| `through` | the last step, `report` or `export` | `report` |
+| `through` | the last step, `report` or `export`: a round fits | `report` |
 | `config` | run config keys for every run, only those that no step before the fit reads (`CONFIG_OVERRIDES`) | none |
 | `run_prefix` | the start of the runs' names | `aou-<round>` |
 | `env_from` | the run whose environment is copied; its `uv.lock` and `pyproject.toml` must be the commit's | the first trait's base run |
@@ -52,6 +69,9 @@ checks its copy against them before it runs anything.
 **Base runs.** A job takes the steps before the fit from the base run's mirror, where they were made by the commit's versions
 and from the same inputs. Nothing is copied, so a base has to be kept as long as the runs that name it. A finished step that a run
 makes again, from other inputs or in a new version, stays in its mirror as `<step>.superseded-<key>` until a person deletes it.
+A store whose runs log that its missing calls were filled by the older rule stays in use; only with about 1,000 called people and
+nobody else is it worth converting again, because a fifth to a third of its missing calls would then get another value, the
+furthest by a whole copy.
 
 **What a newer commit does with a run that has begun.** `submit.py` shows it step by step before it starts a job, and `round.py` in its
 plan.

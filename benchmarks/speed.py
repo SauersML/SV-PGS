@@ -7,8 +7,8 @@
 
 ``fit`` simulates the cohort in WORK unless it is there, checks that it is the one the table's fits had, fits its quantitative
 trait and prints the fit's row, also where the time limit ended it. ``--traits`` fits so many others together instead, with
-``--cases`` diseases that this share of the people has. The fit runs over the summary band with LD blocks at most
-CAP records wide; left to itself it chooses both by the machine's free memory and disk. ``row`` reads the same columns from the
+``--cases`` diseases that this share of the people has. A commit whose fit would choose its route
+and its LD blocks by the machine's clock, memory and disk runs over the summary band, with blocks at most CAP records wide. ``row`` reads the same columns from the
 log of any fit. An unknown value is empty.
 """
 from __future__ import annotations
@@ -144,7 +144,7 @@ def tables(folder: Path) -> dict[str, str]:
     for row in read_table(folder / "fits.tsv", COLUMNS):
         rounds = [int(seconds) for seconds in row["round_seconds"].split(",") if seconds]
         after = {f"after_round_{count}": str(sum(rounds[:count])) if len(rounds) >= count else "" for count in (1, 5)}
-        shares = {f"{part}_share": f"{int(row[f'seconds_{part}']) / sum(rounds):.2f}" if row[f"seconds_{part}"] else "" for part in ("curvature", "means", "rest")}
+        shares = {f"{part}_share": f"{int(row[f'seconds_{part}']) / sum(rounds):.2f}" if rounds and row[f"seconds_{part}"] else "" for part in ("curvature", "means", "rest")}
         made.append({**row, **after, **shares, "after_the_last": str(sum(rounds)) if rounds else ""})
     return {"summary.tsv": table_text(SUMMARY, made)}
 
@@ -161,7 +161,7 @@ def main() -> None:
     fitting.add_argument("--traits", type=int, help="fit so many other traits together, each with causal records of its own")
     fitting.add_argument("--cases", type=float, help="make them diseases that this share of the people has")
     fitting.add_argument("--orders", type=int, help="the orders the search for other solutions tries, 64 unless given")
-    fitting.add_argument("--cap", type=int, default=CAP, help="the widest LD block, in records")
+    fitting.add_argument("--cap", type=int, default=CAP, help="the widest LD block, in records, for commits that choose it by memory")
     commands.add_parser("row").add_argument("log", type=Path)
     given = parser.parse_args()
     if given.command == "fit" and given.cases is not None and given.traits is None:

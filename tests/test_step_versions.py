@@ -11,7 +11,7 @@ from all_of_us import direct_sv, pipeline, samples, store as store_step
 from all_of_us.config import WorkspaceConfig
 from all_of_us.pipeline import _STEPS, run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES, STEP_VERSIONS, step_key, step_versions
-from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
+from tests.workspace import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
 
 TRUTH: dict[str, object] = {"truth_calls": "/truth/{chromosome}.vcf.gz"}
 """What a config changes to have truth calls."""
@@ -121,6 +121,29 @@ def test_a_finished_step_counts_under_the_key_in_its_record(fitting) -> None:  #
     first = _finish(config, client)
     (config.run_directory / "store" / KEY_FILE).write_text("of other code")
     assert _finish(config, client) == first and _set_aside(config) == set()
+
+
+def test_a_store_filled_by_the_older_rule_is_kept_and_the_run_says_so(fitting, caplog: pytest.LogCaptureFixture) -> None:  # noqa: F811
+    """A store that older code finished, whose record names no rule, and one that it only began."""
+    synthetic, client = fitting
+    config = WorkspaceConfig.from_mapping(synthetic.raw)
+    store = config.run_directory / "store"
+    line = "missing calls were filled by the older rule"
+    with caplog.at_level("INFO", logger="all_of_us.pipeline"):
+        first = _finish(config, client)
+        assert line not in caplog.text
+        record = json.loads(first["store"])
+        assert record["summary"].pop("no_call_fill") == [store_step.NO_CALL_FILL]
+        (store / COMPLETE_FILE).write_text(json.dumps(record))
+        assert _finish(config, client) == {**first, "store": json.dumps(record).encode()} and caplog.text.count(line) == 1
+
+        (store / COMPLETE_FILE).unlink()
+        facts = json.loads((store / "chromosomes/chr21.json").read_text())
+        del facts["no_call_fill"]
+        (store / "chromosomes/chr21.json").write_text(json.dumps(facts))
+        finished = _finish(config, client)
+        assert {**finished, "store": first["store"]} == first and caplog.text.count(line) == 2
+    assert "its ancestry group's own mean" in json.loads(finished["store"])["summary"]["no_call_fill"] and _set_aside(config) == set()
 
 
 def test_a_store_whose_record_names_no_version_stops_the_run_and_stays(fitting) -> None:  # noqa: F811

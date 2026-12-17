@@ -24,7 +24,6 @@ import contextlib
 import csv
 import dataclasses
 import gzip
-import io
 import json
 import os
 import re
@@ -33,7 +32,7 @@ import sys
 import tempfile
 import time
 import traceback
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
@@ -346,18 +345,22 @@ def true_relation(weights: np.ndarray, group: np.ndarray, variances: np.ndarray)
     """The package with this prior given and nothing learned (``prior_study.arms``' arm ``oracle``)."""
     from benchmarks.prior_study.arms import arm_prior
 
-    top = np.log(variances[-1])
-    nodes = top - SPACING * np.arange(BELOW, -1, -1)
+    with arm_prior("oracle", as_truth(weights, group, variances), np.ones(group.size)):
+        yield
+
+
+def as_truth(weights: np.ndarray, group: np.ndarray, variances: np.ndarray) -> dict[str, np.ndarray]:
+    """A relation as the prior that ``prior_study`` writes beside a trait: ``weights`` [groups, 1 + variances] over evenly spaced log variances."""
+    nodes = np.log(variances[-1]) - SPACING * np.arange(BELOW, -1, -1)
     lattice = np.zeros((weights.shape[0], nodes.size))
     lattice[:, 0], lattice[:, nodes.size - NODES :] = weights[:, 0], weights[:, 1:]
-    truth = {"nodes": nodes, "weights": lattice, "class_index": group, "log_scale": np.zeros(group.size)}
-    with arm_prior("oracle", truth, np.ones(group.size), 1):
-        yield
+    return {"nodes": nodes, "weights": lattice, "class_index": group, "log_scale": np.zeros(group.size)}
 
 
 def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None) -> dict[str, object]:
     """One fit of the package. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``."""
-    from all_of_us.effects import prior_moments, variant_effects
+    from all_of_us.effects import variant_effects
+    from benchmarks.prior_study.arms import law_variance
     from sv_pgs.artifact import predict, save_model
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
@@ -374,9 +377,10 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     if given is not None:
         records |= {"record": np.arange(count, dtype=np.float64), "annotation_names": np.array(["record"])}
     names = (*COVARIATES, *(f"group{place}" for place in range(people.covariates.shape[1] - len(COVARIATES))))
-    budget, log = dataclasses.replace(detect_compute_budget(), host_bytes=MEMORY), io.StringIO()
+    budget = dataclasses.replace(detect_compute_budget(), host_bytes=MEMORY)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
         root = Path(scratch)
+        written = root / "fit.log" if log_file is None else log_file.with_suffix("")  # on disk while the fit runs, so that one that hangs or is cut off can be read
         np.save(root / "codes.npy", codes)
         del codes
         np.savez(root / "records.npz", **records)
@@ -384,7 +388,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
         (root / "work").mkdir()
         peak_gb(start=True)
         started = time.perf_counter()
-        with DosageStore.open(root / "store") as store, contextlib.redirect_stderr(log), contextlib.nullcontext() if given is None else true_relation(*given):
+        with DosageStore.open(root / "store") as store, open(written, "w", buffering=1) as log, contextlib.redirect_stderr(log), contextlib.nullcontext() if given is None else true_relation(*given):
             model = fit(FitRequest(
                 store=store, store_columns=np.arange(everybody), covariates=people.covariates, covariate_names=names, covariate_columns=np.ones((1, len(names)), dtype=bool),
                 targets=np.where(training, outcome, np.nan)[:, None], training=training[:, None], model_names=("trait",),
@@ -394,15 +398,16 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
             seconds, peak = time.perf_counter() - started, peak_gb()
             predict(model, store, np.flatnonzero(~training)[:10], people.covariates[~training][:10], budget)  # the scores below are from the effects; this only has to work
         save_model(root / "model", model)
-        verdict = profile_log.verdict(root / "model")
-    if log_file is not None:
-        log_file.write_bytes(gzip.compress(log.getvalue().encode()))
+        verdict, told = profile_log.verdict(root / "model"), written.read_text()
+        if log_file is not None:
+            log_file.write_bytes(gzip.compress(told.encode()))
+        written.unlink()
     scoring = model.scoring[0]
     found = variant_effects(scoring, np.full(count, float(CODES_PER_ALLELE)), MEMORY)
     per_record = {name: np.zeros(count) for name in ("mean", "square", "prior")}
-    for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", prior_moments(scoring, found.unit).variance * np.square(found.unit))):
+    for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", law_variance(scoring.posterior_draws) * np.square(found.unit))):
         per_record[name][found.store_rows] = values
-    return {"effects": per_record, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(log.getvalue()), "refusals": subset_refusals(model.refusals, [0]),
+    return {"effects": per_record, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
             "never_tried": int(model.certificate["never_tried"][0]) if "never_tried" in model.certificate else None}
 
 
@@ -453,8 +458,8 @@ def by_type(people: People, name: str, per_record: Mapping[str, np.ndarray]) -> 
     return {part: [float(f"{total:.5g}") for total in np.bincount(group, value, len(TYPES) * (len(FREQUENCY_BINS) + 1))] for part, value in values.items()}
 
 
-def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Mapping[tuple[str, bool], Relation], keep: Path | None) -> Iterator[dict[str, object]]:
-    """Every score of every trait of one region: one line for each."""
+def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Mapping[tuple[str, bool], Relation], keep: Path | None, done: Set[tuple[str, str]] = frozenset()) -> Iterator[dict[str, object]]:
+    """Every score of every trait of one region: one line for each, but for the pairs of trait and method in ``done``."""
     from benchmarks.methods import fit_and_score
 
     train, heritability, cases = job["train"], job["heritability"], job["cases"]
@@ -479,6 +484,8 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
             factor = norm.pdf(norm.ppf(1 - share)) / (share * (1 - share))  # the log odds that go with one unit of the liability
         about_trait = about | {"trait": name} | {"facts": facts(people, name)}
         for method in job["methods"]:
+            if (name, method) in done:
+                continue
             line, started = about_trait | {"method": method}, time.perf_counter()
             by_frequency = method != "best_no_frequency"
             relation = relations.get((trait, by_frequency)) if form == "evolved" else None
@@ -540,6 +547,12 @@ PLANS: dict[str, dict[str, object]] = {
 }
 
 
+def finished(files: Sequence[Path], plan: str, region: str) -> set[tuple[str, str]]:
+    """The pairs of trait and method that ``files`` have for this plan and region. A fit that failed counts, because it would fail again."""
+    lines = (json.loads(text) for path in files for text in path.read_text().splitlines())
+    return {(line["trait"], line["method"]) for line in lines if (line["plan"], line["region"]) == (plan, region)}
+
+
 def fit(arguments: argparse.Namespace) -> None:
     from benchmarks.prior_study.arms import provenance
 
@@ -548,7 +561,7 @@ def fit(arguments: argparse.Namespace) -> None:
         strength, _, seed = arguments.region.partition("_")
         others = sorted(folder for folder in arguments.genomes.glob(f"{strength}_*") if folder.name != arguments.region and (folder / "sites.npz").exists())
         relations = {(name.partition("_")[0], by_frequency): Relation.of(others, name.partition("_")[0], by_frequency) for name in job["traits"] if name.endswith("_evolved") for by_frequency in (True, False)} if others else {}
-        for line in fit_region(arguments.genomes / arguments.region, int(seed), job, relations, arguments.keep):
+        for line in fit_region(arguments.genomes / arguments.region, int(seed), job, relations, arguments.keep, finished(arguments.done, arguments.plan, arguments.region)):
             print("LINE " + json.dumps(line), flush=True)
         return
     processors, free, about = sorted(os.sched_getaffinity(0)), Queue(), provenance()
@@ -556,7 +569,7 @@ def fit(arguments: argparse.Namespace) -> None:
         free.put(processors[worker * arguments.threads : (worker + 1) * arguments.threads])
     environment = os.environ | {name: str(arguments.threads) for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")}
     again = ["--genomes", str(arguments.genomes), "--plan", arguments.plan, *(["--keep", str(arguments.keep)] if arguments.keep else []), *(["--traits", *arguments.traits] if arguments.traits else []),
-             *(["--methods", *arguments.methods] if arguments.methods else [])]
+             *(["--methods", *arguments.methods] if arguments.methods else []), *(["--done", *map(str, arguments.done)] if arguments.done else [])]
 
     def one(name: str) -> None:
         mine = free.get()
@@ -576,9 +589,58 @@ def fit(arguments: argparse.Namespace) -> None:
             print(name, "ended with", running.returncode, *rest, sep="\n  ", flush=True)
         free.put(mine)
 
+    wanted = {(trait, method) for trait in job["traits"] for method in job["methods"]}
     names = [f"{strength}_{seed}" for seed in range(*arguments.seeds) for strength in arguments.strengths if (arguments.genomes / f"{strength}_{seed}" / "sites.npz").exists()]
+    names = [name for name in names if wanted - finished(arguments.done, arguments.plan, name)]
     with ThreadPoolExecutor(arguments.workers) as pool:
         list(pool.map(one, names))
+
+
+def cohort(arguments: argparse.Namespace) -> None:
+    """Several regions side by side on one chromosome as a cohort of ``prior_study``, Europeans only, with one trait over all of them."""
+    from benchmarks.prior_study import traits as study
+
+    folders = [arguments.genomes / f"{arguments.strength}_{seed}" for seed in range(*arguments.seeds)]
+    others = sorted(folder for folder in arguments.genomes.glob(f"{arguments.strength}_*") if folder not in folders and (folder / "sites.npz").exists())
+    relation, name = Relation.of(others, arguments.trait, True), f"{arguments.trait}_evolved"
+    codes, tables, raw, value = [], [], [], 0.0
+    for place, (seed, folder) in enumerate(zip(range(*arguments.seeds), folders)):
+        people = region(folder, seed, {HOME: arguments.people}, 1.0)
+        mine, records, kind = people.group == GROUPS.index(HOME), people.records, people.records["kind"]
+        test = np.arange(people.group.size)[mine] >= people.training
+        codes.append(people.genotypes[:, mine] * np.uint8(CODES_PER_ALLELE))
+        tables.append({
+            "pos": records["position"] + 2 * LENGTH * place, "cm": records["centimorgans"] + 100.0 * place, "ref_len": records["ref_length"], "alt_len": records["alt_length"],
+            "len_change": records["alt_length"] - records["ref_length"], "cls": np.select([kind == 0, kind < SVS], [0, 1], 3), "svtype": np.array([".", ".", ".", ".", "DEL", "INS", "DUP"])[kind],
+            "in_exon": records["in_exon"] > 0, "in_gene": records["in_gene"] > 0, "log_tss_distance": records["log_tss_distance"] * np.log(10), "group": relation.at(records),
+        })
+        if name in people.genetic:  # back to the simulation's scale, so that regions keep their own shares
+            value = value + people.genetic[name][mine].sum(axis=1) / people.scale[name]
+            raw.append(people.effects[name] / people.scale[name])
+        else:
+            raw.append(np.zeros(kind.size))
+        print(folder.name, kind.size, "records", int(np.sum(kind >= SVS)), "structural", flush=True)
+    codes, records, scale = np.concatenate(codes), {key: np.concatenate([one[key] for one in tables]) for key in tables[0]}, np.sqrt(arguments.heritability / np.var(value))
+    group, effects, rng = records.pop("group"), scale * np.concatenate(raw), np.random.default_rng([SEED, *arguments.seeds, 4])
+    samples = {
+        "is_test": test, "sex": rng.integers(0, 2, test.size), "age": rng.uniform(20, 80, test.size), "batch": rng.integers(0, 2, test.size), "group": np.zeros(test.size, dtype=np.int64),
+        "group_names": np.array(["EUR"]), "realized_proportions": np.tile(np.eye(5)[3], (test.size, 1)),
+    }
+    causal, training = np.flatnonzero(effects), codes[:, ~test]
+    frequency = training.mean(axis=1, dtype=np.float64) / (2 * CODES_PER_ALLELE)
+    folder = arguments.out / "study" / f"evolved_{arguments.strength}_{arguments.trait}_h{arguments.heritability}_s{arguments.seeds[0]}"
+    folder.mkdir(parents=True)
+    np.save(arguments.out / "observed_truth.npy", codes)
+    np.save(arguments.out / "frequency.npy", frequency)
+    np.savez(arguments.out / "variants.npz", **records)
+    np.savez(arguments.out / "samples.npz", **samples)
+    np.savez(arguments.out / "pcs_truth.npz", pcs=0.03 * rng.standard_normal((test.size, 4)))
+    np.savez(arguments.out / "study_table.npz", **study.study_table(records, frequency))
+    np.savez(
+        folder / "truth.npz", genetic_value=scale * value, phenotype=scale * value + study.covariate_part(samples) + np.sqrt(1 - arguments.heritability) * rng.standard_normal(test.size), causal=causal,
+        per_allele=effects[causal], genotype_means=2 * frequency[causal], **as_truth(relation.weights, group, relation.variances(scale)),
+    )
+    print(folder.name, causal.size, "causal records,", int(np.sum(records["cls"][causal] == 3)), "structural")
 
 
 LABELS = {"African": "AFR", "European": "EUR", "East Asian": "EAS", "admixed": "admixed"}
@@ -621,6 +683,39 @@ def effect_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, obj
                     yield about | {"type": TYPES[kind], "frequency": f"{edges[bin_]}-{edges[bin_ + 1]}"} | {part: values[place] for part, values in line["by_type"].items()} | {"records": int(count)}
 
 
+LOSS = 0.03
+"""An r2 so far below MegaPRS is a loss."""
+BAR_COLUMNS = ("plan", "strength", "form", "against", "traits", "regions", "svpgs", "other", "difference", "se", "losses", "worst")
+
+
+def bar_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
+    """SV-PGS beside every other score in held-out Europeans, for each plan, strength and form of trait: the mean r2 of both, the mean difference
+    with its standard error over regions (the traits of a region aren't independent), how many traits it loses (``LOSS``) and the seed and trait
+    of the worst. ``megaprs_better`` is the better of MegaPRS' two runs for each trait. A fit that failed has an r2 of 0."""
+    found: dict[tuple, dict[tuple, dict[str, float]]] = {}
+    for line in lines:
+        if line["method"] is not None:
+            trait, _, form = str(line["trait"]).partition("_")
+            scores = found.setdefault((line["plan"], line["strength"], form or trait), {}).setdefault((line["seed"], trait), {})
+            scores[str(line["method"])] = 0.0 if line.get("failed") else line["scored"][HOME]["r2"]
+    for (plan, strength, form), traits in sorted(found.items()):
+        for scores in traits.values():
+            if {"megaprs", "megaprs_rare"} <= set(scores):
+                scores["megaprs_better"] = max(scores["megaprs"], scores["megaprs_rare"])
+        for other in sorted({method for scores in traits.values() for method in scores} - {"svpgs"}):
+            pairs = {key: (scores["svpgs"], scores[other]) for key, scores in sorted(traits.items()) if {"svpgs", other} <= set(scores)}
+            if not pairs:
+                continue
+            gains = {key: mine - theirs for key, (mine, theirs) in pairs.items()}
+            regions = {seed: np.mean([gain for (of, _), gain in gains.items() if of == seed]) for seed, _ in gains}
+            worst = min(gains, key=gains.__getitem__)
+            yield {
+                "plan": plan, "strength": strength, "form": form, "against": other, "traits": len(pairs), "regions": len(regions), "svpgs": np.mean([mine for mine, _ in pairs.values()]),
+                "other": np.mean([theirs for _, theirs in pairs.values()]), "difference": np.mean(list(gains.values())), "se": np.std(list(regions.values()), ddof=1) / np.sqrt(len(regions)) if len(regions) > 1 else None,
+                "losses": sum(gain < -LOSS for gain in gains.values()), "worst": f"{worst[1]} {worst[0]}: {gains[worst]:.3f}",
+            }
+
+
 def table(arguments: argparse.Namespace) -> None:
     from benchmarks.summarize import FITS, table_text
 
@@ -632,6 +727,7 @@ def table(arguments: argparse.Namespace) -> None:
     chosen = [lines[key] for key in sorted(lines, key=str)]
     (arguments.out / "fits.tsv").write_text(table_text((*FITS, *OWN_COLUMNS), rows(chosen)))
     (arguments.out / "effects.tsv").write_text(table_text(EFFECT_COLUMNS, effect_rows(chosen)))
+    (arguments.out / "bar.tsv").write_text(table_text(BAR_COLUMNS, bar_rows(chosen)))
 
 
 def main() -> None:
@@ -649,11 +745,21 @@ def main() -> None:
     command.add_argument("--threads", type=int, default=2)
     command.add_argument("--keep", type=Path, help="an existing folder for each fit's effects and log")
     command.add_argument("--out", type=Path)
+    command.add_argument("--done", type=Path, nargs="+", default=[], help="files of earlier runs whose fits aren't made again")
     command.set_defaults(run=fit)
-    command = commands.add_parser("table", help="the fits as fits.tsv and effects.tsv")
+    command = commands.add_parser("table", help="the fits as fits.tsv, effects.tsv and bar.tsv")
     command.add_argument("fits", type=Path, nargs="+")
     command.add_argument("--out", type=Path, required=True, help="an existing folder")
     command.set_defaults(run=table)
+    command = commands.add_parser("cohort", help="regions as a cohort of prior_study, with one trait")
+    command.add_argument("--genomes", type=Path, required=True)
+    command.add_argument("--strength", choices=STRENGTHS, required=True)
+    command.add_argument("--seeds", type=int, nargs=2, metavar=("FIRST", "END"), required=True)
+    command.add_argument("--trait", choices=TRAITS, required=True)
+    command.add_argument("--heritability", type=float, required=True, help="of all these regions together")
+    command.add_argument("--people", type=int, default=12_000, help="in training")
+    command.add_argument("--out", type=Path, required=True, help="a folder that isn't there yet")
+    command.set_defaults(run=cohort)
     arguments = parser.parse_args()
     arguments.run(arguments)
 

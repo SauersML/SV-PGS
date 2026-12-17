@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime
 import math
+from types import SimpleNamespace
 
 import duckdb
 import numpy as np
@@ -19,15 +20,18 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 
-from sv_pgs.all_of_us import (
+from all_of_us.phenotypes import (
     DISEASE_DEFINITIONS,
     DiseaseDefinition,
     LabCriterion,
     MeasurementDefinition,
     PersonOccasions,
     cases_and_controls,
+    check_diagnosis_codes,
     criterion_parameters,
+    diagnosis_codes_sql,
     disease_named,
+    disease_of,
     disease_parameters,
     disease_sql,
     lab_criterion_evidence,
@@ -40,13 +44,11 @@ from sv_pgs.all_of_us import (
 from tests.oracles import fit_at_exponent
 from tests.phenotype_bounds import sampling_bound, within_rounding
 
-WORKING_BYTES = 1 << 28
-
 
 def _identity_transform_fit(monkeypatch) -> None:
     """The occasion model at the identity transform, for tests of the SQL feeding it (the exponent's search is
     tested in tests/test_all_of_us_phenotypes.py)."""
-    monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, working_bytes))
+    monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", lambda occasions: fit_at_exponent(occasions, 1.0))
 
 DATASET = "aou_workspace.cdr_dataset"
 
@@ -470,19 +472,19 @@ def test_egfr_readings_are_the_ckd_epi_2021_equation_of_each_days_creatinine(cdr
     cdr.measurement(1, "2015-03-01", 0.7, unit_concept_id=None)
     captured: dict[str, object] = {}
 
-    def stand_in(occasions, working_bytes):
+    def stand_in(occasions):
         captured["occasions"] = occasions
         persons = occasions.person_count
         return type("Fit", (), {
-            "exponent": 1.0, "level_variance": 1.0, "noise_second_moment": 1.0, "log_evidence": 0.0, "split_identified": True,
-            "level_mean": np.zeros(persons), "reliability": np.full(persons, 0.5),
+            "exponent": 1.0, "level_variance": 1.0, "noise_second_moment": 1.0, "log_evidence": 0.0, "repeatability": 0.5, "repeatability_deviation": 0.1,
+            "level_mean": np.arange(1.0, persons + 1.0), "reliability": np.arange(1.0, persons + 1.0) / 8.0,
         })()
 
-    monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", stand_in)
+    monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", stand_in)
     rows = cdr.measurement_rows(egfr)
-    training_rows, summary = measurement_targets(egfr, rows, WORKING_BYTES)
+    training_rows, summary = measurement_targets(egfr, rows)
     # A skipped sex at birth is not guessed: the eGFR is not one value, so the trait leaves the person out.
-    assert [row["person_id"] for row in training_rows] == ["1", "2"]
+    assert [(row["person_id"], row["target"], row["target_reliability"]) for row in training_rows] == [("1", 1.0, 0.125), ("2", 2.0, 0.25)]
     assert summary["n_persons_sex_at_birth_unknown"] == 1
     # Each day's creatinine (the same-day mean of 0.6 and 0.7 on the first) through the person's own equation.
     people = {person.person_id: person for person in person_occasions(rows)}
@@ -653,7 +655,7 @@ def test_query_rows_feed_the_target_builder_end_to_end(cdr: _Cdr, monkeypatch):
     generator = np.random.default_rng(0)
     mcv = trait_named("mean_corpuscular_volume")
     effects = _mcv_cohort(cdr, generator, 150)
-    training_rows, summary = measurement_targets(mcv, cdr.measurement_rows(mcv), WORKING_BYTES)
+    training_rows, summary = measurement_targets(mcv, cdr.measurement_rows(mcv))
     assert summary["n_persons"] == 150
     targets = np.array([row["target"] for row in training_rows])
     true_effects = np.array([effects[row["person_id"]] for row in training_rows])
@@ -677,8 +679,8 @@ def test_gross_errors_reach_the_model_and_are_downweighted_by_its_learned_densit
     typo_people = [str(person_id) for person_id in range(1, 151, 15)]
     for position, person_id in enumerate(typo_people):
         cdr.measurement(int(person_id), f"2019-0{1 + position % 9}-20", round(10.0 * (90.0 + effects[person_id]), 1), concept_id=3023599, unit_concept_id=8583)
-    contaminated_rows, contaminated_summary = measurement_targets(mcv, cdr.measurement_rows(mcv), WORKING_BYTES)
-    clean_rows, clean_summary = measurement_targets(mcv, clean.measurement_rows(mcv), WORKING_BYTES)
+    contaminated_rows, contaminated_summary = measurement_targets(mcv, cdr.measurement_rows(mcv))
+    clean_rows, clean_summary = measurement_targets(mcv, clean.measurement_rows(mcv))
     assert contaminated_summary["n_occasions"] == clean_summary["n_occasions"] + len(typo_people)
     contaminated = {row["person_id"]: row for row in contaminated_rows}
     reference = {row["person_id"]: row for row in clean_rows}
@@ -1072,6 +1074,28 @@ def test_a_code_counts_in_its_own_vocabulary_only_and_a_disease_code_where_it_is
     np.testing.assert_array_equal(cdr.measurement_people(trait_named("hba1c"))["1"].values, [5.5])
 
 
+def test_a_disease_the_config_defines_finds_its_cases_and_a_code_that_would_find_none_is_named(cdr: _Cdr):
+    """A code counts as known exactly where the disease's own query would find a concept by it: not a retired one, nor another vocabulary's."""
+    cdr.insert("concept", [
+        (3 * 10**9, "Retired", "Condition", "SNOMED", "Clinical Finding", None, "1001"),
+        (3 * 10**9 + 1, "Foreign", "Condition", "Nebraska Lexicon", "Clinical Finding", "S", "1002"),
+    ])
+    client = SimpleNamespace(query=lambda sql, job_config: SimpleNamespace(result=lambda: cdr._all_rows(
+        sql, {parameter.name: (parameter.array_type, parameter.values) for parameter in job_config.query_parameters})))
+    pain = disease_of({"name": "any_pain", "snomed_codes": ["22253000"]})
+    check_diagnosis_codes(pain, client)
+    for person in (1, 2):
+        _observed_with_early_ehr(cdr, person, 1950, FEMALE)
+    for date in ("2015-01-01", "2016-01-01"):
+        cdr.condition(1, 320128, date)
+    hypertension = disease_of({"name": "high_pressure", "snomed_codes": ["38341003"], "sex": "female"})
+    people, _counts = cases_and_controls(hypertension, list(cdr.disease_rows(hypertension).values()), [])
+    assert {row["person_id"]: row["target"] for row in people} == {"1": 1, "2": 0}
+
+    with pytest.raises(ValueError, match="no standard SNOMED concept with the code 1001, 1002, 1003$"):
+        check_diagnosis_codes(disease_of({"name": "any_pain", "snomed_codes": ["1001", "22253000", "1002", "1003"]}), client)
+
+
 def test_no_query_correlates_a_subquery_with_an_outer_table(monkeypatch):
     """BigQuery refuses a subquery that reads an outer query's table unless it can turn it into a join ("Correlated
     subqueries that reference other tables are not supported"); DuckDB, which runs these tests, takes it, so every
@@ -1080,6 +1104,7 @@ def test_no_query_correlates_a_subquery_with_an_outer_table(monkeypatch):
     monkeypatch.setenv("WORKSPACE_CDR", DATASET)
     queries = {
         "measurement": measurement_sql(),
+        "diagnosis codes": diagnosis_codes_sql(),
         **{definition.canonical_name: disease_sql() for definition in DISEASE_DEFINITIONS},
     }
     correlated = {
