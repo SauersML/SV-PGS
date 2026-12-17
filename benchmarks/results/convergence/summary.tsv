@@ -1,4 +1,10 @@
 commit	people	records	traits	method	fits	converged	found_nothing	found_nothing_but_exact_did	found_nothing_but_last_stage_certified	cut_off	without_a_result
+bf1e0094	10000	10000	with a signal	full	24	19	3	2	1	1	1
+bf1e0094	10000	10000	without a signal	full	3	1	3	0	1	0	0
+bf1e0094	10000	10000	with a signal	exact_gaussian	24	24	2	0	0	0	0
+bf1e0094	10000	10000	without a signal	exact_gaussian	3	3	3	0	0	0	0
+506a8515	10000	10000	with a signal	full	24	10	2	1	1	0	0
+506a8515	10000	10000	without a signal	full	3	1	3	0	1	0	0
 d8ded4db	5000	10000	with a signal	full	9	0	9	9	0	0	0
 d8ded4db	5000	10000	with a signal	one_density	1	0	1	1	0	0	0
 66a2022b	5000	10000	with a signal	full_sparse_start	30	0	11	7	0	0	0

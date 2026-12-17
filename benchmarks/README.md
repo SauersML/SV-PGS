@@ -35,7 +35,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | What do structural variants add for other methods when every variant of the region is there? | Not known yet. | [`contest_all_records`](results/contest_all_records) |
 | With few cases or weak power, is SV-PGS as accurate as the best other method? | Not known yet. | [`contest_few_cases`](results/contest_few_cases) |
 | On 24 fresh traits per scenario, where is SV-PGS more accurate than other methods, and where less? | Not known yet. | [`contest_fresh`](results/contest_fresh) |
-| Does the search of the learned prior settle, and on something? | Often not: with 5,000 people and 10,000 records, 35 of 65 fits of the full learned prior to traits with a signal converged, and 14 ended at "no effect", 9 of them although one Gaussian prior with an exact posterior finds a signal in the same data. Those nine and one more like them, fitted again at a later commit, all fail the same way. | [`convergence`](results/convergence) |
+| Does the search of the learned prior settle, and on something? | Mostly, but not reliably: with 10,000 people and 10,000 records, 19 of 24 fits of the full learned prior to fresh traits with a signal converged, 3 ended at "no effect" (1 of them converged), 1 was cut off after 1.5 hours, and none gave a score ten times too large (commit `bf1e0094`). Two of those three are traits in which one Gaussian prior with an exact posterior finds a signal. The search has changed since, and learning one variance first, taken alone, made it worse: 10 of the 24 converged. | [`convergence`](results/convergence) |
 | Is SV-PGS right about how sure it is? | Not known yet. | [`correctness`](results/correctness) |
 | Where does the fit lose accuracy: in the prior it learns, or in its approximation? | Not known yet. | [`error_profile`](results/error_profile) |
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
@@ -62,7 +62,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | How well do nearby SNPs and short indels predict each structural variant, over the whole genome? | Not known yet. | [`sv_tagging`](results/sv_tagging) |
 | What drives the time and memory of a fit, and can small fits predict a large one? | Not known yet. | [`time_law`](results/time_law) |
 | How much does each type of variant matter, and does the fit know how sure it is? | Not known yet. | [`variant_effects`](results/variant_effects) |
-| Where does a weak signal get lost? | In learning the rich prior, not in the approximate posterior. With the true prior given, SV-PGS finds the signal (mean r2 0.083 over the nine traits), and one learned Gaussian finds it in all five traits it was fitted to; with the full prior learned it ends at "no effect" in all nine (0.026, which is 0.057 less, standard error 0.024). | [`weak_signal`](results/weak_signal) |
+| Where does a weak signal get lost? | In learning the rich prior, not in the approximate posterior. In nine weak traits SV-PGS with the true prior given is as accurate as the exact posterior (mean r2 0.082 and 0.085, difference 0.002, standard error 0.004), but with the full prior learned it ends at "no effect" in five of the nine from each of two starts, where one learned Gaussian finds the signal in all nine. | [`weak_signal`](results/weak_signal) |
 | Does a fit need tables of the correlation between records? | Not known yet. | [`without_tables`](results/without_tables) |
 <!-- /results -->
 
