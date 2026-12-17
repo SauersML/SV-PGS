@@ -31,6 +31,7 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array
 from sv_pgs.binary_likelihood import logistic_expectations, predictive_intercept_shift
+from sv_pgs.column_space import covariate_basis
 from sv_pgs.compiled import compiled, launch
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.progress import log
@@ -75,17 +76,36 @@ def pairs(covariance: F64Array, cross: F64Array, chance: float, errors: F64Array
     return Pairs(covariance, (cross - shared * fitted[:, None]) / curvature[None, :], 1.0 / (1.0 / (curvature * slope**2) + chance))
 
 
-def seen(genetic: F64Array, residual: F64Array, curvature: F64Array, slope: F64Array) -> Pairs:
-    """What the people say about every two traits: from the ``genetic`` scores [people, traits] less what the covariates explain of them, the ``residual`` of the labels, 0 for a
-    person who doesn't count for a trait, and the likelihoods' ``curvature`` per person.
+def beyond_covariates(genetic: F64Array, residual: F64Array, covariates: F64Array, adjusted: BoolArray, counts: BoolArray) -> tuple[F64Array, F64Array]:
+    """What the covariates leave of the ``genetic`` scores and of the ``residual`` [people, traits], each trait with those it has ``adjusted`` for [traits, 1 + k], the intercept among them, on the
+    people who ``counts`` for it [people, traits]: the scores' sums of products [traits, traits], and the residuals.
+
+    Every trait's likelihood sees the scores beyond its own covariates, on its own people. The sums are those of all traits together, for as many people as there are. To take the covariates of all
+    traits out of every score would cost as much of it as they have columns: with copies of their own for a thousand traits, a large part."""
+    genetic = genetic - genetic.mean(axis=0)
+    covariance, left = genetic.T @ (genetic * counts.sum(axis=1)[:, None]), np.zeros(residual.shape)
+    alike: dict[tuple[bytes, bytes], list[int]] = {}
+    for trait in range(counts.shape[1]):
+        alike.setdefault((adjusted[trait].tobytes(), counts[:, trait].tobytes()), []).append(trait)
+    for traits in alike.values():
+        rows = np.flatnonzero(counts[:, traits[0]])
+        basis = covariate_basis(covariates[np.ix_(rows, np.flatnonzero(adjusted[traits[0]]))]).columns / np.sqrt(rows.size)
+        explained, own = basis.T @ genetic[rows], residual[np.ix_(rows, traits)]
+        covariance -= len(traits) * (explained.T @ explained)
+        left[np.ix_(rows, traits)] = own - basis @ (basis.T @ own)
+    return covariance * (len(genetic) / counts.sum()), left
+
+
+def seen(genetic: F64Array, residual: F64Array, covariance: F64Array, curvature: F64Array, slope: F64Array) -> Pairs:
+    """What the people say about every two traits: from the ``genetic`` scores [people, traits], the ``residual`` of the labels, 0 for a person who doesn't count for a trait, and the scores'
+    ``covariance``, both beyond the covariates (``beyond_covariates``), and the likelihoods' ``curvature`` per person.
 
     How much two scores have in common by chance depends on how many independent records there are. The pairs themselves say it: what is measured has the median that noise would give
     it, whatever a minority of relatives does."""
-    beyond, errors = genetic / slope, residual.T @ residual / len(residual)
+    errors, covariance = residual.T @ residual / len(residual), covariance / np.outer(slope, slope)
     # A trait's own square is the model's, not its residuals': that is what the curvature is.
     np.fill_diagonal(errors, curvature)
-    covariance = beyond.T @ beyond
-    cross = beyond.T @ residual / slope + covariance * curvature
+    cross = (genetic / slope).T @ residual / slope + covariance * curvature
     alone, apart = pairs(covariance, cross, 0.0, errors, slope), ~np.eye(len(curvature), dtype=bool)
     square = (np.square(alone.met) / np.diag(covariance)[:, None])[apart]
     noise = np.broadcast_to(1.0 / alone.information, alone.met.shape)[apart]
@@ -175,7 +195,7 @@ def with_relatives(fitted: FittedModels, covariates: F64Array, covariate_columns
             folder.mkdir(parents=True, exist_ok=True)
             with threadpool_limits(1, user_api="blas"):  # the same sums with any number of threads
                 group = _Group.of(
-                    [scoring[model] for model in members], [fitted.people[model] for model in members], covariates[rows], np.asarray(covariate_columns, dtype=bool)[members].any(axis=0),
+                    [scoring[model] for model in members], [fitted.people[model] for model in members], covariates[rows], np.insert(np.asarray(covariate_columns, dtype=bool)[members], 0, True, axis=1),
                     targets[np.ix_(rows, members)],
                 )
                 for model, better in zip(members, group.better(folder)):
@@ -185,9 +205,8 @@ def with_relatives(fitted: FittedModels, covariates: F64Array, covariate_columns
 
 @dataclass(frozen=True)
 class _Group:
-    """Traits of one group: their models, what each fit says about the people, the people's ``covariates`` with the intercept, which of them any trait has ``adjusted`` for, who ``counts`` for
-    which trait and the ``labels``, 0 for the others,
-    the ``genetic`` scores and the ``slope`` from the liability to the log odds."""
+    """Traits of one group: their models, what each fit says about the people, the people's ``covariates`` with the intercept, which of them each trait has ``adjusted`` for [traits, 1 + k], who
+    ``counts`` for which trait and the ``labels``, 0 for the others, the ``genetic`` scores and the ``slope`` from the liability to the log odds."""
 
     scoring: Sequence[ScoringModel]
     people: Sequence[FittedPeople]
@@ -209,14 +228,13 @@ class _Group:
         """[traits, traits]: what every trait's effects on the log odds get from each one's."""
         chance = np.column_stack([logistic_expectations(one.predictor, one.variance)[0] for one in self.people])
         residual = np.where(self.counts, self.labels - chance, 0.0)
-        design = self.covariates[:, np.append(True, self.adjusted)]
-        beyond = self.genetic - design @ np.linalg.lstsq(design, self.genetic, rcond=None)[0]
-        # A trait whose score is the same for everybody says nothing about another, and the pairs have no scale for it.
-        some = np.flatnonzero(np.square(beyond).sum(axis=0) > 0.0)
+        covariance, residual = beyond_covariates(self.genetic, residual, self.covariates, self.adjusted, self.counts)
+        # A trait whose score is the same for everybody, or follows from the covariates, says nothing about another, and the pairs have no scale for it. What is left of it is rounding.
+        some = np.flatnonzero(np.diag(covariance) > len(residual) * np.finfo(np.float64).eps * np.square(self.genetic).sum(axis=0))
         result = np.eye(len(self.people))
         if some.size > 1:
             curvature = np.array([self.people[trait].weights.sum() for trait in some]) / len(residual)
-            weights, chances = combined(seen(beyond[:, some], residual[:, some], curvature, self.slope[some]))
+            weights, chances = combined(seen(self.genetic[:, some], residual[:, some], covariance[np.ix_(some, some)], curvature, self.slope[some]))
             result[np.ix_(some, some)] = weights * self.slope[some][:, None] / self.slope[some][None, :]
             log(f"related traits: {some.size} yes/no traits of the same people, {chances.sum() / 2:.1f} pairs of relatives expected among {some.size * (some.size - 1) // 2}")
         return result

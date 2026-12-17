@@ -194,11 +194,11 @@ def seen(labels: np.ndarray, scores: np.ndarray, design: np.ndarray, corrected: 
     residuals of the two also go together because the same people have both, and e was fitted on them: the package takes that off, and with ``corrected`` False it stays."""
     chance, slope = without_covariates(labels, scores, design), odds_per_liability(labels.mean(axis=0))
     residual, curvature = labels - chance, np.mean(chance * (1.0 - chance), axis=0)
-    beyond = scores - design @ np.linalg.lstsq(design, scores, rcond=None)[0]
-    known = related_traits.seen(beyond, residual, curvature, slope)
+    covariance, residual = related_traits.beyond_covariates(scores, residual, design, np.ones((labels.shape[1], design.shape[1]), dtype=bool), np.ones(labels.shape, dtype=bool))
+    known = related_traits.seen(scores, residual, covariance, curvature, slope)
     if corrected:
         return known
-    return Pairs(known.covariance, (beyond / slope).T @ residual / slope / curvature + known.covariance, known.information)
+    return Pairs(known.covariance, (scores / slope).T @ residual / slope / curvature + known.covariance, known.information)
 
 
 def join(works: Sequence[Path], commit: str) -> list[dict[str, object]]:
