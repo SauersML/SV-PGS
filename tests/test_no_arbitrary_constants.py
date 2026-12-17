@@ -208,6 +208,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('scale_mixture_ep.py', '_QUADPACK_ERROR_POWER'): ('spec', frozenset({1.5}), "QUADPACK's local error estimate: err = asc min(1, (200 |K - G| / asc)^1.5) (dqk15i)"),
     ('scale_mixture_ep.py', '_QUADPACK_RELATIVE_FLOOR'): ('spec', frozenset({50.0}), 'QUADPACK / scipy.integrate.quad: epsrel must exceed 50 x machine epsilon'),
     ('scale_mixture_ep.py', 'kernel_floor'): ('derived', frozenset({0.25, 4.0}), '|log L| <= v|h^2 - P|/2 + (vP)^2/4, the second-order bound; its root in the stable form 2c/(b + sqrt(b^2 + 4ac))'),
+    ('scale_mixture_ep.py', '_stationarity.along'): ('derived', frozenset({3.0}), 'a central difference of slopes known to E: truncation h^2 s / 6 against E / h, least at h = (3 E / s)^(1/3)'),
     ('scale_mixture_ep.py', '_stationarity'): ('math', frozenset({4.0}), 'the quadratic formula for the slopes error scale t that meets the budget: gamma t^2 + beta t - room = 0, t = 2 room / (beta + sqrt(beta^2 + 4 gamma room))'),
     ('scale_mixture_ep.py', 'fit_hyperparameters.segment_reach'): ('math', frozenset({4.0}), 'the maximum of the quadratic model s f + c f^2 with c < 0 is s^2 / (4 |c|), at f = s / (2 |c|)'),
     ('scale_mixture_ep.py', '_halved_reach'): ('math', frozenset({4.0}), 'the maximum of the quadratic model s f + c f^2 with c < 0 is s^2 / (4 |c|), at f = s / (2 |c|)'),
