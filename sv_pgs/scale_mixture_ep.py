@@ -48,6 +48,9 @@ with no point mass at zero.
   conditional mean of its genotype (``imputation_reliability``), with
   coefficient exactly 1 by derivation: the prior is on the raw effect per
   unit of the true genotype, and a standardized column carries sd(D_j) of it.
+  To it a fit adds a slope times log Var(G_j), one number learned before
+  anything else of the prior (``fit_slope``): 0 is one variance per allele, -1
+  one per standardized genotype.
 - d_j is the annotation row centred within its class; theta splits into
   groups, each with a penalty matrix and a learned weight.
 
@@ -4998,6 +5001,62 @@ def _uphill(place: float, lowest: float, highest: float, step: float, tolerance:
         halve = not halve and high[0] - low[0] > 0.5 * width
 
 
+@dataclass(frozen=True)
+class _Highest:
+    """Where one model's search of one number found the most: the number, the value there, its hyperparameters and fixed point."""
+
+    place: float
+    value: float
+    hyperparameters: MixtureHyperparameters
+    point: FixedPoint
+
+
+def _highest(
+    prior: ScaleMixturePrior, searches: Sequence[Generator[float, tuple[float, float], None]], trial: Callable[[int, float], MixtureHyperparameters],
+    gain: Callable[[int, float, F64Array], tuple[float, float]], fixed_points: FixedPoints, working_bytes: int, label: str,
+) -> list[_Highest]:
+    """Each model's evidence at its fixed point, searched along one number by its ``_uphill`` of ``searches``: ``trial`` gives a model's
+    hyperparameters at a number, and ``gain`` what is added to the evidence there and the sum's slope, from the evidence's fixed-cavity gradient
+    (the envelope theorem, as in ``fit_hyperparameters``). The highest value asked for is returned and the oracle left at its fixed point."""
+    asked = [next(search) for search in searches]
+    highest: list[_Highest | None] = [None] * len(searches)
+    solves = [0] * len(searches)
+    running = list(range(len(searches)))
+    while running:
+        trials = [kept.hyperparameters if kept is not None and model not in running else trial(model, asked[model]) for model, kept in enumerate(highest)]
+        points = fixed_points(trials)
+        for model in list(running):
+            point = points[model]
+            solves[model] += 1
+            if point is not None:
+                objective = _data_objective(prior, trials[model].coefficients, point.cavity, working_bytes, hessian_too=False)
+                added, slope = gain(model, asked[model], objective.gradient)
+                value = objective.value + float(point.evidence_offset) + added
+                kept = highest[model]
+                if kept is None or value > kept.value:
+                    highest[model] = _Highest(asked[model], value, trials[model], point)
+                try:
+                    asked[model] = searches[model].send((value, slope))
+                    continue
+                except StopIteration:
+                    pass
+            kept = highest[model]
+            if kept is None:
+                raise FloatingPointError("a starting point has no certified fixed point")
+            running.remove(model)
+            if kept.point.restore is not None:
+                kept.point.restore()
+            log(f"eb {label}: model {model}: {kept.place:.4g}, evidence {kept.value:.6f}, {solves[model]} fixed points" + (", the last refused" if point is None else ""))
+    return [kept for kept in highest if kept is not None]
+
+
+def _place_moves(prior: ScaleMixturePrior) -> F64Array:
+    """d z / d place of a log-normal one spacing of the lattice wide: d eta / d place = t / spacing^2."""
+    lattice = prior.log_variance_grid
+    pooled = prior.coefficient_map[:, : prior.pooled_size]
+    return pooled @ (pooled[: prior.grid_size].T @ (lattice - lattice.mean())) / (lattice[1] - lattice[0]) ** 2
+
+
 def fit_place(
     prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
 ) -> list[MixtureHyperparameters]:
@@ -5006,53 +5065,65 @@ def fit_place(
 
     That is one Gaussian prior for every effect as nearly as the lattice holds it: at this width a sum over the nodes doesn't
     depend on where between them the centre lies (to 2 exp(-2 pi^2) of itself), and a narrower one snaps to a node. Every penalty
-    weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point. Its slope in the place is the
-    fixed-cavity gradient along d eta / d place = t / spacing^2 (the envelope theorem, as in ``fit_hyperparameters``). A place at the
+    weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point. A place at the
     lattice's lower end is no effect. The highest place asked for is returned; it lies within ``tolerance`` of the maximum next to
     the start (``_uphill``), and another maximum is not looked for."""
-    lattice = prior.log_variance_grid
+    return [found.hyperparameters for found in _places(prior, mean_variances, fixed_points, working_bytes, tolerance)]
+
+
+def _places(
+    prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
+) -> list[_Highest]:
+    """``fit_place``'s search."""
+    lattice, move = prior.log_variance_grid, _place_moves(prior)
     spacing = float(lattice[1] - lattice[0])
-    pooled = prior.coefficient_map[:, : prior.pooled_size]
-    move = pooled @ (pooled[: prior.grid_size].T @ (lattice - lattice.mean())) / (spacing * spacing)
     # A log-normal's mean is exp(centre + width^2 / 2).
     centres = np.clip(np.log(mean_variances) - 0.5 * spacing * spacing, lattice[0], lattice[-1])
-    searches = [_uphill(float(centre), float(lattice[0]), float(lattice[-1]), spacing, tolerance) for centre in centres]
-    asked = [next(search) for search in searches]
-    # Per model, the highest place so far: its evidence, the place, its hyperparameters and its fixed point.
-    highest: list[tuple[float, float, MixtureHyperparameters, FixedPoint] | None] = [None] * len(searches)
-    solves = [0] * len(searches)
-    running = list(range(len(searches)))
-    while running:
-        trials = [log_normal_hyperparameters(prior, place, spacing) for place in asked]
-        for model, kept in enumerate(highest):
-            if kept is not None and model not in running:
-                trials[model] = kept[2]
-        points = fixed_points(trials)
-        for model in list(running):
-            point = points[model]
-            solves[model] += 1
-            if point is not None:
-                objective = _data_objective(prior, trials[model].coefficients, point.cavity, working_bytes, hessian_too=False)
-                value = objective.value + float(point.evidence_offset)
-                kept = highest[model]
-                if kept is None or value > kept[0]:
-                    highest[model] = value, asked[model], trials[model], point
-                try:
-                    asked[model] = searches[model].send((value, float(objective.gradient @ move)))
-                    continue
-                except StopIteration:
-                    pass
-            kept = highest[model]
-            if kept is None:
-                raise FloatingPointError("a starting point has no certified fixed point")
-            running.remove(model)
-            if kept[3].restore is not None:
-                kept[3].restore()
-            log(
-                f"eb place: model {model}: one log-normal at {kept[1]:.4g} (from {centres[model]:.4g}, lattice {lattice[0]:.4g} to {lattice[-1]:.4g}), "
-                f"evidence {kept[0]:.6f}, {solves[model]} fixed points" + (", the last refused" if point is None else "")
-            )
-    return [kept[2] for kept in highest if kept is not None]
+    return _highest(
+        prior, [_uphill(float(centre), float(lattice[0]), float(lattice[-1]), spacing, tolerance) for centre in centres],
+        lambda _model, place: log_normal_hyperparameters(prior, place, spacing), lambda _model, _place, gradient: (0.0, float(gradient @ move)),
+        fixed_points, working_bytes, "place",
+    )
+
+
+FREQUENCY_SLOPE = (-0.38, 0.5)
+"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype). The
+mean is the average over 25 traits of Schoech et al. 2019 (Nat Commun 10:790). Their spread between traits, .08, would rule out what the
+people themselves can show: the width leaves both conventions, 0 (one variance per allele) and -1 (one per standardized genotype), within 1.3
+standard deviations, so it decides only where the data say little."""
+
+
+def fit_slope(prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float) -> list[float]:
+    """Each model's slope of the log prior variance along the one annotation of the one-class ``prior``, over ``FREQUENCY_SLOPE``'s mean, which the
+    prior's offsets carry: the maximum of the evidence of one variance for every effect and the slope's own prior.
+
+    The place is found first, at the mean (``fit_place``). The slope is then searched along the line on which the effects' summed variance
+    e^place sum_j u_j stays: the data say how large that sum is apart from how it is shared out, so the place is not searched again
+    for each slope. With d_j the annotation, d place / d slope = -sum_j u_j d_j / sum_j u_j there. As with the place, it is the maximum
+    next to the start, and another one is not looked for."""
+    places = [found.place for found in _places(prior, mean_variances, fixed_points, working_bytes, tolerance)]
+    lattice, move, annotation, spread = prior.log_variance_grid, _place_moves(prior), prior.scale_design[:, 0], FREQUENCY_SLOPE[1]
+    total = float(_log_sum_exp(prior.log_variance_offset, axis=0))
+
+    def shared_out(model: int, slope: float) -> tuple[float, float]:
+        """The place at ``slope`` on the line, and its derivative: none where the line leaves the lattice, whose end the place then keeps."""
+        log_variances = prior.log_variance_offset + slope * annotation
+        summed = float(_log_sum_exp(log_variances, axis=0))
+        place = places[model] + (total - summed)
+        held = float(np.clip(place, lattice[0], lattice[-1]))
+        return held, -float(np.exp(log_variances - summed) @ annotation) if held == place else 0.0
+
+    def trial(model: int, slope: float) -> MixtureHyperparameters:
+        started = log_normal_hyperparameters(prior, shared_out(model, slope)[0], float(lattice[1] - lattice[0]))
+        started.coefficients[-1] = slope
+        return started
+
+    def gain(model: int, slope: float, gradient: F64Array) -> tuple[float, float]:
+        along = float(gradient[-1]) + shared_out(model, slope)[1] * float(gradient @ move)
+        return -0.5 * (slope / spread) ** 2, along - slope / spread**2
+
+    searches = [_uphill(0.0, -np.inf, np.inf, spread, tolerance) for _place in places]
+    return [found.place for found in _highest(prior, searches, trial, gain, fixed_points, working_bytes, "slope")]
 
 
 @_step_scoped
