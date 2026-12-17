@@ -14,3 +14,5 @@ relative gain in r2 of the engine with the annotations, 5,000 cases	0.02	0.0	0.0
 relative gain in r2 of the engine with the three annotations, every weight tried	0.015	0.0	0.04
 relative gain in r2 of the engine with all SVs in one class, no annotations, every weight tried	0.04	0.0	0.12
 relative gain in r2 of the SVs' class where the three annotations are given already, every weight tried	0.03	0.0	0.1
+relative gain in r2 of a density that changes with length, no annotations	0.025	-0.005	0.08
+relative gain in r2 of a density that changes with length where the three annotations are given already	0.02	-0.005	0.07

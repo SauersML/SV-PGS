@@ -314,10 +314,16 @@ def fit(args: argparse.Namespace) -> None:
             continue
         share, size = law(counts, structural, laws[max((name for name in laws if folder.name.startswith(f"{name}_")), key=len)])
         chosen, legends = columns_for(args.columns, annotations, share * size, structural, cohort.table["sv_length"])
-        table = {**cohort.table, "class_names": classes_for(args.columns, cohort.table["class_names"], structural)}
-        result, = fit_arm(replace(cohort, table=table, annotations=chosen, legends=legends), [folder], "full", False)
+        # The fit reads its classes from the names; what is reported by class is the SVs' part of the score and all other records' part.
+        table = {
+            **cohort.table, "class_names": classes_for(args.columns, cohort.table["class_names"], structural),
+            "class_index": structural.astype(np.int64), "class_labels": np.array(["others", "SVs"]),
+        }
+        seen = replace(cohort, table=table, annotations=chosen, legends=legends)
+        # A quantitative trait's route is pinned: chosen by a stopwatch, it could differ between two fits that are compared.
+        result, = fit_arm(seen, [folder], "full", "_quantitative_" in folder.name)
         out.parent.mkdir(parents=True, exist_ok=True)
-        record = {**assess(cohort, result), "columns": args.columns, "trained_on": group, **provenance()}
+        record = {**assess(seen, result), "columns": args.columns, "trained_on": group, **provenance()}
         out.write_text(json.dumps(record, indent=1))
         print(json.dumps({name: record.get(name) for name in ("columns", "scenario", "train_count", "trained_on", "r2", "slope", "converged", "untried", "fit_seconds", "peak_rss_gb")}), flush=True)
 
