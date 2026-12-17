@@ -13,7 +13,8 @@ process over all rows in FOLDER say where to look next, and one in four stays ra
 ``--number`` of its own. A search over noisy results finds lucky noise, so its rows prove nothing: ``confirm`` fits settings again on
 seeds that no search uses, and only those count.
 
-``--engines NAME=CHECKOUT ...`` fits the same studies with other versions of the package as well. One JSON line per study.
+``confirm --ladder`` says where the loss comes from: beside the scores it gives the best possible one, and for measured traits the one of the
+exact posterior under the prior that the fit learned. ``--engines NAME=CHECKOUT ...`` fits the same studies with other versions of the package as well. One JSON line per study.
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ from scipy.linalg import cho_solve, cholesky, solve_triangular
 from scipy.optimize import minimize
 from scipy.special import ndtr
 
-from benchmarks import drivers
+from benchmarks import drivers, gibbs
 from benchmarks.summarize import read_table, table_text
 
 KNOBS = drivers.KNOBS | {
@@ -87,6 +88,7 @@ STEP_AT, COPY_ERROR, COPIED_FROM = 0.02, 0.03, 0.02
 SEARCH_SEEDS, CONFIRM_SEEDS = 10_000_000, 1_000_000
 """The first seeds of the two. No study is in both."""
 RIVALS = ("ridge", "ridge_per_sd", "ldpred2")
+SWEEPS = 1_000
 SILENT, FOUND = 0.01, 0.01
 """A score is silent if it varies less than this share of the true genetic value; a rival has found something from this r2 on."""
 LIMIT, MOST = 2_400, int(drivers.KNOBS["people"][1]) + drivers.TEST
@@ -101,38 +103,39 @@ def simulate(knobs: Knobs, seed: int) -> drivers.Study:
     draws = [np.random.default_rng([drivers.SEED, seed, 10 + stream]) for stream in range(6)]
     codes, genotypes, records = base.codes.copy(), base.genotypes.copy(), dict(base.records)
     count, people = genotypes.shape
-    structural, quality = records["kind"] >= drivers.SVS, records["quality"].copy()
+    structural, quality, spread = records["kind"] >= drivers.SVS, records["quality"].copy(), base.spread.copy()
 
     sources = np.flatnonzero(~structural & (np.minimum(records["frequency"], 1 - records["frequency"]) > COPIED_FROM))
     for row in np.flatnonzero(structural & (draws[0].random(count) < knobs["copies"])):
         near = sources[np.abs(sources - row).argmin()]
         whose = np.where(draws[1].random(people) < COPY_ERROR, draws[1].permutation(people), np.arange(people))
-        codes[row], genotypes[row], quality[row] = codes[near, whose], genotypes[near, whose], quality[near]
+        codes[row], genotypes[row], quality[row], spread[row] = codes[near, whose], genotypes[near, whose], quality[near], spread[near]
     frequency = genotypes.mean(axis=1) / 2
     records |= {"quality": quality, "frequency": frequency}
     names = [f"useless_{number}" for number in range(1, int(knobs["useless"]))]
     records |= {name: draws[2].normal(size=count) for name in names} | {"annotation_names": np.concatenate([records["annotation_names"], np.array(names, dtype=str)])}
 
-    genetic, effects, minor = base.genetic, base.effects, np.minimum(frequency, 1 - frequency)
-    if any(knobs[name] != PLAIN[name] for name in ("equal", "huge", "step", "copies", "apart")):
-        alike = np.where(draws[3].random(effects.shape) < knobs["equal"], np.sign(effects) * np.sqrt(base.variance), effects)
-        effects = alike * np.sqrt(np.where(minor < STEP_AT, knobs["step"], 1.0))
-        other = np.abs(effects) * np.sign(draws[3].standard_normal(effects.shape))
-        elsewhere = (1 - knobs["apart"]) * effects + math.sqrt(1 - (1 - knobs["apart"]) ** 2) * other
-        genetic = np.where(populations(knobs, seed)[:, None] == "CEU", (effects @ genotypes).T, (elsewhere @ genotypes).T)
-        genetic *= np.sqrt((1 - knobs["huge"]) * knobs["heritability"] / np.maximum(genetic.var(axis=0), 1e-300))
-        if knobs["huge"]:
-            single = draws[4].choice(np.flatnonzero(minor > 0.1), size=effects.shape[0])
-            genetic += (genotypes[single] * np.sqrt(knobs["huge"] * knobs["heritability"] / genotypes[single].var(axis=1))[:, None]).T
-        genetic -= genetic.mean(axis=0)
+    minor = np.minimum(frequency, 1 - frequency)
+    variance = base.variance * np.where(minor < STEP_AT, knobs["step"], 1.0)
+    variance *= (1 - knobs["huge"]) * knobs["heritability"] / np.sum(base.causal * variance * spread)
+    sizes = np.divide(base.effects, np.sqrt(base.variance), out=np.zeros_like(base.effects), where=base.variance > 0)
+    effects = np.where(draws[3].random(sizes.shape) < knobs["equal"], np.sign(sizes), sizes) * np.sqrt(variance)
+    other = np.abs(effects) * np.sign(draws[3].standard_normal(effects.shape))
+    elsewhere = (1 - knobs["apart"]) * effects + math.sqrt(1 - (1 - knobs["apart"]) ** 2) * other
+    genetic = np.where(populations(knobs, seed)[:, None] == "CEU", (effects @ genotypes).T, (elsewhere @ genotypes).T)
+    if knobs["huge"]:
+        single = draws[4].choice(np.flatnonzero(minor > 0.1), size=effects.shape[0])
+        genetic += (genotypes[single] * np.sqrt(knobs["huge"] * knobs["heritability"] / genotypes[single].var(axis=1))[:, None]).T
+    genetic -= genetic.mean(axis=0)
 
     known = genetic + (0.2 * base.covariates[:, 0] + 0.2 * (base.covariates[:, 1] - 0.5))[:, None]
-    spread, risk = math.sqrt(1 - knobs["heritability"]), None
-    traits = known + spread * draws[5].standard_normal((int(KNOBS["traits"][1]), MOST))[: known.shape[1], kept(knobs)].T
+    rest, risk = math.sqrt(1 - knobs["heritability"]), None
+    traits = known + rest * draws[5].standard_normal((int(KNOBS["traits"][1]), MOST))[: known.shape[1], kept(knobs)].T
     if knobs["cases"]:
         level = np.quantile(traits, 1 - knobs["cases"], axis=0)
-        traits, risk = (traits > level).astype(float), ndtr((known - level) / spread)
-    return dataclasses.replace(base, codes=codes, genotypes=genotypes, records=records, traits=traits, genetic=genetic, risk=risk, effects=effects, spread=genotypes.var(axis=1))
+        traits, risk = (traits > level).astype(float), ndtr((known - level) / rest)
+    noise = rest**2 + float(np.sum(base.causal * variance * spread * (1 - quality)))
+    return dataclasses.replace(base, codes=codes, genotypes=genotypes, records=records, traits=traits, genetic=genetic, risk=risk, effects=effects, variance=variance, spread=spread, noise=noise)
 
 
 def kept(knobs: Knobs) -> np.ndarray:
@@ -180,30 +183,57 @@ def ldpred2(study: drivers.Study, trait: int, threads: int) -> dict[str, object]
     return drivers.judged(study, trait, score) | {"seconds": time.perf_counter() - started}
 
 
-def engine(path: Path, limit: int) -> None:
-    """The fit of the study in the file ``path`` by the package in the working directory, printed as one JSON line."""
+def best(study: drivers.Study) -> list[dict[str, float]]:
+    """The exact posterior mean under the prior that drew the effects (``drivers.references``), without the ridge regression."""
+    return drivers.references(study)["best"]
+
+
+def exact_under_learned(study: drivers.Study, kept: Mapping[str, np.ndarray], trait: int) -> dict[str, float]:
+    """The score of the exact posterior mean under the prior and noise that a fit learned for a measured trait: what is lost between this one
+    and the fit's own is its approximation's part, what is lost before it the learned prior's."""
+    law = {name: kept[f"trait{trait}_{name}"] for name in ("store_rows", "signed_scales", "class_index", "log_scale", "log_density", "log_variance_grid", "omega", "weights")}
+    training, main = study.training, int(np.argmax(law["weights"]))
+    columns = study.codes[law["store_rows"]].astype(np.float64) / law["signed_scales"][:, None]
+    columns -= columns[:, :training].mean(axis=1, keepdims=True)
+    basis = np.linalg.qr(np.column_stack([np.ones(training), study.covariates[:training]]))[0]
+    design = columns[:, :training] - (columns[:, :training] @ basis) @ basis.T
+    gram = design @ design.T
+    noise = float(np.median(np.diag(gram) / law["omega"][main]))
+    found = gibbs.sample(gram, design @ study.traits[:training, trait], noise, law["log_density"].astype(np.float64), law["class_index"], np.exp(law["log_scale"][:, None].astype(np.float64) + law["log_variance_grid"]), SWEEPS, 1, chains=2, draws=1)
+    return drivers.judged(study, trait, found.mean.mean(axis=0) @ columns[:, -drivers.TEST :]) | {"noise": noise}
+
+
+def engine(path: Path, limit: int, ladder: bool) -> None:
+    """The fit of the study in the file ``path`` by the package in the working directory, printed as one JSON line. ``ladder``: with the
+    score of the exact posterior under what it learned."""
     import sv_pgs
 
     if Path(sv_pgs.__file__).resolve().parents[1] != Path.cwd().resolve():
         raise SystemExit("this isn't the package of the working directory")
     with open(path, "rb") as handle:
         study = pickle.load(handle)
+    keep = path.with_name("kept.npz") if ladder else None
     with drivers.at_most(limit):
-        print(json.dumps(drivers.package(study, False)))
+        found = drivers.package(study, False, keep)
+    if ladder and study.risk is None:
+        with np.load(keep) as kept:
+            for trait, score in enumerate(found):
+                score["exact_under_learned"] = exact_under_learned(study, kept, trait)
+    print(json.dumps(found))
 
 
-def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int) -> dict[str, object]:
+def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, ladder: bool) -> dict[str, object]:
     """One study's line: its setting, every method's scores and every engine's fits."""
     study = simulate(knobs, seed)
     row: dict[str, object] = {"knobs": dict(knobs), "seed": seed, "genetic_variance": study.genetic.var(axis=0).tolist(), "cases": study.traits[: study.training].sum(axis=0).tolist() if knobs["cases"] else None,
-                              **rivals(study, threads), "engines": {}}
+                              **rivals(study, threads), "best": best(study) if ladder else None, "engines": {}}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         path = Path(directory) / "study"
         with open(path, "wb") as handle:
             pickle.dump(study, handle)
         del study
         for name, checkout in engines.items():
-            ended = subprocess.run([sys.executable, "-m", "benchmarks.hunt", "engine", str(path), "--limit", str(LIMIT)], cwd=checkout, capture_output=True, text=True)
+            ended = subprocess.run([sys.executable, "-m", "benchmarks.hunt", "engine", str(path), "--limit", str(LIMIT), *(["--ladder"] if ladder else [])], cwd=checkout, capture_output=True, text=True)
             lines = ended.stdout.splitlines()
             row["engines"][name] = json.loads(lines[-1]) if ended.returncode == 0 and lines else [{"r2": 0.0, "slope": math.nan, "why": " ".join(ended.stderr.splitlines()[-1:])[:300] or f"status {ended.returncode}"}] * int(knobs["traits"])
     return row
@@ -331,8 +361,8 @@ def read(path: Path) -> list[dict]:
 class Runner:
     """Studies side by side, each in a process and on processors of its own, their lines added to one file."""
 
-    def __init__(self, out: Path, engines: Mapping[str, str], workers: int, threads: int) -> None:
-        self.out, self.engines, self.workers, self.threads = out, engines, workers, threads
+    def __init__(self, out: Path, engines: Mapping[str, str], workers: int, threads: int, ladder: bool = False) -> None:
+        self.out, self.engines, self.workers, self.threads, self.ladder = out, engines, workers, threads, ladder
         processors, self.free = sorted(os.sched_getaffinity(0)), Queue()
         for worker in range(workers):
             self.free.put(processors[worker * threads : (worker + 1) * threads])
@@ -342,7 +372,7 @@ class Runner:
     def __call__(self, knobs: Knobs, seed: int, more: Mapping[str, object], keep: bool = True) -> None:
         mine = self.free.get()
         try:
-            task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads})
+            task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads, "ladder": self.ladder})
             command = [sys.executable, "-m", "benchmarks.hunt", "one", task]
             ended = subprocess.run(command, capture_output=True, text=True, env=self.environment, preexec_fn=lambda: os.sched_setaffinity(0, mine))
         finally:
@@ -414,8 +444,8 @@ def strength(knobs: Knobs) -> float:
     return knobs["people"] * knobs["heritability"] * factor / knobs["records"]
 
 
-FITS = ("setting", "engine", "seed", "trait", *KNOBS, *MORE, "strength", *RIVALS, *(f"{name}_slope" for name in RIVALS), "r2", "slope", "silent", "converged", "open_gain", "seconds", "cores", "python", "processor", "note")
-SUMMARY = ("setting", "engine", "studies", "strength", *RIVALS, "best", "svpgs", "loss", "se", "lost", "slope", "silent", "converged", "median_seconds")
+FITS = ("setting", "engine", "seed", "trait", *KNOBS, *MORE, "strength", *RIVALS, *(f"{name}_slope" for name in RIVALS), "best_possible", "exact_under_learned", "r2", "slope", "silent", "converged", "open_gain", "seconds", "cores", "python", "processor", "note")
+SUMMARY = ("setting", "engine", "studies", "strength", *RIVALS, "best_possible", "exact_under_learned", "svpgs", "rival", "loss", "se", "lost", "slope", "silent", "converged", "median_seconds")
 
 
 def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
@@ -425,7 +455,7 @@ def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
         for trait, fit in enumerate(fits):
             others = {other: study[other][trait] for other in RIVALS}
             yield shared | {other: score["r2"] for other, score in others.items()} | {f"{other}_slope": score["slope"] for other, score in others.items()} | {
-                "engine": name, "trait": trait, **{column: fit.get(column) for column in ("r2", "slope", "open_gain", "seconds")}, "silent": "yes" if silent(fit) else "no",
+                "engine": name, "trait": trait, "best_possible": study["best"] and study["best"][trait]["r2"], "exact_under_learned": fit.get("exact_under_learned", {}).get("r2"), **{column: fit.get(column) for column in ("r2", "slope", "open_gain", "seconds")}, "silent": "yes" if silent(fit) else "no",
                 "converged": {True: "yes", False: "no"}.get(fit.get("converged")), "note": "; ".join(filter(None, [fit.get("why"), others["ldpred2"].get("why") and "LDpred2 gives no score"])),
             }
 
@@ -440,11 +470,12 @@ def tables(folder: Path) -> dict[str, str]:
     for (name, engine_name), studies in groups.items():
         rows = [row for study in studies.values() for row in study]
         means = {method: [fmean(float(row[method]) for row in study) for study in studies.values()] for method in (*RIVALS, "r2")}
-        best = max(RIVALS, key=lambda method: fmean(means[method]))
-        lost = [other - own for other, own in zip(means[best], means["r2"])]
+        rival_name = max(RIVALS, key=lambda method: fmean(means[method]))
+        lost = [other - own for other, own in zip(means[rival_name], means["r2"])]
+        ladder = {column: fmean(map(float, known)) for column in ("best_possible", "exact_under_learned") if len(known := [row[column] for row in rows if row[column]]) == len(rows)}
         slopes, seconds = ([float(row[column]) for row in rows if row[column]] for column in ("slope", "seconds"))
         table.append({
-            "setting": name, "engine": engine_name, "studies": len(studies), "strength": float(rows[0]["strength"]), **{method: fmean(means[method]) for method in RIVALS}, "best": best, "svpgs": fmean(means["r2"]),
+            "setting": name, "engine": engine_name, "studies": len(studies), "strength": float(rows[0]["strength"]), **{method: fmean(means[method]) for method in RIVALS}, **ladder, "rival": rival_name, "svpgs": fmean(means["r2"]),
             "loss": fmean(lost), "se": stdev(lost) / math.sqrt(len(lost)) if len(lost) > 1 else None, "lost": sum(value > 0 for value in lost), "slope": median(slopes) if slopes else None,
             "silent": fmean(row["silent"] == "yes" for row in rows), "converged": fmean(row["converged"] == "yes" for row in rows), "median_seconds": median(seconds) if seconds else None,
         })
@@ -465,6 +496,7 @@ def main() -> None:
     commands.choices["search"].add_argument("--for", dest="goal", choices=AIMS, default="loss")
     commands.choices["confirm"].add_argument("--settings", nargs="+", default=list(SETTINGS), choices=SETTINGS)
     commands.choices["confirm"].add_argument("--seeds", type=int, nargs=2, default=(0, 8), metavar=("FIRST", "END"))
+    commands.choices["confirm"].add_argument("--ladder", action="store_true", help="also the best possible score, and the exact posterior under what each fit learned")
     commands.choices["confirm"].add_argument("--move", type=lambda text: (text.split("=")[0], float(text.split("=")[1])), action="append", default=[], metavar="KNOB=VALUE")
     made = commands.add_parser("fits")
     made.add_argument("folder", type=Path)
@@ -472,16 +504,17 @@ def main() -> None:
     commands.add_parser("one").add_argument("task", type=json.loads)
     commands.add_parser("engine").add_argument("study", type=Path)
     commands.choices["engine"].add_argument("--limit", type=int, default=LIMIT)
+    commands.choices["engine"].add_argument("--ladder", action="store_true")
     arguments = parser.parse_args()
     if arguments.command == "one":
         print(json.dumps(one(**arguments.task)))
     elif arguments.command == "engine":
-        engine(arguments.study, arguments.limit)
+        engine(arguments.study, arguments.limit, arguments.ladder)
     elif arguments.command == "fits":
         studies = sorted((study for path in arguments.lines for study in read(path)), key=lambda study: (study["setting"], study["seed"]))
         (arguments.folder / "fits.tsv").write_text(table_text(FITS, (row for study in studies for row in rows_of(study))), encoding="utf-8")
     else:
-        runner = Runner(arguments.folder / f"{arguments.command}.{arguments.number}.jsonl", dict(pair.split("=", 1) for pair in arguments.engines), arguments.workers, arguments.threads)
+        runner = Runner(arguments.folder / f"{arguments.command}.{arguments.number}.jsonl", dict(pair.split("=", 1) for pair in arguments.engines), arguments.workers, arguments.threads, getattr(arguments, "ladder", False))
         if arguments.command == "search":
             search(arguments.folder, arguments.goal, arguments.number, arguments.minutes, runner)
         else:

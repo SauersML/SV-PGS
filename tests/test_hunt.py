@@ -17,7 +17,9 @@ def test_a_plain_study_is_the_generators_with_noise_of_its_own(haplotypes):  # n
     study = hunt.simulate(SMALL, 3)
     base = drivers.simulate({name: SMALL[name] for name in drivers.KNOBS}, 3)
     np.testing.assert_array_equal(study.codes, base.codes)
-    np.testing.assert_array_equal(study.genetic, base.genetic)
+    np.testing.assert_allclose(study.effects, base.effects)
+    np.testing.assert_allclose(np.ptp(study.genetic - base.genetic, axis=0), 0, atol=1e-9)
+    assert study.noise == pytest.approx(base.noise)
     assert study.genetic.var() == pytest.approx(0.1, rel=0.4) and (study.traits - study.genetic).var() == pytest.approx(0.9 + 0.05, rel=0.1)
     more = hunt.simulate(SMALL | {"people": 2_000, "useless": 5}, 3)
     np.testing.assert_array_equal(more.traits[-drivers.TEST:] - more.genetic[-drivers.TEST:], pytest.approx(study.traits[-drivers.TEST:] - study.genetic[-drivers.TEST:]))
@@ -35,7 +37,10 @@ def test_each_way_to_go_wrong_does_what_it_says(haplotypes):  # noqa: F811
         assert max(np.corrcoef(copied.genotypes[row], copied.genotypes[other])[0, 1] for other in range(max(row - 20, 0), min(row + 21, 500)) if not svs[other] and minor[other] > 0.05) > 0.8
     step = hunt.simulate(SMALL | {"step": 100.0}, 3)
     grown = np.abs(step.effects[plain.effects != 0] / plain.effects[plain.effects != 0])
-    np.testing.assert_allclose(grown, np.where(np.broadcast_to(minor < hunt.STEP_AT, plain.effects.shape)[plain.effects != 0], 10, 1))
+    rare = np.broadcast_to(minor < hunt.STEP_AT, plain.effects.shape)[plain.effects != 0]
+    assert rare.any() and not rare.all()
+    np.testing.assert_allclose(grown / grown[~rare][0], np.where(rare, 10, 1))
+    assert np.sum(step.causal * step.variance * step.spread) == pytest.approx(0.1)
     huge = hunt.simulate(SMALL | {"huge": 0.7}, 3)
     assert max(np.corrcoef(huge.genetic[:, 0], record)[0, 1] ** 2 for record in huge.genotypes) == pytest.approx(0.7, abs=0.1)
     apart, together = (hunt.simulate(SMALL | {"apart": apart, "minority": 0.6}, 3) for apart in (0.8, 1e-9))
@@ -61,11 +66,28 @@ def test_the_surface_finds_the_one_knob_that_matters(monkeypatch):
     assert np.median(chosen) > 1_200
 
 
+def test_the_exact_posterior_under_a_learned_prior_is_ridge_regression_where_the_prior_is_one_normal(haplotypes):  # noqa: F811
+    study = hunt.simulate(SMALL | {"records": 200, "heritability": 0.4}, 3)
+    rows, training = np.flatnonzero(study.codes[:, :study.training].std(axis=1)), study.training
+    scales, noise, variance = -study.codes[rows, :training].std(axis=1), 0.7, 0.002
+    basis = np.linalg.qr(np.column_stack([np.ones(training), study.covariates[:training]]))[0]
+    columns = study.codes[rows] / scales[:, None]
+    columns = columns - columns[:, :training].mean(axis=1, keepdims=True)
+    design = columns[:, :training] - (columns[:, :training] @ basis) @ basis.T
+    gram = design @ design.T
+    kept = {"store_rows": rows, "signed_scales": scales, "class_index": np.zeros(rows.size, dtype=np.int64), "log_scale": np.zeros(rows.size), "log_density": np.zeros((1, 1)),
+            "log_variance_grid": np.array([np.log(variance)]), "omega": np.array([np.ones(rows.size), np.diag(gram) / noise]), "weights": np.array([0.2, 0.8])}
+    found = hunt.exact_under_learned(study, {f"trait1_{name}": values for name, values in kept.items()}, 1)
+    effects = np.linalg.solve(gram + np.eye(rows.size) * noise / variance, design @ study.traits[:training, 1])
+    right = drivers.judged(study, 1, effects @ columns[:, -drivers.TEST:])
+    assert found["noise"] == pytest.approx(noise) and found["r2"] == pytest.approx(right["r2"], abs=0.005) and found["slope"] == pytest.approx(right["slope"], rel=0.02)
+
+
 def test_the_aims_and_the_table(tmp_path):
     def score(r2, slope=1.0, **more):
         return {"r2": r2, "slope": slope, **more}
 
-    studies = [{"setting": "near_zero", "seed": seed, "knobs": SMALL, "cores": 2, "python": "3.12", "processor": "p", "ridge": [score(0.1), score(0.1)], "ridge_per_sd": [score(0.2 + seed), score(0.2)],
+    studies = [{"setting": "near_zero", "seed": seed, "knobs": SMALL, "cores": 2, "python": "3.12", "processor": "p", "best": None, "ridge": [score(0.1), score(0.1)], "ridge_per_sd": [score(0.2 + seed), score(0.2)],
                 "ldpred2": [score(0.0, math.nan, why="no chain"), score(0.3)], "engines": {"main": [score(0.1, 2.0, converged=True, open_gain=0.0, seconds=5.0), score(0.0, math.nan, converged=False, open_gain=1.0, seconds=5.0)]}}
                for seed in (0, 0.1)]
     assert hunt.aim(studies[0], "loss", "main") == pytest.approx((0.1 + 0.3) / 2)
@@ -75,4 +97,4 @@ def test_the_aims_and_the_table(tmp_path):
     lines.write_text("".join(json.dumps(study) + "\n" for study in studies) + '{"half')
     (tmp_path / "fits.tsv").write_text(table_text(hunt.FITS, [row for study in hunt.read(lines) for row in hunt.rows_of(study)]))
     row = dict(zip(hunt.SUMMARY, hunt.tables(tmp_path)["summary.tsv"].splitlines()[1].split("\t")))
-    assert row["best"] == "ridge_per_sd" and float(row["loss"]) == pytest.approx(0.175) and float(row["se"]) == pytest.approx(0.025) and row["silent"] == row["converged"] == "0.5"
+    assert row["rival"] == "ridge_per_sd" and float(row["loss"]) == pytest.approx(0.175) and float(row["se"]) == pytest.approx(0.025) and row["silent"] == row["converged"] == "0.5"
