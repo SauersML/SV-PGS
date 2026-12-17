@@ -226,10 +226,12 @@ def test_a_saved_model_says_whether_it_converged_and_what_it_left_open(tmp_path:
     weights = {f"scoring/{index}/draw_law/weights": np.array([1.0, np.e]) / (1.0 + np.e) if index == model else np.array([1.0, 0.0]) for index in range(len(names))}
     np.savez(tmp_path / "arrays.npz", **{f"certificate/{name}": values for name, values in terms.items()}, **weights)
     # Of two traits, the other one failed: the folder's own verdict is on both.
-    (tmp_path / "model.json").write_text(json.dumps({"model_names": names, "refusals": [], "acceptance": {"accepted": len(names) == 1}}))
+    (tmp_path / "model.json").write_text(json.dumps({"model_names": names, "refusals": [], "acceptance": {"accepted": len(names) == 1, "issues": []}}))
     assert profile_log.verdict(tmp_path, model) == {"converged": "yes", "open_gain": f"{model + 0.00123:.3g}", "best_other": "1"}
     if model:
         assert profile_log.verdict(tmp_path) == {"converged": "no", "open_gain": "0.00123", "best_other": ""}
+        (tmp_path / "model.json").write_text(json.dumps({"model_names": names, "refusals": ["model 0: the fit failed: no start"]}))
+        assert [profile_log.verdict(tmp_path, index)["converged"] for index in range(2)] == ["failed", "yes"]
         return
     (tmp_path / "fit.log").write_text(_text(*FIT))
     assert profile_log.main([str(tmp_path / "fit.log"), "--row", "--model", str(tmp_path)]) == 0

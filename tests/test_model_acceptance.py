@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS, acceptance, require_scorable
+from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS, acceptance, failures, require_scorable
 
 
 def _certificate():
@@ -39,3 +39,4 @@ def test_an_uncertified_model_is_scorable_but_a_failed_fit_is_not():
     model.refusals = ('model 0: models 0: the fit failed: a starting point has no certified fixed point',)
     with pytest.raises(ValueError, match='fit_failed'):
         require_scorable(model)
+    assert failures(model.refusals, 2) == ['a starting point has no certified fixed point', '']

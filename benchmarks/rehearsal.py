@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import pickle
+import sys
 import threading
 import time
 import traceback
@@ -36,7 +37,7 @@ from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, Run, STEP_NAMES
 from benchmarks.compare_commits import family, resident_gb
 from benchmarks.prior_study.cohort import table_rows
-from sv_pgs import all_of_us as phenotypes
+from sv_pgs import all_of_us as phenotypes, cli
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 
@@ -166,7 +167,9 @@ def genetic_risk(disease: dict[str, float | str], records: dict[str, np.ndarray]
     """The true genetic liability of every person, with the disease's heritability as its variance."""
     count = records["cls"].size
     causal = np.flatnonzero(rng.random(count) < float(disease["causal"]))
-    causal = causal if causal.size else rng.integers(count, size=1)
+    causal = causal[np.ptp(genotypes[causal], axis=1) > 0]  # a record that everybody here has alike explains nothing
+    if not causal.size:
+        raise ValueError(f"{disease['name']} has no causal record that differs between these people: simulate more records")
     frequency = genotypes[causal].mean(axis=1) / 2
     variance = (2 * frequency * (1 - frequency)) ** ALPHA * np.where(records["cls"][causal] == 3, float(disease["sv_variance"]), 1.0)
     risk = (rng.normal(size=causal.size) * np.sqrt(variance)) @ genotypes[causal].astype(np.float64)
@@ -261,8 +264,6 @@ def config_of(study: Path, arguments: argparse.Namespace) -> WorkspaceConfig:
 class Database:
     """Answers the pipeline's disease query with the rows ``study`` wrote for its diagnosis code."""
 
-    project = "rehearsal"
-
     def __init__(self, path: Path) -> None:
         with open(path, "rb") as handle:
             self.rows = pickle.load(handle)
@@ -288,7 +289,7 @@ def ridge_score(kernel: np.ndarray, outcome: np.ndarray, covariates: np.ndarray,
 def write_baselines(run: Run, study: Path) -> None:
     """The scores the report compares with: ridge on the same people, and the true genetic risk, the best score there can be."""
     cohort: Cohort = read_cohort(run)
-    with DosageStore.open(run.config.run_directory / final_store(run)) as store:
+    with DosageStore.open(final_store(run)) as store:
         codes = store.read_codes(0, store.n_variants, cohort.store_columns).astype(np.float32)
     codes -= codes.mean(axis=1, keepdims=True)
     spread = codes.std(axis=1, keepdims=True)
@@ -352,7 +353,7 @@ def rehearse(arguments: argparse.Namespace) -> None:
         writer.writerows([STEPS, *lines] if handle.tell() == 0 else lines)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     study = commands.add_parser("study")
@@ -368,9 +369,10 @@ def main() -> None:
     run.add_argument("--card-gb", type=float, default=1.0)
     run.add_argument("--likelihood", choices=("gaussian_working", "bernoulli"), default="gaussian_working")
     run.add_argument("--single-split", action="store_true", help="one model per disease and arm, trained without one fold, instead of six")
-    arguments = parser.parse_args()
+    arguments = parser.parse_args(argv)
     {"study": write_study, "run": rehearse}[arguments.command](arguments)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(cli.run(main, sys.argv[1:], ("sv_pgs", "all_of_us")))  # with the log the pipeline's own command writes
