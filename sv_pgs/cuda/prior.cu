@@ -509,3 +509,83 @@ extern "C" __global__ void fold(
     for (int piece = first[run]; piece < end[run]; ++piece) added += parts[piece * width + entry];
     whole[target[run] * width + entry] = added;
 }
+
+// Where ``rows`` left the sum of D_k D_l' of a class, from the class's start: the pair stands once, with its node groups in the order
+// whose distance is at most SIDE / 2.
+__device__ __forceinline__ int pair_at(int k, int l)
+{
+    int distance = l % SIDE - k % SIDE;
+    if (distance < 0) distance += SIDE;
+    if (distance > SIDE / 2 || (distance == 0 && k > l)) {
+        const int kept = k; k = l; l = kept;
+        distance = distance ? SIDE - distance : 0;
+    }
+    return THREADS * (16 * (distance % STEPS) + 4 * (k / SIDE) + l / SIDE) + k % SIDE + distance / STEPS * SIDE;
+}
+
+__device__ __forceinline__ int cross_at(const int k, const int column)
+{
+    return THREADS * (TILE + 2 + 4 * (column / GROUPS) + k / SIDE) + k % SIDE + column % GROUPS * SIDE;
+}
+
+// The gradient and Hessian in z = (eta_1, ..., eta_C, theta) from what ``rows`` summed up, one block a task: with g = sum D, a class's part in eta is
+//     diag g - sum D D' - g pi' - pi g',
+// where a shift of the whole log density changes nothing, so each row sums to zero, and so do the gradient and the columns with theta. The
+// diagonal, and the entries of the class's ``heaviest`` node, are therefore the negative sums of the others: taken by themselves they would
+// be differences of sums as large as the class.
+// ``ends`` is [task][3]: the value, the sum of the terms' magnitudes, the records without a value. ``gradient`` is [task][classes NODES + SCALES], ``within``
+// [task][class][NODES][NODES], ``between`` [task][class][NODES][SCALES], ``scales`` [task][SCALES][SCALES]. Per task 8 classes NODES (NODES +
+// SCALES) bytes out and about as many in, 1 MB each way at 7 classes, 135 nodes and 20 columns: the memory is the limit.
+extern "C" __global__ void curvature(
+    const int classes, const double* __restrict__ whole, const double* __restrict__ density, const int* __restrict__ heaviest,
+    double* __restrict__ ends, double* __restrict__ gradient, double* __restrict__ within, double* __restrict__ between, double* __restrict__ scales)
+{
+    const int task = blockIdx.x, me = threadIdx.x;
+    double end = 0.0;
+    double* slopes = gradient + (long long)task * (classes * NODES + SCALES);
+#if SCALES
+    double slope = 0.0, squares[SQUARES];
+    for (int i = 0; i < SQUARES; ++i) squares[i] = 0.0;
+#endif
+    for (int c = 0; c < classes; ++c) {
+        const long long place = (long long)task * classes + c;
+        const double* sums = whole + place * OUT * THREADS;
+        const double* pi = density + place * NODES;
+        const double* g = sums + THREADS * TILE;
+        const int heavy = heaviest[place];
+        if (me < 3) end += sums[THREADS * (OUT - 1) + me];
+        if (me < NODES) {
+            double* line = within + (place * NODES + me) * NODES;
+            const double mine = g[me], share = pi[me];
+            double others = 0.0, slope_others = 0.0;
+            for (int l = 0; l < NODES; ++l) if (l != me) {
+                const double entry = -sums[pair_at(me, l)] - (mine * pi[l] + share * g[l]);
+                line[l] = entry;
+                others += entry;
+                slope_others += g[l];
+            }
+            line[me] = -others;
+            slopes[c * NODES + me] = me == heavy ? -slope_others : mine;
+        }
+#if SCALES
+        double* border = between + place * NODES * SCALES;
+        if (me < NODES && me != heavy) for (int l = 0; l < SCALES; ++l) border[me * SCALES + l] = sums[cross_at(me, l)];
+        if (me < SCALES) {
+            double others = 0.0;
+            for (int k = 0; k < NODES; ++k) if (k != heavy) others += sums[cross_at(k, me)];
+            border[heavy * SCALES + me] = -others;
+            slope += sums[THREADS * (TILE + 1) + me];
+        }
+        for (int i = 0; i < SQUARES; ++i) squares[i] += sums[THREADS * (TILE + 2 + 4 * COLUMNS + i) + me];
+#endif
+    }
+    if (me < 3) ends[3 * task + me] = end;
+#if SCALES
+    if (me < SCALES) slopes[classes * NODES + me] = slope;
+    double* square = scales + (long long)task * SCALES * SCALES;
+    for (int i = 0; i < SQUARES; ++i) {
+        const int pair = me + i * THREADS, one = pair % DESIGN_SIDE, step = pair / DESIGN_SIDE, other = (one + step) % DESIGN_SIDE;
+        if (step <= DESIGN_SIDE / 2 && one < SCALES && other < SCALES) square[one * SCALES + other] = square[other * SCALES + one] = squares[i];
+    }
+#endif
+}

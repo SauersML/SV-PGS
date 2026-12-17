@@ -27,38 +27,16 @@ def pairs(shape: Shape):
                             yield thread, 16 * step + 4 * a + b, row, column
 
 
-def expanded(shape: Shape, whole: np.ndarray, densities: np.ndarray):
-    """One task's (value, gradient, Hessian, size) in z from its sums [class][out][threads], before ``engine._balance``."""
-    classes, nodes, scales = whole.shape[0], shape.nodes, shape.scales
-    size = classes * nodes + scales
-    gradient, hessian = np.zeros(size), np.zeros((size, size))
-    thread, place, row, column = np.array(list(pairs(shape))).T
-    at = 16 * shape.steps
-    for c in range(classes):
-        span, pi = slice(c * nodes, (c + 1) * nodes), densities[c]
-        summed, outer = whole[c, at, :nodes], np.zeros((nodes, nodes))
-        outer[row, column] = outer[column, row] = whole[c, place, thread]
-        gradient[span] = summed
-        hessian[span, span] = np.diag(summed) - outer - np.outer(summed, pi) - np.outer(pi, summed)
-        if scales:
-            gradient[classes * nodes :] += whole[c, at + 1, :scales]
-            cross = np.zeros((4 * shape.side, scales))
-            for t in range(shape.side * shape.groups):
-                for b in range(shape.columns):
-                    if (l := t // shape.side + b * shape.groups) < scales:
-                        cross[t % shape.side + np.arange(4) * shape.side, l] = whole[c, at + 2 + 4 * b : at + 6 + 4 * b, t]
-            hessian[span, classes * nodes :] = cross[:nodes]
-            hessian[classes * nodes :, span] = cross[:nodes].T
-            side, square = scales | 1, np.zeros((scales | 1, scales | 1))
-            for i in range(shape.squares):
-                for t in range(shape.threads):
-                    one, step = (t + i * shape.threads) % side, (t + i * shape.threads) // side
-                    if step <= side // 2:
-                        square[one, (one + step) % side] = square[(one + step) % side, one] = whole[c, at + 2 + 4 * shape.columns + i, t]
-            hessian[classes * nodes :, classes * nodes :] += square[:scales, :scales]
-    ends = whole[:, -1]
-    assert not ends[:, 2].any()
-    return float(ends[:, 0].sum()), gradient, hessian, float(ends[:, 1].sum())
+def in_z(prior, curvature, task: int, xp=None):
+    """One task's (value, gradient, Hessian, size) in z from ``Records.curvature``."""
+    ends, slopes, within, between, square = ((cupy if xp is None else xp).asnumpy(values)[task] for values in curvature)
+    scales, hessian = slice(prior.density_size, None), np.zeros((slopes.shape[0],) * 2)
+    for c in range(prior.class_count):
+        span = slice(c * prior.grid_size, (c + 1) * prior.grid_size)
+        hessian[span, span], hessian[span, scales], hessian[scales, span] = within[c], between[c], between[c].T
+    hessian[scales, scales] = square
+    assert ends[2] == 0.0
+    return ends[0], slopes, hessian, ends[1]
 
 
 @pytest.mark.parametrize("nodes", [5, 12, 57, 98, 110, 135, 136, 171])
@@ -106,18 +84,16 @@ def test_the_sums_are_the_engines(annotated, node_count):
     z = points @ prior.coefficient_map.T
     logs = np.stack([engine.class_log_density(prior, x) for x in points])
     records = Records(cupy, prior.class_rows, prior.log_variance_offset[None], cavity.precision[None], cavity.shift[None], prior.scale_design, prior.log_variance_grid)
-    given = records.waves([0, 0, 0]), cupy.asarray(np.exp(logs)), cupy.asarray(logs), cupy.asarray(z[:, prior.density_size :])
-    whole, values = cupy.asnumpy(records.sums(*given)), cupy.asnumpy(records.values(*given)).sum(axis=1)
+    given = records.waves([0, 0, 0]), cupy.asarray(np.exp(logs)), cupy.asarray(logs), cupy.asarray(np.ascontiguousarray(z[:, prior.density_size :]))
+    curvature, values = records.curvature(records.sums(*given), given[1]), cupy.asnumpy(records.values(*given)).sum(axis=1)
     for task, x in enumerate(points):
-        value, gradient, hessian, size = expanded(records.shape, whole[task], np.exp(logs[task]))
-        found = engine._Objective(value, gradient, hessian, size, 0.0)
-        engine._balance(prior, x, found)
+        value, gradient, hessian, size = in_z(prior, curvature, task)
         wanted = engine._data_objective(prior, x, cavity, _WORKING_BYTES, np)
-        assert found.value == pytest.approx(wanted.value, abs=2.0 * wanted.rounding)
+        assert value == pytest.approx(wanted.value, abs=2.0 * wanted.rounding)
         assert values[task] == pytest.approx(wanted.value, abs=2.0 * wanted.rounding)
-        assert found.magnitude == pytest.approx(wanted.magnitude, rel=1e-12)
-        np.testing.assert_allclose(found.gradient, wanted.gradient, atol=1e-12 * prior.variant_count)
-        np.testing.assert_allclose(found.hessian, wanted.hessian, atol=1e-12 * prior.variant_count)
+        assert size == pytest.approx(wanted.magnitude, rel=1e-12)
+        np.testing.assert_allclose(gradient, wanted.gradient, atol=1e-12 * prior.variant_count)
+        np.testing.assert_allclose(hessian, wanted.hessian, atol=1e-12 * prior.variant_count)
         root = rng.standard_normal((prior.coefficient_size, prior.coefficient_size)) / prior.coefficient_size
         weight = root @ root.T
         wanted_trace = engine._curvature_trace_gradient(prior, x, cavity, weight, _WORKING_BYTES)

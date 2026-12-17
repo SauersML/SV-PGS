@@ -115,6 +115,16 @@ class Records:
         [task][class][node], ``theta`` [task][column]."""
         return self._added("rows", self.shape.threads, waves, log_density, theta, (self.shape.out, self.shape.threads), (density,))
 
+    def curvature(self, sums: Any, density: Any) -> tuple[Any, Any, Any, Any, Any]:
+        """The gradient and Hessian in z from ``sums``' result, balanced: (ends, gradient, within, between, scales) as ``cuda/prior.cu`` says."""
+        tasks, nodes, scales = sums.shape[0], self.shape.nodes, self.shape.scales
+        ends, gradient = self.cupy.empty((tasks, 3)), self.cupy.empty((tasks, self.classes * nodes + scales))
+        within, between = self.cupy.empty((tasks, self.classes, nodes, nodes)), self.cupy.empty((tasks, self.classes, nodes, scales))
+        square, heaviest = self.cupy.empty((tasks, scales, scales)), self.cupy.argmax(density, axis=2).astype(self.cupy.int32)
+        kernel("prior", "curvature", **self.shape.constants())((tasks,), (self.shape.threads,), (
+            np.int32(self.classes), sums, density, heaviest, ends, gradient, within, between, square))
+        return ends, gradient, within, between, square
+
     def values(self, waves: list[tuple[Any, ...]], density: Any, log_density: Any, theta: Any) -> Any:
         """[task][class]: the weighted sums of log Z alone, not a number where some 1 + v P is not positive."""
         return self._added("values", 128, waves, log_density, theta, (1,), (density,))[..., 0]
