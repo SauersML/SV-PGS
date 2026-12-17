@@ -29,6 +29,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import numba
+from numpy.typing import NDArray
 from scipy.special import ndtri
 
 from sv_pgs._typing import F64Array, I64Array
@@ -250,6 +251,42 @@ class ProductMixtureDraws:
             omega=np.asarray(self.omega)[:, selected], log_density=self.log_density, log_variance_grid=self.log_variance_grid,
             shift=np.asarray(self.shift)[:, selected], weights=self.weights, key=self.key, draw_count=self.draw_count, row_ids=ids,
         )
+
+
+@dataclass(frozen=True)
+class SweptDraws(ProductMixtureDraws):
+    """A fit's law whose K draws are made already, together, from the posterior of all effects (``posterior_sweeps``): ``effects``
+    [members, K]. The rest is the fit's, for those who read its prior or go on from its state."""
+
+    effects: NDArray[np.float32] | None = None
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if np.shape(self.effects) != self.shape or not np.all(np.isfinite(self.effects)):
+            raise ValueError("the draws must be finite, one row a member and one column a draw.")
+
+    def tile_row_bytes(self) -> int:
+        return 0
+
+    def tile(self, start: int, stop: int) -> F64Array:
+        """Rows start..stop-1 of every draw."""
+        return self.effects[int(start) : int(stop)].astype(np.float64)
+
+    def marginal_summary(self, start: int, stop: int, center: F64Array) -> tuple[F64Array, F64Array, F64Array]:
+        """E[(beta - center)^2] and the shares of the draws above and below 0."""
+        draws = self.tile(start, stop)
+        return np.mean((draws - np.asarray(center)[:, None]) ** 2, axis=1), np.mean(draws > 0.0, axis=1), np.mean(draws < 0.0, axis=1)
+
+    def arrays(self) -> dict[str, np.ndarray]:
+        return super().arrays() | {"effects": self.effects}
+
+    def subset(self, rows: np.ndarray) -> SweptDraws:
+        return SweptDraws(**vars(super().subset(rows)), effects=self.effects[rows])
+
+
+def law_from_arrays(arrays: Mapping[str, np.ndarray]) -> ProductMixtureDraws:
+    """The law, of either kind, whose ``arrays`` these are."""
+    return (SweptDraws if "effects" in arrays else ProductMixtureDraws).from_arrays(arrays)
 
 
 def tile_rows(law: ProductMixtureDraws, working_bytes: int) -> int:

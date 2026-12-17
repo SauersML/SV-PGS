@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import itertools
+from pathlib import Path
 
 import numpy as np
 import pytest
+from sv_pgs.artifact import load_model
+from sv_pgs.cli import main
+from sv_pgs.draw_laws import SweptDraws
 from sv_pgs.posterior_sweeps import (
     CHAINS,
     TOTAL_RATIO,
@@ -14,6 +18,7 @@ from sv_pgs.posterior_sweeps import (
     Sweeps,
     Trait,
 )
+from tests.stores import TRAINING, trait_store
 
 PEOPLE, RECORDS = 400, 7
 KIND = np.array([0, 0, 1, 0, 1, 0, 0])
@@ -111,3 +116,36 @@ def test_the_same_seed_gives_the_same_draws(problem: tuple) -> None:
     first, again, other = (Sweeps(codes, means, scales, KIND, traits, seed=seed).draw(settling=2, apart=1, draws=CHAINS) for seed in (5, 5, 6))
     np.testing.assert_array_equal(first[0].effects, again[0].effects)
     assert not np.array_equal(first[0].effects, other[0].effects)
+
+
+def test_a_saved_model_gets_draws_and_keeps_its_scores(tmp_path: Path) -> None:
+    """``fit``, ``draws`` and ``score`` on one quantitative and one yes/no trait. The draws' variance of a person's score is the exact
+    one, with the fitted prior's level and the noise free, only in distribution; here it is held to the draws' own effects."""
+    store, covariate, target, _genetic = trait_store(tmp_path / "store", 7)
+    people, training = store.n_samples, np.arange(store.n_samples) < TRAINING
+    np.savez(
+        tmp_path / "cohort.npz", research_ids=np.array([f"person{index}" for index in range(people)]), store_columns=np.arange(people),
+        covariates=covariate[:, None], covariate_names=np.array(["covariate"]), covariate_columns=np.ones((2, 1), dtype=bool),
+        targets=np.column_stack([target, target > np.median(target)]).astype(float), training=np.column_stack([training, training]),
+        model_names=np.array(["amount", "yes"]), trait_types=np.array(["quantitative", "binary"]),
+    )
+    np.savez(tmp_path / "people.npz", sample_indices=np.arange(people), covariates=covariate[:, None], covariate_names=np.array(["covariate"]))
+    places = {name: str(tmp_path / name) for name in ("store", "cohort.npz", "model", "drawn", "people.npz", "before.npz", "after.npz")}
+    assert main(["fit", places["store"], places["cohort.npz"], places["model"]]) == 0
+    assert main(["draws", places["store"], places["cohort.npz"], places["model"], places["drawn"]]) == 0
+    assert main(["draws", places["store"], places["cohort.npz"], places["model"], places["drawn"]]) == 1
+    for model, scores in (("model", "before.npz"), ("drawn", "after.npz")):
+        assert main(["score", places[model], places["store"], places["people.npz"], places[scores]]) == 0
+    with np.load(places["before.npz"]) as before, np.load(places["after.npz"]) as after:
+        np.testing.assert_array_equal(before["genetic_mean"], after["genetic_mean"])
+        variances = before["genetic_variance"], after["genetic_variance"]
+    signed = store.read_codes(0, store.n_variants).astype(float) - 127.0
+    for index, scoring in enumerate(load_model(places["drawn"]).scoring):
+        law = scoring.posterior_draws
+        assert isinstance(law, SweptDraws)
+        columns = ((signed[scoring.store_rows] - scoring.signed_means[:, None]) / scoring.signed_scales[:, None]).T
+        wanted = np.mean((columns @ (law.effects - scoring.coefficients[:, None])) ** 2, axis=1)
+        np.testing.assert_allclose(variances[1][:, index], wanted, rtol=1e-5)
+        half = np.arange(scoring.store_rows.size) % 2 == 0
+        np.testing.assert_array_equal(law.subset(half).tile(0, int(half.sum())), law.tile(0, half.size)[half])
+        print("mean variance of a person's score, the fit's own law and the draws", [float(np.mean(own[:, index])) for own in variances])

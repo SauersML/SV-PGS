@@ -13,6 +13,7 @@ from sv_pgs.artifact import write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.data import InputError
 from sv_pgs.fit_model import write_model
+from sv_pgs.posterior_sweeps import write_draws
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,6 +34,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     fit_parser.add_argument("model", help="New fitted model directory; never overwritten.")
+
+    draws_parser = subparsers.add_parser(
+        "draws",
+        help="Draw all effects of a fitted model together from their posterior, for the variances of its scores and of groups of variants.",
+    )
+    draws_parser.add_argument("store", help="The dosage store directory the model was fitted on.")
+    draws_parser.add_argument("cohort", help="The cohort file the model was fitted to.")
+    draws_parser.add_argument("model", help="Fitted model directory.")
+    draws_parser.add_argument("output", help="New fitted model directory, the same model with these draws; never overwritten.")
 
     score_parser = subparsers.add_parser(
         "score",
@@ -78,11 +88,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
         print(f"sv-pgs {pkg_ver} commit {git_sha}")
         return 0
 
-    if args.command in ("fit", "score"):
+    if args.command in ("fit", "draws", "score"):
         try:
             if args.command == "fit":
                 write_model(args.store, args.cohort, args.model, detect_compute_budget())
                 print("model\t" + str(args.model))
+            elif args.command == "draws":
+                write_draws(args.store, args.cohort, args.model, args.output, detect_compute_budget())
+                print("model\t" + str(args.output))
             else:
                 write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
                 print("predictions\t" + str(args.output))

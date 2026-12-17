@@ -357,6 +357,12 @@ def cohort_seed(store_root: str | Path, research_ids: Sequence[str]) -> int:
     return int.from_bytes(hashlib.sha256(f"{store_digest(store_root)}\n{cohort_digest(research_ids)}".encode()).digest(), "big")
 
 
+COHORT_ARRAYS = (
+    "research_ids", "store_columns", "covariates", "covariate_names", "covariate_columns", "targets", "training", "model_names", "trait_types",
+)
+"""What a cohort file holds (``write_model``)."""
+
+
 def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, budget: ComputeBudget) -> None:
     """``sv-pgs fit``: fit the cohort file's models on the store and save them to the new directory ``model_path``.
 
@@ -372,18 +378,7 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     target = Path(model_path)
     if target.exists():
         raise FileExistsError(f"{target} exists; a model is never overwritten.")
-    names = (
-        "research_ids",
-        "store_columns",
-        "covariates",
-        "covariate_names",
-        "covariate_columns",
-        "targets",
-        "training",
-        "model_names",
-        "trait_types",
-    )
-    arrays = read_arrays(cohort_path, names)
+    arrays = read_arrays(cohort_path, COHORT_ARRAYS)
     research_ids = [str(research_id) for research_id in arrays["research_ids"]]
     store = DosageStore.open(store_path)
     work_dir = target.with_name(f".{target.name}.work")

@@ -27,16 +27,29 @@ The chains start at the fit's mean. ``Drawn.mixing`` compares the spread between
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
+from pathlib import Path
 
 import numba
 import numpy as np
 from numpy.typing import NDArray
 
-from sv_pgs._typing import F64Array, I64Array
+from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.artifact import cohort_digest, load_model, save_model, store_digest
+from sv_pgs.binary_likelihood import BernoulliSites, predictive_intercept_shift
+from sv_pgs.compute_budget import ComputeBudget
+from sv_pgs.config import TraitType, VariantClass
+from sv_pgs.data import InputError, read_arrays
+from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore, VariantTable
+from sv_pgs.draw_laws import SweptDraws, tile_rows
+from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.fit_model import COHORT_ARRAYS, cohort_seed
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.host_kernels import HostCodes, _launch_blas, launch
+from sv_pgs.progress import log
+from sv_pgs.store_rows import StoreRowReader, finish
+from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 CHAINS = 16
 """The chains of a trait. They share every product with the genotypes, whose cost for each more falls with their number."""
@@ -50,6 +63,8 @@ TOTAL_RATIO, TOTAL_SPREAD = 0.1, 2.0
 TYPE_SPREAD = 1.0
 """The prior standard deviation of a type's log level about the common one: a type's variances are within e^2 = 7 times the others', as
 the fit has them, with 95%."""
+SETTLING, APART = 20, 5
+"""The reads before a chain's first draw and between two of its draws."""
 ROUNDS = 4
 """The rounds of moves between two reads. They cost next to nothing."""
 _GRAM_SAMPLES = 2048
@@ -435,11 +450,101 @@ class Sweeps:
         ]
 
 
-def fitted_prior(class_index: I64Array, log_scale: F64Array, log_density: F64Array, log_variance_grid: F64Array) -> tuple[F64Array, F64Array]:
-    """V_jk and the log probabilities [records, nodes] of a fit's prior, as its law of draws holds it (``draw_laws.ProductMixtureDraws``)."""
-    return np.exp(np.asarray(log_scale)[:, None] + np.asarray(log_variance_grid)[None, :]), np.ascontiguousarray(np.asarray(log_density)[np.asarray(class_index)])
+def _trait(
+    scoring: ScoringModel, noise: float, codes: HostCodes, covariates: F64Array, target: F64Array, training: BoolArray, working_bytes: int,
+) -> Trait:
+    """What a saved model was fitted to. A yes/no trait's weights and response are those at the predictor's moments under the model's law."""
+    law = scoring.posterior_draws
+    prior = np.ascontiguousarray(np.asarray(law.log_density)[np.asarray(law.class_index)]), np.exp(np.asarray(law.log_scale)[:, None] + np.asarray(law.log_variance_grid))
+    # A covariate the model doesn't adjust for has the coefficient 0 in every draw.
+    used = covariates * np.any(scoring.covariate_covariance != 0.0, axis=0)
+    if scoring.trait_type == TraitType.QUANTITATIVE:
+        rank = np.linalg.matrix_rank(used[training])
+        return Trait(training.astype(np.float64), np.where(training, target, 0.0), used, noise, float(training.sum() - rank), *prior, scoring.coefficients)
+    count, step, variance = scoring.store_rows.shape[0], tile_rows(law, working_bytes), np.empty(scoring.store_rows.shape[0])
+    for first in range(0, count, step):
+        last = min(first + step, count)
+        variance[first:last] = law.marginal_summary(first, last, scoring.coefficients[first:last])[0]
+    mean = np.zeros((codes.samples, 1))
+    codes.accumulate(scoring.coefficients[:, None], mean)
+    spread = codes.row_squares(variance) + np.einsum("ij,jk,ik->i", covariates, scoring.covariate_covariance, covariates)
+    sites = BernoulliSites.at(target, training, mean[:, 0] + covariates @ scoring.alpha, spread)
+    return Trait(sites.weights, sites.response, used, 1.0, 0.0, *prior, scoring.coefficients)
 
 
-def signed_codes(codes: NDArray[np.uint8]) -> NDArray[np.int8]:
-    """The store's codes less SIGNED_CODE_OFFSET, which every kernel here takes."""
-    return (codes - np.uint8(SIGNED_CODE_OFFSET)).view(np.int8)
+def swept_scoring(
+    scorings: Sequence[ScoringModel], noise: F64Array, codes: NDArray[np.int8], covariates: F64Array, targets: F64Array, training: BoolArray, kind: I64Array,
+    seed: int, working_bytes: int, settling: int = SETTLING, apart: int = APART,
+) -> tuple[list[ScoringModel], list[Drawn]]:
+    """The models with draws of all their effects together in the place of their own laws, and the chains' courses. The scores stay.
+
+    The models share their records, whose signed ``codes`` [records, people] these are, and ``kind`` their types; ``covariates`` has
+    the intercept first, and ``targets`` and ``training`` are [people, models]."""
+    first = scorings[0]
+    if any(not np.array_equal(getattr(first, name), getattr(other, name)) for other in scorings[1:] for name in ("store_rows", "signed_means", "signed_scales")):
+        raise ValueError("models drawn for together have the same records and standardize them alike.")
+    whole = HostCodes(codes, codes.shape[1], first.signed_means, first.signed_scales)
+    traits = [
+        _trait(scoring, float(noise[t]), whole, covariates, targets[:, t], training[:, t], working_bytes) for t, scoring in enumerate(scorings)
+    ]
+    drawn = Sweeps(codes, first.signed_means, first.signed_scales, kind, traits, seed).draw(settling, apart, first.draw_count)
+    swept = []
+    for t, (scoring, own) in enumerate(zip(scorings, drawn)):
+        shift = scoring.predictive_intercept_shift
+        if scoring.trait_type == TraitType.BINARY:
+            rows = training[:, t]
+            moved, mean = np.zeros((codes.shape[1], own.effects.shape[1])), np.zeros((codes.shape[1], 1))
+            whole.accumulate(own.effects - scoring.coefficients[:, None], moved)
+            whole.accumulate(scoring.coefficients[:, None], mean)
+            moved += covariates @ (own.covariates - scoring.alpha[:, None])
+            spread = np.mean(moved**2, axis=1) + np.einsum("ij,jk,ik->i", covariates, scoring.covariate_covariance, covariates)
+            shift = predictive_intercept_shift((mean[:, 0] + covariates @ scoring.alpha)[rows], spread[rows], targets[rows, t])
+        law = {name: value for name, value in vars(scoring.posterior_draws).items() if name != "effects"}
+        swept.append(replace(scoring, posterior_draws=SweptDraws(**law, effects=own.effects), covariate_draws=own.covariates, predictive_intercept_shift=shift))
+    return swept, drawn
+
+
+def record_kinds(table: VariantTable) -> I64Array:
+    """Each record's type, by number: its class, and one more for what is shorter than an SV and neither an SNV, a repeat nor a copy number."""
+    classes, shortest = np.asarray(table.variant_class).astype(np.int64), np.full(len(table.variant_class), np.nan)
+    lengths = np.asarray(table.annotations.get("sv_length", shortest), dtype=np.float64)
+    changes = np.abs(np.asarray(table.ref_length, dtype=np.float64) - np.asarray(table.alt_length, dtype=np.float64))
+    lengths = np.where(np.isfinite(lengths), lengths, np.where(changes > 0.0, changes, np.nan))
+    whole = [VARIANT_CLASS_LEGEND.index(name.value) for name in (VariantClass.SNV, VariantClass.STR_VNTR_REPEAT, VariantClass.COPY_NUMBER)]
+    return np.where(~np.isin(classes, whole) & (lengths < COMMUNITY_SV_MINIMUM_LENGTH), len(VARIANT_CLASS_LEGEND), classes)
+
+
+def write_draws(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
+    """``sv-pgs draws``: the model ``model_path``, which ``sv-pgs fit`` made from this store and cohort file, with draws of all its effects
+    together, as the new model ``output_path``. Its scores are the same; what is drawn for is their variances and all that is said
+    about groups of variants."""
+    target = Path(output_path)
+    if target.exists():
+        raise FileExistsError(f"{target} exists; a model is never overwritten.")
+    arrays, store, model = read_arrays(cohort_path, COHORT_ARRAYS), DosageStore.open(store_path), load_model(model_path)
+    training = np.asarray(arrays["training"], dtype=bool)
+    trained = training.any(axis=1)
+    if model.provenance.cohort_digest != cohort_digest([str(name) for name in arrays["research_ids"][trained]]) or model.provenance.store_digest != store_digest(store.root):
+        raise InputError(f"{model_path} was not fitted on {store_path} and the training people of {cohort_path}.")
+    order = np.flatnonzero(trained)[np.argsort(arrays["store_columns"][trained])]
+    covariates = np.column_stack([np.ones(order.size), np.asarray(arrays["covariates"], dtype=np.float64)[order]])
+    kinds, reader = record_kinds(store.variant_table), StoreRowReader(store, np.asarray(arrays["store_columns"], dtype=np.int64)[order])
+    seed, swept = cohort_seed(store_path, [str(name) for name in arrays["research_ids"]]), list(model.scoring)
+    groups: dict[tuple[bytes, ...], list[int]] = {}
+    for index, scoring in enumerate(model.scoring):
+        groups.setdefault(tuple(getattr(scoring, name).tobytes() for name in ("store_rows", "signed_means", "signed_scales")), []).append(index)
+    for models in groups.values():
+        rows = model.scoring[models[0]].store_rows
+        if not rows.size:
+            continue
+        codes = np.empty((rows.size, order.size), dtype=np.int8)
+        finish(reader.start(rows, codes.view(np.uint8), SIGNED_CODE_OFFSET))
+        _names, kind = np.unique(kinds[rows], return_inverse=True)
+        found, courses = swept_scoring(
+            [model.scoring[index] for index in models], model.noise_variance[models], codes, covariates, np.asarray(arrays["targets"], dtype=np.float64)[order][:, models],
+            training[order][:, models], kind, seed, budget.host_bytes,
+        )
+        for index, scoring, course in zip(models, found, courses):
+            log(f"draws: {model.model_names[index]}: {course.effects.shape[1]} draws of {rows.size} effects, the chains' spread over one's own {course.mixing:.3f}")
+            swept[index] = scoring
+    save_model(target, replace(model, scoring=tuple(swept)))
