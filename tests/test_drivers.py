@@ -14,7 +14,8 @@ from benchmarks import drivers, drivers_map
 from benchmarks.prior_study.arms import accuracy
 from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
 from benchmarks.summarize import table_text
-from sv_pgs.draw_laws import ProductMixtureDraws, law_from_arrays
+from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws
+from tests.oracles import draws_of
 
 
 @pytest.fixture
@@ -83,20 +84,21 @@ def test_svs_like_the_others_get_effects_by_the_others_rule(haplotypes):
     np.testing.assert_array_equal(study.causal, 0.02)
 
 
-def test_the_told_variance_is_the_posteriors_and_the_kept_law_gives_it_again(haplotypes, tmp_path):
+def test_the_told_variance_is_the_posteriors_and_the_kept_draws_are_those_of_the_fit(haplotypes, tmp_path):
     study = drivers.simulate(drivers.setting(0) | {"records": 500, "people": 1_000, "sv_variance": 0.3}, 1)
     rows = np.flatnonzero(study.codes[:, :1_000].std(axis=1))
     scale, count = study.codes[:, :1_000].std(axis=1)[rows], rows.size
-    law = ProductMixtureDraws(  # one normal prior and one posterior for every record: variance .01 and .005, mean .02
+    draws = draws_of(ProductMixtureDraws(  # one normal prior and one posterior for every record: variance .01 and .005, mean .02
         class_index=np.zeros(count, dtype=np.int64), log_scale=np.zeros(count), log_density=np.zeros((1, 1)), log_variance_grid=np.array([np.log(0.01)]),
         shift=np.full((3, count), 4.0), omega=np.full((3, count), 100.0), weights=np.array([[0.1], [0.2], [0.7]]), place=np.zeros(count, dtype=np.int64), key=(1, 2), draw_count=64,
-    )
-    scoring = SimpleNamespace(store_rows=rows, signed_scales=scale, coefficients=np.full(count, 0.02), posterior_draws=law, draw_count=64, draw_spread=None)
+    ))
+    scoring = SimpleNamespace(store_rows=rows, signed_scales=scale, coefficients=np.full(count, 0.02), posterior_draws=draws, draw_count=64, draw_spread=None)
     told = drivers.by_side(study, 0, scoring)
-    drivers.keep_posterior(tmp_path / "kept.npz", study, (scoring,), (0.7,))
+    drivers.keep_posterior(tmp_path / "kept.npz", study, (scoring,), ({"nodes": np.log([0.01])},))
     with np.load(tmp_path / "kept.npz") as kept:
-        again = law_from_arrays({name: kept[f"trait0_{name}"] for name in law.arrays()})
-        np.testing.assert_allclose(again.tile(0, count), law.tile(0, count), rtol=1e-4, atol=1e-6)
+        again = SampledDraws.from_arrays({name: kept[f"trait0_{name}"] for name in draws.arrays()})
+        np.testing.assert_array_equal(again.effects, draws.effects)
+        np.testing.assert_allclose(kept["trait0_nodes"], np.log([0.01]), rtol=1e-6)
         np.testing.assert_allclose(kept["effects"], study.effects, rtol=1e-6)
     svs, others = (dict(zip(drivers.TOLD, told[name])) for name in ("SVs", "others"))
     assert svs["records"] + others["records"] == 500

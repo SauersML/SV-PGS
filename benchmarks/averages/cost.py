@@ -31,7 +31,7 @@ from sv_pgs.posterior_chains import chains_from
 GROUPS, INNER = 4, 10
 """The chains are kept in so many groups, and go so often over a piece at each read."""
 
-BESIDE = ((64, 2, 2), (16, 2, 4))
+BESIDE = ((64, 2, 2), (32, 2, 4), (16, 2, 4))
 """Chains, reads before the average and reads in it."""
 LEVEL = 0.9
 

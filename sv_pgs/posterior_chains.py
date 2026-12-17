@@ -12,18 +12,18 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple, Sequence
 
 import numpy as np
 
-from sv_pgs._typing import F32Array, F64Array
+from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_chains import SUMS, PieceChains, chain_bytes, chains_of
 from sv_pgs.piece_sweeps import Part
 from sv_pgs.prior_average import size_prior
 from sv_pgs.progress import log
-from sv_pgs.scale_mixture import OwnPlaces
+from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
 
 CHAINS, PASSES, BURN, READS = 32, 10, 2, 8
 """Chains, passes over a piece at each read of the genotypes, the reads before anything is averaged and those after."""
@@ -64,10 +64,12 @@ def _factor(log_density: Callable[[float], float], random: np.random.Generator) 
         low, high = (drawn, high) if drawn < 0.0 else (low, drawn)
 
 
-def rescaled(moving: PieceChains, target: F64Array, noise: F64Array, beside: F64Array, prior: Callable[[float], float], random: np.random.Generator) -> None:
-    """A new overall size of every chain's effects given all else. ``beside``: the variances that the heritability is held against."""
-    left, both = moving.measured([target])
-    whole = float(target @ target)
+def rescaled(
+    moving: PieceChains, targets: Sequence[Any], whole: float, noise: F64Array, beside: F64Array, prior: Callable[[float], float], random: np.random.Generator,
+) -> None:
+    """A new overall size of every chain's effects given all else. ``targets``: the model's target as ``moving`` takes it, ``whole`` its square. ``beside``: the variances that the
+    heritability is held against."""
+    left, both = moving.measured(targets)
     scores, products = whole - 2.0 * both + left, whole - both
 
     def density(chain: int) -> Callable[[float], float]:
@@ -77,34 +79,49 @@ def rescaled(moving: PieceChains, target: F64Array, noise: F64Array, beside: F64
 
         return at
 
-    moving.resize(np.exp([_factor(density(chain), random) for chain in range(noise.size)]), [target])
+    moving.resize(np.exp([_factor(density(chain), random) for chain in range(noise.size)]), targets)
 
 
 @dataclass(frozen=True)
 class Posterior:
-    """A model's posterior: its effects' ``mean``, ``variance`` and how often each was ``positive`` [members], ``draws`` of all of them together [members, K], and the average ``noise`` variance."""
+    """A model's posterior: its effects' ``mean``, ``variance``, how often each was ``positive`` and its variance under the learned prior [members], ``draws`` of all of them together
+    [members, K], the average ``noise`` variance, and the ``error`` of a sampled mean: how far its chains' halves lie apart, as a share of the score's variance (NaN: not sampled)."""
 
     mean: F64Array
     variance: F64Array
     positive: F64Array
+    prior_variance: F64Array
     draws: F32Array
     noise: float
+    error: float
 
 
 def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Array, seed: int, own: OwnPlaces | None = None) -> Posterior:
     """The posterior of ``model`` at ``hyperparameters`` with any overall size, from its fixed point in ``main``. ``draws`` [members, K] takes its draws. ``own``: the trait's own records where
     ``main``'s are a group's."""
     part, broker = main._part({model: hyperparameters}), current_broker()
+    prior, expected = size_prior(main.prior, hyperparameters.coefficients, own), prior_second_moment(main.prior, hyperparameters)
     nbytes = sampling_bytes(draws.shape[0], main.sample_count, part.grid.shape[-1])
     with broker.reserve(HOST, nbytes, "a posterior's chains") if broker is not None else nullcontext():
-        return _sampled(main, model, part, size_prior(main.prior, hyperparameters.coefficients, own), draws, seed)
+        moving = chains_from(main, part, CHAINS, _HALVES, PASSES, seed)
+        walk = _walked(main, model, moving, [np.asarray(main.projected_targets[model], dtype=np.float64)], prior, draws, seed)
+        return _ended(main, model, walk, expected, draws)
 
 
-def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float], draws: F32Array, seed: int) -> Posterior:
-    moving = chains_from(main, part, CHAINS, _HALVES, PASSES, seed)
+class _Walk(NamedTuple):
+    """What the chains leave: their sums' ``averages`` [halves, sums, members], how often each effect was ``above`` 0, and at every read that counts each chain's ``noises`` and ``sizes``."""
+
+    averages: F64Array
+    above: I64Array
+    noises: F64Array
+    sizes: F64Array
+
+
+def _walked(main: Any, model: int, moving: PieceChains, targets: Sequence[Any], prior: Callable[[float], float], draws: F32Array, seed: int) -> _Walk:
+    """All reads of the ``moving`` chains, which leave their states in ``draws``. ``targets``: the model's target as they take it."""
     random, noise, degrees = np.random.default_rng([seed, model]), np.full(CHAINS, float(main.noise[model])), float(main.residual_dimension[model])
     draw_count, noises, sizes, above = draws.shape[1], [], [], np.zeros(len(draws), dtype=np.int64)
-    target, measured = np.asarray(main.projected_targets[model], dtype=np.float64), main.sites[model] is None
+    whole, measured = float(np.sum(np.square(main.projected_targets[model], dtype=np.float64))), main.sites[model] is None
     states = -(-draw_count // CHAINS)
     # The states kept lie evenly over the reads that count, the last one among them.
     keeping = {BURN + READS * (number + 1) // states - 1: number for number in range(states)}
@@ -112,10 +129,10 @@ def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float],
         if read == BURN:
             moving.restart()
         moving.read(noise)
-        rescaled(moving, target, noise, noise if measured else np.full(CHAINS, LOGISTIC_VARIANCE), prior, random)
+        rescaled(moving, targets, whole, noise, noise if measured else np.full(CHAINS, LOGISTIC_VARIANCE), prior, random)
         if measured:
             # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.
-            drawn = moving.measured([target])[0] / random.chisquare(degrees, size=CHAINS)
+            drawn = moving.measured(targets)[0] / random.chisquare(degrees, size=CHAINS)
             gain = [prior(size - np.log(new)) - prior(size - np.log(old)) for size, new, old in zip(moving.sizes, drawn, noise)]
             noise = np.where(np.log(random.random(CHAINS)) < gain, drawn, noise)
         if read >= BURN:
@@ -125,14 +142,23 @@ def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float],
         if (number := keeping.get(read)) is not None:
             first = number * CHAINS
             draws[:, first : first + CHAINS] = moving.states()[: draw_count - first].T
-    averages = moving.averages()
+    return _Walk(moving.averages(), above, np.array(noises), np.array(sizes))
+
+
+def _ended(main: Any, model: int, walk: _Walk, expected: F64Array, draws: F32Array) -> Posterior:
+    """The posterior that the chains' ``walk`` found. ``expected``: each effect's variance under the prior at a size of 0."""
+    averages, noises, sizes = walk.averages, walk.noises, walk.sizes
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
     mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
-    spread, positive = variance + np.maximum(square - np.square(mean), 0.0), above / (READS * CHAINS)
+    spread, positive = variance + np.maximum(square - np.square(mean), 0.0), walk.above / (READS * CHAINS)
     wrong, whole = (float(np.sum(np.square(main._image(values, model)))) for values in (apart[:, None], mean[:, None]))
+    error = wrong / whole if whole else 0.0
     log(
         f"posterior: model {model}: {CHAINS} chains, {BURN} + {READS} reads of {PASSES} passes; noise {np.mean(noises):.6g} from {float(main.noise[model]):.6g} at the fixed point; "
         f"variances times {np.exp(np.mean(sizes)):.3g}, {np.std(sizes):.2g} either way in the log; "
-        f"the chains' error is {wrong / whole if whole else 0.0:.3g} of the score's variance"
+        f"the chains' error is {error:.3g} of the score's variance"
     )
-    return Posterior(mean=mean, variance=spread, positive=positive, draws=draws, noise=float(np.mean(noises)))
+    return Posterior(
+        mean=mean, variance=spread, positive=positive, prior_variance=expected * float(np.mean(np.exp(sizes))), draws=draws, noise=float(np.mean(noises)),
+        error=error,
+    )

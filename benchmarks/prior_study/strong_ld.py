@@ -236,15 +236,15 @@ def fit(method: str, seed: int, commit: str, out: Path, true_slope: float) -> No
             returned["bounds"] = [*returned.get("bounds", []), float(np.asarray(getattr(found, "bound", [np.nan]))[0])]
             return found
 
-        def noted_scoring(fit, prior, *rest, **named):
+        def noted_scoring(fit, *rest, **named):
             """The fit that is scored: a search that ends uncertified can return an earlier state, one with a higher bound."""
-            place, prior_given, prior = fit.hyperparameters[0], prior, own(prior)
+            place, prior = fit.hyperparameters[0], own(fit.prior)
             returned.update({
                 "certified": bool(fit.certificate.outer_criterion_met[0]), "restored": bool(fit.certificate.restored_best[0]), "remaining gain": float(fit.certificate.remaining_gain[0]),
                 "weights at infinity": [block.name for block, weight in zip(prior.smoothing_blocks, place.log_smoothing) if np.isposinf(weight)],
                 "frequency slope": float(np.polyfit(frequency["values"], engine.log_scale(prior, place.coefficients) - frequency["offset"], 1)[0]),
             })
-            return scoring(fit, prior_given, *rest, **named)
+            return scoring(fit, *rest, **named)
 
         stage2_wiring.scoring_models = noted_scoring
         stage2_wiring.standardized_terms = noted_terms

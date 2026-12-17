@@ -36,7 +36,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget, _cupy_device_context, _try_import_cupy
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS
-from sv_pgs.draw_laws import DrawLaw
+from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.memory_broker import HOST, begin, broker_for, device_pool
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader, finish
@@ -67,7 +67,7 @@ class CodeStore(Protocol):
 @dataclass(frozen=True)
 class ScoringModel:
     """One fitted model in store rows and signed-code units: ``coefficients`` are the posterior-mean effects of the standardized
-    columns at ``store_rows``, tied variants each with their own, ``posterior_draws`` the law of K draws of them, ``alpha`` the
+    columns at ``store_rows``, tied variants each with their own, ``posterior_draws`` K draws of them, ``alpha`` the
     covariates' coefficients, the intercept first, and ``predictive_intercept_shift`` calibrates a binary model's predictive, whose predictor has the variance
     ``genetic_variance`` beyond the covariates' own (``binary_likelihood.shared_genetic_variance``; 0 for a quantitative model). Given the effects the covariates'
     coefficients have the covariance S S', S = ``covariate_spread``: a covariate that hardly varies has a coefficient so uncertain that the rounding of S S' would
@@ -78,7 +78,7 @@ class ScoringModel:
     signed_means: F64Array
     signed_scales: F64Array
     coefficients: F64Array
-    posterior_draws: DrawLaw
+    posterior_draws: SampledDraws
     alpha: F64Array
     trait_type: TraitType
     predictive_intercept_shift: float
@@ -201,10 +201,10 @@ def _shared_bytes(plan: ScoringPlan, samples: int, reader_threads: int) -> int:
 def _batch_bytes(plan: ScoringPlan, batch: Sequence[int], samples: int, rows: int, variances: bool) -> int:
     """Host bytes of one batch's read in blocks of ``rows`` rows: its sums and as much again for the draws' deviations
     or a device's sums on their way back; and per block row the block in use and the one being read, the weights and the
-    widest draw tile with its working rows."""
+    widest draw tile."""
     columns = plan.column_count(batch, variances)
     tile = max(
-        (_FLOAT64_BYTES * plan.draw_count(model, variances) + plan.models[model].posterior_draws.tile_row_bytes() for model in batch if variances),
+        (_FLOAT64_BYTES * plan.draw_count(model, variances) for model in batch if variances),
         default=0,
     )
     return 2 * _FLOAT64_BYTES * columns * samples + rows * (2 * samples + _FLOAT64_BYTES * columns + tile)

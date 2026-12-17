@@ -143,7 +143,7 @@ reached, not its solution. Where it is true, it speaks for the place the fit rea
 the prior, such as an annotation, and a fit with one left has not converged. If that is all it lacks, its scores keep their
 variances. If its search stopped short of the criterion, both variances are NaN, except where the posterior was sampled (measured
 traits on processors): these are then the variances at the prior the search stopped at. `converged` speaks for the search alone,
-not for the sampling, whose own error `fit` prints. `fit` and `score` print a warning with the
+not for the sampling, whose own error is the model's `chains_error`: a share of the score's variance, and a warning above 1/64. `fit` and `score` print a warning with the
 reasons and with what is left open, these weights by name.
 
 A converged fit can also find no genetic variance it can measure: all effects together are then worth less than the tolerance
