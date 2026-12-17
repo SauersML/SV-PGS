@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget, check_visible_devices, exposed_device_count
+from sv_pgs.compute_budget import ComputeBudget, exposed_device_count
 from sv_pgs.device_plan import devices_for_blocks, plan_blocks
 from tests.budgets import cpu_budget
 from tests.oracles import reassociation_bound
@@ -53,18 +53,10 @@ def test_the_plan_refuses_empty_devices_and_empty_blocks() -> None:
         plan_blocks((0,), [3, 0], 1)
 
 
-@pytest.mark.parametrize(
-    ("visible", "device_ids", "raises"),
-    [("0,1", (0, 1), False), ("0,1", (0,), True), ("0", (), True), ("", (), False), ("-1", (), False)],
-)
-def test_every_exposed_device_must_be_usable(monkeypatch, visible, device_ids, raises) -> None:
+@pytest.mark.parametrize(("visible", "count"), [("0,1", 2), ("0", 1), ("GPU-8932f937, MIG-2", 2), ("", 0), ("-1", 0), ("NoDevFiles", 0)])
+def test_the_exposed_devices_are_the_visible_ones(monkeypatch, visible, count) -> None:
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
-    assert exposed_device_count() == len([entry for entry in visible.split(",") if entry not in ("", "-1")])
-    if raises:
-        with pytest.raises(RuntimeError, match="exposed"):
-            check_visible_devices(_budget(device_ids))
-    else:
-        check_visible_devices(_budget(device_ids))
+    assert exposed_device_count() == count
 
 
 def test_two_summation_orders_differ_within_the_reassociation_bound() -> None:
@@ -233,20 +225,21 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     from sv_pgs import compute_budget, dual_solve, stage2_wiring, store_block_source
     from sv_pgs.device_plan import ShardedDualSource
     from sv_pgs.full_data_fit import fit_full_data
+    from sv_pgs.training_codes import TrainingCodes
     from tests.stores import DRAWS, TRAINING, WORKSPACE_BYTES, trait_problem
 
     problem = trait_problem(tmp_path, 7, classes=lambda count: np.zeros(count, dtype=np.int64))
     store, statistics, training = problem.store, problem.statistics, np.arange(TRAINING, dtype=np.int64)
-    host = _budget(())
+    codes, host = TrainingCodes(store, np.arange(store.n_variants), training), _budget(())
     host_source = store_block_source.StoreGenotypeBlockSource
 
-    def host_shard(store, block_rows, block_indices, means, scales, _device_budget, workspace_bytes, sample_indices=None, code_cache=None, codes=None):
-        return host_source(store, block_rows, block_indices, means, scales, host, workspace_bytes, sample_indices, code_cache, codes)
+    def host_shard(codes, block_rows, block_indices, means, scales, _device_budget, workspace_bytes):
+        return host_source(codes, block_rows, block_indices, means, scales, host, workspace_bytes)
 
     monkeypatch.setattr(compute_budget, "_try_import_cupy", lambda: np)
     monkeypatch.setattr(store_block_source, "StoreGenotypeBlockSource", host_shard)
-    streamed = stage2_wiring.stage2_source(store, statistics, host, WORKSPACE_BYTES, training)
-    sharded = stage2_wiring.stage2_source(store, statistics, _budget((0, 1)), WORKSPACE_BYTES, training)
+    streamed = stage2_wiring.stage2_source(codes, statistics, host, WORKSPACE_BYTES)
+    sharded = stage2_wiring.stage2_source(codes, statistics, _budget((0, 1)), WORKSPACE_BYTES)
     assert isinstance(sharded, ShardedDualSource) and isinstance(streamed, dual_solve.StreamedDualSource)
     assert sharded.sample_count == streamed.sample_count == TRAINING and sharded.variant_count == streamed.variant_count
     assert len(set(sharded.plan.block_devices.tolist())) == 2 and sharded.block_bounds == streamed.block_bounds
@@ -287,6 +280,6 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
         gaussian = dual_solve.DualGaussian(
             source=source, training=np.ones((TRAINING, 1)), targets=problem.targets[training, None], covariates=problem.covariates[training],
         )
-        fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=problem.prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13)
+        fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=problem.prior, draw_count=DRAWS, working_bytes=1 << 26, seed=13)
         means.append(fit.member_mean[:, 0])
     assert np.corrcoef(*means)[0, 1] > 0.999

@@ -1,0 +1,157 @@
+"""Stage 0 without a Gram: everything a fit over the samples takes from the genotypes of its training set, from products with them.
+
+A fit whose every product reads the samples needs no LD on disk. What it needs, the active records with their means and scales,
+which of them are copies of another, their products with the covariates and targets, and the sizes of the Gram's columns for the
+start of the empirical Bayes, takes two passes over the codes, about n (k + T + 2 PROBES) products a record. The Grams of
+``genotype_statistics.compute_genotype_statistics`` take n times the block's width.
+
+- First pass, a block at a time: exact integer moments; X_b' times the covariates, the targets and one random column; the copies
+  (``_copies``); and X_b times PROBES random columns, added up over the blocks.
+- Second pass: X' times that sum, less the covariates' part. With G = X'X and independent standard normal w, E (G w)_j^2 = ||G e_j||^2, so
+  the mean square over the probes estimates each column's size, with every record it is in LD with, near or far.
+
+The blocks are cut at a fixed width, never inside a group that stays together. Nothing here depends on where they are cut but the copies:
+a record is a copy only of one in its own block, as in the pass with Grams.
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import numpy as np
+from numpy.typing import NDArray
+
+from sv_pgs import host_kernels
+from sv_pgs.code_products import CodeBlockTile
+from sv_pgs.column_space import column_space
+from sv_pgs.compiled import compiled
+from sv_pgs.dosage_store import MAXIMUM_CODE, DosageStore
+from sv_pgs.genotype_statistics import (
+    ChromosomeSummary, DosageStoreTileSource, GenotypePassSummary, GenotypeSufficientStatistics, _assemble_statistics, _BlockSummary, _LdGramWriter,
+)
+from sv_pgs.ld_partition import cut_allowed_from_groups
+from sv_pgs.packed_codes import PackedCodes, room, stretch
+from sv_pgs.phase_timer import timing
+from sv_pgs.training_codes import TrainingCodes
+
+BLOCK_RECORDS = 8192
+"""The records of a block, here and in the fit's own passes. Wider blocks make a product cheaper: with 100,000 people, 40,000 records and 16
+processors this pass took 10.5 s at 512, 5.3 s at 2,048 and 3.4 s at 8,192."""
+
+PROBES = 32
+"""The random columns of the second pass. A sum over all records of ||G e_j||^2 comes out with a relative standard error of at most
+sqrt(2 / PROBES), and with r equal eigenvalues of G of sqrt(2 / (PROBES r)). Only the start of the empirical Bayes reads it."""
+
+
+@compiled(nogil=True)
+def _product(codes, first, second, people):
+    """The sum over the people of the products of two records' signed codes."""
+    mine, other = stretch(codes, first, 0, people, np.empty(room(people), np.int8)), stretch(codes, second, 0, people, np.empty(room(people), np.int8))
+    total = np.int64(0)
+    for i in range(people):
+        total += np.int64(np.int32(mine[i]) * np.int32(other[i]))
+    return total
+
+
+def _borders(groups: NDArray[np.int64], width: int) -> NDArray[np.int64]:
+    """Block borders at most ``width`` records apart, none inside a group; a wider group is a block of its own."""
+    allowed = np.flatnonzero(cut_allowed_from_groups(groups))
+    borders = [0]
+    while borders[-1] < groups.shape[0]:
+        last = int(np.searchsorted(allowed, borders[-1] + width, side="right")) - 1
+        borders.append(int(allowed[last] if allowed[last] > borders[-1] else allowed[last + 1]))
+    return np.array(borders, dtype=np.int64)
+
+
+def block_borders(tiles: DosageStoreTileSource) -> dict[str, NDArray[np.int64]]:
+    """Where each chromosome's candidate records are cut into blocks: the records and ``BLOCK_RECORDS`` decide it, never the machine."""
+    return {name: _borders(np.asarray(tiles.unsplittable_groups(name), dtype=np.int64), BLOCK_RECORDS) for name in tiles.chromosomes()}
+
+
+def _copies(
+    codes: PackedCodes, active: NDArray[np.int64], sums: NDArray[np.int64], variances: NDArray[np.int64], projection: NDArray[np.float64], tolerance: NDArray[np.float64],
+) -> tuple[NDArray[np.int64], NDArray[np.float32]]:
+    """The representative of each of the records ``active`` of ``codes``, the first one it is a copy of, and its sign to it: +1, or -1
+    for a negated copy.
+
+    Two standardized records are equal or opposite exactly if N_jk^2 = N_jj N_kk for N = n S - u u', with their ``sums`` u and N's
+    diagonal ``variances``, decided in Python's integers. Only records whose products with one random column, ``projection``, agree
+    in size to within their rounding, ``tolerance``, can be, so only those are compared."""
+    representative, sign = np.arange(active.shape[0], dtype=np.int64), np.ones(active.shape[0], dtype=np.float32)
+    size = np.abs(projection)
+    order = np.argsort(size, kind="stable")
+    apart = np.diff(size[order]) > tolerance[order[1:]] + tolerance[order[:-1]]
+    for run in np.split(order, np.flatnonzero(apart) + 1):
+        firsts: list[int] = []
+        for record in np.sort(run).tolist() if run.shape[0] > 1 else ():
+            for first in firsts:
+                product = codes.people * int(_product(codes.arrays, active[record], active[first], codes.people)) - int(sums[record]) * int(sums[first])
+                if product * product == int(variances[record]) * int(variances[first]):
+                    representative[record], sign[record] = first, 1.0 if product > 0 else -1.0
+                    break
+            else:
+                firsts.append(record)
+    return representative, sign
+
+
+def compute_product_statistics(
+    store: DosageStore, codes: TrainingCodes, covariates: NDArray[np.float64], targets: NDArray[np.float64], out_dir: Path, seed: int,
+) -> GenotypeSufficientStatistics:
+    """Stage 0 for one training set whose fit reads the samples: the people and records of ``codes``, whose sites ``store`` has.
+    ``covariates`` [n, k], intercept included, and ``targets`` [n, T] follow the people. The files in ``out_dir`` hold no Gram. The
+    random columns are those of ``seed``."""
+    started = time.perf_counter()
+    covariates, targets = np.asarray(covariates, dtype=np.float64), np.asarray(targets, dtype=np.float64)
+    if not covariates.shape[0] == targets.shape[0] == codes.people:
+        raise ValueError("covariates and targets must have one row per training sample")
+    count, width, target_count = codes.people, covariates.shape[1], targets.shape[1]
+    covariate_gram, covariate_target = covariates.T @ covariates, covariates.T @ targets
+    _, singular, directions = column_space(covariates)
+    inverse = (directions / singular**2) @ directions.T
+    rng = np.random.default_rng(seed)
+    probe = rng.standard_normal(count)
+    operand = np.column_stack([covariates, targets, probe])
+    # A product's rounding before its division by the scale: a sum of n terms, each at most MAXIMUM_CODE |probe|, less half of that
+    # times the probe's own sum, so at most (n + 6) 1.5 MAXIMUM_CODE sum |probe| roundings of eps / 2; this is over twice as much.
+    rounding = 2.0 * MAXIMUM_CODE * count * np.finfo(np.float64).eps * float(np.abs(probe).sum())
+    tiles = DosageStoreTileSource(store, codes.candidates)
+    borders = block_borders(tiles)
+    firsts = dict(zip(borders, np.cumsum([0, *(cuts[-1] for cuts in borders.values())]).tolist()))
+    keys = [(name, start) for name, cuts in borders.items() for start in cuts[:-1].tolist()]
+    spans = [(firsts[name] + start, firsts[name] + stop) for name, cuts in borders.items() for start, stop in zip(cuts[:-1].tolist(), cuts[1:].tolist())]
+    writer = _LdGramWriter(out_dir, count, target_count, width)
+    summaries: dict[tuple[str, int], tuple[int, _BlockSummary]] = {}
+    held: list[tuple[NDArray[np.int64], dict[str, NDArray]]] = []
+    image = np.zeros((count, PROBES))
+    for (name, start), (first, last) in zip(keys, spans):
+        sums = codes.sums[first:last]
+        variances = count * codes.squares[first:last] - sums * sums
+        means, scales = sums / count, np.sqrt(variances.astype(np.float64)) / count
+        active = np.flatnonzero(variances > 0)
+        products = CodeBlockTile.from_rows(codes, first + active, means[active], scales[active]).rmatmat(operand)
+        representative, sign = _copies(codes, first + active, sums[active], variances[active], products[:, -1], rounding / scales[active])
+        own = np.flatnonzero(representative == np.arange(active.shape[0]))
+        chosen, cross, score = active[own], products[own, :width], products[own, width:-1]
+        if chosen.size:
+            CodeBlockTile.from_rows(codes, first + chosen, means[chosen], scales[chosen]).accumulate_matmat(
+                rng.standard_normal((chosen.size, PROBES)), image, 0.5 * np.finfo(np.float64).eps)
+        loading = cross @ inverse
+        held.append((chosen, {"score": score - loading @ covariate_target, "cross": cross, "diagonal": 1.0 - np.einsum("jk,jk->j", loading, cross) / count}))
+        summaries[name, start] = start + last - first, _BlockSummary(
+            active=variances > 0, means=means, scales=scales, representative=representative, sign=sign, reduced_count=int(chosen.size),
+        )
+    first_pass = time.perf_counter() - started
+    image -= host_kernels.product(covariates, inverse @ host_kernels.cross(covariates, image))
+    for (name, start), (first, _last), (chosen, arrays) in zip(keys, spans, held):
+        summary, sizes = summaries[name, start][1], np.zeros(0)
+        if chosen.size:
+            sizes = np.mean(np.square(CodeBlockTile.from_rows(codes, first + chosen, summary.means[chosen], summary.scales[chosen]).rmatmat(image)), axis=1)
+        writer.append(name, start, {**arrays, "square_columns": sizes}, {"square_sum": float(sizes.sum())})
+    seconds = time.perf_counter() - started
+    passes = GenotypePassSummary({name: ChromosomeSummary(name, cuts, np.zeros(0, dtype=np.int64), 0, seconds) for name, cuts in borders.items()}, seconds)
+    statistics = _assemble_statistics(
+        tiles, passes, summaries, writer, count, BLOCK_RECORDS, covariate_gram, inverse, int(np.linalg.matrix_rank(covariates)) if width else 0, covariate_target,
+        targets.T @ targets,
+    )
+    timing("stage0", time.perf_counter() - started, blocks=statistics.ld.block_count, first_pass=first_pass)
+    return statistics

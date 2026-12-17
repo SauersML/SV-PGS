@@ -16,8 +16,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Sequence, Ty
 
 import numpy as np
 
-from all_of_us.phenotype_measurement import Occasions, SplitNotIdentified, fit_occasion_model, marginal_transform
-from sv_pgs.compute_budget import detect_compute_budget
+from all_of_us.phenotype_measurement import Occasions, fit_occasion_model
 
 if TYPE_CHECKING:
     from google.cloud import bigquery
@@ -1941,11 +1940,11 @@ def _disease_table(definition: DiseaseDefinition, rows: Sequence[Mapping[str, An
 
 
 def _trait_table(definition: MeasurementDefinition, rows: Iterable[Mapping[str, Any]]) -> _Table:
-    people, summary = measurement_targets(definition, rows, detect_compute_budget().host_bytes)
+    people, summary = measurement_targets(definition, rows)
     reported = _reported_trait_counts(summary)
     LOGGER.info(
-        "All of Us trait %s: n_persons=%s measurement model: %s; repeatability=%s mean_reliability=%.3f",
-        definition.canonical_name, reported["n_persons"], summary["measurement_model"], summary["repeatability"], summary["mean_target_reliability"],
+        "All of Us trait %s: n_persons=%s repeatability=%.3f+-%.3f mean_reliability=%.3f",
+        definition.canonical_name, reported["n_persons"], summary["repeatability"], summary["repeatability_sd"], summary["mean_target_reliability"],
     )
     columns = ("sample_id", "person_id", "target", "occasion_count", "target_reliability", "measurement_source", *TRAIT_COVARIATES)
     return columns, people, {
@@ -1955,11 +1954,8 @@ def _trait_table(definition: MeasurementDefinition, rows: Iterable[Mapping[str, 
             "E[T_i | occasions] and 1 - Var(T_i | occasions) / tau^2 under the per-occasion model "
             "z_ij = h(y_ij) = d_ij'gamma + T_i + e_ij (phenotype_measurement): h a learned Box-Cox "
             "transform, T_i ~ N(0, tau^2), e_ij a Gaussian scale mixture with a learned continuous "
-            "mixing density; d_ij: intercept, age, age squared, sex at birth, age x female"
-            if summary["level_variance"] is not None else
-            "the mean of each person's Box-Cox-transformed readings, the exponent learned from their marginal "
-            "(phenotype_measurement.marginal_transform), with reliability 1: the level and the noise are not "
-            "separable here, so the noise stays in the genetic model's residual"
+            "mixing density; d_ij: intercept, age, age squared, sex at birth, age x female. Averaged over the "
+            "level's share of a reading's variance, every share as likely as another before the readings"
         ),
         **summary,
         **reported,
@@ -2080,7 +2076,7 @@ def _reported_disease_counts(raw_row_count: int, row_count: int, phenotype_count
 
 
 def measurement_targets(
-    definition: MeasurementDefinition, rows: Iterable[Mapping[str, Any]], working_bytes: int,
+    definition: MeasurementDefinition, rows: Iterable[Mapping[str, Any]],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Turn the measurement query's rows, one per person, into training rows.
 
@@ -2091,11 +2087,9 @@ def measurement_targets(
     the treated ones corrected to their untreated equivalent (DIVIDE/ADD), or
     none (EXCLUDE). Persons with no occasion left are dropped. The target is
     E[T_i | occasions] under phenotype_measurement's per-occasion model, with
-    its reliability, when some person has repeated occasions and the fit
-    certifies the level/noise split (OccasionModelFit.split_identified).
-    Otherwise it is the mean of the person's Box-Cox-transformed readings
-    (marginal_transform) with reliability 1, logged, and the summary's
-    measurement_model says which.
+    its reliability. What the readings don't say of the level's share of their
+    variance, all of it where nobody has a second occasion, stays open there
+    and is averaged over.
     """
     people = person_occasions(rows)
     # Each kept person with the mask of their occasions kept, those occasions' readings and the readings' derivatives
@@ -2140,24 +2134,7 @@ def measurement_targets(
         recorded=np.concatenate([person.values[selected] for person, selected, *_rest in kept]),
         slopes=np.concatenate([slopes for _person, _selected, _readings, slopes, _source in kept]),
     )
-    # The level and the noise are separable only through within-person replicates
-    # and only when the data certify it; otherwise the target is the transformed reading, with reliability 1.
-    fit, reason = None, "no person has a repeated occasion"
-    if np.any(counts > 1):
-        try:
-            fit = fit_occasion_model(occasions, working_bytes)
-            reason = "the data do not certify the level/noise split"
-        except SplitNotIdentified as error:
-            reason = f"the per-occasion model has no certified fit ({error})"
-    if fit is not None and fit.split_identified:
-        measurement_model, exponent = "per-occasion model", fit.exponent
-        targets, reliabilities = fit.level_mean, fit.reliability
-    else:
-        measurement_model = f"transformed reading: {reason}"
-        LOGGER.info("All of Us trait %s: %s, so the target is the Box-Cox-transformed reading with reliability 1", definition.canonical_name, reason)
-        exponent, transformed = marginal_transform(occasions.values, occasions.design)
-        targets = np.bincount(person_index, weights=transformed) / counts
-        reliabilities = np.ones(len(kept))
+    fit = fit_occasion_model(occasions)
     training_rows = []
     for position, (person, selected, _readings, _slopes, source) in enumerate(kept):
         occasion_ages = person.ages[selected]
@@ -2166,9 +2143,9 @@ def measurement_targets(
         training_rows.append({
             "sample_id": person.person_id,
             "person_id": person.person_id,
-            "target": float(targets[position]),
+            "target": float(fit.level_mean[position]),
             "occasion_count": int(occasion_ages.shape[0]),
-            "target_reliability": float(reliabilities[position]),
+            "target_reliability": float(fit.reliability[position]),
             "measurement_source": source,
             "age_at_measurement": mean_age,
             "age_at_measurement_squared": float(np.mean(np.square(occasion_ages))),
@@ -2178,8 +2155,6 @@ def measurement_targets(
     unrecognized_unit_persons: Counter[str] = Counter()
     for person in people:
         unrecognized_unit_persons.update(person.unrecognized_unit_labels)
-    noise = None if fit is None or not fit.split_identified else fit.noise_second_moment
-    separated = noise is not None
     summary = {
         "n_persons_with_analyte_rows": len(people),
         "n_persons": len(training_rows),
@@ -2197,15 +2172,15 @@ def measurement_targets(
         "unrecognized_unit_person_counts": dict(unrecognized_unit_persons.most_common()),
         "n_occasions": int(counts.sum()),
         "occasions_per_person_quartiles": [float(value) for value in np.quantile(counts, (0.25, 0.5, 0.75))],
-        "measurement_model": measurement_model,
-        "box_cox_exponent": exponent,
-        "level_variance": fit.level_variance if separated else None,
-        "noise_second_moment": noise,
-        "repeatability": fit.level_variance / (fit.level_variance + noise) if separated else None,
-        "log_evidence": fit.log_evidence if separated else None,
-        "mean_target_reliability": float(np.mean(reliabilities)),
-        "target_mean": float(np.mean(targets)),
-        "target_sd": float(np.std(targets)),
+        "box_cox_exponent": fit.exponent,
+        "level_variance": fit.level_variance,
+        "noise_second_moment": fit.noise_second_moment,
+        "repeatability": fit.repeatability,
+        "repeatability_sd": fit.repeatability_deviation,
+        "log_evidence": fit.log_evidence,
+        "mean_target_reliability": float(np.mean(fit.reliability)),
+        "target_mean": float(np.mean(fit.level_mean)),
+        "target_sd": float(np.std(fit.level_mean)),
     }
     return training_rows, summary
 
