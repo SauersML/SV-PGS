@@ -307,9 +307,8 @@ def _run_on_devices(
 ) -> None:
     """Run ``work(buffer, chromosome, stop)`` for every chromosome, one thread per buffer.
 
-    The first device to fail sets ``stop``, which ``work`` checks between tiles (``_check_running``), and its error is
-    raised once every thread has returned: a CUDA error on one device used to surface only after the others had
-    streamed their whole share of the genome."""
+    The first device to fail sets ``stop``, which ``work`` checks between tiles (``_check_running``), so the others end soon; its
+    error is raised once every thread has returned."""
     counts = {chromosome: source.variant_count(chromosome) for chromosome in source.chromosomes()}
     failures: list[BaseException] = []
     stop = threading.Event()
@@ -543,8 +542,8 @@ _LD_ARRAYS = {
 
 
 def _largest_read() -> int:
-    """The most bytes one read call moves: Linux's MAX_RW_COUNT, INT_MAX & PAGE_MASK. A 2.7 GB block asked of one
-    ``preadv`` spun in the kernel for hours on a job's encrypted local disk (bench-sim chr22 000, block cap 26,112 [sim])."""
+    """The most bytes one read call moves: Linux's MAX_RW_COUNT, INT_MAX & PAGE_MASK. One ``preadv`` asked for more can spin in the
+    kernel on an encrypted disk."""
     return int(np.iinfo(np.int32).max) & ~(os.sysconf("SC_PAGE_SIZE") - 1)
 
 
@@ -908,11 +907,9 @@ def _project_block(
     ``N = n S - u u^T`` is formed in fp64, where every term is an integer below 2^53 and so
     exact; the ``width^2`` work runs as row panels through ``buffer.parallel_rows``.
 
-    The fit's sums over the stored Grams (``_LD_ARRAYS``) are taken here, from the float32 Grams
-    as they are written and for their readers (``gram_space.summary_band``,
-    ``full_data_fit.moment_starts``); they cost a few passes over a block the device
-    already holds, where each reader would read every Gram from disk again: 150-169 GB of LD
-    store a whole-genome arm writes [real], about 4 minutes a read on its 700 MiB/s disk.
+    The fit's sums over the stored Grams (``_LD_ARRAYS``) are taken here, from the float32 Grams as they are written and while the
+    device holds the block, so that their readers (``gram_space.summary_band``, ``full_data_fit.moment_starts``) need not read
+    every Gram from disk again.
     """
     xp = block.array_module
     count = block.sample_count

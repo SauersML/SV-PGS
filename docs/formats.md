@@ -48,6 +48,12 @@ a trait are several models.
 A model reads a person's target only where `training` is true. Leave relatives of test people out of training too: the fit
 does not look for them.
 
+## The fitted model
+
+`fit` writes a folder with two files: `model.json` holds the names, the trait types, the format and what the model was made
+from, `arrays.npz` everything else. The folder scores people without the fit that made it. A model in another format than the
+installed version writes is refused: fit it again.
+
 ## What a model says about types of variants: `sv-pgs effects`
 
 Experimental, and the intervals are not calibrated: they can be much too narrow, above all where few variants carry a trait
@@ -83,3 +89,7 @@ of the steps it is made of. Where it is false, the scores are the best state the
 variances are NaN. Where it is true, it speaks for the place the fit reached, which need not be the best one. `never_tried`
 counts those of a model's `penalty_weights` that the fit never tried to release; each can switch on a part of the prior, such
 as an annotation. `fit` and `score` print a warning with the reasons and with what is left open.
+
+A converged fit can also find no genetic variance it can measure: all effects together are then worth less than the tolerance
+the fit is solved to. Its scores stay, near 0, but `genetic_variance` is NaN, because a value near 0 would claim that they are
+known exactly. `predictive_variance` stays too: what the fit does not explain is part of its noise.
