@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from benchmarks.evolve import GROUPS, SAMPLE, power_of, shape
-from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, bar_rows, by_type, finished, law_of
+from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, Relation, bar_rows, by_type, finished, law_of, relation_of, with_svs
 
 
 def test_power_of_finds_the_power_of_the_effects_it_was_given():
@@ -73,6 +73,7 @@ def test_the_shape_tells_a_flat_relation_from_a_bent_one():
     assert found["SVs", "square"][0] < -5 * found["SVs", "square"][1]
     assert found["SVs", "bend"][0] == pytest.approx(0.05, rel=0.2)
     assert found["SVs", "gain"][0] > 50
+    assert found["SVs", "exponent"][0] == pytest.approx(1, rel=0.2) and found["SVs", "turn"][0] == pytest.approx(0.05, rel=0.5)
     assert found["SVs less small", "power"][0] == pytest.approx(found["SVs", "power"][0] - found["small", "power"][0])
     assert sum(value for (kind, measure), (value, _) in found.items() if kind == "SVs" and measure.startswith("causal")) == 240_000
 
@@ -98,3 +99,39 @@ def test_fits_of_earlier_runs_are_found_by_plan_and_region(tmp_path):
     path.write_text("".join(json.dumps(dict(zip(("plan", "region", "trait", "method"), line))) + "\n" for line in lines))
     assert finished([path], "main", "weak_1") == {("some_evolved", "svpgs")}
     assert finished([], "main", "weak_1") == set()
+
+
+def test_the_relation_of_drawn_effects_is_the_one_they_were_drawn_from(tmp_path):
+    rng = np.random.default_rng(5)
+    for seed in range(3):
+        (tmp_path / f"weak_{seed}").mkdir()
+        kind = np.repeat([0, 4], [40_000, 8_000])
+        copies = np.tile(rng.integers(3_000, 35_000, kind.size)[:, None], (1, len(GROUPS)))
+        np.savez(tmp_path / f"weak_{seed}" / "sites.npz", kind=kind, copies=copies, some=np.zeros(kind.size))
+    relation = Relation.of(sorted(tmp_path.iterdir()), *relation_of("drawn", True))
+    rows = relation.at({"kind": np.array([0, 4]), "frequency": np.array([0.3, 0.3])})
+    acting, variance = 1 - relation.weights[rows, 0], relation.weights[rows, 1:] @ relation.variances(1.0)
+    np.testing.assert_allclose(acting, [0.01, 0.1], rtol=0.1)
+    np.testing.assert_allclose(variance, [0.01 * 0.42**-0.38, 0.1 * 10 * 0.42**-0.38], rtol=0.2)
+
+
+def test_dealt_out_effects_follow_the_relation_without_frequency():
+    assert relation_of("few_shuffled", True) == relation_of("few_evolved", False) == ("few", False)
+    assert relation_of("few_evolved", True) == ("few", True)
+
+
+def test_svs_get_the_law_of_the_other_records() -> None:
+    spread = np.concatenate([np.full(300, 0.01), np.full(300, 0.4), [0.01, 0.4, 0.0, 0.2]])
+    structural, kind, variance = np.arange(604) >= 600, np.zeros(604, dtype=np.int64), np.array([0.0, 2.0])
+    kind[:600:2] = 1  # half of the small variants at either frequency act more often
+    kind[5], scale = 0, np.where(structural, 0.0, np.where(spread < 0.1, 3.0, 1.0))
+    scale[5] = 0.0  # not in the fit
+    share, kinds, scales = with_svs(np.array([[0.9, 0.1], [0.5, 0.5]]), kind, variance, scale, structural, spread)
+    expected = (share @ variance)[kinds] * scales
+    inside = np.delete(np.arange(600), 5)
+    np.testing.assert_array_equal(kinds[inside], kind[inside])
+    np.testing.assert_array_equal(scales[:600], scale[:600])
+    np.testing.assert_allclose(share.sum(axis=1), 1.0)
+    assert expected[600] == pytest.approx(expected[inside[inside < 300]].mean())
+    assert expected[601] == pytest.approx(expected[300:600].mean())
+    assert expected[602] == 0.0 and expected[603] == pytest.approx(expected[601])
