@@ -813,9 +813,12 @@ class _FullDataMeanField:
         covariates = np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
         self._bernoulli_offset = np.zeros(self.model_count)
         self._bernoulli_size = np.zeros(self.model_count)
+        # A binary model's expected log likelihood and minus its effects' divergence are at most zero, so no ELBO is above the entropy of its covariates.
+        self._bernoulli_ceiling = np.zeros(self.model_count)
         for model, model_sites in enumerate(self.sites):
             if model_sites is not None:
                 evidence = covariate_evidence(model_sites.weights, covariates)
+                self._bernoulli_ceiling[model] = evidence + 0.5 * int(self.covariate_rank[model])
                 self._bernoulli_offset[model] = model_sites.constant() + evidence
                 self._bernoulli_size[model] = model_sites.constant_size() + abs(evidence)
 
@@ -1306,6 +1309,11 @@ class _FullDataMeanField:
             log(f"mean-field solve: model {model} {outcome} after {sweeps} sweeps in {seconds:.1f} s, {passes} passes")
             timing("mean_field_solve", seconds, model=model, outcome=outcome, sweeps=sweeps, **({"per_sweep": seconds / sweeps} if sweeps else {}))
 
+        def back(state: _ModelState) -> None:
+            # What a device's sweeps hold belongs to the state that is given up.
+            self._fetch_moments()
+            self._rewind(state, model)
+
         while True:
             if pass_budget is not None and int(self.model_passes[model]) - passes_at_entry >= pass_budget:
                 raise _PassBudget()
@@ -1327,6 +1335,12 @@ class _FullDataMeanField:
             elbo = value
             if gain is not None and gain < -rounding:
                 raise FloatingPointError(f"model {model}: a mean-field sweep lowered the ELBO by {-gain:.3g} nats: the bound's ascent is broken")
+            if self.sites[model] is not None:
+                shorter = ascent.overshot(value, float(self._bernoulli_ceiling[model]), back)
+                if shorter is not None:
+                    self._reweight(model, shorter)
+                    elbo, gain, previous_gain = ascent.bound, None, None
+                    continue
             self.elbo[model] = value
             if gain is None:
                 remaining = np.inf
@@ -1350,7 +1364,7 @@ class _FullDataMeanField:
                 self._fetch_moments()
                 following = ascent.advance(
                     model_sites, value, rounding, self._predictor_moments(model), remaining,
-                    lambda: self._state(model), lambda state: self._rewind(state, model),
+                    lambda: self._state(model), back,
                 )
                 if following is None:
                     self.noise_gain[model] = ascent.pending
