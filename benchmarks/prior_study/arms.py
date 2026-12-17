@@ -16,7 +16,7 @@ and scoring):
   tells only SVs from other records (``traits.SV_SCENARIOS``).
 - ``one_density_true_start`` and ``one_density_sparse_start``: ``one_density`` begun at the average of the records' true densities,
   and at a density of a few large effects.
-- ``full_sparse_start``: ``full`` begun far from the one variance it learns first, at a density of a few large effects. A fit that has
+- ``full_sparse_start``: ``full`` begun far from the one log-normal it learns first, at a density of a few large effects. A fit that has
   converged gives the same answer from both.
 - ``full_near_start``: ``full`` begun at one narrow bell with the variance that ``exact_gaussian`` learns from the same people.
 
@@ -243,12 +243,20 @@ def true_start(prior: ScaleMixturePrior, log_variance: np.ndarray, causal: np.nd
 @contextlib.contextmanager
 def begun_at(start: Callable[[ScaleMixturePrior, float], MixtureHyperparameters]) -> Iterator[None]:
     """The engine with its class densities learned from ``start(prior, mean variance)``. A yes/no trait starts at its densities. A
-    quantitative one would first learn one variance: this start replaces that whole stage."""
-    def densities(prior, mean_variances, *_engine) -> list[MixtureHyperparameters]:
-        return [start(prior, float(mean_variance)) for mean_variance in mean_variances]
+    quantitative one would first learn one log-normal: this start replaces that whole stage."""
+    begun: list[ScaleMixturePrior] = []
 
-    with replaced(full_data_fit, initial_hyperparameters=start), replaced(full_data_fit, required=False, fit_place=densities):
+    def first(prior, mean_variance) -> MixtureHyperparameters:
+        begun.append(prior)
+        return start(prior, float(mean_variance))
+
+    def densities(prior, mean_variances, *_engine) -> list[MixtureHyperparameters]:
+        return [first(prior, mean_variance) for mean_variance in mean_variances]
+
+    with replaced(full_data_fit, required=False, initial_hyperparameters=first, fit_place=densities):
         yield
+    if not begun:
+        raise RuntimeError("the engine never asked for a start: this arm's was not used")
 
 
 @contextlib.contextmanager
@@ -551,7 +559,7 @@ def learning_watched() -> Iterator[list[Stage]]:
     stages: list[Stage] = []
     tried: dict[int, set[str]] = {}
     learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_empirical_bayes
-    keep_start, take_better = full_data_fit._FullDataMeanField.keep_start, full_data_fit._FullDataMeanField.take_better
+    restore_best = full_data_fit._FullDataMeanField.restore_best
 
     def searched(prior, *arguments, held_edges=frozenset(), **options) -> HyperStep:
         caller = sys._getframe(2).f_locals  # the outer loop's ``plan(model)`` or its search of one model, past the wrapper of ``replaced``
@@ -569,20 +577,11 @@ def learning_watched() -> Iterator[list[Stage]]:
         stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried, [float(bound) for bound in oracle.elbo], evidence))
         return fits
 
-    def started_better(oracle, fits, tolerance) -> list[OuterFit]:
-        kept = keep_start(oracle, fits, tolerance)
-        for model in np.flatnonzero(oracle.kept_start) if stages else ():
-            stages[-1].evidence[model] = float(oracle.best[model][0].elbo)
+    def back_at_best(oracle, fits, tolerance) -> list[OuterFit]:
+        kept = restore_best(oracle, fits, tolerance)
+        for model in np.flatnonzero(oracle.restored) if stages else ():
+            stages[-1].evidence[model] = float(oracle.ended_at(model, kept[model], tolerance))
         return kept
-
-    def one_of_two(oracle, other, fits, others, tolerance):
-        """Two searches of one stage, from two starts, are one entry: of each model the one that is kept."""
-        kept, taken = take_better(oracle, other, fits, others, tolerance)
-        if len(stages) > 1:
-            second, first = stages.pop(), stages.pop()
-            chosen = {name: [getattr(second if one else first, name)[model] for model, one in enumerate(taken)] for name in ("outcomes", "unresolved", "untried", "bounds", "evidence")}
-            stages.append(Stage(seconds=first.seconds + second.seconds, **chosen))
-        return kept, taken
 
     def begun(**arguments):
         if arguments.get("starts") is None:
@@ -592,8 +591,7 @@ def learning_watched() -> Iterator[list[Stage]]:
 
     with (
         replaced(full_data_fit, required=False, _timed_hyperparameters=watched), replaced(scale_mixture_ep, required=False, hyper_step=searched),
-        replaced(stage2_wiring, required=False, fit_empirical_bayes=begun), replaced(full_data_fit._FullDataMeanField, required=False, keep_start=started_better),
-        replaced(full_data_fit._FullDataMeanField, required=False, take_better=one_of_two),
+        replaced(stage2_wiring, required=False, fit_empirical_bayes=begun), replaced(full_data_fit._FullDataMeanField, required=False, restore_best=back_at_best),
     ):
         yield stages
 
