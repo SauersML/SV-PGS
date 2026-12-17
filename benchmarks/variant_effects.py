@@ -8,8 +8,9 @@ is fitted: a study is simulated again from its point and seed. The true effects 
 draws. What is about these people comes from the effects that were drawn; the ratio and the slopes, which are about where
 effects come from, from the law they were drawn from.
 
-FOLDER gets ``summary.tsv``, a row for each type, quantity and group of studies, and ``traits.tsv``, rows for each trait with
-its genetic variance and the SVs' share and ratio. ``benchmarks/results/variant_effects`` says what is judged and how."""
+FOLDER gets ``summary.tsv``, a row for each type, quantity and group of studies; ``traits.tsv``, rows for each trait with its
+genetic variance and the SVs' share and ratio; and ``knobs.tsv``, the same three over the studies in each third of each knob, which
+shows what fools the report. ``benchmarks/results/variant_effects`` says what is judged and how."""
 from __future__ import annotations
 
 import argparse
@@ -37,8 +38,10 @@ OVER_PEOPLE = ("genetic_variance", "share")
 THIRDS = ("weakest third", "middle third", "strongest third")
 COVARIATES = 0.2**2 + 0.2**2 / 4
 """The variance age and sex give a trait in ``drivers.simulate``."""
-SUMMARY = ("fit", "people", "studies", "strength", "type", "quantity", "traits", "coverage", "coverage_se", "mean_estimate", "mean_truth", "median_estimate_over_truth", "wholly_above_1", "cannot_tell")
-TRAITS = ("point", "seed", "fit", "people", "trait", "settled", "alike", "strength", "cases", "quantity", "estimate", "low", "high", "says", "truth")
+JUDGED = ("traits", "coverage", "coverage_se", "mean_estimate", "mean_truth", "median_estimate_over_truth", "wholly_above_1", "cannot_tell")
+SUMMARY = ("fit", "people", "studies", "strength", "type", "quantity", *JUDGED)
+BY_KNOB = ("knob", "from", "to", "fit", "people", "type", "quantity", *JUDGED)
+TRAITS = ("point", "seed", "moved", "fit", "people", "trait", "settled", "alike", "strength", "cases", "quantity", "estimate", "low", "high", "says", "truth")
 
 
 class Row(NamedTuple):
@@ -46,6 +49,7 @@ class Row(NamedTuple):
 
     point: int
     seed: int
+    moved: str
     fit: str
     people: str
     trait: int
@@ -60,6 +64,11 @@ class Row(NamedTuple):
     high: float
     says: str
     truth: float
+
+
+def study_of(line: Mapping[str, Any]) -> tuple[int, int, str]:
+    """What names a study: its point, its seed and the knobs that were moved."""
+    return line["point"], line["seed"], ",".join(line["moved"])
 
 
 def known(layout: Layout, variance: np.ndarray, square: np.ndarray, values: np.ndarray) -> dict[tuple[str, str], float]:
@@ -99,7 +108,6 @@ def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
             liability = outcome.std()
             size = 1.0 / liability
 
-
         def genotypes(start: int, stop: int) -> np.ndarray:
             codes = study.codes[fitted[start:stop]].astype(np.float32)
             return (codes - codes[:, :training].mean(axis=1, keepdims=True)) / scales[start:stop, None].astype(np.float32)
@@ -117,32 +125,49 @@ def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
                 if people == "new" and not quantity.startswith(OVER_PEOPLE):
                     continue  # the others are sums over records alone
                 found, truth = finding(quantity, over_draws), (source if quantity in SOURCE else here)[kind, quantity]
-                rows.append(Row(line["point"], line["seed"], fit, people, *about, kind, quantity, found.estimate, found.low, found.high, found.verdict, truth))
+                rows.append(Row(*study_of(line), fit, people, *about, kind, quantity, found.estimate, found.low, found.high, found.verdict, truth))
     return rows
 
 
-def summary(rows: Iterable[Row]) -> list[dict[str, object]]:
-    """``SUMMARY`` for each fit, kind of study, third by strength, type and quantity. A trait where the quantity or its truth has no value is
-    left out. The standard error takes the traits of one study together."""
-    rows = [row for row in rows if np.isfinite(row.truth) and np.isfinite(row.estimate)]
-    edges = np.quantile([row.strength for row in {(row.point, row.seed, row.fit, row.trait): row for row in rows}.values()], (1 / 3, 2 / 3))
+def judged(members: Sequence[Row]) -> tuple[object, ...]:
+    """``JUDGED`` over some traits. The standard error takes the traits of one study together."""
+    held = defaultdict(list)
+    for row in members:
+        held[row.point, row.seed, row.moved].append(row.low <= row.truth <= row.high)
+    means = np.array([np.mean(values) for values in held.values()])
+    truth, estimate = (np.array([getattr(row, name) for row in members]) for name in ("truth", "estimate"))
+    ratios = estimate[truth != 0] / truth[truth != 0]
+    return (
+        len(members), np.mean([row.low <= row.truth <= row.high for row in members]), means.std(ddof=1) / np.sqrt(means.size) if means.size > 1 else np.nan,
+        estimate.mean(), truth.mean(), np.median(ratios) if ratios.size else np.nan, np.mean([row.low > 1.0 for row in members]), np.mean([row.says == UNKNOWN for row in members]),
+    )
+
+
+def by_knob(rows: Iterable[Row], knobs: Mapping[tuple[int, int, str], Mapping[str, float | None]]) -> list[dict[str, object]]:
+    """``BY_KNOB`` for the studies in each third of each of their ``knobs``. Those with measured traits (``cases`` 0) and those whose SVs act like
+    the others (``sv_variance`` None) are a group of their own there."""
+    rows, made = list(rows), []
+    for knob in drivers.KNOBS:
+        values = {study: knobs[study][knob] for study in {row[:3] for row in rows}}
+        edges = np.quantile([value for value in values.values() if value] or [0.0], (1 / 3, 2 / 3))
+        groups: dict[tuple[Any, ...], list[Row]] = defaultdict(list)
+        for row in rows:
+            value = values[row[:3]]
+            groups[1 + int(np.searchsorted(edges, value)) if value else 0, row.fit, row.people, row.kind, row.quantity].append(row)
+        for (third, *key), members in sorted(groups.items()):
+            here = [values[row[:3]] for row in members] if third or knob == "cases" else [np.nan]
+            made.append(dict(zip(BY_KNOB, (knob, float(min(here)), float(max(here)), *key, *judged(members)))))
+    return made
+
+
+def summary(rows: Sequence[Row]) -> list[dict[str, object]]:
+    """``SUMMARY`` for each fit, kind of study, third by strength, type and quantity."""
+    edges = np.quantile([row.strength for row in {(*row[:3], row.fit, row.trait): row for row in rows}.values()], (1 / 3, 2 / 3))
     groups: dict[tuple[str, ...], list[Row]] = defaultdict(list)
     for row in rows:
         for strength in ("all", THIRDS[int(np.searchsorted(edges, row.strength))]):
             groups[row.fit, row.people, "SVs like small variants" if row.alike else "the others", strength, row.kind, row.quantity].append(row)
-    made = []
-    for key, members in sorted(groups.items()):
-        held = defaultdict(list)
-        for row in members:
-            held[row.point, row.seed].append(row.low <= row.truth <= row.high)
-        means = np.array([np.mean(values) for values in held.values()])
-        truth, estimate = (np.array([getattr(row, name) for row in members]) for name in ("truth", "estimate"))
-        ratios = (estimate / np.where(truth != 0, truth, np.nan))[truth != 0]
-        made.append(dict(zip(SUMMARY, (
-            *key, len(members), np.mean([row.low <= row.truth <= row.high for row in members]), means.std(ddof=1) / np.sqrt(means.size) if means.size > 1 else np.nan,
-            estimate.mean(), truth.mean(), np.median(ratios) if ratios.size else np.nan, np.mean([row.low > 1.0 for row in members]), np.mean([row.says == UNKNOWN for row in members]),
-        ))))
-    return made
+    return [dict(zip(SUMMARY, (*key, *judged(members)))) for key, members in sorted(groups.items())]
 
 
 def table(columns: Sequence[str], rows: Iterable[Mapping[str, object]]) -> str:
@@ -181,9 +206,12 @@ def main() -> None:
                 print(f"FAILED {waiting[done]}: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
     rows.sort()
     arguments.out.mkdir(parents=True, exist_ok=True)
-    (arguments.out / "summary.tsv").write_text(table(SUMMARY, summary(rows)), encoding="utf-8")
-    chosen = [row._asdict() for row in rows if row.quantity == "genetic_variance" or row.kind == ALL_STRUCTURAL and row.quantity in ("share", "ratio_to_small")]
-    (arguments.out / "traits.tsv").write_text(table(TRAITS, chosen), encoding="utf-8")
+    chosen = [row for row in rows if row.quantity == "genetic_variance" or row.kind == ALL_STRUCTURAL and row.quantity in ("share", "ratio_to_small")]
+    (arguments.out / "traits.tsv").write_text(table(TRAITS, [row._asdict() for row in chosen]), encoding="utf-8")
+    valued, named = ([row for row in some if np.isfinite(row.truth) and np.isfinite(row.estimate)] for some in (rows, chosen))
+    print(f"{len(rows) - len(valued)} of {len(rows)} numbers have no value or no truth and are left out of the tables of groups")
+    (arguments.out / "summary.tsv").write_text(table(SUMMARY, summary(valued)), encoding="utf-8")
+    (arguments.out / "knobs.tsv").write_text(table(BY_KNOB, by_knob(named, {study_of(line): line["knobs"] for line in lines.values()})), encoding="utf-8")
     print(f"{len(waiting) - len(failed)} fits read, {len(failed)} failed")
     if failed:
         raise SystemExit(1)
