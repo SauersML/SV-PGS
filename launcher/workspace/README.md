@@ -64,7 +64,8 @@ with the other settings of a fit job. It fits that disease's models in both arms
 then says `the with_sv fit of type2_diabetes took 5.20 h in this run; the others are left`, and the same for `snv_indel`. An attempt after a
 preemption counts only its own hours; `spend.py` counts all of them. The same command without `FIT_FIRST`, and with another
 `BUDGET_SLOT`, keeps these models and fits the other diseases. Before it starts it says what they would take if each cost as much as
-the first, a rough guess until more diseases have been measured. Don't stage another commit in between: a finished model is kept only by
+the first, a rough guess until more diseases have been measured, and with which `disease_likelihood` that was. Without a first
+disease of the same likelihood it says that no hours are measured at this size yet. Don't stage another commit in between: a finished model is kept only by
 the code that made it, and other code fits it again.
 
 ## Many diseases on several machines
@@ -74,7 +75,9 @@ no two name the same disease in the same arm. Once all of them have ended, the s
 whatever is still missing, lets the diseases learn from each other and makes the scores and the tables.
 
 - Every job knows all of the run's diseases, so on machines of one type a disease gets the same model whichever job fits it.
-- Each job reads the genotypes itself. That is what dividing costs, so use no more jobs than you need, and deal the diseases out evenly.
+- Each job reads the genotypes itself. That is what dividing costs, so use no more jobs than you need.
+- Keep diseases with exactly the same people and covariates in one job, since they share their first statistics. Deal the others out one by one from the
+  rarest up, so that every job gets rare and common ones.
 - If a job dies, start it again with the same `FIT_FIRST`: it goes on from its own finished models, and the others notice nothing.
 - Start the last job only when the others have ended. It would fit again what they are still at.
 

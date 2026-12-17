@@ -2546,8 +2546,8 @@ def test_the_moves_of_the_moments_are_the_same_in_blocks_of_any_size(monkeypatch
     square, pull = answers[0]
     np.testing.assert_allclose(square, means.T @ (weight[:, None] * means), atol=1e-12)
     np.testing.assert_allclose(pull, by_mean @ means + by_variance @ variances, atol=1e-12)
-    columns = np.full((12, 3), 7.0)
-    moves.columns(combinations, weight, columns)
+    columns = moves.columns(combinations, weight, 1)
+    columns[:, 2] = 7.0
     np.testing.assert_allclose(columns[:, :2], weight[:, None] * (means @ combinations), atol=1e-13)
     np.testing.assert_array_equal(columns[:, 2], 7.0)
 

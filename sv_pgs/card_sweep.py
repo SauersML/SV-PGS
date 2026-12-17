@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from typing import Any, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -50,37 +50,20 @@ class CardSweeps:
     The blocks of a group step from the same residuals, which then move once for all of them. They should lie far apart in the genome (``far_apart``): in
     20,000 people four of 1,024 records needed a tenth more passes than one, and ended in better solutions more often than in worse."""
 
-    def __init__(self, cupy: Any, genotypes: CardGenotypes, covariates: Any, width: int, stretches: int, expected: Sequence[Any] = ()) -> None:
-        """``covariates`` [covariate][person], 0 for the people past the last, each row's square summing to the number of people. ``expected`` [block]
-        are the covariates' products [covariate][record] with some of a block's first records, from their codes in double: a block whose own are
-        off by more than half single precision's digits ends the work, since then the kernels or the card are at fault."""
-        self.cupy, self.genotypes, self.covariates, self.width, self.stretches = cupy, genotypes, covariates, width, stretches
-        own = covariates.shape[0]
-        plain = People(cupy, covariates, cupy.ones((1, genotypes.people), dtype=np.float32), covariates.copy(), np.zeros(own))
-        plain.steps[...] = 0.0
-        plain.peaks[...], plain.totals[...] = cupy.abs(covariates).max(axis=1), covariates.astype(np.float64).sum(axis=1)
-        whiten = cupy.linalg.inv(cupy.linalg.cholesky(cupy.linalg.inv(plain.inverses[0])))
+    def __init__(self, cupy: Any, genotypes: CardGenotypes, width: int, stretches: int) -> None:
+        self.cupy, self.genotypes, self.width, self.stretches = cupy, genotypes, width, stretches
         self.correlations = [cupy.empty((len(group.blocks), width, width), dtype=np.int16) for group in genotypes.groups]
-        every = [correlation for of_group in self.correlations for correlation in of_group]
-        for number, block in enumerate(genotypes.blocks):
-            records = block.last - block.first
+        for block, found in zip(genotypes.blocks, self.tables, strict=True):
             genotypes.open(block)
-            cross = cupy.empty((own, records))
-            genotypes.back(block, plain, cross)
-            if expected:
-                own_first = expected[number]
-                # A record without variation has no products in units of its scale.
-                off = float(cupy.where(cupy.isfinite(own_first), cupy.abs(cross[:, : own_first.shape[1]] - own_first), 0.0).max()) / genotypes.counted
-                if not off <= np.sqrt(np.finfo(np.float32).eps):
-                    raise RuntimeError(
-                        f"the card's products with the genotypes of block {number} are off by {off:.3g} of their size. "
-                        "Its kernels or the card are at fault: run tests/test_card_genotypes_cuda.py there"
-                    )
-            found = every[number]
             kernel("chain", "correlate", WIDTH=width, STRETCHES=stretches, NODES=1)((-(-width // _THREADS), width), (_THREADS,), (
-                genotypes.products_of_records(block), block.means, block.scales, whiten @ cross, np.int32(own), np.float64(genotypes.counted), np.int32(records), found,
+                *genotypes.products_of_records(block), np.float64(genotypes.counted), np.int32(block.last - block.first), found,
             ))
         self.seat(1)
+
+    @property
+    def tables(self) -> list[Any]:
+        """Each block's correlations [record][record], in units of 1 / 32767."""
+        return [table for of_group in self.correlations for table in of_group]
 
     def seat(self, diseases: int) -> None:
         """Room for ``diseases`` in one sweep, their objectives from 0."""

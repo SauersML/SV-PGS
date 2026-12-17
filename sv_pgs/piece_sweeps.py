@@ -29,7 +29,7 @@ from __future__ import annotations
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import Any, Callable, Iterator, NamedTuple, Sequence
 
 import numba
@@ -81,6 +81,9 @@ _KL, _SIZE, _MEAN, _VARIANCE, _SHIFT, _LEFT = range(6)
 """What a law leaves per member, on the second axis of the laws held. ``_SIZE`` is that of the KL term's pieces."""
 
 _QUANTITIES = _LEFT + 1
+
+_GOING_ON = (_KL, _MEAN, _VARIANCE, _SHIFT)
+"""What a sweep reads of the laws held before it: of each member it writes the others first."""
 
 
 class Pieces:
@@ -607,6 +610,14 @@ def entering(
     )
 
 
+def resumed(part: Part, *, laws: Sequence[Sequence[np.ndarray]], residuals: np.ndarray, together: np.ndarray) -> Part:
+    """Models that are ``entering``, as earlier sweeps had left them (``PieceSweeps.standing``)."""
+    for held, own in zip(part.held, laws, strict=True):
+        for quantity, values in zip(_GOING_ON, own, strict=True):
+            held[quantity] = values
+    return replace(part, residuals=residuals, together=together)
+
+
 _WHILE_JOINING = ("the sweeps it leaves", "a part of its own", "the sweeps it joins")
 """Where the people's part of a model that goes on beside others is held at once."""
 
@@ -823,9 +834,11 @@ class PieceSweeps:
         """Each of ``models``' residual W^1/2 (z - X m - C g) after the last sweep, [M, n]."""
         return self._models.residuals[models].copy()  # the next sweep's end writes to its own
 
-    def standing(self, models: slice) -> dict[str, np.ndarray]:
-        """What of ``models``' ``Part`` the sweeps so far have made: with it they go on elsewhere to the bit."""
-        return {name: getattr(self._models, name)[models] for name in ("held", "residuals", "together")}
+    def standing(self, models: slice) -> dict[str, Any]:
+        """What the sweeps so far have made of ``models``' ``Part``, as far as the next one reads it: ``resumed`` goes on from it to the bit."""
+        state = self._models
+        laws = tuple(tuple(own[quantity] for quantity in _GOING_ON) for own in state.held[models])
+        return {"laws": laws, "residuals": state.residuals[models], "together": state.together[models]}
 
     def moments(self, models: slice = slice(None)) -> dict[str, np.ndarray]:
         """Each of ``MOMENTS`` of ``models`` after the last sweep, [members, M]."""

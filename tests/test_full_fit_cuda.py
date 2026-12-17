@@ -10,6 +10,7 @@ from scipy.special import expit
 
 from sv_pgs import memory_broker, stage2_wiring
 from sv_pgs.config import TraitType
+from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore, variant_column_directory, write_column
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from tests.budgets import cpu_budget
 from tests.stores import SAMPLES, TRAINING, trait_store
@@ -64,17 +65,30 @@ def test_traits_side_by_side_with_just_their_room_on_a_card_are_each_the_trait_t
 
 
 @pytest.mark.slow
-def test_traits_with_their_own_people_and_covariates_are_each_on_a_card_the_trait_they_are_alone(tmp_path: Path) -> None:
-    """Two yes/no traits, each with a covariate that moves it strongly and that the other isn't adjusted for, and with people the other doesn't count."""
+def test_traits_with_their_own_people_and_covariates_are_each_on_a_card_the_trait_they_are_alone(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Two yes/no traits, each with a covariate that moves it strongly and that the other isn't adjusted for, and with people the other doesn't count. Nobody who counts for the
+    second carries a record of the class between the two others, so its own classes have other numbers."""
     store, covariate, _quantitative, genetic = trait_store(tmp_path / "store", 7)
+    codes = store.read_codes(0, store.n_variants)
+    carried = codes != np.array([[np.bincount(record).argmax()] for record in codes])
+    rare = np.argsort(np.where(carried.any(axis=1), carried.sum(axis=1), SAMPLES), kind="stable")[:3]
+    classes = np.where(np.arange(store.n_variants) % 4 == 0, 2, 0).astype(np.uint8)
+    classes[rare] = 1
+    for chromosome, own in zip(("chr21", "chr22"), np.split(classes, [180])):
+        write_column(variant_column_directory(tmp_path / "store", chromosome, "variant_class"), own, {"legend": VARIANT_CLASS_LEGEND})
+    store = DosageStore.open(tmp_path / "store")
     generator = np.random.default_rng(11)
     covariates = np.column_stack([np.ones(SAMPLES), covariate, generator.standard_normal(SAMPLES)])
     own = np.array([[True, True, False], [True, False, True]])
     odds = 1.5 * covariates[:, 1:] + 2.0 * genetic[:, None] - [0.0, 1.0]
     traits = (generator.random(odds.shape) < expit(odds)).astype(np.float64)
     traits[:TRAINING][generator.random((TRAINING, 2)) > [0.9, 0.7]] = np.nan
+    traits[:TRAINING, 1][carried[rare][:, :TRAINING].any(axis=0)] = np.nan
     kinds, card = (TraitType.BINARY,) * 2, _cuda_budget(1)
+    capsys.readouterr()
     together = _scores(store, covariates, traits, card, tmp_path / "together", kinds, covariate_columns=own)
+    log = capsys.readouterr().err
+    assert "2 models to fit, 2 side by side" in log and "2 models on 2 sets of people and covariates" in log
     for trait in range(2):
         alone, host = (
             _scores(store, covariates, traits[:, [trait]], budget, tmp_path / f"{name}{trait}", (TraitType.BINARY,), covariate_columns=own[[trait]])

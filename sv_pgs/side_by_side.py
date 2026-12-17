@@ -14,6 +14,8 @@ memory a fit does in its ``turn``: the others go on, and who needs one too waits
 How many sit side by side is decided before the first begins, and can be too many: not every array has a lease. A fit that finds no room beside the others
 leaves its seat for good, and is taken up again when one of them has ended. Where the process has taken more than there is, the next read is refused to the one
 that sits last, and the others wait until it has left: so they don't all leave at once. Before a seat takes its next fit it asks whether there still is ``room``.
+
+On the processors its search for a prior runs ``elsewhere``, in a process that its seat keeps for it (``own_process``): threads would take turns there.
 """
 from __future__ import annotations
 
@@ -27,10 +29,15 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from typing import Any
 
+import numba
+import numpy as np
+
 from sv_pgs.compiled import LAUNCH
 from sv_pgs.dual_solve import BlockWork, DualTileSource, Work, one_read
+from sv_pgs.fit_journal import in_one_piece
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.memory_broker import HOST, begin, current_broker
+from sv_pgs.own_process import OwnProcess
 from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
 
@@ -70,6 +77,29 @@ class _Meeting:
         self._turns = threading.Condition()
         self._inside = {False: 0, True: 0}
         """Those in a turn on the host, and on the card."""
+        self._processes: dict[_Place, OwnProcess] = {}
+        self._searching: set[_Place] = set()
+
+    def elsewhere(self, seat: _Place, function: Callable[..., Any], arguments: tuple[Any, ...]) -> Any:
+        """``function(*arguments)`` in the process of ``seat``, on its equal part of the processors among those who are there."""
+        with self._change:
+            if seat not in self._seated:
+                raise _Stopped
+            process = self._processes.get(seat)
+            if process is None or process.ended:
+                self._end_process(seat)
+                process = self._processes[seat] = OwnProcess(lambda: max(1, numba.get_num_threads() // max(1, len(self._searching))))
+            self._searching.add(seat)
+        try:
+            return process.call(function, *arguments)
+        finally:
+            with self._change:
+                self._searching.discard(seat)
+
+    def _end_process(self, seat: _Place) -> None:
+        process = self._processes.pop(seat, None)
+        if process is not None:
+            process.close()
 
     @contextlib.contextmanager
     def turn(self, seat: _Place, nbytes: int, on_card: bool) -> Iterator[None]:
@@ -182,6 +212,7 @@ class _Meeting:
 
     def leave(self, seat: _Place) -> None:
         """``seat`` is free; the last to leave gives the place back in the same moment, so that nobody reads without who sat there."""
+        self._end_process(seat)
         with self._change:
             if seat not in self._seated:
                 return
@@ -202,6 +233,8 @@ class _Meeting:
                 self._asked = {seat: asked for seat, asked in self._asked.items() if seat not in within}
                 self._changed()
                 self._change.notify_all()
+        for seat in within:
+            self._end_process(seat)
 
     def _answer(self) -> None:
         """Runs what was asked for, or refuses it to one where the process has taken too much."""
@@ -259,6 +292,14 @@ class _Seat(DualTileSource):
     def together(self, work: Work, request: Any) -> Any:
         return self.meeting.ask(self.seat, work, request)
 
+    def elsewhere(self, function: Callable[..., Any], *arguments: Any) -> Any:
+        # A card runs one kernel at a time, whoever sent it, and has no room for the library's own share of every process.
+        if self.array_module is not np:
+            return function(*arguments)
+        # What is calculated there has no place among the answers here, and those here would hold arrays that it still needs as gone.
+        with in_one_piece():
+            return self.meeting.elsewhere(self.seat, function, arguments)
+
     @contextlib.contextmanager
     def apart(self, apart: bool = True) -> Iterator[None]:
         before = self.meeting.part(self.seat, apart)
@@ -274,6 +315,18 @@ class _Seat(DualTileSource):
     def turn(self, nbytes: int = 0, on_card: bool = False) -> Iterator[None]:
         with self.apart(), self.meeting.turn(self.seat, nbytes, on_card):
             yield
+
+
+@contextlib.contextmanager
+def _what_is_there_stays() -> Iterator[None]:
+    """Within it the searches for cycles pass over all that was there before, the libraries' own objects above all: a fit makes one at every fixed point, and no
+    other thread runs meanwhile."""
+    gc.collect()
+    gc.freeze()
+    try:
+        yield
+    finally:
+        gc.unfreeze()
 
 
 def _had_room(run: Callable[[Any, Any], None], job: Any, seat: _Seat) -> bool:
@@ -297,8 +350,9 @@ def side_by_side(
     left = deque(jobs)
     seats = min(seats, len(left))
     if seats <= 1:
-        for job in left:
-            run(job, source)
+        with contextlib.nullcontext() if isinstance(source, _Seat) else _what_is_there_stays():
+            for job in left:
+                run(job, source)
         return
     meeting, place = (source.meeting, source.seat) if isinstance(source, _Seat) else (_Meeting(source, card_turns), ())
 
@@ -339,7 +393,8 @@ def side_by_side(
         finally:
             meeting.leave(seat)
 
-    with ThreadPoolExecutor(seats, thread_name_prefix="fit") as pool:
+    outermost = contextlib.nullcontext() if isinstance(source, _Seat) else _what_is_there_stays()
+    with outermost, ThreadPoolExecutor(seats, thread_name_prefix="fit") as pool:
         try:
             ended, _running = wait([begin(pool, contextvars.copy_context().run, sit, seat) for seat in meeting.divide(place, seats)], return_when=FIRST_EXCEPTION)
             for fit in ended:

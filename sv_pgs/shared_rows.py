@@ -549,8 +549,7 @@ class SharedRows:
         """(c + shift) * factor, for the codes c counted from each variant's base, or their squares: the products with ``left`` [p, K], whose columns' sums
         are ``whole``."""
         out, turns = np.empty((self.means.shape[0], left.shape[1])), list(self._turns(left.shape[1]))
-        tasks = max((part.groups.size * (stretches.size - 1) * wide.shape[0] for part, stretches, wide, _at in turns), default=1)
-        with workers_for(self.size * left.shape[1], tasks), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as scratch:
+        with workers_for(self.size * left.shape[1]), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as scratch:
             whole = column_sums(left) if whole is None else whole
             for part, stretches, wide, at in turns:
                 launch(_back, self._form, part, squared, left, shift, factor, stretches, wide, at, scratch, whole, out, numba.get_num_threads())
@@ -559,8 +558,7 @@ class SharedRows:
     def _spread(self, right: NDArray[np.float64], squared: bool, shift: NDArray[np.float64], factor: NDArray[np.float64], image: NDArray[np.float64]) -> None:
         """image += ((c + shift) * factor) right, for the codes c counted from each variant's base, or their squares."""
         turns = list(self._turns(right.shape[1]))
-        tasks = self._form.counts.shape[1] * max((wide.shape[0] for _part, _stretches, wide, _at in turns), default=1)
-        with workers_for(self.size * right.shape[1], tasks), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as values:
+        with workers_for(self.size * right.shape[1]), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as values:
             for part, _stretches, wide, at in turns:
                 launch(_forward, self._form, part, squared, right, shift, factor, wide, at, values, image, numba.get_num_threads())
 

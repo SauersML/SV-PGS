@@ -100,7 +100,7 @@ def test_one_trait_alone_stays_as_it_is(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("fails", (False, True))
 def test_the_finished_fits_stay_as_they_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
-    """Whether the step succeeds or stops in the middle: its input is read-only, as ``saved_fit.load_fit`` gives it, and the same afterwards."""
+    """Whether the step succeeds or stops in the middle: its input is read-only, as ``saved_values.read`` gives it, and the same afterwards."""
     fitted = _fitted(4, 500, 100, 0.9, np.random.default_rng(4))
     arrays = [array for model in fitted.scoring for array in (model.coefficients, model.alpha, model.covariate_draws, model.covariate_spread)]
     arrays += [array for people in fitted.people for array in (people.predictor, people.variance, people.weights)]
@@ -121,6 +121,36 @@ def test_the_finished_fits_stay_as_they_are(tmp_path: Path, monkeypatch: pytest.
     for array, old in zip(arrays, before):
         np.testing.assert_array_equal(array, old)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_each_trait_is_freed_from_its_own_covariates_among_its_own_people() -> None:
+    """Against the direct calculation, where every trait has copies of the covariates that are 0 for the people who don't count for it."""
+    rng, people, traits = np.random.default_rng(5), 300, 4
+    shared, counts = rng.standard_normal((people, 3)), rng.random((people, traits)) < 0.7
+    covariates = np.column_stack([np.ones(people), *(shared * counts[:, [trait]] for trait in range(traits))])
+    adjusted = np.column_stack([np.ones(traits, dtype=bool), np.repeat(np.eye(traits, dtype=bool), 3, axis=1)])
+    genetic, residual = (shared @ rng.standard_normal((3, traits)) + rng.standard_normal((people, traits)) for _values in range(2))
+    residual[~counts] = 0.0
+    covariance, left = related_traits.beyond_covariates(genetic, residual, covariates, adjusted, counts)
+    expected = np.zeros((traits, traits))
+    for trait in range(traits):
+        rows = np.flatnonzero(counts[:, trait])
+        design = np.column_stack([np.ones(rows.size), shared[rows]])
+        away = np.eye(rows.size) - design @ np.linalg.pinv(design)
+        expected += genetic[rows].T @ away @ genetic[rows]
+        np.testing.assert_allclose(left[rows, trait], away @ residual[rows, trait], atol=1e-10)
+        assert not left[~counts[:, trait], trait].any()
+    np.testing.assert_allclose(covariance, expected * people / counts.sum(), atol=1e-8)
+
+
+def test_the_same_covariates_and_people_for_all_are_one_least_squares() -> None:
+    rng, people, traits = np.random.default_rng(6), 300, 4
+    design = np.column_stack([np.ones(people), rng.standard_normal((people, 3))])
+    genetic, residual = (design @ rng.standard_normal((4, traits)) + rng.standard_normal((people, traits)) for _values in range(2))
+    covariance, left = related_traits.beyond_covariates(genetic, residual, design, np.ones((traits, 4), dtype=bool), np.ones((people, traits), dtype=bool))
+    beyond, expected = (values - design @ np.linalg.lstsq(design, values, rcond=None)[0] for values in (genetic, residual))
+    np.testing.assert_allclose(covariance, beyond.T @ beyond, atol=1e-8)
+    np.testing.assert_allclose(left, expected, atol=1e-10)
 
 
 def test_the_same_trait_twice_has_bounded_weights() -> None:

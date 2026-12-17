@@ -142,6 +142,11 @@ class DualTileSource(Protocol):
         """The opposite within ``apart``: it reads again and again, with little between, so the others do wait for it."""
         return contextlib.nullcontext()
 
+    def elsewhere(self, function: Callable[..., Any], *arguments: Any) -> Any:
+        """``function(*arguments)``, a fit's long work by itself, which uses this source only through what the ``arguments`` do when it calls
+        them. Beside others it has a process of its own (``side_by_side``). Here it runs as any call does."""
+        return function(*arguments)
+
     def turn(self, nbytes: int = 0, on_card: bool = False) -> contextlib.AbstractContextManager[Any]:
         """Within it a fit does, ``apart``, what takes more memory than several can have at once: of fits side by side one at a time or, where
         it says how many ``nbytes`` of the host's that are, as many as have room there. ``on_card`` there are as many turns as ``side_by_side`` was told,

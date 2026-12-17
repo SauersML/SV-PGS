@@ -113,7 +113,7 @@ def traits(source: Cohort, codes: Any, covariates: np.ndarray, count: int) -> It
             chance = 1.0 / (1.0 + np.exp(-(np.log(cases / (1.0 - cases)) + 0.5 * covariates[:, 1])))
             weights, noise = chance * (1.0 - chance), 1.0
         factor = np.linalg.inv(np.linalg.cholesky(covariates.T @ (weights[:, None] * covariates))).T
-        omega = source.together(wide_sweeps.card_squares, (codes, weights, factor))[0] / noise
+        omega = source.together(wide_sweeps.card_squares, (codes, codes.covariates(covariates), weights, factor))[0] / noise
         yield Trait(cases, weights, noise, *state(host, omega, classes), omega)
 
 
@@ -147,8 +147,8 @@ def prepared(cupy: Any, broker: Any, given: argparse.Namespace) -> tuple[Cohort,
     began, host = time.perf_counter(), np.random.default_rng(3)
     source = cohort(cupy, broker, given.people, given.records, given.different, given.fractions)
     covariates = np.column_stack([np.ones(given.people), host.normal(size=(given.people, COVARIATES - 1))])
-    codes = wide_sweeps.CardCodes(cupy, Pieces([np.arange(*bound) for bound in source.bounds]), np.arange(given.records), np.ones(given.records), covariates)
-    codes.weighted(source, np.ones((1, given.people)))
+    codes = wide_sweeps.CardCodes(cupy, Pieces([np.arange(*bound) for bound in source.bounds]), np.arange(given.records), np.ones(given.records), given.people)
+    codes.weighted(source, [codes.covariates(covariates)], np.ones((1, given.people)))
     print(f"# {cupy.cuda.runtime.getDeviceProperties(0)['name'].decode()}; {given.people} people, {given.records} records, {given.different} of them different, "
           f"asked for {given.asked:.1e}; prepared in {time.perf_counter() - began:.0f} s", file=sys.stderr, flush=True)
     return source, codes, covariates
@@ -161,7 +161,8 @@ def main() -> None:
     given = arguments()
     with memory_scope(detect_compute_budget()) as broker:
         source, codes, covariates = prepared(cupy, broker, given)
-        pool, wanted = cupy.get_default_memory_pool(), list(traits(source, codes, covariates, given.traits))
+        pool, adjusting = cupy.get_default_memory_pool(), codes.covariates(covariates)
+        wanted = list(traits(source, codes, covariates, given.traits))
 
         def solve(trait: Trait, seat: Any, tolerance: float) -> tuple[Any, float]:
             """The form, and the seconds that its products took with the wait for the others."""
@@ -170,7 +171,7 @@ def main() -> None:
             def asked(work: Any, *request: Any) -> Any:
                 nonlocal spent
                 began = time.perf_counter()
-                image = seat.together(work, (codes, trait.weights, trait.noise, *request))
+                image = seat.together(work, (codes, adjusting, trait.weights, trait.noise, *request))
                 spent += time.perf_counter() - began
                 return image
 

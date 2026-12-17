@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from all_of_us.bucket import Object, Remote, crc32c
 from all_of_us.config import ARMS, REGIONS_DIRECTORY
 from all_of_us.mirror import fetch_restart, fetch_units
-from all_of_us.run import COMPLETE_FILE, KEY_FILE, Run, STEP_NAMES
+from all_of_us.run import COMPLETE_FILE, KEY_FILE, Run, STEP_NAMES, TABLES
 
 
 class DirectoryRemote:
@@ -116,7 +116,7 @@ def bring(run_directory: Path, remote: Remote, bases: Iterable[Remote] = (), arm
             place.mkdir(exist_ok=True)
             (place / KEY_FILE).write_bytes(begun)
             fetch_units(remote, place, begun.decode(), tuple(arms))
-    for arm in arms:
+    for arm in (*arms, TABLES):
         fetch_restart(remote, run_directory, arm)
     for region in sorted({name.split("/")[1] for name in remote.objects(f"{REGIONS_DIRECTORY}/")}):
         bring(run_directory / REGIONS_DIRECTORY / region, remote.within(f"{REGIONS_DIRECTORY}/{region}/"), arms=arms)

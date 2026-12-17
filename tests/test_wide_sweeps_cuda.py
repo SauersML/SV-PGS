@@ -74,9 +74,10 @@ def test_a_look_leaves_the_place_where_two_copies_share_an_effect_on_the_card(wi
         yield 0, records, CodeBlockTile(codes, means, scales, cupy, 1 << 24)
 
     source = SimpleNamespace(source=SimpleNamespace(packed=packed_genotypes(cupy, codes), means=means, scales=scales), blocks=blocks)
-    card = CardCodes(cupy, pieces, np.arange(records), np.ones(records), np.ones((samples, 1)))
+    card = CardCodes(cupy, pieces, np.arange(records), np.ones(records), samples)
     part = entering(
-        card, pieces.turns, weights=np.ones((1, samples)), residuals=left[None], squares=np.full((records, 1), float(samples)), log_scale=np.zeros((records, 1)),
+        card, pieces.turns, card.covariates(np.ones((samples, 1))), weights=np.ones((1, samples)), residuals=left[None],
+        squares=np.full((records, 1), float(samples)), log_scale=np.zeros((records, 1)),
         mean=np.full((records, 1), half), noise=noise, log_density=log_density, grid=grid,
     )
     sweeps, kernels = WideSweeps(card, np.zeros(records, dtype=np.int64), [part]), CudaPanelKernels(cupy, grid.shape[-1])
@@ -104,7 +105,7 @@ def test_a_look_leaves_the_place_where_two_copies_share_an_effect_on_the_card(wi
 
 
 def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_path: Path) -> None:
-    """At any weights, for two traits at once, from the sweeps' own genotypes on the card in single precision."""
+    """At any weights, for two traits at once that adjust for other covariates, from the sweeps' own genotypes on the card in single precision."""
     budget, rng = _cuda_budget(1), np.random.default_rng(4)
     with memory_scope(budget):
         oracle_of, _starts = _store_oracles(tmp_path, budget)
@@ -112,20 +113,24 @@ def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_pat
         source, codes = device.gaussian.source, device.card_codes(device.gaussian.source)
         weights = device.training * rng.uniform(0.02, 0.25, device.training.shape) * (rng.random(device.training.shape) > 0.1)
         count, traits = source.variant_count, weights.shape[1]
-        models = DualModels(weights, np.zeros((count, traits)), host.covariates, np)
-        across, variances = np.empty((count, traits, host.covariates.shape[1])), rng.gamma(0.1, 0.01, count)
-        squares = column_squares(host.source, models, host.count, across)
-        own = [(codes, weights[:, trait], models.covariate_factor[trait]) for trait in range(traits)]
-        of_card = one_read(source, [(card_squares, own)])[0]
-        spreads = one_read(source, [(card_spreads, [(*given, variances, across[:, trait]) for trait, given in enumerate(own)])])[0]
-        for trait, (found, regressions) in enumerate(of_card):
-            np.testing.assert_allclose(found, squares[:, trait], rtol=1e-4)
-            assert np.linalg.norm(regressions - across[:, trait]) <= 1e-2 * np.linalg.norm(across[:, trait])
-            basis, rows = host.covariates @ models.covariate_factor[trait], weights[:, trait] > 0.0
-            plain, image, _mean = host.source.together(full_data_fit._variance_sums, (variances, across[:, trait], np.zeros(count)))
-            moment = np.eye(basis.shape[1]) + (across[:, trait].T * variances) @ across[:, trait]
-            wanted = plain + np.sum((basis @ moment - 2.0 * image) * basis, axis=1)
-            np.testing.assert_allclose(spreads[trait][rows], wanted[rows], rtol=1e-3)
+        variances, given, wanted = rng.gamma(0.1, 0.01, count), [], []
+        for trait in range(traits):
+            covariates = host.covariates[:, : 1 + trait]
+            models, across = DualModels(weights[:, [trait]], np.zeros((count, 1)), covariates, np), np.empty((count, 1, 1 + trait))
+            squares = column_squares(host.source, models, host.count, across)[:, 0]
+            given.append((codes, codes.covariates(covariates), weights[:, trait], models.covariate_factor[0]))
+            wanted.append((squares, across[:, 0], covariates @ models.covariate_factor[0]))
+        assert traits == 2 == host.covariates.shape[1]
+        of_card = one_read(source, [(card_squares, given)])[0]
+        spreads = one_read(source, [(card_spreads, [(*own, variances, across) for own, (_squares, across, _basis) in zip(given, wanted)])])[0]
+        for trait, ((found, regressions), (squares, across, basis)) in enumerate(zip(of_card, wanted, strict=True)):
+            np.testing.assert_allclose(found, squares, rtol=1e-4)
+            assert np.linalg.norm(regressions - across) <= 1e-2 * np.linalg.norm(across)
+            rows = weights[:, trait] > 0.0
+            plain, image, _mean = host.source.together(full_data_fit._variance_sums, (variances, across, np.zeros(count)))
+            moment = np.eye(basis.shape[1]) + (across.T * variances) @ across
+            exact = plain + np.sum((basis @ moment - 2.0 * image) * basis, axis=1)
+            np.testing.assert_allclose(spreads[trait][rows], exact[rows], rtol=1e-3)
             assert not spreads[trait][~rows].any()
 
 
@@ -177,7 +182,7 @@ def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: 
 
 
 def test_the_card_s_products_over_the_people_are_the_dense_ones(tmp_path: Path) -> None:
-    """Two requests in one pass, of different widths and metrics, one without strong records."""
+    """Two requests in one pass, of different widths, covariates and metrics, one without strong records."""
     import cupy
 
     budget, rng = _cuda_budget(1), np.random.default_rng(5)
@@ -190,14 +195,16 @@ def test_the_card_s_products_over_the_people_are_the_dense_ones(tmp_path: Path) 
         for width, strong, noise in ((5, np.array([3, 40]), 0.7), (2, np.zeros(0, dtype=np.int64), 1.0)):
             weights = device.training[:, 0] * rng.uniform(0.02, 0.25, codes.people)
             root = np.sqrt(weights)[:, None]
-            basis = np.linalg.qr(root * host.covariates)[0]
+            covariates = host.covariates[:, : 1 + strong.size // 2]
+            basis = np.linalg.qr(root * covariates)[0]
             design = root * dense
             design = (design - basis @ (basis.T @ design)) / np.sqrt(noise)
             right, turn, sizes = rng.standard_normal((source.variant_count, 7)), rng.standard_normal((7, width)), rng.uniform(1.0, 2.0, strong.size)
             levels, people = rng.gamma(0.3, 1.0, source.variant_count), rng.standard_normal((codes.people, width))
             people = np.where(root > 0.0, people - basis @ (basis.T @ people), 0.0)
-            columns.append((codes, weights, noise, right, levels, turn, strong, sizes))
-            passes.append((codes, weights, noise, levels, cupy.asarray(people)))
+            own = codes, codes.covariates(covariates), weights, noise
+            columns.append((*own, right, levels, turn, strong, sizes))
+            passes.append((*own, levels, cupy.asarray(people)))
             expected[0].append(np.hstack([design @ (levels[:, None] * right @ turn), design[:, strong] * sizes]))
             expected[1].append(design @ (levels[:, None] * (design.T @ people)))
         for work, requests, wanted in ((card_columns, columns, expected[0]), (card_back_and_there, passes, expected[1])):
@@ -279,13 +286,13 @@ def test_a_wrong_card_is_noticed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         oracle_of, starts = _store_oracles(tmp_path, budget)
         oracle, requests = oracle_of("cuda"), {0: starts[0], 1: starts[1]}
         if fault == "products":
-            back = CardGenotypes.back
+            back = CardGenotypes._back
 
-            def wrong(self, block, state, products, parts=2):
-                back(self, block, state, products, parts)
+            def wrong(self, block, state, pieces, products, parts):
+                back(self, block, state, pieces, products, parts)
                 products *= 1.01
 
-            monkeypatch.setattr(CardGenotypes, "back", wrong)
+            monkeypatch.setattr(CardGenotypes, "_back", wrong)
             with pytest.raises(RuntimeError, match="products with the genotypes of block 0"):
                 oracle._sweeps(requests)
             return

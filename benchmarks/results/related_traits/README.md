@@ -57,8 +57,6 @@ r2 of the rare trait at 50 / 200 / 500 cases:
 3. **Honest scores:** the median slope of every kind of trait moves by at most .1, or gets nearer to 1.
 4. **Time:** the weights take less than a minute for a hundred traits, once everybody's scores are there.
 
-Traits with different covariates, such as those that only one sex has, are not in one group and don't learn from each other yet.
-
 Where 1 and 2 hold, adding up stays the ordinary way when several traits are fitted together, not an option.
 
 ## Again

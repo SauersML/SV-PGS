@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import faulthandler
 import re
 import sys
@@ -19,16 +20,36 @@ _last_line: float = _start_time
 _watch: threading.Thread | None = None
 
 
-def _sizes(*names: str) -> list[int]:
-    """This process's sizes in bytes by their names in /proc/self/status."""
-    with open("/proc/self/status", encoding="ascii") as status:
+def began() -> float:
+    """When the run began, on the clock that every process of the machine reads (``time.monotonic``)."""
+    return _start_time
+
+
+def begin_at(moment: float) -> None:
+    """This process belongs to a run that ``began`` at ``moment``."""
+    global _start_time
+    _start_time = moment
+
+
+helpers: set[int] = set()
+"""The processes that compute for this one (``own_process``), by their numbers."""
+
+
+def _sizes(*names: str, process: int | str = "self") -> list[int]:
+    """A process's sizes in bytes by their names in /proc/<process>/status."""
+    with open(f"/proc/{process}/status", encoding="ascii") as status:
         sizes = dict(line.split(":", 1) for line in status)
     return [1024 * int(sizes[name].split()[0]) for name in names]
 
 
 def process_bytes() -> int:
-    """What this process holds now: its anonymous and shared pages. The kernel can drop a mapped file's pages, so they are left out."""
-    return sum(_sizes("RssAnon", "RssShmem"))
+    """What this process and its ``helpers`` hold now: its anonymous and shared pages, and their anonymous ones, since it shares the others with them. The
+    kernel can drop a mapped file's pages, so they are left out."""
+    held = sum(_sizes("RssAnon", "RssShmem"))
+    for helper in list(helpers):
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError, KeyError):  # it has just ended
+            held += _sizes("RssAnon", process=helper)[0]
+    return held
 
 
 def mem() -> str:
@@ -74,8 +95,8 @@ def _places_at_work() -> list[str]:
     for thread in threads:
         stack = [(Path(file), line, name) for file, line, name in _FRAME.findall(thread)]
         shown = [entry for entry in stack if entry[0].resolve().is_relative_to(package)]
-        if thread.startswith("Current thread") or not shown:
-            continue
+        if thread.startswith("Current thread") or not shown or shown[0][0].name == "own_process.py":
+            continue  # who waits there waits for another process, which says itself where it is
         if shown[0] is not stack[0]:
             shown.insert(0, stack[0])
         places.append(" < ".join(f"{file.name}:{line} {name}" for file, line, name in shown))

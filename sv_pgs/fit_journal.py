@@ -334,6 +334,16 @@ def keeping(folder: Path, facts: Mapping[str, str]) -> Iterator[None]:
         _OPEN.discard(journal)
 
 
+@contextlib.contextmanager
+def in_one_piece() -> Iterator[None]:
+    """Nothing within has an answer of its own: a fit that is stopped here does all of it again."""
+    before = _CURRENT.set(None)
+    try:
+        yield
+    finally:
+        _CURRENT.reset(before)
+
+
 def branch(name: str) -> contextlib.AbstractContextManager[None]:
     """What is done here has a journal of its own, in the current one's folder: it may run beside others."""
     journal = _CURRENT.get()

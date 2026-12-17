@@ -22,7 +22,7 @@ from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.prior_average import VALUE_SPACINGS, _prior_masses, expected_heritability, heritability_prior, variance_walk
 from sv_pgs.prior_search import fit_place
 from sv_pgs.scale_mixture import (
-    AnnotationGroup, OwnPlaces, class_log_density, initial_hyperparameters, log_normal_hyperparameters, log_scale, over_more_records, prior_over, prior_records,
+    AnnotationGroup, OwnPlaces, class_log_density, initial_hyperparameters, kind_log_density, log_normal_hyperparameters, log_scale, over_more_records, prior_over, prior_records,
     scale_mixture_prior,
 )
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -43,6 +43,23 @@ def test_a_trait_among_others_expects_the_heritability_it_expects_alone() -> Non
     coefficients[-7:] = generator.normal(scale=0.3, size=7)
     expected, found = expected_heritability(own, coefficients), expected_heritability(group, coefficients, OwnPlaces(places, offsets))
     assert [found(at) for at in (-1.0, 0.0, 2.5)] == [expected(at) for at in (-1.0, 0.0, 2.5)]
+
+
+def test_a_trait_has_its_own_density_at_each_kind_of_the_group_also_where_it_has_no_record_of_one() -> None:
+    """The traits of a group share a sweep on a card, and so one numbering of the records' classes."""
+    generator, nodes = np.random.default_rng(9), np.linspace(-16.0, 12.0, 57)
+    kinds = generator.integers(0, 4, 500)
+    for lacking in range(4):
+        places = np.flatnonzero((kinds != lacking) & (generator.random(kinds.shape[0]) < 0.7))
+        alone = prior_records(np.unique(kinds[places], return_inverse=True)[1], np.zeros((places.shape[0], 0)))
+        prior = prior_over(
+            over_more_records(alone, places, kinds), log_variance_offset=np.zeros(kinds.shape[0]), annotation_groups=(), nodes=nodes, floor=nodes[0], top=nodes[-1],
+        )
+        assert prior.class_count == 3
+        coefficients = generator.normal(size=prior.coefficient_size)
+        expected = class_log_density(prior, coefficients)[alone.class_index]
+        assert np.unique(expected[:, 0]).shape[0] == 3
+        np.testing.assert_array_equal(kind_log_density(prior, coefficients)[kinds[places]], expected)
 
 
 def test_a_prior_expects_the_heritability_its_draws_have_not_that_of_its_mean_variance() -> None:
@@ -257,7 +274,7 @@ def test_scores_that_cancel_say_that_the_data_leave_them_open(monkeypatch) -> No
     monkeypatch.setattr(full_data_fit, "_average", _one_place)
     for other, noted in ((-0.9, True), (0.5, False)):
         held = [_solutions((size * np.ones(3), 0.0)) for size in (1.0, other)]
-        parts = [_Prior(given.coefficients, at, mass, own) for at, mass, own in zip((0.0, 0.5), (0.0, -0.1), held)]
+        parts = [(at, mass, own.components) for at, mass, own in zip((0.0, 0.5), (0.0, -0.1), held)]
         monkeypatch.setattr(full_data_fit, "_over_variances", lambda *_arguments, parts=parts: (parts, []))
         averaged = _average_priors(_Stub(), None, 13, _plain(held[0]), [0], [_Peak("fitted", [given], [held[0]], [None])])
         assert averaged.counts[0] == 2

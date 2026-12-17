@@ -81,6 +81,10 @@ class HyperStep:
     # The weights for which V had a value at a finite place in this step's search (``_maximize_evidence``).
     tried: frozenset[int] = frozenset()
 
+    def __getstate__(self) -> dict[str, object]:
+        """Its numbers: what goes on from it needs the search that made it, and is over where the step leaves that search's process."""
+        return {**vars(self), "tighten": None, "resolve": None, "measured": None}
+
 
 @dataclass(frozen=True)
 class _Stationarity:

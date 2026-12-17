@@ -49,7 +49,7 @@ from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.fit_memory import FitSize, curvature_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, search_bytes, set_bytes, table_size, unasked_bytes
+from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, search_bytes, set_bytes, table_size, unasked_bytes
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, scoring_models, solve_bytes, stage0_lattice
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
@@ -196,10 +196,12 @@ def host_memory(share: int, members: int, samples: int, covariates: int, orders:
 
 
 def host_beside_card(size: FitSize, orders: int, free: int) -> Memory:
-    """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for."""
-    left = free - unasked_bytes(size) - set_bytes(size)
+    """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for. Where there are several sets of people and covariates, each fit can be of
+    another one and holds that set's records."""
+    several = size.sets > 1
+    left = free - unasked_bytes(size) - design_bytes(size) - (0 if several else set_bytes(size))
     further = order_bytes(size.records, size.people, size.covariates, on_card=True)
-    model = max(search_bytes(size, on_card=True), modes_bytes(size, orders, on_card=True))
+    model = max(search_bytes(size, on_card=True), modes_bytes(size, orders, on_card=True)) + (set_bytes(size) if several else 0)
     return Memory(left, HOST_PIECE_BYTES, model, further, curvature_bytes(size, on_card=True))
 
 
@@ -209,7 +211,7 @@ def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatis
     ties, people = statistics.ties, statistics.sample_count
     of_block = np.bincount(np.searchsorted(statistics.block_boundaries, ties.group, side="right") - 1)
     shared, turn = codes_bytes(people, ties.member_count, int(np.sum(-(-of_block // PIECE)))), solve_bytes(people, size.columns + size.strong, size.products, on_card=True)
-    model, free = card_bytes(ties.member_count, people) + LIBRARIES_BYTES, grantable(source.array_module, budget.working_bytes)
+    model, free = card_bytes(ties.member_count, people, size.covariates) + LIBRARIES_BYTES, grantable(source.array_module, budget.working_bytes)
     if free < shared + turn + model:
         raise TooLittleMemory(
             f"{people:,} people and {ties.member_count:,} records need {(shared + turn + model) / 1e9:.1f} GB of the graphics card's memory, and {free / 1e9:.1f} GB "
@@ -363,9 +365,10 @@ class _OwnRecords:
 
     @classmethod
     def of(
-        cls, store: DosageStore, statistics: GenotypeSufficientStatistics, group: GenotypeSufficientStatistics, log_reliability: F64Array, annotated_prior: bool,
+        cls, store: DosageStore, statistics: GenotypeSufficientStatistics, group: GenotypeSufficientStatistics, kinds: I64Array, log_reliability: F64Array,
+        annotated_prior: bool,
     ) -> _OwnRecords:
-        """Those of ``statistics`` among the ``group``'s. The prior is over every active row: tie members keep their own class and offset
+        """Those of ``statistics`` among the ``group``'s, whose classes there are ``kinds``. The prior is over every active row: tie members keep their own class and offset
         (tie_members). The simpler prior (``annotated_prior`` False, the 2 x 2 comparison's) keeps the frequency function and drops the store's annotations."""
         table, rows = store.variant_table, np.asarray(statistics.active_rows, dtype=np.int64)
         codes_per_unit, reliability = table.codes_per_unit[rows], log_reliability[rows]
@@ -383,8 +386,7 @@ class _OwnRecords:
         del annotations
         records = prior_records(class_index, design)
         del design
-        group_rows = np.asarray(group.active_rows, dtype=np.int64)
-        places, kinds = np.searchsorted(group_rows, rows), np.asarray(table.variant_class[group_rows], dtype=np.int64)
+        places = np.searchsorted(np.asarray(group.active_rows, dtype=np.int64), rows)
         class_labels = [VARIANT_CLASSES[int(code)].value for code in classes]
         lengths = np.asarray(table.annotations["sv_length"])[rows] if "sv_length" in table.annotations else None
         return cls(
@@ -404,7 +406,7 @@ class _OwnRecords:
 
     def in_group(self, records: PriorRecords, offsets: F64Array) -> tuple[PriorRecords, F64Array]:
         """Other ``records`` of the same rows, and their ``offsets``, over the group's records and in their scale."""
-        return over_more_records(records, self.places, self.grouped.class_index), self.scaled(offsets)
+        return over_more_records(records, self.places, self.grouped.kinds), self.scaled(offsets)
 
 
 def _fit_group(
@@ -538,6 +540,7 @@ def _fit_group(
     if np.asarray(statistics.active_rows).shape[0] == 0:
         return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
     member_rows = np.asarray(statistics.active_rows, dtype=np.int64)
+    group_kinds = in_shared(np.unique(store.variant_table.variant_class[member_rows], return_inverse=True)[1].astype(np.int64))
     # One set's records are read when its first model is fitted and go with its last.
     records: dict[int, _OwnRecords] = {}
     reading, awaited = threading.Lock(), dict.fromkeys(own_stage0, 0)
@@ -547,7 +550,7 @@ def _fit_group(
     def own_records(kind: int) -> _OwnRecords:
         with reading:
             if kind not in records:
-                records[kind] = _OwnRecords.of(store, load_statistics(own_stage0[kind].place), statistics, log_reliability, annotated_prior)
+                records[kind] = _OwnRecords.of(store, load_statistics(own_stage0[kind].place), statistics, group_kinds, log_reliability, annotated_prior)
             return records[kind]
 
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
@@ -563,19 +566,17 @@ def _fit_group(
     source = stage2_source(codes, statistics, budget, share)
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
-    # The models of a card's sweeps have the same covariates (``wide_sweeps.CardCodes``), so there one set comes after another.
-    rounds = [missing] if source.array_module is np else [[column for column in missing if kind_of[column][0] == kind] for kind in own_stage0]
-    seats, room, orders_beside, turns, most = 1, share, 1, 1, max(map(len, rounds), default=0)
+    seats, room, orders_beside, turns = 1, share, 1, 1
     orders = MODE_ORDERS if mode_orders is None else mode_orders
     kept_solutions = kept_orders(orders, binary)
     if budget.device_kind == "cpu":
         memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_solutions)]
-        seats, room, orders_beside, _turns = fit_places(memories, most, orders)
+        seats, room, orders_beside, _turns = fit_places(memories, len(missing), orders)
         seats, orders_beside = places_within(size, budget.host_bytes if broker is None else broker.countable(), kept_solutions, seats, orders_beside)
         log(f"stage2 wiring: these fits take up to {peak_bytes(size, kept_solutions, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
     elif not isinstance(source, ShardedDualSource):  # on several cards one at a time: what a model holds there isn't counted
         memories = [host_beside_card(size, kept_solutions, current_broker().reclaimable(HOST)), card_memory(source, statistics, size, budget)]
-        seats, room, orders_beside, turns = fit_places(memories, most, orders)
+        seats, room, orders_beside, turns = fit_places(memories, len(missing), orders)
 
     def have_room(models: int) -> bool:
         """Whether so many models still have room side by side: by what each may come to hold, beside what the process holds now that no lease names."""
@@ -747,8 +748,7 @@ def _fit_group(
             empty(journal)
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
-    for together in rounds:
-        side_by_side(source, together, seats, fit_one, turns, have_room)
+    side_by_side(source, missing, seats, fit_one, turns, have_room)
     log(f"stage2 wiring: {statistics.ties.group_count:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, "
         f"{count} models on {len(kinds)} sets of people and covariates")
     return results

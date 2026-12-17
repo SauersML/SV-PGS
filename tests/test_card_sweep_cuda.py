@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs.card_genotypes import CardGenotypes, People
+from sv_pgs.card_genotypes import CardGenotypes, Covariates, People
 from sv_pgs.card_sweep import CardSweeps, Laws
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.mean_field import law_moments, node_terms
@@ -91,9 +91,10 @@ def _swept(problem, stretches, passes, beside=(1, 1, 1), turns=None, directly=Fa
     packed = packed_genotypes(cupy, codes[:, :PEOPLE])
     assert np.count_nonzero(packed.fractions) == RECORDS // 5
     genotypes, blocks = CardGenotypes(cupy, PEOPLE, packed, means, scales, WIDTH * max(beside), DISEASES), iter(np.diff([*range(0, RECORDS, WIDTH), RECORDS]))
-    state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.asarray(residuals.astype(np.float32)), np.arange(DISEASES))
+    adjusting = [Covariates(cupy, cupy.asarray(covariates))] * DISEASES
+    state = People(cupy, adjusting, cupy.asarray(weights), cupy.asarray(residuals.astype(np.float32)), np.arange(DISEASES))
     genotypes.arrange([[next(blocks) for _block in range(count)] for count in beside], np.arange(RECORDS), np.ones(RECORDS))
-    sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), WIDTH, stretches)
+    sweeps = CardSweeps(cupy, genotypes, WIDTH, stretches)
     sweeps.seat(DISEASES)
     sweeps.directly = directly
     shape = (RECORDS, DISEASES)
@@ -167,6 +168,21 @@ def test_a_disease_s_turns_are_the_order_its_records_are_visited_in(beside: tupl
         wanted, size = _swept(laid, 1, 3, beside)[1].mean.get()[:, disease], np.abs(found[:, disease]).max()
         np.testing.assert_allclose(found[order, disease], wanted, atol=1e-5 * size)
         assert np.abs(plain[:, disease] - found[:, disease]).max() > 1e-3 * size
+
+
+def test_the_tables_are_the_genotypes_own_correlations() -> None:
+    """Over all people, whoever counts for a disease: to the unit, and nothing with a record that doesn't vary."""
+    codes = _problem(False)[0][:WIDTH, :PEOPLE]
+    codes[7], codes[8] = 127, 0
+    genotypes = CardGenotypes(cupy, PEOPLE, packed_genotypes(cupy, codes), codes.mean(axis=1), np.maximum(codes.std(axis=1), 1.0), WIDTH, 1)
+    genotypes.arrange([[WIDTH - 9]], np.arange(WIDTH - 9), np.where(np.arange(WIDTH - 9) % 3 == 0, -1, 1))
+    (table,), signed = CardSweeps(cupy, genotypes, WIDTH, 1).tables, codes[: WIDTH - 9].astype(float)
+    signed[::3] *= -1.0
+    centred = signed - signed.mean(axis=1, keepdims=True)
+    sizes = np.linalg.norm(centred, axis=1)
+    wanted = np.zeros((WIDTH, WIDTH))
+    wanted[: WIDTH - 9, : WIDTH - 9] = centred @ centred.T / np.outer(np.where(sizes > 0.0, sizes, np.inf), np.where(sizes > 0.0, sizes, np.inf)) * 32_767.0
+    assert not sizes[7:9].any() and np.abs(table.get() - wanted).max() <= 1.0
 
 
 @pytest.mark.parametrize("directly", (False, True))
