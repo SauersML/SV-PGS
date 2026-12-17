@@ -839,6 +839,7 @@ class _FullDataMeanField:
                 raise ValueError("the likelihood's binary models must be this oracle's")
         self._codes: Any = None  # the visiting order's genotypes on a card (``card_codes``) and the covariates beside them
         self._card_covariates: Any = None
+        self._card_layouts: Any = None
         if metric_of is None:
             self._install_metric()
         else:
@@ -1416,6 +1417,12 @@ class _FullDataMeanField:
         if self._card_covariates is None:
             self._card_covariates = codes.covariates(self.gaussian.covariates)
         return self._card_covariates
+
+    def card_layouts(self, codes: Any, columns: int) -> Any:
+        """The members' pieces for the samplers of all models on the card of ``codes``, each of so many ``columns``."""
+        if self._card_layouts is None:
+            self._card_layouts = codes.layouts(self.gaussian.source, self.card_covariates(codes), columns)
+        return self._card_layouts
 
     def card_part(self, codes: Any, requests: dict[int, MixtureHyperparameters]) -> Any:
         """The models of ``requests`` as they stand on the host, for their first sweep there."""
