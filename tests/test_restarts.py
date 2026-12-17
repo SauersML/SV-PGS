@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import fit_model, full_data_fit, null_fit, stage2_wiring
+from sv_pgs.config import TraitType
 from sv_pgs.genotype_statistics import STATISTICS, load_statistics, save_statistics
 from sv_pgs.units import RECORD
 from tests.stores import trait_request, trait_store, training_statistics
@@ -48,10 +49,11 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     from tests.directory_remote import DirectoryRemote, bring
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 8)
+    targets = (targets > np.median(targets)).astype(np.float64)
     training = np.arange(store.n_samples) < store.n_samples * 4 // 5
 
     def fit(run: Path, work: str):
-        return fit_model.fit(trait_request(store, covariate, targets, training, run / work, restart_dir=run / "restart" / "with_sv", seed=5))
+        return fit_model.fit(trait_request(store, covariate, targets, training, run / work, restart_dir=run / "restart" / "with_sv", seed=5, trait_types=(TraitType.BINARY,)))
 
     def there(run: Path) -> list[str]:
         restart = run / "restart" / "with_sv"

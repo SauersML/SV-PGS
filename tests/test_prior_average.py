@@ -14,12 +14,13 @@ from scipy.special import expit
 from sv_pgs import full_data_fit
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
+from sv_pgs.effect_law import nodes_of, second_moment
 from sv_pgs.full_data_fit import (
     AveragedPriors, _Average, _average, _average_priors, _Component, _drawn_posterior, _FullDataMeanField, _Held, _mixed, _mode_mixture, _Peak, _Prior, fit_empirical_bayes,
     moment_starts, stage0_lattice,
 )
 from sv_pgs.model_acceptance import SIZE_OPEN
-from sv_pgs.prior_average import VALUE_SPACINGS, _prior_masses, expected_heritability, heritability_prior, size_prior, variance_walk
+from sv_pgs.prior_average import VALUE_SPACINGS, _prior_masses, expected_heritability, heritability_prior, law_heritability, size_prior, variance_walk
 from sv_pgs.prior_search import fit_place
 from sv_pgs.scale_mixture import (
     AnnotationGroup, OwnPlaces, class_log_density, initial_hyperparameters, kind_log_density, log_normal_hyperparameters, over_more_records, prior_over, prior_records,
@@ -55,7 +56,23 @@ def test_a_trait_among_others_expects_the_heritability_it_expects_alone() -> Non
     # Without a record of its own, or with one whose variance is no number, it costs this trait its fit and no other (``stage2_wiring._NO_FIT``).
     for nothing in (OwnPlaces(places[:0], offsets[:0]), OwnPlaces(places, np.where(np.arange(places.size) == 3, np.nan, offsets))):
         with pytest.raises(FloatingPointError, match="no heritability is expected"):
-            size_prior(group, coefficients, nothing)
+            size_prior(expected_heritability(group, coefficients, nothing))
+
+
+def test_a_learned_law_expects_the_heritability_that_its_effects_have() -> None:
+    """Against effects drawn from it, with a chance to act and a scale for each record. A record that isn't the trait's own has no part in it."""
+    generator, records = np.random.default_rng(11), 400
+    columns, numbers = generator.normal(size=(records, 1)), np.array([-2.5, -4.0, 0.2, -10.0, 1.5, 0.8])
+    law, own = nodes_of(numbers, columns, generator.normal(scale=0.5, size=records)), generator.random(records) < 0.8
+    weight = np.where(law.acts, law.acting[:, None], 1.0 - law.acting[:, None]) * np.exp(law.log_weight)
+    node = (generator.random((4_000, records, 1)) > np.cumsum(weight, axis=1)[:, :-1]).sum(axis=2)
+    squares = np.exp(law.log_variance[node] + law.log_scale) * np.square(generator.standard_normal(node.shape))
+    np.testing.assert_allclose(squares[:, own].mean(), second_moment(law)[own].mean(), rtol=0.03)
+    whole, expected = squares[:, own].sum(axis=1), law_heritability(law, own)
+    for log_factor in (-3.0, 0.0, 2.0):
+        drawn = whole * np.exp(log_factor)
+        share = 1.0 / (1.0 + np.exp(-expected(log_factor)))
+        assert share == pytest.approx(np.mean(drawn / (1.0 + drawn)), abs=5.0 * np.std(drawn / (1.0 + drawn)) / np.sqrt(drawn.size) + 0.002), log_factor
 
 
 def test_the_size_s_density_is_that_of_the_heritability_it_expects() -> None:
@@ -63,7 +80,8 @@ def test_the_size_s_density_is_that_of_the_heritability_it_expects() -> None:
     generator, nodes = np.random.default_rng(9), np.linspace(-20.0, 0.0, 41)
     own = prior_over(prior_records(generator.integers(0, 2, 3_000), np.zeros((3_000, 0))), log_variance_offset=np.zeros(3_000), annotation_groups=(), nodes=nodes, floor=nodes[0], top=nodes[-1])
     coefficients = log_normal_hyperparameters(own, -11.0, 2.0).coefficients
-    expected, density = expected_heritability(own, coefficients), size_prior(own, coefficients)
+    expected = expected_heritability(own, coefficients)
+    density = size_prior(expected)
     places = np.linspace(-30.0, 30.0, 6_001)
     share = np.exp([density(place) for place in places])
     share /= share.sum()

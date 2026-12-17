@@ -57,9 +57,9 @@ $$\mathrm{ELBO}=-\tfrac{n-k}2\log2\pi\sigma^2-\frac{\lVert r\rVert^2+\sum_js_jv_
 For a Gaussian prior $R^{-1}$ is the exact posterior covariance and
 $\log p(y)=\mathrm{ELBO}+\tfrac12\big(\sum_j\log(1/v_j)-\log|R|\big)$.
 
-**A measured trait's posterior is sampled**, on processors so far (`posterior_chains`, `piece_chains`). Between linked columns it has many far modes, and a fixed point is one of
-them. Gibbs chains start there. Each draws one effect after another given all others, first its node with the weights above and then $\beta_j$, and trades effects
-between linked columns. After every read of the genotypes a chain draws a factor $c$ on all its effects and $c^2$ on all their prior variances, with
+**A measured trait's posterior is sampled**, on the processors also beside a card (`posterior_chains`, `piece_chains`). Between linked columns it has many far modes, and a fixed
+point is one of them. The Gibbs chains go on from where the law was learned (below). Each draws one effect after another given all others, first its node with the weights above and then
+$\beta_j$, and trades effects between linked columns. After every read of the genotypes a chain draws a factor $c$ on all its effects and $c^2$ on all their prior variances, with
 $s=X_P\beta$ from the density
 
 $$e^{(c\,s'y_P-\frac12c^2s's)/\sigma^2}\,\Pi(c^2),$$
@@ -67,10 +67,21 @@ $$e^{(c\,s'y_P-\frac12c^2s's)/\sigma^2}\,\Pi(c^2),$$
 $\Pi$ the prior on the heritability that these variances expect (below), and then its own $\sigma^2$ given the residual. The posterior mean is the average of $m_j$ over
 the chains and their visits, which varies less than that of $\beta_j$. The $K$ draws are whole states of the chains.
 
-**A yes/no trait, and on cards every trait, has a mixture of fixed points** (`full_data_fit._mode_mixture`, `place_weights`). Distinct ones $c$ weigh $w_c\propto e^{\mathrm{ELBO}_c}$ at every
+**A yes/no trait has a mixture of fixed points** (`full_data_fit._mode_mixture`, `place_weights`). Distinct ones $c$ weigh $w_c\propto e^{\mathrm{ELBO}_c}$ at every
 place of the genome, without the correction above.
 
-## Empirical Bayes
+## A measured trait's law of effects
+
+It is learned from samples of the effects, without a fixed point (`effect_law`, `law_learning`). Record $j$ acts with chance $p_j$, and then $\beta_j\sim N(0,u_je^t)$ with $t$ normal; otherwise its variance is one
+small number times $u_j$. Four numbers say this for the trait, and every column $d_j$ of the records (`annotation_design.LawColumns`: frequency, structural variants, annotations) adds one number times
+$d_j$ to $\mathrm{logit}\,p_j$ and one to $\log u_j$. While chains sample the effects at the numbers $x$, the mean over them of each effect's own slope is that of the exact evidence,
+
+$$\nabla_x\log p(y\mid x)=E\Big[\sum_j\nabla_x\log p(\beta_j\mid x)\,\Big|\,y,x\Big],$$
+
+and the pieces of the genome, whose slopes scatter, give the information. Two starts, with few large effects and with many small ones, learn a law each from chains of their own. The trait has settled where their
+scores agree or the trait can't tell their laws apart, and the numbers have stopped moving (`settled`).
+
+## A yes/no trait's prior by empirical Bayes
 
 With $q$ re-solved at each $x$, the gradient in $x$ is that of $F=\sum_j\log Z_j$ at fixed $(P_j,h_j)$ (envelope). The
 curvature $B$ is not: it includes the response of $(P,h,\sigma^2)$ to $x$. $x_\rho$ maximizes $F-\tfrac12x'S_\rho x$, and $\rho$ maximizes
@@ -98,8 +109,7 @@ $\Pi_k(a)$ is the share of the prior on the trait's heritability that lies neare
 $W=\sum_j\beta_j^2$, with $\sigma^2=\pi^2/3$ for a yes/no trait. That prior is log-normal in $h^2/(1-h^2)$ with median 0.1 and standard deviation 2 in the log, a choice made on simulated traits.
 Under each prior its solutions have weights of their own at every place of the genome, and a posterior draw takes one prior for all of it.
 Where the priors' scores lie further from their average than the average lies from zero, the
-fit says that the data leave its scores open. Two approximations: the ELBO takes linked effects as independent, and only two shapes are averaged. For a measured trait on cards $\mathrm{ELBO}_{kac}$ has
-what it leaves out for them added (`linked_effects`), and the score stays that of the learned prior.
+fit says that the data leave its scores open. Two approximations: the ELBO takes linked effects as independent, and only two shapes are averaged.
 
 **The learned variance is no estimate of heritability.** The data fix where a class's density of log variance lies and how wide it
 is. Its mean variance hangs on the far upper tail, which they hardly fix. Simulated: 2,000 variants of four classes in pairs at
