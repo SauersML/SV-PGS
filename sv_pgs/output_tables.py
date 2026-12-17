@@ -3,7 +3,7 @@ every file before it can leave the workspace.
 
 The All of Us rule lets no count of 1 to 20 participants be shown or follow from what is shown. Record counts are held
 to it too, so no summary describes 1 to 20 records. A hidden count hides the values beside it, and with it the smallest
-other parts of the same total until the hidden parts hold 21 or more (``all_of_us.suppressed_levels``)."""
+other parts of the same total until the hidden parts hold 21 or more (``suppressed_levels``)."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from typing import Any, TypeAlias
 
 import numpy as np
 
-from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS, is_small, reportable_count
+from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS, reportable_count
 
 LOGGER = logging.getLogger(__name__)
 EXPORTABLE_FILE = "_EXPORTABLE.json"
@@ -154,6 +154,22 @@ def number_text(value: float) -> str:
 # ---- What a table may show of a small group
 
 
+def _small(count: int) -> bool:
+    return 0 < count < MINIMUM_REPORTED_PARTICIPANTS
+
+
+def suppressed_levels(parts: Mapping[str, Sequence[int]]) -> set[str]:
+    """The levels of a partition that are not shown beside its total, each level given by its counts (rows; a disease's
+    cases and controls beside them): every level with a count of 1 to 20, then the smallest of the others until each
+    count's suppressed total is 0 or at least MINIMUM_REPORTED_PARTICIPANTS. ``all_of_us.reportable_partition``'s rule
+    over several counts at once, so the total less the shown levels gives no count of 1 to 20 in any of them."""
+    suppressed = {level for level, counts in parts.items() if any(map(_small, counts))}
+    others = sorted((counts[0], level) for level, counts in parts.items() if level not in suppressed and counts[0])
+    while others and any(_small(sum(counts)) for counts in zip(*(parts[level] for level in suppressed))):
+        suppressed.add(others.pop(0)[1])
+    return suppressed
+
+
 def hidden_counts(count: int, binary: bool, hidden: str = "rows") -> tuple[str, str]:
     """The counts a hidden cell shows: its rows where only its cases are hidden (``hidden`` "cases"), or where they are 1
     to 20 and reportable_count writes them as suppressed itself; none of its own else."""
@@ -176,7 +192,7 @@ def cases_text(count: int, cases: int | None) -> str:
     1 to 20; empty for a quantitative trait."""
     if cases is None:
         return ""
-    return "suppressed" if is_small(cases) or is_small(count - cases) else str(cases)
+    return "suppressed" if _small(cases) or _small(count - cases) else str(cases)
 
 
 def shown_counts(count: int, cases: int | None, hidden: str | None) -> tuple[tuple[str, str], bool]:
@@ -269,10 +285,10 @@ def _check_beside(path: Path, beside: Iterable[Path]) -> None:
             unnamed = [count for count in cells.get((grouping, ""), ()) if count not in named]
             pairs += itertools.product(unnamed, named)
             levels[grouping] = sum(named) + sum(unnamed)
-        if any(is_small(abs(one - other)) for one, other in pairs):
+        if any(_small(abs(one - other)) for one, other in pairs):
             raise ValueError(f"{path}: two counts shown for one cell differ by a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
         for grouping, shown in levels.items():
-            if any(is_small(total - shown) for total in cells.get(("all", "all"), ())):
+            if any(_small(total - shown) for total in cells.get(("all", "all"), ())):
                 raise ValueError(f"{path}: the all cell less the {grouping} levels shown here or beside it leaves a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
 
 
@@ -289,15 +305,15 @@ def check_exportable(path: Path, beside: Iterable[Path] = ()) -> None:
     counts, parts, values = table.counts.split(), table.parts.split(), table.values.split()
 
     for row in rows:
-        if any(is_small(_number(row, column) or 0) for column in (*counts, *parts)):
+        if any(_small(_number(row, column) or 0) for column in (*counts, *parts)):
             raise ValueError(f"{path}: a count below {MINIMUM_REPORTED_PARTICIPANTS} is shown.")
         if any(row.get(column) for column in values) and any(row.get(column) and not _number(row, column) for column in counts):
             raise ValueError(f"{path}: a suppressed cell shows a value.")
         controls = _people(row)[2] if table.counts == PEOPLE else None
-        if controls is not None and (controls < 0 or is_small(controls)):
+        if controls is not None and (controls < 0 or _small(controls)):
             raise ValueError(f"{path}: a row's cases leave a control count below {MINIMUM_REPORTED_PARTICIPANTS}, or exceed its rows.")
         whole = _number(row, counts[0]) if parts else None
-        if whole is not None and is_small(whole - sum(_number(row, part) or 0 for part in parts)):
+        if whole is not None and _small(whole - sum(_number(row, part) or 0 for part in parts)):
             raise ValueError(f"{path}: the parts of {counts[0]} it shows leave a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
     if "n" in counts:
         _check_beside(path, beside)
@@ -312,5 +328,5 @@ def check_exportable(path: Path, beside: Iterable[Path] = ()) -> None:
             for grouping in {row["cell"] for row in members} - {"all"}:
                 levels = [_people(row) for row in members if row["cell"] == grouping]
                 for index, total in enumerate(_people(every)):
-                    if total is not None and is_small(total - sum(level[index] or 0 for level in levels)):
+                    if total is not None and _small(total - sum(level[index] or 0 for level in levels)):
                         raise ValueError(f"{path}: the all cell less the {grouping} levels it shows leaves a count below {MINIMUM_REPORTED_PARTICIPANTS}.")

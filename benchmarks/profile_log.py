@@ -187,7 +187,7 @@ def parse(lines) -> Profile:
                 after_loop = []
                 profile.loops.append(Loop(phase, rounds))
                 rounds = []
-    # Offsets from the earliest moment the log shows: a phase's start precedes its line.
+    # Offsets from the earliest moment the log shows: the restore's start precedes its line, and the sampler's first.
     origin = min([0.0] + [phase.start for phase in profile.phases])
     for phase in profile.phases:
         phase.end -= origin

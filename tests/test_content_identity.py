@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from sv_pgs import content_identity
-from sv_pgs.content_identity import GCS_MOUNTS, file_digest
+from sv_pgs.content_identity import GCS_MOUNTS, file_digest, mounted
 
 
 class _Bucket:
@@ -51,6 +51,13 @@ def test_a_missing_object_is_refused(bucket_objects) -> None:
         file_digest("/mnt/disks/cdr/absent.vcf.gz")
 
 
+def test_the_mirror_is_found_on_the_bucket_mount_that_shows_it(monkeypatch) -> None:
+    monkeypatch.setenv(GCS_MOUNTS, '{"/mnt/disks/ops": "gs://ops", "/mnt/disks/cdr": "gs://cdr/v8"}')
+    assert mounted("gs://ops/svpgs/run1/run") == Path("/mnt/disks/ops/svpgs/run1/run")
+    assert mounted("gs://cdr/v8/svpgs") == Path("/mnt/disks/cdr/svpgs")
+    assert mounted("gs://cdr/v7/svpgs") is None and mounted("gs://other/run") is None
+
+
 def test_a_file_off_the_mounts_is_hashed_byte_by_byte(bucket_objects, tmp_path: Path) -> None:
     objects, asked = bucket_objects
     path = tmp_path / "local.bin"
@@ -74,7 +81,7 @@ def _serial_tree_digest(root: Path) -> str:
 
 
 def test_a_restored_file_is_known_by_its_restored_digest_until_it_changes(tmp_path: Path, monkeypatch) -> None:
-    """A download hashed each byte as it wrote it, so a digest reads none of them again; a file written since is read."""
+    """The restore hashed each byte as it wrote it, so a digest reads none of them again; a file written since is read."""
     store = tmp_path / "store"
     for name, data in (("MANIFEST.json", b"{}"), ("dosage/half0/chr1/codes", b"abcd" * 1000), ("variants/chr1/position", b"1")):
         (store / name).parent.mkdir(parents=True, exist_ok=True)

@@ -30,9 +30,9 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import norm
 
-from all_of_us.held_out_comparison import auc_components, logistic_recalibration_coefficients, residualized
 from benchmarks import profile_log
 from benchmarks.simulate import SIZES
+from sv_pgs.held_out_comparison import auc_components, logistic_recalibration_coefficients, residualized
 
 BASELINE = "58517c3"
 RUNNER = "benchmarks/run_commit.py"

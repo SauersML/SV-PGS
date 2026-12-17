@@ -16,8 +16,8 @@ from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Sequence, Ty
 
 import numpy as np
 
-from all_of_us.phenotype_measurement import Occasions, SplitNotIdentified, fit_occasion_model, marginal_transform
 from sv_pgs.compute_budget import detect_compute_budget
+from sv_pgs.phenotype_measurement import Occasions, SplitNotIdentified, fit_occasion_model, marginal_transform
 
 if TYPE_CHECKING:
     from google.cloud import bigquery
@@ -29,6 +29,10 @@ MIN_DISEASE_OCCURRENCES = 2
 # procedure code of the disease: a case of the first year does not get a larger value for it.
 EHR_DEPTH_LANDMARK_DAYS = 365
 LOGGER = logging.getLogger(__name__)
+# Every phenotype adjusts for biological sex (All of Us
+# person.sex_at_birth_concept_id), not gender identity; ancestry enters
+# through genetic PCs, not self-reported race or ethnicity.
+PHENOTYPE_CATEGORICAL_COVARIATES = ("sex_at_birth_concept_id",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +70,7 @@ class LabCriterion:
     qualifying side of ``threshold`` (at or above it, or below it), the first
     and last at least ``minimum_span_days`` apart; any single qualifying
     occasion removes the person from the controls. Occasions are the
-    measurement's own retained person-days (measurement_sql),
+    measurement's own retained person-days (build_all_of_us_measurement_sql),
     read through its value formula (eGFR from the day's creatinine), treated
     or not. A formula whose value needs a sex at birth the person lacks gives
     each occasion a value under either sex: the occasion meets the criterion
@@ -598,9 +602,9 @@ DISEASE_DEFINITIONS: tuple[DiseaseDefinition, ...] = (
 # Quantitative traits from the OMOP `measurement` table
 # ---------------------------------------------------------------------------
 #
-# BigQuery (measurement_sql) keeps the rows of an analyte's LOINC or All of Us physical-measurement concepts,
+# BigQuery (build_all_of_us_measurement_sql) keeps the rows of an analyte's LOINC or All of Us physical-measurement concepts,
 # converts their units, drops what the trait excludes, flags values on or after the first exposure to the trait's medication
-# class, and averages each person-day into one occasion. Python (measurement_targets) applies the trait's
+# class, and averages each person-day into one occasion. Python (build_all_of_us_measurement_targets) applies the trait's
 # value formula, keeps the untreated occasions or, with none, the treated ones by its TreatmentRule, and takes as target
 # E[T_i | occasions] under phenotype_measurement's model. Codes and units were read off the public All of Us Data Browser
 # (CDR 2025Q4R5).
@@ -1157,68 +1161,40 @@ LAB_ANALYTE_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
 )
 
 
-_Definition = TypeVar("_Definition", DiseaseDefinition, MeasurementDefinition)
+_NamedDefinition = TypeVar("_NamedDefinition", DiseaseDefinition, MeasurementDefinition)
 
 
-def _named(definitions: Sequence[_Definition], name: str, kind: str) -> _Definition:
-    """The one of ``definitions`` called ``name``, by its canonical name or an alias, whatever the case, spaces and hyphens."""
-    def plain(text: str) -> str:
-        return text.strip().lower().replace("-", "_").replace(" ", "_")
-
-    for definition in definitions:
-        if plain(name) in map(plain, (definition.canonical_name, *definition.aliases)):
-            return definition
-    raise ValueError(f"no {kind} is called {name!r}; there are: {', '.join(sorted(definition.canonical_name for definition in definitions))}")
+@dataclass(slots=True)
+class AllOfUsPreparedPhenotype:
+    sample_table_path: Path
+    sql_path: Path
+    metadata_path: Path
 
 
-def disease_named(name: str) -> DiseaseDefinition:
-    return _named(DISEASE_DEFINITIONS, name, "disease")
+def available_disease_names() -> list[str]:
+    return sorted(disease_definition.canonical_name for disease_definition in DISEASE_DEFINITIONS)
 
 
-def trait_named(name: str) -> MeasurementDefinition:
-    return _named(MEASUREMENT_DEFINITIONS, name, "trait")
+def resolve_disease_definition(disease: str) -> DiseaseDefinition:
+    disease_definition = _find_named_definition(DISEASE_DEFINITIONS, disease)
+    if disease_definition is None:
+        raise ValueError(
+            "Unsupported disease: "
+            + disease
+            + ". Available diseases: "
+            + ", ".join(available_disease_names())
+        )
+    return disease_definition
 
 
-def criterion_measurement(criterion: LabCriterion) -> MeasurementDefinition:
-    """The trait or lab analyte a LabCriterion reads."""
-    return _named(MEASUREMENT_DEFINITIONS + LAB_ANALYTE_DEFINITIONS, criterion.measurement, "measurement")
-
-
-# ---------------------------------------------------------------------------
-# The queries
-# ---------------------------------------------------------------------------
-
-
-def _workspace_name(variable: str) -> str:
-    """The BigQuery project or dataset an environment variable of the workspace names. It stands in the queries between backticks,
-    so it may hold no character that could end them."""
-    name = os.environ.get(variable, "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*", name):
-        raise ValueError(f"{variable} is {name!r}: set it to the workspace's BigQuery name, of letters, digits, _, - and dots between them.")
-    return name
-
-
-def workspace_client() -> bigquery.Client:
-    from google.cloud import bigquery
-
-    return bigquery.Client(project=_workspace_name("GOOGLE_PROJECT"))
-
-
-def _descendant_concepts_sql(dataset: str, vocabulary_id: str, codes_parameter: str) -> str:
-    return f"""SELECT DISTINCT concept_ancestor.descendant_concept_id AS concept_id
-  FROM `{dataset}.concept` AS concept
-  JOIN `{dataset}.concept_ancestor` AS concept_ancestor
-    ON concept_ancestor.ancestor_concept_id = concept.concept_id
-  WHERE concept.vocabulary_id = '{vocabulary_id}'
-    AND concept.concept_code IN UNNEST(@{codes_parameter})"""
-
-
-def disease_sql() -> str:
-    """The query of every disease, which its parameters name (``disease_parameters``): one row per EHR participant, with diagnosis
-    dates, exclusion flags, the disease's drug and procedure evidence, the EHR depth (all condition dates, and those before the
-    landmark that a control can have) and the ages of the first evidence. Lab evidence comes from the measurement query
-    (``lab_criterion_evidence``); ``cases_and_controls`` applies the rules."""
-    dataset = _workspace_name("WORKSPACE_CDR")
+def build_all_of_us_disease_sql(disease_definition: DiseaseDefinition) -> str:
+    """One row per EHR participant: diagnosis dates, exclusion flags, the
+    disease's drug and procedure evidence, the EHR depth (all condition dates,
+    and those before the landmark that a control can have) and the
+    ages of the first evidence. Lab evidence comes from the measurement
+    query (fetch_all_of_us_lab_criterion_rows); the case and control rules are
+    applied in _prepare_training_rows."""
+    dataset = _require_env("WORKSPACE_CDR")
     return f"""
 WITH ehr_participants AS (
   SELECT
@@ -1380,25 +1356,201 @@ ORDER BY ehr_participants.person_id
 """.strip()
 
 
-def disease_parameters(definition: DiseaseDefinition) -> dict[str, tuple[str, Any]]:
+def build_all_of_us_disease_query_parameters(disease_definition: DiseaseDefinition) -> dict[str, tuple[str, Any]]:
     """Query parameter name -> (GoogleSQL type, value); list values are ARRAY<type>."""
-    def drugs(medication: MedicationClass | None) -> list[str]:
-        return [] if medication is None else list(medication.atc_codes)
-
     return {
-        "case_snomed_codes": ("STRING", list(definition.case_snomed_codes)),
-        "control_exclusion_snomed_codes": ("STRING", list(definition.control_exclusion_snomed_codes)),
-        "ambiguous_snomed_codes": ("STRING", list(definition.ambiguous_snomed_codes)),
-        "case_medication_atc_codes": ("STRING", drugs(definition.case_medication)),
-        "control_exclusion_medication_atc_codes": ("STRING", drugs(definition.control_exclusion_medication)),
-        "case_procedure_snomed_codes": ("STRING", list(definition.case_procedure_snomed_codes)),
-        "case_procedure_cpt4_codes": ("STRING", list(definition.case_procedure_cpt4_codes)),
+        "case_snomed_codes": ("STRING", list(disease_definition.case_snomed_codes)),
+        "control_exclusion_snomed_codes": ("STRING", list(disease_definition.control_exclusion_snomed_codes)),
+        "ambiguous_snomed_codes": ("STRING", list(disease_definition.ambiguous_snomed_codes)),
+        "case_medication_atc_codes": ("STRING", _medication_codes(disease_definition.case_medication)),
+        "control_exclusion_medication_atc_codes": (
+            "STRING",
+            _medication_codes(disease_definition.control_exclusion_medication),
+        ),
+        "case_procedure_snomed_codes": ("STRING", list(disease_definition.case_procedure_snomed_codes)),
+        "case_procedure_cpt4_codes": ("STRING", list(disease_definition.case_procedure_cpt4_codes)),
     }
 
 
-def measurement_sql() -> str:
+def _medication_codes(medication: MedicationClass | None) -> list[str]:
+    return [] if medication is None else list(medication.atc_codes)
+
+
+def build_all_of_us_disease_query_config(disease_definition: DiseaseDefinition) -> "bigquery.QueryJobConfig":
+    return _query_config(build_all_of_us_disease_query_parameters(disease_definition))
+
+
+def fetch_all_of_us_disease_rows(
+    disease_definition: DiseaseDefinition,
+    client: bigquery.Client | None = None,
+) -> list[dict[str, Any]]:
+    return list(_query_rows(
+        _active_bigquery_client(client),
+        build_all_of_us_disease_sql(disease_definition),
+        build_all_of_us_disease_query_config(disease_definition),
+    ))
+
+
+def resolve_lab_criterion_measurement(criterion: LabCriterion) -> MeasurementDefinition:
+    """The panel trait or lab analyte a LabCriterion reads."""
+    definition = _find_named_definition(MEASUREMENT_DEFINITIONS + LAB_ANALYTE_DEFINITIONS, criterion.measurement)
+    if definition is None:
+        raise ValueError(f"Unknown lab criterion measurement: {criterion.measurement}")
+    return definition
+
+
+def fetch_all_of_us_lab_criterion_rows(
+    criterion: LabCriterion,
+    client: bigquery.Client | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Per person (by person_id) with an occasion that may qualify: LAB_CRITERION_COLUMNS (lab_criterion_evidence)."""
+    rows = _query_rows(
+        _active_bigquery_client(client),
+        build_all_of_us_measurement_sql(),
+        _query_config(build_all_of_us_lab_criterion_query_parameters(criterion)),
+    )
+    return lab_criterion_evidence(criterion, person_occasions(rows))
+
+
+def lab_criterion_evidence(criterion: LabCriterion, people: Sequence[PersonOccasions]) -> dict[str, dict[str, Any]]:
+    """LAB_CRITERION_COLUMNS for every person with a retained occasion that may be on the criterion's qualifying side,
+    the count and dates being those of the occasions that surely are.
+
+    The two differ only for an eGFR whose sex at birth is unknown: the CKD-EPI 2021 equation needs it, so such an
+    occasion's eGFR is known only to lie between the female and male equations' values (_possible_readings). It counts
+    toward a case when both are on the qualifying side, and removes the person from the controls when either is
+    (_prepare_training_rows): an unknown sex at birth never makes a control of a repeatedly low eGFR.
+    """
+    evidence: dict[str, dict[str, Any]] = {}
+    definition = resolve_lab_criterion_measurement(criterion)
+    for person in people:
+        qualifying = np.array([
+            readings >= criterion.threshold if criterion.qualifies_at_or_above else readings < criterion.threshold
+            for readings, _slopes in _possible_readings(definition, person)
+        ])
+        if qualifying.any():
+            dates = person.dates[qualifying.all(axis=0)].tolist()
+            evidence[person.person_id] = dict(
+                zip(LAB_CRITERION_COLUMNS, (len(dates), min(dates, default=None), max(dates, default=None)), strict=True)
+            )
+    return evidence
+
+
+def disease_covariate_columns() -> tuple[str, ...]:
+    """Covariates of a disease fit, before one-hot expansion of sex at birth."""
+    return (
+        "age_at_observation_end",
+        "age_at_observation_end_squared",
+        "age_at_observation_end_x_female",
+        "sex_at_birth_concept_id",
+        "log1p_pre_landmark_condition_dates",
+    )
+
+
+def prepare_all_of_us_disease_sample_table(
+    disease: str,
+    output_path: str | Path,
+    *,
+    client: bigquery.Client | None = None,
+) -> AllOfUsPreparedPhenotype:
+    disease_definition = resolve_disease_definition(disease)
+    rows = fetch_all_of_us_disease_rows(disease_definition, client=client)
+    lab_evidence = [
+        fetch_all_of_us_lab_criterion_rows(criterion, client=client) for criterion in disease_definition.lab_criteria
+    ]
+    training_rows, encoded_categorical_columns, phenotype_counts = _prepare_training_rows(
+        disease_definition, rows, lab_evidence
+    )
+    reported = _reported_disease_counts(len(rows), len(training_rows), phenotype_counts)
+    LOGGER.info("Prepared All of Us phenotype rows: n_cases=%s n_controls=%s", reported["n_cases"], reported["n_controls"])
+
+    header = (
+        "sample_id",
+        "person_id",
+        "target",
+        "age_at_onset",
+        "phenotype_occurrence_count",
+        "first_condition_date",
+        "observation_start_date",
+        "observation_end_date",
+        "age_at_first_condition",
+        "age_at_observation_end",
+        "age_at_observation_end_squared",
+        "age_at_observation_end_x_female",
+        "log1p_pre_landmark_condition_dates",
+        *encoded_categorical_columns,
+    )
+    return _write_prepared_phenotype(
+        output_path, disease_definition, build_all_of_us_disease_sql(disease_definition),
+        build_all_of_us_disease_query_parameters(disease_definition), header, training_rows,
+        {
+            "billing_project": _resolve_billing_project(client),
+            "covariate_columns": disease_covariate_columns(),
+            "min_condition_dates": MIN_DISEASE_OCCURRENCES,
+            **reported,
+            "encoded_categorical_covariates": encoded_categorical_columns,
+        },
+    )
+
+
+def _reported_disease_counts(raw_row_count: int, row_count: int, phenotype_counts: Mapping[str, Any]) -> dict[str, Any]:
+    """The disease's participant counts as its metadata and log write them: the participants the query returned split
+    into the sample table's rows and each exclusion reason, the rows into cases and controls, and the cases by their
+    evidence, each split by reportable_partition, so no count of 1 to 20 is written or follows from those written."""
+    raw = reportable_count(raw_row_count)
+    reported: dict[str, Any] = {"raw_row_count": raw} | reportable_partition(
+        raw, {"row_count": row_count, **{name: phenotype_counts[name] for name in _PHENOTYPE_EXCLUSION_COUNTS}}
+    )
+    reported |= reportable_partition(
+        reported["row_count"], {name: phenotype_counts[name] for name in ("n_cases", "n_controls")}
+    )
+    reported["n_cases_by_evidence"] = reportable_partition(reported["n_cases"], phenotype_counts["n_cases_by_evidence"])
+    return reported
+
+
+def available_measurement_names() -> list[str]:
+    return sorted(definition.canonical_name for definition in MEASUREMENT_DEFINITIONS)
+
+
+def resolve_measurement_definition(trait: str) -> MeasurementDefinition:
+    definition = _find_named_definition(MEASUREMENT_DEFINITIONS, trait)
+    if definition is None:
+        raise ValueError(
+            "Unsupported trait: "
+            + trait
+            + ". Available traits: "
+            + ", ".join(available_measurement_names())
+        )
+    return definition
+
+
+# CKD-EPI 2021 creatinine equation (Inker et al. 2021 NEJM 385:1737), serum
+# creatinine Scr in mg/dL:
+#   eGFR = 142 * min(Scr/kappa, 1)^alpha * max(Scr/kappa, 1)^-1.200 * 0.9938^age * sex_factor
+# with (kappa, alpha, sex_factor) by sex at birth.
+CKD_EPI_2021_SEX_COEFFICIENTS: dict[str, tuple[float, float, float]] = {
+    "female": (0.7, -0.241, 1.012),
+    "male": (0.9, -0.302, 1.0),
+}
+CKD_EPI_2021_SCALE = 142.0
+CKD_EPI_2021_UPPER_EXPONENT = -1.2
+CKD_EPI_2021_AGE_FACTOR = 0.9938
+LAB_CRITERION_COLUMNS = ("qualifying_occasion_count", "first_qualifying_date", "last_qualifying_date")
+
+
+def ckd_epi_2021(creatinine: np.ndarray, ages: np.ndarray, sex_at_birth: str) -> tuple[np.ndarray, np.ndarray]:
+    """The race-free CKD-EPI 2021 eGFR (mL/min/1.73m2) of serum creatinine in mg/dL at the given ages, and its
+    derivative in creatinine: on either side of kappa the equation is a power of creatinine, so the derivative is that
+    power's exponent times eGFR over creatinine (the right derivative at kappa)."""
+    kappa, alpha, sex_factor = CKD_EPI_2021_SEX_COEFFICIENTS[sex_at_birth]
+    exponents = np.where(creatinine < kappa, alpha, CKD_EPI_2021_UPPER_EXPONENT)
+    egfr = CKD_EPI_2021_SCALE * np.power(creatinine / kappa, exponents) * np.power(CKD_EPI_2021_AGE_FACTOR, ages) * sex_factor
+    return egfr, exponents * egfr / creatinine
+
+
+def build_all_of_us_measurement_sql() -> str:
     """One parameterized query for every trait; the trait enters only through
-    measurement_parameters. Returns one row per person
+    build_all_of_us_measurement_query_parameters. Returns one row per person
     with at least one analyte row (see the module comment above
     MEASUREMENT_DEFINITIONS for the per-row rules): the row count, the
     per-reason exclusion counts, and an occasion for each day with a retained
@@ -1414,7 +1566,7 @@ def measurement_sql() -> str:
     BigQuery scans `measurement` once (it re-executes a non-recursive CTE at
     each reference).
     """
-    dataset = _workspace_name("WORKSPACE_CDR")
+    dataset = _require_env("WORKSPACE_CDR")
     # exclusion_reason is NULL on retained rows; the COALESCE keeps the
     # predicate two-valued so the count is 0, never NULL, on every engine.
     day_exclusion_counts = ",\n".join(
@@ -1653,8 +1805,8 @@ ORDER BY person_rows.person_id
 """.strip()
 
 
-def measurement_parameters(definition: MeasurementDefinition) -> dict[str, tuple[str, Any]]:
-    """The measurement query's parameters for a trait, as ``disease_parameters``."""
+def build_all_of_us_measurement_query_parameters(definition: MeasurementDefinition) -> dict[str, tuple[str, Any]]:
+    """Query parameter name -> (GoogleSQL type, value); list values are ARRAY<type>."""
     treatment_atc_codes = () if definition.treatment is None else definition.treatment.medication.atc_codes
     window_roots = [
         (concept, window) for window in definition.clinical_windows for concept in window.concepts
@@ -1682,125 +1834,30 @@ def measurement_parameters(definition: MeasurementDefinition) -> dict[str, tuple
     }
 
 
-def criterion_parameters(criterion: LabCriterion) -> dict[str, tuple[str, Any]]:
+def build_all_of_us_lab_criterion_query_parameters(criterion: LabCriterion) -> dict[str, tuple[str, Any]]:
     """The criterion's analyte query, with its rows bounded by the criterion's plausible range."""
     low, high = criterion.plausible_range
-    return measurement_parameters(criterion_measurement(criterion)) | {"plausible_low": ("FLOAT64", low), "plausible_high": ("FLOAT64", high)}
+    return build_all_of_us_measurement_query_parameters(resolve_lab_criterion_measurement(criterion)) | {
+        "plausible_low": ("FLOAT64", low),
+        "plausible_high": ("FLOAT64", high),
+    }
 
 
-_Query = tuple[str, dict[str, tuple[str, Any]]]
+def build_all_of_us_measurement_query_config(definition: MeasurementDefinition) -> "bigquery.QueryJobConfig":
+    return _query_config(build_all_of_us_measurement_query_parameters(definition))
 
 
-def _queries(definition: DiseaseDefinition | MeasurementDefinition) -> list[_Query]:
-    """The definition's query with its parameters, then a disease's one for each of its lab criteria."""
-    if isinstance(definition, MeasurementDefinition):
-        return [(measurement_sql(), measurement_parameters(definition))]
-    return [(disease_sql(), disease_parameters(definition)), *((measurement_sql(), criterion_parameters(criterion)) for criterion in definition.lab_criteria)]
-
-
-def query_config(parameters: Mapping[str, tuple[str, Any]]) -> bigquery.QueryJobConfig:
-    from google.cloud import bigquery
-
-    return bigquery.QueryJobConfig(query_parameters=[
-        (bigquery.ArrayQueryParameter if isinstance(value, list) else bigquery.ScalarQueryParameter)(name, kind, value)
-        for name, (kind, value) in parameters.items()
-    ])
-
-
-def _rows(client: bigquery.Client, query: _Query) -> Iterator[dict[str, Any]]:
-    """The query's rows, one dict at a time, as BigQuery pages them in."""
-    sql, parameters = query
-    return (dict(row.items()) for row in client.query(sql, job_config=query_config(parameters)).result())
-
-
-def _statement(sql: str) -> str:
-    """The query without its comments, and each run of space outside a quoted string as one space."""
-    return re.sub(r"""('[^']*'|"[^"]*"|`[^`]*`)|(?:--[^\n]*|\s)+""", lambda part: part[1] or " ", sql)
-
-
-def phenotype_fingerprint(definition: DiseaseDefinition | MeasurementDefinition) -> str:
-    """SHA-256 over the phenotype's queries (their statements, not their comments or layout), their parameters and its
-    definition, a disease's lab criteria and their measurements included."""
-    of_criteria = map(criterion_measurement, definition.lab_criteria) if isinstance(definition, DiseaseDefinition) else ()
-    statements = [(_statement(sql), parameters) for sql, parameters in _queries(definition)]
-    payload = json.dumps({"queries": statements, "definitions": repr([definition, *of_criteria])}, sort_keys=True)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-# ---------------------------------------------------------------------------
-# Counts of people
-# ---------------------------------------------------------------------------
-
-
-# The All of Us Data and Statistics Dissemination Policy releases no count of
-# 1 to 20 participants: a reported cell needs at least 21.
-MINIMUM_REPORTED_PARTICIPANTS = 21
-
-
-def is_small(count: int) -> bool:
-    """Whether the All of Us dissemination rule hides a count of participants: 1 to 20 are never written out."""
-    return 0 < count < MINIMUM_REPORTED_PARTICIPANTS
-
-
-def reportable_count(count: int) -> str:
-    return "1-20 (suppressed)" if is_small(count) else str(count)
-
-
-def suppressed_levels(parts: Mapping[str, Sequence[int]]) -> set[str]:
-    """The levels of a partition that are not shown beside its total, each level given by its counts (its people; a disease's cases and
-    controls beside them): every level with a small count, then the smallest of the others until no count's hidden levels hold a small
-    number together. So the total less the shown levels gives no small count either."""
-    suppressed = {level for level, counts in parts.items() if any(map(is_small, counts))}
-    others = sorted((counts[0], level) for level, counts in parts.items() if level not in suppressed and counts[0])
-    while others and any(is_small(sum(counts)) for counts in zip(*(parts[level] for level in suppressed))):
-        suppressed.add(others.pop(0)[1])
-    return suppressed
-
-
-def reportable_partition(total: str, parts: Mapping[str, int]) -> dict[str, str]:
-    """Counts of participants that partition a total, as written beside it (``total`` as written, ``reportable_count``). Under a hidden
-    total every part but a 0 is hidden, so the parts never give the total back."""
-    hidden = suppressed_levels({name: (count,) for name, count in parts.items()}) if total.isdigit() else {name for name, count in parts.items() if count}
-    return {name: "suppressed" if name in hidden else str(count) for name, count in parts.items()}
-
-
-# ---------------------------------------------------------------------------
-# A trait's occasions
-# ---------------------------------------------------------------------------
-
-
-def _as_date(value: Any) -> datetime.date:
-    return value if isinstance(value, datetime.date) else datetime.date.fromisoformat(str(value))
-
-
-def _age_on(date: datetime.date | np.ndarray, year_of_birth: int) -> Any:
-    """Age in years at a date, or at each of an array's, from the mid-year birthday the queries take."""
-    days = np.asarray(date, dtype="datetime64[D]") - np.datetime64(datetime.date(year_of_birth, 7, 1))
-    return days.astype(np.int64) / 365.25
-
-
-# CKD-EPI 2021 creatinine equation (Inker et al. 2021 NEJM 385:1737), serum
-# creatinine Scr in mg/dL:
-#   eGFR = 142 * min(Scr/kappa, 1)^alpha * max(Scr/kappa, 1)^-1.200 * 0.9938^age * sex_factor
-# with (kappa, alpha, sex_factor) by sex at birth.
-CKD_EPI_2021_SEX_COEFFICIENTS: dict[str, tuple[float, float, float]] = {
-    "female": (0.7, -0.241, 1.012),
-    "male": (0.9, -0.302, 1.0),
-}
-CKD_EPI_2021_SCALE = 142.0
-CKD_EPI_2021_UPPER_EXPONENT = -1.2
-CKD_EPI_2021_AGE_FACTOR = 0.9938
-LAB_CRITERION_COLUMNS = ("qualifying_occasion_count", "first_qualifying_date", "last_qualifying_date")
-
-
-def ckd_epi_2021(creatinine: np.ndarray, ages: np.ndarray, sex_at_birth: str) -> tuple[np.ndarray, np.ndarray]:
-    """The race-free CKD-EPI 2021 eGFR (mL/min/1.73m2) of serum creatinine in mg/dL at the given ages, and its
-    derivative in creatinine: on either side of kappa the equation is a power of creatinine, so the derivative is that
-    power's exponent times eGFR over creatinine (the right derivative at kappa)."""
-    kappa, alpha, sex_factor = CKD_EPI_2021_SEX_COEFFICIENTS[sex_at_birth]
-    exponents = np.where(creatinine < kappa, alpha, CKD_EPI_2021_UPPER_EXPONENT)
-    egfr = CKD_EPI_2021_SCALE * np.power(creatinine / kappa, exponents) * np.power(CKD_EPI_2021_AGE_FACTOR, ages) * sex_factor
-    return egfr, exponents * egfr / creatinine
+def fetch_all_of_us_measurement_rows(
+    definition: MeasurementDefinition,
+    client: bigquery.Client | None = None,
+) -> Iterator[dict[str, Any]]:
+    """The trait's rows, one per person, streamed (_query_rows)."""
+    active_client = _active_bigquery_client(client)
+    return _query_rows(
+        active_client,
+        build_all_of_us_measurement_sql(),
+        build_all_of_us_measurement_query_config(definition),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1852,239 +1909,14 @@ def _possible_readings(definition: MeasurementDefinition, person: PersonOccasion
     return [ckd_epi_2021(person.values, person.ages, sex) for sex in sexes]
 
 
-def lab_criterion_evidence(criterion: LabCriterion, people: Sequence[PersonOccasions]) -> dict[str, dict[str, Any]]:
-    """LAB_CRITERION_COLUMNS for every person with a retained occasion that may be on the criterion's qualifying side,
-    the count and dates being those of the occasions that surely are.
-
-    The two differ only for an eGFR whose sex at birth is unknown: the CKD-EPI 2021 equation needs it, so such an
-    occasion's eGFR is known only to lie between the female and male equations' values (_possible_readings). It counts
-    toward a case when both are on the qualifying side, and removes the person from the controls when either is
-    (``cases_and_controls``): an unknown sex at birth never makes a control of a repeatedly low eGFR.
-    """
-    evidence: dict[str, dict[str, Any]] = {}
-    definition = criterion_measurement(criterion)
-    for person in people:
-        qualifying = np.array([
-            readings >= criterion.threshold if criterion.qualifies_at_or_above else readings < criterion.threshold
-            for readings, _slopes in _possible_readings(definition, person)
-        ])
-        if qualifying.any():
-            dates = person.dates[qualifying.all(axis=0)].tolist()
-            evidence[person.person_id] = dict(
-                zip(LAB_CRITERION_COLUMNS, (len(dates), min(dates, default=None), max(dates, default=None)), strict=True)
-            )
-    return evidence
-
-
-# ---------------------------------------------------------------------------
-# The sample tables
-# ---------------------------------------------------------------------------
-
-
-DISEASE_COVARIATES = (
-    "age_at_observation_end", "age_at_observation_end_squared", "age_at_observation_end_x_female", "sex_at_birth_concept_id",
-    "log1p_pre_landmark_condition_dates",
-)
-TRAIT_COVARIATES = ("age_at_measurement", "age_at_measurement_squared", "age_at_measurement_x_female", "sex_at_birth_concept_id")
-"""The covariates of a disease's and of a trait's fit. Every phenotype adjusts for sex at birth, not gender identity; ancestry enters
-through genetic PCs, not self-reported race or ethnicity.
-
-A trait's occasion count is not one: how often a trait is measured depends on its level, and with T = beta x + u and K = a T + v,
-regressing T on (x, K) shrinks the genetic coefficient to beta sigma_v^2 / (a^2 sigma_u^2 + sigma_v^2). Its legitimate role, each
-person's precision, is target_reliability's."""
-
-
-def prepare_sample_table(definition: DiseaseDefinition | MeasurementDefinition, table: Path, client: bigquery.Client) -> None:
-    """The definition's people, a row each, in ``table``; beside it its query (.sql) and what the table was made from
-    (.metadata.json): the definition and the query's parameters as they are, the CDR, and counts that no participant shows in."""
-    query, *of_criteria = _queries(definition)
-    rows = _rows(client, query)
-    if isinstance(definition, MeasurementDefinition):
-        columns, people, made = _trait_table(definition, rows)
-    else:
-        evidence = [
-            lab_criterion_evidence(criterion, person_occasions(_rows(client, of_it)))
-            for criterion, of_it in zip(definition.lab_criteria, of_criteria, strict=True)
-        ]
-        columns, people, made = _disease_table(definition, list(rows), evidence)
-    table.parent.mkdir(parents=True, exist_ok=True)
-    with table.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, columns, extrasaction="ignore", delimiter="\t")
-        writer.writeheader()
-        writer.writerows(people)
-    sql, parameters = query
-    table.with_name(table.name + ".sql").write_text(sql + "\n", encoding="utf-8")
-    metadata = {
-        "phenotype_fingerprint": phenotype_fingerprint(definition),
-        "definition": asdict(definition),
-        "query_parameters": {name: value for name, (_kind, value) in parameters.items()},
-        "cdr_dataset": _workspace_name("WORKSPACE_CDR"),
-        **made,
-    }
-    # The one value of a definition JSON does not know is an enum's member.
-    table.with_name(table.name + ".metadata.json").write_text(json.dumps(metadata, indent=2, default=lambda member: member.value), encoding="utf-8")
-
-
-_Table = tuple[tuple[str, ...], list[dict[str, Any]], dict[str, Any]]
-"""A sample table's columns, its people and what its metadata says of them."""
-
-
-def _disease_table(definition: DiseaseDefinition, rows: Sequence[Mapping[str, Any]], lab_evidence: Sequence[Mapping[str, Mapping[str, Any]]]) -> _Table:
-    people, counts = cases_and_controls(definition, rows, lab_evidence)
-    reported = _reported_disease_counts(len(rows), len(people), counts)
-    LOGGER.info("All of Us disease %s: n_cases=%s n_controls=%s", definition.canonical_name, reported["n_cases"], reported["n_controls"])
-    columns = (
-        "sample_id", "person_id", "target", "age_at_onset", "phenotype_occurrence_count", "first_condition_date", "observation_start_date",
-        "observation_end_date", "age_at_first_condition", *DISEASE_COVARIATES,
-    )
-    return columns, people, {"covariate_columns": DISEASE_COVARIATES, "min_condition_dates": MIN_DISEASE_OCCURRENCES, **reported}
-
-
-def _trait_table(definition: MeasurementDefinition, rows: Iterable[Mapping[str, Any]]) -> _Table:
-    people, summary = measurement_targets(definition, rows, detect_compute_budget().host_bytes)
-    reported = _reported_trait_counts(summary)
-    LOGGER.info(
-        "All of Us trait %s: n_persons=%s measurement model: %s; repeatability=%s mean_reliability=%.3f",
-        definition.canonical_name, reported["n_persons"], summary["measurement_model"], summary["repeatability"], summary["mean_target_reliability"],
-    )
-    columns = ("sample_id", "person_id", "target", "occasion_count", "target_reliability", "measurement_source", *TRAIT_COVARIATES)
-    return columns, people, {
-        "covariate_columns": TRAIT_COVARIATES,
-        "analysis_scale": f"Box-Cox exponent {summary['box_cox_exponent']:.6g}, learned; in the canonical unit at the readings' geometric mean",
-        "target_definition": (
-            "E[T_i | occasions] and 1 - Var(T_i | occasions) / tau^2 under the per-occasion model "
-            "z_ij = h(y_ij) = d_ij'gamma + T_i + e_ij (phenotype_measurement): h a learned Box-Cox "
-            "transform, T_i ~ N(0, tau^2), e_ij a Gaussian scale mixture with a learned continuous "
-            "mixing density; d_ij: intercept, age, age squared, sex at birth, age x female"
-            if summary["level_variance"] is not None else
-            "the mean of each person's Box-Cox-transformed readings, the exponent learned from their marginal "
-            "(phenotype_measurement.marginal_transform), with reliability 1: the level and the noise are not "
-            "separable here, so the noise stays in the genetic model's residual"
-        ),
-        **summary,
-        **reported,
-    }
-
-
-_PHENOTYPE_EXCLUSION_COUNTS = (
-    "n_excluded_sparse_ehr",
-    "n_excluded_ambiguous_code",
-    "n_excluded_sex",
-    "n_excluded_age",
-    "n_excluded_one_date",
-    "n_excluded_lab_evidence",
-    "n_excluded_control_exclusion",
-)
-
-
-def cases_and_controls(
-    definition: DiseaseDefinition, rows: Sequence[Mapping[str, Any]], lab_evidence: Sequence[Mapping[str, Mapping[str, Any]]],
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """The cases and the controls (``DiseaseDefinition``) among the disease query's rows, and how many people went where.
-
-    ``lab_evidence`` holds ``lab_criterion_evidence`` of each lab criterion.
-    Everyone who is neither case nor control is left out and counted by reason:
-    fewer than MIN_DISEASE_OCCURRENCES condition dates, an ambiguous code, the
-    wrong sex, an age below the minimum, one diagnosis date without supporting
-    evidence, qualifying lab values short of the criterion, or a control
-    exclusion code or drug. A case's age of onset is its earliest evidence:
-    first diagnosis, first case procedure or first qualifying lab occasion of a
-    met criterion. Cases are counted by their evidence, the kinds they have
-    joined by "+" ("diagnosis+lab"), so the counts partition them.
-    """
-    criteria = definition.lab_criteria
-    if len(lab_evidence) != len(criteria):
-        raise ValueError("lab_evidence must hold one person table per lab criterion")
-    training_rows: list[dict[str, Any]] = []
-    exclusion_counts: Counter[str] = Counter()
-    case_evidence_counts: Counter[str] = Counter()
-    for row in rows:
-        person_id = str(row["person_id"])
-        occurrence_count = int(row["phenotype_occurrence_count"])
-        met_lab_ages: list[float] = []
-        has_qualifying_lab = False
-        for criterion, evidence in zip(criteria, lab_evidence, strict=True):
-            lab_row = evidence.get(person_id)
-            if lab_row is None:
-                continue
-            # A listed person has an occasion that may qualify; the count and dates are of those that surely do.
-            has_qualifying_lab = True
-            if int(lab_row["qualifying_occasion_count"]) < 2:
-                continue
-            first_date = _as_date(lab_row["first_qualifying_date"])
-            if (_as_date(lab_row["last_qualifying_date"]) - first_date).days >= criterion.minimum_span_days:
-                met_lab_ages.append(_age_on(first_date, int(row["year_of_birth"])))
-        medication_supported = (
-            definition.case_medication is not None
-            and int(row["case_medication_dates"]) >= definition.case_medication_minimum_dates
-        )
-        diagnosed = occurrence_count >= MIN_DISEASE_OCCURRENCES or (occurrence_count == 1 and medication_supported)
-        procedure_case = int(row["case_procedure_dates"]) > 0
-        onset_ages = [
-            *([float(row["age_at_first_condition"])] if diagnosed else []),
-            *([float(row["age_at_first_case_procedure"])] if procedure_case else []),
-            *met_lab_ages,
-        ]
-        if int(row["condition_dates"]) < MIN_DISEASE_OCCURRENCES:
-            exclusion_counts["n_excluded_sparse_ehr"] += 1
-        elif bool(row["has_ambiguous_code"]):
-            exclusion_counts["n_excluded_ambiguous_code"] += 1
-        elif definition.required_sex is not None and row.get("sex_at_birth_name") != definition.required_sex:
-            exclusion_counts["n_excluded_sex"] += 1
-        elif onset_ages:
-            onset_age = min(onset_ages)
-            if onset_age < definition.minimum_case_age_years:
-                exclusion_counts["n_excluded_age"] += 1
-                continue
-            evidence = (("diagnosis", diagnosed), ("procedure", procedure_case), ("lab", bool(met_lab_ages)))
-            case_evidence_counts["+".join(name for name, present in evidence if present)] += 1
-            training_rows.append(dict(row, target=1, age_at_onset=onset_age))
-        elif occurrence_count >= 1:
-            # One diagnosis date without supporting evidence: neither a clean
-            # control nor a case.
-            exclusion_counts["n_excluded_one_date"] += 1
-        elif has_qualifying_lab:
-            exclusion_counts["n_excluded_lab_evidence"] += 1
-        elif bool(row["has_control_exclusion_code"]) or bool(row["has_control_exclusion_medication"]):
-            exclusion_counts["n_excluded_control_exclusion"] += 1
-        elif float(row["age_at_observation_end"]) < definition.minimum_control_age_years:
-            exclusion_counts["n_excluded_age"] += 1
-        else:
-            training_rows.append(dict(row, target=0, age_at_onset=None))
-    for row in training_rows:
-        age = float(row["age_at_observation_end"])
-        row["age_at_observation_end_squared"] = age * age
-        row["age_at_observation_end_x_female"] = age if row.get("sex_at_birth_name") == "female" else 0.0
-        row["log1p_pre_landmark_condition_dates"] = math.log1p(int(row["pre_landmark_condition_dates"]))
-    return training_rows, {
-        "n_cases": case_evidence_counts.total(),
-        "n_controls": len(training_rows) - case_evidence_counts.total(),
-        "n_cases_by_evidence": dict(sorted(case_evidence_counts.items())),
-        **{name: exclusion_counts[name] for name in _PHENOTYPE_EXCLUSION_COUNTS},
-    }
-
-
-def _reported_disease_counts(raw_row_count: int, row_count: int, phenotype_counts: Mapping[str, Any]) -> dict[str, Any]:
-    """The disease's participant counts as its metadata and log write them: the participants the query returned split
-    into the sample table's rows and each exclusion reason, the rows into cases and controls, and the cases by their
-    evidence, each split by reportable_partition, so no count of 1 to 20 is written or follows from those written."""
-    raw = reportable_count(raw_row_count)
-    reported: dict[str, Any] = {"raw_row_count": raw} | reportable_partition(
-        raw, {"row_count": row_count, **{name: phenotype_counts[name] for name in _PHENOTYPE_EXCLUSION_COUNTS}}
-    )
-    reported |= reportable_partition(
-        reported["row_count"], {name: phenotype_counts[name] for name in ("n_cases", "n_controls")}
-    )
-    reported["n_cases_by_evidence"] = reportable_partition(reported["n_cases"], phenotype_counts["n_cases_by_evidence"])
-    return reported
-
-
-def measurement_targets(
-    definition: MeasurementDefinition, rows: Iterable[Mapping[str, Any]], working_bytes: int,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def build_all_of_us_measurement_targets(
+    definition: MeasurementDefinition,
+    rows: Iterable[Mapping[str, Any]],
+    working_bytes: int,
+) -> tuple[list[dict[str, Any]], tuple[str, ...], dict[str, Any]]:
     """Turn the measurement query's rows, one per person, into training rows.
 
-    Returns (training rows, summary for the metadata).
+    Returns (training rows, one-hot covariate columns, summary for the metadata).
     A person's readings are their occasions through the trait's value formula,
     so a person whose eGFR needs the sex at birth they lack is dropped. Their
     occasions are the untreated ones when there are any, otherwise
@@ -2175,6 +2007,7 @@ def measurement_targets(
             "age_at_measurement_x_female": mean_age if is_female else 0.0,
             "sex_at_birth_concept_id": person.sex_at_birth_concept_id,
         })
+    encoded_categorical_columns = _add_one_hot_omop_categorical_covariates(training_rows, PHENOTYPE_CATEGORICAL_COVARIATES)
     unrecognized_unit_persons: Counter[str] = Counter()
     for person in people:
         unrecognized_unit_persons.update(person.unrecognized_unit_labels)
@@ -2207,7 +2040,7 @@ def measurement_targets(
         "target_mean": float(np.mean(targets)),
         "target_sd": float(np.std(targets)),
     }
-    return training_rows, summary
+    return training_rows, encoded_categorical_columns, summary
 
 
 def _untreated_equivalent(values: np.ndarray, slopes: np.ndarray, treatment: TreatmentRule) -> tuple[np.ndarray, np.ndarray]:
@@ -2246,6 +2079,104 @@ def _occasion_design(ages: np.ndarray, female: np.ndarray, sex_levels: list[str]
     return np.column_stack(kept)
 
 
+def measurement_covariate_columns() -> tuple[str, ...]:
+    """Covariates of a trait's fit, before one-hot expansion of sex at birth.
+
+    The occasion count is not one: how often a trait is measured depends on
+    its level, and with T = beta x + u and K = a T + v, regressing T on (x, K)
+    shrinks the genetic coefficient to beta sigma_v^2 / (a^2 sigma_u^2 +
+    sigma_v^2). Its legitimate
+    role, each person's precision, is target_reliability's.
+    """
+    return (
+        "age_at_measurement",
+        "age_at_measurement_squared",
+        "age_at_measurement_x_female",
+        "sex_at_birth_concept_id",
+    )
+
+
+def prepare_all_of_us_measurement_sample_table(
+    trait: str,
+    output_path: str | Path,
+    *,
+    client: bigquery.Client | None = None,
+) -> AllOfUsPreparedPhenotype:
+    definition = resolve_measurement_definition(trait)
+    rows = fetch_all_of_us_measurement_rows(definition, client=client)
+    training_rows, encoded_categorical_columns, summary = build_all_of_us_measurement_targets(
+        definition, rows, detect_compute_budget().host_bytes
+    )
+    reported = _reported_trait_counts(summary)
+    LOGGER.info(
+        "Prepared All of Us trait %s: n_persons=%s measurement model: %s; repeatability=%s mean_reliability=%.3f",
+        definition.canonical_name,
+        reported["n_persons"],
+        summary["measurement_model"],
+        summary["repeatability"],
+        summary["mean_target_reliability"],
+    )
+
+    header = (
+        "sample_id",
+        "person_id",
+        "target",
+        "occasion_count",
+        "target_reliability",
+        "measurement_source",
+        "age_at_measurement",
+        "age_at_measurement_squared",
+        "age_at_measurement_x_female",
+        *encoded_categorical_columns,
+    )
+    return _write_prepared_phenotype(
+        output_path, definition, build_all_of_us_measurement_sql(), build_all_of_us_measurement_query_parameters(definition),
+        header, training_rows,
+        {
+            "billing_project": _resolve_billing_project(client),
+            "covariate_columns": measurement_covariate_columns(),
+            "analysis_scale": f"Box-Cox exponent {summary['box_cox_exponent']:.6g}, learned; in the canonical unit at the readings' geometric mean",
+            "target_definition": (
+                "E[T_i | occasions] and 1 - Var(T_i | occasions) / tau^2 under the per-occasion model "
+                "z_ij = h(y_ij) = d_ij'gamma + T_i + e_ij (phenotype_measurement): h a learned Box-Cox "
+                "transform, T_i ~ N(0, tau^2), e_ij a Gaussian scale mixture with a learned continuous "
+                "mixing density; d_ij: intercept, age, age squared, sex at birth, age x female"
+                if summary["level_variance"] is not None else
+                "the mean of each person's Box-Cox-transformed readings, the exponent learned from their marginal "
+                "(phenotype_measurement.marginal_transform), with reliability 1: the level and the noise are not "
+                "separable here, so the noise stays in the genetic model's residual"
+            ),
+            **summary,
+            **reported,
+            "encoded_categorical_covariates": encoded_categorical_columns,
+        },
+    )
+
+
+# The All of Us Data and Statistics Dissemination Policy releases no count of
+# 1 to 20 participants: a reported cell needs at least 21.
+MINIMUM_REPORTED_PARTICIPANTS = 21
+
+
+def reportable_count(count: int) -> str:
+    """The All of Us dissemination rule: a count of 1 to 20 participants is never written out."""
+    return str(count) if count == 0 or count >= MINIMUM_REPORTED_PARTICIPANTS else "1-20 (suppressed)"
+
+
+def reportable_partition(total: str, parts: Mapping[str, int]) -> dict[str, str]:
+    """Participant counts that partition a total, as written beside it (``total`` as written, reportable_count).
+
+    A part of 1 to 20 is suppressed, and with it the smallest other parts until the suppressed parts together hold
+    MINIMUM_REPORTED_PARTICIPANTS or more, so no count of 1 to 20 follows from the total less the written parts.
+    Under a suppressed total every part but a 0 is suppressed, so the parts never give the total back.
+    """
+    suppressed = {name for name, count in parts.items() if count and (count < MINIMUM_REPORTED_PARTICIPANTS or not total.isdigit())}
+    complements = sorted((count, name) for name, count in parts.items() if count and name not in suppressed)
+    while total.isdigit() and 0 < sum(parts[name] for name in suppressed) < MINIMUM_REPORTED_PARTICIPANTS:
+        suppressed.add(complements.pop(0)[1])
+    return {name: "suppressed" if name in suppressed else str(count) for name, count in parts.items()}
+
+
 def _reported_trait_counts(summary: Mapping[str, Any]) -> dict[str, Any]:
     """The trait summary's participant counts as its metadata and log write them: the persons with analyte rows split
     by what became of them and the kept ones by their occasions' source (reportable_partition), and each exclusion
@@ -2274,3 +2205,308 @@ def _reported_trait_counts(summary: Mapping[str, Any]) -> dict[str, Any]:
 def _beside(participants: str, count: int) -> str:
     """A count of rows or occasions, written only beside a written count of the participants it belongs to."""
     return str(count) if participants.isdigit() else "suppressed"
+
+
+def _statement(sql: str) -> str:
+    """The query without its comments, and each run of space outside a quoted string as one space."""
+    return re.sub(r"""('[^']*'|"[^"]*"|`[^`]*`)|(?:--[^\n]*|\s)+""", lambda part: part[1] or " ", sql)
+
+
+def phenotype_fingerprint(definition: DiseaseDefinition | MeasurementDefinition) -> str:
+    """SHA-256 over the phenotype's queries (their statements, not their comments or layout), their parameters and its
+    definition, a disease's lab criteria and their measurements included; a prepared sample table is current exactly
+    when its metadata carries it."""
+    definitions: list[DiseaseDefinition | MeasurementDefinition] = [definition]
+    if isinstance(definition, MeasurementDefinition):
+        queries = [(build_all_of_us_measurement_sql(), build_all_of_us_measurement_query_parameters(definition))]
+    else:
+        queries = [(build_all_of_us_disease_sql(definition), build_all_of_us_disease_query_parameters(definition))]
+        for criterion in definition.lab_criteria:
+            definitions.append(resolve_lab_criterion_measurement(criterion))
+            queries.append((build_all_of_us_measurement_sql(), build_all_of_us_lab_criterion_query_parameters(criterion)))
+    statements = [(_statement(sql), parameters) for sql, parameters in queries]
+    payload = json.dumps({"queries": statements, "definitions": repr(definitions)}, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _query_config(parameters: dict[str, tuple[str, Any]]) -> "bigquery.QueryJobConfig":
+    from google.cloud import bigquery
+
+    query_parameters: list[bigquery.ArrayQueryParameter | bigquery.ScalarQueryParameter] = []
+    for name, (parameter_type, value) in parameters.items():
+        if isinstance(value, list):
+            query_parameters.append(bigquery.ArrayQueryParameter(name, parameter_type, value))
+        else:
+            query_parameters.append(bigquery.ScalarQueryParameter(name, parameter_type, value))
+    return bigquery.QueryJobConfig(query_parameters=query_parameters)
+
+
+_PHENOTYPE_EXCLUSION_COUNTS = (
+    "n_excluded_sparse_ehr",
+    "n_excluded_ambiguous_code",
+    "n_excluded_sex",
+    "n_excluded_age",
+    "n_excluded_one_date",
+    "n_excluded_lab_evidence",
+    "n_excluded_control_exclusion",
+)
+
+
+def _prepare_training_rows(
+    disease_definition: DiseaseDefinition,
+    rows: list[dict[str, Any]],
+    lab_evidence: Sequence[dict[str, dict[str, Any]]],
+) -> tuple[list[dict[str, Any]], tuple[str, ...], dict[str, Any]]:
+    """Apply DiseaseDefinition's case and control rules to the disease query's rows.
+
+    ``lab_evidence`` holds, per lab criterion, fetch_all_of_us_lab_criterion_rows.
+    Everyone who is neither case nor control is left out and counted by reason:
+    fewer than MIN_DISEASE_OCCURRENCES condition dates, an ambiguous code, the
+    wrong sex, an age below the minimum, one diagnosis date without supporting
+    evidence, qualifying lab values short of the criterion, or a control
+    exclusion code or drug. A case's age of onset is its earliest evidence:
+    first diagnosis, first case procedure or first qualifying lab occasion of a
+    met criterion. Cases are counted by their evidence, the kinds they have
+    joined by "+" ("diagnosis+lab"), so the counts partition them.
+    """
+    criteria = disease_definition.lab_criteria
+    if len(lab_evidence) != len(criteria):
+        raise ValueError("lab_evidence must hold one person table per lab criterion")
+    training_rows: list[dict[str, Any]] = []
+    exclusion_counts: Counter[str] = Counter()
+    case_evidence_counts: Counter[str] = Counter()
+    for row in rows:
+        person_id = str(row["person_id"])
+        occurrence_count = int(row["phenotype_occurrence_count"])
+        met_lab_ages: list[float] = []
+        has_qualifying_lab = False
+        for criterion, evidence in zip(criteria, lab_evidence, strict=True):
+            lab_row = evidence.get(person_id)
+            if lab_row is None:
+                continue
+            # A listed person has an occasion that may qualify; the count and dates are of those that surely do.
+            has_qualifying_lab = True
+            if int(lab_row["qualifying_occasion_count"]) < 2:
+                continue
+            first_date = _as_date(lab_row["first_qualifying_date"])
+            if (_as_date(lab_row["last_qualifying_date"]) - first_date).days >= criterion.minimum_span_days:
+                met_lab_ages.append(_age_on(first_date, int(row["year_of_birth"])))
+        medication_supported = (
+            disease_definition.case_medication is not None
+            and int(row["case_medication_dates"]) >= disease_definition.case_medication_minimum_dates
+        )
+        diagnosed = occurrence_count >= MIN_DISEASE_OCCURRENCES or (occurrence_count == 1 and medication_supported)
+        procedure_case = int(row["case_procedure_dates"]) > 0
+        onset_ages = [
+            *([float(row["age_at_first_condition"])] if diagnosed else []),
+            *([float(row["age_at_first_case_procedure"])] if procedure_case else []),
+            *met_lab_ages,
+        ]
+        if int(row["condition_dates"]) < MIN_DISEASE_OCCURRENCES:
+            exclusion_counts["n_excluded_sparse_ehr"] += 1
+        elif bool(row["has_ambiguous_code"]):
+            exclusion_counts["n_excluded_ambiguous_code"] += 1
+        elif disease_definition.required_sex is not None and row.get("sex_at_birth_name") != disease_definition.required_sex:
+            exclusion_counts["n_excluded_sex"] += 1
+        elif onset_ages:
+            onset_age = min(onset_ages)
+            if onset_age < disease_definition.minimum_case_age_years:
+                exclusion_counts["n_excluded_age"] += 1
+                continue
+            evidence = (("diagnosis", diagnosed), ("procedure", procedure_case), ("lab", bool(met_lab_ages)))
+            case_evidence_counts["+".join(name for name, present in evidence if present)] += 1
+            training_rows.append(dict(row, target=1, age_at_onset=onset_age))
+        elif occurrence_count >= 1:
+            # One diagnosis date without supporting evidence: neither a clean
+            # control nor a case.
+            exclusion_counts["n_excluded_one_date"] += 1
+        elif has_qualifying_lab:
+            exclusion_counts["n_excluded_lab_evidence"] += 1
+        elif bool(row["has_control_exclusion_code"]) or bool(row["has_control_exclusion_medication"]):
+            exclusion_counts["n_excluded_control_exclusion"] += 1
+        elif float(row["age_at_observation_end"]) < disease_definition.minimum_control_age_years:
+            exclusion_counts["n_excluded_age"] += 1
+        else:
+            training_rows.append(dict(row, target=0, age_at_onset=None))
+    for row in training_rows:
+        age = float(row["age_at_observation_end"])
+        row["age_at_observation_end_squared"] = age * age
+        row["age_at_observation_end_x_female"] = age if row.get("sex_at_birth_name") == "female" else 0.0
+        row["log1p_pre_landmark_condition_dates"] = math.log1p(int(row["pre_landmark_condition_dates"]))
+    encoded_categorical_columns = _add_one_hot_omop_categorical_covariates(
+        training_rows, PHENOTYPE_CATEGORICAL_COVARIATES
+    )
+    return (
+        training_rows,
+        encoded_categorical_columns,
+        {
+            "n_cases": case_evidence_counts.total(),
+            "n_controls": len(training_rows) - case_evidence_counts.total(),
+            "n_cases_by_evidence": dict(sorted(case_evidence_counts.items())),
+            **{name: exclusion_counts[name] for name in _PHENOTYPE_EXCLUSION_COUNTS},
+        },
+    )
+
+
+def _as_date(value: Any) -> datetime.date:
+    return value if isinstance(value, datetime.date) else datetime.date.fromisoformat(str(value))
+
+
+def _age_on(date: datetime.date | np.ndarray, year_of_birth: int) -> Any:
+    """Age in years at a date, or at each of an array's, from the mid-year birthday the queries take."""
+    days = np.asarray(date, dtype="datetime64[D]") - np.datetime64(datetime.date(year_of_birth, 7, 1))
+    return days.astype(np.int64) / 365.25
+
+
+def _normalize_name(value: str) -> str:
+    return value.strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def _find_named_definition(
+    definitions: tuple[_NamedDefinition, ...],
+    name: str,
+) -> _NamedDefinition | None:
+    normalized_name = _normalize_name(name)
+    for definition in definitions:
+        candidate_names = (definition.canonical_name, *definition.aliases)
+        if normalized_name in {_normalize_name(candidate_name) for candidate_name in candidate_names}:
+            return definition
+    return None
+
+
+def _active_bigquery_client(client: bigquery.Client | None) -> bigquery.Client:
+    from google.cloud import bigquery
+
+    return client if client is not None else bigquery.Client(project=_require_env("GOOGLE_PROJECT"))
+
+
+def _query_rows(
+    client: bigquery.Client,
+    sql: str,
+    job_config: bigquery.QueryJobConfig,
+) -> Iterator[dict[str, Any]]:
+    """Run the query and stream its rows, one dict at a time, as BigQuery pages them in."""
+    query_job = client.query(sql, job_config=job_config)
+    return (dict(row.items()) for row in query_job.result())
+
+
+def _write_prepared_phenotype(
+    output_path: str | Path,
+    definition: DiseaseDefinition | MeasurementDefinition,
+    sql: str,
+    query_parameters: Mapping[str, tuple[str, Any]],
+    header: tuple[str, ...],
+    rows: list[dict[str, Any]],
+    metadata: Mapping[str, Any],
+) -> AllOfUsPreparedPhenotype:
+    """The sample table and, beside it, its query and its metadata: the definition and the query's parameters as they
+    are, the CDR and ``metadata``."""
+    table = Path(output_path)
+    table.parent.mkdir(parents=True, exist_ok=True)
+    written = AllOfUsPreparedPhenotype(table, table.with_name(table.name + ".sql"), table.with_name(table.name + ".metadata.json"))
+    _write_tsv(table, header, rows)
+    written.sql_path.write_text(sql + "\n", encoding="utf-8")
+    record = {
+        "phenotype_fingerprint": phenotype_fingerprint(definition),
+        "definition": asdict(definition),
+        "query_parameters": {name: value for name, (_type, value) in query_parameters.items()},
+        "cdr_dataset": _require_env("WORKSPACE_CDR"),
+        **metadata,
+    }
+    # The one value of a definition JSON does not know is an enum's member.
+    written.metadata_path.write_text(json.dumps(record, indent=2, default=lambda member: member.value), encoding="utf-8")
+    return written
+
+
+def _write_tsv(path: Path, header: tuple[str, ...], rows: list[dict[str, Any]]) -> None:
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t")
+        writer.writerow(header)
+        for row in rows:
+            writer.writerow([_format_value(row.get(column_name)) for column_name in header])
+
+
+# WORKSPACE_CDR is interpolated into the SQL inside backticks, so it must be a
+# plain BigQuery project[.dataset] identifier; anything else could break out of
+# the quoting.
+_BQ_QUALIFIED_NAME_RE = re.compile(r"^[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*$")
+
+
+def _require_env(name: str) -> str:
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        raise ValueError("Missing required All of Us environment variable: " + name)
+    stripped = value.strip()
+    if name in ("WORKSPACE_CDR", "GOOGLE_PROJECT"):
+        if not _BQ_QUALIFIED_NAME_RE.match(stripped):
+            raise ValueError(
+                f"Refusing to use {name}={stripped!r}: BigQuery project / dataset "
+                "identifiers may contain only letters, digits, underscore, hyphen, "
+                "and a single '.' separator."
+            )
+    return stripped
+
+
+def _resolve_billing_project(client: bigquery.Client | None) -> str:
+    if client is not None:
+        client_project = getattr(client, "project", None)
+        if isinstance(client_project, str) and client_project.strip():
+            return client_project.strip()
+    return _require_env("GOOGLE_PROJECT")
+
+
+def _add_one_hot_omop_categorical_covariates(
+    rows: list[dict[str, Any]],
+    categorical_columns: tuple[str, ...],
+) -> tuple[str, ...]:
+    encoded_column_names: list[str] = []
+    for categorical_column in categorical_columns:
+        # Every observed level gets a column. The reference level is chosen
+        # once, downstream, by aou_runner._expand_one_hot_covariates (it drops
+        # the majority level); dropping one here as well merged two levels
+        # into the reference.
+        encoded_concept_ids = sorted(
+            {
+                _parse_concept_id(categorical_column, row.get(categorical_column))
+                for row in rows
+                if row.get(categorical_column) not in (None, "")
+            }
+        )
+        column_names = tuple(
+            f"{categorical_column}_{concept_id}"
+            for concept_id in encoded_concept_ids
+        )
+        encoded_column_names.extend(column_names)
+        for row in rows:
+            row_concept_id = row.get(categorical_column)
+            parsed_concept_id = (
+                _parse_concept_id(categorical_column, row_concept_id)
+                if row_concept_id not in (None, "")
+                else None
+            )
+            for concept_id, column_name in zip(encoded_concept_ids, column_names, strict=True):
+                row[column_name] = 1 if parsed_concept_id == concept_id else 0
+            row.pop(categorical_column, None)
+    return tuple(encoded_column_names)
+
+
+def _parse_concept_id(column_name: str, value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Invalid " + column_name + ": " + str(value)) from error
+
+
+def _format_value(value: Any) -> str:
+    if value is None:
+        return ""
+    return str(value)
+
+
+def _descendant_concepts_sql(dataset: str, vocabulary_id: str, codes_parameter: str) -> str:
+    return f"""SELECT DISTINCT concept_ancestor.descendant_concept_id AS concept_id
+  FROM `{dataset}.concept` AS concept
+  JOIN `{dataset}.concept_ancestor` AS concept_ancestor
+    ON concept_ancestor.ancestor_concept_id = concept.concept_id
+  WHERE concept.vocabulary_id = '{vocabulary_id}'
+    AND concept.concept_code IN UNNEST(@{codes_parameter})"""

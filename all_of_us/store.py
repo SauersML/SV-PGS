@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from all_of_us.config import WorkspaceConfig
-from all_of_us.run import Run, each, genotype_file_fingerprint, json_digest, remove_own, write_json, write_marker
+from all_of_us.run import Run, StepPart, each, genotype_file_fingerprint, json_digest, remove_own, write_json, write_marker
 from all_of_us.samples import Samples, header_samples, read_samples
 from all_of_us.sites import (
     ChromosomeSites,
@@ -56,9 +56,6 @@ from sv_pgs.store_converter import (
     write_store_manifest,
 )
 from sv_pgs.units import sync
-
-NO_CALL_FILL = "its ancestry group's mean, drawn towards the common one"
-"""What ``no_call_fill`` gives a missing call, named in each chromosome's facts; those that name nothing are of the older rule."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,7 +271,6 @@ def _convert_chromosome(
         "sites_md5": sites_md5(table.position, table.ref_length, table.alt_length),
         "background_zeroed": int(sum(int(values["zeroed"].sum()) for values in statistics)),
         "no_calls": int(sum(int(values["no_calls"].sum()) for values in statistics)),
-        "no_call_fill": NO_CALL_FILL,
         # Records whose dosages vary but whose 8-bit codes do not (DS 0.001-0.003 all store as 0): stored monomorphic.
         "encoding_flattened": int(encoding_flattened([values["dosage_range"] for values in statistics], [values["code_range"] for values in statistics]).shape[0]),
         "reported_r2_above_one": int(sum(int((info > 1.0).sum()) for _width, info in imputed)),
@@ -355,7 +351,7 @@ def chromosome_facts(directory: Path, chromosomes: Sequence[str]) -> list[dict[s
     return [json.loads((directory / "chromosomes" / f"{chromosome}.json").read_text(encoding="utf-8")) for chromosome in chromosomes]
 
 
-def store_step(run: Run, directory: Path) -> dict[str, Any] | None:
+def store_step(run: Run, directory: Path) -> dict[str, Any]:
     """The dosage store, with its variant table, from popped BCFs checked against their strata sidecar, or from plain imputed
     VCF/BCFs checked against the first batch's records."""
     config = run.config
@@ -384,7 +380,7 @@ def store_step(run: Run, directory: Path) -> dict[str, Any] | None:
         remove_own(directory / "batches" / chromosome, directory)
     remaining = [chromosome for chromosome in config.chromosomes if not (directory / "chromosomes" / f"{chromosome}.json").is_file()]
     if remaining:
-        return None
+        raise StepPart(f"the store holds {len(config.chromosomes) - len(remaining)} of its chromosomes; {remaining} are another shard's.")
     facts = chromosome_facts(directory, config.chromosomes)
     measurements = ["imputed_dosage"] * len(config.imputed_halves) + (["long_read_calls"] if config.truth_calls is not None else [])
     gates = _store_gates(config, facts)
@@ -395,7 +391,6 @@ def store_step(run: Run, directory: Path) -> dict[str, Any] | None:
         "halves": measurements,
         "background_zeroed": int(sum(fact["background_zeroed"] for fact in facts)),
         "no_calls": int(sum(fact["no_calls"] for fact in facts)),
-        "no_call_fill": sorted({fact.get("no_call_fill", "its ancestry group's own mean") for fact in facts}),
         "encoding_flattened": int(sum(fact["encoding_flattened"] for fact in facts)),
         "gates": gates,
         "genetic_position": {chromosome: fact["genetic_position"] for chromosome, fact in zip(config.chromosomes, facts)},

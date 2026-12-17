@@ -32,26 +32,6 @@ share is uncertain, .32 or .50 by one run or the other. The yes/no trait's is .3
 Fewer directions save less time than their number suggests. A likely reason is that all directions in one solve share its passes over the genotypes, but
 that wasn't measured here.
 
-## Tried afterwards, without an answer: ruling closed weights out with a cheaper matrix
-
-Most weights a fit asks about stay closed, and each costs a solve for its 130 or so directions. Could a cheaper matrix say no first? Every trial was to be judged
-by the exact matrix and by five others, whose block between closed directions was set to zero, set to a share of the prior's own curvature, kept from the plan
-before, or solved to a tenth or a hundredth. The rule, written before the runs: with a margin of 1 nat, a way has to let through every weight that opens and rule
-out three quarters of the others.
-
-**It can't be applied.** Three fits (weak and strong quantitative, yes/no with 10% cases; same people and records as above) were stopped by their time limit of 115
-minutes after 0, 2 and 1 trials, after more than an hour without output. By where the output ends, they were inside a trial. The fit itself is not the cause: it
-takes 13 minutes without the comparison, for the weak trait. Of the three trials, two opened a weight:
-
-| Trait | Exact, nats above the bar | Zero, a share, or solved to a tenth | Solved to a hundredth |
-|---|---|---|---|
-| strong quantitative | 15.22 | no value | 15.05 |
-| yes/no | 44.3 | no value | 42.85 |
-
-At the third, no way had a value, the exact one included. There was no plan before to keep a block from. So the cheap ways can't replace the solve there, and a
-hundredth costs 69 to 103 s for all directions, as much as about four exact trials of 16 to 24 s. It wasn't repeated, because the solver that came later prepares
-all directions of a cohort at once.
-
 ## What this can't show
 
 - How the count changes with other traits, more people or more classes of variants. Both fits have the same genotypes.
@@ -72,8 +52,3 @@ seconds smaller than that mean nothing.
 Each run stops at its first complete matrix, after 24 and 36 minutes on 16 cores of an EPYC 7763, with 12 GB of memory. The first one also simulates the cohort `100k`
 of `../speed_100k`, which takes 8 to 10 minutes, 39 GB of memory and 11 GB of disk. With `2k 2000` behind it the command goes
 through simulation and fit of a small cohort in about two minutes, but those fits end before they ask for a complete matrix, so nothing is measured there.
-
-The trials of closed weights, with COHORT the folder of that cohort's `people.npz` and `traits.npz`, WORK a folder that holds its `store`, and TRAIT `weak`, `strong` or `yesno`:
-
-    git fetch origin tag experiment/independent_directions/fd89a071 && git checkout experiment/independent_directions/fd89a071
-    uv run python -m benchmarks.closed_weights COHORT WORK 30000 TRAIT

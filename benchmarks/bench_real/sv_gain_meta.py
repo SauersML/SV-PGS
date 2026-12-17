@@ -26,7 +26,7 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
-from all_of_us.held_out_comparison import PairedComparison, cluster_bootstrap_counts, meta_analysis, weighted_partial_r2
+from sv_pgs.held_out_comparison import PairedComparison, cluster_bootstrap_counts, meta_analysis, weighted_partial_r2
 
 GROUPS = ("eur", "afr", "amr")
 """The ancestry groups pooled across traits (the three largest in the held-out sets)."""
@@ -457,10 +457,10 @@ def validity(name: str, partners: Sequence[str], cohort_trait: str, variances: d
 
 
 def base_run_of(name: str) -> str | None:
-    """The run whose steps before the fit a pairing run's launcher took (the BASE_RUN of its task script, or an older one's --base),
+    """The run whose steps before the fit a pairing run's launcher took (run_step.sh's --base gs://.../svpgs/<run>/run),
     if any: such a run holds only its fit and later steps, so its cohort is the base's."""
     for script in sorted(Path(f"{OPS}/{name}/launcher").glob("*/run_step.sh"), reverse=True):
-        found = re.search(r'(?:--base "gs://[^"$]*/svpgs/|^BASE_RUN=)([a-z][a-z0-9-]*)(?:/run"|$)', script.read_text(encoding="utf-8"), re.M)
+        found = re.search(r'--base "gs://[^"]*/svpgs/([^/"]+)/run"', script.read_text(encoding="utf-8"))
         if found:
             return found[1]
     return None
@@ -471,13 +471,13 @@ def read_run(name: str, contrast: str = "arms", partners: Sequence[str] | None =
     the research id, family, ancestry, outcome, covariates and the two scores compared (both arms, or for the ablation
     the with_sv model's score and the same score less its SV terms), with its validity (``validity``; ``partners`` are
     the runs that fitted its arms, by default ``partners_of``)."""
+    from sv_pgs.compute_budget import detect_compute_budget
+    from sv_pgs.config import TraitType
     from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
     from all_of_us.held_out import held_out_rows
     from all_of_us.people import read_cohort
     from all_of_us.run import Run
     from all_of_us.score import read_scores
-    from sv_pgs.compute_budget import detect_compute_budget
-    from sv_pgs.config import TraitType
 
     config = json.load(open(f"{OPS}/{name}/run_config.json", encoding="utf-8"))
     run_directory, source = Path(f"{OPS}/{name}/run"), config.pop("accept_steps_from", None)

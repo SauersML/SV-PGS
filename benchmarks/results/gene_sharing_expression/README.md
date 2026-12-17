@@ -55,16 +55,6 @@ the mean is given beside it. Intervals draw the genes again, 2,000 times.
    squared mean effect, which isn't 0 if a lost copy mostly lowers expression. Taken off both, it gives the share without the mean. The two ways should
    agree within their errors.
 
-## Changed after the first reading
-
-The two ways did not agree. For SVs the model said 0.87 and the products said 0.11, with a standard error of 0.20. The products count pairs, and one gene
-with 44 SVs had 68% of all pairs of SVs. It is a gene with a long repeat in its coding sequence, and its variants hardly change its expression.
-
-- **Each gene by its variants.** The products are now also given with a gene's pairs weighing as much together as its variants. This was settled before the
-  numbers it gives were seen. The planned products stay in the table under their old name.
-- **The definitions.** Since then two faults were repaired in what counts as breaking: the stop codon was not part of the coding sequence, and
-  replaced bases at the start of a coding exon could count as a shifted frame, or a shifted frame as replaced bases. The variants were searched again.
-
 ## What was expected
 
 `predicted.tsv`. SVs that break the same gene should act mostly alike, because the cell loses the RNA of that copy either way, and
