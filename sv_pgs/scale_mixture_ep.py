@@ -5170,8 +5170,7 @@ standard deviations, so it decides only where the data say little."""
 def _slope_search(prior: ScaleMixturePrior, mean_variance: float, tolerance: float) -> Generator[_Trial, tuple[float, float] | None, float]:
     """``fit_slope``'s search of one model."""
     lattice, annotation, spread = prior.log_variance_grid, prior.scale_design[:, 0], FREQUENCY_SLOPE[1]
-    spacing = float(lattice[1] - lattice[0])
-    found = yield from _place_search(prior, mean_variance, tolerance)
+    found, width = yield from _width_search(prior, mean_variance, tolerance)
 
     def sloped(slope: float) -> _Trial:
         log_variances = prior.log_variance_offset + slope * annotation
@@ -5180,7 +5179,7 @@ def _slope_search(prior: ScaleMixturePrior, mean_variance: float, tolerance: flo
         # Where the line leaves the lattice, its end keeps the place.
         held = float(np.clip(place, lattice[0], lattice[-1]))
         along = -float(np.exp(log_variances - total) @ annotation) if held == place else 0.0
-        trial = _log_normal_trial(prior, held, spacing, along * (lattice - held) / (spacing * spacing))
+        trial = _log_normal_trial(prior, held, width, along * (lattice - held) / (width * width))
         trial.hyperparameters.coefficients[-1], trial.direction[-1] = slope, 1.0
         return replace(trial, added=-0.5 * (slope / spread) ** 2, added_slope=-slope / spread**2)
 
