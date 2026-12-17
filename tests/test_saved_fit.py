@@ -10,8 +10,9 @@ from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from tests.budgets import cpu_budget
 from tests.test_draw_laws import _law
-from tests.test_fit_model import _budget, _certificate
+from tests.test_fit_model import _certificate
 
 
 def _fit(seed):
@@ -65,7 +66,7 @@ def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):
         store=SimpleNamespace(), store_columns=np.arange(6), covariates=np.ones((6, 1)),
         covariate_columns=np.ones((3, 1), dtype=bool), targets=np.zeros((6, 3)),
         training=np.ones((6, 3), dtype=bool), trait_types=(TraitType.BINARY,) * 3,
-        log_variance_offset=None, budget=_budget(), work_dir=tmp_path, seed=91,
+        log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path, seed=91,
         draw_count=8, identity={"store": "store", "problem": "problem"},
     )
     with pytest.raises(RuntimeError, match="preempted"):
@@ -102,7 +103,7 @@ def test_a_group_whose_fit_raises_is_quarantined_and_the_other_groups_are_fitted
     fitted = stage2_wiring.fit_models(
         store=SimpleNamespace(), store_columns=np.arange(12), covariates=np.column_stack([np.ones(12), rng.normal(size=12)]),
         covariate_columns=np.ones((3, 2), dtype=bool), targets=rng.normal(size=(12, 3)), training=training,
-        trait_types=(TraitType.QUANTITATIVE,) * 3, log_variance_offset=None, budget=_budget(), work_dir=tmp_path, seed=91,
+        trait_types=(TraitType.QUANTITATIVE,) * 3, log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path, seed=91,
         draw_count=8, identity={"store": "store", "problem": "problem"},
     )
     assert len(fitted.scoring) == 3 and np.asarray(fitted.certificate.outer_criterion_met).tolist() == [True, False, True]
@@ -113,7 +114,7 @@ def test_a_group_whose_fit_raises_is_quarantined_and_the_other_groups_are_fitted
     repeated = stage2_wiring.fit_models(
         store=SimpleNamespace(), store_columns=np.arange(12), covariates=np.column_stack([np.ones(12), rng.normal(size=12)]),
         covariate_columns=np.ones((3, 2), dtype=bool), targets=rng.normal(size=(12, 3)), training=training,
-        trait_types=(TraitType.QUANTITATIVE,) * 3, log_variance_offset=None, budget=_budget(), work_dir=tmp_path, seed=91,
+        trait_types=(TraitType.QUANTITATIVE,) * 3, log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path, seed=91,
         draw_count=8, identity={"store": "store", "problem": "problem"},
     )
     assert np.asarray(repeated.certificate.outer_criterion_met).tolist() == [True, False, True]
