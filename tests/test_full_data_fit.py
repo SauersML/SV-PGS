@@ -7,6 +7,7 @@ and its held-out scores must carry the simulated signal.
 from __future__ import annotations
 
 import dataclasses
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -666,7 +667,7 @@ def test_a_solve_that_does_not_end_is_refused_and_takes_no_other_model_with_it(t
     assert oracle(list(starts))[0] is None and oracle.model_passes[0] == 250
 
 
-def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     """A cold solve gets the carried solve's count of passes, so where the cold start is known to need more it could
     only be abandoned at that count (``_FullDataMeanField._solved``): it is not run, and the call returns what an oracle
     running every cold solve returns, bit for bit, where that cold solve does not win. The need is the first call's
@@ -717,6 +718,10 @@ def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Pa
     assert len(skipped) == 1 and skipped[0] == ran[0] and len(ran) == 2
     assert ran[1][2] == "abandoned" or ran[1][3] <= ran[0][3]
     assert skipping._cold_need[0] == unreachable
+    # Every solve has its line, also one stopped at its budget.
+    written = re.findall(r"timing: mean_field_solve .* outcome=(\w+)", "".join(capsys.readouterr()))
+    outcomes = [outcome for values in solves.values() for _budget, _passes, outcome, _elbo in values]
+    assert sorted(written) == sorted({"abandoned": "stopped"}.get(outcome, outcome) for outcome in outcomes)
     np.testing.assert_array_equal(skipping.mean, running.mean)
     np.testing.assert_array_equal(skipping.variance, running.variance)
     np.testing.assert_array_equal(skipping.residual[0], running.residual[0])

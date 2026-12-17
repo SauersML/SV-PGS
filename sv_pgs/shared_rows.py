@@ -1,7 +1,8 @@
 """The products with genotypes held by what people share (``shared_codes``).
 
 A product adds the people of a row, then the rows of a part, and multiplies only the parts' small tables. Then come the lists, whose
-entries say how far a person's code lies from the record's rule. A record held as its codes is multiplied by them."""
+entries say how far a person's code lies from the record's rule. A record held as its codes is multiplied by them. All codes are counted
+from the record's commonest one: a rare record's genotypes would else be small differences of large numbers."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from numpy.typing import NDArray
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import launch, workers_for
-from sv_pgs.shared_codes import GROUP, PART, PARTS, Shared, SharedCodes, stretch
+from sv_pgs.shared_codes import GROUP, PART, PARTS, PEOPLE, Shared, SharedCodes, stretch
 
 _WIDTHS = (64, 16, 4, 1)
 _L64, _L16, _L4, _L1 = ((0,) * width for width in _WIDTHS)
@@ -119,20 +120,20 @@ def _take_list(person, code, in_run, base, squared, value, tile, lanes):
 
 
 @compiled(nogil=True, fastmath=_FAST)
-def _add_codes(row, squared, tile, total, lanes):
-    """total += the codes of a block's people, or their squares, times their rows of the tile."""
+def _add_codes(row, base, squared, tile, total, lanes):
+    """total += the codes of a block's people, counted from the base, or their squares, times their rows of the tile."""
     for i in range(row.shape[0]):
-        code = np.float64(row[i])
+        code = np.float64(row[i]) - base
         value = code * code if squared else code
         for k in range(len(lanes)):
             total[k] += value * tile[i, k]
 
 
 @compiled(nogil=True, fastmath=_FAST)
-def _take_codes(row, squared, value, tile, lanes):
-    """Each person's row of the tile += their code, or its square, times ``value``."""
+def _take_codes(row, base, squared, value, tile, lanes):
+    """Each person's row of the tile += their code, counted from the base, or its square, times ``value``."""
     for i in range(row.shape[0]):
-        code = np.float64(row[i])
+        code = np.float64(row[i]) - base
         by = code * code if squared else code
         for k in range(len(lanes)):
             tile[i, k] += by * value[k]
@@ -167,7 +168,7 @@ def _back_group(form, part, g, stretch_of, squared, left, column, scratch, lanes
         for j in range(GROUP):
             end = e + np.int64(form.counts[group, b, j])
             if mine[j] >= 0 and form.line[low + j] >= 0:
-                _add_codes(form.plain[form.line[low + j], start:stop], squared, tile, total[j], lanes)
+                _add_codes(form.plain[form.line[low + j], start:stop], form.base[low + j], squared, tile, total[j], lanes)
             elif mine[j] >= 0:
                 _add_list(form.person[e:end], form.code[e:end], form.in_run[low + j], form.base[low + j], squared, tile, total[j], lanes)
             e = end
@@ -188,8 +189,9 @@ def _back_out(form, part, g, squared, whole, shift, factor, column, scratch, out
             for t in range(form.edges[u, q], form.edges[u, q + 1]):
                 for j in range(PART):
                     if part.slot[r, q * PART + j] >= 0:
-                        value = np.float64(form.table[form.few[u] + t, j])
-                        _scale(total[form.slot[u, q * PART + j] - low], value * value if squared else value, sums[part.ahead[r] - before + t], lanes)
+                        record = form.slot[u, q * PART + j]
+                        value = np.float64(form.table[form.few[u] + t, j]) - form.base[record]
+                        _scale(total[record - low], value * value if squared else value, sums[part.ahead[r] - before + t], lanes)
     for j in range(GROUP):
         if mine[j] >= 0:
             for k in range(min(width, out.shape[1] - column)):
@@ -205,15 +207,17 @@ def _rows(part, first, g):
 
 @compiled(nogil=True)
 def _run_values(form, part, r, squared, right, factor, column, values, lanes):
-    """values[row of a part] = that row, or its square, times the variants' factors and the columns of ``right`` from ``column`` on, for run ``r`` of the part."""
+    """values[row of a part] = that row's codes, counted from their bases, or their squares, times the variants' factors and the columns of ``right`` from
+    ``column`` on, for run ``r`` of the part."""
     u, held = part.runs[r], np.zeros(len(lanes))
     for q in range(PARTS):
         for t in range(form.edges[u, q], form.edges[u, q + 1]):
             row = values[part.ahead[r] + t]
             row[:] = 0.0
             for j in range(PART):
-                variant, value = part.slot[r, q * PART + j], np.float64(form.table[form.few[u] + t, j])
+                variant = part.slot[r, q * PART + j]
                 if variant >= 0:
+                    value = np.float64(form.table[form.few[u] + t, j]) - form.base[form.slot[u, q * PART + j]]
                     for k in range(min(held.shape[0], right.shape[1] - column)):
                         held[k] = right[variant, column + k] * factor[variant]
                     _scale(row, value * value if squared else value, held, lanes)
@@ -239,7 +243,7 @@ def _forward_block(form, part, b, squared, right, whole, factor, column, values,
                 for k in range(columns):
                     value[k] = right[mine[j], column + k] * factor[mine[j]]
                 if form.line[group * GROUP + j] >= 0:
-                    _take_codes(form.plain[form.line[group * GROUP + j], start:stop], squared, value, tile, lanes)
+                    _take_codes(form.plain[form.line[group * GROUP + j], start:stop], form.base[group * GROUP + j], squared, value, tile, lanes)
                 _take_list(form.person[e:end], form.code[e:end], form.in_run[group * GROUP + j], form.base[group * GROUP + j], squared, value, tile, lanes)
             e = end
     for i in range(stop - start):
@@ -257,6 +261,26 @@ def _sums(values, weights, sums, whole):
     for g in range(sums.shape[0]):
         for k in range(sums.shape[1]):
             whole[k] += sums[g, k]
+
+
+@compiled(parallel=True, nogil=True)
+def _sum_columns(values, parts, sums):
+    for task in numba.prange(parts.shape[0]):
+        parts[task] = 0.0
+        for i in range(np.int64(task) * PEOPLE, min((np.int64(task) + 1) * PEOPLE, values.shape[0])):
+            for k in range(values.shape[1]):
+                parts[task, k] += values[i, k]
+    sums[:] = 0.0
+    for task in range(parts.shape[0]):
+        for k in range(values.shape[1]):
+            sums[k] += parts[task, k]
+
+
+def column_sums(values: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The sums of the columns of ``values`` [people, K], added up by blocks of people and so the same on any number of threads."""
+    sums = np.empty(values.shape[1])
+    launch(_sum_columns, values, np.empty((-(-values.shape[0] // PEOPLE), values.shape[1])), sums)
+    return sums
 
 
 @compiled(parallel=True, nogil=True)
@@ -381,7 +405,7 @@ class SharedRows:
         ahead = part.ahead[part.start] + GROUP * np.arange(groups + 1)  # rows of scratch
         first, scratch = 0, np.empty(0)
         with workers_for(self.size * left.shape[1]):
-            whole = self._whole(left, np.ones(left.shape[0])) if whole is None else whole
+            whole = column_sums(left) if whole is None else whole
             while first < groups:
                 last = max(first + 1, int(np.searchsorted(ahead, ahead[first] + left.shape[0] // stretches, side="right")) - 1)
                 rows = stretches * int(ahead[last] - ahead[first])

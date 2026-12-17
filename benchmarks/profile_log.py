@@ -44,7 +44,8 @@ REPEATED = ("mean_field_solve", "residual_check", "eb_iteration", "score_batch",
 """Phases a run has many of: summarized after the timeline (listed in it with --all)."""
 SHOWN_EXTRAS = (
     "sweeps", "per_sweep", "solve", "other", "load", "predict", "gb", "ld_gb", "genotype_pass", "blocks", "parts", "files", "columns",
-    "models", "rounds", "state", "iterations", "restarts", "passes", "solves", "warm",
+    "models", "rounds", "state", "iterations", "restarts", "passes", "solves", "warm", "means", "fixed_point", "curvature", "directions", "correction", "evidence",
+    "weights", "inner", "gain", "unnamed",
 )
 """The timing lines' extras the report shows: durations, sizes and counts of the run's
 own work, never of people, and a pipeline step's state (``all_of_us.pipeline._run_step``: reused, computed, part or failed)."""

@@ -34,7 +34,7 @@ from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.host_kernels import _launch_blas, launch, row_sums
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.shared_codes import stretch
-from sv_pgs.shared_rows import SharedRows
+from sv_pgs.shared_rows import SharedRows, column_sums
 
 PIECE = 1024
 """The members that share one table of correlations."""
@@ -116,20 +116,21 @@ def _cross_codes(codes, samples, place, parts, cross):
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _correlate(cross, samples, means, scales, across, table):
-    """``correlations`` from the codes' products ``cross``, their means and scales, and ``across`` = X' basis."""
+def _correlate(cross, samples, means, scales, sums, across, table):
+    """``correlations`` from the codes' products ``cross``, their means and scales, ``sums`` = X' 1, which is 0 where the means are the codes' own, and
+    ``across`` = X' basis."""
     count = cross.shape[0]
     root = np.empty(count)
     for j in range(count):
         inside = 0.0
         for c in range(across.shape[1]):
             inside += across[j, c] * across[j, c]
-        own = (cross[j, j] - samples * means[j] * means[j]) / (scales[j] * scales[j]) - inside
+        own = (cross[j, j] - samples * means[j] * means[j]) / (scales[j] * scales[j]) - 2.0 * means[j] / scales[j] * sums[j] - inside
         root[j] = 1.0 / np.sqrt(own) if own > np.sqrt(_SINGLE) * (own + inside) else 0.0
     for row in numba.prange(count):
         j, line = np.int64(row), np.empty(count)
         for k in range(count):
-            line[k] = (cross[j, k] - samples * means[j] * means[k]) / (scales[j] * scales[k])
+            line[k] = (cross[j, k] - samples * means[j] * means[k]) / (scales[j] * scales[k]) - means[j] / scales[j] * sums[k] - means[k] / scales[k] * sums[j]
         for c in range(across.shape[1]):
             for k in range(count):
                 line[k] -= across[j, c] * across[k, c]
@@ -146,7 +147,8 @@ def correlations(codes: SharedRows, basis: np.ndarray) -> np.ndarray:
     parts = np.empty((tasks, count, count), dtype=np.int32 if largest <= np.iinfo(np.int32).max else np.int64)
     cross, table = np.empty((count, count)), np.empty((count, count), dtype=np.int16)
     _launch_blas(_cross_codes, codes.packed.arrays, codes.samples, codes.place, parts, cross)
-    launch(_correlate, cross, codes.samples, codes.means, codes.scales, codes.back(basis), table)
+    across = codes.back(np.column_stack([np.ones(codes.samples), basis]))
+    launch(_correlate, cross, codes.samples, codes.means, codes.scales, across[:, 0], across[:, 1:], table)
     return table
 
 
@@ -366,20 +368,6 @@ def _settle(which, turns, begins, ends, models, laws, held):
                 held[models[k], quantity, j] = laws[k, quantity, j]
 
 
-@compiled(parallel=True, nogil=True)
-def _sum_columns(values, parts, sums):
-    """The columns' sums, added in the order in which ``_move`` adds them."""
-    for task in numba.prange(parts.shape[0]):
-        parts[task] = 0.0
-        for i in range(np.int64(task) * _SAMPLES, min((np.int64(task) + 1) * _SAMPLES, values.shape[0])):
-            for k in range(values.shape[1]):
-                parts[task, k] += values[i, k]
-    sums[:] = 0.0
-    for task in range(parts.shape[0]):
-        for k in range(values.shape[1]):
-            sums[k] += parts[task, k]
-
-
 @compiled(parallel=True, nogil=True, fastmath={"contract"})
 def _move(image, carried, weights, covariates, factors, across, parts, curvature, sums):
     """carried -= W (image - C a) with a = F F' C'W image, and per column d'X'W X d without the covariates' part (``curvature``) and the new column ``sums``.
@@ -524,8 +512,7 @@ class PieceSweeps:
         so a model that goes on elsewhere (``part``) goes on to the bit."""
         self._noise, self._ahead, self._next = np.array(noise, dtype=np.float64), iter(self._pieces.of_block), 0
         self._carried = np.ascontiguousarray((self._models.masks * self._models.residuals).T)
-        self._sums = np.empty(self.model_count)
-        launch(_sum_columns, self._carried, np.empty((-(-self._carried.shape[0] // _SAMPLES), self.model_count)), self._sums)
+        self._sums = column_sums(self._carried)
         state = self._models
         entered = np.flatnonzero(np.isnan(state.held[:, _VARIANCE]).all(axis=1))
         if entered.size:
