@@ -73,6 +73,20 @@ def test_the_number_of_workers_changes_no_bit():
         numba.set_num_threads(workers)
 
 
+@pytest.mark.parametrize("others", [1, 3, 8, 15, 63, 99])
+def test_a_column_has_the_same_bits_alone_and_beside_others(others):
+    rng = np.random.default_rng(11)
+    _, shared = _both(_cohort(0.05, True))
+    left, right = rng.standard_normal((PEOPLE, 1 + others)), rng.standard_normal((VARIANTS, 1 + others))
+    together, image = shared.back(left), np.zeros((PEOPLE, 1 + others))
+    shared.accumulate(right, image)
+    for column in {0, others // 2, others}:
+        alone = np.zeros((PEOPLE, 1))
+        shared.accumulate(right[:, [column]], alone)
+        np.testing.assert_array_equal(shared.back(left[:, [column]])[:, 0], together[:, column])
+        np.testing.assert_array_equal(alone[:, 0], image[:, column])
+
+
 def test_people_who_share_haplotypes_take_little_room():
     codes = _cohort(0.0, False)
     _, shared = _both(codes)
