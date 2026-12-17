@@ -31,7 +31,7 @@ from sv_pgs.dosage_store import (
     write_column,
     write_dosage_store,
 )
-from sv_pgs.fit_memory import FitSize, curvature_bytes, once_bytes, unasked_bytes
+from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, search_bytes, set_bytes, unasked_bytes
 from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
@@ -1047,10 +1047,11 @@ def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> 
     assert alone
 
 
+@pytest.mark.parametrize("sets", [1, 100])
 @pytest.mark.parametrize("records", [1_000, 1_000_000, 5_000_000])
-def test_fits_on_a_card_leave_the_curvatures_their_room_on_the_host(records: int) -> None:
-    """Whatever the fits side by side hold and work with, the host has room for as many curvatures as share their products."""
-    size, orders = FitSize(people=100_000, covariates=12, genotypes=0, table=0, annotations=30, chromosomes=(records,), threads=8), 64
+def test_fits_on_a_card_leave_the_curvatures_their_room_on_the_host(records: int, sets: int) -> None:
+    """Whatever the fits side by side hold and work with, each perhaps of other people, the host has room for as many curvatures as share their products."""
+    size, orders = FitSize(people=100_000, covariates=12, genotypes=0, table=0, annotations=30, chromosomes=(records,), threads=8, sets=sets), 64
     several = shared = 0
     for models in (2, 19, 100):
         for free in (10**11, 10**12, 10**13):
@@ -1061,6 +1062,8 @@ def test_fits_on_a_card_leave_the_curvatures_their_room_on_the_host(records: int
                 several, shared = several + 1, shared + (turns > 1)
                 fits = seats * (max(HOST_PIECE_BYTES, host.model) + (beside - 1) * max(HOST_PIECE_BYTES, host.order) + room)
                 assert unasked_bytes(size) + fits + turns * curvature_bytes(size, on_card=True) <= free
+                held = max(search_bytes(size, on_card=True), modes_bytes(size, orders, on_card=True))
+                assert unasked_bytes(size) + design_bytes(size) + min(seats, sets) * set_bytes(size) + seats * (held + room) + turns * curvature_bytes(size, on_card=True) <= free
     assert several and shared
 
 

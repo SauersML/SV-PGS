@@ -67,7 +67,7 @@ from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
 from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyperparameters, fit_place, fit_shift
 from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, MomentStart, OwnPlaces, PriorRecords, ScaleMixturePrior, _log_sum_exp, _penalty_value,
-    class_log_density, derived_lattice, embed_hyperparameters, initial_hyperparameters, log_scale, moment_start,
+    class_log_density, derived_lattice, embed_hyperparameters, initial_hyperparameters, kind_log_density, log_scale, moment_start,
     prior_over, prior_records, without_annotations,
 )
 from sv_pgs.tilted_laws import Cavity, device_scope, noise_gain, tilted_moments
@@ -620,7 +620,7 @@ def _sweep_wide(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, M
     if any(swept is None or swept.sweeps is not held[0].sweeps for swept in held) or held[0].sweeps.model_count != ends[-1]:
         codes = oracles[0].card_codes(source)
         parts = [oracle.card_part(codes, requests) if swept is None else swept.sweeps.part(swept.rows) for (oracle, requests), swept in zip(asked, held)]
-        sweeps = WideSweeps(codes, oracles[0].class_index, parts)
+        sweeps = WideSweeps(codes, oracles[0].prior.kinds, parts)
         held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
     for oracle in oracles:
         oracle._swept = None
@@ -1368,7 +1368,7 @@ class _FullDataMeanField:
         return entering_card(
             codes, self.pieces.turns, self.card_covariates(codes), weights=self.weights[:, models].T,
             residuals=np.stack([self.residual[model] for model in models]), squares=self.member_squares[:, models], log_scale=np.column_stack([log_scale(self.prior, requests[model].coefficients) for model in models]), mean=self.mean[:, models], noise=self.noise[models],
-            log_density=np.stack([class_log_density(self.prior, requests[model].coefficients) for model in models]),
+            log_density=np.stack([kind_log_density(self.prior, requests[model].coefficients) for model in models]),
             grid=np.tile(self.prior.log_variance_grid, (len(models), 1)),
         )
 
