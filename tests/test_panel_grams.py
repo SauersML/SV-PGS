@@ -12,12 +12,13 @@ def _panel(members):
     return (0, np.ascontiguousarray(members, dtype=np.int64).tobytes())
 
 
-def _get(grams, key, build, pool="device0"):
-    part = grams.find(pool, key)
-    if part is None:
-        part = build()
-        grams.keep(pool, key, part)
-    return part
+def _get(grams, name, build, pool="device0", metric=b""):
+    held = grams.find(pool, name)
+    if held is None:
+        correlations = build()
+        grams.keep(pool, name, metric, correlations)
+        return correlations
+    return held[1]
 
 
 def test_panels_of_other_members_never_read_each_others_gram():
@@ -29,21 +30,21 @@ def test_panels_of_other_members_never_read_each_others_gram():
     def build(members):
         def make():
             built.append(members[0])
-            return (np.full((2, 2), float(members.sum())), np.zeros((1, 2)))
+            return np.full((2, 2), float(members.sum()))
         return make
 
     one = _get(grams, _panel(first), build(first))
     two = _get(grams, _panel(second), build(second))
-    assert len(built) == 2 and one[0][0, 0] != two[0][0, 0]
+    assert len(built) == 2 and one[0, 0] != two[0, 0]
     assert _get(grams, _panel(first), build(first)) is one and len(built) == 2
 
 
 def _part():
-    return (np.zeros((4, 4)), np.zeros((1, 4)))
+    return np.zeros((4, 4))
 
 
 def test_the_cache_keeps_the_panels_the_ledger_leaves_room_for_and_rebuilds_the_rest():
-    size = sum(value.nbytes for value in _part())
+    size = _part().nbytes
     broker = MemoryBroker({"device0": 3 * size})
     mandatory = broker.reserve("device0", size, "a mandatory buffer")
     grams, calls = PanelGrams(broker), []
@@ -65,7 +66,7 @@ def test_the_cache_keeps_the_panels_the_ledger_leaves_room_for_and_rebuilds_the_
 
 
 def test_a_mandatory_lease_evicts_panels_and_never_fails_for_them():
-    size = sum(value.nbytes for value in _part())
+    size = _part().nbytes
     broker = MemoryBroker({"device0": 2 * size})
     grams, calls = PanelGrams(broker), []
 
@@ -86,10 +87,10 @@ def test_a_mandatory_lease_evicts_panels_and_never_fails_for_them():
     lease.release()
 
 
-def test_a_device_s_panels_are_charged_to_its_own_pool_and_a_reweight_drops_only_its_model_s():
+def test_a_device_s_panels_are_charged_to_its_own_pool_and_only_a_model_s_scaled_ones_are_dropped():
     # The batched sweep builds each block's Grams on the block's device (``device_sweep.PanelSweeps``): each panel is
-    # named by and charged to that device's pool, and one model's metric moving releases that model's panels alone.
-    size = sum(value.nbytes for value in _part())
+    # named by and charged to that device's pool, and a model drops its own panels alone, and of them those formed at another metric.
+    size = _part().nbytes
     broker = MemoryBroker({"device0": 4 * size, "device1": 4 * size})
     grams, calls = PanelGrams(broker), []
 
@@ -98,18 +99,19 @@ def test_a_device_s_panels_are_charged_to_its_own_pool_and_a_reweight_drops_only
         return _part()
 
     for model in (0, 1):
-        _get(grams, (model, b"", b"a"), build, pool="device0")
-        _get(grams, (model, b"", b"b"), build, pool="device1")
+        _get(grams, (model, b"a"), build, pool="device0")
+        _get(grams, (model, b"b"), build, pool="device1")
     assert broker.held("device0") == broker.held("device1") == 2 * size
     # The same members on the other device are another panel.
-    assert _get(grams, (0, b"", b"a"), build, pool="device0") is not _get(grams, (0, b"", b"a"), build, pool="device1")
+    assert _get(grams, (0, b"a"), build, pool="device0") is not _get(grams, (0, b"a"), build, pool="device1", metric=b"new")
     assert len(calls) == 5 and broker.held("device1") == 3 * size
-    grams.drop(0)
-    assert broker.held("device0") == broker.held("device1") == size
-    _get(grams, (1, b"", b"a"), build, pool="device0")
-    _get(grams, (1, b"", b"b"), build, pool="device1")
+    assert not grams.drop_scaled(1, b"")
+    assert grams.drop_scaled(0, b"new") and not grams.drop_scaled(0, b"new")
+    assert broker.held("device0") == size and broker.held("device1") == 2 * size
+    _get(grams, (1, b"a"), build, pool="device0")
+    _get(grams, (1, b"b"), build, pool="device1")
     assert len(calls) == 5
     # A pool the ledger does not meter keeps nothing, and still answers.
-    assert _get(grams, (1, b"", b"c"), build, pool="device7") is not None
-    assert _get(grams, (1, b"", b"c"), build, pool="device7") is not None and len(calls) == 7
+    assert _get(grams, (1, b"c"), build, pool="device7") is not None
+    assert _get(grams, (1, b"c"), build, pool="device7") is not None and len(calls) == 7
 

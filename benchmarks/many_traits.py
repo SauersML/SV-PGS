@@ -175,6 +175,7 @@ def sweeps(people: int, records: int, traits: list[int]) -> None:
                 np, CpuPanelKernels(), layout, grams=[PanelGrams()] * models, keys=[(model, b"") for model in range(models)], masks=roots, residuals=residuals,
                 log_density=density - np.log(np.exp(density).sum(axis=2, keepdims=True)), grid=np.broadcast_to(np.linspace(-16.0, -2.0, NODES), density.shape), log_scale=np.zeros((records, models)),
                 squares=np.repeat((roots * roots).sum(axis=1)[None, :], records, axis=0), mean=np.zeros((records, models)), covariate_factors=factors,
+                regressions=[np.concatenate([tile.rmatmat(np.square(root)[:, None] * covariates @ factor) for tile in tiles]) for root, factor in zip(roots, factors)],
                 gram_columns=lambda: BLOCK,
             )
             seconds = []

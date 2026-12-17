@@ -535,17 +535,17 @@ def _transposed_products(source: Any, wanted: list[Any]) -> list[F64Array]:
     return shares(back, wanted)
 
 
-def _variance_sums(source: Any, wanted: list[tuple[Any, Any, Any]]) -> list[tuple[Any, Any, Any]]:
-    """For each (group variances V, the groups' regressions b on the host, or None and the W U that forms them):
-    sum_g V_g x_g^2 (n), sum_g x_g V_g b_g' (n x k) and I + sum_g V_g b_g b_g' (k x k)."""
+def _variance_sums(source: Any, wanted: list[tuple[Any, F64Array]]) -> list[tuple[Any, Any, Any]]:
+    """For each (group variances V, the groups' regressions b on the host): sum_g V_g x_g^2 (n), sum_g x_g V_g b_g' (n x k) and
+    I + sum_g V_g b_g b_g' (k x k)."""
     xp = source.array_module
-    widths = [weighted if held is None else held for _variances, held, weighted in wanted]
+    widths = [held for _variances, held in wanted]
     squares, moments = [xp.zeros(source.sample_count) for _own in wanted], [xp.eye(int(own.shape[1])) for own in widths]
     image = xp.zeros((source.sample_count, sum(int(own.shape[1]) for own in widths)))
     for start, stop, tile in source.blocks():
         scaled = []
-        for number, (variances, held, weighted) in enumerate(wanted):
-            regressions = tile.rmatmat(weighted) if held is None else xp.asarray(held[start:stop])
+        for number, (variances, held) in enumerate(wanted):
+            regressions = xp.asarray(held[start:stop])
             scaled.append(variances[start:stop, None] * regressions)
             squares[number] += tile.weighted_row_squares(variances[start:stop])
             moments[number] += regressions.T @ scaled[number]
@@ -644,7 +644,7 @@ def _sweep_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
         densities = [class_log_density(oracle.prior, hyperparameters.coefficients) for oracle, _model, hyperparameters in rows]
         sweeps = PanelSweeps(
             xp, kernels, oracles[0]._sweep_layout(source), grams=[oracle._panel_grams for oracle, _model, _hyperparameters in rows],
-            keys=[(model, b"" if oracle.sites[model] is None else oracle.sites[model].key) for oracle, model, _hyperparameters in rows],
+            keys=[(model, oracle.metric_of(model)) for oracle, model, _hyperparameters in rows],
             masks=np.stack([oracle.root[:, model] for oracle, model, _hyperparameters in rows]),
             residuals=np.stack([oracle.residual[model] for oracle, model, _hyperparameters in rows]),
             log_density=np.stack([on_nodes(density, -np.inf) for density in densities]),
@@ -655,7 +655,8 @@ def _sweep_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
             log_scale=np.column_stack([log_scale(oracle.prior, hyperparameters.coefficients) for oracle, _model, hyperparameters in rows]),
             squares=np.column_stack([oracle.member_squares[:, model] for oracle, model, _hyperparameters in rows]),
             mean=np.column_stack([oracle.mean[:, model] for oracle, model, _hyperparameters in rows]),
-            covariate_factors=[oracle.models.covariate_factor[model] for oracle, model, _hyperparameters in rows],
+            covariate_factors=[oracle.regressions[model][1] for oracle, model, _hyperparameters in rows],
+            regressions=[oracle.regressions[model][0] for oracle, model, _hyperparameters in rows],
             gram_columns=lambda: max(PANEL, oracles[0]._dense_columns() // PANEL * PANEL),
             every_panel=kernels.checking > 0 and not all(oracle.gaussian.panels_checked[model] for oracle, model, _hyperparameters in rows),
         )
@@ -742,22 +743,22 @@ class _FullDataMeanField:
         self._broker = current_broker()
         if self._broker is not None:
             state_bytes = _FLOAT_BYTES * model_count * (
-                (len(_MODEL_STATE_ARRAYS) - 1 + len(_ORACLE_MEMBER_ARRAYS)) * prior.variant_count
+                (len(_MODEL_STATE_ARRAYS) - 1 + len(_ORACLE_MEMBER_ARRAYS) + int(gaussian.covariates.shape[1])) * prior.variant_count
                 + (1 + len(_ORACLE_SAMPLE_ARRAYS)) * self.sample_count
             )
             lease = self._broker.reserve(HOST, state_bytes, "the mean-field oracle's state")
             lease.release_with(self)
         # A binary model's sites (``binary_likelihood``): its metric is W = diag(omega) at unit noise, known,
         # rebuilt whenever its sites move; a quantitative model's is its training mask, fixed, over the noise the sweeps
-        # update. Every metric-bound array (the projector, the column squares, the projected targets, the panel Grams)
-        # is keyed by the sites.
+        # update. Every metric-bound array (the projector, the column squares and regressions, the projected targets) is
+        # keyed by the sites.
         self.sites: list[BernoulliSites | None] = list(sites) if sites is not None else [None] * model_count
         if len(self.sites) != model_count:
             raise ValueError("sites needs one entry (None for a quantitative model) per model")
         self._training_targets = np.asarray(to_host(gaussian.targets), dtype=np.float64).copy()
         self._training_squares = np.asarray(to_host(gaussian.unit_squares), dtype=np.float64).copy()
-        # A binary model's column squares per sites key: (its sites, weakly, the squares, their cache lease or None outside
-        # a ledger's scope); ``_group_squares``. Their leases go with the oracle.
+        # A binary model's column squares and regressions per sites key: (its sites, weakly, those, their cache lease or None
+        # outside a ledger's scope); ``_group_columns``. Their leases go with the oracle.
         self._square_cache: dict[bytes, tuple] = {}
         if gaussian.metric_key is not None:
             # The dual solver is in another oracle's binary metric: a quantitative model's squares are the mask's, which a
@@ -850,8 +851,13 @@ class _FullDataMeanField:
             return None
         return tuple(None if model_sites is None else model_sites.key for model_sites in self.sites)
 
-    def _group_squares(self, model: int, model_sites: BernoulliSites | None) -> F64Array:
-        """||xt_g||^2 per group in the model's metric: the mask's from the dual solver's construction, or a binary model's
+    def metric_of(self, model: int) -> bytes:
+        """The name of the model's metric now: its sites', or nothing for a quantitative model's one metric."""
+        model_sites = self.sites[model]
+        return b"" if model_sites is None else model_sites.key
+
+    def _group_columns(self, model: int, model_sites: BernoulliSites | None) -> tuple[F64Array, F64Array, Any]:
+        """||xt_g||^2 per group in the model's metric, the groups' regressions on the covariates X'W C F, and F, F F' = (C'WC)^+: the mask's from the dual solver's construction, or a binary model's
         at its sites by one read (``dual_solve.column_squares``), held per sites for as long as anything holds those
         sites: the oracle's current and cold-start sites, and every snapshot's (``_ModelState.sites``, by reference),
         each such entry a cache lease of the host's ledger (dropped when a mandatory lease needs its bytes).
@@ -860,20 +866,18 @@ class _FullDataMeanField:
         every restore of an entry state, a candidate or the best state, and every ``_ensure`` of a fixed point a later
         trial moved: held only for the current sites, each move back read the store again for squares already formed,
         three products of the codes each (the weighted codes, their squares and the covariates' cross-products). The
-        repository's public binary fit read them 68 times, 48 with them held.
-
-        The read's whitened regressions of the groups' columns on the covariates, and their whitener F, are held with the
-        squares: ``_predictor_moments`` takes them from here."""
+        repository's public binary fit read them 68 times, 48 with them held."""
         if model_sites is None:
-            return self._training_squares[:, model]
+            return self._training_squares[:, model], self.gaussian.unit_regressions[:, model], self.gaussian.unit_factor[model]
         key = model_sites.key
         entry = self._square_cache.get(key)
         if entry is not None:
-            return entry[1][0]
+            return entry[1]
         xp = self.gaussian.array_module
         single = DualModels(xp.asarray(model_sites.weights[:, None]), xp.zeros((self.gaussian.source.variant_count, 1)), self.gaussian.covariates, xp)
         regressions = np.empty((self.gaussian.source.variant_count, 1, int(single.covariates.shape[1])))
         squares = np.asarray(to_host(column_squares(self.gaussian.source, single, self.gaussian.count, regressions)), dtype=np.float64)[:, 0]
+        columns = squares, regressions[:, 0], single.covariate_factor[0]
         # A copy of the entries: the ledger may evict one (``evict``, under its own lock) while they are read.
         for stale, (sites, _values, lease) in list(self._square_cache.items()):
             if sites() is None:
@@ -890,29 +894,30 @@ class _FullDataMeanField:
 
             lease = self._broker.admit(HOST, int(squares.nbytes + regressions.nbytes), "a binary model's column squares at sites held", evict)
             if lease is None:
-                return squares
+                return columns
             lease.release_with(self)
-        self._square_cache[key] = (weakref.ref(model_sites), (squares, regressions[:, 0], single.covariate_factor[0]), lease)
-        return squares
+        self._square_cache[key] = (weakref.ref(model_sites), columns, lease)
+        return columns
 
-    def _metric_arrays(self, sites: Sequence[BernoulliSites | None]) -> tuple[F64Array, F64Array, F64Array]:
-        """(weights (n, M), targets (n, M), group squares (groups, M)) of the metric the ``sites`` define."""
+    def _metric_arrays(self, sites: Sequence[BernoulliSites | None]) -> tuple[F64Array, F64Array, F64Array, list[tuple[F64Array, Any]]]:
+        """(weights (n, M), targets (n, M), group squares (groups, M), each model's (group regressions, F)) of the metric the ``sites`` define."""
         weights = self.training.copy()
         targets = self._training_targets.copy()
-        squares = np.empty((self.ties.group_count, self.model_count))
+        squares, regressions = np.empty((self.ties.group_count, self.model_count)), []
         for model, model_sites in enumerate(sites):
             if model_sites is not None:
                 weights[:, model] = model_sites.weights
                 targets[:, model] = model_sites.response
-            squares[:, model] = self._group_squares(model, model_sites)
-        return weights, targets, squares
+            squares[:, model], *regressed = self._group_columns(model, model_sites)
+            regressions.append(tuple(regressed))
+        return weights, targets, squares, regressions
 
     def _install_metric(self) -> None:
         """Every metric-bound array at the current sites: the projector W's (``DualModels``, its covariate factor per
-        model), the root weights, the targets, the members' squares, the projected targets, and a binary model's terms of
+        model), the root weights, the targets, the members' squares, the groups' regressions, the projected targets, and a binary model's terms of
         L beside its Gaussian value (the sites' constant and the covariates' evidence)."""
         xp = self.gaussian.array_module
-        self.weights, self.targets, self.group_squares = self._metric_arrays(self.sites)
+        self.weights, self.targets, self.group_squares, self.regressions = self._metric_arrays(self.sites)
         self.root = np.sqrt(self.weights)
         # The projector alone (unit noise): Xp and y_P do not move with the noise, which the sweeps update.
         self.models = DualModels(xp.asarray(self.weights), xp.zeros((self.gaussian.source.variant_count, self.model_count)), self.gaussian.covariates, xp)
@@ -961,16 +966,14 @@ class _FullDataMeanField:
                       = sum_g V_g x_ig^2 - 2 U_i (sum_g x_ig V_g b_g) + U_i (I + sum_g V_g b_g b_g') U_i'.
 
         One read of the store, whose products are as narrow as the covariates; the b_g are the column squares' read's
-        (``_group_squares``), or this read's where the ledger holds them no more."""
+        (``_group_columns``)."""
         rows, root = self.training[:, model] > 0.0, self.root[:, model]
         mean = np.where(rows, self.targets[:, model] - self.residual[model] / np.where(rows, root, 1.0), 0.0)
         xp = self.gaussian.array_module
-        entry = self._square_cache.get(self.sites[model].key)
-        held, factor = (None, self.models.covariate_factor[model]) if entry is None else entry[1][1:]
+        held, factor = self.regressions[model]
         basis = xp.ascontiguousarray(self.models.covariates @ factor)
-        weighted = xp.asarray(self.weights[:, model])[:, None] * basis if held is None else None
         variances = xp.asarray(np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count))
-        squares, image, moment = self.gaussian.source.together(_variance_sums, (variances, held, weighted))
+        squares, image, moment = self.gaussian.source.together(_variance_sums, (variances, held))
         self.gaussian.count.note(1, 0.0, "predictor-variances")
         self.passes += 1
         self.model_passes[model] += 1
@@ -1005,11 +1008,10 @@ class _FullDataMeanField:
         ))
 
     def _move_sites(self, model: int, sites: BernoulliSites | None) -> None:
-        """Model ``model``'s metric at ``sites``: every metric-bound array rebuilt and the old metric's panels released."""
+        """Model ``model``'s metric at ``sites``: every metric-bound array rebuilt."""
         if sites is not self.sites[model]:
             self.sites[model] = sites
             self._install_metric()
-            self._panel_grams.drop(model)
 
     def _cold_state(self, model: int) -> None:
         """Model ``model`` back at the cold start (the recipe: zero moments or the start means, the start's sites, and
@@ -1417,6 +1419,10 @@ class _FullDataMeanField:
                 self.noise_gain[model] = 0.0
             gain = (value - elbo) if elbo is not None else None
             elbo = value
+            if gain is not None and gain < -rounding and self._panel_grams.drop_scaled(model, self.metric_of(model)):
+                # Within a panel the steps followed a correlation formed at other weights, and not uphill. From here on, one formed at these.
+                log(f"mean-field solve: model {model}: a sweep lowered the ELBO by {-gain:.3g} nats: its panels' correlations are formed again")
+                gain = previous_gain = None
             if gain is not None and gain < -rounding:
                 raise FloatingPointError(f"model {model}: a mean-field sweep lowered the ELBO by {-gain:.3g} nats: the bound's ascent is broken")
             self.elbo[model] = value

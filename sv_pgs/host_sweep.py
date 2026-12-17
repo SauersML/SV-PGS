@@ -178,42 +178,26 @@ def _panel_step(
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _panel_grams(codes, place, means, scales, rows, signs, masks, covariates, factors, size, grams, couplings):
-    """Per model, with M its mask and F its factor, and per panel P of the members ``rows``: Z'Z - B B' in ``grams`` and F B' in
-    ``couplings``, Z = M X_P and B = Z'(M C) F. Z'Z is summed from products in float32: a Gram only leads the steps within its
-    panel, whose error the residual, moved by the columns themselves, holds for the next sweep. Each model's products are of
-    its own, so its Grams are the same to the bit whichever models share the read."""
-    (models, samples), own = masks.shape, covariates.shape[1]
-    for task in numba.prange(grams.shape[1]):
+def _panel_grams(codes, place, means, scales, rows, signs, mask, covariates, factor, size, grams):
+    """Z'Z - W W' per panel of the members ``rows``, with Z = M X and W = Z'(M C) F for the masked ``covariates`` M C."""
+    samples = mask.shape[0]
+    for task in numba.prange(grams.shape[0]):
         panel = np.int64(task)
         first = panel * PANEL
         width = min(PANEL, rows.shape[0] - first)
-        sums, cross = np.zeros((models, width, width)), np.zeros((models, width, own))
-        columns, masked, weighted = np.empty(width * size), np.empty(width * size, np.float32), np.empty(size * own)
+        gram, cross, buffer = np.zeros((width, width)), np.zeros((width, factor.shape[0])), np.empty(width * size)
         for low in range(0, samples, size):
-            held = min(size, samples - low)
-            column, narrow = columns[: width * held].reshape((width, held)), masked[: width * held].reshape((width, held))
-            weighted_covariates = weighted[: held * own].reshape((held, own))
+            high = min(low + size, samples)
+            block = buffer[: width * (high - low)].reshape((width, high - low))
             for member in range(width):
                 row = rows[first + member]
-                values, out, mean, share = codes[place[row], low : low + held], column[member], means[row], signs[first + member] / scales[row]
-                for i in range(held):
-                    out[i] = (np.float64(values[i]) - mean) * share
-            for model in range(models):
-                mask = masks[model, low : low + held]
-                for member in range(width):
-                    values, out = column[member], narrow[member]
-                    for i in range(held):
-                        out[i] = values[i] * mask[i]
-                for i in range(held):
-                    for index in range(own):
-                        weighted_covariates[i, index] = mask[i] * mask[i] * covariates[low + i, index]
-                sums[model] += np.dot(narrow, narrow.T)
-                cross[model] += np.dot(column, weighted_covariates)
-        for model in range(models):
-            whitened = np.dot(cross[model], factors[model])
-            grams[model, panel, :width, :width] = sums[model] - np.dot(whitened, whitened.T)
-            couplings[model, panel, :, :width] = np.dot(factors[model], whitened.T)
+                values, out, mean, share = codes[place[row], low:high], block[member], means[row], signs[first + member] / scales[row]
+                for i in range(high - low):
+                    out[i] = (np.float64(values[i]) - mean) * share * mask[low + i]
+            gram += np.dot(block, block.T)
+            cross += np.dot(block, covariates[low:high])
+        whitened = np.dot(cross, factor)
+        grams[panel, :width, :width] = gram - np.dot(whitened, whitened.T)
 
 
 class CpuPanelKernels:
@@ -258,12 +242,14 @@ class CpuPanelKernels:
 
     def piece_grams(
         self, tile: Any, rows: np.ndarray, signs: np.ndarray, covariates: np.ndarray, metrics: Sequence[tuple], _columns: int,
-    ) -> list[tuple[np.ndarray, np.ndarray]]:
+    ) -> list[np.ndarray]:
         """As ``device_sweep._piece_grams``, the codes read a block of samples at a time instead of some members."""
-        codes, models, panels = tile.host_codes, len(metrics), -(-rows.shape[0] // PANEL)
-        grams, couplings = np.zeros((models, panels, PANEL, PANEL)), np.zeros((models, panels, covariates.shape[1], PANEL))
-        _launch_blas(
-            _panel_grams, codes.codes, codes.place, codes.means, codes.scales, rows, signs, np.stack([mask for mask, _factor in metrics]),
-            np.ascontiguousarray(covariates), np.stack([factor for _mask, factor in metrics]), self.threads(metrics[0][0].shape[0]), grams, couplings,
-        )
-        return [(grams[model].copy(), couplings[model].copy()) for model in range(models)]
+        codes, built = tile.host_codes, []
+        for mask, factor in metrics:
+            grams = np.zeros((-(-rows.shape[0] // PANEL), PANEL, PANEL))
+            _launch_blas(
+                _panel_grams, codes.codes, codes.place, codes.means, codes.scales, rows, signs, mask, covariates * mask[:, None],
+                np.ascontiguousarray(factor), self.threads(mask.shape[0]), grams,
+            )
+            built.append(grams)
+        return built

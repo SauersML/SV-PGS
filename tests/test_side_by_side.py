@@ -104,7 +104,7 @@ def test_every_read_answers_each_of_several_requests_as_it_does_alone() -> None:
     wanted = {
         full_data_fit._products: rights,
         full_data_fit._transposed_products: lefts,
-        full_data_fit._variance_sums: [(variances[:, 0], held, None), (variances[:, 1], None, weights[:, :1] * covariates)],
+        full_data_fit._variance_sums: [(variances[:, 0], held), (variances[:, 1], 2.0 * held)],
         dual_solve._operator_images: [(lefts[0], np.array([1]), models[0].variances, 1e-6), (lefts[1], np.zeros(3, dtype=np.int64), models[1].variances, 0.0)],
         dual_solve._column_squares: [(own, None) for own in models],
         dual_solve._images_and_columns: [(rights[0], np.array([3, 40])), (rights[1], np.zeros(0, dtype=np.int64))],

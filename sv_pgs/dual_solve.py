@@ -832,7 +832,8 @@ class DualGaussian:
             # The solver's own host arrays for its lifetime, charged to the shared ledger before they are formed (on a
             # device the ledger's allocator meters them).
             sample_count, model_count = np.shape(training)
-            values = model_count * (len(_DUAL_SAMPLE_ARRAYS) * sample_count + len(_DUAL_VARIANT_ARRAYS) * source.variant_count)
+            regressed = int(np.shape(covariates)[1]) if sample_weights is None else 0
+            values = model_count * (len(_DUAL_SAMPLE_ARRAYS) * sample_count + (len(_DUAL_VARIANT_ARRAYS) + regressed) * source.variant_count)
             lease = broker.reserve(HOST, np.dtype(np.float64).itemsize * values, "the dual solver's arrays")
             lease.release_with(self)
         self.source = source
@@ -853,7 +854,11 @@ class DualGaussian:
         if bool(array_module.any((self.sample_weights != 0.0) & (self.training == 0.0))) or bool(array_module.any(self.sample_weights < 0.0)):
             raise ValueError("sample weights must be non-negative and zero off a model's training rows.")
         unweighted = DualModels(self.sample_weights, array_module.zeros((source.variant_count, self.model_count)), self.covariates, array_module)
-        self.unit_squares = column_squares(source, unweighted, self.count)
+        # A quantitative model's metric is this one for good, so its columns' regressions are held with it (variants x models x covariates,
+        # on the host), and their whitener.
+        self.unit_regressions = np.empty((source.variant_count, self.model_count, int(self.covariates.shape[1]))) if sample_weights is None else None
+        self.unit_factor = unweighted.covariate_factor
+        self.unit_squares = column_squares(source, unweighted, self.count, self.unit_regressions)
         self.metric_key: Any = None
         # Whether a device sweep of each model has had its products checked in every panel (``device_sweep.PanelSweeps``).
         self.panels_checked = np.zeros(self.model_count, dtype=bool)
