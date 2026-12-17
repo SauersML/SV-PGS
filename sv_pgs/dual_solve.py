@@ -377,7 +377,8 @@ def _orthonormal_block(array_module: Any, values: Any) -> Any:
 
 def column_squares(source: DualTileSource, models: DualModels, count: PassCount, regressions: F64Array | None = None) -> Any:
     """||xt_k||^2 for every variant and model, one read: x_k'W x_k - ||b_k||^2, b_k = F'(C'W x_k), F F' = (C'WC)^+; the b_k go into
-    the host's ``regressions`` (variants, models, covariates) where it is given."""
+    the host's ``regressions`` (variants, models, covariates) where it is given. A variant that the covariates span on a model's
+    rows, as one that nobody there carries, has none: where the two terms differ by no more than their rounding, it is 0."""
     squares = source.together(_column_squares, (models, regressions))
     count.note(models.model_count * (1 + int(models.covariates.shape[1])), 0.0, "column-squares")
     return squares
@@ -389,10 +390,12 @@ def _column_squares(source: DualTileSource, wanted: list[tuple[DualModels, F64Ar
     weights, factor = joined(xp, own_weights), joined(xp, [models.covariate_factor for models, _regressions in wanted], axis=0)
     weighted_covariates = joined(xp, [models.weights[:, model : model + 1] * models.covariates for models, _regressions in wanted for model in range(models.model_count)])
     squares = xp.zeros((source.variant_count, int(weights.shape[1])))
+    rounding = (source.sample_count + int(factor.shape[1])) * np.finfo(np.float64).eps
     for start, stop, tile in source.blocks():
         cross = tile.rmatmat(weighted_covariates).reshape(stop - start, *factor.shape[:2])
         whitened = xp.einsum("vma,mab->vmb", cross, factor)
-        squares[start:stop] = tile.weighted_column_squares(weights) - xp.sum(whitened * whitened, axis=2)
+        whole, spanned = tile.weighted_column_squares(weights), xp.sum(whitened * whitened, axis=2)
+        squares[start:stop] = xp.where(whole - spanned > rounding * whole, whole - spanned, 0.0)
         for (_models, regressions), own in zip(wanted, shares(whitened, own_weights), strict=True):
             if regressions is not None:
                 regressions[start:stop] = to_host(own)
@@ -829,7 +832,8 @@ class DualGaussian:
             # The solver's own host arrays for its lifetime, charged to the shared ledger before they are formed (on a
             # device the ledger's allocator meters them).
             sample_count, model_count = np.shape(training)
-            values = model_count * (len(_DUAL_SAMPLE_ARRAYS) * sample_count + len(_DUAL_VARIANT_ARRAYS) * source.variant_count)
+            regressed = int(np.shape(covariates)[1]) if sample_weights is None else 0
+            values = model_count * (len(_DUAL_SAMPLE_ARRAYS) * sample_count + (len(_DUAL_VARIANT_ARRAYS) + regressed) * source.variant_count)
             lease = broker.reserve(HOST, np.dtype(np.float64).itemsize * values, "the dual solver's arrays")
             lease.release_with(self)
         self.source = source
@@ -850,7 +854,11 @@ class DualGaussian:
         if bool(array_module.any((self.sample_weights != 0.0) & (self.training == 0.0))) or bool(array_module.any(self.sample_weights < 0.0)):
             raise ValueError("sample weights must be non-negative and zero off a model's training rows.")
         unweighted = DualModels(self.sample_weights, array_module.zeros((source.variant_count, self.model_count)), self.covariates, array_module)
-        self.unit_squares = column_squares(source, unweighted, self.count)
+        # A quantitative model's metric is this one for good, so its columns' regressions are held with it (variants x models x covariates,
+        # on the host), and their whitener.
+        self.unit_regressions = np.empty((source.variant_count, self.model_count, int(self.covariates.shape[1]))) if sample_weights is None else None
+        self.unit_factor = unweighted.covariate_factor
+        self.unit_squares = column_squares(source, unweighted, self.count, self.unit_regressions)
         self.metric_key: Any = None
         # Whether a device sweep of each model has had its products checked in every panel (``device_sweep.PanelSweeps``).
         self.panels_checked = np.zeros(self.model_count, dtype=bool)

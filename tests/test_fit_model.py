@@ -16,11 +16,12 @@ import pytest
 
 from sv_pgs import fit_model
 from sv_pgs.artifact import cohort_digest, load_model, offset_digest, predict, save_model, sites_digest, store_digest
-from sv_pgs.cli import main
+from sv_pgs.cli import FAILED_FITS, main
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate
+from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, OuterFit
 from sv_pgs.units import Unit
 from tests.budgets import cpu_budget
@@ -177,15 +178,14 @@ def driver(monkeypatch: pytest.MonkeyPatch) -> _StubDriver:
     return stub
 
 
-def test_the_driver_gets_the_intercept_the_training_targets_and_the_draw_count(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
+def test_the_driver_gets_the_intercept_the_targets_and_the_draw_count(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
     cohort = _cohort(np.random.default_rng(1))
     fit_model.fit(_request(store_root, cohort.arguments(), tmp_path, 11))
     (call,) = driver.calls
     np.testing.assert_array_equal(call["covariates"], np.column_stack([np.ones(_COHORT), cohort.covariates]))
     np.testing.assert_array_equal(call["covariate_columns"], np.column_stack([np.ones(3, dtype=bool), cohort.covariate_columns]))
     np.testing.assert_array_equal(call["training"], cohort.training)
-    np.testing.assert_array_equal(call["targets"][cohort.training], cohort.targets[cohort.training])
-    assert np.all(call["targets"][~cohort.training] == 0.0)
+    np.testing.assert_array_equal(call["targets"], cohort.targets)
     np.testing.assert_array_equal(call["store_columns"], cohort.store_columns)
     assert call["trait_types"] == cohort.trait_types
     assert (call["draw_count"], call["seed"], call["work_dir"]) == (fit_model.DRAW_COUNT, 11, tmp_path)
@@ -364,6 +364,23 @@ def _save_cohort(path: Path, cohort: _Cohort) -> None:
     )
 
 
+def test_a_trait_without_a_fit_is_named_failed_and_ends_the_command_with_its_own_status(
+    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], caplog,
+) -> None:
+    def failing(**arguments):
+        fitted = driver(**arguments)
+        return dataclasses.replace(fitted, certificate=dataclasses.replace(fitted.certificate, refusals=(f"model 1: {FIT_FAILED}no start",)))
+
+    monkeypatch.setattr(fit_model, "fit_models", failing)
+    cohort = _cohort(np.random.default_rng(5))
+    _save_cohort(tmp_path / "cohort.npz", cohort)
+    assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == FAILED_FITS != 0
+    name = cohort.model_names[1]
+    assert capsys.readouterr().err.splitlines()[-1] == f"sv-pgs fit: {name} FAILED, its model has no effects: no start"
+    assert load_model(tmp_path / "model").failed == {name: "no start"}
+    assert any(record.getMessage().startswith(f"{name} FAILED: ") for record in caplog.records)
+
+
 def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
     cohort = _cohort(np.random.default_rng(5))
     _save_cohort(tmp_path / "cohort.npz", cohort)
@@ -417,23 +434,6 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     monkeypatch.setattr(_StubDriver, "__call__", resumed)
     assert main(command) == 0
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
-
-
-def test_the_fit_command_names_the_models_without_a_fit_and_ends_with_an_error(
-    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-) -> None:
-    completed = _StubDriver.__call__
-
-    def failing(self: _StubDriver, **arguments: Any) -> _StubFit:
-        fit = completed(self, **arguments)
-        return dataclasses.replace(fit, certificate=dataclasses.replace(fit.certificate, refusals=("model 1: the fit failed: no start",)))
-
-    monkeypatch.setattr(_StubDriver, "__call__", failing)
-    cohort = _cohort(np.random.default_rng(5))
-    _save_cohort(tmp_path / "cohort.npz", cohort)
-    assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == 1
-    assert "sv-pgs fit: no fit for ldl/fold1 (" in capsys.readouterr().err
-    assert load_model(tmp_path / "model").failed == ("ldl/fold1",)
 
 
 def test_a_work_folder_that_cannot_be_removed_does_not_cost_the_finished_model(
