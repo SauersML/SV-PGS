@@ -919,17 +919,18 @@ class LatticeCheck:
 
 
 def lattice_check(
-    prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, working_bytes: int, draw_count: int,
+    prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, working_bytes: int, draw_count: int, highest: float = np.inf,
 ) -> LatticeCheck:
     """``LatticeCheck`` of the fitted ``hyperparameters`` at the fitted state's ``cavity``, at the lattice tolerance
-    1 / (2K) of ``derived_lattice``'s callers."""
+    1 / (2K) of ``derived_lattice``'s callers. Nothing is missing past a lattice that reaches ``highest``, where it was meant to end."""
     base = tilted_moments(prior, hyperparameters, cavity, working_bytes, np)
     refined = tilted_moments(*halved_lattice(prior, hyperparameters), cavity, working_bytes, np)
     moved = np.square(refined.mean - base.mean) + np.abs(refined.variance - base.variance)
     return LatticeCheck(
         refined_log_normalizer=abs(float(np.sum(refined.log_normalizer) - np.sum(base.log_normalizer))),
         refined_moments=0.5 * float(np.sum(np.abs(np.asarray(cavity.precision, dtype=np.float64)) * moved)),
-        gain_past_top=_gain_past_top(prior, hyperparameters, cavity, base.log_normalizer, working_bytes), tolerance=0.5 / draw_count,
+        gain_past_top=0.0 if prior.log_variance_grid[-1] >= highest else _gain_past_top(prior, hyperparameters, cavity, base.log_normalizer, working_bytes),
+        tolerance=0.5 / draw_count,
     )
 
 
