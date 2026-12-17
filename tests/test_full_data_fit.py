@@ -42,7 +42,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
         assert np.isnan(certificate.remaining_gain[0]) and not certificate.outer_criterion_met[0]
     else:
         assert certificate.remaining_gain[0] <= 0.5 / DRAWS
-    assert certificate.budget_unresolved[0] == 0 and 1 <= certificate.mixture_components[0] <= len(fit.member_components)
+    assert certificate.budget_unresolved[0] == 0 and certificate.mixture_components[0] == len(fit.member_components) >= 1
     assert certificate.mean_move[0] <= certificate.draw_tolerance[0]
     assert certificate.noise_gain[0] <= 0.5 / DRAWS
     from sv_pgs.full_data_fit import state_digest
@@ -129,9 +129,9 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
         f"components' mixture {sweeps} sweeps ({searches[0]} searches), {int(warm.certificate.mixture_components[0])} modes"
     )
     assert sweeps["eb"] <= 10 < sum(cold_sweeps.values())
-    # The cold fit searches its whole budget, the ridge start and K orders; the continuation's main fixed point comes
-    # back, so that search stands and its mixture costs only its components' solves.
-    assert cold_searches == DRAWS + 1 and searches[0] == 0
+    # The cold fit searches from the ridge start and in a quarter, half or all of its K orders; the continuation's main fixed
+    # point comes back, so that search stands and its mixture costs only its components' solves.
+    assert cold_searches - 1 in (DRAWS // 4, DRAWS // 2, DRAWS) and searches[0] == 0
     assert sweeps["mixture"] < cold_sweeps["mixture"] and sum(sweeps.values()) < sum(cold_sweeps.values())
     assert warm.certificate.outer_criterion_met[0] == cold.certificate.outer_criterion_met[0]
     for hyperparameters, earlier in zip(warm.hyperparameters, cold.hyperparameters):
@@ -438,212 +438,6 @@ def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeyp
     assert np.std(ended.member_mean[:, 0]) > 0.0
 
 
-def test_a_prior_expects_the_heritability_its_draws_have_not_that_of_its_mean_variance() -> None:
-    """The mean of W / (W + s) over draws of W = sum_j beta_j^2 from the prior. For one variance and many effects that is V / (V + s) at the
-    mean V of W; for a density with a heavy tail it is far below."""
-    from sv_pgs.full_data_fit import _expected_heritability
-    from sv_pgs.scale_mixture_ep import class_log_density, log_normal_hyperparameters
-
-    generator = np.random.default_rng(5)
-    nodes = np.linspace(-16.0, 12.0, 57)
-    for count, centre, width in ((4_000, -8.0, 0.5), (60, -6.0, 3.0), (60, -3.0, 3.0)):
-        offsets = generator.uniform(-1.0, 1.0, count)
-        prior = scale_mixture_prior(
-            class_index=np.arange(count) % 2, log_variance_offset=offsets, annotation_design=np.zeros((count, 0)), annotation_groups=(), nodes=nodes,
-            floor=nodes[0], top=nodes[-1],
-        )
-        coefficients = log_normal_hyperparameters(prior, centre, width).coefficients
-        density = np.exp(class_log_density(prior, coefficients)[0])
-        for noise in (0.3, 2.0):
-            draws = np.array([
-                np.sum(np.exp(offsets + generator.choice(nodes, size=count, p=density / density.sum())) * np.square(generator.standard_normal(count)))
-                for _draw in range(4_000)
-            ])
-            ratio = draws / (draws + noise)
-            found = 1.0 / (1.0 + np.exp(-_expected_heritability(prior, coefficients)(-np.log(noise))))
-            mean = float(np.sum(np.exp(offsets)) * (density @ np.exp(nodes)))
-            assert abs(found - ratio.mean()) < 4.0 * ratio.std() / np.sqrt(draws.size) + 0.002
-            if width < 1.0:
-                assert found == pytest.approx(mean / (mean + noise), abs=0.01)
-            else:
-                # Its odds, since both are close to 1 where the variance is far above the noise.
-                assert found / (1.0 - found) < 0.5 * mean / noise
-
-
-@pytest.mark.parametrize("count, square", [(20, 0.9), (20, 1.4), (200, 0.9), (200, 1.5), (5_000, 3.0), (200_000, 0.999), (200_000, 1.004), (2_000_000, 1.003)])
-def test_the_average_over_the_variance_is_the_exact_one_of_normal_means(count: int, square: float) -> None:
-    """``count`` observations y_j ~ N(0, V + 1) with a mean square of ``square``: the evidence of h = V / (V + 1) is
-    (1 - h)^(count / 2) exp(count square h / 2), and the average of h over the prior is known to any accuracy. A fit at the best single
-    h says 0 where ``square`` is at most 1. With many observations a tiny h is settled, and all of the posterior lies on little of the prior."""
-    from sv_pgs.full_data_fit import _variance_walk, heritability_prior
-
-    def evidence(h):
-        return 0.5 * count * (np.log1p(-h) + square * h)
-
-    best = max(1.0 - 1.0 / square, 1e-6)
-    fitted = best / (1.0 - best)
-
-    def answer(at: float) -> tuple[float, float]:
-        variance = fitted * np.exp(at)
-        return float(evidence(variance / (variance + 1.0))), float(np.log(variance))
-
-    tolerance, step = 0.5 / 64, 1.3
-    first = step
-    while heritability_prior(answer(first)[1]) <= tolerance:
-        first += step
-    walk = _variance_walk(answer(0.0), -40.0, first, step, tolerance)
-    asked = [next(walk)]
-    while True:
-        try:
-            asked.append(walk.send(answer(asked[-1])))
-        except StopIteration as ended:
-            shares = ended.value
-            break
-    assert set(asked) | {0.0} == set(shares) and sum(shares.values()) == pytest.approx(1.0)
-    log_odds = np.linspace(-30.0, 15.0, 20_001)
-    fine = 1.0 / (1.0 + np.exp(-log_odds))
-    weights = np.exp(evidence(fine) - evidence(fine).max()) * np.gradient([heritability_prior(value) for value in log_odds])
-    exact = float(weights @ fine / weights.sum())
-    spread = float(np.sqrt(weights @ np.square(fine - exact) / weights.sum()))
-    assert sum(share / (1.0 + np.exp(-answer(at)[1])) for at, share in shares.items()) == pytest.approx(exact, abs=0.5 * spread)
-    assert len(asked) <= 20
-
-
-def test_a_trait_the_data_say_little_about_is_averaged_over_its_prior_s_variance(tmp_path: Path) -> None:
-    """Two traits of noise alone, one of them averaged: its components beside the modes are the fixed points of the same prior with every
-    variance multiplied (here through the prior's offsets), it scores by all of them at their weights, and the other trait is left as it was."""
-    from sv_pgs.full_data_fit import _average_variances, _FullDataMeanField, _mode_mixture
-
-    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    given = oracle_of([0, 1]).gaussian
-    gaussian = DualGaussian(
-        source=given.source, training=given.training, targets=np.random.default_rng(29).standard_normal((SAMPLES, 2)), covariates=given.covariates,
-    )
-    main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(2))
-    assert all(point is not None for point in main(list(starts)))
-    plain = _mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts), orders=1)
-    averaged = _average_variances(main, statistics, 13, starts, plain, [1])
-    modes = plain.weights.shape[0]
-    np.testing.assert_array_equal(averaged.mean[:, 0], plain.mean[:, 0])
-    np.testing.assert_array_equal(averaged.weights[:modes, 0], plain.weights[:, 0])
-    assert not averaged.log_shifts[:, 0].any() and not averaged.weights[modes:, 0].any()
-    np.testing.assert_allclose(averaged.weights.sum(axis=0), 1.0, rtol=1e-12)
-    np.testing.assert_allclose(averaged.mean[:, 1], np.stack([means[:, 1] for means in averaged.component_means]).T @ averaged.weights[:, 1], rtol=1e-10, atol=1e-14)
-    others = np.flatnonzero(averaged.log_shifts[:, 1])
-    assert others.size >= 2 and np.all(averaged.weights[others, 1] > 0.0)
-    for index in others:
-        shifted = replace(prior, log_variance_offset=prior.log_variance_offset + averaged.log_shifts[index, 1])
-        alone = _FullDataMeanField(gaussian, statistics, shifted, DRAWS, 1 << 22, 13, np.ones(2))
-        assert alone(list(starts))[1] is not None
-        moved = alone._fitted_square(alone.mean[:, 1] - averaged.component_means[index][:, 1], 1) / float(alone.noise[1])
-        assert moved <= 1.0 / DRAWS
-        assert averaged.component_noises[index][1] == pytest.approx(float(alone.noise[1]), rel=1e-2)
-
-
-def test_the_average_over_the_variance_takes_every_mode_at_every_variance() -> None:
-    """A stub's three modes, the effect of one of three variants each, whose evidence falls by half a nat from one to the next and with the square of
-    the log factor. Away from the fitted variance the third becomes the second. Every variance kept has the first two, each at its own evidence, and
-    the third is not counted again; the variances weigh as the prior on the heritability and the evidence of all their modes say."""
-    from sv_pgs.full_data_fit import _average_variances, _expected_heritability, _Mixture, _prior_masses, VALUE_SPACINGS
-    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
-
-    nodes = np.arange(-12.0, 3.0, 0.5)
-    prior = scale_mixture_prior(
-        class_index=np.zeros(3, dtype=np.int64), log_variance_offset=np.zeros(3), annotation_design=np.zeros((3, 0)), annotation_groups=(), nodes=nodes,
-        floor=nodes[0], top=nodes[-1],
-    )
-    hyperparameters = log_normal_hyperparameters(prior, -2.0, 0.5)
-    asked = []
-
-    def evidence(mode: int, at: float) -> float:
-        return -0.25 * at * at - 0.5 * mode
-
-    class Oracle:
-        model_count, draw_count, working_bytes, gaussian, _siblings, sites = 1, 64, 1 << 20, None, {}, [None]
-
-        def __init__(self, *_arguments, start_mean=np.eye(3)[:, :1], sites=None):
-            self.prior, self.start = prior, start_mean
-            self.noise, self.log_shift, self.mean_move, self.noise_gain = np.ones(1), np.zeros(1), np.zeros(1), np.zeros(1)
-            self.unresolved, self.model_passes, self._panel_grams = np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64), {}
-            self.member_squares, self.shift = np.ones((3, 1)), np.zeros((3, 1))
-            self._cold_state(0)
-
-        def _cold_state(self, _model):
-            self.mean, self.residual = self.start.copy(), [-self.start[:, 0]]
-
-        def _solved(self, _hyperparameters, solving):
-            at, mode = float(self.log_shift[0]), int(np.argmax(self.start[:, 0]))
-            asked.append(at)
-            mode = 1 if mode == 2 and at != 0.0 else mode
-            self.mean = np.eye(3)[:, [mode]] * np.exp(0.1 * at)
-            self.residual, self.elbo = [-self.mean[:, 0]], np.array([evidence(mode, at)])
-            self.model_passes += 1
-            return solving
-
-        def _move_square(self, move, _residual_move, _model):
-            return float(move @ move)
-
-    own = np.exp([evidence(mode, 0.0) for mode in range(3)])
-    # The modes in another order than their evidence's.
-    order = [1, 0, 2]
-    modes = [np.eye(3)[:, [mode]] for mode in order]
-    weights = (own / own.sum())[order][:, None]
-    plain = _Mixture(
-        mean=sum(weight * mean for weight, mean in zip(weights[:, 0], modes)), components=tuple((np.zeros((3, 1)), np.ones((3, 1))) for _mode in modes), weights=weights,
-        binaries=((None,),) * 3, counts=np.array([3]), mean_move=np.zeros(1), noise_gain=np.zeros(1), unresolved=np.zeros(1, dtype=np.int64), refusals=(),
-        component_means=tuple(modes), component_noises=(np.ones(1),) * 3, settled=np.ones(1, dtype=bool), log_shifts=np.zeros((3, 1)), highest=np.zeros(1),
-    )
-    averaged = _average_variances(Oracle(), None, 13, [hyperparameters], plain, [0])
-    found: dict[float, dict[int, float]] = {}
-    for weight, at, mean in zip(averaged.weights[:, 0], averaged.log_shifts[:, 0], averaged.component_means):
-        mode = int(np.argmax(mean[:, 0]))
-        assert mode not in found.setdefault(float(at), {})
-        assert mean[mode, 0] == pytest.approx(np.exp(0.1 * at))
-        found[float(at)][mode] = float(weight)
-    assert len(found) >= 3 and {at: sorted(there) for at, there in found.items()} == {at: [0, 1] if at else [0, 1, 2] for at in found}
-    places = np.array(sorted({0.0, *asked}))
-    log_odds = np.array([_expected_heritability(prior, hyperparameters.coefficients)(at) for at in places])
-    masses = dict(zip(places.tolist(), _prior_masses(log_odds, VALUE_SPACINGS * 0.5)))
-    for at, there in found.items():
-        for mode, weight in there.items():
-            assert weight / found[0.0][0] == pytest.approx(masses[at] / masses[0.0] * np.exp(evidence(mode, at)), rel=1e-9)
-    assert averaged.weights.sum() == pytest.approx(1.0)
-    np.testing.assert_allclose(averaged.mean, sum(weight * mean for weight, mean in zip(averaged.weights[:, 0], averaged.component_means)), rtol=1e-12)
-
-
-def test_a_weak_trait_s_average_is_its_own_beside_a_strong_one_and_never_empty(tmp_path: Path) -> None:
-    """A strong trait and one of noise alone, fitted by the whole empirical Bayes together and each alone: the same mean, weights and factors. The weak
-    one scores people even where its best variance is none, and its law's parts are those the scoring model carries."""
-    from sv_pgs.full_data_fit import _average_variances, _FullDataMeanField, _mode_mixture
-    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
-
-    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    given = oracle_of([0, 1]).gaussian
-    targets = np.column_stack([given.targets[:, 0], np.random.default_rng(31).standard_normal(SAMPLES)])
-    lattice = prior.log_variance_grid
-    # The weak trait's prior is at no effect.
-    fitted = [starts[0], log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0]))]
-
-    def average(columns: list[int]):
-        gaussian = DualGaussian(source=given.source, training=given.training[:, columns], targets=targets[:, columns], covariates=given.covariates)
-        main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(len(columns)))
-        chosen = [fitted[column] for column in columns]
-        assert all(point is not None for point in main(list(chosen)))
-        modes = _mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(chosen), orders=1)
-        return modes, _average_variances(main, statistics, 13, chosen, modes, range(len(columns)))
-
-    _modes, together = average([0, 1])
-    for column in range(2):
-        modes, alone = average([column])
-        count = alone.weights.shape[0]
-        np.testing.assert_allclose(together.weights[:count, column], alone.weights[:, 0], rtol=1e-8, atol=1e-12)
-        np.testing.assert_allclose(together.log_shifts[:count, column], alone.log_shifts[:, 0], rtol=1e-12)
-        assert not together.weights[count:, column].any()
-        np.testing.assert_allclose(together.mean[:, column], alone.mean[:, 0], rtol=1e-8, atol=1e-12)
-    # What the last one, the weak trait, had before and has now.
-    assert np.std(alone.mean[:, 0]) > 100.0 * np.std(modes.mean[:, 0])
-
-
 def test_a_refused_trial_of_one_model_leaves_the_other_its_fixed_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Two traits in one oracle, the first's solves refused: it goes back to the state it held, with no fixed point at the
     trial, and the second reaches the one it reaches alone."""
@@ -934,10 +728,10 @@ def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Pa
     assert skipping.elbo[0] == running.elbo[0] and skipping.noise[0] == running.noise[0]
 
 
-def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The two-trait mixture tries order seeds 1..K once each in sequence, even after an order moves nothing, and
+def test_the_mode_mixture_s_orders_read_the_store_and_nothing_else_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The two-trait mixture tries order seeds 1, 2, ... once each in sequence, each model's until its own search ends, and
     each model's weights remain a probability vector over its own modes. Its orders' sweeps are its only reads of the
-    store: comparing quantitative modes reads none."""
+    store: comparing quantitative modes, and the two halves of the orders, reads none."""
     from sv_pgs.full_data_fit import _FullDataMeanField, _mode_mixture
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -960,7 +754,9 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
     monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
     monkeypatch.setattr(_FullDataMeanField, "_image", lambda self, *arguments: pytest.fail("the mixture read the store to compare modes"))
     mixture = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts))
-    assert orders == list(range(1, DRAWS + 1)) and solving == [[0, 1]] * DRAWS
+    tried = [sum(model in models for models in solving) for model in range(2)]
+    assert np.all(mixture.settled) and set(tried) <= {DRAWS // 4, DRAWS // 2, DRAWS} and orders == list(range(1, max(tried) + 1))
+    assert solving == [[model for model in range(2) if order <= tried[model]] for order in orders]
     for model in range(2):
         count = int(mixture.counts[model])
         np.testing.assert_allclose(mixture.weights[:count, model].sum(), 1.0, rtol=1e-12)
@@ -968,22 +764,27 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
         assert np.all(np.isfinite(mixture.mean[:, model]))
 
 
-@pytest.mark.parametrize(("orders", "settled"), [
-    ([(2.0, 0.0)], [True, True]),
-    ([(4.0, 0.0)], [False, True]),
-    ([(0.0, 0.0), (8.0, 0.0), None], [False, True]),
-    ([(0.0, 0.0), None, (8.0, 0.0)], [False, True]),
-    ([(8.0, 0.0), (8.0, 0.0), None], [True, True]),
-    ([(8.0, 0.0), None, (8.0, 0.0)], [True, True]),
-    ([None, None, None], [False, False]),
+@pytest.mark.parametrize(("found", "tried", "settled"), [
+    # Nothing beside the main mode, and a mode both halves reach.
+    ({}, (2, 2), (True, True)),
+    ({1: (8.0, 0.0), 2: (8.0, 0.0)}, (2, 2), (True, True)),
+    # One that a single half reached, until the other does, or never; one too light to move the average.
+    ({1: (8.0, 0.0), 4: (8.0, 0.0)}, (4, 2), (True, True)),
+    ({1: (8.0, 0.0)}, (8, 2), (False, True)),
+    ({1: (8.0, -10.0)}, (2, 2), (True, True)),
+    # One so much better that the main mode's weight beside it is zero.
+    ({1: (8.0, 1000.0), 4: (8.0, 1000.0)}, (4, 2), (True, True)),
+    # A refused order is in neither half, and a quarter of the orders must be admitted.
+    ({1: (8.0, 0.0), 2: None, 3: (8.0, 0.0)}, (4, 4), (True, True)),
+    ({order: None for order in range(1, 9)}, (8, 8), (False, False)),
 ])
 @pytest.mark.parametrize("charged", [False, True])
-def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, settled, charged):
-    """A repeat does not hide a later mode, and a refused last order keeps each model's last admitted move. No
-    admitted order leaves the search unresolved; an unresolved solve still prevents a settled continuation."""
+def test_a_model_s_mode_search_ends_where_both_halves_of_its_orders_have_the_same_average(found, tried, settled, charged):
+    """Model 0 reaches ``found``'s modes (mean and ELBO) in those orders and the main one in every other, model 1 always the main one; a refused
+    order (None) is refused to both. Each model's search ends for itself after a quarter, half or all of K = 8 orders."""
     from sv_pgs.full_data_fit import _mode_mixture
 
-    calls = []
+    calls, draws = [], 8
 
     class Oracle:
         model_count = 2
@@ -996,39 +797,37 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
             self.shift = self.mean.copy()
             self.member_squares = np.ones_like(self.mean)
             self.noise = np.ones(self.model_count)
+            self.effective = np.ones(self.model_count)
             self.elbo = np.zeros(self.model_count)
             self.mean_move = np.zeros(self.model_count)
             self.noise_gain = np.zeros(self.model_count)
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
-            self.site_precision, self.site_shift = self.member_squares, self.shift
             self._panel_grams = {}
 
         def _solved(self, hyperparameters, solving):
             calls.append((self.order_seed, list(solving)))
-            means = orders[self.order_seed - 1]
-            if means is None:
+            reached = found.get(self.order_seed, (0.0, 0.0))
+            if reached is None:
                 self.unresolved[solving] = int(charged)
                 return {}
-            self.mean[0] = means
+            self.mean[0, 0], self.elbo[0] = reached
             self.shift = self.mean.copy()
             self.residual = list(-self.mean.T)
             return dict.fromkeys(solving)
 
         def _move_square(self, move, residual_move, model):
-            np.testing.assert_array_equal(residual_move, -move)
+            np.testing.assert_allclose(residual_move, -move, atol=1e-15)
             return float(move @ move)
 
-    mixture = _mode_mixture(Oracle(), None, None, None, len(orders), 1 << 22, 13, (None, None))
-    assert calls == [(order, [0, 1]) for order in range(1, len(orders) + 1)]
-    expected = np.asarray(settled)
-    np.testing.assert_array_equal(mixture.settled, expected & (not charged or None not in orders))
-    np.testing.assert_array_equal(mixture.unresolved, (~expected).astype(np.int64) + charged * orders.count(None))
-    # Two solves of one mode, each 1/(2K) nats short of it, are up to ||Xp d||^2 / sigma^2 = 4/K apart: they are one component.
-    new = [any(means is not None and means[model] ** 2 > 4.0 / len(orders) for means in orders) for model in range(2)]
-    np.testing.assert_array_equal(mixture.counts, 1 + np.array(new))
-    assert len(mixture.refusals) == int((~expected).sum())
-    assert all("without settling" in refusal and "unresolved" in refusal for refusal in mixture.refusals)
+    mixture = _mode_mixture(Oracle(), None, None, None, draws, 1 << 22, 13, (None, None))
+    assert calls == [(order, [model for model in range(2) if order <= tried[model]]) for order in range(1, max(tried) + 1)]
+    refused = np.array([charged * sum(found.get(order, 0) is None for order in range(1, count + 1)) for count in tried])
+    np.testing.assert_array_equal(mixture.settled, np.array(settled) & (refused == 0))
+    np.testing.assert_array_equal(mixture.unresolved, ~np.array(settled) + refused)
+    np.testing.assert_array_equal(mixture.counts, [1 + any(reached is not None for reached in found.values()), 1])
+    assert len(mixture.refusals) == settled.count(False)
+    assert all("did not agree" in refusal and "unresolved" in refusal for refusal in mixture.refusals)
     np.testing.assert_allclose(mixture.weights.sum(axis=0), 1.0, rtol=1e-12)
 
 
@@ -1047,7 +846,7 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
 def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(components, searches):
     """A settled search stands, with neither the ridge start nor an order, wherever the other components' solves end:
     where they started, at a new mode of any weight, in the main or another held mode, or two at one new mode, each
-    distinct mode held once at its highest evidence. It searches all K orders where the main fixed point does not come
+    distinct mode held once at its highest evidence. It searches again where the main fixed point does not come
     back (the earlier one is another mode, or reaches this fit's from more than the resolution away; another component
     that comes back to it will do) or a solve is refused. The other model has only its main component and keeps its
     search throughout."""
@@ -1055,6 +854,7 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
 
     calls = []
     states = {entry: (mean, elbo) for entry, mean, elbo in components}
+    # Two orders are every half's one, so the search ends there.
     draws = 2
 
     class Oracle:
@@ -1068,6 +868,7 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
             self.shift = self.mean.copy()
             self.member_squares = np.ones_like(self.mean)
             self.noise = np.ones(self.model_count)
+            self.effective = np.ones(self.model_count)
             self.elbo = np.zeros(self.model_count)
             self.mean_move = np.zeros(self.model_count)
             self.noise_gain = np.zeros(self.model_count)
@@ -1123,7 +924,7 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
 
 def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
     """The mode mixture of a group's oracle gives each model the mixture it gets alone: its own components, weights,
-    repeat and settling tests after all K orders."""
+    repeat tests and end of the search."""
     from sv_pgs.full_data_fit import _mode_mixture
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -1217,8 +1018,10 @@ def test_a_continuation_s_mode_mixture_starts_from_the_earlier_fit_s_components(
     monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
     _main, plain = mixture(None)
     assert np.all(plain.settled) and len(plain.component_means) == int(plain.counts.max())
-    # The ridge start, then all K orders for both models, from zero.
-    assert solves == [([0, 1], False)] + [([0, 1], True)] * DRAWS
+    # The ridge start, then each model's orders, from zero.
+    tried = [sum(from_zero and model in models for models, from_zero in solves) for model in range(2)]
+    assert solves == [([0, 1], False)] + [([model for model in range(2) if order < tried[model]], True) for order in range(max(tried))]
+    assert set(tried) <= {DRAWS // 4, DRAWS // 2, DRAWS}
     earlier = MixtureStart(means=plain.component_means, noises=plain.component_noises, counts=plain.counts, settled=plain.settled)
     main, continued = mixture(earlier)
     assert np.all(continued.settled) and np.all(continued.counts <= plain.counts)
@@ -1233,9 +1036,9 @@ def test_a_continuation_s_mode_mixture_starts_from_the_earlier_fit_s_components(
     _main, searched = mixture(MixtureStart(means=plain.component_means, noises=plain.component_noises, counts=plain.counts, settled=np.array([True, False])))
     # Model 0's earlier components (but its main fixed point), then model 1's search alone.
     own = int(plain.counts[0]) - 1
-    assert searched.settled[0] and len(solves) == own + 1 + DRAWS
+    assert searched.settled[0] and len(solves) == own + 1 + tried[1]
     assert all(models == [0] for models, _from_zero in solves[:own]) and all(models == [1] for models, _from_zero in solves[own:])
-    assert solves[own:] == [([1], False)] + [([1], True)] * DRAWS
+    assert solves[own:] == [([1], False)] + [([1], True)] * tried[1]
     np.testing.assert_allclose(searched.mean[:, 0], continued.mean[:, 0], rtol=1e-10, atol=1e-12)
 
 
