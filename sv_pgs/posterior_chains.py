@@ -9,19 +9,21 @@ prior's density of the effects as it was. What changes is the likelihood, a para
 
 A score's interval needs the effects together, linked ones above all, so the draws kept are whole states of the chains.
 
-Where a card holds the genotypes, the chains are there too (``card_sampler``), and only their averages, their states and the sizes of their residuals come here."""
+Where cards hold the genotypes, the chains are there too (``card_sampler``), and only their averages, their states and the sizes of their residuals come here. On several cards all run
+this file's loop side by side, each for its own people and with the same random numbers."""
 from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 import numpy as np
 
-from sv_pgs._typing import F32Array, F64Array
+from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.card_genotypes import People
-from sv_pgs.card_sampler import CardSampler, Prior
+from sv_pgs.card_sampler import CardSampler, LaidOut, Prior
+from sv_pgs.card_shares import Share
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_chains import SUMS, PieceChains, chain_bytes, chains_of
 from sv_pgs.piece_sweeps import Part
@@ -50,19 +52,19 @@ def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, se
     )
 
 
-def _on_card(main: Any, codes: Any, model: int, hyperparameters: Any, seed: int) -> tuple[CardSampler, Any]:
-    """The chains of ``model`` from where it stands in ``main``, on the card of its genotypes' ``codes``, and there its target [1, person], both in units of r = W (z - X m - C g)."""
-    main._fetch_moments()
-    cupy, prior, every, root = codes.cupy, main.prior, np.arange(CHAINS), main.root[:, model]
-    weights, residual, target = codes.on_card(np.stack([main.weights[:, model], root * main.residual[model], root * main.projected_targets[model]]))[:, None]
+def _on_card(main: Any, laid: LaidOut, share: Share, model: int, hyperparameters: Any, seed: int) -> tuple[CardSampler, Any]:
+    """The chains of ``model`` from where it stands in ``main``, on the current card, which has this ``share`` of the people, and there its target [1, person], both in units of
+    r = W (z - X m - C g)."""
+    cupy, prior, every, root, (covariates, layouts) = main.gaussian.array_module, main.prior, np.arange(CHAINS), main.root[:, model], laid.on_card[share.number]
+    weights, residual, target = share.placed(cupy, np.stack([main.weights[:, model], root * main.residual[model], root * main.projected_targets[model]]))[:, None]
     single = lambda values: cupy.asarray(values, dtype=np.float32)
     law = Prior(
         single(main.member_squares[:, [model]]), single(log_scale(prior, hyperparameters.coefficients)[:, None]), cupy.asarray(main.class_index, dtype=np.int32),
         single(np.exp(class_log_density(prior, hyperparameters.coefficients))[None]), single(np.exp(prior.log_variance_grid)[None]),
     )
-    state = People(cupy, [main.card_covariates(codes)], weights, cupy.repeat(residual, CHAINS, axis=0), 0 * every)
+    state = People(cupy, [covariates], weights, cupy.repeat(residual, CHAINS, axis=0), 0 * every, share)
     return CardSampler(
-        cupy, main.card_layouts(codes, CHAINS), state, law, cupy.repeat(single(main.mean[:, [model]]), CHAINS, axis=1), names=np.column_stack([0 * every, every]),
+        cupy, layouts, state, law, cupy.repeat(single(main.mean[:, [model]]), CHAINS, axis=1), names=np.column_stack([0 * every, every]),
         sets=every * _HALVES // CHAINS, passes=PASSES, seed=seed,
     ), target
 
@@ -116,18 +118,32 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
     """The posterior of ``model`` at ``hyperparameters`` with any overall size, from its fixed point in ``main``. ``draws`` [members, K] takes its draws. ``own``: the trait's own records where
     ``main``'s are a group's."""
     broker, prior = current_broker(), size_prior(main.prior, hyperparameters.coefficients, own)
-    if (codes := main.card_codes(main.gaussian.source)) is not None:
-        sampler, targets = _on_card(main, codes, model, hyperparameters, seed)
-        return _sampled(main, model, sampler, targets, prior, draws, seed)
+    if main.gaussian.array_module is not np:
+        main._fetch_moments()
+        laid = main.laid_out(CHAINS)
+        found = laid.shares.run(lambda share: _moved(main, model, *_on_card(main, laid, share, model, hyperparameters, seed), prior, draws, seed, keeps=share.number == 0))
+        return _posterior(main, model, found[0], draws)
     part = main._part({model: hyperparameters})
     nbytes = sampling_bytes(draws.shape[0], main.sample_count, part.grid.shape[-1])
     with broker.reserve(HOST, nbytes, "a posterior's chains") if broker is not None else nullcontext():
         moving = chains_from(main, part, CHAINS, _HALVES, PASSES, seed)
-        return _sampled(main, model, moving, [main.projected_targets[model]], prior, draws, seed)
+        return _posterior(main, model, _moved(main, model, moving, [main.projected_targets[model]], prior, draws, seed), draws)
 
 
-def _sampled(main: Any, model: int, moving: PieceChains | CardSampler, targets: Any, prior: Callable[[float], float], draws: F32Array, seed: int) -> Posterior:
-    """``targets``: the model's target as the ``moving`` chains take it."""
+class _Reads(NamedTuple):
+    """What the reads that count leave: the chains' ``averages`` [half, ``SUMS``, members], how many draws of each effect were ``above`` 0, and at every read each chain's ``noises`` and the
+    ``sizes`` of its effects."""
+
+    averages: F64Array
+    above: I64Array
+    noises: list[F64Array]
+    sizes: list[F64Array]
+
+
+def _moved(
+    main: Any, model: int, moving: PieceChains | CardSampler, targets: Any, prior: Callable[[float], float], draws: F32Array, seed: int, keeps: bool = True,
+) -> _Reads:
+    """The ``moving`` chains' reads. ``targets``: the model's target as they take it. ``draws`` takes their states where it ``keeps`` them: of cards side by side only one does."""
     random, noise, degrees = np.random.default_rng([seed, model]), np.full(CHAINS, float(main.noise[model])), float(main.residual_dimension[model])
     draw_count, noises, sizes, above = draws.shape[1], [], [], np.zeros(len(draws), dtype=np.int64)
     whole, measured = float(np.sum(np.square(main.projected_targets[model]))), main.sites[model] is None
@@ -148,10 +164,14 @@ def _sampled(main: Any, model: int, moving: PieceChains | CardSampler, targets: 
             noises.append(noise)
             sizes.append(moving.sizes.copy())
             above += moving.above()
-        if (number := keeping.get(read)) is not None:
+        if keeps and (number := keeping.get(read)) is not None:
             first = number * CHAINS
             draws[:, first : first + CHAINS] = moving.states()[: draw_count - first].T
-    averages = np.asarray(moving.averages(), dtype=np.float64)
+    return _Reads(np.asarray(moving.averages(), dtype=np.float64), above, noises, sizes)
+
+
+def _posterior(main: Any, model: int, reads: _Reads, draws: F32Array) -> Posterior:
+    averages, above, noises, sizes = reads
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
     mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
     spread, positive = variance + np.maximum(square - np.square(mean), 0.0), above / (READS * CHAINS)

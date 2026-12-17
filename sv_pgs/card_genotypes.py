@@ -59,6 +59,10 @@ class Group:
         self.dosages = any(block.dosages for block in blocks)
 
 
+PEOPLE_A_BLOCK = 5_000
+"""The fewest people for each block that moves at once: what unrelated records have in common by chance goes with records over people."""
+
+
 def far_apart(blocks: int, beside: int) -> list[range]:
     """The blocks of each group, at most ``beside``, as far from each other as they can be."""
     apart = -(-blocks // beside)

@@ -24,7 +24,7 @@ from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_sampler import CardSampler, Layout, Prior, squares
 from sv_pgs.card_shares import Share, Shares
 from sv_pgs.compute_budget import _cupy
-from sv_pgs.packed_genotypes import GROUP, PackedGenotypes
+from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.piece_sweeps import PIECE
 
 
@@ -57,12 +57,8 @@ def main() -> None:
             timed(share, records)
 
     def timed(share: Share, records: int) -> None:
-        stream, here = cupy.cuda.get_current_stream(), slice(share.people.start, share.people.stop)
-
-        def on_card(values: np.ndarray) -> object:
-            return cupy.asarray(np.pad(values[:, here], ((0, 0), (0, -len(share.people) % GROUP))), dtype=np.float32)
-
-        order, adjusting = np.arange(records) % made.codes.records, Covariates(cupy, on_card(made.covariates.T))
+        stream = cupy.cuda.get_current_stream()
+        order, adjusting = np.arange(records) % made.codes.records, Covariates(cupy, share.placed(cupy, made.covariates.T))
         packed = PackedGenotypes(cupy, Room(), made.codes, order, np.array([0, records]), share.people)
         means, scales, classes = made.means[order], made.scales[order], cupy.asarray(np.random.default_rng(3).integers(0, CLASSES, records), dtype=np.int32)
         for beside in given.beside:
@@ -81,7 +77,7 @@ def main() -> None:
 
                 row("layouts", 1, laid)
                 owner = np.repeat(np.arange(traits), given.chains)
-                state = People(cupy, [adjusting] * traits, on_card(made.weights[:traits]), on_card((np.sqrt(made.weights) * made.residuals)[owner]), owner, share)
+                state = People(cupy, [adjusting] * traits, share.placed(cupy, made.weights[:traits]), share.placed(cupy, (np.sqrt(made.weights) * made.residuals)[owner]), owner, share)
                 for layout in layouts:
                     layout.genotypes.widen(columns)
                 prior = Prior(

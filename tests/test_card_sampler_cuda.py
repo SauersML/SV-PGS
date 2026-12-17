@@ -11,7 +11,6 @@ from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_sampler import CardSampler, Layout, Prior, squares
 from sv_pgs.card_shares import CHUNK, Share, Shares, alone
 from sv_pgs.compute_budget import _try_import_cupy
-from sv_pgs.packed_genotypes import GROUP
 from sv_pgs.piece_chains import SUMS
 from tests.packed import packed_genotypes
 
@@ -65,17 +64,12 @@ def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarra
     classes in turn; a part of every variance is the chains' own size. ``more``: what else a ``Prior`` has, without the axis of the traits. With a ``share`` they are one card's."""
     codes, group, sign, means, scales, covariates, weights, residuals, rows = problem
     share = share or alone(codes.shape[1])
-    here = slice(share.people.start, share.people.stop)
-
-    def padded(values: np.ndarray) -> object:
-        return cupy.asarray(np.pad(values[:, here], ((0, 0), (0, -len(share.people) % GROUP))), dtype=np.float32)
-
     records, owner = group.size, np.repeat(np.arange(TRAITS), chains)
-    packed, adjusting, targets = packed_genotypes(cupy, codes, people=share.people), Covariates(cupy, padded(covariates)), padded(np.sqrt(weights) * residuals)
+    packed, adjusting, targets = packed_genotypes(cupy, codes, people=share.people), Covariates(cupy, share.placed(cupy, covariates)), share.placed(cupy, np.sqrt(weights) * residuals)
     layouts = [
         Layout(cupy, len(share.people), packed, means, scales, group, sign, adjusting, owner.size, first, beside, share) for first in (card_sampler.PIECE, card_sampler.PIECE // 2)
     ]
-    state = People(cupy, [adjusting] * TRAITS, padded(weights), targets[owner], owner, share)
+    state = People(cupy, [adjusting] * TRAITS, share.placed(cupy, weights), targets[owner], owner, share)
     prior = Prior(
         squares(cupy, layouts[1], state), cupy.asarray(np.tile(log_scale[:, None], TRAITS), dtype=np.float32), cupy.arange(records, dtype=np.int32) % len(density),
         cupy.asarray(np.tile(density, (TRAITS, 1, 1)), dtype=np.float32), cupy.asarray(np.tile(np.exp(grid - SIZE), (TRAITS, 1)), dtype=np.float32),

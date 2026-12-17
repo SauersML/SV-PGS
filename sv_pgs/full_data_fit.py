@@ -45,6 +45,7 @@ from sv_pgs.column_space import covariance_root
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import RANK, InverseForm, inverse_form, mean_field_curvature, strong_records
 from sv_pgs.device_plan import block_devices
+from sv_pgs.card_sampler import LaidOut
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, shared_genetic_variance, training_prevalence
 from sv_pgs.draw_laws import DrawLaw, ProductMixtureDraws, SampledDraws, seed_key
@@ -840,7 +841,7 @@ class _FullDataMeanField:
                 raise ValueError("the likelihood's binary models must be this oracle's")
         self._codes: Any = None  # the visiting order's genotypes on a card (``card_codes``) and the covariates beside them
         self._card_covariates: Any = None
-        self._card_layouts: Any = None
+        self._laid_out: LaidOut | None = None
         if metric_of is None:
             self._install_metric()
         else:
@@ -1389,11 +1390,13 @@ class _FullDataMeanField:
             self._card_covariates = codes.covariates(self.gaussian.covariates)
         return self._card_covariates
 
-    def card_layouts(self, codes: Any, columns: int) -> Any:
-        """The members' pieces for the samplers of all models on the card of ``codes``, each of so many ``columns``."""
-        if self._card_layouts is None:
-            self._card_layouts = codes.layouts(self.gaussian.source, self.card_covariates(codes), columns)
-        return self._card_layouts
+    def laid_out(self, columns: int) -> LaidOut:
+        """The members' pieces for the samplers of all models on the cards of the genotypes, each of so many ``columns``."""
+        if self._laid_out is None:
+            self._laid_out = LaidOut(
+                self.gaussian.array_module, self.gaussian.source.held_records(), self.ties.group, self.sign, np.asarray(to_host(self.gaussian.covariates), dtype=np.float64), columns,
+            )
+        return self._laid_out
 
     def card_part(self, codes: Any, requests: dict[int, MixtureHyperparameters]) -> Any:
         """The models of ``requests`` as they stand on the host, for their first sweep there."""

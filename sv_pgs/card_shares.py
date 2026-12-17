@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypeVar
 
 from sv_pgs.compute_budget import _cupy_device_context
+from sv_pgs.packed_genotypes import GROUP
 
 CHUNK = 8_192
 """The people whose terms a sum over people takes together, as in ``cuda/genotypes.cu``."""
@@ -34,6 +35,13 @@ class Share:
         self.number, self.count, self.swap = number, len(borders) - 1, swap
         self.people, self.everybody = range(*borders[number : number + 2]), borders[-1]
         self.chunks = [slice(start // CHUNK, -(-stop // CHUNK)) for start, stop in zip(borders[:-1], borders[1:])]
+
+    def placed(self, cupy: Any, values: Any) -> Any:
+        """This card's people of ``values`` [.][person] there in float32, in whole groups of ``GROUP`` people, 0 past the last."""
+        here = values[:, self.people.start : self.people.stop]
+        placed = cupy.zeros((len(here), -(-len(self.people) // GROUP) * GROUP), dtype=cupy.float32)
+        placed[:, : len(self.people)] = cupy.asarray(here)
+        return placed
 
     def total(self, values: Any, adding: Callable[[Any, Any], Any] = operator.add) -> Any:
         """The sum of all cards' ``values``, or what else ``adding`` makes of two, the same bits on each."""

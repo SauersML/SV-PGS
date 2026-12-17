@@ -518,3 +518,16 @@ class SharedCodes:
     def places(self, records: NDArray[np.int64], out: Places, people: range) -> None:
         """``records`` as a card takes them for these ``people``, into ``out``, where ``first`` stands already, by their ``fractions_among`` them."""
         launch(_places, self.arrays, records, people.start, people.stop, out)
+
+
+class HeldRecords(NamedTuple):
+    """A source's records in their order: number i is number ``places`` [i] of the host's ``codes``, with ``means`` [i] and ``scales`` [i] on the host, and no packed piece crosses
+    one of the ``borders``. ``devices`` are the source's cards. Of a single one ``packed`` are these records there, for all people (``packed_genotypes``), else None."""
+
+    codes: SharedCodes
+    places: NDArray[np.int64]
+    borders: NDArray[np.int64]
+    means: NDArray[np.float64]
+    scales: NDArray[np.float64]
+    devices: tuple[int, ...]
+    packed: Any

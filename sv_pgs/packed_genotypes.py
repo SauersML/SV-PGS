@@ -70,7 +70,8 @@ class PackedGenotypes:
         spans, groups = list(zip(self.starts[:-1].tolist(), self.starts[1:].tolist())), -(-len(self._people) // GROUP)
         self._pieces = [_piece(start, stop, groups, int(self._between[start:stop].sum())) for start, stop in spans]
         self.nbytes = sum(piece.size for piece in self._pieces)
-        self._pool = device_pool(int(cupy.cuda.runtime.getDevice()))
+        self.device = int(cupy.cuda.runtime.getDevice())
+        self._pool = device_pool(self.device)
         # Two pieces can be on their way at once: a place each in the host's page-locked memory and, where they can't stay, on the card.
         self._staged: list[NDArray[np.uint8]] = []
         self._berths: list[Any] = [None, None]

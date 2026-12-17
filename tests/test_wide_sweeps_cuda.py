@@ -31,7 +31,7 @@ pytestmark = pytest.mark.cuda
 @pytest.mark.parametrize("beside", (1, 3))
 def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(full_data_fit, "PanelSweeps", None)  # nothing goes in panels on the card
-    monkeypatch.setattr(wide_sweeps, "_PEOPLE_A_BLOCK", TRAINING // beside)
+    monkeypatch.setattr(wide_sweeps, "PEOPLE_A_BLOCK", TRAINING // beside)
     budget = _cuda_budget(1)
     with memory_scope(budget):
         oracle_of, starts = _store_oracles(tmp_path, budget)

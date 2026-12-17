@@ -40,6 +40,7 @@ from sv_pgs.memory_broker import HOST, begin, current_broker
 from sv_pgs.own_process import OwnProcess
 from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
+from sv_pgs.shared_codes import HeldRecords
 
 
 class _Stopped(BaseException):
@@ -300,6 +301,9 @@ class _Seat(DualTileSource):
 
     def kept(self) -> dict[Any, Any]:
         return self.meeting.source.kept()
+
+    def held_records(self) -> HeldRecords:
+        return self.meeting.source.held_records()
 
     def together(self, work: Work, request: Any) -> Any:
         return self.meeting.ask(self.seat, work, request)

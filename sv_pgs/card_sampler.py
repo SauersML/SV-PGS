@@ -14,16 +14,25 @@ from typing import Any
 
 import numpy as np
 
-from sv_pgs.card_genotypes import CardGenotypes, Covariates, People, far_apart
-from sv_pgs.card_shares import CHUNK, Share, alone
+from sv_pgs.card_genotypes import PEOPLE_A_BLOCK, CardGenotypes, Covariates, People, far_apart
+from sv_pgs.card_shares import CHUNK, Share, Shares, alone
 from sv_pgs.card_sweep import correlate
 from sv_pgs.cuda import kernel
-from sv_pgs.memory_broker import to_host
+from sv_pgs.memory_broker import current_broker, device_pool, to_host
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.piece_chains import LINKED, SUMS
 from sv_pgs.piece_sweeps import _UNIT, PIECE
+from sv_pgs.shared_codes import HeldRecords
 
 _THREADS = 256
+_ADDED = 0.003
+"""The most that drawing pieces at once may add to the variance of people's scores, as a share of it."""
+
+
+def drawn_at_once(members: int, people: int) -> int:
+    """How many pieces are drawn at once. What two of them have in common by chance is not foreseen, so each beside the first adds up to one piece's share of all to the variance of
+    people's scores."""
+    return min(max(1, people // PEOPLE_A_BLOCK), 1 + int(_ADDED * members / PIECE))
 
 
 class Layout:
@@ -70,6 +79,25 @@ class Layout:
             _take_covariates_out(cupy, here, tables, found[:, 0], regressions[:, 0], alike.grams[0])
         self.members = [cupy.asarray(numbers, dtype=np.int32) for numbers in self.numbers]
         self.partners = [_partners(cupy, here, tables) for here, tables in zip(starts, self.correlations, strict=True)]
+
+
+class LaidOut:
+    """A fit's members in pieces for samplers of so many ``columns``, on every card of its source: ``on_card`` has for each of ``shares.cards`` its ``covariates``, given as
+    [person][covariate], and two layouts, the second one's borders in the middle of the first one's pieces. ``group`` and ``sign`` are as in ``Layout``."""
+
+    def __init__(self, cupy: Any, held: HeldRecords, group: np.ndarray, sign: np.ndarray, covariates: np.ndarray, columns: int) -> None:
+        self.shares, broker, beside = Shares(cupy, held.devices, held.codes.people), current_broker(), drawn_at_once(group.size, held.codes.people)
+
+        def lay(share: Share) -> tuple[Covariates, list[Layout]]:
+            packed = held.packed
+            if packed is None:
+                # What the source has on this card, some records for all people, is there again when it is asked for.
+                broker.evict_idle(device_pool(int(cupy.cuda.runtime.getDevice())))
+                packed = PackedGenotypes(cupy, broker, held.codes, held.places, held.borders, share.people)
+            own = Covariates(cupy, share.placed(cupy, covariates.T))
+            return own, [Layout(cupy, len(share.people), packed, held.means, held.scales, group, sign, own, columns, first, beside, share) for first in (PIECE, PIECE // 2)]
+
+        self.on_card = self.shares.run(lay)
 
 
 def _take_covariates_out(cupy: Any, starts: Sequence[int], tables: Any, squares: Any, regressions: Any, gram: np.ndarray) -> None:

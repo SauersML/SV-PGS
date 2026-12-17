@@ -44,6 +44,7 @@ from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
 from sv_pgs.column_space import column_space
 from sv_pgs.memory_broker import HOST, current_broker, to_host
+from sv_pgs.shared_codes import HeldRecords
 from sv_pgs.shared_covariates import Adjusted
 
 _SAMPLE_ARRAYS = ("training", "targets", "sample weights")
@@ -133,6 +134,10 @@ class DualTileSource(Protocol):
     def kept(self) -> dict[Any, Any]:
         """What its readers keep for as long as it lives, whichever fit they read for."""
         return vars(self).setdefault("_kept", {})
+
+    def held_records(self) -> HeldRecords:
+        """The genotypes behind the blocks, for work that has a place of its own for them on the cards."""
+        ...
 
     def apart(self) -> contextlib.AbstractContextManager[None]:
         """Within it a fit may work for long between two reads, and fits beside it don't wait for it (``side_by_side``). Here nobody waits."""
@@ -258,6 +263,9 @@ class StreamedDualSource(DualTileSource):
         for block_index, tile in self.source.iter_tiles():
             start, stop = self.block_bounds[block_index]
             yield start, stop, tile
+
+    def held_records(self) -> HeldRecords:
+        return self.source.held_records()
 
 
 def covariate_whitener(array_module: Any, weighted_covariates: Any) -> Any:
