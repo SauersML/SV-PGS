@@ -420,6 +420,24 @@ def test_each_model_keeps_the_start_whose_search_ended_with_more_evidence(tmp_pa
     assert not first.restored.any()
 
 
+def test_a_certificate_without_effects_leaves_the_other_start_open(tmp_path: Path) -> None:
+    """Both searches met their criterion, the first at hardly any variance. The evidence is flat there, so its criterion says nothing about
+    priors with effects: the other start's end is taken where it stands higher. One that has effects is kept."""
+    from sv_pgs.full_data_fit import _ended_fits, _FullDataMeanField
+    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
+
+    oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
+    lattice, tolerance = prior.log_variance_grid, 0.5 / DRAWS
+    nothing = log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0]))
+    first, second = oracle_of([0, 1]), oracle_of([0, 1])
+    assert all(point is not None for point in first([starts[0], nothing])) and all(point is not None for point in second([nothing, starts[1]]))
+    assert isinstance(first, _FullDataMeanField)
+    own, other = ([replace(fit, certified=True) for fit in _ended_fits(oracle, tolerance)] for oracle in (first, second))
+    assert [first.leaves_open(model, fit, tolerance) for model, fit in enumerate(own)] == [False, True]
+    kept, taken = first.take_better(second, own, other, tolerance)
+    assert taken.tolist() == [False, True] and kept[0] is own[0] and kept[1] is other[1]
+
+
 @pytest.mark.parametrize(("ended", "taken"), [(np.inf, False), (20.0, False), (0.0, True)], ids=["ended without it", "ended stiffer", "ended as free"])
 def test_a_freer_prior_s_higher_elbo_takes_no_model_from_where_its_search_ended(tmp_path: Path, ended: float, taken: bool) -> None:
     """The search tried a rougher density at weights of 1, where the ELBO is five nats higher. That says it is the better place only
