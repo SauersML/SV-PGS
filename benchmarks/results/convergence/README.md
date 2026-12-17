@@ -1,10 +1,11 @@
 # Does the search of the learned prior settle, and on something?
 
-**Answer.** Often not: with 5,000 people and 10,000 records, 35 of 65 fits of the full learned prior to traits with a signal
-converged, and 14 ended at "no effect", 9 of them although one Gaussian prior with an exact posterior finds a signal in the
-same data. Those nine and one more like them, fitted again at a later commit, all fail the same way.
+**Answer.** Mostly, but not reliably: with 10,000 people and 10,000 records, 19 of 24 fits of the full learned prior to fresh traits
+with a signal converged, 3 ended at "no effect" (1 of them converged), 1 was cut off after 1.5 hours, and none gave a score ten times too large (commit
+`bf1e0094`). Two of those three are traits in which one Gaussian prior with an exact posterior finds a signal. The search has changed
+since, and learning one variance first, taken alone, made it worse: 10 of the 24 converged.
 
-With 10,000, 30,000 and 99,999 people the fits are not here yet. `predicted.tsv` says what was expected of them.
+With 30,000 and 99,999 people the fits are not here yet. `predicted.tsv` says what was expected of them.
 
 ## What is compared
 
@@ -12,10 +13,31 @@ With 10,000, 30,000 and 99,999 people the fits are not here yet. `predicted.tsv`
   The table of counts is `summary.tsv`.
 - **The ten hard cases** (commit `d8ded4db`): do the failures still happen? They were chosen because they had failed at
   `66a2022b`, so they say whether it still happens, not how often.
-- **Fresh traits** (still to come): 24 with a signal and 3 without, none looked at before, the same at every number of people.
+- **Fresh traits, 10,000 people** (commits `bf1e0094` and `506a8515`): 24 with a signal and 3 without, none looked at before, the same at
+  every number of people. They say how often.
 
 "Converged" means that every stage of the search ended with a certificate. "Found nothing" means that the score is at least ten
 times too small (the absolute slope of the true genetic value on it is above 10), or that it is missing.
+
+## The fresh traits
+
+At `bf1e0094` the search starts at a broad density. At `506a8515` it learns one variance first and goes on from there, which was meant to
+keep a weak signal from being lost.
+
+| 24 traits with a signal | `bf1e0094` | `506a8515`, one variance first |
+|---|---|---|
+| Converged | 19 | 10 |
+| Ended at no effect | 3 | 2 |
+| of them, the exact fit finds a signal | 2 | 1 |
+| Cut off after 1.5 hours | 1 | 0 |
+| Mean lead in r2 over the exact fit of one Gaussian | 0.171 (standard error 0.040), 23 traits | 0.130 (0.037) |
+
+- **The first stage alone does harm.** 11 fits that had converged no longer did, and 2 others now do. In the 23 traits with both fits r2 is
+  0.034 lower (standard error 0.018), and in 11 of them the bound on the evidence is lower too, by up to 35 nats. The largest loss is wrong, 0.05,
+  seed 6: r2 falls from 0.711 to 0.337. The likely reason: one variance is an edge of the full prior, and the search often can't take its first step away from it.
+- A later commit gives such fits a second start of their own. Its fits are not here yet.
+- **How it compares with the prediction.** Expected were 14 converged fits (8 to 19) and 5 (1 to 9) at no effect against the exact fit.
+- Without a signal all three fits end at no effect, as they should, and one of them converged.
 
 ## The ten
 
@@ -46,7 +68,7 @@ In traits without any signal the full prior ends at no effect in all 8 fits, as 
 
 ## What it does not show
 
-- `66a2022b` is an older engine. How often the present one fails is what the fresh traits are for.
+- None of these commits is the present engine. Main has since gained a second start and a repair of a rounding error in the curvature.
 - The full prior was not fitted to 10 of the 94 traits that `oracle` was fitted to. 5 of the 10 are quantitative and have a signal.
 - The yes/no traits (`binary_5`, `binary_20`) were fitted with a bound that has been replaced since. No exact fit stands beside them.
 - The Python version and the processor of the older fits are not known.
