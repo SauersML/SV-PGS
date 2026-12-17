@@ -105,7 +105,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('product_statistics.py', 'BLOCK_RECORDS'): ('derived', frozenset({8192}), 'the records of a block: the fastest of the widths timed (512 to 8,192, 100,000 people); the fit sweeps by blocks, whose order moves its last digits alone'),
     ('product_statistics.py', 'PROBES'): ('derived', frozenset({32}), 'random columns of the estimate of ||G e_j||^2: relative standard error of their sum at most sqrt(2 / 32), and it moves the start of the empirical Bayes alone'),
     ('thin_factors.py', '_TOGETHER'): ('derived', frozenset({8}), 'columns of a BLAS call, whole fours as in the products of the codes and few enough for the records of a block; it changes the time and the last digits alone'),
-    ('host_kernels.py', '_FOUR'): ('definitional', frozenset({4}), 'variants that _add4 names; it orders the terms of a sum and changes nothing else'),
     ('code_products.py', 'DIGIT_BITS'): ('derived', frozenset({7}), 'the widest balanced digit that fits int8 with room for the sign'),
     ('code_products.py', 'OPERAND_DIGITS'): ('derived', frozenset({8}), '7 x 8 - 2 >= 53 fp64 mantissa bits (math-epeb)'),
     ('code_products.py', 'INT32_EXACT_DIGIT_ROWS'): ('definitional', frozenset({31}), 'int32 range 2^31 - 1'),
