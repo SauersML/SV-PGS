@@ -5,10 +5,10 @@ from pathlib import Path
 
 import numpy as np
 
+from all_of_us.gatksv_source import MISSING_QUALITY, GatksvSource
+from all_of_us.sample_crosswalk import SampleCrosswalk, source_columns_for_store_samples
 from sv_pgs.config import VariantClass
-from sv_pgs.gatksv_source import MISSING_QUALITY, GatksvSource
 from sv_pgs.dosage_store import HalfSamples
-from sv_pgs.sample_crosswalk import SampleCrosswalk, source_columns_for_store_samples
 
 _HEADER_START = (
     "##fileformat=VCFv4.2\n"
