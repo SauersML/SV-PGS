@@ -13,17 +13,20 @@ A thread beside the fit reads twice a second what NumPy has allocated (``tracema
 the most so far in a stage it notes every array by the line of the package that made it. The stages are ``stage0``, ``directions``, ``prior`` (the
 search for the prior), ``modes`` (the mode search) and ``law`` (the law that is scored), and ``before`` is every other moment; traits side by side can be in several. ``OUT/held.tsv`` has a row for
 each such line at a stage's highest moment, ``OUT/fits.tsv`` one for each stage of each fit: ``live`` is NumPy's highest sum, ``resident`` the process's, which
-also holds what was freed between other arrays, and ``counted`` what the fit's own ledger knew of at that moment.
+also holds what was freed between other arrays, and ``counted`` what the fit's own ledger knew of at that moment. Of several traits on
+processors each has a process for its search (``own_process``): ``resident`` is all of them together, ``live`` and ``counted`` the fit's own.
 
-``--plain`` leaves NumPy's allocations alone, whose notes take memory themselves: then only ``resident`` and ``counted`` are filled in, twenty times a second,
+``--plain`` leaves NumPy's allocations alone, whose notes take memory themselves: then only ``resident`` and ``counted`` are filled in, five times a second,
 and they are those of an ordinary fit.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import linecache
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -37,12 +40,42 @@ from typing import Any
 
 import numpy as np
 
-from sv_pgs.progress import process_bytes
-
 SMALLEST = 1 << 16
 """Bytes: an array below this is counted with the rest."""
 FRAMES = 12
 GB = 1e9
+
+
+def held_bytes() -> int:
+    """What the fit holds now with the processes of its searches: each one's own pages, and what several of them map (``shared_arrays``) once."""
+    own, shared, processes = 0, dict[int, int](), ["self"]
+    for thread in os.listdir("/proc/self/task"):
+        with contextlib.suppress(OSError):  # it has just ended
+            processes += Path(f"/proc/self/task/{thread}/children").read_text().split()
+    for process in processes:
+        with contextlib.suppress(OSError):
+            own += 1024 * sum(map(int, re.findall(r"RssAnon:\s+(\d+)", Path(f"/proc/{process}/status").read_text())))
+            for file in os.scandir(f"/proc/{process}/fd"):
+                with contextlib.suppress(OSError):
+                    if os.readlink(file.path).startswith("/memfd:"):
+                        state = os.stat(file.path)
+                        shared[state.st_ino] = 512 * state.st_blocks
+    return own + sum(shared.values())
+
+
+def limit(plans: int) -> None:
+    """A plan has so many passes in this process."""
+    from benchmarks.engine_modules import ENGINE
+
+    for module in ENGINE:
+        if hasattr(module, "PLAN_PASSES"):
+            module.PLAN_PASSES = plans
+
+
+def limited(plans: int, work: Callable[..., Any], *arguments: Any) -> Any:
+    """``work(*arguments)`` where a plan has so many passes, in the process that calls this."""
+    limit(plans)
+    return work(*arguments)
 
 
 @dataclass
@@ -65,7 +98,7 @@ class Watch(threading.Thread):
         self.stages: dict[str, Highest] = defaultdict(Highest)
         self.active: Counter[str] = Counter()
         self.failed: list[str] | None = None
-        self.begins, self.began, self.last, self.ended = process_bytes(), time.monotonic(), 0.0, threading.Event()
+        self.begins, self.began, self.last, self.ended = held_bytes(), time.monotonic(), 0.0, threading.Event()
 
     def within(self, stage: str, work: Callable[..., Any]) -> Callable[..., Any]:
         """``work``, known as ``stage`` while it runs."""
@@ -80,13 +113,13 @@ class Watch(threading.Thread):
         return run
 
     def run(self) -> None:
-        while not self.ended.wait(0.5 if tracemalloc.is_tracing() else 0.05):
+        while not self.ended.wait(0.5 if tracemalloc.is_tracing() else 0.2):
             self.look()
         self.write()
 
     def look(self) -> None:
         if not tracemalloc.is_tracing():
-            highest, now = self.stage(), process_bytes()
+            highest, now = self.stage(), held_bytes()
             if now > highest.resident:
                 highest.resident, highest.leases = now, self.ledger()
             if time.monotonic() - self.last > 10.0:
@@ -96,7 +129,7 @@ class Watch(threading.Thread):
         now, peak = tracemalloc.get_traced_memory()
         tracemalloc.reset_peak()
         highest = self.stage()
-        highest.missed, highest.resident = max(highest.missed, peak), max(highest.resident, process_bytes())
+        highest.missed, highest.resident = max(highest.missed, peak), max(highest.resident, held_bytes())
         # A note takes seconds: only where it says something new.
         if now > 1.03 * highest.live and time.monotonic() - self.last > 10.0:
             highest.live, highest.arrays, highest.leases = now, self.owners(), self.ledger()
@@ -132,19 +165,21 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen."""
     if not plain:
         tracemalloc.start(FRAMES)
-    from benchmarks.engine_modules import ENGINE
+    from benchmarks import held_memory
     from sv_pgs import full_data_fit, memory_broker, stage2_wiring
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.fit_model import FitRequest, fit
+    from sv_pgs.own_process import OwnProcess
 
     if sweeps:
         full_data_fit.EB_PASSES = sweeps
     if plans:
-        for module in ENGINE:
-            if hasattr(module, "PLAN_PASSES"):
-                module.PLAN_PASSES = plans
+        limit(plans)
+        call = OwnProcess.call
+        # By its module's name: the process of a search doesn't know this file as ``__main__``.
+        OwnProcess.call = lambda process, work, *arguments: call(process, held_memory.limited, plans, work, *arguments)
     watch = Watch(Path(memory_broker.__file__).parent, out / "found.json")
     stage2_wiring._stage0 = watch.within("stage0", stage2_wiring._stage0)
     stage2_wiring.fit_empirical_bayes = watch.within("prior", stage2_wiring.fit_empirical_bayes)
