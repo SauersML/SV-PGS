@@ -1,7 +1,6 @@
 """The curvature from T'R^-1 T (``band_solve``) against dense algebra, for both kinds of trait, and against differences of the
 evidence's gradient with the fixed point re-solved."""
 
-import contextlib
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,8 +10,9 @@ import pytest
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.full_data_fit import _FullDataMeanField, fitted_directions, moment_starts
+from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.scale_mixture_ep import (
-    CavityCurvature, FixedPoint, MixtureHyperparameters, NoResponse, ScaleMixturePrior, _data_objective, curvature_correction, initial_hyperparameters,
+    CavityCurvature, FixedPoint, MixtureHyperparameters, ScaleMixturePrior, _data_objective, curvature_correction, initial_hyperparameters,
 )
 from tests.stores import DRAWS, TRAINING
 from tests.test_binary_streamed import _problem
@@ -157,11 +157,7 @@ def test_the_form_holds_the_independent_directions_alone(residual_dimension: flo
     third, fourth = 0.1 * third, 3.0 * variance**2
     design = generator.standard_normal((60, variants)) / 10.0
     inverse = np.linalg.inv(np.diag(1.0 / variance - omega) + design.T @ design)
-    widths, held = [], []
-
-    def turn(nbytes):
-        held.append(nbytes)
-        return contextlib.nullcontext()
+    widths = []
 
     def moves(combinations):
         for start in range(0, variants, 7):
@@ -172,7 +168,7 @@ def test_the_form_holds_the_independent_directions_alone(residual_dimension: flo
         widths.append(columns.shape[1])
         return columns.T @ inverse @ columns, 1e-9
 
-    part, error = mean_field_curvature(moves, 12, omega, (mean, variance, shift, third, fourth), residual_dimension, form, turn)
+    part, error = mean_field_curvature(moves, 12, omega, (mean, variance, shift, third, fourth), residual_dimension, form)
     scaled = means / variance[:, None]
     expected = means.T @ scaled - scaled.T @ inverse @ scaled
     if residual_dimension is not None:
@@ -181,7 +177,6 @@ def test_the_form_holds_the_independent_directions_alone(residual_dimension: flo
         rest = np.sum(omega**2 * (fourth - variance**2 - third**2 / variance))
         expected -= 2.0 * np.outer(slope, slope) / (residual_dimension - 2.0 * noise @ inverse @ noise - 0.5 * rest)
     assert widths == [3 + (residual_dimension is not None)] and error == 1e-9
-    assert held == [2 * variants * widths[0] * np.dtype(np.float64).itemsize]  # they and their sums over tied variants
     np.testing.assert_allclose(part, expected, rtol=0.0, atol=1e-10 * np.max(np.abs(expected)))
 
 
@@ -248,9 +243,9 @@ def test_a_quantitative_model_s_curvature_is_the_dense_one(tmp_path: Path, relea
     np.testing.assert_allclose(found, expected, atol=1e-6 * np.linalg.norm(expected))
 
 
-def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The solve keeps its blocks, more with every step, so a hard trial can outgrow the host. That ends the trial and not the fit;
-    the first points, with nothing to fall back to, raise."""
+def test_a_curvature_without_room_ends_the_fit_and_refuses_no_trial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The solve keeps its blocks, more with every step, so a hard trial can outgrow the host. A trial refused for that would let the free memory choose
+    between two results."""
     oracle, starts, _statistics, prior = _two_trait_oracle(tmp_path)
     thin = oracle([0])
 
@@ -258,11 +253,11 @@ def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypa
         raise MemoryError("the band solve's blocks needs 90.000 GB")
 
     monkeypatch.setattr(thin, "_inverse_form", full)
-    for refusal, message in ((MemoryError, "90.000 GB"), (NoResponse, "no room")):
+    for _trial in range(2):
         (point,) = thin([starts[0]])
-        with pytest.raises(refusal, match=message):
+        with pytest.raises(TooLittleMemory, match="90.000 GB.*What would fit"):
             _curvature(prior, starts[0], point, point.curvature)
-    assert len(thin.refusals) == 1
+    assert not thin.refusals
 
 
 def test_a_binary_model_s_curvature_is_the_dense_one(tmp_path: Path) -> None:

@@ -210,8 +210,9 @@ def _usable_host_bytes() -> int:
     return min(limits)
 
 
-LIBRARIES_BYTES = 50_000_000
-"""What cuBLAS and cuSOLVER keep on a card for each thread that calls them, for as long as it lives: 46 to 50 MB on an A100 (CuPy 13.6, driver 580)."""
+LIBRARIES_BYTES = 215_000_000
+"""What cuBLAS and cuSOLVER are taken to keep on a card for each thread that calls them, for as long as it lives. Three fits side by side on an H100 had 645 MB
+or more outside CuPy's pool. A product and a factorization in float64 alone took 46 to 50 MB a thread on an A100 (CuPy 13.6, driver 580)."""
 
 
 def _initialize_device_libraries(cupy: Any) -> None:

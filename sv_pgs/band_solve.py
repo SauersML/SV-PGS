@@ -12,8 +12,7 @@ place, which is positive definite.
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager, nullcontext
-from typing import Any, Callable, NamedTuple, Sequence
+from typing import Callable, NamedTuple, Sequence
 
 import numpy as np
 from scipy.linalg import solve_triangular
@@ -166,7 +165,7 @@ RANK = 150
 
 def mean_field_curvature(
     moves: CavityMoves, count: int, omega: F64Array, moments: tuple[F64Array, F64Array, F64Array, F64Array, F64Array],
-    residual_dimension: float | None, inverse_form: Callable[[F64Array], tuple[F64Array, float]], turn: Callable[[int], AbstractContextManager[Any]] = nullcontext,
+    residual_dimension: float | None, inverse_form: Callable[[F64Array], tuple[F64Array, float]],
 ) -> tuple[F64Array, float]:
     """The cavities' part of B at a mean-field fixed point, and its solve's relative error: B is the fixed-cavity curvature plus this k x k matrix.
 
@@ -180,8 +179,7 @@ def mean_field_curvature(
     T -> T'R^-1 T and its error. A variant with no variance does not respond.
 
     Of many coefficients few move the variants independently (``RANK``). Y'U tells which, to
-    float64, and U is held on those alone; over all variants it is the largest array of a fit. It and its sums over tied variants, which
-    ``inverse_form`` makes, are held within ``turn`` of their bytes (``dual_solve.DualTileSource.turn``)."""
+    float64, and U is held on those alone; over all variants it is the largest array of a fit."""
     mean, variance, shift, third, fourth = moments
     live = variance > 0.0
     inverse = np.where(live, 1.0 / np.where(live, variance, 1.0), 0.0)
@@ -193,15 +191,12 @@ def mean_field_curvature(
     lengths, axes = np.linalg.eigh(0.5 * (own + own.T))
     axes = axes[:, lengths > _EPSILON * count * np.max(lengths, initial=0.0)]
     rank = axes.shape[1]
-    shape = mean.shape[0], rank + (residual_dimension is not None)
-    with turn(2 * shape[0] * shape[1] * mean.itemsize):
-        columns = np.empty(shape)
-        for rows, means, _variances in moves(axes):
-            columns[rows, :rank] = inverse[rows, None] * means
-        if residual_dimension is not None:
-            columns[:, rank] = np.where(live, shift - omega * mean - 0.5 * skewed, 0.0)
-        form, error = inverse_form(columns)
-        del columns
+    columns = np.empty((mean.shape[0], rank + (residual_dimension is not None)))
+    for rows, means, _variances in moves(axes):
+        columns[rows, :rank] = inverse[rows, None] * means
+    if residual_dimension is not None:
+        columns[:, rank] = np.where(live, shift - omega * mean - 0.5 * skewed, 0.0)
+    form, error = inverse_form(columns)
     part = own - axes @ form[:rank, :rank] @ axes.T
     if residual_dimension is None:
         return part, error

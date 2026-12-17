@@ -35,8 +35,9 @@ import time
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.column_space import column_space, covariance_root
 from sv_pgs.config import TraitType
-from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
+from sv_pgs.band_solve import RANK, ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.card_solves import Precision
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
@@ -45,7 +46,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import row_sums
-from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, piece_rows, to_host
+from sv_pgs.memory_broker import HOST, Lease, TooLittleMemory, current_broker, device_pool, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, part, timing
 from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, swept_bytes
@@ -73,12 +74,17 @@ from sv_pgs.scale_mixture_ep import (
     derived_lattice,
     fit_hyperparameters,
     fit_place,
+    fit_slope,
     initial_hyperparameters,
     embed_hyperparameters,
+    scale_mixture_prior,
+    AnnotationGroup,
+    FREQUENCY_SLOPE,
     without_annotations,
     log_scale,
     moment_start,
     noise_gain,
+    tilted_moments,
 )
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -507,6 +513,12 @@ def fit_bytes(members: int, samples: int, covariates: int, components: int) -> i
     return swept_bytes(members, samples) + _FLOAT_BYTES * (per_member * members + per_sample * samples)
 
 
+def turn_bytes(members: int, nodes: int, columns: int) -> int:
+    """The host's bytes that a curvature on a card holds in its turn: the derivatives of each record's mean and variance at the ``nodes`` of its lattice, and the
+    ``columns`` of its solve with their sums over tied records."""
+    return 2 * _FLOAT_BYTES * members * (nodes + columns)
+
+
 _METRICS = ("the main fixed point's oracle", "a mode's", "the accepted fixed point's", "the trial's")
 
 
@@ -639,6 +651,9 @@ def _begun_in_pieces(source: Any, asked: list[tuple["_FullDataMeanField", dict[i
     held[0].sweeps.begin(np.concatenate([oracle.noise[sorted(requests)] for oracle, requests in asked]))
     return held
 
+
+_SOLVING_BLOCKS = ("the right side", "by groups", "the image", "the remainder", "orthogonal to the blocks", "of length one", "solved", "solved at length one")
+"""What a curvature's solve holds at once in blocks of its columns, beside those it keeps (``band_solve.inverse_form``)."""
 
 _ORDER_STATES = ("where it began", "where it ended")
 
@@ -1073,6 +1088,10 @@ class _FullDataMeanField:
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
     @part("curvature")
+    def _reserved(self, nbytes: int, purpose: str) -> contextlib.AbstractContextManager[Any]:
+        """``nbytes`` of the host asked for while the context lasts."""
+        return contextlib.nullcontext() if self._broker is None else self._broker.reserve(HOST, nbytes, purpose)
+
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> tuple[F64Array, float]:
         """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
         their groups' sums, and the groups' form over the samples."""
@@ -1103,6 +1122,8 @@ class _FullDataMeanField:
         factored = time.perf_counter()
         leases: list[Lease] = []
         weight, spent = xp.asarray(root[:, model])[:, None], [0.0, 0.0]
+        if self._broker is not None:
+            leases.append(self._broker.reserve(HOST, len(_SOLVING_BLOCKS) * grouped.nbytes, "the curvature solve's working blocks"))
 
         def timed(entry: int, work: Callable[[F64Array], F64Array]) -> Callable[[F64Array], F64Array]:
             def call(values: F64Array) -> F64Array:
@@ -1701,20 +1722,20 @@ class _FullDataMeanField:
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
                 # On the host its solve keeps two dense blocks for every product, in all more than anything else in the fit. A card solves many fits'
-                # together, and only their columns wait in the host's memory.
-                source = self.gaussian.source
-                together = self.card_codes(source) is not None
-                with contextlib.nullcontext() if together else source.turn():
+                # together, and what they wait with is in the host's memory. The derivatives stay until its end.
+                source, members, nodes = self.gaussian.source, self.prior.variant_count, self.prior.grid_size
+                alone = self.card_codes(source) is None
+                held = turn_bytes(members, nodes, 0 if alone else min(count, RANK + self.prior.scale_size) + 1)
+                with source.turn(0 if alone else held), self._reserved(held, "the derivatives of the records' laws") if alone else contextlib.nullcontext():
                     answer = mean_field_curvature(
                         moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
                         lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
-                        source.turn if together else contextlib.nullcontext,
                     )
-            except (np.linalg.LinAlgError, MemoryError) as error:
-                # What has no room is a trial refused, but for the first points, which have nothing to fall back to.
-                if isinstance(error, MemoryError) and self.refreshes == 1:
-                    raise
-                raise self._unanswered(state, model, f"the curvature has no {'room' if isinstance(error, MemoryError) else 'solution'} at q's sites: {error}") from error
+            except MemoryError as error:
+                # The memory that is free never chooses between two results, so this refuses no trial.
+                raise TooLittleMemory(f"{error}. What would fit: fewer traits in one run, or a machine with more memory; finished traits are kept") from error
+            except np.linalg.LinAlgError as error:
+                raise self._unanswered(state, model, f"the curvature has no solution at q's sites: {error}") from error
             self._responds(model, state.version)
             return answer
 
@@ -1730,9 +1751,29 @@ class _FullDataMeanField:
             self._restore_state(state, model)
             self._held[model] = (hyperparameters, state, point)
 
+        held_value = float(self.elbo[model]) - offset
+
+        def rise(other: MixtureHyperparameters) -> float:
+            """How far E is expected to stand at ``other`` above this fixed point, its noise and a binary model's sites held: one product, no solve.
+
+            With the cavities held every effect moves alone, its mean by D_j, and sum_j log Z_j by F. The data see the moves together: with O the part
+            of Xp'Xp / sigma^2 off its diagonal and o = D'OD, E at the moved laws stands F - o / 2 higher. Where o > 0 the effects give way: of
+            quadratics of precision 1 / v_j the best share of the moves loses o a / 2 (a + o), a = sum_j D_j^2 / v_j."""
+            with np.errstate(over="ignore", invalid="ignore"):
+                moved = tilted_moments(self.prior, other, cavity, self.working_bytes)
+                move = moved.mean - state.mean
+                image = self._image(move[:, None], model, metric)
+                self.gaussian.count.note(1, "expected-rise")
+                self.passes += 1
+                self.model_passes[model] += 1
+                together = float(np.sum(np.square(image))) / noise - float(omega @ np.square(move))
+                alone = float(np.sum(np.divide(np.square(move), moved.variance, out=np.zeros_like(move), where=moved.variance > 0.0)))
+                gives = alone / (alone + together) if together > 0.0 else 1.0
+                return float(np.sum(moved.log_normalizer)) - held_value - 0.5 * together * gives
+
         point = FixedPoint(
             cavity=cavity, curvature=curvature, mean=state.mean, precision_norm=norm, effective_effects=float(self.effective[model]),
-            restore=restore, evidence_offset=offset,
+            restore=restore, evidence_offset=offset, rise=rise,
         )
         self._held[model], self._at[model] = (hyperparameters, state, point), state
         return point
@@ -1812,6 +1853,44 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
             refusal=reason,
         ))
     return fits
+
+
+def frequency_slope(
+    *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, log_genotype_variance: F64Array, start_noise: float,
+    highest: float, draw_count: int, working_bytes: int, seed: int, sites: BernoulliSites | None,
+) -> float:
+    """One trait's slope of an effect's log prior variance per allele over log Var(genotype), learned with one variance for every effect
+    (``scale_mixture_ep.fit_slope``): the measure its empirical Bayes starts from. ``offsets`` are one variance per allele's.
+
+    The full search can move from one variance per allele to a slope only by releasing a penalty weight, a step it often has no certified
+    evidence for, and in strong LD the densities learned first then hold effects of the wrong records. The slope learned here is a number of the
+    start: it frees no weight, and the annotated prior's frequency function is over it.
+
+    With one variance for every effect the classes are one, so this prior has one class and log Var(genotype) as its only annotation."""
+    tolerance = 0.5 / draw_count
+    shift = FREQUENCY_SLOPE[0] * log_genotype_variance
+    measure = offsets + shift - shift.max()
+    with gaussian.source.apart():
+        nodes, floor, top = stage0_lattice(statistics, 0, start_noise, measure, tolerance, highest, int(gaussian.training_counts[0]))
+    prior = scale_mixture_prior(
+        class_index=np.zeros(measure.shape[0], dtype=np.int64), log_variance_offset=measure, annotation_design=log_genotype_variance[:, None],
+        annotation_groups=(AnnotationGroup(columns=np.zeros(1, dtype=np.int64), penalty=np.zeros((1, 1))),), nodes=nodes, floor=floor, top=top,
+    )
+    moment, = moment_starts(statistics, prior, gaussian.training_counts)
+    if sites is not None:
+        moment = moments_on_log_odds(moment, sites)
+    oracle = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moment.noise]), sites=[sites])
+    oracle.pass_allowance = np.array([EB_PASSES])
+    timed = TimedOracle(oracle)
+    try:
+        with device_scope(gaussian.array_module), gaussian.source.apart():
+            slope = FREQUENCY_SLOPE[0] + fit_slope(prior, [moment.mean_variance], timed, working_bytes, tolerance)[0]
+        log(f"frequency slope: the prior variance of an allele's effect starts from Var(genotype) to the power {slope:.3f}")
+        return slope
+    finally:
+        timed.close()
+        # The fit's oracle forms its own.
+        oracle._panel_grams.clear()
 
 
 def fit_full_data(**problem: Any) -> FullDataFit:
@@ -2378,9 +2457,10 @@ def scoring_models(
     class_index = np.asarray(prior.class_index, dtype=np.int64)
     models = []
     covariates = np.asarray(to_host(fit.gaussian.covariates), dtype=np.float64)
+    _basis, singular, directions = column_space(covariates)
     for model, trait_type in enumerate(trait_types):
         model_alpha = alpha[:, model]
-        covariate_covariance = fit.noise_variance[model] * statistics.covariate_gram_pseudo_inverse
+        covariate_spread = np.sqrt(fit.noise_variance[model]) * directions / singular
         shift_value = 0.0
         parts = fit.member_components or ((fit.member_shift, fit.member_omega),)
         weights = np.ones(len(parts)) / len(parts) if fit.component_weights is None else fit.component_weights[:, model]
@@ -2403,6 +2483,7 @@ def scoring_models(
                 columns, component = chosen == index, binary[index]
                 loaded[:, columns] = component.covariance @ ((component.weights[:, None] * covariates).T @ predictors[:, columns])
             model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
+            covariate_spread = covariance_root(covariate_covariance)
         else:
             crosses = [statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)]
             conditional_loading = statistics.covariate_gram_pseudo_inverse @ np.concatenate(crosses, axis=0).T
@@ -2419,6 +2500,6 @@ def scoring_models(
             trait_type=trait_type,
             predictive_intercept_shift=shift_value,
             covariate_draws=covariate_draws,
-            covariate_covariance=covariate_covariance,
+            covariate_spread=covariate_spread,
         ))
     return models
