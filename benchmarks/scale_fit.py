@@ -613,7 +613,6 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     from sv_pgs.artifact import load_model
     BandFactor = getattr(band_solve, "BandFactor", None)  # a package from 8367a624 on has no factor of the band
     from sv_pgs.cli import main
-    from sv_pgs.progress import sample_quiet_stacks
 
     out.mkdir(parents=True)
     people, traits = np.load(folder / "cohort" / "people.npz"), np.load(folder / "cohort" / "traits.npz")
@@ -742,8 +741,6 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
 
     for name, label in () if BandFactor is None else (("__init__", "factor"), ("solve", "solve")):
         setattr(BandFactor, name, clocked(label, getattr(BandFactor, name)))
-    # A stretch without a line says where it is, once a minute.
-    sample_quiet_stacks(60.0)
     started = time.time()
     failed = main(["fit", str(folder / "store"), str(out / "cohort.npz"), str(out / "model")])
     seconds = time.time() - started
