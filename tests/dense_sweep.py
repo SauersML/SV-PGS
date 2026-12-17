@@ -57,7 +57,7 @@ def sweep(design, squares, members, class_index, log_density, node_variance, log
 
 def oracle_sweep(oracle, model: int, hyperparameters) -> tuple[float, float, float, float]:
     """One model's share of ``_FullDataMeanField._sweeps`` on a host oracle, by ``sweep`` of each block."""
-    prior, totals, residual = oracle.prior, np.zeros(4), oracle.residual[model]
+    prior, totals, residual = oracle.priors[model], np.zeros(4), oracle.residual[model]
     scales, log_density = log_scale(prior, hyperparameters.coefficients), np.ascontiguousarray(class_log_density(prior, hyperparameters.coefficients))
     for (start, _stop, tile), members in zip(oracle.gaussian.source.blocks(), oracle.member_blocks):
         count = members.shape[0]
