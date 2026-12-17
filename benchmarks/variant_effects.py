@@ -10,8 +10,8 @@ effects come from, from the law they were drawn from.
 
 FOLDER gets ``summary.tsv``, a row for each type, quantity and group of studies; ``traits.tsv``, rows for each trait with its
 genetic variance and the SVs' share and ratio; ``knobs.tsv``, the same three over the studies in each third of each knob, which
-shows what fools the report; and ``counts.tsv``, how many fits stopped, gave a trait no model or did not converge: the first two have
-no effects to report on and are in no other table. ``benchmarks/results/variant_effects`` says what is judged and how."""
+shows what fools the report; and ``counts.tsv``, how many fits stopped, gave a trait no model, found nothing they can measure or did
+not converge. Only the last have effects to report on, but no intervals: they are in ``traits.tsv`` alone. ``benchmarks/results/variant_effects`` says what is judged and how."""
 from __future__ import annotations
 
 import argparse
@@ -42,7 +42,7 @@ COVARIATES = 0.2**2 + 0.2**2 / 4
 JUDGED = ("traits", "coverage", "coverage_se", "mean_estimate", "mean_truth", "median_estimate_over_truth", "wholly_above_1", "cannot_tell")
 SUMMARY = ("fit", "people", "studies", "strength", "type", "quantity", *JUDGED)
 BY_KNOB = ("knob", "from", "to", "fit", "people", "type", "quantity", *JUDGED)
-COUNTS = ("fit", "studies", "stopped", "traits", "without_a_model", "not_converged")
+COUNTS = ("fit", "studies", "stopped", "traits", "without_a_model", "found_nothing", "not_converged")
 TRAITS = ("point", "seed", "moved", "fit", "people", "trait", "settled", "alike", "strength", "cases", "quantity", "estimate", "low", "high", "says", "truth")
 
 
@@ -93,7 +93,8 @@ def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
     classes = np.array(CLASSES)[records["kind"]]
     classes = np.char.replace(classes.astype(str), "sv_", "").astype(object)
     for trait in range(study.traits.shape[1]):
-        if not line[fit][trait]["components"]:
+        ending = line[fit][trait]
+        if not ending["components"] or ending["found_nothing"]:
             continue
         names = [name.removeprefix(f"trait{trait}_") for name in kept.files if name.startswith(f"trait{trait}_")]
         arrays = {name: kept[f"trait{trait}_{name}"] for name in names}
@@ -120,7 +121,7 @@ def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
         effects = study.effects[trait][fitted] / liability
         expected = (study.causal * study.variance)[fitted] / liability**2
         strength = training * knobs["heritability"] / max(int(np.count_nonzero(study.effects[trait])), 1)
-        about = (trait, bool(line[fit][trait]["converged"]), knobs["sv_variance"] is None, strength, knobs["cases"])
+        about = (trait, ending["converged"] == "yes", knobs["sv_variance"] is None, strength, knobs["cases"])
         for people, chosen in (("in training", slice(0, training)), ("new", slice(training, None))):
             values = np.array([effects[layout.index == kind] @ study.genotypes[fitted[layout.index == kind], chosen] for kind in range(len(layout.types))])
             here = known(layout, effects**2 * study.spread[fitted], effects**2, values)
@@ -175,7 +176,8 @@ def summary(rows: Sequence[Row]) -> list[dict[str, object]]:
 
 
 def counts(studies: Sequence[Mapping[str, Any]]) -> list[dict[str, object]]:
-    """``COUNTS`` for each fit that was asked for; the last three are about the studies whose fit did not stop."""
+    """``COUNTS`` for each fit that was asked for, a trait under the first ending that fits; all but ``stopped`` are about the studies whose fit
+    did not stop."""
     made = []
     for fit in ("package", "without_svs"):
         ended = [line[fit] for line in studies if fit in line]
@@ -183,7 +185,9 @@ def counts(studies: Sequence[Mapping[str, Any]]) -> list[dict[str, object]]:
         traits = [trait for fitted in ended for trait in fitted]
         if ended or stopped:
             made.append(dict(zip(COUNTS, (
-                fit, len(ended) + stopped, stopped, len(traits), sum(not trait["components"] for trait in traits), sum(not trait["converged"] for trait in traits),
+                fit, len(ended) + stopped, stopped, len(traits), sum(not trait["components"] for trait in traits),
+                sum(bool(trait["components"]) and trait["found_nothing"] for trait in traits),
+                sum(bool(trait["components"]) and not trait["found_nothing"] and trait["converged"] == "no" for trait in traits),
             ))))
     return made
 
@@ -225,8 +229,9 @@ def main() -> None:
     (arguments.out / "counts.tsv").write_text(table(COUNTS, counts(studies)), encoding="utf-8")
     chosen = [row for row in rows if row.quantity == "genetic_variance" or row.kind == ALL_STRUCTURAL and row.quantity in ("share", "ratio_to_small")]
     (arguments.out / "traits.tsv").write_text(table(TRAITS, [row._asdict() for row in chosen]), encoding="utf-8")
-    valued, named = ([row for row in some if np.isfinite(row.truth) and np.isfinite(row.estimate)] for some in (rows, chosen))
-    print(f"{len(rows) - len(valued)} of {len(rows)} numbers have no value or no truth and are left out of the tables of groups")
+    settled = [row for row in rows if row.settled]
+    valued, named = ([row for row in some if row.settled and np.isfinite(row.truth) and np.isfinite(row.estimate)] for some in (rows, chosen))
+    print(f"{len(settled) - len(valued)} of {len(settled)} numbers of converged fits have no value or no truth and are left out of the tables of groups")
     (arguments.out / "summary.tsv").write_text(table(SUMMARY, summary(valued)), encoding="utf-8")
     (arguments.out / "knobs.tsv").write_text(table(BY_KNOB, by_knob(named, {study_of(line): line["knobs"] for line in lines.values()})), encoding="utf-8")
     print(f"{len(waiting) - len(failed)} fits read, {len(failed)} failed")

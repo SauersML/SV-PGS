@@ -502,6 +502,11 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     sized = [{line.split("\t")[0] for line in (tmp_path / f"{name}.tsv").read_text(encoding="utf-8").splitlines() if "\tabove_" in line} for name in ("people", "cases")]
     assert sized == [{model.model_names[0]}, set(model.model_names)]
     assert main(["effects", str(tmp_path / "model"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "people.tsv")]) == 1
+    # A fit that found nothing would report the shares of its prior.
+    save_model(tmp_path / "empty", replace(model, certificate={**model.certificate, "effective_effects": np.array([0.0, 1.0])}))
+    assert main(["effects", str(tmp_path / "empty"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "empty.tsv")]) == 0
+    empty = [line.split("\t") for line in (tmp_path / "empty.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[0] + "\t")]
+    assert [line[2:] for line in empty] == [["all", "20", "genetic_variance", "nan", "nan", "nan", "the fit found no genetic variance it can measure"]]
 
 
 def test_an_overflowing_score_is_refused_by_its_own_error(tmp_path: Path, store_root: Path, capsys) -> None:

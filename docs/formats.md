@@ -63,7 +63,7 @@ its store and an NPZ file with `sample_indices`, the people the variance is take
 
 It writes one row per model, type of variant and quantity, with an estimate and a 90% interval: the share of the genetic variance, the
 size of the effects beside those of small variants, how few variants hold most of the variance, and how effects change with frequency and
-length. A model that did not converge has no intervals. The table draws no
+length. A model that did not converge has no intervals, and one that found no genetic variance it can measure gets a single row that says so. The table draws no
 conclusions, such as that one type matters more than another, and its numbers don't support any yet.
 
 ## The people to score: `sv-pgs score`

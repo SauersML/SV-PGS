@@ -323,12 +323,13 @@ STATUS = "experimental, interval not calibrated"
 
 
 def effect_report(
-    model_names: Sequence[str], scoring: Sequence[ScoringModel], noise_variance: F64Array, converged: BoolArray, store: DosageStore, people: I64Array,
+    model_names: Sequence[str], scoring: Sequence[ScoringModel], noise_variance: F64Array, converged: BoolArray, nothing: BoolArray, store: DosageStore, people: I64Array,
     prevalence: F64Array | None, working_bytes: int, workers: int,
 ) -> list[tuple[object, ...]]:
     """The rows of REPORT for each model, over the ``people`` (ascending columns of the store). An effect is in standard deviations of what the
     covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population; without one, neither
-    the whole variance is given nor are effects above a size counted. A model that did not converge has no intervals, as its scores have no variances."""
+    the whole variance is given nor are effects above a size counted. A model that did not converge has no intervals, as its scores have no variances, and one that found
+    ``nothing`` (``model_acceptance.found_nothing``) gets one line that says so: its shares would be those of its prior."""
     table, reader = store.variant_table, StoreRowReader(store, people)
     classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
     lengths = record_lengths(table)
@@ -337,6 +338,9 @@ def effect_report(
     laid: tuple[I64Array, Layout] | None = None
     for place, (name, model) in enumerate(zip(model_names, scoring)):
         rows, law = model.store_rows, model.posterior_draws
+        if nothing[place]:
+            lines.append((name, STATUS, ALL, rows.size, "genetic_variance", np.nan, np.nan, np.nan, "the fit found no genetic variance it can measure"))
+            continue
         if laid is None or not np.array_equal(laid[0], rows):
             laid = rows, Layout.of(
                 variant_types(classes[rows], lengths[rows]), np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
