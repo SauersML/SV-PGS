@@ -1,7 +1,7 @@
-"""Which arrays hold the memory of a fit of many yes/no traits, and how much is that for each trait?
+"""Which arrays hold the memory of a fit of many traits, and how much is that for each trait?
 
     uv run python -m benchmarks.held_memory COHORT OUT [--people 100000] [--records 100000] [--traits 1 5 10] [--orders 16]
-        [--told 400] [--sweeps 60] [--plans 400] [--minutes 60] [--plain]
+        [--told 400] [--sweeps 60] [--plans 400] [--minutes 60] [--plain] [--measured 1.0]
 
 COHORT is a folder of ``benchmarks.panel_cohort``: ``cohort`` with the people and traits, ``store`` with the genotypes. Each number of
 traits is a fit in a process of its own, on the first ``--records`` of the store, told that the machine has ``--told`` GB. ``--sweeps`` and
@@ -9,13 +9,18 @@ traits is a fit in a process of its own, on the first ``--records`` of the store
 fit holds doesn't depend on how long it searches, but its scores do, so these fits are good for nothing else. A fit that is still running after
 ``--minutes`` is ended, and what was seen until then counts.
 
+The traits are the cohort's yes/no ones. With ``--measured`` all of them are its measured trait, known of that share of the people: below 1 its chains need tables of
+their own. These fits come one after another, so more traits show whether each gives its memory back.
+
 A thread beside the fit reads twice a second what NumPy has allocated (``tracemalloc``) and what the process holds. Where that is
 the most so far in a stage it notes every array by the line of the package that made it. The stages are ``stage0``, ``directions``, ``prior`` (the
-search for the prior), ``modes`` (the mode search) and ``law`` (the law that is scored), and ``before`` is every other moment; traits side by side can be in several. ``OUT/held.tsv`` has a row for
+search for the prior), ``modes`` (the mode search), ``learning`` and ``sampling`` (a measured trait's law and then its posterior, from samples) and ``law`` (the law that is
+scored), and ``before`` is every other moment; traits side by side can be in several. ``OUT/held.tsv`` has a row for
 each such line at a stage's highest moment, ``OUT/fits.tsv`` one for each stage of each fit: ``live`` is NumPy's highest sum, ``resident`` the process's, which
 also holds what was freed between other arrays, and ``counted`` what the fit's own ledger knew of at that moment. Of several traits on
 processors each has a process for its search (``own_process``): ``resident`` is all of them together, ``live`` and ``counted`` the fit's own.
 ``planned`` is what the package itself took ``resident`` for at that moment (``progress.process_bytes``), by which it decides how many traits go on.
+``forecast`` is what the fit said before it began that it would take at the most: it must not be below any ``resident``.
 With ``--plain`` ``OUT/traits_N/course.tsv`` has both at every look: a difference may come with a curvature and has to go with it.
 ``OUT/searches.tsv`` has a row for each such process: what it holds that no other maps, before its first search and at its highest.
 
@@ -183,12 +188,12 @@ class Watch(threading.Thread):
         return dict(found)
 
 
-def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: int, sweeps: int, plans: int, plain: int) -> None:
-    """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen."""
+def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: int, sweeps: int, plans: int, plain: int, measured: float) -> None:
+    """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen. ``measured``: the share of the people who have the measured trait, 0 for yes/no traits."""
     if not plain:
         tracemalloc.start(FRAMES)
     from benchmarks import held_memory
-    from sv_pgs import full_data_fit, memory_broker, stage2_wiring
+    from sv_pgs import full_data_fit, law_learning, learned_fit, memory_broker, stage2_wiring
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
@@ -211,6 +216,8 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     stage2_wiring._stage0 = watch.within("stage0", stage2_wiring._stage0)
     stage2_wiring.fit_empirical_bayes = watch.within("prior", stage2_wiring.fit_empirical_bayes)
     full_data_fit._mode_mixture = watch.within("modes", full_data_fit._mode_mixture)
+    law_learning.learn = watch.within("learning", law_learning.learn)
+    learned_fit.sample_further = watch.within("sampling", learned_fit.sample_further)
     stage2_wiring.scoring_models = watch.within("law", stage2_wiring.scoring_models)
     made = memory_broker.MemoryBroker.from_budget
 
@@ -221,14 +228,18 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     memory_broker.MemoryBroker.from_budget = staticmethod(noted)
     table, traits, store = np.load(cohort / "cohort" / "people.npz"), np.load(cohort / "cohort" / "traits.npz"), DosageStore.open(cohort / "store")
     rows = np.flatnonzero(table["training"])[:people]
-    names = [name for name in traits.files if not name.startswith("genetic")][1 : 1 + count]
+    names = ["quantitative"] * count if measured else [name for name in traits.files if not name.startswith("genetic")][1 : 1 + count]
+    # Who lacks a target is among the fit's people all the same.
+    known = np.random.default_rng(1).random(rows.size) < (measured or 1.0)
+    targets = np.where(known[:, None], np.column_stack([traits[name][rows].astype(np.float64) for name in names]), np.nan)
     with np.errstate(divide="ignore"):
         reliability = np.log(np.asarray(store.variant_table.annotations["quality"], dtype=np.float64))
     reliability[records:] = -np.inf
     request = FitRequest(
         store=store, store_columns=rows, covariates=table["covariates"][rows], covariate_names=tuple(map(str, table["covariate_names"])),
-        covariate_columns=np.ones((count, table["covariates"].shape[1]), dtype=bool), targets=np.column_stack([traits[name][rows].astype(np.float64) for name in names]),
-        training=np.ones((rows.size, count), dtype=bool), model_names=tuple(names), trait_types=(TraitType.BINARY,) * count, research_ids=tuple(f"person{row}" for row in rows),
+        covariate_columns=np.ones((count, table["covariates"].shape[1]), dtype=bool), targets=targets,
+        training=np.isfinite(targets), model_names=tuple(f"{name} {number}" for number, name in enumerate(names)),
+        trait_types=(TraitType.QUANTITATIVE if measured else TraitType.BINARY,) * count, research_ids=tuple(f"person{row}" for row in rows),
         log_variance_offset=reliability, budget=detect_compute_budget(), work_dir=out / "work", seed=1, mode_orders=orders,
     )
     watch.start()
@@ -245,7 +256,7 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
     for count in given.traits:
         folder = out / f"traits_{count}"
         folder.mkdir(parents=True)
-        sizes = [given.people, given.records, count, given.orders, given.sweeps, given.plans, int(given.plain)]
+        sizes = [given.people, given.records, count, given.orders, given.sweeps, given.plans, int(given.plain), given.measured]
         environment = dict(os.environ) | {"RUNQ_MEM_BYTES": str(int(given.told * GB))}
         with (folder / "fit.log").open("w") as text:
             running = subprocess.Popen([sys.executable, "-m", "benchmarks.held_memory", "--one", *map(str, (cohort, folder, *sizes))], env=environment, stderr=text)
@@ -256,6 +267,8 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
                 running.wait()
                 end = f"ended after {given.minutes:g} minutes"
         size = [given.people, given.records, count]
+        said = re.findall(r"these fits take up to ([\d.]+) GB", (folder / "fit.log").read_text(errors="replace"))
+        forecast = max(map(float, said), default=0.0)
         found = json.loads((folder / "found.json").read_text()) if (folder / "found.json").exists() else {"stages": {}, "seconds": 0.0, "before": 0, "failed": None, "searches": []}
         if found["failed"] is not None:
             end = "; ".join(found["failed"]) or "fitted"
@@ -263,14 +276,14 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
         each = given.records * count * np.dtype(np.float64).itemsize
         for stage, highest in found["stages"].items() or [("none", vars(Highest()))]:
             sums = highest["live"], highest["missed"], highest["resident"], highest["planned"], sum(highest["leases"].values()), found["before"]
-            fits.append([commit, *size, given.orders, given.told, stage, *(f"{nbytes / GB:.3f}" for nbytes in sums), f"{found['seconds']:.0f}", end])
+            fits.append([commit, *size, given.orders, given.told, stage, *(f"{nbytes / GB:.3f}" for nbytes in sums), forecast, f"{found['seconds']:.0f}", end])
             for kind in ("arrays", "leases"):
                 for name, nbytes in sorted(highest[kind].items(), key=lambda entry: -entry[1])[:40]:
                     file, _, line = name.split(" < ")[0].partition(":")
                     source = linecache.getline(str(Path("sv_pgs") / file), int(line)).strip()[:110] if kind == "arrays" and line.isdigit() else ""
                     held.append([*size, stage, kind, f"{nbytes / GB:.4f}", f"{nbytes / each:.2f}", name, source.replace("\t", " ")])
         # After every fit: a job that ends early keeps the fits before.
-        header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb planned_gb counted_gb before_gb seconds end".split()
+        header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb planned_gb counted_gb before_gb forecast_gb seconds end".split()
         (out / "fits.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *fits]) + "\n")
         header = "commit people records traits before_gb highest_gb".split()
         (out / "searches.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *searches]) + "\n")
@@ -291,8 +304,9 @@ def main() -> None:
     parser.add_argument("--plans", type=int, default=400)
     parser.add_argument("--minutes", type=float, default=60.0)
     parser.add_argument("--plain", action="store_true")
+    parser.add_argument("--measured", type=float, default=0.0, metavar="SHARE", help="fit the measured trait, known of this share of the people")
     if sys.argv[1:2] == ["--one"]:
-        one(Path(sys.argv[2]), Path(sys.argv[3]), *map(int, sys.argv[4:]))
+        one(Path(sys.argv[2]), Path(sys.argv[3]), *map(int, sys.argv[4:-1]), float(sys.argv[-1]))
         return
     given = parser.parse_args()
     rows(given.cohort, given.out, given)
