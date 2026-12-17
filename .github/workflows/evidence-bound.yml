@@ -1,0 +1,25 @@
+name: evidence-bound
+# One experiment (benchmarks/evidence_bound.py), started by its tag. It isn't part of main.
+on:
+  push:
+    tags: ["experiment/evidence_bound/**"]
+permissions:
+  contents: read
+jobs:
+  regions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [0, 1, 2, 3, 4, 5]
+    env:
+      UV_PYTHON: "3.12"
+      OPENBLAS_NUM_THREADS: "4"
+      NUMBA_NUM_THREADS: "1"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - run: uv sync --locked
+      - run: uv run --with msprime python -m benchmarks.evidence_bound ${{ matrix.job }} 6 45
