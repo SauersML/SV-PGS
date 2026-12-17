@@ -1884,3 +1884,133 @@ gene_70, new traits	0.001	all	10000	EAS	carriers kept	oracle - oracle, genes onl
 gene_70, new traits	0.001	all	10000	EAS	unseen kept	oracle - oracle, genes only	0.0054	0.0036	-0.0038	ff92a7e3
 gene_70, new traits	0.001	all	10000	SAS	carriers kept	oracle - oracle, genes only	0.0013	0.0032	-0.0032	ff92a7e3
 gene_70, new traits	0.001	all	10000	SAS	unseen kept	oracle - oracle, genes only	0.0016	0.0027	-0.0041	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	part_r2	oracle, own effects only	0.1009	0.0128	0.0625	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	carriers kept	oracle, own effects only	0.1019	0.0207	0.0504	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	unseen kept	oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EUR	carriers kept	oracle, own effects only	0.1901	0.059	0.022	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EUR	unseen kept	oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AFR_admixed	carriers kept	oracle, own effects only	0.0521	0.018	0.0092	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AFR_admixed	unseen kept	oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AMR_admixed	carriers kept	oracle, own effects only	0.0646	0.0407	-0.0265	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AMR_admixed	unseen kept	oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EAS	carriers kept	oracle, own effects only	0.0601	0.0172	0.0082	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EAS	unseen kept	oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	SAS	carriers kept	oracle, own effects only	0.0986	0.0304	0.0455	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	SAS	unseen kept	oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	part_r2	oracle, genes only	0.0525	0.0084	0.0316	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	carriers kept	oracle, genes only	0.056	0.016	0.0207	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	unseen kept	oracle, genes only	-0.0254	0.0085	-0.0402	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EUR	carriers kept	oracle, genes only	0.1227	0.0574	-0.0025	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EUR	unseen kept	oracle, genes only	-0.0191	0.005	-0.0378	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AFR_admixed	carriers kept	oracle, genes only	0.0202	0.0195	-0.0176	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AFR_admixed	unseen kept	oracle, genes only	-0.0382	0.0149	-0.0516	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AMR_admixed	carriers kept	oracle, genes only	0.0181	0.0261	-0.0249	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AMR_admixed	unseen kept	oracle, genes only	-0.03	0.0126	-0.0411	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EAS	carriers kept	oracle, genes only	0.0105	0.0081	-0.0114	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EAS	unseen kept	oracle, genes only	-0.0137	0.0048	-0.0421	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	SAS	carriers kept	oracle, genes only	0.0678	0.0238	0.0251	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	SAS	unseen kept	oracle, genes only	-0.0224	0.0096	-0.0392	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	part_r2	oracle	0.1009	0.0128	0.0625	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	carriers kept	oracle	0.1019	0.0207	0.0504	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	unseen kept	oracle	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EUR	carriers kept	oracle	0.1901	0.059	0.022	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EUR	unseen kept	oracle	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AFR_admixed	carriers kept	oracle	0.0521	0.018	0.0092	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AFR_admixed	unseen kept	oracle	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AMR_admixed	carriers kept	oracle	0.0646	0.0407	-0.0265	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AMR_admixed	unseen kept	oracle	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EAS	carriers kept	oracle	0.0601	0.0172	0.0082	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EAS	unseen kept	oracle	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	SAS	carriers kept	oracle	0.0986	0.0304	0.0455	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	SAS	unseen kept	oracle	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	part_r2	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	carriers kept	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	unseen kept	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EUR	carriers kept	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EUR	unseen kept	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AFR_admixed	carriers kept	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AFR_admixed	unseen kept	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AMR_admixed	carriers kept	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AMR_admixed	unseen kept	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EAS	carriers kept	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EAS	unseen kept	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	SAS	carriers kept	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	SAS	unseen kept	oracle - oracle, own effects only	0	0	0	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	part_r2	oracle - oracle, genes only	0.0484	0.0074	0.0263	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	carriers kept	oracle - oracle, genes only	0.0459	0.007	0.0249	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	all	unseen kept	oracle - oracle, genes only	0.0254	0.0085	0.0119	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EUR	carriers kept	oracle - oracle, genes only	0.0674	0.0161	0.0104	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EUR	unseen kept	oracle - oracle, genes only	0.0191	0.005	0.0104	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AFR_admixed	carriers kept	oracle - oracle, genes only	0.0319	0.0083	0.0143	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AFR_admixed	unseen kept	oracle - oracle, genes only	0.0382	0.0149	0.0114	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AMR_admixed	carriers kept	oracle - oracle, genes only	0.0465	0.0206	-0.0205	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	AMR_admixed	unseen kept	oracle - oracle, genes only	0.03	0.0126	0.0069	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EAS	carriers kept	oracle - oracle, genes only	0.0496	0.0141	0.0129	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	EAS	unseen kept	oracle - oracle, genes only	0.0137	0.0048	0.0086	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	SAS	carriers kept	oracle - oracle, genes only	0.0308	0.0124	0.0062	ff92a7e3
+gene_0, second genes, new traits	0.001	all	10000	SAS	unseen kept	oracle - oracle, genes only	0.0224	0.0096	0.012	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	part_r2	oracle, own effects only	0.0758	0.0097	0.054	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	carriers kept	oracle, own effects only	0.0835	0.0137	0.0396	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	unseen kept	oracle, own effects only	0	0	0	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EUR	carriers kept	oracle, own effects only	0.0733	0.0235	0.0233	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EUR	unseen kept	oracle, own effects only	0	0	0	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AFR_admixed	carriers kept	oracle, own effects only	0.0254	0.0099	0.0047	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AFR_admixed	unseen kept	oracle, own effects only	0	0	0	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AMR_admixed	carriers kept	oracle, own effects only	0.0668	0.0398	0.0093	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AMR_admixed	unseen kept	oracle, own effects only	0	0	0	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EAS	carriers kept	oracle, own effects only	0.0797	0.0447	0.0073	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EAS	unseen kept	oracle, own effects only	0	0	0	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	SAS	carriers kept	oracle, own effects only	0.144	0.0329	0.0222	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	SAS	unseen kept	oracle, own effects only	0	0	0	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	part_r2	oracle, genes only	0.1641	0.0193	0.1067	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	carriers kept	oracle, genes only	0.2081	0.0308	0.1067	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	unseen kept	oracle, genes only	0.1374	0.0265	0.0557	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EUR	carriers kept	oracle, genes only	0.1765	0.0383	0.085	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EUR	unseen kept	oracle, genes only	0.1225	0.0311	0.0426	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AFR_admixed	carriers kept	oracle, genes only	0.1412	0.0239	0.0635	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AFR_admixed	unseen kept	oracle, genes only	0.1379	0.0272	0.0582	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AMR_admixed	carriers kept	oracle, genes only	0.1692	0.0419	0.0801	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AMR_admixed	unseen kept	oracle, genes only	0.1391	0.0321	0.0457	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EAS	carriers kept	oracle, genes only	0.2552	0.0718	0.0868	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EAS	unseen kept	oracle, genes only	0.1522	0.0346	0.0545	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	SAS	carriers kept	oracle, genes only	0.2699	0.0413	0.1062	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	SAS	unseen kept	oracle, genes only	0.1322	0.0255	0.0496	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	part_r2	oracle	0.1675	0.0191	0.1104	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	carriers kept	oracle	0.2106	0.0302	0.1124	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	unseen kept	oracle	0.1402	0.0258	0.0605	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EUR	carriers kept	oracle	0.1812	0.0368	0.0933	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EUR	unseen kept	oracle	0.1239	0.0302	0.0473	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AFR_admixed	carriers kept	oracle	0.1431	0.0231	0.0726	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AFR_admixed	unseen kept	oracle	0.1428	0.026	0.0653	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AMR_admixed	carriers kept	oracle	0.1721	0.04	0.0851	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AMR_admixed	unseen kept	oracle	0.1435	0.0314	0.0511	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EAS	carriers kept	oracle	0.2567	0.0713	0.0936	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EAS	unseen kept	oracle	0.1536	0.0336	0.059	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	SAS	carriers kept	oracle	0.2713	0.0391	0.1119	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	SAS	unseen kept	oracle	0.1338	0.0248	0.0545	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	part_r2	oracle - oracle, own effects only	0.0917	0.014	0.0466	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	carriers kept	oracle - oracle, own effects only	0.1271	0.0227	0.0576	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	unseen kept	oracle - oracle, own effects only	0.1402	0.0258	0.0605	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EUR	carriers kept	oracle - oracle, own effects only	0.1079	0.0273	0.0415	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EUR	unseen kept	oracle - oracle, own effects only	0.1239	0.0302	0.0473	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AFR_admixed	carriers kept	oracle - oracle, own effects only	0.1176	0.0223	0.0523	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AFR_admixed	unseen kept	oracle - oracle, own effects only	0.1428	0.026	0.0653	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AMR_admixed	carriers kept	oracle - oracle, own effects only	0.1053	0.0204	0.0517	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AMR_admixed	unseen kept	oracle - oracle, own effects only	0.1435	0.0314	0.0511	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EAS	carriers kept	oracle - oracle, own effects only	0.177	0.0348	0.0651	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EAS	unseen kept	oracle - oracle, own effects only	0.1536	0.0336	0.059	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	SAS	carriers kept	oracle - oracle, own effects only	0.1273	0.0246	0.0517	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	SAS	unseen kept	oracle - oracle, own effects only	0.1338	0.0248	0.0545	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	part_r2	oracle - oracle, genes only	0.0033	0.0015	-0.0004	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	carriers kept	oracle - oracle, genes only	0.0025	0.002	0.0012	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	all	unseen kept	oracle - oracle, genes only	0.0028	0.002	-0.0005	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EUR	carriers kept	oracle - oracle, genes only	0.0047	0.0043	-0.0009	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EUR	unseen kept	oracle - oracle, genes only	0.0013	0.0018	-0.0001	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AFR_admixed	carriers kept	oracle - oracle, genes only	0.0019	0.0023	-0.0007	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AFR_admixed	unseen kept	oracle - oracle, genes only	0.0049	0.0031	-0.0012	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AMR_admixed	carriers kept	oracle - oracle, genes only	0.003	0.0037	-0.0027	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	AMR_admixed	unseen kept	oracle - oracle, genes only	0.0043	0.0027	-0.0011	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EAS	carriers kept	oracle - oracle, genes only	0.0015	0.0019	-0.0021	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	EAS	unseen kept	oracle - oracle, genes only	0.0014	0.002	-0.0021	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	SAS	carriers kept	oracle - oracle, genes only	0.0014	0.0051	-0.004	ff92a7e3
+gene_70, second genes, new traits	0.001	all	10000	SAS	unseen kept	oracle - oracle, genes only	0.0016	0.0021	-0.0008	ff92a7e3
