@@ -15,6 +15,9 @@ left each variant, which have the same fixed points as the bound. The methods:
 - ``own_after_shared``: ``shared_effects`` first. Then the own effects of variant j on what is left, with a variance of (what the first fit expects of v_j) times a factor
   from a lattice with learned weights.
 - ``own_averaged``: ``shared_effects`` first, whose weights stay. From there the model above is solved at each of ``RATIOS``, and the solutions are averaged by exp(bound).
+- ``own_normal``: ``shared_effects`` first. Its posterior mean of variant j is also the one under a normal prior of one certain variance, v_j = m_j / (h_j - w_j m_j) for the
+  shift h_j and precision w_j that the data and the other variants give it. With these v_j held, the model above is a normal regression at each of ``RATIOS``: at 0 it is the
+  shared fit itself, and its evidence needs no bound. The solutions are averaged by their evidence.
 
 ``--axes components`` puts the ancestry components among the covariates in the place of p, as a study has them that knows nobody's proportions: less their mean, and in one
 unit for all in which their variances add up to 1. How they are rotated makes no difference. The results' names then end in ``_components``.
@@ -43,9 +46,13 @@ QUIET = 5
 SMALLEST_STEP = 1.05
 """The ratio moves by factors, from 2 down to this one."""
 SWEEPS = 1000
-METHODS = ("shared_effects", "own_effects", "unlinked_effects", "own_after_shared", "own_averaged")
+METHODS = ("shared_effects", "own_effects", "unlinked_effects", "own_after_shared", "own_averaged", "own_normal")
 RATIOS = (0.0, 0.03, 0.1, 0.3, 1.0)
 """Of an ancestry's own effect variance to the shared one, each as likely as the others before the data. 0 is the shared fit itself."""
+DIRECTIONS, PROBES = 600, 16
+"""Of a normal regression's log determinant: the strongest directions, whose part is exact, and the random vectors that give the rest."""
+SMALLEST_PULL = 1e-5
+"""A variant whose variance times precision is below this stays out of the normal regressions."""
 
 
 @numba.njit(nogil=True, fastmath={"reassoc", "contract"})
@@ -147,7 +154,7 @@ def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int
     weights, scales, noise, step = np.full((classes.max() + 1, NODES), 1.0 / NODES), np.full(effects, 0.2 if linked else 1.0), total, 2.0
     residual, means, cavities = outcome.astype(np.float32), np.zeros((variants, effects)), np.empty((variants, effects))
     if start is not None:
-        weights, variances, noise, before = start
+        weights, variances, noise, before, _ = start
         scales[1:], linked = ratio, False
         means[:, : before.shape[1]] = before
         residual -= predictor(design, before)
@@ -175,7 +182,7 @@ def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int
     learned = {"seconds": time.perf_counter() - started, "sweeps": round_ + 1, "converged": round_ + 1 < SWEEPS, "ratio": float(scales[-1]) if linked else None,
                "acting": (1 - weights[:, 0]).tolist(), "size": (weights @ variances).tolist(), "noise": float(noise), "bound": bounds[-1]}
     print(f"{name}: {json.dumps(learned)}", flush=True)
-    return means, expected, learned | {"bounds": bounds}, (weights, variances, noise, means)
+    return means, expected, learned | {"bounds": bounds}, (weights, variances, noise, means, cavities)
 
 
 def predictor(design: np.ndarray, means: np.ndarray) -> np.ndarray:
@@ -187,8 +194,80 @@ def predictor(design: np.ndarray, means: np.ndarray) -> np.ndarray:
     return total
 
 
+def normal_sizes(means: np.ndarray, cavities: np.ndarray, precisions: np.ndarray) -> np.ndarray:
+    """The normal priors' variances under which each variant's posterior mean, given the others, is the one it has."""
+    kept = np.divide(means, cavities, out=np.zeros_like(means), where=cavities != 0)  # the posterior variance: mean over shift
+    return np.maximum(kept, 0) / np.maximum(1 - kept * precisions, np.finfo(np.float32).eps)
+
+
+def conjugate_gradients(product, right: np.ndarray, tolerance: float = 1e-4) -> tuple[np.ndarray, np.ndarray]:
+    """The solutions of a positive definite system with eigenvalues of 1 or more for the columns ``right``, and for each column z what the same steps say of z' log(matrix) z
+    (Golub and Meurant's quadrature)."""
+    solution, left, direction = np.zeros_like(right), right.copy(), right.copy()
+    square = first = np.sum(right**2, axis=0)
+    lengths, turns = [], []
+    while (square > tolerance**2 * first).any():
+        image = product(direction)
+        lengths.append(square / np.sum(direction * image, axis=0))
+        solution += lengths[-1] * direction
+        left -= lengths[-1] * image
+        square, before = np.sum(left**2, axis=0), square
+        turns.append(square / before)
+        direction = left + turns[-1] * direction
+    logs = np.zeros(right.shape[1])
+    if lengths:
+        alpha, beta = np.array(lengths), np.array(turns)
+        for column in range(right.shape[1]):
+            diagonal = 1 / alpha[:, column] + np.concatenate([[0], beta[:-1, column] / alpha[:-1, column]])
+            beside = np.sqrt(beta[:-1, column]) / alpha[:-1, column]
+            values, vectors = np.linalg.eigh(np.diag(diagonal) + np.diag(beside, 1) + np.diag(beside, -1))
+            logs[column] = first[column] * np.sum(vectors[0] ** 2 * np.log(np.maximum(values, 1)))
+    return solution, logs
+
+
+def normal_solutions(design: np.ndarray, sizes: np.ndarray, outcome: np.ndarray, noise: float, seed: int, directions: int = DIRECTIONS,
+                     probes: int = PROBES) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """At each of ``RATIOS`` the posterior means [ratios, variants, effects] with the prior variances ``sizes`` held, 0 for one to leave out, the log evidence up to a constant, and what each probe
+    says of the evidence's random part [ratios, probes]. With K the people's covariance over the noise, A = 1 + K is split into M^1/2 (M^-1/2 A M^-1/2) M^1/2, M = 1 + K's
+    strongest directions as Nystroem's method finds them."""
+    variants, effects, people = design.shape
+    rng, chosen = np.random.default_rng(seed), np.flatnonzero(sizes)
+    parts = [chosen[start : start + 64] for start in range(0, chosen.size, 64)]  # copies of the design, so small ones
+    signs, sketch = rng.choice([-1.0, 1.0], (people, probes)), np.linalg.qr(rng.standard_normal((people, min(directions, people // 2))))[0]
+    means, evidence, random = np.zeros((len(RATIOS), variants, effects)), np.empty(len(RATIOS)), np.empty((len(RATIOS), probes))
+    for index, ratio in enumerate(RATIOS):
+        used = 1 if ratio == 0 else effects
+        scales = np.outer(sizes, [1.0, *[ratio] * (used - 1)]).astype(np.float32)
+
+        def covariance(vectors: np.ndarray) -> np.ndarray:
+            total, narrow = np.zeros(vectors.shape, dtype=np.float32), vectors.astype(np.float32)
+            for part in parts:
+                rows = design[part, :used].reshape(-1, people)
+                total += rows.T @ (scales[part].reshape(-1, 1) * (rows @ narrow))
+            return total.astype(np.float64) / noise
+
+        image = covariance(sketch)
+        lift = np.sqrt(people) * np.finfo(np.float32).eps * np.linalg.norm(image)
+        image += lift * sketch
+        within = sketch.T @ image
+        basis, roots, _ = np.linalg.svd(np.linalg.solve(np.linalg.cholesky((within + within.T) / 2), image.T).T, full_matrices=False)
+        strengths = np.maximum(roots**2 - lift, 0)
+        shorter = 1 / np.sqrt(1 + strengths) - 1
+
+        def scaled(vectors: np.ndarray) -> np.ndarray:
+            return vectors + basis @ (shorter[:, None] * (basis.T @ vectors))
+
+        solved, logs = conjugate_gradients(lambda vectors: scaled((moved := scaled(vectors)) + covariance(moved)), np.column_stack([scaled(outcome[:, None]), signs]))
+        dual = scaled(solved[:, :1])[:, 0]
+        for part in parts:
+            means[index, part, :used] = scales[part] * (design[part, :used].reshape(-1, people) @ dual.astype(np.float32)).reshape(-1, used) / noise
+        random[index] = -0.5 * logs[1:]
+        evidence[index] = -0.5 * float(outcome @ dual) / noise - 0.5 * np.log1p(strengths).sum() + random[index].mean()
+    return means, evidence, random
+
+
 def fitted(method: str, design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int, name: str) -> tuple[np.ndarray, dict]:
-    """The posterior means [variants, 1 + ancestries] by one of ``METHODS``; of ``own_averaged`` those at each of ``RATIOS``, which ``shares`` average."""
+    """The posterior means [variants, 1 + ancestries] by one of ``METHODS``; of ``own_averaged`` and ``own_normal`` those at each of ``RATIOS``, which ``shares`` average."""
     variants, effects, people = design.shape
     if method == "own_effects":
         means, _, learned, _ = fit(design, grams, outcome, degrees, name)
@@ -203,6 +282,18 @@ def fitted(method: str, design: np.ndarray, grams: np.ndarray, outcome: np.ndarr
         left = outcome - predictor(design, shared)
         means[:, 1:], _, second, _ = fit(design[:, 1:], grams[:, 1:, 1:], left, degrees, name, sizes=expected, linked=False)
         learned = second | {"seconds": learned["seconds"] + second["seconds"], "converged": learned["converged"] and second["converged"], "shared": learned}
+    if method == "own_normal":
+        started, (noise, cavities), precisions = time.perf_counter(), (last[2], last[4]), grams[:, 0, 0] / last[2]
+        held = normal_sizes(shared[:, 0], cavities[:, 0], precisions)
+        held[held * precisions < SMALLEST_PULL] = 0
+        means, evidence, random = normal_solutions(design, held, outcome, noise, 1)
+        shares = np.exp(evidence - evidence.max())
+        shares /= shares.sum()
+        errors = (random - random[0]).std(axis=1, ddof=1) / np.sqrt(random.shape[1])
+        learned = {"seconds": learned["seconds"] + time.perf_counter() - started, "converged": learned["converged"], "ratio": float(shares @ RATIOS), "shares": shares.tolist(),
+                   "bound": float(evidence.max()), "bounds": evidence.tolist(), "errors": errors.tolist(), "variants": int(np.count_nonzero(held)),
+                   "off_at_0": float(np.abs(means[0, :, 0] - shared[:, 0]).max() / np.abs(shared).max())}
+        print(f"{name} normal: {json.dumps(learned)}", flush=True)
     if method == "own_averaged":
         solutions, runs = [means], [learned]
         for ratio in RATIOS[1:]:

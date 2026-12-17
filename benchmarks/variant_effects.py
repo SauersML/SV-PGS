@@ -3,7 +3,7 @@ studies of ``benchmarks.drivers``.
 
     uv run --with msprime python -m benchmarks.variant_effects KEPT ROWS --out FOLDER --workers 8
 
-KEPT is the folder that ``drivers --keep`` filled with each fit's posterior law and ROWS the file it wrote with ``--out``. No model
+KEPT is the folder that ``drivers --keep`` filled with each fit's posterior law, or the exact posterior's draws, and ROWS the file it wrote with ``--out``. No model
 is fitted: a study is simulated again from its point and seed. The true effects go through the same functions as the fit's
 draws. What is about these people comes from the effects that were drawn; the ratio and the slopes, which are about where
 effects come from, from the law they were drawn from.
@@ -21,7 +21,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import product
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -47,6 +47,8 @@ don't depend on which variants have an effect, so a posterior that is right has 
 BIAS = 0.1
 """The largest bias that is allowed."""
 REAL = "real haplotypes"
+FITS = {"package": "package", "without_svs": "without_svs", "reference": "best"}
+"""What ``drivers --methods`` calls a posterior, and its name in the rows: a fit with and without the SVs, and the exact one under the true prior."""
 THIRDS = ("weakest third", "middle third", "strongest third")
 COVARIATES = 0.2**2 + 0.2**2 / 4
 """The variance age and sex give a trait in ``drivers.simulate``."""
@@ -95,6 +97,26 @@ class Part(NamedTuple):
     quantity: str
     estimate: float
     truth: float
+
+
+@dataclass(frozen=True)
+class Drawn:
+    """Draws of the ``effects`` [records, draws] per allele, with what ``effects_by_type.drawn`` asks of a fit's law."""
+
+    effects: np.ndarray
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        return self.effects.shape
+
+    def tile_row_bytes(self) -> int:
+        return 0
+
+    def tile(self, start: int, stop: int) -> np.ndarray:
+        return self.effects[start:stop]
+
+    def random_weights(self, start: int, stop: int) -> np.ndarray:
+        return np.random.default_rng([start, stop]).exponential(size=(stop - start, self.shape[1]))
 
 
 def study_of(line: Mapping[str, Any]) -> tuple[int, int, str]:
@@ -146,9 +168,9 @@ def linked(layout: Layout, nearest: np.ndarray) -> tuple[Layout, dict[tuple[str,
 
 
 def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[list[Row], list[Part]]:
-    """The rows of one kept fit, ``line`` the study's own from the file of the fits."""
+    """The rows of one kept posterior, ``line`` the study's own from the file of the fits. The exact one is settled where its chains agree."""
     kept, knobs, method = np.load(path), line["knobs"], path.stem.split("_", 2)[2]
-    fit = "without_svs" if method.startswith("without_svs") else "package"
+    (fit,) = (fit for name, fit in FITS.items() if method.startswith(name))
     if (real := line.get("haplotypes") == "real") and panel is None:
         raise ValueError("this study's people are made of real haplotypes: --panel says where they are")
     study = drivers.simulate(knobs, line["seed"], panel_people.Panel(panel) if real else None)
@@ -159,25 +181,28 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
     classes = np.char.replace(classes.astype(str), "sv_", "").astype(object)
     for trait in range(study.traits.shape[1]):
         ending = line[fit][trait]
-        if not ending["components"] or ending["found_nothing"] == "yes":
+        if fit == "best":
+            settled, law = ending["apart"] <= drivers.APART, Drawn(kept[f"trait{trait}_effects"].T.astype(np.float64))
+            fitted, scales = np.arange(law.shape[0]), np.full(law.shape[0], float(CODES_PER_ALLELE))
+        elif not ending["components"] or ending["found_nothing"] == "yes":
             continue
-        names = [name.removeprefix(f"trait{trait}_") for name in kept.files if name.startswith(f"trait{trait}_")]
-        arrays = {name: kept[f"trait{trait}_{name}"] for name in names}
-        fitted, scales = arrays.pop("store_rows"), arrays.pop("signed_scales").astype(np.float64)
-        del arrays["coefficients"]
-        arrays["weights"] = arrays["weights"] / arrays["weights"].sum(axis=0, dtype=np.float64)
-        law = ProductMixtureDraws.from_arrays({name: values.astype(np.float64) if values.dtype == np.float32 else values for name, values in arrays.items()})
+        else:
+            names = [name.removeprefix(f"trait{trait}_") for name in kept.files if name.startswith(f"trait{trait}_")]
+            arrays = {name: kept[f"trait{trait}_{name}"] for name in names}
+            fitted, scales, settled = arrays.pop("store_rows"), arrays.pop("signed_scales").astype(np.float64), ending["settled"] == "yes"
+            del arrays["coefficients"]
+            arrays["weights"] = arrays["weights"] / arrays["weights"].sum(axis=0, dtype=np.float64)
+            law = ProductMixtureDraws.from_arrays({name: values.astype(np.float64) if values.dtype == np.float32 else values for name, values in arrays.items()})
         frequency, length = records["frequency"][fitted], records["sv_length"][fitted].astype(np.float64)
         types = variant_types(classes[fitted], length)
         layout = Layout.of(types, records["chromosome"][fitted], records["position"][fitted], frequency, length)
 
         outcome = study.traits[:training, trait]
-        if knobs["cases"]:
+        liability = np.sqrt(1 - knobs["heritability"] + COVARIATES + study.genetic[:training, trait].var()) if knobs["cases"] else outcome.std()
+        size = 1.0 / liability
+        if knobs["cases"] and fit != "best":  # its effects are log odds
             cases = float(outcome.mean())
-            size, liability = cases * (1 - cases) / norm.pdf(norm.isf(cases)), np.sqrt(1 - knobs["heritability"] + COVARIATES + study.genetic[:training, trait].var())
-        else:
-            liability = outcome.std()
-            size = 1.0 / liability
+            size = cases * (1 - cases) / norm.pdf(norm.isf(cases))
 
         def genotypes(start: int, stop: int) -> np.ndarray:
             codes = study.codes[fitted[start:stop]].astype(np.float32)
@@ -192,7 +217,7 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
         weight = (effects**2 * study.spread[fitted])[structural]
         tagged = float(weight @ nearest[structural] / weight.sum()) if weight.any() else np.nan
         strength = training * knobs["heritability"] / max(int(np.count_nonzero(study.effects[trait])), 1)
-        about = (trait, ending["settled"] == "yes", knobs["sv_variance"] is None, strength, knobs["cases"], tagged)
+        about = (trait, settled, knobs["sv_variance"] is None, strength, knobs["cases"], tagged)
         for people, chosen in (("in training", slice(0, training)), ("new", slice(training, None))):
             values = np.array([effects[layout.index == kind] @ study.genotypes[fitted[layout.index == kind], chosen] for kind in range(len(layout.types))])
             here = known(layout, effects**2 * study.spread[fitted], effects**2, values)
@@ -207,7 +232,7 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
         fine = drawn(law, CODES_PER_ALLELE / scales, split, lambda start, stop: genotypes(start, stop)[:, :training], training, WORKING_BYTES, 1)[1]
         true = np.array([effects[split.index == place] @ study.genotypes[fitted[split.index == place], :training] for place in range(len(split.types))])
         by_draw, truths = carried(fine, groups, size), carried(true[:, :, None], groups, 1.0)
-        by_link += [Part(*study_of(line), fit, trait, ending["settled"] == "yes", *key, float(np.median(values)), float(truths[key][0])) for key, values in by_draw.items()]
+        by_link += [Part(*study_of(line), fit, trait, settled, *key, float(np.median(values)), float(truths[key][0])) for key, values in by_draw.items()]
     return rows, by_link
 
 
@@ -321,7 +346,7 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=1)
     arguments = parser.parse_args()
     studies = [json.loads(line) for path in arguments.rows for line in path.read_text(encoding="utf-8").splitlines()]
-    lines = {"_".join([str(line["point"]), str(line["seed"]), fit, *(["real"] if line.get("haplotypes") == "real" else []), *line["moved"]]): line for line in studies for fit in ("package", "without_svs") if fit in line}
+    lines = {"_".join([str(line["point"]), str(line["seed"]), name, *(["real"] if line.get("haplotypes") == "real" else []), *line["moved"]]): line for line in studies for name, fit in FITS.items() if fit in line}
     files = sorted(path for path in arguments.kept.glob("*.npz"))
     if missing := sorted(set(lines) - {path.stem for path in files}):
         print(f"{len(missing)} fits have no kept posterior: {' '.join(missing[:20])}", file=sys.stderr)

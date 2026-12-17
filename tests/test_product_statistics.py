@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import full_data_fit, product_statistics
+from sv_pgs.data import TieMap
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.product_statistics import PROBES, _borders, _copies, block_borders, compute_product_statistics
 from sv_pgs.shared_codes import SharedCodes
@@ -109,6 +110,26 @@ def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypat
     store.close()
 
 
+def test_the_start_of_a_trait_with_missing_people_is_the_average_over_random_ones(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Records in three blocks, all unrelated, so that what a record shares with those of other blocks is most of its column's size."""
+    rng, people, records, share = np.random.default_rng(41), 400, 300, 0.5
+    design, weights = rng.standard_normal((people, records)), rng.uniform(0.5, 1.5, records)
+    gram = design.T @ design
+    statistics = SimpleNamespace(
+        tie_map=TieMap(np.arange(records, dtype=np.int32), np.arange(records, dtype=np.int32), np.ones(records, dtype=np.float32)), covariate_rank=1,
+        covariate_target=np.zeros((1, 1)), covariate_gram_pseudo_inverse=np.eye(1), target_gram=np.eye(1), score=np.zeros((records, 1)), sample_count=people,
+        diagonal=np.diag(gram) / people, square_columns=np.sum(np.square(gram), axis=0), block_boundaries=np.arange(0, records + 1, records // 3),
+    )
+    monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
+    found, = full_data_fit.moment_starts(statistics, SimpleNamespace(log_variance_offset=np.log(weights)), np.array([int(share * people)]))
+    sizes = np.zeros(records)
+    for _ in range(40):
+        kept = design[rng.permutation(people)[: int(share * people)]]
+        sizes += np.sum(np.square(kept.T @ kept), axis=0) / 40
+    assert found["gram_square"] == pytest.approx(sizes.sum(), rel=0.03)  # a block's own records alone would give a fifth less
+    assert found["weighted_square"] == pytest.approx(weights @ sizes, rel=0.03)
+
+
 def test_a_record_that_varies_only_as_the_covariates_do_is_left_out(tmp_path: Path) -> None:
     """Every carrier is in one group and everyone in it is a carrier, so its effect and the group's can't be told apart. The birth year
     and its square are nearly one covariate beside the intercept, and no other record is lost by that."""
@@ -169,6 +190,24 @@ def test_the_same_seed_gives_the_same_statistics(tmp_path: Path) -> None:
     )
     np.testing.assert_array_equal(first.square_columns, second.square_columns)
     np.testing.assert_array_equal(first.score, second.score)
+    store.close()
+
+
+def test_a_target_has_the_same_statistics_to_the_bit_whichever_stand_beside_it(tmp_path: Path) -> None:
+    store, training, covariates, _targets = _problem(tmp_path / "store", 6)
+    targets = np.random.default_rng(7).standard_normal((TRAINING, 5))
+
+    def statistics(own: list[int]):
+        return compute_product_statistics(store, TrainingCodes(store, np.arange(store.n_variants), training), covariates, targets[:, own], 3, cpu_budget(), WORKSPACE)
+
+    together, turned = statistics([0, 1, 2, 3, 4]), statistics([4, 2, 0])
+    for beside, places in ((together, range(5)), (turned, (4, 2, 0))):
+        for place, target in enumerate(places):
+            alone = statistics([target])
+            np.testing.assert_array_equal(beside.score[:, [place]], alone.score)
+            np.testing.assert_array_equal(beside.covariate_target[:, [place]], alone.covariate_target)
+            assert beside.target_gram[place, place] == alone.target_gram[0, 0]
+            np.testing.assert_array_equal(beside.square_columns, alone.square_columns)
     store.close()
 
 
