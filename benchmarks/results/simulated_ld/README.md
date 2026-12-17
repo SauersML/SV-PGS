@@ -1,9 +1,20 @@
 # Does LD in simulated people reach as far as in real ones?
 
 **Answer.** In our simulator, `benchmarks/simulate.py`, about as far up to 100 kb and less far beyond, with 41% of the common variants per
-megabase that people have. Two changes together bring LD close to that of real people at every distance up to 500 kb, though a little lower from
-20 kb on (r2 .100 against .114 at 50 to 100 kb, standard errors .008 and .007): mutation and recombination at the rates that the simulated
-history was estimated for, and the uneven recombination of real stretches of the genome. The first change alone makes LD beyond 20 kb too short.
+megabase that people have. Three changes together bring both close to real people: mutation and recombination at the rates that the simulated
+history was estimated for, the uneven recombination of real stretches of the genome, and 1.3 times the mutations on top. LD then stays a little
+lower from 20 kb on (r2 .100 against .114 at 50 to 100 kb, standard errors .008 and .007).
+
+| Mean r2 | People | Simulator as it is | Both rates times 1.88 | and real maps | and 1.3 times the mutations | Only 2.4 times the mutations |
+|---|---|---|---|---|---|---|
+| 0 to 5 kb | .418 | .459 | .426 | .423 | .423 | .458 |
+| 20 to 50 kb | .190 | .209 | .146 | .178 | .177 | .209 |
+| 50 to 100 kb | .114 | .109 | .063 | .100 | .100 | .109 |
+| 100 to 200 kb | .062 | .043 | .020 | .051 | .051 | .043 |
+| 200 to 500 kb | .023 | .009 | .003 | .022 | .022 | .009 |
+| Common variants per megabase | 2,147 | 875 | 1,642 | 1,652 | 2,148 | 2,096 |
+
+The 1.3 and the 2.4 were chosen to meet the number of variants, so that row tests nothing in the last two columns. More mutations leave LD as it is.
 
 **Compared.** 122 unrelated people of the group CEU in the public 1000 Genomes panel, in 114 random windows of 2 Mb over all autosomes, and as many
 simulated people in as many windows. r2 is that of the allele counts of two variants, each with a frequency of 5% or more, less what chance adds.
@@ -15,7 +26,8 @@ stretches with little of it carry most of the LD over long distances.
 
 **What it doesn't show.**
 - Other groups than CEU, and variants rarer than 5%.
-- Why 23% of the common variants are still missing with both changes.
+- Why people have 1.3 times as many common variants as the matching rates give.
+- Whether the number of variants below 5% is right too.
 - What the difference does to a fit's time or accuracy.
 - The cohorts of `benchmarks/prior_study` aren't in question: they are mosaics of real haplotypes. In one check of two windows with 150 people,
   their r2 agreed with that of the people they were made from.
