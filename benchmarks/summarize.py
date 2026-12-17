@@ -30,8 +30,9 @@ SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted",
 REPEATED = ", repeated"
 OWN_TABLES = {
     "batched_factors": "benchmarks.batched_factors", "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest",
-    "convergence": "benchmarks.prior_study.convergence", "correctness": "benchmarks.correctness", "drivers": "benchmarks.drivers_map", "expression": "benchmarks.expression_gain",
-    "gene_sharing": "benchmarks.prior_study.gene_gain",
+    "convergence": "benchmarks.prior_study.convergence", "correctness": "benchmarks.correctness", "drivers": "benchmarks.drivers_map",
+    "expression": "benchmarks.expression_gain", "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
+    "gene_sharing_yes_no": "benchmarks.prior_study.gene_gain",
     "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
     "sv_gain_all_records": "benchmarks.prior_study.sv_gain", "sv_pays": "benchmarks.sv_pays",
     "theory": "benchmarks.theory_score", "weak_signal": "benchmarks.prior_study.convergence",

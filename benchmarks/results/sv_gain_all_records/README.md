@@ -66,7 +66,7 @@ Scored in all held-out people, 16 traits each. Gain in r2 from the SVs, and per 
   trained on Europeans.
 - **One density gets less than expected.** At 0.05, trained on all groups, it gains 0.004 where 0.015 (0.005 to 0.035) was expected, an eighth of the true prior's gain and not half. Trained on Europeans it is a third.
   At 0.008 it is about a fiftieth.
-- **What is missing is in the prior, not in the working out.** On the same traits at 0.008, trained on all groups, the exact posterior means gain 0.0127 and the fits 0.0126.
+- **What is missing is in the prior, not in the working out.** On the same traits at 0.008, trained on all groups, the exact posterior means gain 0.0127 and the fits 0.0126. (Rows of the exact ones to follow.)
 - **At 0.008, trained on all groups, the calculated gain is twice the fitted one.** It was calculated for the same effects with other noise. With the fits' own noise it
   is the fits' value, so the two differ by the luck of the noise. The best number for these traits is their mean, about 0.019 in r2.
 - **In every group.** With the true prior the gain per share at 0.05, trained on all groups, lies between 0.17 (0.04) in Europeans and 0.25 (0.04) in South Asians. Trained on Europeans at
