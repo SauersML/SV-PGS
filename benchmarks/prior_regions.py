@@ -144,10 +144,11 @@ class Problem:
         people = np.load(folder / "cohort" / "people.npz")
         traits = np.load(folder / "cohort" / "traits.npz" if trait == "quantitative" else work / "traits.npz")
         genetic = traits["genetic" if trait == "quantitative" else f"genetic_{trait}"]
+        records = dict(np.load(folder / "cohort" / "records.npz"))
         with DosageStore.open(folder / "store") as store:
             yield cls(
                 store=store, training=np.flatnonzero(people["training"])[:count], test=np.flatnonzero(~people["training"]), covariates=people["covariates"],
-                values=traits[trait], genetic=genetic, records=dict(np.load(folder / "cohort" / "records.npz")), trait=TRAITS.get(trait, Trait()),
+                values=traits[trait], genetic=genetic, records=records, trait=TRAITS.get(trait, Trait(causal=int(np.count_nonzero(records["effect"])))),
                 scale=float(traits[f"scale_{trait}"]) if f"scale_{trait}" in traits else None,
             )
 
