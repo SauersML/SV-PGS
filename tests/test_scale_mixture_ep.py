@@ -808,7 +808,7 @@ def _rounds_of_lines(monkeypatch, height, share):
             return {column: height(step) for column, step in steps.items()}
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
-    logs, reached = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
+    logs, reached, _rules = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
     return float(logs[0]), float(reached[0]), len(rounds)
 
 
@@ -1109,6 +1109,33 @@ def test_a_density_of_any_narrowness_has_the_evidence_of_its_limit():
     np.testing.assert_allclose(values, objective.value, atol=1e-6)
 
 
+def test_an_inner_step_is_never_taken_where_the_evidence_with_held_cavities_falls():
+    """Data without effects, and densities one lattice spacing wide at each place. Where the density sees almost nothing its curvature is
+    tiny, and the quadratic model's step runs thousands of units, to priors far worse than the start's. The effects are independent,
+    so the objective with held cavities is the evidence itself."""
+    variant_count = 300
+    nodes = np.linspace(np.log(1e-6), 0.0, 24)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(variant_count, np.int64), log_variance_offset=np.zeros(variant_count), annotation_design=np.zeros((variant_count, 0)),
+        annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    precision = 50.0
+    cavity = Cavity(precision=np.full(variant_count, precision), shift=np.sqrt(precision) * ndtri((np.arange(variant_count) + 0.5) / variant_count))
+    spacing = float(nodes[1] - nodes[0])
+    fell = 0
+    for place in nodes[1:-1]:
+        start = engine.log_normal_hyperparameters(prior, float(place), spacing)
+        point = _stub_point(prior, cavity)
+        newton = engine._newton_b(prior, start.log_smoothing, start.coefficients, point, INDEPENDENT_EFFECTS, _WORKING_BYTES)
+        value = _data_value(prior, start.coefficients, cavity, _WORKING_BYTES)
+        long = engine._trial(newton, _proposal(newton, 1e4)).coefficients
+        fell += _data_value(prior, long, cavity, _WORKING_BYTES) < value - 1.0
+        radius, step = engine._inner_step(newton, 1e4, cavity, _WORKING_BYTES)
+        assert 0.0 < np.linalg.norm(step) <= radius * (1.0 + 1e-9)
+        assert _data_value(prior, engine._trial(newton, step).coefficients, cavity, _WORKING_BYTES) >= value - 1e-9, place
+    assert fell > 0
+
+
 @pytest.mark.parametrize("annotated", (False, True))
 def test_the_curvature_of_a_density_on_one_node_is_not_rounding(annotated):
     """All but 1e-13 of the mass is on one node. That node's own curvature is a difference of sums of 5,000, whose rounding was larger than
@@ -1377,11 +1404,11 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
 
 def test_the_prediction_check_holds_each_block_to_its_own_budget():
     # Two independently scored blocks share x: each is held to its own KL budget. Normal means, as in the
-    # refusal test; with block 0's metric inflated past any budget, no step that moves its mean can certify.
+    # refusal test; where every trial counts as a move of block 0 past its budget, none can certify, whatever block 1 does.
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     halves = (slice(0, 30), slice(30, 60))
 
-    def fixed_points(hyperparameters, inflation):
+    def fixed_points(hyperparameters, excess):
         points = []
         for model in hyperparameters:
             moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
@@ -1389,17 +1416,16 @@ def test_the_prediction_check_holds_each_block_to_its_own_budget():
 
             def norm(direction, variance=variance):
                 moves = np.array([float(np.sum(np.square(direction[part]) / variance[part])) for part in halves])
-                moves[0] *= inflation
+                moves[0] += excess
                 return moves
 
             effective = np.array([float(np.sum(cavity.precision[part] * variance[part])) for part in halves])
             points.append(FixedPoint(cavity=cavity, posterior=diagonal_posterior(variance), mean=moments.mean, precision_norm=norm, effective_effects=effective))
         return points
 
-    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, 1.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, 0.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.certified and fit.prediction_move <= fit.prediction_tolerance
-    inflation = 1.0 / float(np.finfo(np.float64).eps) ** 2
-    (starved,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, inflation), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (starved,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, 1.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert not starved.certified
 
 
@@ -2702,7 +2728,7 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
     def no_integral(*arguments):
         pytest.fail("a non-finite difference step must not integrate a line")
 
-    monkeypatch.setattr(engine, "_line_corrections", no_integral)
+    monkeypatch.setattr(engine, "_line_log_integrals", no_integral)
     slopes, errors, second = engine._correction_slopes(
         view, np.zeros(1), evidence, np.ones(1, dtype=bool), None, _WORKING_BYTES, np.array([step]),
     )
