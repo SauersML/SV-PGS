@@ -1,6 +1,7 @@
 """Genotypes that stay on one card, multiplied there and back with many columns at once (``cuda/genotypes.cu``)."""
 from __future__ import annotations
 
+import functools
 import math
 from copy import copy
 from dataclasses import dataclass
@@ -15,6 +16,8 @@ from sv_pgs.packed_genotypes import PackedGenotypes
 
 _CHUNK = 8_192
 _THREADS = 256
+_MOST_DIRECTLY = 3
+"""The most columns that a block of threads takes from the packed words, as a power of two: 16 people's values of eight fill half of a thread's registers."""
 _HALF, _SINGLE = 2, 0
 """``cudaDataType``."""
 _SINGLE_SUMS = 74
@@ -78,7 +81,7 @@ class People:
     def _seat(self, cupy: Any, residuals: Any, owner: np.ndarray) -> None:
         columns, own = residuals.shape[0], self.covariates.shape[0]
         self.residuals, self.owner = residuals, cupy.asarray(owner, dtype=np.int32)
-        self.parts = cupy.empty((columns, self.chunks, 3 + own))
+        self.parts = cupy.empty((columns, residuals.shape[1] // GROUP, 3 + own))
         self.steps = cupy.empty((columns, own), dtype=np.float32)
         self.peaks, self.totals, self.curvatures = cupy.zeros(columns, dtype=np.float32), cupy.empty(columns), cupy.empty(columns)
 
@@ -152,14 +155,17 @@ class CardGenotypes:
     def open(self, block: CardBlock, what: int = _VALUES, start: int = 0) -> None:
         """``block`` into the tile from row ``start`` on: its values, or a part of their squares."""
         for part in block.parts:
-            piece, here = self._parts[part]
-            places = self.packed.brought(piece, self._parts[(part + 1) % len(self._parts)][0])
-            words = math.prod(places.words.shape[1:])
-            count = (here.stop - here.start) * words
-            kernel("genotypes", "decode", COVARIATES=1)((-(-count // _THREADS),), (_THREADS,), (
-                places.words, places.ahead, places.first, places.others, self._records[here], self._rows[here], self._ways[here], self.tile[start:],
-                np.int64(count), np.int32(words), np.int32(self.counted), np.int32(what),
+            records, words, given = self._brought(part, part + 1)
+            kernel("genotypes", "decode", COVARIATES=1)((-(-records * words // _THREADS),), (_THREADS,), (
+                *given, self.tile[start:], np.int64(records * words), np.int32(words), np.int32(self.counted), np.int32(what),
             ))
+
+    def _brought(self, part: int, following: int) -> tuple[int, int, tuple[Any, ...]]:
+        """A part's records and the words of each, and what a kernel reads of it, on the card until the next call: ``following`` is the part needed then."""
+        piece, here = self._parts[part]
+        places = self.packed.brought(piece, self._parts[following % len(self._parts)][0])
+        arrays = places.words, places.ahead, places.first, places.others, self._records[here], self._rows[here], self._ways[here]
+        return here.stop - here.start, math.prod(places.words.shape[1:]), arrays
 
     def _product(self, right: Any, columns: int, records: int, back: bool) -> None:
         """sums [column][.] = right [column][.] times the open block, over the people (``back``) or over the records, both in float16."""
@@ -195,8 +201,46 @@ class CardGenotypes:
             np.int64(products.strides[0] // 8 if products.ndim == 2 else records), np.int32(parts),
         ))
 
+    def _directly(self, name: str, columns: int, own: int) -> Any:
+        """A kernel that works from the packed words, started for all people and columns, a power of two of them side by side."""
+        wide = 1 << min(_MOST_DIRECTLY, (columns - 1).bit_length())
+        return functools.partial(kernel("direct", name, COLUMNS=wide, COVARIATES=own), (-(-columns // wide), self.people // GROUP), (_THREADS,))
+
+    def back_directly(self, group: Group, state: People, products: Any) -> None:
+        """``back`` for a few columns, in float32 from the packed words: the group needs no opening."""
+        columns, own, groups = state.residuals.shape[0], state.covariates.shape[0], np.int32(self.people // GROUP)
+        self._settle(state, 0)
+        lead = np.int64(products.strides[0] // 8 if products.ndim == 2 else group.last - group.first)
+        for block, start in zip(group.blocks, group.starts):
+            size = block.last - block.first
+            for part in block.parts:
+                # The first part of the group comes again after its last one, for the move.
+                records, _words, given = self._brought(part, part + 1 if part + 1 < group.blocks[-1].parts.stop else group.blocks[0].parts.start)
+                self._directly("back", columns, own)((*given, state.residuals, self.sums, np.int32(records), groups, np.int32(columns), np.int32(size)))
+            kernel("direct", "join_groups", COLUMNS=1, COVARIATES=own)((-(-size * columns // _THREADS),), (_THREADS,), (
+                self.sums, state.totals, block.means, block.scales, np.int32(size), np.int32(columns), groups, products[..., start:], lead,
+            ))
+
+    def there_directly(self, group: Group, steps: Any, state: People, again: bool = False) -> None:
+        """``there`` for a few columns, in float32 from the packed words. ``again``, right after it, takes the same steps' products off at the ``moved_peaks`` and
+        ``centres`` as they are now, only for the columns whose peak is not 0."""
+        columns, own, records, groups = state.residuals.shape[0], state.covariates.shape[0], np.int32(group.last - group.first), self.people // GROUP
+        pulls, image = self.pieces.view(np.float32), self.sums.view(np.int64)
+        if not again:
+            kernel("direct", "pull", COLUMNS=1, COVARIATES=own)((columns,), (_THREADS,), (
+                steps, np.int64(steps.strides[0] // 8 if steps.ndim == 2 else records), group.means, group.scales, records, pulls, self.moved_peaks, self.centres,
+            ))
+        parts = [(part, start) for block, start in zip(group.blocks, group.starts) for part in block.parts]
+        for number, (part, start) in enumerate(parts):
+            count, _words, given = self._brought(part, part + 1)
+            self._directly("there", columns, own)((
+                *given, pulls[start:], self.moved_peaks, self.centres, image, state.weights, state.owner, state.covariates, state.residuals, state.parts,
+                np.int32(count), np.int32(groups), np.int32(columns), records, np.int32(number == 0), np.int32(number == len(parts) - 1), np.int32(again),
+            ))
+        self._covariates_due(state, groups)
+
     def _settle(self, state: People, parts: int) -> None:
-        """The covariates' step that is due, and the residuals as the factor of the next product."""
+        """The covariates' step that is due, and the residuals as the factor of the next product in so many ``parts``, if any."""
         columns, own = state.residuals.shape[0], state.covariates.shape[0]
         kernel("genotypes", "cut_people", COVARIATES=own)((-(-self.people // _THREADS), columns), (_THREADS,), (
             state.residuals, state.weights, state.owner, state.covariates, state.steps, state.peaks, self.pieces, np.int32(self.people), np.int32(parts),
@@ -247,8 +291,13 @@ class CardGenotypes:
             self.sums, self.moved_peaks, self.centres, state.weights, state.owner, state.covariates, state.residuals, state.parts, np.int32(self.people),
             np.int32(state.chunks), np.int32(again), np.int32(parts),
         ))
+        self._covariates_due(state, state.chunks)
+
+    def _covariates_due(self, state: People, runs: int) -> None:
+        """The covariates' step that the last move leaves due, from its sums over so many ``runs`` of people."""
+        columns, own = state.residuals.shape[0], state.covariates.shape[0]
         kernel("genotypes", "covariate_steps", COVARIATES=own)((-(-columns // 32),), (32,), (
-            state.parts, state.inverses, state.weighted, state.owner, np.int32(columns), np.int32(state.chunks), state.steps, state.peaks, state.totals,
+            state.parts, state.inverses, state.weighted, state.owner, np.int32(columns), np.int32(runs), state.steps, state.peaks, state.totals,
             state.curvatures,
         ))
 

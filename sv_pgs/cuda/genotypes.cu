@@ -15,6 +15,7 @@
 // COVARIATES is a constant of the caller, the only one.
 
 #include "packed.h"
+#include "moves.h"
 
 #define WHOLE 2097152.0f  // 2^21: a column's peak in low's unit
 
@@ -116,26 +117,10 @@ extern "C" __global__ void cut_records(
     const double* const steps, const long long lead, const float* const means, const float* const scales, const int records,
     const int cutting, unsigned short* const pieces, float* const peaks, double* const centres)
 {
-    __shared__ double centre_of[32];
-    __shared__ float peak_of[32];
-    const int column = blockIdx.x, thread = threadIdx.x, lane = thread % 32, warp = thread / 32;
+    const int column = blockIdx.x, thread = threadIdx.x;
     const double* const given = steps + column * lead;
-    double centre = 0.0;
-    float peak = 0.0f;
-    for (int record = thread; record < records; record += blockDim.x) {
-        const double share = given[record] / (double)scales[record];
-        centre += share * (double)means[record];
-        peak = fmaxf(peak, fabsf((float)share));
-    }
-    #pragma unroll
-    for (int apart = 16; apart > 0; apart /= 2) {
-        centre += __shfl_xor_sync(0xFFFFFFFFu, centre, apart);
-        peak = fmaxf(peak, __shfl_xor_sync(0xFFFFFFFFu, peak, apart));
-    }
-    if (lane == 0) { centre_of[warp] = centre; peak_of[warp] = peak; }
-    __syncthreads();
-    centre = 0.0;
-    for (int other = 0; other < blockDim.x / 32; ++other) { centre += centre_of[other]; peak = fmaxf(peak, peak_of[other]); }
+    double centre;
+    const float peak = peak_of_steps(given, means, scales, records, &centre);
     const float per_peak = peak > 0.0f ? WHOLE / peak : 0.0f;
     unsigned short* const high = pieces + (cutting == BRIEFLY ? 1LL : 2LL) * column * records;
     for (int record = thread; record < records; record += blockDim.x) {
@@ -151,49 +136,21 @@ extern "C" __global__ void cut_records(
 // kept [column][chunk][3 + COVARIATES] = largest |r|, sum of r, sum of w (X d)^2, C'r. ``again``: right after another move, a column without a step
 // has all that already.
 #define CHUNK 8192
-#define PARTS (3 + COVARIATES)
 extern "C" __global__ void move(
     const float* const sums, const float* const peaks, const double* const centres, const float* const weights, const int* const owner,
     const float* const covariates, float* const residuals, double* const kept, const int people, const int chunks, const int again,
     const int parts)
 {
     __shared__ double part_of[8][PARTS];
-    const int column = blockIdx.x, chunk = blockIdx.y, lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    const int column = blockIdx.x, chunk = blockIdx.y;
     if (again && peaks[column] == 0.0f) return;
     const float* const own = sums + (long long)parts * column * people;
-    const float* const weight = weights + (long long)owner[column] * people;
-    float* const residual = residuals + (long long)column * people;
     const double unit = (double)peaks[column] / 1024.0, centre = centres[column];
     double part[PARTS];
-    #pragma unroll
-    for (int i = 0; i < PARTS; ++i) part[i] = 0.0;
-    const int last = min((chunk + 1) * CHUNK, people);
-    for (int person = chunk * CHUNK + threadIdx.x; person < last; person += blockDim.x) {
-        const float line = (float)(unit * joined(own + person, people, parts) - centre), share = weight[person] * line;
-        const float now = residual[person] - share;
-        residual[person] = now;
-        part[0] = fmax(part[0], fabs((double)now));
-        part[1] += (double)now;
-        part[2] += (double)share * (double)line;
-        #pragma unroll
-        for (int i = 0; i < COVARIATES; ++i) part[3 + i] += (double)covariates[(long long)i * people + person] * (double)now;
-    }
-    #pragma unroll
-    for (int i = 0; i < PARTS; ++i) {
-        #pragma unroll
-        for (int apart = 16; apart > 0; apart /= 2) {
-            const double other = __shfl_xor_sync(0xFFFFFFFFu, part[i], apart);
-            part[i] = i ? part[i] + other : fmax(part[i], other);
-        }
-        if (lane == 0) part_of[warp][i] = part[i];
-    }
-    __syncthreads();
-    if (threadIdx.x < PARTS) {
-        const int i = threadIdx.x;
-        double sum = 0.0;
-        for (int other = 0; other < 8; ++other) sum = i ? sum + part_of[other][i] : fmax(sum, part_of[other][i]);
-        kept[((long long)column * chunks + chunk) * PARTS + i] = sum;
-    }
+    take_off(
+        [=](const int person) { return (float)(unit * joined(own + person, people, parts) - centre); }, chunk * CHUNK + threadIdx.x, min((chunk + 1) * CHUNK, people),
+        blockDim.x, weights + (long long)owner[column] * people, covariates, people, residuals + (long long)column * people, part);
+    keep(part, part_of, kept + ((long long)column * chunks + chunk) * PARTS);
 }
 
 // The covariates' step a = (C'WC)^-1 C'r of each column, and with it r's peak, its sum, and the exact curvature d'X'WXd of the last move.
@@ -225,7 +182,7 @@ extern "C" __global__ void covariate_steps(
     curvatures[column] = part[2];
 }
 
-// r = r - w (C a), and r as the factor of X'r. The peak is from before this step: float16 holds the pieces up to twice of it.
+// r = r - w (C a), and r as the factor of X'r, or r alone with ``parts`` = 0. The peak is from before this step: float16 holds the pieces up to twice of it.
 extern "C" __global__ void cut_people(
     float* const residuals, const float* const weights, const int* const owner, const float* const covariates, const float* const steps,
     const float* const peaks, unsigned short* const pieces, const int people, const int parts)
@@ -239,6 +196,7 @@ extern "C" __global__ void cut_people(
     const long long at = (long long)column * people + person;
     const float now = residuals[at] - weights[(long long)owner[column] * people + person] * line;
     residuals[at] = now;
+    if (parts == 0) return;
     unsigned short* const high = pieces + (long long)parts * column * people + person;
     const float per_peak = peaks[column] > 0.0f ? WHOLE / peaks[column] : 0.0f;
     if (parts == 1) cut_briefly(now, per_peak, high);
