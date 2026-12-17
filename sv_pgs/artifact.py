@@ -194,8 +194,8 @@ class FittedModel:
 
     @property
     def converged(self) -> BoolArray:
-        """Per model, whether its fit met its own stopping criterion. Where False, the fit stopped at a limit and the
-        model is the best state it reached."""
+        """Per model, whether its fit met its own stopping criterion and left no penalty weight untried. Where False, the
+        model is the best state the fit reached."""
         return np.asarray(self.certificate["outer_criterion_met"], dtype=bool)
 
     @property
@@ -477,8 +477,8 @@ def predict_models(
 
 def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
     """Score ``model`` on the store columns ``sample_indices``, distinct and in any order, whose covariates are
-    ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. A model that
-    did not converge has no variances (NaN): its draws spread about the state its fit stopped at, not about its solution. One
+    ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. A model whose
+    search did not settle (``prior_settled``) has no variances (NaN): its draws spread about the state it stopped at, not about a solution. One
     that found nothing (``found_nothing``) has none of its genetic scores, near 0 and no measure of what it missed; its
     predictive variance stands, since what a fit does not explain is in its noise."""
     _checked_store([model], store)
@@ -508,8 +508,9 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
             predictive_mean[:, index], predictive_variance[:, index] = probability, probability * (1.0 - probability)
     if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
         raise ValueError("the predictive variance is not finite and non-negative.")
-    genetic.variances[:, ~model.converged | found_nothing(model.certificate)] = np.nan
-    predictive_variance[:, ~model.converged] = np.nan
+    settled = np.asarray(model.certificate["prior_settled"], dtype=bool)
+    genetic.variances[:, ~settled | found_nothing(model.certificate)] = np.nan
+    predictive_variance[:, ~settled] = np.nan
     given = np.argsort(order)
     return Prediction(
         genetic=GeneticScores(genetic.means[given], genetic.variances[given]), linear_predictor=linear_predictor[given],

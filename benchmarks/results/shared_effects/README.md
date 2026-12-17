@@ -1,6 +1,6 @@
 # A hundred yes/no traits that share part of their effects: what do the rare ones gain?
 
-*Nothing has been fitted yet. The question, the design, the guesses and the bar were written down first.*
+*No part that counts has been fitted yet. The question, the design, the guesses and the bar were written down first.*
 
 **Question.** A hundred yes/no traits are measured on the same 100,000 people, some with 20 % cases and some with 0.1 %. Relatives share a part of
 their effects. How much better do the scores of the rare traits get if all traits are learned together, compared with one fit per trait? And
@@ -27,6 +27,9 @@ varies, and the traits have fewer cases step by step.
 - **Scores:**
   - `separate`: one fit per trait, the exact posterior mean.
   - `together`: the finished effects of all traits added up with weights, as in `related_diseases`. Who is related is learned from the training people.
+  - `turned`: a second round of fits. The first one shows how the traits' effects correlate. The traits are then turned into as many new ones, each a weighted sum of the old, that have
+    independent effects and independent chance errors. Each new trait is one ordinary fit, and its effects are turned back. So the data of relatives are added up before anything is shrunk.
+    This came in after `related_diseases` had shown that adding up finished effects leaves half of the gain, and before anything of this page was fitted twice.
   - `told` (**the ceiling**): the exact posterior mean from the data of all traits, the family and the shared part being known.
 - **Measure:** r2 with the true genetic value within the ancestry groups, in the held-out people; the slope of that value on the score.
 - The exact posterior stands in for the package's fit. It knows the law of the effects, which a fit has to learn.
@@ -35,17 +38,17 @@ varies, and the traits have fewer cases step by step.
 
 r2 for the four rarest kinds of traits (.58 to .1 %, 100 to 600 cases) on average; `separate` about .006.
 
-| Scenario | `told` | `together` |
-|---|---|---|
-| `share_0` | as `separate` | at most .0005 less |
-| `share_25` | .11 | .04 |
-| `share_50` | .24 | .14 |
-| `share_90` | .45 | .36 |
-| `all_50` | .35 | .25 |
+| Scenario | `told` | `together` | `turned` |
+|---|---|---|---|
+| `share_0` | as `separate` | at most .0005 less | the same |
+| `share_25` | .11 | .04 | .07 |
+| `share_50` | .24 | .14 | .19 |
+| `share_90` | .45 | .36 | .41 |
+| `all_50` | .35 | .25 | .30 |
 
 ## Bar
 
-For each kind of trait by itself, over the thirty parts:
+For each kind of trait by itself, over the thirty parts, and for `turned` as for `together`:
 
 1. **No harm:** in `share_0`, `together` loses at most .001 of r2, and for traits with over 1 % cases at most 1 % of it. The slope moves by at most .05, at 0.1 % by at most .1.
 2. **Gain:** for the four rarest kinds, `together` has at least 1.5 times the r2 of `separate` in `share_25` and at least twice in `share_50` and `share_90`.
