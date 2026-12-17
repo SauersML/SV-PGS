@@ -12,7 +12,7 @@
 | records (variants) | 500 | 6,000 |
 | heritability | .01 | .5 |
 | share of the records that are causal (of the SVs at least a tenth) | .005 | 1 |
-| share of the genetic variance in SVs, which are 5% of the records | 0 | .8 |
+| share of the genetic variance in SVs, which are 5% of the records; in one study of sixteen the SVs' effects are drawn exactly like the others' instead | 0 | .8 |
 | power of 2p(1 - p) in an effect's variance: below 0, rare alleles have larger effects | -1 | .25 |
 | records per megabase, which sets how strong the LD is | 150 | 2,000 |
 | share of cases; four studies in ten have a measured trait instead | .005 | .5 |
@@ -29,10 +29,17 @@ In each study every trait gets four scores, judged in 3,000 other people against
 
 A yes/no trait's risks are compared with the true ones as well. Every fit also says whether it settled, how much was still open, and how its seconds divide into reading, means, curvature and the rest.
 
+**How much each type matters**, by the fit and in truth: for SVs and the others, each class, the SVs by length, and both by frequency, every fit
+gives the sum of squared effects (the posterior's mean, the range that holds 90% of its draws, and what the learned prior says) beside the true
+sum, over the true genotypes and over the observed ones. `fits.tsv` holds the SVs' and the others'.
+
 ## What is read from it
 
-Five numbers per trait: the share of the best r2 that the fit **loses**, its lead over **ridge** as a share of the best r2 (both only where the
-best r2 is at least .02), what the **SVs add** to r2, whether it **settled**, and its **seconds** (in the logarithm).
+Six numbers per trait: the share of the best r2 that the fit **loses**, its lead over **ridge** as a share of the best r2 (both only where the
+best r2 is at least .02), what the **SVs add** to r2, how far off it is on the **SVs' share** of the summed squared effects, whether it **settled**, and its **seconds** (in the logarithm).
+
+Some studies have so few cases or so little heritability that even the best r2 is below .02. They stay in the table, and count for the SVs,
+the SVs' share, settling and the seconds.
 
 For each, a smooth model over all knobs is fitted with `gamfit`: a curve for each knob, then a surface for each of the 66 pairs.
 
@@ -67,6 +74,10 @@ The order in which the knobs matter, the strongest first, and the share of the e
 - **Only together:** causal share with heritability, and causal share with people. Both come from the one number above: put in place of
   people, heritability, records and causal share, it should explain at least two thirds of what these four explain.
 - **Errors in SV genotypes** take from the SVs' gain about the share of r2 they take from the genotypes.
+- **The SVs' share:** where the best r2 is above .1 the posterior is right within a tenth on average; where it's below .02 it says what the
+  prior started from, about the SVs' share of the records. Its 90% ranges hold the truth in only 65% of the studies, as they leave out
+  what isn't known about the prior. The learned prior itself says too much, 1.2 to 2 times the truth.
+- **SVs drawn like the others:** SVs come out right on average, but in one study of ten the 90% range says they matter more than the others.
 - **Settled:** 7 fits in 10; fewest where many records per megabase meet many causal ones.
 - **Seconds** grow with people to the power .7 and with records to the power 1.3; a yes/no trait takes three times as long.
 
@@ -85,5 +96,8 @@ only appears with hundreds of thousands of people, or with a trait spread over a
 ## Run it again
 
     uv run --with msprime python -m benchmarks.drivers --points 0 1024 --workers 8 --out drivers.jsonl
+    uv run python -m benchmarks.drivers_map fits benchmarks/results/drivers drivers.jsonl
+    uv run --with "gamfit[pandas]" python -m benchmarks.drivers_map map benchmarks/results/drivers --workers 16
+    PYTHONPATH=. python -m benchmarks.summarize drivers
 
 Two processors and about 4 GB of memory for each study; how long it takes follows after the first 32.

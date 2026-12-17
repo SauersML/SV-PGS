@@ -1,0 +1,239 @@
+"""Which knobs move the accuracy of SV-PGS, which only together, and how much is chance, from the studies of ``drivers``.
+
+    uv run python -m benchmarks.drivers_map fits FOLDER drivers.jsonl ...
+    uv run --with "gamfit[pandas]" python -m benchmarks.drivers_map map FOLDER --workers 16
+
+``fits`` writes ``FOLDER/fits.tsv``, one row per trait. ``map`` reads it and writes, for each of ``OUTCOMES``, ``knobs.tsv``: how much
+of the variation between studies is lost when a knob is shuffled in left-out studies, and how much a surface over two knobs adds;
+and ``curves.tsv``: each knob's own curve. A study's traits are averaged and count by their number.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from concurrent.futures import ProcessPoolExecutor
+from itertools import combinations
+from pathlib import Path
+from statistics import NormalDist, fmean, stdev
+
+from benchmarks.summarize import read_table, table_text
+
+ENOUGH = 0.02
+"""The best possible r2 from which shares of it are read."""
+KNOBS = ("people", "records", "heritability", "causal", "sv_variance", "frequency_power", "density", "cases", "annotation", "sv_error", "minority", "traits")
+LOGARITHMIC = {"people", "records", "heritability", "causal", "density", "cases", "traits"}
+PARTS = ("reading", "means", "curvature", "other")
+SIDES = {"svs": "SVs", "others": "others"}
+TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
+"""What ``drivers.by_group`` says of the SVs and of the others, as ``fits.tsv`` has it."""
+FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "ridge", "r2", "slope", "without_svs", "converged", "converged_without_svs", "open_gain", "excess_log_loss",
+        "seconds", *PARTS, "peak_gb", "cores", "commit", "python", "processor", "note", "svs_alike", *(f"{side}_{what}" for side in SIDES for what in TOLD))
+FOLDS, SHUFFLES, SEED = 10, 5, 0
+MATTERS = 0.01
+"""The share of the variation from which a knob or a pair is said to matter, if it is also above two standard errors."""
+CURVE_POINTS = 21
+
+Row = Mapping[str, str]
+
+
+def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
+    """The rows of one line of ``drivers``, one for each trait."""
+    why = "; ".join(f"{name}: {failure['why']}" for name, failure in study["failed"].items())
+    for trait in range(study["knobs"]["traits"]):
+        found = {name: study[name][trait] for name in ("best", "ridge", "package", "without_svs") if name in study}
+        fit, hidden, best = (found.get(name, {}) for name in ("package", "without_svs", "best"))
+        told = {f"{side}_{what}": value for side, name in SIDES.items() for what, value in zip(TOLD, fit.get("effects", {}).get(name, ()))}
+        yield {
+            **study["knobs"], **told, "sv_variance": study.get("sv_share"), "svs_alike": "yes" if study["knobs"]["sv_variance"] is None else "no", **{name: study.get(name) for name in ("point", "seed", "cores", "commit", "python", "processor")}, "trait": trait, "note": why,
+            "best": best.get("r2"), "best_apart": best.get("apart"), "ridge": found.get("ridge", {}).get("r2"), "without_svs": hidden.get("r2"),
+            **{name: fit.get(name) for name in ("r2", "slope", "open_gain", "excess_log_loss", "seconds", "peak_gb")}, **fit.get("parts", {}),
+            **{name: None if not kept else "yes" if kept["converged"] else "no" for name, kept in (("converged", fit), ("converged_without_svs", hidden))},
+        }
+
+
+def share_of_best(row: Row, value: float) -> float | None:
+    return value / float(row["best"]) if row["best"] and float(row["best"]) >= ENOUGH else None
+
+
+def sv_share(row: Row, what: str) -> float:
+    """The SVs' share of the sum of squared effects, by the column ``what`` of ``TOLD``."""
+    svs, others = float(row[f"svs_{what}"]), float(row[f"others_{what}"])
+    return svs / (svs + others)
+
+
+OUTCOMES = {
+    "loses against the best": lambda row: share_of_best(row, float(row["best"]) - float(row["r2"])) if row["best"] and row["r2"] else None,
+    "lead over ridge": lambda row: share_of_best(row, float(row["r2"]) - float(row["ridge"])) if row["ridge"] and row["r2"] else None,
+    "SVs add": lambda row: float(row["r2"]) - float(row["without_svs"]) if row["r2"] and row["without_svs"] else None,
+    "SVs' share, told less true": lambda row: sv_share(row, "posterior") - sv_share(row, "seen") if row["svs_posterior"] else None,
+    "settles": lambda row: float(row["converged"] == "yes") if row["converged"] else None,
+    "seconds": lambda row: math.log(float(row["seconds"])) if row["seconds"] else None,
+}
+"""What is read from each trait's row; None where it says nothing."""
+
+
+def signal(row: Row) -> float:
+    """People x heritability / causal records, in the logarithm; for a yes/no trait times what is left of the heritability on
+    the scale of zeros and ones (Dempster and Lerner 1950)."""
+    cases, factor = float(row["cases"]), 1.0
+    if cases:
+        normal = NormalDist()
+        factor = normal.pdf(normal.inv_cdf(cases)) ** 2 / (cases * (1 - cases))
+    return math.log(float(row["people"]) * float(row["heritability"]) * factor / max(1.0, float(row["records"]) * float(row["causal"])))
+
+
+def studies(rows: Iterable[Row], outcome: str) -> list[dict[str, float]]:
+    """Each study's mean ``outcome`` as ``y``, how many traits gave one, and its knobs, in the logarithm where they are spread so."""
+    values: dict[tuple[str, str], list[float]] = defaultdict(list)
+    knobs = {}
+    for row in rows:
+        if (value := OUTCOMES[outcome](row)) is not None:
+            key = row["point"], row["seed"]
+            values[key].append(value)
+            knobs[key] = row
+    return [{
+        "point": int(key[0]), "seed": int(key[1]), "y": fmean(found), "count": float(len(found)), "signal": signal(knobs[key]), "yes_no": float(float(knobs[key]["cases"]) > 0),
+        **{name: math.log(float(knobs[key][name]) or 1.0) if name in LOGARITHMIC else float(knobs[key][name]) for name in KNOBS},
+    } for key, found in sorted(values.items(), key=lambda item: (int(item[0][0]), int(item[0][1])))]
+
+
+def chance(rows: Iterable[Row], outcome: str) -> tuple[float, int]:
+    """The variance of a study's mean that comes from its people and traits: half the mean squared difference between a
+    study and its repeat with others, and the number of such pairs."""
+    pairs = defaultdict(list)
+    for study in studies(rows, outcome):
+        pairs[study["point"]].append(study["y"])
+    twice = [found[0] - found[1] for found in pairs.values() if len(found) == 2]
+    return fmean(gap * gap for gap in twice) / 2 if twice else math.nan, len(twice)
+
+
+def term(name: str) -> str:
+    return "s(cases, by=yes_no)" if name == "cases" else "traits" if name == "traits" else f"s({name})"
+
+
+def together(first: str, second: str) -> str:
+    """The surface of two knobs beyond their own curves; a pair with ``cases`` is a surface over the yes/no traits."""
+    if "traits" in (first, second):
+        other = first if second == "traits" else second
+        return f"s({other}, by=traits)" if other != "cases" else "s(cases, by=yes_no_traits)"
+    return f"ti({first}, {second}, by=yes_no)" if "cases" in (first, second) else f"ti({first}, {second})"
+
+
+def left_out_errors(task: tuple[list[dict[str, float]], tuple[str, ...], bool]) -> dict[str, list[float]]:
+    """For each fold, the weighted squared error of the model with these terms in the studies it hasn't seen, and with each
+    knob ``shuffled`` among those studies."""
+    import gamfit
+    import numpy as np
+    import pandas as pd
+
+    data, terms, shuffled = task
+    frame = pd.DataFrame(data)
+    frame["yes_no_traits"] = frame["yes_no"] * frame["traits"]
+    fold, rng = frame["point"].to_numpy() % FOLDS, np.random.default_rng(SEED)
+    errors: dict[str, list[float]] = defaultdict(list)
+    for left in range(FOLDS):
+        model, held = gamfit.fit(frame[fold != left], "y ~ " + " + ".join(terms), weights="count"), frame[fold == left].reset_index(drop=True)
+
+        def error(data: pd.DataFrame) -> float:
+            predicted = np.asarray(model.predict(data)).reshape(len(data), -1)[:, 0]
+            return float(np.average(np.square(held["y"].to_numpy() - predicted), weights=held["count"]))
+
+        errors["none"].append(error(held))
+        for name in KNOBS if shuffled else ():
+            columns, found = ["cases", "yes_no", "yes_no_traits"] if name == "cases" else ["traits", "yes_no_traits"] if name == "traits" else [name], []
+            for _shuffle in range(SHUFFLES):
+                other = held.copy()
+                other[columns] = held[columns].to_numpy()[rng.permutation(len(held))]
+                found.append(error(other))
+            errors[name].append(fmean(found))
+    return dict(errors)
+
+
+def curves(task: tuple[str, list[dict[str, float]], tuple[str, ...]]) -> list[dict[str, object]]:
+    """Each knob's own curve in the model of all studies, with its standard error."""
+    import gamfit
+    import pandas as pd
+
+    outcome, data, terms = task
+    frame = pd.DataFrame(data)
+    frame["yes_no_traits"] = frame["yes_no"] * frame["traits"]
+    model, rows = gamfit.fit(frame, "y ~ " + " + ".join(terms), weights="count"), []
+    for name in KNOBS:
+        effect = model.partial_dependence(term(name), n_points=CURVE_POINTS)
+        rows += [{"outcome": outcome, "knob": name, "at": math.exp(at) if name in LOGARITHMIC else float(at), "effect": float(fit), "se": float(se)}
+                 for at, fit, se in zip(effect.x, effect.fit, effect.se)]
+    return rows
+
+
+def write_map(folder: Path, workers: int) -> None:
+    rows = read_table(folder / "fits.tsv", FITS)
+    main, pairs = tuple(map(term, KNOBS)), list(combinations(KNOBS, 2))
+    first_time = {outcome: [study for study in studies(rows, outcome) if study["seed"] == study["point"]] for outcome in OUTCOMES}
+    number = tuple(term(name) for name in KNOBS if name not in ("people", "heritability", "records", "causal"))
+    tasks = [(outcome, terms, terms == main) for outcome in OUTCOMES for terms in (main, (*number, "s(signal)"), number, *((*main, together(*pair)) for pair in pairs))]
+    with ProcessPoolExecutor(workers) as pool:
+        found = list(pool.map(left_out_errors, [(first_time[outcome], terms, shuffled) for outcome, terms, shuffled in tasks]))
+        drawn = [row for rows in pool.map(curves, [(outcome, first_time[outcome], main) for outcome in OUTCOMES]) for row in rows]
+    table = []
+    for outcome in OUTCOMES:
+        mine = [errors for (name, _terms, _shuffled), errors in zip(tasks, found) if name == outcome]
+        data, base = first_time[outcome], mine[0]["none"]
+        weight = sum(study["count"] for study in data)
+        middle = sum(study["count"] * study["y"] for study in data) / weight
+        spread = sum(study["count"] * (study["y"] - middle) ** 2 for study in data) / weight
+
+        def add(what: str, gaps: list[float]) -> None:
+            mean, se = fmean(gaps) / spread, stdev(gaps) / math.sqrt(FOLDS) / spread
+            table.append({"outcome": outcome, "what": what, "share": mean, "se": se, "matters": "yes" if mean >= MATTERS and mean > 2 * se else "no", "studies": len(data)})
+
+        add("all knobs, each by its own curve", [spread - error for error in base])
+        by_chance, repeats = chance(rows, outcome)
+        table.append({"outcome": outcome, "what": "chance", "share": by_chance / spread, "studies": repeats})
+        for name in KNOBS:
+            add(name, [error - before for error, before in zip(mine[0][name], base)])
+        add("people, heritability, records and causal share, each by its own curve", [without - error for without, error in zip(mine[2]["none"], base)])
+        add("people x heritability / causal records in their place", [without - error for without, error in zip(mine[2]["none"], mine[1]["none"])])
+        for pair, errors in zip(pairs, mine[3:]):
+            add(" with ".join(pair), [before - error for before, error in zip(base, errors["none"])])
+    (folder / "knobs.tsv").write_text(table_text(("outcome", "what", "share", "se", "matters", "studies"), table), encoding="utf-8")
+    (folder / "curves.tsv").write_text(table_text(("outcome", "knob", "at", "effect", "se"), drawn), encoding="utf-8")
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """``summary.tsv``: each outcome's mean in the lowest, middle and highest third of each knob, with no model."""
+    rows = read_table(folder / "fits.tsv", FITS)
+    table = []
+    for outcome in OUTCOMES if rows else ():
+        data = [study for study in studies(rows, outcome) if study["seed"] == study["point"]]
+        for name in KNOBS:
+            ordered = sorted((study for study in data if name != "cases" or study["yes_no"]), key=lambda study: study[name])
+            for third, label in enumerate(("lowest", "middle", "highest")):
+                part = ordered[third * len(ordered) // 3 : (third + 1) * len(ordered) // 3]
+                values = [study["y"] for study in part]
+                low, high = (math.exp(part[at][name]) if name in LOGARITHMIC else part[at][name] for at in (0, -1))
+                table.append({"outcome": outcome, "knob": name, "third": label, "from": low, "to": high, "studies": len(part), "mean": fmean(values), "se": stdev(values) / math.sqrt(len(values))})
+    return {"summary.tsv": table_text(("outcome", "knob", "third", "from", "to", "studies", "mean", "se"), table)} if table else {}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    fits, drawn = commands.add_parser("fits"), commands.add_parser("map")
+    for command in (fits, drawn):
+        command.add_argument("folder", type=Path)
+    fits.add_argument("lines", type=Path, nargs="+")
+    drawn.add_argument("--workers", type=int, default=1)
+    arguments = parser.parse_args()
+    if arguments.command == "map":
+        write_map(arguments.folder, arguments.workers)
+        return
+    lines = sorted((json.loads(line) for path in arguments.lines for line in path.read_text(encoding="utf-8").splitlines()), key=lambda study: (study["seed"] != study["point"], study["point"]))
+    text = table_text(FITS, (row for study in lines for row in rows_of(study)))
+    (arguments.folder / "fits.tsv").write_text(text, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

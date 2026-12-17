@@ -1,11 +1,14 @@
-"""The map of what drives the package's accuracy (``benchmarks/drivers.py``): its spread of settings, its people and its exact scores."""
+"""The map of what drives the package's accuracy (``benchmarks/drivers.py``, ``drivers_map.py``): its settings, people, exact scores and tables."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from scipy import integrate
 from scipy.special import ndtr
 
-from benchmarks import drivers
+from benchmarks import drivers, drivers_map
 from benchmarks.prior_study.ceiling import linked
+from sv_pgs.draw_laws import ProductMixtureDraws
 
 
 @pytest.fixture
@@ -29,6 +32,9 @@ def test_the_settings_fill_every_knobs_range_evenly():
         if name == "traits":
             assert sorted(set(values)) == [1, 2, 4]
             continue
+        if name == "sv_variance":
+            assert sum(value is None for value in values) == 256 * drivers.ALIKE
+            values = np.array([value for value in values if value is not None], dtype=float)
         if name == "cases":
             assert np.mean(values == 0) == pytest.approx(drivers.MEASURED, abs=0.01)
             values = values[values > 0]
@@ -53,10 +59,37 @@ def test_one_knob_moves_and_the_rest_of_the_study_stays(haplotypes):
 def test_the_prior_gives_the_variance_that_the_knobs_name(haplotypes):
     knobs = drivers.setting(0) | {"records": 500, "sv_variance": 0.3, "heritability": 0.2}
     study = drivers.simulate(knobs, 1)
-    spread = (study.codes / 127.0).var(axis=1) / study.records["quality"]
-    expected, structural = study.causal * study.variance * spread, study.records["kind"] >= drivers.SVS
+    expected, structural = study.causal * study.variance * study.spread, study.records["kind"] >= drivers.SVS
+    np.testing.assert_allclose((study.codes / 127.0).var(axis=1).sum(), (study.spread * study.records["quality"]).sum(), rtol=0.05)
     assert expected.sum() == pytest.approx(0.2, rel=0.1)
     assert expected[structural].sum() / expected.sum() == pytest.approx(0.3, abs=0.06)
+
+
+def test_svs_like_the_others_get_effects_by_the_others_rule(haplotypes):
+    knobs = drivers.setting(0) | {"records": 2_000, "sv_variance": None, "annotation": 0.0, "causal": 0.02}
+    study = drivers.simulate(knobs, 1)
+    rule = study.variance / (2 * study.records["frequency"] * (1 - study.records["frequency"])) ** knobs["frequency_power"]
+    np.testing.assert_allclose(rule, rule[0])
+    np.testing.assert_array_equal(study.causal, 0.02)
+
+
+def test_the_told_variance_is_the_posteriors(haplotypes):
+    study = drivers.simulate(drivers.setting(0) | {"records": 500, "people": 1_000, "sv_variance": 0.3}, 1)
+    rows = np.flatnonzero(study.codes[:, :1_000].std(axis=1))
+    scale, count = study.codes[:, :1_000].std(axis=1)[rows], rows.size
+    law = ProductMixtureDraws(  # one normal prior and one posterior for every record: variance .01 and .005, mean .02
+        class_index=np.zeros(count, dtype=np.int64), log_scale=np.zeros(count), log_density=np.zeros((1, 1)), log_variance_grid=np.array([np.log(0.01)]),
+        shift=np.full((1, count), 4.0), omega=np.full((1, count), 100.0), weights=np.ones(1), key=(1, 2), draw_count=64,
+    )
+    told = drivers.by_group(study, 0, SimpleNamespace(store_rows=rows, signed_scales=scale, coefficients=np.full(count, 0.02), posterior_draws=law, draw_count=64))
+    svs, others = (dict(zip(drivers.TOLD, told[name])) for name in ("SVs", "others"))
+    assert svs["records"] + others["records"] == 500
+    assert others["posterior"] == pytest.approx((0.02**2 + 0.005) * np.count_nonzero(study.records["kind"][rows] < drivers.SVS), rel=1e-3)
+    assert others["prior"] == pytest.approx(0.01 / (0.02**2 + 0.005) * others["posterior"], rel=1e-3)
+    assert others["low"] < others["posterior"] < others["high"]
+    assert svs["seen"] + others["seen"] == pytest.approx(np.sum(np.square(study.effects[0]) * (study.codes[:, :1_000] / 127).var(axis=1)), rel=1e-3)
+    for side, part in ((svs, "SVs, frequency"), (others, "others, frequency"), (svs, "SVs, 5")):  # every length group starts with a 5
+        assert sum(values[0] for name, values in told.items() if name.startswith(part)) == side["records"]
 
 
 def test_the_yes_no_posterior_mean_is_the_integral():
@@ -79,3 +112,22 @@ def test_the_yes_no_posterior_mean_is_the_integral():
     gram = np.array([[values @ values]])
     found = drivers.probit_mean(values[None].astype(np.float32), basis.astype(np.float32), outcome, gram, np.array([causal]), np.array([variance]), linked(gram), 500, 40_000, 1)
     assert found[0] == pytest.approx(causal * first / (causal * some + (1 - causal) * none), abs=0.01)
+
+
+def test_a_failed_fit_leaves_its_cells_empty_and_its_reason():
+    study = {"point": 3, "seed": 3, "knobs": drivers.setting(3) | {"traits": 1}, "failed": {"package": {"why": "Stopped: at the limit"}}, "best": [{"r2": 0.4, "apart": 0.01}],
+             "ridge": [{"r2": 0.3}], "without_svs": [{"r2": 0.2, "converged": True}], "commit": "c"}
+    row, = drivers_map.rows_of(study)
+    assert row["note"] == "package: Stopped: at the limit" and row["converged_without_svs"] == "yes"
+    told = {name: "" if row.get(name) is None else str(row[name]) for name in drivers_map.FITS}
+    assert [name for name, read in drivers_map.OUTCOMES.items() if read(told) is not None] == []
+
+
+def test_the_outcomes_and_chance_are_read_from_the_rows():
+    rows = [{**{name: str(value) for name, value in (drivers.setting(point) | {"traits": 1, "sv_variance": 0.3}).items()}, "point": str(point), "seed": str(seed), "best": "0.4", "ridge": "0.2", "r2": str(r2),
+             "without_svs": "0.25", "converged": "yes", "seconds": "60"} for point, seed, r2 in ((0, 0, 0.3), (0, 5_000, 0.34), (1, 1, 0.2))]
+    lost = drivers_map.studies(rows, "loses against the best")
+    assert [study["y"] for study in lost] == pytest.approx([0.25, 0.15, 0.5])
+    assert [study["y"] for study in drivers_map.studies(rows, "SVs add")] == pytest.approx([0.05, 0.09, -0.05])
+    assert drivers_map.chance(rows, "loses against the best") == (pytest.approx(0.1**2 / 2), 1)
+    assert not drivers_map.studies([row | {"best": "0.01"} for row in rows], "lead over ridge")
