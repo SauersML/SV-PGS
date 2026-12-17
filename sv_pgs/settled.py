@@ -1,15 +1,19 @@
 """Whether a trait's learned law of effects and its score have settled, told by the chains of starts that begin far from each other.
 
-A chain's residuals are the trait less what its effects explain, so each read tells every person's score as well, and no other read is needed. Three things keep a trait from being settled:
+After each read a chain holds what its effects explain of every person, so no other read is needed. Three things keep a trait from being settled:
 two starts whose scores differ by more than chance though the trait tells their laws apart, a law whose numbers still move, and anything that isn't a finite number.
 
-**The score of someone the fit hasn't seen.** A person of the fit has their own value in their score, by the share h that the fitted values' posterior variance is of what the residuals hold. Two laws
-that a weak trait can't tell apart differ in h, and so in these scores, though they would give new people the same. With the person left out the score is, as for a normal law with every h the mean one,
+**The score of someone the fit hasn't seen.** A person of the fit has their own value in their score f. Two laws that a weak trait can't tell apart differ in how much of it, and so in these scores,
+though they would give new people the same. Without that value the score would be c, known up to a variance G. Where this is a normal law, the value moves it by G times s, the slope that the person's own
+log likelihood has on average over the posterior (Stein's identity), whatever the likelihood is:
 
-    c = (f - h y) / (1 - h),        and what isn't known of it has the variance V / (1 - h), V that of the fitted value f.
+    c = f - G s,        and f itself is known up to G / (1 + G w), w the likelihood's mean curvature.
+
+G is taken to be the same for everybody, so that the mean of the latter is the variance V that the chains have. A measured trait has s = (y - f) / noise and w = 1 / noise, a yes/no trait on the log odds
+s = y - p and w = p (1 - p).
 
 **How far two starts are apart** is |c_A - c_B|^2, from products of different chains alone, whose errors are free of each other: so the chains' error isn't in it, and it can be below zero. Over the
-genetic variance that the starts expect in new people, |c|^2 + V / (1 - h), it is the r2 with the genetic value that is lost where one start is right and the other is used. Its standard error comes from
+genetic variance that the starts expect in new people, |c|^2 + G for each, it is the r2 with the genetic value that is lost where one start is right and the other is used. Its standard error comes from
 how far the chains of a start are from each other (Chen and Qin 2010, Annals of Statistics 38:808). A weak trait has small scores and much chance in them: that makes the error large and the
 difference small, and neither is a reason against it.
 
@@ -27,8 +31,10 @@ from itertools import combinations
 from typing import NamedTuple
 
 import numpy as np
+from scipy.special import expit
 
-from sv_pgs._typing import F64Array
+from sv_pgs._typing import BoolArray, F64Array
+from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.effect_law import TRAIT
 
 LOSS, DRIFT = 0.002, 1.0
@@ -60,31 +66,70 @@ class Verdict(NamedTuple):
 
 
 class Explained:
-    """What every chain explains of each person's value, summed over the reads that ``add`` is told of. ``target`` [people]: what the residuals are without any effect."""
+    """What every chain explains of each person's value, summed over the reads that ``add`` is told of. ``target`` [people]: what a measured trait's residuals are without any effect."""
 
     def __init__(self, target: np.ndarray, starts: int, chains: int) -> None:
         if starts < 2 or chains < CHAINS:
             raise ValueError(f"{starts} starts of {chains} chains can't say whether they agree: that needs 2 of {CHAINS}")
         self._target = np.asarray(target, dtype=np.float64)
-        self._sum, self._square, self._left, self.reads = np.zeros((starts, chains, self._target.size)), np.zeros((starts, chains)), np.zeros((starts, chains)), 0
+        self._sum, self._square, self.reads = np.zeros((starts, chains, self._target.size)), np.zeros((starts, chains)), 0
+        self._slope, self._curved = np.zeros_like(self._sum), np.zeros((starts, self._target.size))
 
     def add(self, residuals: np.ndarray) -> None:
         """A read's ``residuals`` [chains of all starts, people], one start's after the other's."""
         left = np.asarray(residuals, dtype=np.float64).reshape(self._sum.shape)
-        explained = self._target - left
+        self._count(self._target - left, left, np.mean(np.square(left), axis=(1, 2))[:, None])
+
+    def _count(self, explained: F64Array, slope: F64Array, curved: F64Array) -> None:
         self._sum += explained
         self._square += np.einsum("scp,scp->sc", explained, explained)
-        self._left += np.einsum("scp,scp->sc", left, left)
+        self._slope += slope
+        self._curved += curved
         self.reads += 1
+
+    def _likelihood(self) -> tuple[F64Array, F64Array]:
+        """The mean slope [starts, chains, people] and curvature [starts, people] of each person's own log likelihood."""
+        noise = self._curved / self.reads
+        return self._slope / self.reads / noise[:, None], 1.0 / noise
 
     def unseen(self) -> tuple[F64Array, F64Array]:
         """The people's scores as if the fit hadn't seen them [starts, chains, people], and the genetic variance that each start expects of such people, summed over them."""
-        fitted = self._sum / self.reads
-        shared = np.array([_between(own @ own.T) for own in fitted])
-        unknown = np.maximum(self._square.mean(axis=1) / self.reads - shared, 0.0)
-        share = unknown / (self._left.mean(axis=1) / self.reads)
-        scores = (fitted - share[:, None, None] * self._target) / (1.0 - share)[:, None, None]
-        return scores, np.array([_between(own @ own.T) for own in scores]) + unknown / (1.0 - share)
+        fitted, (slope, curved), people = self._sum / self.reads, self._likelihood(), self._target.size
+        known = np.array([_between(own @ own.T) for own in fitted])
+        spread = np.array([_without(own, weights) for own, weights in zip(np.maximum(self._square.mean(axis=1) / self.reads - known, 0.0) / people, curved, strict=True)])
+        scores = fitted - spread[:, None, None] * slope
+        return scores, np.array([_between(own @ own.T) for own in scores]) + people * spread
+
+
+class OnLogOdds(Explained):
+    """A yes/no trait's. ``labels``, its zeros and ones, ``covariates``, the intercept among them, and ``counted``, who counts for it, are by person of the fit. What the covariates explain of the log odds
+    is no part of a score."""
+
+    def __init__(self, labels: np.ndarray, covariates: np.ndarray, counted: BoolArray, starts: int, chains: int) -> None:
+        super().__init__(labels[counted], starts, chains)
+        self._counted, own = counted, np.asarray(covariates[counted], dtype=np.float64)
+        self._whole = own @ np.asarray(covariate_whitener(np, own), dtype=np.float64)
+
+    def add(self, predictors: np.ndarray) -> None:
+        """Everybody's log odds after a read, ``predictors`` [chains of all starts, people of the fit], one start's after the other's."""
+        odds = np.asarray(predictors, dtype=np.float64)[:, self._counted]
+        chance, explained = expit(odds).reshape(self._sum.shape), odds - odds @ self._whole @ self._whole.T
+        self._count(explained.reshape(self._sum.shape), self._target - chance, np.mean(chance * (1.0 - chance), axis=1))
+
+    def _likelihood(self) -> tuple[F64Array, F64Array]:
+        return self._slope / self.reads, self._curved / self.reads
+
+
+def _without(known: float, curved: F64Array) -> float:
+    """The variance G of a score without the person's own value, where with it that of all people is ``known`` in the mean: the mean of G / (1 + G w) over the ``curved`` w. The left side is concave in G, so
+    Newton's steps from below never pass the answer; where there is none they grow until they are no number."""
+    spread = known
+    while True:
+        share = 1.0 / (1.0 + spread * curved)
+        step = (known - spread * share.mean()) / np.square(share).mean()
+        if not step > np.finfo(np.float64).eps * len(curved) * spread:
+            return float(spread + step)
+        spread += step
 
 
 def _between(products: F64Array) -> float:

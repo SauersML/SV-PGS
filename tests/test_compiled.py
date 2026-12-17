@@ -77,6 +77,32 @@ def test_a_kernel_is_compiled_anew_when_what_it_calls_changes(modules):
     assert modules(5, 100)(2) == 205  # a constant from there
 
 
+def test_a_kernel_is_kept_through_changes_elsewhere_in_its_file_and_compiled_anew_when_a_helper_changes(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    monkeypatch.setattr(numba.config, "CACHE_DIR", str(tmp_path / "kept"))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    helper = "from numba.core import types\nfrom numba.core.typing import signature\nfrom numba.extending import intrinsic\n\n@intrinsic\ndef number(_context):\n    return signature(types.int64), lambda context, *_: context.get_constant(types.int64, {})\n"
+    kernel = "from helper import number\nfrom sv_pgs.compiled import compiled\n{}\nFAST = {{'contract', 'nsz'}}\n@compiled(nogil=True, fastmath=FAST)\ndef outer(value):\n    return number() * value{}\n"
+
+    def misses(expected, inside="", before="", number=10):
+        for name, text in (("helper", helper.format(number)), ("user", kernel.format(before, inside))):
+            (tmp_path / f"{name}.py").write_text(text)
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+        outer = importlib.import_module("user").outer
+        assert outer(2) == expected
+        return sum(outer.stats.cache_misses.values())
+
+    try:
+        assert misses(20) == 1
+        assert not misses(20, "  # said better", "\n\ndef unrelated():\n    return 1\n")
+        assert misses(21, " + 1") == 1
+        assert misses(200, number=100) == 1, "an intrinsic from another file"
+    finally:
+        for name in ("helper", "user"):
+            sys.modules.pop(name, None)
+
+
 def test_checkouts_share_a_folder_and_each_version_finds_its_own(modules, tmp_path):
     first = modules(1, 10, tmp_path / "one")
     assert first(2) == 21 and sum(first.stats.cache_misses.values()) == 1

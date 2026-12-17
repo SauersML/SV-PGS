@@ -14,6 +14,7 @@ from benchmarks.averages.card_law import CardStarts
 from benchmarks.compare_commits import beyond
 from sv_pgs import effect_law
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.law_learning import Starts, Trait, averaged, learn, learned, one_read
 from sv_pgs.piece_chains import SUMS
 from tests.stores import SAMPLES, TRAINING, trait_store
 
@@ -87,12 +88,12 @@ def test_the_slopes_and_means_of_a_piece_are_those_of_sums_by_record(cohort: Pat
 
     def work(engine: learn_on_genotypes.Engine) -> None:
         _names, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
-        starts, beside = (learn_on_genotypes.Starts(engine, columns, base, 2, 4, 10, 3) for _own in range(2))
+        starts, beside = (Starts(Trait.of(engine.main, engine.noises[0]), columns, base, 2, 4, 10, 3) for _own in range(2))
         moved, parts = range(0, len(engine.stretches), 2), effect_law.pieces_of(len(engine.stretches))
         for own in (starts, beside):
             own.hold_at([effect_law.start(name, engine.levels[0], columns.shape[1]) for name in ("few", "wide")])
         starts.read(moved, keep=True)
-        engine.main.gaussian.source.together(learn_on_genotypes.one_read, (beside.moving, np.repeat(beside.noise, 4), moved, None))
+        engine.main.gaussian.source.together(one_read, (beside.moving, np.repeat(beside.noise, 4), moved, None))
         assert "sums" not in vars(starts.moving) and not starts.moving.visits.any()
         averages, slopes = beside.moving.averages().reshape(2, 2, -1, engine.rows.size), starts.slopes(moved, parts)
         for start in range(2):
@@ -108,6 +109,28 @@ def test_the_slopes_and_means_of_a_piece_are_those_of_sums_by_record(cohort: Pat
     assert done
 
 
+@pytest.mark.parametrize("trait", ["made_up", "ill"])
+def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_is_read_of_it(cohort: Path, trait: str) -> None:
+    found = []
+
+    def work(engine: learn_on_genotypes.Engine) -> None:
+        _names, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+        labels, others = engine.values[0] if trait == "ill" else None, np.arange(engine.rows.size) % 3 == 1
+        for unread in (np.nan, 50.0):
+            learnt = learn(
+                engine.main, engine.moments[0], np.where(others[:, None], 0.0, columns), np.where(others, unread, base), np.flatnonzero(~others), labels, seed=3, rounds=6, share=2,
+            )
+            assert not learnt.means[:, :, others].any() and np.all(learnt.means[:, :, ~others].any(axis=(0, 1)))
+            assert not learnt.chains.moving.effect[:, others].any()
+            found.append((learnt.means, learnt.noise, np.array(learnt.verdict[3:]), *(law["numbers"] for law in learnt.laws)))
+
+    with learn_on_genotypes.opened(cohort, cohort / "store", trait) as problem:
+        learn_on_genotypes.on_genotypes(problem, 1, work)
+    for first, second in zip(*found, strict=True):
+        assert np.isfinite(first).all()
+        np.testing.assert_array_equal(first, second)
+
+
 @pytest.mark.cuda
 def test_a_card_learns_two_traits_at_once(cohort: Path) -> None:
     found = []
@@ -118,9 +141,9 @@ def test_a_card_learns_two_traits_at_once(cohort: Path) -> None:
             _names, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
             starts = CardStarts(engine, traits[:, problem.training][of_law], engine.noises[of_law], columns, base, chains=4, inner=10, seed=3, beside=2)
             assert np.array_equal(np.sort(np.concatenate(starts.stretches)), np.arange(engine.rows.size))
-            laws, late = learn_on_genotypes.learned(starts, ["few", "wide", "few", "wide"], engine.levels[of_law].tolist(), columns.shape[1], 25, 2, 3)
+            laws, late = learned(starts, ["few", "wide", "few", "wide"], engine.levels[of_law].tolist(), columns.shape[1], 25, 2, 3)
             starts.hold_at([law["numbers"] for law in laws])
-            held = learn_on_genotypes.averaged(starts, 2, 8)
+            held = averaged(starts, 2, 8)
             found.extend([learn_on_genotypes.judged(problem, engine, np.concatenate([held[:2], late[:2]])), starts.noise])
 
         learn_on_genotypes.on_genotypes(problem, 1, work, traits)
