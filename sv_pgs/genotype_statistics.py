@@ -827,10 +827,13 @@ def _names(record: Any) -> list[str]:
 
 @dataclass(frozen=True, slots=True)
 class _Projection:
-    covariate_count: int
-    column_sums: NDArray[np.float64]
-    covariate_gram_pseudo_inverse: NDArray[np.float64]
-    covariate_target: NDArray[np.float64]
+    """The covariates as C = Q F, Q an orthonormal basis of their span: a column less its part Q Q'x is accurate however
+    alike the covariates are, which (C'C)^+ would not give."""
+
+    factor: NDArray[np.float64]
+    column_sums: NDArray[np.float64]  # of Q, then of the targets
+    basis_target: NDArray[np.float64]
+    resolution: float  # the share of a column's variance below which what Q leaves of it is rounding: the rank rule of ``column_space``
 
 
 @dataclass(frozen=True, slots=True)
@@ -899,8 +902,8 @@ class _AdjacentState:
 def _project_block(
     block: BlockStatistics, projection: _Projection, buffer: GenotypeBuffer, previous: _AdjacentState | None
 ) -> tuple[_BlockSummary, dict[str, NDArray], dict[str, float], _AdjacentState]:
-    """Standardize, find exact ties, drop inactive and tied columns and project out the
-    covariates on the block's device; return the host summary, the projected arrays, the
+    """Standardize, drop the columns that don't vary or only as the covariates do, find exact ties, drop
+    tied columns and project out the covariates on the block's device; return the host summary, the projected arrays, the
     block's scalar sums and what the chromosome's next block needs for its adjacent Gram
     (``previous`` is this block's).
 
@@ -919,10 +922,14 @@ def _project_block(
     variance_numerator = count * diagonal - sums * sums
     means = sums / count
     scales = xp.sqrt(variance_numerator) / count
-    active = variance_numerator > 0
+    varies = variance_numerator > 0
+    inverse_root = xp.where(varies, 1.0 / xp.sqrt(xp.where(varies, variance_numerator, 1.0)), 0.0)
+    standardized = (block.cross_products - xp.outer(sums, xp.asarray(projection.column_sums)) / count) * (count * inverse_root)[:, None]
+    rank = projection.factor.shape[0]
+    active = varies & (count - xp.square(standardized[:, :rank]).sum(axis=1) > projection.resolution * count)
+    inverse_root = xp.where(active, inverse_root, 0.0)
     active_host = buffer.to_host(active)
     active_index = np.flatnonzero(active_host)
-    inverse_root = xp.where(active, 1.0 / xp.sqrt(xp.where(active, variance_numerator, 1.0)), 0.0)
     # One fp64 square serves the block's square passes in turn: the correlation, then the projected Gram and its
     # coupling to the previous block squared for their sums (a coupling to a wider block gets its own once this one is
     # freed). It is the one fp64 square the memory estimates count (``cuda_buffer_bytes``, ``host_buffer_bytes``).
@@ -949,19 +956,15 @@ def _project_block(
     representative, sign = _exact_ties(position[pairs], block, active_index, buffer)
     kept = active_index[representative == np.arange(representative.shape[0])]
     kept_device = xp.asarray(kept)
-    raw_cross = block.cross_products[kept_device]
-    centered = raw_cross - xp.outer(sums[kept_device], xp.asarray(projection.column_sums)) / count
-    standardized = centered * (count * inverse_root[kept_device])[:, None]
-    covariate_cross = standardized[:, : projection.covariate_count]
-    loading = covariate_cross @ xp.asarray(projection.covariate_gram_pseudo_inverse)
-    projected_score = standardized[:, projection.covariate_count :] - loading @ xp.asarray(projection.covariate_target)
+    loading = standardized[kept_device, :rank]
+    projected_score = standardized[kept_device, rank:] - loading @ xp.asarray(projection.basis_target)
     gram = xp.empty((kept.shape[0], kept.shape[0]), dtype=xp.float32)
     every_column = kept.shape[0] == width
 
     def project(start: int, stop: int) -> None:
         panel = correlation[start:stop] if every_column else correlation[kept_device[start:stop]][:, kept_device]
         panel *= count
-        panel -= loading[start:stop] @ covariate_cross.T
+        panel -= loading[start:stop] @ loading.T
         gram[start:stop] = panel
 
     buffer.parallel_rows(project, kept.shape[0])
@@ -1013,7 +1016,7 @@ def _project_block(
             panel *= previous.inverse_root[rows][:, None]
             panel *= kept_inverse_root[None, :]
             panel *= count
-            panel -= previous.loading[start:stop] @ covariate_cross.T
+            panel -= previous.loading[start:stop] @ loading.T
             adjacent[start:stop] = panel
 
         buffer.parallel_rows(couple, previous.kept.shape[0])
@@ -1038,7 +1041,7 @@ def _project_block(
     )
     arrays = {
         "score": projected_score,
-        "cross": covariate_cross,
+        "cross": loading @ xp.asarray(projection.factor),
         "diagonal": stored_diagonal / count,
         "adjacent": adjacent,
         "lag_excess": lag_excess,
@@ -1092,7 +1095,8 @@ def compute_genotype_statistics(
 
     ``covariates`` ``[n, k]`` (intercept included) and ``targets`` ``[n, T]`` follow
     ``sample_indices`` (sorted store columns). A variant with one code in every training sample is
-    inactive, an exact test on integer sums; exact duplicate or negated standardized columns within
+    inactive, an exact test on integer sums, and so is one that varies only as the covariates do (all its carriers are
+    the members of one ancestry group, say): the data say nothing about its effect. Exact duplicate or negated standardized columns within
     a block collapse into tie groups.
     """
     started = time.perf_counter()
@@ -1103,7 +1107,8 @@ def compute_genotype_statistics(
     target_matrix = np.asarray(targets, dtype=np.float64)
     if covariate_matrix.shape[0] != indices.shape[0] or target_matrix.shape[0] != indices.shape[0]:
         raise ValueError("covariates and targets must have one row per training sample")
-    sample_side = np.concatenate((covariate_matrix, target_matrix), axis=1)
+    basis, singular, directions = column_space(covariate_matrix)
+    sample_side = np.concatenate((basis, target_matrix), axis=1)
     layout = build_sample_layout(indices, source.sample_count)
     maximum_cap = stage0_block_cap(budget, layout, sample_side.shape[1])
     if block_cap > maximum_cap:
@@ -1113,12 +1118,11 @@ def compute_genotype_statistics(
     store_columns[indices] = sample_side
     covariate_gram = covariate_matrix.T @ covariate_matrix
     covariate_target = covariate_matrix.T @ target_matrix
-    _, singular, directions = column_space(covariate_matrix)
     projection = _Projection(
-        covariate_count=covariate_matrix.shape[1],
+        factor=singular[:, None] * directions.T,
         column_sums=sample_side.sum(axis=0),
-        covariate_gram_pseudo_inverse=(directions / singular**2) @ directions.T,
-        covariate_target=covariate_target,
+        basis_target=basis.T @ target_matrix,
+        resolution=max(covariate_matrix.shape) * np.finfo(np.float64).eps,
     )
     writer = _LdGramWriter(out_dir, indices.shape[0], target_matrix.shape[1], covariate_matrix.shape[1])
     summaries: dict[tuple[str, int], tuple[int, _BlockSummary]] = {}
@@ -1142,8 +1146,7 @@ def compute_genotype_statistics(
     for buffer in buffers:
         buffer.close()
     statistics = _assemble_statistics(source, summary, summaries, writer, indices.shape[0], block_cap,
-                                      covariate_gram, projection.covariate_gram_pseudo_inverse,
-                                      int(np.linalg.matrix_rank(covariate_matrix)) if covariate_matrix.shape[1] else 0,
+                                      covariate_gram, (directions / singular**2) @ directions.T, singular.shape[0],
                                       covariate_target, target_matrix.T @ target_matrix)
     timing("stage0", time.perf_counter() - started, blocks=statistics.ld.block_count, ld_gb=statistics.ld.stored_bytes / GB, genotype_pass=summary.seconds)
     return statistics

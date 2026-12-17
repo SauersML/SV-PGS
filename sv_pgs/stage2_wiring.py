@@ -656,7 +656,7 @@ def _fit_group(
     if np.asarray(statistics.active_rows).shape[0] == 0:
         if training_codes is not None:
             training_codes.release()
-        return without_genetic_column("every candidate record is monomorphic on these training rows")
+        return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
     kept_rows = np.asarray(statistics.active_rows, dtype=np.int64)[np.asarray(statistics.tie_map.kept_indices, dtype=np.int64)]
     # The prior is over every active row: tie members keep their own class and offset (tie_members).
     member_rows = np.asarray(statistics.active_rows, dtype=np.int64)
