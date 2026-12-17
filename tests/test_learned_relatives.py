@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sv_pgs import related_traits
 from sv_pgs.binary_likelihood import logistic_expectations
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
@@ -94,6 +95,31 @@ def test_one_trait_alone_stays_as_it_is(tmp_path: Path) -> None:
     fitted.people = (fitted.people[0], None)
     models = with_relatives(fitted, np.ones((500, 1)), np.zeros((2, 0), dtype=bool), fitted.targets, tmp_path)
     assert all(model is before for model, before in zip(models, fitted.scoring))
+
+
+@pytest.mark.parametrize("fails", (False, True))
+def test_the_finished_fits_stay_as_they_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
+    """Whether the step succeeds or stops in the middle: its input is read-only, as ``saved_fit.load_fit`` gives it, and the same afterwards."""
+    fitted = _fitted(4, 500, 100, 0.9, np.random.default_rng(4))
+    arrays = [array for model in fitted.scoring for array in (model.coefficients, model.alpha, model.covariate_draws, model.covariate_spread)]
+    arrays += [array for people in fitted.people for array in (people.predictor, people.variance, people.weights)]
+    before, models = [array.copy() for array in arrays], list(fitted.scoring)
+    for array in arrays:
+        array.flags.writeable = False
+    if fails:
+        def stopped(*_arguments: object) -> None:
+            raise FloatingPointError("stopped")
+
+        monkeypatch.setattr(related_traits._Group, "_moved", stopped)
+        with pytest.raises(FloatingPointError, match="stopped"):
+            _better(fitted, tmp_path)
+    else:
+        better, _change = _better(fitted, tmp_path)
+        assert all(model is not old for model, old in zip(better, models))
+    assert all(model is old for model, old in zip(fitted.scoring, models))
+    for array, old in zip(arrays, before):
+        np.testing.assert_array_equal(array, old)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_the_same_trait_twice_has_bounded_weights() -> None:
