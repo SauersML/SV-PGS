@@ -1067,6 +1067,22 @@ def test_store_shards_on_their_own_disks_meet_in_the_mirror_and_make_the_store_o
         run_pipeline(config, _bindings(_Recorder(), client), BUDGET, store_shard=len(CHROMOSOMES))
 
 
+@pytest.mark.parametrize("begun_with", [None, "the key before"])
+def test_a_finished_step_has_the_key_of_its_record_whatever_it_was_begun_with(workspace, begun_with: str | None) -> None:
+    """A store made before a change of its key alone is kept by today's key in its record; what it was begun with stays or is gone."""
+    synthetic, client = workspace
+    config = WorkspaceConfig.from_mapping(synthetic.raw)
+    first = run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="store")
+    for step in ("samples", "store"):
+        place = config.run_directory / step
+        (place / KEY_FILE).unlink()
+        if begun_with is not None:
+            (place / KEY_FILE).write_text(begun_with)
+    before = {path: path.stat().st_mtime_ns for path in config.run_directory.rglob("*")}
+    assert run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="store") == first
+    assert {path: path.stat().st_mtime_ns for path in config.run_directory.rglob("*")} == before
+
+
 def test_a_run_restored_from_a_base_mirror_makes_none_of_its_steps_again_and_pushes_none_of_them(workspace, monkeypatch) -> None:
     """A new run whose mirror is empty names another run's mirror as its base (mirror.Base): restored from it, the
     driver finds the samples and store steps under its own keys and skips them, and its pushes send neither to its own

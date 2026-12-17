@@ -70,6 +70,13 @@ def _record_versions(directory: Path) -> dict[str, int] | None:
     return json.loads((directory / COMPLETE_FILE).read_text(encoding="utf-8")).get("versions")
 
 
+def _held_key(place: Path) -> str | None:
+    """The key of what a step's directory holds: a finished one's is in its COMPLETE_FILE, a begun one's in its KEY_FILE."""
+    if (place / COMPLETE_FILE).is_file():
+        return str(json.loads((place / COMPLETE_FILE).read_text(encoding="utf-8"))["key"])
+    return (place / KEY_FILE).read_text(encoding="utf-8") if (place / KEY_FILE).is_file() else None
+
+
 def _why_again(run: Run, step: Step) -> str:
     """Why ``step``, of which the run holds something under another key, has to be made again."""
     here, now = run.config.run_directory / step.name, step_versions(step, run.config)
@@ -123,8 +130,7 @@ def _run_step(run: Run, step: Step) -> dict[str, Any]:
     key = run.keys[step.name] = step_key(step, run.config, run.keys)
     timing(f"{step.name}_key", time.perf_counter() - started)
     place = run.output(step.name)
-    held = (place / KEY_FILE).read_text(encoding="utf-8") if (place / KEY_FILE).is_file() else None
-    finished = (place / COMPLETE_FILE).is_file()
+    held, finished = _held_key(place), (place / COMPLETE_FILE).is_file()
     if finished and held == key:
         write_marker(run.config, step.name, "skipped")
         timing(f"step_{step.name}", time.perf_counter() - started, state="reused")
