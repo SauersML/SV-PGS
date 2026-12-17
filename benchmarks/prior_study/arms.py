@@ -111,15 +111,13 @@ def replaced(module, required: bool = True, **values: Callable) -> Iterator[None
 
 
 def density_hyperparameters(prior: ScaleMixturePrior, weights: np.ndarray) -> MixtureHyperparameters:
-    """The hyperparameters whose class densities are ``weights`` [classes, nodes] on the prior's lattice."""
+    """The hyperparameters whose class densities are ``weights`` [classes, nodes] on the prior's lattice, or the nearest it
+    holds: its classes' densities can be further apart than what they share and the records' lengths allow."""
     log_weights = np.log(np.maximum(weights, 1e-200))
     basis = prior.coefficient_map[: prior.grid_size, : prior.pooled_size]
-    parts = [basis.T @ log_weights[0]]
-    if prior.class_count > 1:
-        parts += [basis.T @ (row - log_weights[0]) for row in log_weights]
+    parts = np.vstack([log_weights[:1], np.linalg.pinv(prior.class_parts[:, 1:]) @ (log_weights - log_weights[0])])
     coefficients = np.zeros(prior.coefficient_size)
-    head = np.concatenate(parts)
-    coefficients[: head.size] = head
+    coefficients[: parts.shape[0] * prior.pooled_size] = (parts @ basis).ravel()
     return MixtureHyperparameters(coefficients=coefficients, log_smoothing=np.zeros(len(prior.smoothing_blocks)))
 
 
@@ -198,7 +196,8 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
     def effect_node(nodes: np.ndarray, offset: np.ndarray, svs: np.ndarray) -> int:
         return int(np.argmin(np.abs(nodes - np.median(log_effect()[svs] - offset[svs]))))
 
-    def prior_with_svs(*, class_index, log_variance_offset, nodes, **design) -> ScaleMixturePrior:
+    def prior_with_svs(*, class_index, log_variance_offset, nodes, log_length=None, **design) -> ScaleMixturePrior:
+        # Neither class's density changes with length: the held one is given, and the other is learned as before.
         svs, nodes = class_index == 1, np.asarray(nodes)
         node = nodes[effect_node(nodes, log_variance_offset, svs)]
         return built(class_index=class_index, log_variance_offset=np.where(svs, log_effect() - node, log_variance_offset), nodes=nodes, **design)

@@ -53,7 +53,7 @@ from sv_pgs.genotype_statistics import (
 )
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
-    LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
+    LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, on_its_scale, smooth_shift_record,
 )
 from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
@@ -658,6 +658,7 @@ def _fit_group(
         nodes=nodes,
         floor=floor,
         top=top,
+        log_length=on_its_scale("sv_length", member_annotations["sv_length"]) if "sv_length" in member_annotations else None,
     )
     priors = [on_lattice(shared, *lattice) for lattice in lattices]
     # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
