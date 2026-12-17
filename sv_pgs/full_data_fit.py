@@ -133,22 +133,11 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     covariate_count = statistics.covariate_rank
     fitted = statistics.covariate_target.T @ statistics.covariate_gram_pseudo_inverse @ statistics.covariate_target
     target_square = np.diag(statistics.target_gram) - np.diag(fitted)
-    score_square = np.zeros(target_square.shape[0])
-    near = np.zeros(ties.group_count)  # the sum of G_kk over the block's columns k
-    gram_trace = 0.0
-    gram_square = 0.0
-    weighted_diagonal = 0.0
-    stored_diagonal = (statistics.diagonal * statistics.sample_count).astype(np.float32).astype(np.float64)
-    for block in statistics.blocks():
-        score_square += np.sum(np.square(statistics.score[block]), axis=0)
-        diagonal = stored_diagonal[block]
-        block_trace = float(diagonal.sum())
-        gram_trace += block_trace
-        near[block] += block_trace
-        weighted_diagonal += float(weights[block] @ diagonal)
-        gram_square += float(statistics.square_columns[block].sum())
-    weighted_square = float(weights @ statistics.square_columns)
-    spread = stored_diagonal * near / statistics.sample_count
+    score_square = np.sum(np.square(statistics.score), axis=0)
+    diagonal = statistics.diagonal * statistics.sample_count
+    gram_trace, weighted_diagonal = float(diagonal.sum()), float(weights @ diagonal)
+    gram_square, weighted_square = float(statistics.square_columns.sum()), float(weights @ statistics.square_columns)
+    spread = diagonal * gram_trace / statistics.sample_count
 
     def start(target: int, count: int) -> MomentStart:
         share = count / statistics.sample_count
