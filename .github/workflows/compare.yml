@@ -68,7 +68,7 @@ jobs:
             last=$(cat store/last 2>/dev/null || echo "$BASE")
             if git diff --quiet "$last" "$new" -- sv_pgs; then echo "The engine hasn't moved since $last."; exit 0; fi
             before=$last between=("$last")
-            for after in $(gh api "repos/$GITHUB_REPOSITORY/activity?ref=refs/heads/main&per_page=100" --jq 'reverse | .[].after'); do
+            for after in $(gh api --paginate "repos/$GITHUB_REPOSITORY/activity?ref=refs/heads/main&per_page=100&time_period=week" --jq '.[].after' | tac); do
               if ! git merge-base --is-ancestor "$last" "$after"; then continue; fi
               if ! git diff --quiet "$before" "$after" -- sv_pgs; then between+=("$after"); fi
               before=$after
