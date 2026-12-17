@@ -48,7 +48,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from scipy import stats
 
-from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
+from all_of_us.config import ARMS, workspace_bindings
 from all_of_us.direct_sv import final_measurement_model, final_store
 from all_of_us.fit import arm_log_reliability, fit_filtered
 from all_of_us.held_out import partial_r2, write_baseline_scores
@@ -58,7 +58,7 @@ from all_of_us.output_tables import cases_text, values_shown
 from all_of_us.people import read_cohort
 from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS
 from all_of_us.report import fold_weighted
-from all_of_us.run import Run, STEP_NAMES
+from all_of_us.run import Run, STEP_NAMES, read_config
 from benchmarks import methods
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
@@ -366,10 +366,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--from-scores", action="store_true", help="write the baselines from the held-out scores in --out, with no fit")
     args = parser.parse_args(argv)
     wanted = [method for method in BASELINES if method in args.methods]
-    config = WorkspaceConfig.read(args.config)
+    remote, bases = (None, []) if args.mirror is None else mirrors(args.mirror)
+    config = read_config(args.config, remote)
     if "with_sv" in args.arms and getattr(config, "direct_sv", None) is not None:
         raise ValueError("the run adds direct SV calls to its store: with_sv would test them beside the imputed SVs.")
-    remote, bases = (None, []) if args.mirror is None else mirrors(args.mirror)
     run = Run(config, workspace_bindings(), detect_compute_budget(), {}, mirror=remote, bases=tuple(bases))
     units = None if args.units is None else FoldUnits(args.units, run_identity(run))
     cohort = read_cohort(run)

@@ -24,7 +24,7 @@
   ],
   "traits": [],
   "genome_build": "GRCh38",
-  "disease_likelihood": "bernoulli",
+  "disease_likelihood": "gaussian_working",
   "annotated_prior": true,
   "calibration_fraction": 0.1,
   "panel": {

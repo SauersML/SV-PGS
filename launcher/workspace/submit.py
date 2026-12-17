@@ -227,7 +227,17 @@ def named_in(config: dict) -> list:
     return [entry if isinstance(entry, str) else entry["name"] for key in ("diseases", "traits") for entry in config.get(key, ())]
 
 
-def expected(settings: dict, jobs: list) -> str:
+def likelihood_of(cloud: Gcloud, run: str, config: dict) -> str:
+    """The ``disease_likelihood`` that a run's config names. A run begun before it had to goes on with gaussian_working (``all_of_us.run.read_config``)."""
+    if named := config.get("disease_likelihood"):
+        return named
+    if not cloud.matching(f"{run}/run/**/_*"):
+        raise RoundError(f"{run}'s run config has to name disease_likelihood, bernoulli or gaussian_working. docs/biobank.md says what each means and for which "
+                         "one the costs are known.")
+    return "gaussian_working"
+
+
+def expected(settings: dict, jobs: list, config: dict, likelihood: str) -> str:
     """What the run's jobs of its first diseases (FIT_FIRST) have cost, and the hours and dollars of this fit job if each of the others
     takes as much in each arm; empty where no such job has finished."""
     fitted, hours, usd, now = set(), 0.0, 0.0, datetime.datetime.now(datetime.timezone.utc)
@@ -238,27 +248,24 @@ def expected(settings: dict, jobs: list) -> str:
             if job.get("status", {}).get("state") == "SUCCEEDED":
                 fitted |= {(name, arm) for name in theirs["FIT_FIRST"].split() for arm in theirs["FIT_ARMS"].split() or ARMS}
             hours, usd = hours + spend.job_hours(job, now)[0], usd + budget_guard.so_far(job)
-    config = json.loads(Gcloud(settings["OPS_BUCKET"], False).read(f"{settings['RUN_ID']}/run_config.json") or "{}")
     names = settings["FIT_FIRST"].split() or named_in(config)
     left = {(name, arm) for name in names for arm in settings["FIT_ARMS"].split() or ARMS} - fitted
     if not fitted or not left:
         return ""
     share = len(left) / len(fitted)
-    return (f"{', '.join(sorted({name for name, _arm in fitted}))}: {hours:.1f} h and ${usd:.2f} so far in this run. At the same cost for each disease and arm, this job's "
-            f"{len({name for name, _arm in left})} others take {hours * share:.1f} h and ${usd * share:.2f} on such a machine. Diseases differ, and many fitted together "
+    return (f"{', '.join(sorted({name for name, _arm in fitted}))}: {hours:.1f} h and ${usd:.2f} so far in this run, with disease_likelihood {likelihood}. "
+            f"At the same cost for each disease and arm, this job's {len({name for name, _arm in left})} others take {hours * share:.1f} h and ${usd * share:.2f} on such a machine. Diseases differ, and many fitted together "
             f"can take longer than one after another. An attempt ends after {settings['MAX_RUN_HOURS']} h, and a job submitted again goes on from the finished models.")
 
 
-def agreed(settings: dict, most_usd: float) -> bool:
+def agreed(settings: dict, most_usd: float, config: dict, likelihood: str) -> bool:
     """Say what the job will keep and what it will run, and whether a person says yes to a fit being run again, where a finished or a
     begun one would be. A changed config or input also makes a step again, which only the job can see: it stops before a finished
     store or a fit, and submitted again with REFIT=1 the question is asked whatever this list says."""
     run, base, steps = settings["RUN_ID"], settings["BASE_RUN"], STEPS[: STEPS.index(settings["THROUGH"]) + 1]
     cloud = Gcloud(settings["OPS_BUCKET"], False)
-    if settings["FIT_FIRST"]:
-        config = json.loads(cloud.read(f"{run}/run_config.json") or "{}")
-        if unknown := sorted(set(settings["FIT_FIRST"].split()) - set(named_in(config))):
-            raise RoundError(f"FIT_FIRST names {', '.join(unknown)}, none of the diseases and traits of {run}'s run config")
+    if unknown := sorted(set(settings["FIT_FIRST"].split()) - set(named_in(config))):
+        raise RoundError(f"FIT_FIRST names {', '.join(unknown)}, none of the diseases and traits of {run}'s run config")
     held, why, lost = steps_of(cloud, run, base, settings["STAGED_SOURCE"] or run)
     shown = [name for name in why if name.rpartition("/")[2] in steps]
     for name in shown:
@@ -269,7 +276,7 @@ def agreed(settings: dict, most_usd: float) -> bool:
                          "a run without that store to convert it again.")
     if base and (left := left_in(cloud, base)):
         print(left)
-    print(f"This job can cost at most ${most_usd:.2f}.")
+    print(f"This job can cost at most ${most_usd:.2f}." + (f" It fits diseases with disease_likelihood {likelihood}." if "fit" in steps and likelihood else ""))
     # A step made again before the fit also ends the fit that read it, in a job that goes no further than that step.
     fits = [name for name in again if name.rpartition("/")[2] == "fit"] + lost
     if not settings["REFIT"] and not (fits and any(why[name] for name in shown if name in {*PREPARED, *fits})):
@@ -296,9 +303,12 @@ def main() -> None:
         refuse_a_second_job(settings, jobs := budget_guard.jobs())
         print(f"{job} job {settings['BUDGET_SLOT']} of {settings['RUN_ID']}, through {settings['THROUGH']}: {settings['TASK_COUNT']} task(s), "
               f"at most {int(settings['MAX_RETRIES']) + 1} attempts of {settings['MAX_RUN_HOURS']} hours")
-        if job == "fit" and (bill := expected(settings, jobs)):
+        cloud, run = Gcloud(settings["OPS_BUCKET"], False), settings["RUN_ID"]
+        config = json.loads(cloud.read(f"{run}/run_config.json") or "{}")
+        likelihood = likelihood_of(cloud, run, config) if config else ""
+        if job == "fit" and (bill := expected(settings, jobs, config, likelihood)):
             print(bill)
-        settings["REFIT"] = "1" if agreed(settings, budget_guard.most(spec)) else ""
+        settings["REFIT"] = "1" if agreed(settings, budget_guard.most(spec), config, likelihood) else ""
         with tempfile.TemporaryDirectory() as folder:
             script, described = Path(folder) / "run_step.sh", Path(folder) / "job.json"
             script.write_text(task_script(job, settings), encoding="utf-8")
