@@ -50,8 +50,9 @@ traits have both numbers as published, on a whole chromosome, so that every tool
     score's variance, above which it warns. If one of these fails, the other eleven wait until the reason is known. Neither sees two starts that are stuck in the same wrong place.
   - **If the version is changed because of this first fit,** the next one starts with the same trait. Every try is listed here with its numbers. From the second try on the trait has helped to build the version, and the
     table is shown with it and without it.
-  - **The sampler's settings are still open:** 32 chains, 2 reads to warm up and 8 that count. They, and how the overall size of the effects is drawn, are decided by a comparison on other traits. If that changes them, all
-    twelve fits are repeated with the new ones, both rows stay in the table, and the later one counts. The traits here had no part in such a change, so they aren't used up by it.
+  - **The sampler's settings and the law's form are still open:** 32 chains, 2 reads to warm up and 8 that count, how the overall size of the effects is drawn, and what the law depends on. They are decided on other
+    traits, and whoever decides doesn't see `r2` or slope of the first fit before. The other eleven wait for these decisions. If something changes, all twelve are fitted on the new commit, the first trait again too; both
+    rows stay in the table, and the later one counts. The traits here had no part in such a change, so they aren't used up by it.
   - **What this choice does to the table:** a trait picked because `ddc6839d` did badly on it flatters whatever comes after. The gain over `ddc6839d` is therefore also shown on the other five seeds alone.
   - **In the table** a fit that ends without converging isn't a failed one. It counts with the `r2` it has, and the table says how many converged.
   - **The bar:** if the commit is released for yes/no traits of this size before its first fit, it is the second commit above, the bar is judged on it, and it also fits seeds 2000006 to 2000011 of all four kinds.
