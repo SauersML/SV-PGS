@@ -7,7 +7,7 @@ neighbour each has, and how many people of another ancestry train (``prior_study
     python -m benchmarks.sv_pays rows --cohort <cohort/chr22> --results <arms' --out> --tagging <tagging.npz>
 
 ``predict`` writes ``predicted.tsv`` before any fit. ``rows`` writes ``fits.tsv`` in the common form with the SVs' share of the
-genetic variance (``sv_share``), and ``svs.tsv``: per fit with SVs, causal SV and scored group how much of the SV's part of the trait
+genetic variance (``sv_share``) and where the time went if the fit's ``log`` lies beside its result, and ``svs.tsv``: per fit with SVs, causal SV and scored group how much of the SV's part of the trait
 the score holds, of all of it (``held``) and of what the other records don't predict (``recovered``).
 
 The expectation for misread SVs. Let the other records predict an SV with squared correlation T, and its calls have q. If the
@@ -28,6 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
+from benchmarks import profile_log
 from benchmarks.prior_study import altered
 from benchmarks.prior_study.arms import ALL, Cohort
 from benchmarks.prior_study.sv_gain import FIT_COLUMNS, PREDICTED, VARIANTS, Trait, table
@@ -126,7 +127,8 @@ def rows(root: Path, results: Path, tagging: dict[str, np.ndarray]) -> tuple[lis
             trait.key[3] = trained
             for record, folder in (member for member in members if member[0]["scenario"] == name):
                 variants = variants_of(record["measurement"])
-                fits += trait.fit_rows({**record, "measurement": "truth"}, folder, variants)
+                spent = profile_log.row((folder / "log").read_text()) if (folder / "log").exists() else {}
+                fits += [[*values, *(spent.get(name) for name in profile_log.ROW)] for values in trait.fit_rows({**record, "measurement": "truth"}, folder, variants)]
                 if record.get("failed") or variants == "without SVs" or "+" in trained:
                     continue
                 recovered, held = trait.recovered(folder), trait.recovered(folder, whole=True)
@@ -155,7 +157,7 @@ def main() -> None:
         (args.out / "predicted.tsv").write_text(table_text(PREDICTED_COLUMNS, ({**row, "commit": args.commit} for row in expected)))
         return
     fits, svs = rows(args.cohort, args.results, dict(np.load(args.tagging)))
-    (args.out / "fits.tsv").write_text(table(FIT_COLUMNS, fits))
+    (args.out / "fits.tsv").write_text(table((*FIT_COLUMNS, *profile_log.ROW), fits))
     (args.out / "svs.tsv").write_text(table(SV_COLUMNS, svs))
 
 
