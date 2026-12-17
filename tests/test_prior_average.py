@@ -396,37 +396,44 @@ def test_a_measured_trait_s_variances_weigh_by_their_exact_evidence(tmp_path: Pa
     for its linked effects gives back at every variance, so the average weighs them as the exact evidence does; by the ELBO alone it would lean on the small ones."""
     store, covariate, target, _genetic = trait_store(tmp_path / "store", 7)
     statistics, mask = training_statistics(store, covariate, target), np.arange(SAMPLES) < TRAINING
-    members = statistics.active_rows.shape[0]
+    members, spacing = statistics.active_rows.shape[0], 0.125
     variance = moment_starts(statistics, np.zeros(members))[0].mean_variance
-    nodes = np.log(variance) + np.arange(-12.0, 5.0)
+    nodes = np.log(variance) + spacing * np.arange(-40, 33)
     prior = scale_mixture_prior(
         class_index=np.zeros(members, dtype=np.int64), log_variance_offset=np.zeros(members), annotation_design=np.zeros((members, 0)), annotation_groups=(), nodes=nodes,
         floor=nodes[0], top=nodes[-1],
     )
-    given = log_normal_hyperparameters(prior, float(np.log(variance)), 0.05)
+    given = log_normal_hyperparameters(prior, float(np.log(variance)), spacing)
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
     covariates = np.column_stack([np.ones(SAMPLES), covariate])
     gaussian = DualGaussian(source=source, training=mask[:, None].astype(float), targets=target.reshape(SAMPLES, 1), covariates=covariates)
-    main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.full(1, float(np.var(target[:TRAINING]))))
-    assert main([given])[0] is not None
+
+    def oracle_at(factor: float) -> _FullDataMeanField:
+        shifted = replace(prior, log_variance_offset=prior.log_variance_offset + factor)
+        oracle = _FullDataMeanField(gaussian, statistics, shifted, DRAWS, 1 << 22, 13, np.full(1, float(np.var(target[:TRAINING]))))
+        assert oracle([given])[0] is not None
+        return oracle
+
+    main = oracle_at(0.0)
+    beyond = np.linalg.svd(covariates[:TRAINING])[0][:, 2:]
+    columns = (store.read_codes(0, store.n_variants)[statistics.active_rows].astype(np.float64).T - 127.0 - statistics.means) / statistics.scales
+    columns, outcome = beyond.T @ columns[:TRAINING], beyond.T @ target[:TRAINING]
+    # A log-normal's mean is exp(centre + width^2 / 2).
+    whole, found = variance * np.exp(0.5 * spacing**2), []
+    for factor in (-1.0, -0.5, 0.0, 0.5, 1.0):
+        point = main.weigh(_Component.of(oracle_at(factor), main, 0), 0, given.coefficients, factor)
+        covariance = whole * np.exp(factor) * columns @ columns.T + float(np.median(main.member_squares[:, 0] / point.omega)) * np.eye(outcome.size)
+        exact = -0.5 * (outcome.size * np.log(2.0 * np.pi) + np.linalg.slogdet(covariance)[1] + outcome @ np.linalg.solve(covariance, outcome))
+        found.append((exact, point.evidence, point.elbo))
+    exact, evidence, alone = np.array(found).T
+    print("exact less ELBO", exact - alone, "exact less evidence", exact - evidence)
+    # What the ELBO lacks grows with the variance by nats, and what the evidence lacks by a tenth of that at most.
+    assert np.all(np.diff(exact - alone) > 0.0) and np.ptp(exact - alone) > 1.0
+    assert np.ptp(exact - evidence) < 0.1 * np.ptp(exact - alone)
+
     modes = _mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (given,), orders=1)
     averaged = _average_priors(main, statistics, 13, modes, [0], [_Peak("fitted", [given], [modes.averages[0].priors[0].held], main.sites)])
-
-    beyond = np.linalg.svd(covariates[:TRAINING])[0][:, 2:]
-    columns = (store.read_codes(0, store.n_variants)[statistics.active_rows].astype(np.float64).T - statistics.means) / statistics.scales
-    columns, outcome = beyond.T @ columns[:TRAINING], beyond.T @ target[:TRAINING]
-    found = []
-    for one in averaged.averages[0].priors:
-        for point in one.held.components:
-            noise = float(np.median(main.member_squares[:, 0] / point.omega))
-            covariance = variance * np.exp(one.log_factor) * columns @ columns.T + noise * np.eye(outcome.size)
-            exact = -0.5 * (outcome.size * np.log(2.0 * np.pi) + np.linalg.slogdet(covariance)[1] + outcome @ np.linalg.solve(covariance, outcome))
-            found.append((one.log_factor, exact, point.evidence, point.elbo))
-    factors, exact, evidence, alone = np.array(found).T
-    assert np.unique(factors).size >= 3 and np.ptp(exact - alone) > 1.0
-    # What the ELBO lacks differs between the variances by nats, and what the evidence lacks by a tenth of that.
-    assert np.ptp(exact - evidence) < 0.1 * np.ptp(exact - alone)
-    assert averaged.weights[0].shape[0] == factors.size and averaged.priors[0].shares.sum() == pytest.approx(1.0)
+    assert len(averaged.priors[0].laws) >= 3 and averaged.priors[0].shares.sum() == pytest.approx(1.0)
     # The score stays the fitted prior's; the average is what lies around it.
     np.testing.assert_array_equal(averaged.mean, modes.mean)
     assert not np.array_equal(averaged.averages[0].mean, modes.mean[:, 0])

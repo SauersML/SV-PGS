@@ -2740,7 +2740,8 @@ def _mode_mixture(
     return _mixed(averages, unresolved)
 
 
-class AveragedPriors(NamedTuple):
+@dataclass(frozen=True)
+class AveragedPriors:
     """The priors a model's posterior is averaged over: each one's coefficients and the log factor on its variances, their ``shares``, and the
     number of the prior each component has."""
 

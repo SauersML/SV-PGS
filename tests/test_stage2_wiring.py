@@ -432,7 +432,7 @@ def test_a_model_fitted_first_is_kept_and_the_others_follow_on_the_same_stage_0(
     training = np.ones(targets.shape, dtype=bool)
     training[::4, 2] = False
     keep, stage0, kept, passes = stage2_wiring._keep, stage2_wiring.compute_product_statistics, [], []
-    monkeypatch.setattr(stage2_wiring, "_keep", lambda unit, fit: (kept.append(unit.place.name), keep(unit, fit)))
+    monkeypatch.setattr(stage2_wiring, "_keep", lambda unit, fit: (kept.append(unit.place.name), keep(unit, fit))[1])
     monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *arguments, **keywords: (passes.append(1), stage0(*arguments, **keywords))[1])
 
     def fit(name: str, **changes):
@@ -488,7 +488,7 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
     assert [rare in scoring.store_rows for scoring in (*together, *alone)] == [True, False, True] * 2
     for found in (together, turned):
         for model, expected in enumerate(alone):
-            for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
+            for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
                 np.testing.assert_array_equal(getattr(found[model], name), getattr(expected, name), err_msg=f"{model}: {name}")
             np.testing.assert_array_equal(expected.alpha != 0.0, chosen[model])
 
