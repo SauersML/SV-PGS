@@ -62,8 +62,8 @@ PARTS = (
 COUNTS = ("rounds", "forms", "factor_least", "factor_most", "products", "product_columns", "solves", "sweeps", "other_solves", "other_sweeps", "ld_gb", "band_gb")
 OWN = ("knob", "width", "share", "traits", *PARTS, *COUNTS, "remaining_gain", "issues")
 """The seconds of the parts add up to those of the fit. ``seconds_around_means`` is what the rounds' calls for the means took beside
-the solves. ``products`` is how often the genotypes and the band's factor were applied for the curvature, ``product_columns`` the same
-times the columns; ``factor_least`` and ``factor_most`` are the quickest and the slowest factor."""
+the solves. ``products`` is how often the genotypes and the preparation were applied for the curvature, ``product_columns`` the same
+times the columns; ``factor_least`` and ``factor_most`` are the quickest and the slowest preparation."""
 
 
 def covered(phases: list[profile_log.Phase]) -> float:

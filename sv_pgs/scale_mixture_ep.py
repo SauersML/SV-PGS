@@ -1127,6 +1127,7 @@ _STEP_CACHE: contextvars.ContextVar[dict | None] = contextvars.ContextVar("scale
 # than threading it through every caller.
 _DEVICE: contextvars.ContextVar[ModuleType] = contextvars.ContextVar("scale_mixture_ep_device", default=np)
 
+
 def _host(values):
     """A host array for ``values`` (a device array's copy, a host array itself)."""
     return values.get() if hasattr(values, "get") else values
