@@ -1,0 +1,493 @@
+strength	trait	variants	measure	value	se	regions
+weak	few	small	power	-0.4592	0.12	24
+weak	few	small	square	-0.01557	0.076	24
+weak	few	small	bend	0.03351	0.03	24
+weak	few	small	gain	-3298	8.3e+03	24
+weak	few	small	variance from 0.0007	1.816	0.43	24
+weak	few	small	variance from 0.002	1.18	0.6	24
+weak	few	small	variance from 0.005	0.6502	0.18	24
+weak	few	small	variance from 0.01	0.8576	0.49	24
+weak	few	small	variance from 0.02	0.6241	0.35	24
+weak	few	small	variance from 0.05	0.4293	0.3	24
+weak	few	small	variance from 0.1	0.06132	0.035	24
+weak	few	small	variance from 0.2	0.1571	0.095	24
+weak	few	small	causal from 0.0007	190	18	24
+weak	few	small	causal from 0.002	118	12	24
+weak	few	small	causal from 0.005	44	4.9	24
+weak	few	small	causal from 0.01	36	6.2	24
+weak	few	small	causal from 0.02	39	7.4	24
+weak	few	small	causal from 0.05	32	5.5	24
+weak	few	small	causal from 0.1	42	7	24
+weak	few	small	causal from 0.2	76	9.7	24
+weak	few	SVs	power	-0.7846	1.3	24
+weak	few	SVs	square	-1.839	61	24
+weak	few	SVs	bend	0.01038	0.03	24
+weak	few	SVs	gain	97.13	2.4e+02	24
+weak	few	SVs	variance from 0.0007	0.0003329	0.00056	24
+weak	few	SVs	variance from 0.002	4.927	1.9	24
+weak	few	SVs	variance from 0.005	0.1697	0.25	24
+weak	few	SVs	variance from 0.01	2.444	3.5	24
+weak	few	SVs	variance from 0.02	1.201	2.1	24
+weak	few	SVs	variance from 0.05	0.008575	0.014	24
+weak	few	SVs	variance from 0.1	0	0	24
+weak	few	SVs	variance from 0.2	1.994e-06	3.4e-06	24
+weak	few	SVs	causal from 0.0007	1	0.96	24
+weak	few	SVs	causal from 0.002	3	1.6	24
+weak	few	SVs	causal from 0.005	3	2.1	24
+weak	few	SVs	causal from 0.01	3	1.6	24
+weak	few	SVs	causal from 0.02	1	0.96	24
+weak	few	SVs	causal from 0.05	1	0.96	24
+weak	few	SVs	causal from 0.1	0	0	24
+weak	few	SVs	causal from 0.2	1	0.96	24
+weak	few	SVs less small	power	-0.3253	1.2	24
+weak	some	small	power	-0.3364	0.076	24
+weak	some	small	square	-0.07294	0.048	24
+weak	some	small	bend	0.06798	0.035	24
+weak	some	small	gain	4098	4.5e+03	24
+weak	some	small	variance from 0.0007	1.522	0.2	24
+weak	some	small	variance from 0.002	1.347	0.37	24
+weak	some	small	variance from 0.005	0.8445	0.34	24
+weak	some	small	variance from 0.01	0.7403	0.24	24
+weak	some	small	variance from 0.02	0.9321	0.4	24
+weak	some	small	variance from 0.05	0.8385	0.57	24
+weak	some	small	variance from 0.1	0.2409	0.093	24
+weak	some	small	variance from 0.2	0.1768	0.068	24
+weak	some	small	causal from 0.0007	679	32	24
+weak	some	small	causal from 0.002	327	20	24
+weak	some	small	causal from 0.005	163	11	24
+weak	some	small	causal from 0.01	124	11	24
+weak	some	small	causal from 0.02	144	12	24
+weak	some	small	causal from 0.05	101	9.7	24
+weak	some	small	causal from 0.1	157	19	24
+weak	some	small	causal from 0.2	266	21	24
+weak	some	SVs	power	-0.04956	0.42	24
+weak	some	SVs	square	-0.1774	0.18	24
+weak	some	SVs	bend	0.4426	0.9	24
+weak	some	SVs	gain	12.24	31	24
+weak	some	SVs	variance from 0.0007	1.03	0.66	24
+weak	some	SVs	variance from 0.002	1.202	0.54	24
+weak	some	SVs	variance from 0.005	0.1279	0.12	24
+weak	some	SVs	variance from 0.01	3.442	2.7	24
+weak	some	SVs	variance from 0.02	0.02661	0.022	24
+weak	some	SVs	variance from 0.05	0.1127	0.13	24
+weak	some	SVs	variance from 0.1	3.951	3.5	24
+weak	some	SVs	variance from 0.2	0.009225	0.0077	24
+weak	some	SVs	causal from 0.0007	16	3.6	24
+weak	some	SVs	causal from 0.002	11	2.8	24
+weak	some	SVs	causal from 0.005	4	1.8	24
+weak	some	SVs	causal from 0.01	7	2.6	24
+weak	some	SVs	causal from 0.02	5	1.9	24
+weak	some	SVs	causal from 0.05	1	0.96	24
+weak	some	SVs	causal from 0.1	3	1.6	24
+weak	some	SVs	causal from 0.2	4	1.8	24
+weak	some	SVs less small	power	0.2868	0.46	24
+weak	many	small	power	-0.3124	0.064	24
+weak	many	small	square	-0.04713	0.026	24
+weak	many	small	bend	0.09015	0.043	24
+weak	many	small	gain	135.6	1.7e+03	24
+weak	many	small	variance from 0.0007	1.681	0.21	24
+weak	many	small	variance from 0.002	1.101	0.17	24
+weak	many	small	variance from 0.005	0.7403	0.22	24
+weak	many	small	variance from 0.01	0.7298	0.2	24
+weak	many	small	variance from 0.02	0.7913	0.23	24
+weak	many	small	variance from 0.05	0.41	0.11	24
+weak	many	small	variance from 0.1	0.5206	0.16	24
+weak	many	small	variance from 0.2	0.2327	0.058	24
+weak	many	small	causal from 0.0007	2756	66	24
+weak	many	small	causal from 0.002	1355	45	24
+weak	many	small	causal from 0.005	623	24	24
+weak	many	small	causal from 0.01	455	20	24
+weak	many	small	causal from 0.02	557	27	24
+weak	many	small	causal from 0.05	479	35	24
+weak	many	small	causal from 0.1	616	28	24
+weak	many	small	causal from 0.2	1117	51	24
+weak	many	SVs	power	-0.4705	0.2	24
+weak	many	SVs	square	-0.1765	0.14	24
+weak	many	SVs	bend	0.03666	0.036	24
+weak	many	SVs	gain	31.72	36	24
+weak	many	SVs	variance from 0.0007	0.6517	0.35	24
+weak	many	SVs	variance from 0.002	3.104	1.2	24
+weak	many	SVs	variance from 0.005	2.525	1.3	24
+weak	many	SVs	variance from 0.01	0.6742	0.57	24
+weak	many	SVs	variance from 0.02	0.1751	0.14	24
+weak	many	SVs	variance from 0.05	0.02977	0.022	24
+weak	many	SVs	variance from 0.1	0.2337	0.21	24
+weak	many	SVs	variance from 0.2	0.1492	0.13	24
+weak	many	SVs	causal from 0.0007	43	6.2	24
+weak	many	SVs	causal from 0.002	18	3.7	24
+weak	many	SVs	causal from 0.005	9	2.7	24
+weak	many	SVs	causal from 0.01	11	3.1	24
+weak	many	SVs	causal from 0.02	10	2.7	24
+weak	many	SVs	causal from 0.05	6	2.1	24
+weak	many	SVs	causal from 0.1	10	3.4	24
+weak	many	SVs	causal from 0.2	16	3.3	24
+weak	many	SVs less small	power	-0.1581	0.21	24
+weak	all	small	power	-0.3589	0.043	24
+weak	all	small	square	-0.04441	0.034	24
+weak	all	small	bend	0.06343	0.017	24
+weak	all	small	gain	1728	9.6e+03	24
+weak	all	small	variance from 0.0007	1.659	0.15	24
+weak	all	small	variance from 0.002	1.216	0.23	24
+weak	all	small	variance from 0.005	0.7542	0.17	24
+weak	all	small	variance from 0.01	0.7698	0.16	24
+weak	all	small	variance from 0.02	0.7973	0.19	24
+weak	all	small	variance from 0.05	0.5771	0.23	24
+weak	all	small	variance from 0.1	0.2857	0.051	24
+weak	all	small	variance from 0.2	0.1903	0.036	24
+weak	all	small	causal from 0.0007	3625	88	24
+weak	all	small	causal from 0.002	1800	57	24
+weak	all	small	causal from 0.005	830	32	24
+weak	all	small	causal from 0.01	615	26	24
+weak	all	small	causal from 0.02	740	36	24
+weak	all	small	causal from 0.05	612	44	24
+weak	all	small	causal from 0.1	815	40	24
+weak	all	small	causal from 0.2	1459	66	24
+weak	all	SVs	power	-0.2926	0.26	24
+weak	all	SVs	square	-0.3034	0.13	24
+weak	all	SVs	bend	0.07926	0.094	24
+weak	all	SVs	gain	114.3	58	24
+weak	all	SVs	variance from 0.0007	0.5532	0.34	24
+weak	all	SVs	variance from 0.002	3.105	1.3	24
+weak	all	SVs	variance from 0.005	0.943	0.55	24
+weak	all	SVs	variance from 0.01	2.178	1.5	24
+weak	all	SVs	variance from 0.02	0.4759	0.5	24
+weak	all	SVs	variance from 0.05	0.04955	0.044	24
+weak	all	SVs	variance from 0.1	1.365	1.2	24
+weak	all	SVs	variance from 0.2	0.05286	0.044	24
+weak	all	SVs	causal from 0.0007	60	8.1	24
+weak	all	SVs	causal from 0.002	32	6.6	24
+weak	all	SVs	causal from 0.005	16	5.7	24
+weak	all	SVs	causal from 0.01	21	6.5	24
+weak	all	SVs	causal from 0.02	16	4.9	24
+weak	all	SVs	causal from 0.05	8	2.3	24
+weak	all	SVs	causal from 0.1	13	4.4	24
+weak	all	SVs	causal from 0.2	21	4.7	24
+weak	all	SVs less small	power	0.06629	0.26	24
+middle	few	small	power	-0.2883	0.12	24
+middle	few	small	square	-0.1398	0.034	24
+middle	few	small	bend	0.08029	0.051	24
+middle	few	small	gain	9486	3.5e+03	24
+middle	few	small	variance from 0.0007	1.476	0.33	24
+middle	few	small	variance from 0.002	0.9424	0.25	24
+middle	few	small	variance from 0.005	0.5241	0.26	24
+middle	few	small	variance from 0.01	2.682	0.84	24
+middle	few	small	variance from 0.02	0.605	0.32	24
+middle	few	small	variance from 0.05	0.9928	0.5	24
+middle	few	small	variance from 0.1	0.3239	0.25	24
+middle	few	small	variance from 0.2	0.1732	0.074	24
+middle	few	small	causal from 0.0007	185	15	24
+middle	few	small	causal from 0.002	100	12	24
+middle	few	small	causal from 0.005	37	6.6	24
+middle	few	small	causal from 0.01	50	7.2	24
+middle	few	small	causal from 0.02	30	4	24
+middle	few	small	causal from 0.05	38	5.5	24
+middle	few	small	causal from 0.1	25	4.9	24
+middle	few	small	causal from 0.2	76	9.4	24
+middle	few	SVs	power	-1.284	1	24
+middle	few	SVs	square	-0.6556	37	24
+middle	few	SVs	bend	0.0001847	0.025	24
+middle	few	SVs	gain	-22.24	2.9e+02	24
+middle	few	SVs	variance from 0.0007	2.404	1.9	24
+middle	few	SVs	variance from 0.002	0	0	24
+middle	few	SVs	variance from 0.005	0.5138	1.9	24
+middle	few	SVs	variance from 0.01	2.589	11	24
+middle	few	SVs	variance from 0.02	0	0	24
+middle	few	SVs	variance from 0.05	0.01166	0.043	24
+middle	few	SVs	variance from 0.1	0	0	24
+middle	few	SVs	variance from 0.2	0	0	24
+middle	few	SVs	causal from 0.0007	5	1.9	24
+middle	few	SVs	causal from 0.002	0	0	24
+middle	few	SVs	causal from 0.005	2	1.3	24
+middle	few	SVs	causal from 0.01	1	0.96	24
+middle	few	SVs	causal from 0.02	0	0	24
+middle	few	SVs	causal from 0.05	1	0.96	24
+middle	few	SVs	causal from 0.1	0	0	24
+middle	few	SVs	causal from 0.2	0	0	24
+middle	few	SVs less small	power	-0.9961	0.98	24
+middle	some	small	power	-0.3889	0.061	24
+middle	some	small	square	-0.08305	0.041	24
+middle	some	small	bend	0.04679	0.016	24
+middle	some	small	gain	6059	5e+03	24
+middle	some	small	variance from 0.0007	1.636	0.23	24
+middle	some	small	variance from 0.002	1.022	0.26	24
+middle	some	small	variance from 0.005	0.5976	0.18	24
+middle	some	small	variance from 0.01	1.672	0.64	24
+middle	some	small	variance from 0.02	1.16	0.67	24
+middle	some	small	variance from 0.05	0.2653	0.1	24
+middle	some	small	variance from 0.1	0.3271	0.097	24
+middle	some	small	variance from 0.2	0.1255	0.037	24
+middle	some	small	causal from 0.0007	668	31	24
+middle	some	small	causal from 0.002	340	21	24
+middle	some	small	causal from 0.005	144	12	24
+middle	some	small	causal from 0.01	131	13	24
+middle	some	small	causal from 0.02	103	8.9	24
+middle	some	small	causal from 0.05	97	12	24
+middle	some	small	causal from 0.1	116	14	24
+middle	some	small	causal from 0.2	223	19	24
+middle	some	SVs	power	-0.7648	0.17	24
+middle	some	SVs	square	-0.1901	0.15	24
+middle	some	SVs	bend	0.007529	0.0051	24
+middle	some	SVs	gain	40.78	32	24
+middle	some	SVs	variance from 0.0007	1.793	0.45	24
+middle	some	SVs	variance from 0.002	0.4279	0.37	24
+middle	some	SVs	variance from 0.005	3.511	2	24
+middle	some	SVs	variance from 0.01	0.05785	0.064	24
+middle	some	SVs	variance from 0.02	0.05069	0.054	24
+middle	some	SVs	variance from 0.05	0.1373	0.12	24
+middle	some	SVs	variance from 0.1	0.02354	0.026	24
+middle	some	SVs	variance from 0.2	0.04933	0.04	24
+middle	some	SVs	causal from 0.0007	17	4.7	24
+middle	some	SVs	causal from 0.002	2	1.3	24
+middle	some	SVs	causal from 0.005	6	2.9	24
+middle	some	SVs	causal from 0.01	1	0.96	24
+middle	some	SVs	causal from 0.02	1	0.96	24
+middle	some	SVs	causal from 0.05	2	1.3	24
+middle	some	SVs	causal from 0.1	1	0.96	24
+middle	some	SVs	causal from 0.2	4	2.7	24
+middle	some	SVs less small	power	-0.3759	0.18	24
+middle	many	small	power	-0.3377	0.053	24
+middle	many	small	square	-0.06781	0.02	24
+middle	many	small	bend	0.06908	0.021	24
+middle	many	small	gain	2961	1.8e+03	24
+middle	many	small	variance from 0.0007	1.625	0.14	24
+middle	many	small	variance from 0.002	0.9606	0.17	24
+middle	many	small	variance from 0.005	1.201	0.23	24
+middle	many	small	variance from 0.01	1.099	0.2	24
+middle	many	small	variance from 0.02	0.4328	0.096	24
+middle	many	small	variance from 0.05	0.8409	0.26	24
+middle	many	small	variance from 0.1	0.4141	0.13	24
+middle	many	small	variance from 0.2	0.1539	0.03	24
+middle	many	small	causal from 0.0007	2695	43	24
+middle	many	small	causal from 0.002	1319	42	24
+middle	many	small	causal from 0.005	609	24	24
+middle	many	small	causal from 0.01	454	18	24
+middle	many	small	causal from 0.02	471	24	24
+middle	many	small	causal from 0.05	408	22	24
+middle	many	small	causal from 0.1	480	36	24
+middle	many	small	causal from 0.2	925	37	24
+middle	many	SVs	power	-0.5615	0.056	24
+middle	many	SVs	square	0.1328	0.18	24
+middle	many	SVs	bend	0.01744	0.0058	24
+middle	many	SVs	gain	-62.32	60	24
+middle	many	SVs	variance from 0.0007	2.463	0.28	24
+middle	many	SVs	variance from 0.002	0.315	0.46	24
+middle	many	SVs	variance from 0.005	0.4405	0.31	24
+middle	many	SVs	variance from 0.01	0.4607	0.83	24
+middle	many	SVs	variance from 0.02	0.01567	0.026	24
+middle	many	SVs	variance from 0.05	0.107	0.16	24
+middle	many	SVs	variance from 0.1	0.1016	0.072	24
+middle	many	SVs	variance from 0.2	0.1487	0.049	24
+middle	many	SVs	causal from 0.0007	42	6.4	24
+middle	many	SVs	causal from 0.002	12	3.4	24
+middle	many	SVs	causal from 0.005	10	2.7	24
+middle	many	SVs	causal from 0.01	7	2.2	24
+middle	many	SVs	causal from 0.02	6	2.5	24
+middle	many	SVs	causal from 0.05	5	1.9	24
+middle	many	SVs	causal from 0.1	4	1.8	24
+middle	many	SVs	causal from 0.2	11	3.1	24
+middle	many	SVs less small	power	-0.2238	0.089	24
+middle	all	small	power	-0.3417	0.052	24
+middle	all	small	square	-0.09169	0.025	24
+middle	all	small	bend	0.06295	0.018	24
+middle	all	small	gain	1.827e+04	7.1e+03	24
+middle	all	small	variance from 0.0007	1.585	0.15	24
+middle	all	small	variance from 0.002	0.9786	0.12	24
+middle	all	small	variance from 0.005	0.7709	0.17	24
+middle	all	small	variance from 0.01	1.785	0.36	24
+middle	all	small	variance from 0.02	0.7614	0.27	24
+middle	all	small	variance from 0.05	0.6658	0.19	24
+middle	all	small	variance from 0.1	0.3543	0.12	24
+middle	all	small	variance from 0.2	0.1487	0.031	24
+middle	all	small	causal from 0.0007	3548	68	24
+middle	all	small	causal from 0.002	1759	59	24
+middle	all	small	causal from 0.005	790	34	24
+middle	all	small	causal from 0.01	635	27	24
+middle	all	small	causal from 0.02	604	29	24
+middle	all	small	causal from 0.05	543	31	24
+middle	all	small	causal from 0.1	621	46	24
+middle	all	small	causal from 0.2	1224	48	24
+middle	all	SVs	power	-0.7232	0.1	24
+middle	all	SVs	square	-0.002285	0.3	24
+middle	all	SVs	bend	0.005226	0.01	24
+middle	all	SVs	gain	-52.35	3e+02	24
+middle	all	SVs	variance from 0.0007	2.37	0.85	24
+middle	all	SVs	variance from 0.002	0.1455	0.27	24
+middle	all	SVs	variance from 0.005	0.7528	1.1	24
+middle	all	SVs	variance from 0.01	1.638	3.8	24
+middle	all	SVs	variance from 0.02	0.009825	0.02	24
+middle	all	SVs	variance from 0.05	0.05533	0.1	24
+middle	all	SVs	variance from 0.1	0.03684	0.019	24
+middle	all	SVs	variance from 0.2	0.05522	0.011	24
+middle	all	SVs	causal from 0.0007	64	10	24
+middle	all	SVs	causal from 0.002	14	3.6	24
+middle	all	SVs	causal from 0.005	18	5.8	24
+middle	all	SVs	causal from 0.01	9	2.7	24
+middle	all	SVs	causal from 0.02	7	2.9	24
+middle	all	SVs	causal from 0.05	8	3	24
+middle	all	SVs	causal from 0.1	5	1.9	24
+middle	all	SVs	causal from 0.2	15	5	24
+middle	all	SVs less small	power	-0.3816	0.096	24
+strong	few	small	power	-0.5207	0.078	24
+strong	few	small	square	-0.1141	0.083	24
+strong	few	small	bend	0.02355	0.01	24
+strong	few	small	gain	5323	7.1e+03	24
+strong	few	small	variance from 0.0007	1.518	0.24	24
+strong	few	small	variance from 0.002	1.577	0.51	24
+strong	few	small	variance from 0.005	1.416	0.35	24
+strong	few	small	variance from 0.01	0.03668	0.014	24
+strong	few	small	variance from 0.02	0.5704	0.56	24
+strong	few	small	variance from 0.05	0.09629	0.063	24
+strong	few	small	variance from 0.1	0.3936	0.19	24
+strong	few	small	variance from 0.2	0.0645	0.048	24
+strong	few	small	causal from 0.0007	196	16	24
+strong	few	small	causal from 0.002	82	8.2	24
+strong	few	small	causal from 0.005	37	5.2	24
+strong	few	small	causal from 0.01	25	6.3	24
+strong	few	small	causal from 0.02	26	4.6	24
+strong	few	small	causal from 0.05	15	3.6	24
+strong	few	small	causal from 0.1	30	7.4	24
+strong	few	small	causal from 0.2	50	9.5	24
+strong	few	SVs	power	-1.697	1.6	24
+strong	few	SVs	square	-1.025	44	24
+strong	few	SVs	bend	0.008961	0.014	24
+strong	few	SVs	gain	48.4	2e+02	24
+strong	few	SVs	variance from 0.0007	0.128	1.9	24
+strong	few	SVs	variance from 0.002	0	0	24
+strong	few	SVs	variance from 0.005	14.13	14	24
+strong	few	SVs	variance from 0.01	0	0	24
+strong	few	SVs	variance from 0.02	0.2887	4.3	24
+strong	few	SVs	variance from 0.05	0	0	24
+strong	few	SVs	variance from 0.1	0.0001297	0.0018	24
+strong	few	SVs	variance from 0.2	0	0	24
+strong	few	SVs	causal from 0.0007	2	1.3	24
+strong	few	SVs	causal from 0.002	0	0	24
+strong	few	SVs	causal from 0.005	1	0.96	24
+strong	few	SVs	causal from 0.01	0	0	24
+strong	few	SVs	causal from 0.02	1	0.96	24
+strong	few	SVs	causal from 0.05	0	0	24
+strong	few	SVs	causal from 0.1	1	0.96	24
+strong	few	SVs	causal from 0.2	0	0	24
+strong	few	SVs less small	power	-1.176	1.7	24
+strong	some	small	power	-0.469	0.078	24
+strong	some	small	square	-0.1116	0.044	24
+strong	some	small	bend	0.03098	0.013	24
+strong	some	small	gain	7085	4.1e+03	24
+strong	some	small	variance from 0.0007	1.394	0.19	24
+strong	some	small	variance from 0.002	1.542	0.38	24
+strong	some	small	variance from 0.005	1.263	0.34	24
+strong	some	small	variance from 0.01	1.252	0.52	24
+strong	some	small	variance from 0.02	0.3901	0.13	24
+strong	some	small	variance from 0.05	0.2412	0.1	24
+strong	some	small	variance from 0.1	0.2908	0.14	24
+strong	some	small	variance from 0.2	0.09197	0.049	24
+strong	some	small	causal from 0.0007	570	24	24
+strong	some	small	causal from 0.002	292	18	24
+strong	some	small	causal from 0.005	113	10	24
+strong	some	small	causal from 0.01	82	7.2	24
+strong	some	small	causal from 0.02	111	10	24
+strong	some	small	causal from 0.05	75	7.7	24
+strong	some	small	causal from 0.1	80	10	24
+strong	some	small	causal from 0.2	149	15	24
+strong	some	SVs	power	-1.077	0.88	24
+strong	some	SVs	square	-0.1772	1.9	24
+strong	some	SVs	bend	0.001167	0.0039	24
+strong	some	SVs	gain	5.27	1e+02	24
+strong	some	SVs	variance from 0.0007	2.011	0.73	24
+strong	some	SVs	variance from 0.002	0.2245	0.19	24
+strong	some	SVs	variance from 0.005	3.559	3.7	24
+strong	some	SVs	variance from 0.01	0.0826	0.1	24
+strong	some	SVs	variance from 0.02	0.006987	0.0083	24
+strong	some	SVs	variance from 0.05	0	0	24
+strong	some	SVs	variance from 0.1	0.02563	0.03	24
+strong	some	SVs	variance from 0.2	0	0	24
+strong	some	SVs	causal from 0.0007	7	2.6	24
+strong	some	SVs	causal from 0.002	5	2.4	24
+strong	some	SVs	causal from 0.005	3	1.6	24
+strong	some	SVs	causal from 0.01	1	0.96	24
+strong	some	SVs	causal from 0.02	1	0.96	24
+strong	some	SVs	causal from 0.05	0	0	24
+strong	some	SVs	causal from 0.1	1	0.96	24
+strong	some	SVs	causal from 0.2	0	0	24
+strong	some	SVs less small	power	-0.6084	0.88	24
+strong	many	small	power	-0.4549	0.043	24
+strong	many	small	square	-0.08678	0.025	24
+strong	many	small	bend	0.03299	0.0074	24
+strong	many	small	gain	3376	2.1e+03	24
+strong	many	small	variance from 0.0007	1.623	0.082	24
+strong	many	small	variance from 0.002	1.283	0.14	24
+strong	many	small	variance from 0.005	0.9412	0.21	24
+strong	many	small	variance from 0.01	0.7645	0.16	24
+strong	many	small	variance from 0.02	0.3645	0.082	24
+strong	many	small	variance from 0.05	0.5632	0.35	24
+strong	many	small	variance from 0.1	0.3031	0.07	24
+strong	many	small	variance from 0.2	0.08539	0.016	24
+strong	many	small	causal from 0.0007	2463	49	24
+strong	many	small	causal from 0.002	1117	33	24
+strong	many	small	causal from 0.005	550	28	24
+strong	many	small	causal from 0.01	364	18	24
+strong	many	small	causal from 0.02	367	25	24
+strong	many	small	causal from 0.05	258	15	24
+strong	many	small	causal from 0.1	314	26	24
+strong	many	small	causal from 0.2	574	25	24
+strong	many	SVs	power	-0.6733	0.21	24
+strong	many	SVs	square	-0.3363	0.26	24
+strong	many	SVs	bend	0.0136	0.0067	24
+strong	many	SVs	gain	86.2	71	24
+strong	many	SVs	variance from 0.0007	0.7911	0.84	24
+strong	many	SVs	variance from 0.002	0.9374	1	24
+strong	many	SVs	variance from 0.005	7.509	7.5	24
+strong	many	SVs	variance from 0.01	0.123	0.16	24
+strong	many	SVs	variance from 0.02	0.208	0.27	24
+strong	many	SVs	variance from 0.05	0.07282	0.1	24
+strong	many	SVs	variance from 0.1	0.1036	0.14	24
+strong	many	SVs	variance from 0.2	0.03568	0.053	24
+strong	many	SVs	causal from 0.0007	20	3.3	24
+strong	many	SVs	causal from 0.002	9	2.7	24
+strong	many	SVs	causal from 0.005	5	1.9	24
+strong	many	SVs	causal from 0.01	3	1.6	24
+strong	many	SVs	causal from 0.02	5	2.4	24
+strong	many	SVs	causal from 0.05	1	0.96	24
+strong	many	SVs	causal from 0.1	4	2.3	24
+strong	many	SVs	causal from 0.2	2	1.3	24
+strong	many	SVs less small	power	-0.2183	0.21	24
+strong	all	small	power	-0.4818	0.041	24
+strong	all	small	square	-0.1044	0.032	24
+strong	all	small	bend	0.0288	0.0069	24
+strong	all	small	gain	1.565e+04	9e+03	24
+strong	all	small	variance from 0.0007	1.515	0.12	24
+strong	all	small	variance from 0.002	1.469	0.22	24
+strong	all	small	variance from 0.005	1.212	0.18	24
+strong	all	small	variance from 0.01	0.6464	0.18	24
+strong	all	small	variance from 0.02	0.4474	0.22	24
+strong	all	small	variance from 0.05	0.2952	0.13	24
+strong	all	small	variance from 0.1	0.3324	0.084	24
+strong	all	small	variance from 0.2	0.07975	0.024	24
+strong	all	small	causal from 0.0007	3229	53	24
+strong	all	small	causal from 0.002	1491	48	24
+strong	all	small	causal from 0.005	700	33	24
+strong	all	small	causal from 0.01	471	22	24
+strong	all	small	causal from 0.02	504	30	24
+strong	all	small	causal from 0.05	348	20	24
+strong	all	small	causal from 0.1	424	31	24
+strong	all	small	causal from 0.2	773	39	24
+strong	all	SVs	power	-0.9538	0.2	24
+strong	all	SVs	square	-0.2806	0.17	24
+strong	all	SVs	bend	0.005485	0.0039	24
+strong	all	SVs	gain	171	1.2e+02	24
+strong	all	SVs	variance from 0.0007	1.191	0.64	24
+strong	all	SVs	variance from 0.002	0.32	0.12	24
+strong	all	SVs	variance from 0.005	7.515	3.7	24
+strong	all	SVs	variance from 0.01	0.06775	0.064	24
+strong	all	SVs	variance from 0.02	0.1339	0.12	24
+strong	all	SVs	variance from 0.05	0.0164	0.02	24
+strong	all	SVs	variance from 0.1	0.0358	0.032	24
+strong	all	SVs	variance from 0.2	0.008035	0.0096	24
+strong	all	SVs	causal from 0.0007	29	4.8	24
+strong	all	SVs	causal from 0.002	14	4.6	24
+strong	all	SVs	causal from 0.005	9	3.3	24
+strong	all	SVs	causal from 0.01	4	1.8	24
+strong	all	SVs	causal from 0.02	7	2.9	24
+strong	all	SVs	causal from 0.05	1	0.96	24
+strong	all	SVs	causal from 0.1	6	3.5	24
+strong	all	SVs	causal from 0.2	2	1.3	24
+strong	all	SVs less small	power	-0.472	0.21	24

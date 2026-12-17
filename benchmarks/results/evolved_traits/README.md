@@ -24,14 +24,30 @@ common. Does the prior learn the relation of size and frequency that comes out, 
 | Harm | A mutation takes away a share of a unit's work, and pays that share of what losing the unit costs. An SV hits every unit it removes, so its harm grows with what it removes. A second copy of a whole unit does a quarter of the opposite. | |
 | Traits | Three in each region, which depend on .3%, 1% and 4% of the sequence (`few`, `some`, `many`). A unit's squared effect on a trait is proportional to the cost of losing it, and a mutation's effect is the share it takes away times that. | targets: Zeng et al. 2021, Simons et al. 2025 |
 | Selection | Direct, through the harm, and stabilizing on each trait around the group's own mean | |
-| Strength | The cost of losing a unit is multiplied by .05 (`weak`), .2 (`middle`) or 1 (`strong`) | |
+| Strength | The cost of losing a unit is multiplied by .05 (`weak`), .2 (`middle`), 1 (`strong`) or 5 (`harsh`) | |
 | Recombination | That of random stretches of the human genome, without its gaps | Beagle's maps for GRCh38 |
 
 **What decides the strengths.** Not a score. Effects per allele grow with rarity as (2p(1 - p))^alpha. Published: alpha -.38, with a standard
 deviation of .08 between 25 traits, and 8.9% of the variance of common and rare small variants below a frequency of 1% (Schoech et al. 2019); a
 median of -.58 over 44 traits, and -.74 in coding sequence (Zeng et al. 2021). A first set of regions had -.36 at a strength of .2, -.67 at 1 and
--.96 at 5, so .05, .2 and 1 were taken. For SVs: 7,439 in a genome, half of all seen
+-.96 at 5, so .05, .2 and 1 were taken. With larger effects, which bring the variance to that of a real trait, they came out closer together (next
+section), and `harsh` was added for the upper end, after the first fits of the other strengths. For SVs: 7,439 in a genome, half of all seen
 only once among 14,891 people, 92% rarer than 1% (Collins et al. 2020). `python -m benchmarks.evolve census` compares these with what evolved.
+
+## How large effects are at each frequency
+
+True effects, 24 regions at each strength, the three traits together, standard errors from leaving out one region at a time (`shape.tsv`).
+
+| | `weak` | `middle` | `strong` |
+|---|---|---|---|
+| Power of h = 2p(1 - p), small variants | -.36 (.04) | -.34 (.05) | -.48 (.04) |
+| The same for SVs | -.29 (.26) | -.72 (.10) | -.95 (.20) |
+| Curvature, small variants; 0 is a straight line | -.04 (.03) | -.09 (.03) | -.10 (.03) |
+| The h where it turns from flat to steep | .063 (.017) | .063 (.018) | .029 (.007) |
+
+So one power is too simple for small variants at `middle` and `strong`: up to a frequency of about 3% the variance per allele falls slowly, and
+beyond it fast. SVs fall more steeply than small variants at `middle` (by .38, error .10) and at `strong` (by .47, error .21). That rests on 72 to
+187 causal SVs a strength; about their curvature it says nothing.
 
 ## The heritability
 

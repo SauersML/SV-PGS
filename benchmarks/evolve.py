@@ -55,10 +55,10 @@ DAMAGE = (0.3, 0.7)
 """The beta distribution of the share of a unit's work that a new letter in it takes away."""
 WIDTH = 20.0
 """The variance of the fitness curve of each trait, in units of the trait's variance."""
-STRENGTHS = {"weak": 0.05, "middle": 0.2, "strong": 1.0}
-"""What every cost below is multiplied by. Set by the true effects alone, before any score was fitted: in eight regions each, the effects of small
-variants went with 2p(1 - p) to the power -.36 at .2, -.67 at 1 and -.96 at 5, on average over the traits. Published are -.38 (Schoech et al. 2019),
--.58 (Zeng et al. 2021) and -.74 in coding sequence."""
+STRENGTHS = {"weak": 0.05, "middle": 0.2, "strong": 1.0, "harsh": 5.0}
+"""What every cost below is multiplied by. Set by the true effects alone: over 24 regions the effects of small variants went with 2p(1 - p) to the
+power -.36 (standard error .04) in ``weak``, -.34 (.05) in ``middle`` and -.48 (.04) in ``strong``. Published are -.38 (Schoech et al. 2019), -.58
+(Zeng et al. 2021) and -.74 in coding sequence, so ``harsh`` was added for the upper end."""
 GENE_SPACING, EXONS, EXON, GENE_SPAN = 145_000, 9, 150, 27_000
 REGULATORY_SHARE, REGULATORY = 0.068, 250
 """The share of the sequence in regulatory elements, and their mean length. With the exons it is the 8% that selection keeps (Rands et al. 2014)."""
@@ -66,7 +66,7 @@ GENE_HARM, REGULATORY_HARM = (5e-3, 1.5), (4e-4, 1.2)
 """What losing one copy costs: the median and the standard deviation of the logarithm."""
 TRAITS = {"few": 0.003, "some": 0.01, "many": 0.04}
 """Each trait's target: the share of the sequence it depends on."""
-PLACE_VARIANCE = {"weak": 1.5e-6, "middle": 3.4e-6, "strong": 1.35e-5}
+PLACE_VARIANCE = {"weak": 1.5e-6, "middle": 3.4e-6, "strong": 1.35e-5, "harsh": 4.3e-5}
 """The variance of what losing a unit does to a trait, times the trait's target. It is larger where selection takes more away, so that a megabase
 always has about the variance of a trait with a heritability of .5 over 2,900 megabases, .00017."""
 
