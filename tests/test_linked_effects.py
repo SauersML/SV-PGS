@@ -41,24 +41,39 @@ class Source(DualTileSource):
             yield start, stop, CodeBlockTile.from_rows(self._codes, np.arange(start, stop), self._means[start:stop], self._scales[start:stop])
 
 
-def _term(codes: np.ndarray, blocks: list[int], shares: np.ndarray, weights: np.ndarray | None = None, record: np.ndarray | None = None) -> LinkedEffects:
-    """The term of members on the ``record`` each, a trait's only covariate the intercept."""
+def _term(
+    codes: np.ndarray, blocks: list[int], shares: np.ndarray, weights: np.ndarray | None = None, record: np.ndarray | None = None, covariates: np.ndarray | None = None,
+    own: slice = slice(None),
+) -> LinkedEffects:
+    """The term of members on the ``record`` each, for a trait of the people ``own`` that adjusts for the intercept and its ``covariates``."""
     source, record = Source(codes, blocks), np.arange(codes.shape[1]) if record is None else record
     pieces = Pieces([np.flatnonzero((record >= start) & (record < stop)) for start, stop in source.block_bounds])
-    return linked_effects.linked_effects(piece_sweeps.held_tables(source, pieces, record), pieces, shares, codes.shape[0] - 1, weights, EXACT)
+    tables = piece_sweeps.held_tables(source, pieces, record)
+    basis = _basis(codes[own].shape[0], covariates)
+    columns = (codes[own] - codes.mean(axis=0)) / codes.std(axis=0)
+    regressions = (columns.T @ basis)[record]
+    spanned = linked_effects.spanned_parts(tables, pieces, regressions, np.sum(columns**2, axis=0)[record] - np.sum(regressions**2, axis=1))
+    return linked_effects.linked_effects(tables, pieces, shares, spanned, basis.shape[0] - basis.shape[1], weights, EXACT)
 
 
-def _joint(codes: np.ndarray, record: np.ndarray, shares: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
+def _basis(people: int, covariates: np.ndarray | None) -> np.ndarray:
+    return np.linalg.qr(np.column_stack([np.ones(people), np.empty((people, 0)) if covariates is None else covariates]))[0]
+
+
+def _joint(codes: np.ndarray, record: np.ndarray, shares: np.ndarray, weights: np.ndarray | None = None, covariates: np.ndarray | None = None) -> np.ndarray:
     weights = np.ones(codes.shape[0]) if weights is None else weights
     columns = np.sqrt(weights)[:, None] * (codes - np.average(codes, axis=0, weights=weights))
+    if covariates is not None:
+        basis = _basis(codes.shape[0], covariates)
+        columns = columns - basis @ (basis.T @ columns)
     columns = columns[:, record] / np.linalg.norm(columns, axis=0)[record]
     joint = np.sqrt(shares)[:, None] * (columns.T @ columns) * np.sqrt(shares)
     joint[np.diag_indices(record.size)] = 1.0
     return joint
 
 
-def _dense(codes: np.ndarray, record: np.ndarray, shares: np.ndarray, weights: np.ndarray | None = None) -> float:
-    sign, value = np.linalg.slogdet(_joint(codes, record, shares, weights))
+def _dense(codes: np.ndarray, record: np.ndarray, shares: np.ndarray, weights: np.ndarray | None = None, covariates: np.ndarray | None = None) -> float:
+    sign, value = np.linalg.slogdet(_joint(codes, record, shares, weights, covariates))
     assert sign > 0.0
     return -0.5 * float(value)
 
@@ -93,6 +108,38 @@ def test_the_tables_are_the_sweeps_own_and_made_once(monkeypatch: pytest.MonkeyP
         np.testing.assert_allclose(table * piece_sweeps._UNIT, linked[first:last, first:last], rtol=0, atol=0.5001 * piece_sweeps._UNIT)
     assert all(again is table or again.base is table.base for again, table in zip(piece_sweeps.held_tables(source, pieces, record), tables))
     assert len(source.kept()) == 1
+
+
+def _ancestries(people: int, count: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Records in LD whose carriers differ between ancestries, and where each person lies among these."""
+    generator = np.random.default_rng(seed)
+    place = generator.standard_normal((people, 2))
+    return _codes(0.7 * _records(people, count, seed) + place @ generator.normal(0.0, 0.5, (2, count))), place
+
+
+def test_a_trait_that_adjusts_for_ancestry_has_no_links_by_it() -> None:
+    """The tables have them, for all traits. The last record is ancestry itself, and nothing of it is left."""
+    codes, place = _ancestries(400, 120, 1)
+    codes[:, -1] = _codes(place[:, 0])
+    place[:, 0] = codes[:, -1]
+    shares = np.random.default_rng(3).uniform(0.0, 0.95, 120)
+    shares[-1] = 0.0
+    found, exact = _term(codes, [120], shares, covariates=place), _dense(codes[:, :-1], np.arange(119), shares[:-1], covariates=place)
+    assert _term(codes, [120], shares).term > exact + 1.0
+    assert abs(found.term - exact) < 0.01
+    np.testing.assert_allclose(found.inverse[:-1], np.diag(np.linalg.inv(_joint(codes[:, :-1], np.arange(119), shares[:-1], covariates=place))), rtol=2e-3)
+
+
+@pytest.mark.parametrize("widely", [0.2, 5.0])
+def test_a_trait_whose_people_have_other_ancestries_than_all_has_a_term(widely: float) -> None:
+    """Where they spread more widely than everybody, their covariates hold more of the records than the tables do; as strong as the data alone make them, the effects
+    are no saddle for that."""
+    codes, place = _ancestries(2_000, 120, 1)
+    others = _codes(0.7 * _records(2_000, 120, 5) + (place * widely) @ np.random.default_rng(6).normal(0.0, 0.1, (2, 120)))
+    together, own = np.vstack([codes, others, others]), slice(0, 2_000)
+    shares = np.full(120, linked_effects.DETERMINED)
+    found = _term(together, [120], shares, covariates=place, own=own)
+    assert found.negative == 0 and np.isfinite(found.term) and found.term > 0.0
 
 
 def _apart(people: int, groups: int, width: int, seed: int) -> np.ndarray:
@@ -137,12 +184,18 @@ def test_the_inverse_s_diagonal_is_the_term_s_slope(monkeypatch: pytest.MonkeyPa
     """Pieces in LD and enough effects that the chance links between them move every s_P."""
     monkeypatch.setattr(piece_sweeps, "PIECE", 60)
     people, count, step, generator = 800, 600, 0.01, np.random.default_rng(12)
+
+    def quotient(direction: np.ndarray, step: float) -> float:
+        above, below = (_term(codes, [count], shares * np.exp(way * step * direction), weights).term for way in (1.0, -1.0))
+        return (above - below) / (2.0 * step)
+
     codes, shares = _codes(_apart(people, 10, 60, 90)), generator.uniform(0.1, 1.0, count)
     weights = np.exp(generator.standard_normal(people)) if weighted else None
     slope = 0.5 * (_term(codes, [count], shares, weights).inverse - 1.0)
     for direction in generator.standard_normal((3, count)):
-        above, below = (_term(codes, [count], shares * np.exp(way * step * direction), weights).term for way in (1.0, -1.0))
-        assert abs((above - below) / (2.0 * step) - slope @ direction) < 2e-3 * np.linalg.norm(slope)
+        # The quotients are off by a multiple of step^2, which two of them tell.
+        limit = (4.0 * quotient(direction, 0.5 * step) - quotient(direction, step)) / 3.0
+        assert abs(limit - slope @ direction) < 2e-3 * np.linalg.norm(slope)
 
 
 @pytest.mark.parametrize("count", [1, 63, 64, 65, 300])
@@ -153,7 +206,7 @@ def test_the_elimination_gives_the_determinant_the_inverse_and_what_is_negative(
         square = wide * generator.uniform(0.0, 1.0, count)
         joint = np.sqrt(0.8 * square)[:, None] * (table * piece_sweeps._UNIT) * np.sqrt(0.8 * square)
         joint[np.diag_indices(count)] = 1.0 - 0.2 * square
-        value, least, negative, diagonal = linked_effects._inverted(linked_effects._filled(table, square, 0.8))
+        value, least, negative, diagonal = linked_effects._inverted(linked_effects._filled(table, square, np.zeros((count, 0), dtype=np.float32), 0.8))
         rounding, inverse = count * np.finfo(np.float32).eps * np.linalg.cond(joint), np.linalg.inv(joint)
         np.testing.assert_allclose(value, np.linalg.slogdet(joint)[1], rtol=0, atol=rounding)
         np.testing.assert_allclose(diagonal, np.diag(inverse), rtol=0, atol=rounding * np.linalg.norm(inverse, 2))

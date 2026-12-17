@@ -50,7 +50,7 @@ from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_blo
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_journal import Apart, Gone, OtherCourse, arrived, branch, kept, named, once, pause, recorded, tell
 from sv_pgs.host_kernels import launch, product as host_product, row_sums
-from sv_pgs.linked_effects import DETERMINED, linked_effects
+from sv_pgs.linked_effects import DETERMINED, linked_effects, spanned_parts
 from sv_pgs.mean_field import tilted_laws
 from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker, device_pool, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
@@ -848,6 +848,7 @@ class _FullDataMeanField:
         # A binary model's column squares and regressions per sites key: (its sites, weakly, those, their cache lease or None
         # outside a ledger's scope); ``_group_columns``. Their leases go with the oracle. Those of ``metric_of`` are charged there.
         self._square_cache: dict[bytes, tuple] = {}
+        self._spanned: dict[int, F32Array] = {}  # ``_spanned_parts``
         if gaussian.metric_key is not None:
             # ``gaussian`` is in another oracle's binary metric: a quantitative model's squares are the mask's, which a
             # reweight never moves, and every binary model's come from its own sites below.
@@ -1371,6 +1372,20 @@ class _FullDataMeanField:
     def _correlations(self) -> tuple[np.ndarray, ...]:
         return held_tables(self.gaussian.source, self.pieces, self.ties.group)
 
+    def _spanned_parts(self, model: int) -> F32Array:
+        """Each member's part in the covariates of ``model``, a measured trait (``linked_effects``), by one read of the genotypes where nothing holds its regressions.
+        They come when the prior's search is over and take less than the states that it kept (``_KEPT_STATES``)."""
+        if model not in self._spanned:
+            regressions = self.regressions[model][0]
+            if regressions is None:
+                gaussian, xp = self.gaussian, self.gaussian.array_module
+                single = DualModels.projectors(xp.asarray(self.training[:, model : model + 1]), gaussian.source.variant_count, gaussian.covariates, xp)
+                own = np.empty((gaussian.source.variant_count, 1, int(gaussian.covariates.shape[1])))
+                column_squares(gaussian.source, single, gaussian.count, own)
+                regressions = own[:, 0]
+            self._spanned[model] = spanned_parts(self._correlations, self.pieces, regressions[self.ties.group], self.member_squares[:, model])
+        return self._spanned[model]
+
     def weigh(self, component: "_Component", model: int, coefficients: F64Array, log_factor: float) -> "_Component":
         """``component``, a solution of ``model`` under the prior of these ``coefficients`` with all variances times exp(``log_factor``), with what its ELBO leaves out for its
         linked effects (``linked_effects``). Without it an average over variances leans on those that are too small: 90 percent intervals held 80 percent of the people.
@@ -1378,9 +1393,9 @@ class _FullDataMeanField:
         def term() -> float:
             prior = replace(self.prior, log_variance_offset=self.prior.log_variance_offset + log_factor)
             variance, = self._law_moments(coefficients, component.omega, component.shift, ("variance",), prior)
-            shares, tables = np.minimum(variance * component.omega, DETERMINED), self._correlations
+            shares, tables, spanned = np.minimum(variance * component.omega, DETERMINED), self._correlations, self._spanned_parts(model)
             with self.gaussian.source.apart():
-                return float(linked_effects(tables, self.pieces, shares, int(self.residual_dimension[model]), None, 0.5 / self.draw_count).term)
+                return float(linked_effects(tables, self.pieces, shares, spanned, int(self.residual_dimension[model]), None, 0.5 / self.draw_count).term)
 
         if self.sites[model] is None:
             component.linked = once("linked effects", term, whole=True)
