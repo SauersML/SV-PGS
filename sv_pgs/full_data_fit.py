@@ -56,6 +56,7 @@ from sv_pgs.scale_mixture_ep import (
     Course,
     _data_value,
     class_log_density,
+    curvature_correction,
     device_scope,
     FixedPoint,
     GaussianPosterior,
@@ -72,6 +73,7 @@ from sv_pgs.scale_mixture_ep import (
     fit_place,
     initial_hyperparameters,
     embed_hyperparameters,
+    laplace_floor,
     without_annotations,
     log_scale,
     moment_start,
@@ -1386,8 +1388,8 @@ class _FullDataMeanField:
         oracle at the points the outer loop returns.
 
         A model that has spent its ``pass_allowance`` is refused every new trial after the first call, at no sweep: the outer
-        loop ends it uncertified by its own rules, and the fit returns its best-ELBO state (``restore_best``). The first
-        refusal counts in ``unresolved`` and is marked in ``allowance_spent``."""
+        loop ends it uncertified by its own rules. The first refusal counts in ``unresolved`` and is marked in
+        ``allowance_spent``."""
         _collect_cycles()
         self._solve_starts.age()
         at_held = [
@@ -1516,10 +1518,41 @@ class _FullDataMeanField:
                 log(f"mean-field oracle: {kept[model].refusal}")
         return kept
 
+    def judge_best(self, fits: Sequence[OuterFit], tolerance: float) -> None:
+        """A model's highest-ELBO refreshed state is forgotten where the outer loop ended with a V and that state isn't above the end
+        by more than ``tolerance`` in ``laplace_floor``. The ELBO lacks V's price for a finite penalty weight, so it can be higher at
+        a rougher density that the loop left for a higher V. But the loop also leaves a state where V has no certified value, however
+        far its ELBO lies above; the floor exists there too. The curvatures are solved here, while the loop's solver still stands."""
+        for model, (fit, best) in enumerate(zip(fits, list(self.best))):
+            if best is None or np.isnan(fit.evidence) or not best[0].elbo > self.elbo[model] + tolerance:
+                continue
+            end = self._state(model), fit.hyperparameters
+            floors = []
+            for state, hyperparameters in (best, end):
+                self._restore_state(state, model)
+                try:
+                    point = self._fixed_point(model, hyperparameters)
+                    correction = curvature_correction(
+                        self.prior, hyperparameters.coefficients, point.cavity, point.posterior, self.working_bytes, tolerance,
+                    )
+                    floors.append(laplace_floor(self.prior, hyperparameters, point, correction, self.working_bytes))
+                except np.linalg.LinAlgError as error:
+                    log(f"mean-field oracle: model {model}: a state has no curvature: {error}")
+                    floors.append(-np.inf)
+            # The end is where the oracle stands again: it was the second.
+            wins = floors[0] > floors[1] + tolerance
+            self.best[model] = best if wins else None
+            log(
+                f"mean-field oracle: model {model}: its highest-ELBO state has ELBO {best[0].elbo:.4f}, {int(np.isfinite(best[1].log_smoothing).sum())} weights "
+                f"finite and Laplace floor {floors[0]:.4f}, the outer loop's end {end[0].elbo:.4f}, {int(np.isfinite(end[1].log_smoothing).sum())} and {floors[1]:.4f} "
+                f"(V {fit.evidence:.4f}): the {'first' if wins else 'end'} is returned"
+            )
+
     def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
         """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
-        ``tolerance``; returns each model's hyperparameters and which models are not where the loop ended, those back at their start
-        (``keep_start``) among them (their outer-loop diagnostics describe another state: ``fit_empirical_bayes``)."""
+        ``tolerance`` and stood its comparison (``judge_best``); returns each model's hyperparameters and which models are not where
+        the loop ended, those back at their start (``keep_start``) among them (their outer-loop diagnostics describe another state:
+        ``fit_empirical_bayes``)."""
         chosen, restored = list(hyperparameters), self.kept_start.copy()
         for model, best in enumerate(self.best):
             if best is not None and best[0].elbo > self.elbo[model] + tolerance:
@@ -1984,7 +2017,7 @@ def fit_empirical_bayes(
     - ``mixture_start``, ``mode_orders``: where the mode search starts and how many orders it tries (``_mode_mixture``).
 
     The certificate describes the returned state. A model returned at its best-ELBO state, not where the outer loop ended
-    (``restore_best``), has that loop's terms withheld (NaN) and its outer criterion unmet. A fit from the prior whose outer
+    (``judge_best``, ``restore_best``), has that loop's terms withheld (NaN) and its outer criterion unmet. A fit from the prior whose outer
     loop makes no certified progress returns its best states too, uncertified (``_ended_fits``); a continuation raises, for
     its caller to decide (``stage2_wiring``)."""
     continued = starts is not None
@@ -2052,8 +2085,9 @@ def fit_empirical_bayes(
         factor = None if solver_band is None else oracle.factor_band(solver_band)
         try:
             with device_scope(device):
-                fits = _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count, courses)
-                return oracle, ended(model_prior, oracle.keep_start(fits, 0.5 / draw_count))
+                fits = oracle.keep_start(_timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count, courses), 0.5 / draw_count)
+                oracle.judge_best(fits, 0.5 / draw_count)
+                return oracle, ended(model_prior, fits)
         except (FloatingPointError, np.linalg.LinAlgError) as error:
             spent = bool(oracle.allowance_spent.any())
             stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError)) and not continued
@@ -2110,7 +2144,7 @@ def fit_empirical_bayes(
     for model in np.flatnonzero(allowance_spent):
         refusals.append(
             f"model {int(model)}: its empirical Bayes spent its allowance of {EB_PASSES} sweeps without certifying, and every later trial was "
-            "refused (``full_data_fit.EB_PASSES``): the fit returns its best-ELBO state, uncertified"
+            "refused (``full_data_fit.EB_PASSES``): the fit is uncertified"
         )
     hyperparameters, restored = fixed_points.restore_best(hyperparameters, 0.5 / draw_count)
     for model in np.flatnonzero(restored):
