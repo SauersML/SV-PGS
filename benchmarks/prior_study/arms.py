@@ -69,6 +69,7 @@ from sv_pgs.dosage_store import (
     VariantTable,
     write_dosage_store,
 )
+from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.scale_mixture_ep import (
@@ -649,7 +650,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
         law = scoring.posterior_draws
         results.append({
             "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
-            "prior_variance": None if prior is None else np.exp(law.log_scale) * (np.exp(law.log_density) @ np.exp(law.log_variance_grid))[law.class_index],
+            "prior_variance": None if prior is None else law_variance(law),
             "prior": None if prior is None else {
                 "class_index": law.class_index, "log_scale": law.log_scale, "log_density": law.log_density, "nodes": law.log_variance_grid,
                 "rows": np.asarray(scoring.store_rows), "deviation": np.abs(np.asarray(scoring.signed_scales)) / CODES_PER_DOSAGE, "noise": float(fitted.noise_variance[index]),
@@ -812,6 +813,13 @@ def class_genetic_values(cohort: Cohort, truth: dict) -> np.ndarray:
             parts[:, 1 + index] += truth["per_allele"][rows][members] @ centred[members]
     parts[:, 0] = parts[:, 1:].sum(axis=1)
     return parts
+
+
+def law_variance(law: ProductMixtureDraws) -> np.ndarray:
+    """The learned prior's variance of each record's effect on its standardized genotype, from the law a fit saves: beta_j ~ sum_k
+    pi_ck N(0, u_j e^t_k) has u_j sum_k pi_ck e^t_k. Weight on variances the data hardly limit counts in full, so its sum can be far
+    above the genetic variance in a fit that predicts well."""
+    return np.exp(law.log_scale) * (np.exp(law.log_density) @ np.exp(law.log_variance_grid))[law.class_index]
 
 
 def accuracy(outcome: np.ndarray, score: np.ndarray, covariates: np.ndarray) -> tuple[float, float]:

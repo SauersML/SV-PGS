@@ -360,7 +360,8 @@ def as_truth(weights: np.ndarray, group: np.ndarray, variances: np.ndarray) -> d
 
 def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None) -> dict[str, object]:
     """One fit of the package. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``."""
-    from all_of_us.effects import prior_moments, variant_effects
+    from all_of_us.effects import variant_effects
+    from benchmarks.prior_study.arms import law_variance
     from sv_pgs.artifact import predict, save_model
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
@@ -403,7 +404,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     scoring = model.scoring[0]
     found = variant_effects(scoring, np.full(count, float(CODES_PER_ALLELE)), MEMORY)
     per_record = {name: np.zeros(count) for name in ("mean", "square", "prior")}
-    for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", prior_moments(scoring, found.unit).variance * np.square(found.unit))):
+    for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", law_variance(scoring.posterior_draws) * np.square(found.unit))):
         per_record[name][found.store_rows] = values
     return {"effects": per_record, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(log.getvalue()), "refusals": subset_refusals(model.refusals, [0]),
             "never_tried": int(model.certificate["never_tried"][0]) if "never_tried" in model.certificate else None}
