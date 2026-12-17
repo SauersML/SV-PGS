@@ -7,11 +7,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.card_sampler import laid_out_bytes, sampler_bytes, traits_within
 from sv_pgs import fit_memory
 from sv_pgs.annotation_design import annotation_design, frequency_annotation, most_columns
 from sv_pgs.cli import main
-from sv_pgs.fit_memory import GB, FitSize, Learning, coming_bytes, kept_bytes, learned_bytes, learned_within, once_bytes, peak_bytes, places_within, require, require_learned
+from sv_pgs.fit_memory import GB, FitSize, Learning, coming_bytes, kept_bytes, learned_bytes, learned_on_card_bytes, learned_within, once_bytes, peak_bytes, places_within, require, require_learned
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
 from sv_pgs.product_statistics import BLOCK_RECORDS
@@ -145,13 +144,22 @@ def test_the_command_says_what_the_fit_asks_for(tmp_path: Path, capsys: pytest.C
     assert main(["memory", str(store.root), str(tmp_path / "cohort.npz")]) == 0
     said = capsys.readouterr().out.splitlines()
     assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 measured traits; genotypes 0\.0 GB in the run's folder", said[0])
-    assert re.fullmatch(r"all of it runs on \d+ processors?(, none of it on a graphics card)?", said[1])
-    assert fit_memory.PROCESS_BYTES / GB < float(re.fullmatch(r"one trait after the other, however many: (\d+\.\d) GB", said[2])[1])
+    assert re.search(r"[Oo]n \d+ processors?\b", said[1]) and said[3].endswith("That is room for all 3 at once.")
+    assert fit_memory.PROCESS_BYTES / GB < float(re.match(r"one trait after the other, however many: (\d+\.\d) GB", said[2])[1])
 
 
 @pytest.mark.parametrize("cards", [1, 4])
-def test_as_many_traits_are_sampled_at_once_as_the_smallest_card_has_room_for(cards: int) -> None:
-    size = dict(people=100_000, records=1_000_000, covariates=12, chains=8, sets=1)
-    needed = lambda traits: laid_out_bytes(100_000, 1_000_000, 12, 8 * traits, cards) + sampler_bytes(traits=traits, cards=cards, **size)
-    assert [traits_within(needed(traits) + more, 100, cards=cards, **size) for traits in (1, 37) for more in (-1, 0)] == [0, 1, 36, 37]
-    assert traits_within(needed(100), 5, cards=cards, **size) == 5
+def test_as_many_traits_learn_at_once_as_the_host_and_the_smallest_card_have_room_for(cards: int) -> None:
+    size, hundred, plenty = SIZE._replace(people=100_000, sets=100), LEARNING._replace(traits=100, own=100), 10**15
+    there = [learned_on_card_bytes(size, hundred.of(traits), cards) + more for traits in (2, 37) for more in (-1, 0)]
+    assert [learned_within(size, plenty, hundred, cards, free).traits for free in there] == [1, 2, 36, 37]
+    assert learned_within(size, learned_bytes(size, hundred.of(5), on_card=True), hundred, cards, plenty).traits == 5
+    # The chains and the tables are on the cards, and each of several has a part of them.
+    assert learned_bytes(size, hundred, on_card=True) < learned_bytes(size, hundred) and learned_on_card_bytes(size, hundred, 4) < learned_on_card_bytes(size, hundred, 1)
+
+
+def test_more_of_anything_never_takes_less_of_a_card_that_learns() -> None:
+    size, three = SIZE._replace(sets=3), LEARNING.of(3)
+    larger = [(size._replace(**more), three) for more in ({"people": 40_000}, {"covariates": 40}, {"chromosomes": (600_000,)})]
+    larger += [(size, three._replace(**more)) for more in ({"starts": 4}, {"chains": 8}, {"columns": 20}, {"sampling": 64}, {"traits": 4}, {"own": 1})]
+    assert all(learned_on_card_bytes(*case, 1) > learned_on_card_bytes(size, three, 1) for case in larger)
