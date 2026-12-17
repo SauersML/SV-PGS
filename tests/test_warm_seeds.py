@@ -77,7 +77,7 @@ def test_a_component_s_mean_is_its_fixed_point_s() -> None:
     law = ProductMixtureDraws(
         class_index=np.asarray(prior.class_index, dtype=np.int64), log_scale=log_scale(prior, hyperparameters.coefficients),
         log_density=class_log_density(prior, hyperparameters.coefficients), log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
-        shift=shift, omega=omega, weights=np.array([0.25, 0.75]), key=(1, 2), draw_count=4,
+        shift=shift, omega=omega, weights=np.array([[0.25], [0.75]]), place=np.zeros(12, dtype=np.int64), key=(1, 2), draw_count=4,
     )
     for component in range(2):
         expected = tilted_moments(prior, hyperparameters, Cavity(precision=omega[component], shift=shift[component]), _WORKING_BYTES, np).mean
@@ -95,7 +95,7 @@ def test_a_saved_law_gives_each_component_its_own_noise() -> None:
     law = ProductMixtureDraws(
         class_index=np.asarray(prior.class_index, dtype=np.int64), log_scale=log_scale(prior, hyperparameters.coefficients),
         log_density=class_log_density(prior, hyperparameters.coefficients), log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
-        shift=np.zeros((3, 12)), omega=squares / noises[:, None], weights=np.array([0.6, 0.4, 0.0]), key=(1, 2), draw_count=4,
+        shift=np.zeros((3, 12)), omega=squares / noises[:, None], weights=np.array([[0.6], [0.4], [0.0]]), place=np.zeros(12, dtype=np.int64), key=(1, 2), draw_count=4,
     )
     np.testing.assert_allclose(warm_seeds.component_noises(law, 0.516), noises, rtol=1e-12)
 
@@ -111,7 +111,7 @@ def test_components_read_on_threads_are_the_bits_read_one_at_a_time(monkeypatch:
         class_index=generator.integers(0, 3, members), log_scale=generator.normal(-9.0, 1.0, members),
         log_density=log_density - np.log(np.exp(log_density).sum(axis=1, keepdims=True)), log_variance_grid=np.linspace(-6.0, 4.0, nodes),
         shift=generator.standard_normal((count, members)) * 3.0, omega=generator.uniform(10.0, 4000.0, (count, members)),
-        weights=np.full(count, 1.0 / count), key=(1, 2), draw_count=4,
+        weights=np.full((count, 1), 1.0 / count), place=np.zeros(members, dtype=np.int64), key=(1, 2), draw_count=4,
     )
     working = 700 * (law.tile_row_bytes() + 8 * law.shape[1])
     alone = np.stack([warm_seeds.component_mean(law, working, component) for component in range(count)])
@@ -214,9 +214,9 @@ def test_a_saved_model_is_a_seed_of_its_mean_field_model(arms: SimpleNamespace) 
     assert seed.digest == hashlib.sha256((arms.root / "models" / "with_sv" / "trait" / "model.json").read_bytes()).hexdigest()
     count = int(saved.certificate["mixture_components"][0])
     assert seed.components.shape == (count, seed.store_rows.shape[0]) and np.all(seed.noises > 0.0)
-    # The scorer's coefficients and the fit's noise are the mixture's.
-    np.testing.assert_allclose(seed.weights @ seed.components, scoring.coefficients, rtol=1e-6, atol=1e-9)
-    np.testing.assert_array_equal(seed.weights, law.weights[:count])
+    # The scorer's coefficients are the mixture's, each member's at its place, and the seed's weights are averages over the members.
+    np.testing.assert_allclose(np.sum(law.weights[:count, law.place] * seed.components, axis=0), scoring.coefficients, rtol=1e-6, atol=1e-9)
+    np.testing.assert_allclose(seed.weights, law.weights[:count, law.place].mean(axis=1), rtol=1e-12)
     assert seed.weights @ seed.noises == pytest.approx(float(saved.noise_variance[0]), rel=1e-12)
     # A directory that is no whole saved model is no seed (its reason logged), never an error.
     broken = arms.root / "broken"
@@ -274,8 +274,7 @@ def _seeded_fit(arms: SimpleNamespace, arm: str, monkeypatch: pytest.MonkeyPatch
 
 def test_both_arms_search_their_modes_from_both_arms_saved_modes_alike(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """The matched comparison's seeded search: both arms' mode searches start from both arms' saved modes, solve every one of them,
-    then the ridge start and the same two random orders. Each arm keeps the modes its own evidence weighs; nothing is counted
-    unresolved for the shortened search, the search is not settled, and a note says so. The with_sv arm reaches its first fit."""
+    then the ridge start and the same two random orders. Each arm keeps the modes its own evidence weighs. The with_sv arm reaches its first fit."""
     saved = {arm: tuple(read_seeds(arms.root / "models" / arm / "trait", _WORKING_BYTES).values()) for arm in ("snv_indel", "with_sv")}
     modes = ((*saved["snv_indel"], *saved["with_sv"]),)
     starts = start_components(modes[0], arms.fits["with_sv"].scoring[0].store_rows, np.ones(arms.fits["with_sv"].scoring[0].store_rows.shape[0]), 10**6, fit_model.DRAW_COUNT)[0].shape[0]
@@ -284,11 +283,9 @@ def test_both_arms_search_their_modes_from_both_arms_saved_modes_alike(arms: Sim
         model, lines, orders = _seeded_fit(arms, arm, monkeypatch, mode_seeds=modes, mode_orders=2)
         found[arm] = model
         print(f"seeded search: {arm}: {lines}")
-        note = next(refusal for refusal in model.refusals if "search was seeded" in refusal)
-        assert f": {starts} start components, the ridge start and 2 orders in place of the whole-budget search of {fit_model.DRAW_COUNT}" in note
         assert sum(": start component " in line for line in lines) == starts
         assert sorted(set(orders)) == [1, 2]
-        assert int(model.certificate["budget_unresolved"][0]) == 0 and not bool(model.certificate["mixture_settled"][0])
+        assert int(model.certificate["budget_unresolved"][0]) == 0
     assert np.corrcoef(_held_out_scores(arms, found["with_sv"]), _held_out_scores(arms, arms.fits["with_sv"]))[0, 1] > 0.99
     # The mode seeds name the fit: other starts or orders are another fit.
     request = _request(arms, "with_sv", "unused")
@@ -304,11 +301,10 @@ def test_both_arms_search_their_modes_from_both_arms_saved_modes_alike(arms: Sim
 
 def test_a_seeded_search_with_no_start_is_the_main_fixed_point_and_the_ridge_start(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """A cold fit with ``mode_orders`` 0 and no mode seed: its search is its main fixed point and the ridge start, no
-    random order, and it is neither unresolved nor settled."""
+    random order."""
     model, lines, orders = _seeded_fit(arms, "snv_indel", monkeypatch, mode_orders=0)
     assert orders == []
-    assert any("search was seeded: 0 start components, the ridge start and 0 orders" in refusal for refusal in model.refusals)
-    assert int(model.certificate["budget_unresolved"][0]) == 0 and not bool(model.certificate["mixture_settled"][0])
+    assert int(model.certificate["budget_unresolved"][0]) == 0
     assert np.corrcoef(_held_out_scores(arms, model), _held_out_scores(arms, arms.fits["snv_indel"]))[0, 1] > 0.99
 
 
