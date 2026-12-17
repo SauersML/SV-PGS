@@ -275,7 +275,7 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
     widths = [own.covariates.shape[1] for own in models]
     weighted, factor = [generator.normal(size=(source.sample_count, width)) for width in widths], [generator.normal(size=(width, width)) for width in widths]
     records = source.variant_count
-    ties, laws = TieGroups(np.arange(records), generator.choice([-1.0, 1.0], records), records), [
+    ties, laws = TieGroups(np.arange(records), np.arange(records), generator.choice([-1.0, 1.0], records)), [
         ProductMixtureDraws(
             class_index=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), log_density=np.log([[0.5, 0.5]]), log_variance_grid=np.array([-2.0, 0.0]),
             shift=generator.normal(size=(2, records)), omega=np.ones((2, records)), weights=np.array([0.4, 0.6]), key=(1, seed), draw_count=draws,
@@ -319,7 +319,7 @@ def test_a_predictors_variance_sums_are_those_of_regressions_held_for_all_record
 
 
 def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sv_pgs.scale_mixture_ep import extended_lattice
+    from sv_pgs.scale_mixture import extended_lattice
     from tests.test_full_data_fit import _two_trait_oracle
 
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)

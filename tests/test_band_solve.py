@@ -11,9 +11,10 @@ from sv_pgs.band_solve import InverseForm, inverse_form, mean_field_curvature, s
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.memory_broker import TooLittleMemory
-from sv_pgs.scale_mixture_ep import (
-    CavityCurvature, FixedPoint, MixtureHyperparameters, ScaleMixturePrior, _data_objective, curvature_correction, initial_hyperparameters,
-)
+from sv_pgs.prior_curvature import CavityCurvature, curvature_correction
+from sv_pgs.prior_search import FixedPoint
+from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, initial_hyperparameters
+from sv_pgs.tilted_laws import _data_objective
 from tests.oracles import DenseMoves
 from tests.stores import DRAWS, TRAINING
 from tests.test_binary_streamed import _problem

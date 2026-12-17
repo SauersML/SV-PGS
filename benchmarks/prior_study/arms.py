@@ -46,7 +46,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 from scipy.optimize import brentq
@@ -54,9 +54,10 @@ from scipy.special import expit, logit
 from scipy.stats import mannwhitneyu, norm
 
 from benchmarks import gibbs
+from benchmarks.engine_modules import ENGINE
 from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
-from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
+from sv_pgs import full_data_fit, line_integrals, scale_mixture, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
@@ -72,15 +73,10 @@ from sv_pgs.dosage_store import (
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
-from sv_pgs.scale_mixture_ep import (
-    HyperStep,
-    MixtureHyperparameters,
-    OuterFit,
-    ScaleMixturePrior,
-    prior_second_moment,
-    scale_mixture_prior,
-)
+from sv_pgs.prior_search import HyperStep, OuterFit
+from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, prior_second_moment, scale_mixture_prior
 from sv_pgs.store_converter import overlap_group_first
+from sv_pgs.warm_seeds import component_shares
 
 ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "exact_oracle", "svs_given", "one_density_true_start", "one_density_sparse_start", "full_sparse_start", "full_near_start")
 SPARSE_SHARE = 0.01
@@ -107,10 +103,13 @@ GOLDEN = 0.5 * (np.sqrt(5.0) - 1.0)
 
 
 @contextlib.contextmanager
-def replaced(module, required: bool = True, **values: Callable) -> Iterator[None]:
-    """``module`` with these functions in place of its own. A ``required`` one that the block never calls is an error:
+def replaced(module: ModuleType | tuple[ModuleType, ...], required: bool = True, **values: Callable) -> Iterator[None]:
+    """``module``, or each of several that has the name, with these functions in place of its own. A ``required`` one that the block never calls is an error:
     the engine no longer reads that name, so the arm would be the production fit under another label."""
-    before, uncalled = {name: getattr(module, name) for name in values}, set(values)
+    modules, uncalled = module if isinstance(module, tuple) else (module,), set(values)
+    before = [(one, name, getattr(one, name)) for name in values for one in modules if hasattr(one, name)]
+    if absent := set(values) - {name for _one, name, _value in before}:
+        raise AttributeError(f"{', '.join(one.__name__ for one in modules)} have no {', '.join(sorted(absent))}")
 
     def watched(name: str, value: Callable) -> Callable:
         def call(*arguments, **options):
@@ -118,15 +117,15 @@ def replaced(module, required: bool = True, **values: Callable) -> Iterator[None
             return value(*arguments, **options)
         return call
 
-    for name, value in values.items():
-        setattr(module, name, watched(name, value))
+    for one, name, _value in before:
+        setattr(one, name, watched(name, values[name]))
     try:
         yield
     finally:
-        for name, value in before.items():
-            setattr(module, name, value)
+        for one, name, value in before:
+            setattr(one, name, value)
     if required and uncalled:
-        raise RuntimeError(f"{module.__name__} never called {', '.join(sorted(uncalled))}: this arm's prior was not used")
+        raise RuntimeError(f"{', '.join(one.__name__ for one in modules)} never called {', '.join(sorted(uncalled))}: this arm's prior was not used")
 
 
 def density_hyperparameters(prior: ScaleMixturePrior, weights: np.ndarray) -> MixtureHyperparameters:
@@ -244,8 +243,13 @@ def true_start(prior: ScaleMixturePrior, log_variance: np.ndarray, causal: np.nd
 @contextlib.contextmanager
 def begun_at(start: Callable[[ScaleMixturePrior, float], MixtureHyperparameters]) -> Iterator[None]:
     """The engine with its class densities learned from ``start(prior, mean variance)``. A yes/no trait starts at its densities. A
-    quantitative one would first learn one variance: this start replaces that whole stage."""
-    def densities(prior, mean_variances, *_engine) -> list[MixtureHyperparameters]:
+    quantitative one would first learn one variance: this start replaces that whole stage. The one variance that a yes/no trait is averaged with
+    comes from the same function and stays the engine's."""
+    own = full_data_fit.fit_place
+
+    def densities(prior, mean_variances, timed, *engine) -> list[MixtureHyperparameters]:
+        if timed is not None and any(sites is not None for sites in timed._oracle.sites):
+            return own(prior, mean_variances, timed, *engine)
         return [start(prior, float(mean_variance)) for mean_variance in mean_variances]
 
     with replaced(full_data_fit, initial_hyperparameters=start), replaced(full_data_fit, required=False, fit_place=densities):
@@ -260,7 +264,7 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
     The held density stands on two nodes: the lowest, where the kernel is flat and so no effect is seen, and the one nearest
     to the SVs' variances, which their offsets then meet exactly. The coefficients don't reach it: its rows of the
     coefficient map are zero, so no gradient, curvature or penalty of the SVs' class moves anything."""
-    built, parts, lines = scale_mixture_prior, scale_mixture_ep._density_and_scale, scale_mixture_ep._lines
+    built, parts, lines = scale_mixture_prior, scale_mixture._density_and_scale, line_integrals._lines
     line_start: list[np.ndarray | None] = [None]
 
     def effect_node(nodes: np.ndarray, offset: np.ndarray, svs: np.ndarray) -> int:
@@ -291,8 +295,8 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
             line_start[0] = None
 
     with (
-        replaced(stage2_wiring, scale_mixture_prior=prior_with_svs), replaced(scale_mixture_ep, _density_and_scale=density_and_scale),
-        replaced(scale_mixture_ep, required=False, scale_mixture_prior=prior_with_svs, _lines=lines_from),
+        replaced(stage2_wiring, scale_mixture_prior=prior_with_svs), replaced(ENGINE, _density_and_scale=density_and_scale),
+        replaced(ENGINE, required=False, scale_mixture_prior=prior_with_svs, _lines=lines_from),
     ):
         yield
 
@@ -376,6 +380,8 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
         replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_empirical_bayes=fit_given),
         replaced(stage2_wiring, required=False, lattice_check=lambda *_arguments: unmoved),  # a failed fit is not checked
         replaced(full_data_fit, moment_starts=keep_moments, _timed_hyperparameters=learn),
+        # The arm's prior alone: a yes/no trait isn't averaged with another one.
+        replaced(full_data_fit, required=False, _average_priors=lambda _main, _statistics, _seed, mixture, *_peaks: mixture),
     ):
         yield
 
@@ -646,6 +652,8 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
             "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
             "prior_variance": None if prior is None else law_variance(law),
             "prior": None if prior is None else {
+                # With "component_prior", the scale and density hold several priors, one per component of weight "component_weights" each.
+                **({} if law.prior is None else {"component_prior": law.prior, "component_weights": component_shares(law)}),
                 "class_index": law.class_index, "log_scale": law.log_scale, "log_density": law.log_density, "nodes": law.log_variance_grid,
                 "rows": np.asarray(scoring.store_rows), "deviation": np.abs(np.asarray(scoring.signed_scales)) / CODES_PER_DOSAGE, "noise": float(fitted.noise_variance[index]),
             },
@@ -813,8 +821,8 @@ def class_genetic_values(cohort: Cohort, truth: dict) -> np.ndarray:
 def law_variance(law: ProductMixtureDraws) -> np.ndarray:
     """The learned prior's variance of each record's effect on its standardized genotype, from the law a fit saves: beta_j ~ sum_k
     pi_ck N(0, u_j e^t_k) has u_j sum_k pi_ck e^t_k. Weight on variances the data hardly limit counts in full, so its sum can be far
-    above the genetic variance in a fit that predicts well."""
-    return np.exp(law.log_scale) * (np.exp(law.log_density) @ np.exp(law.log_variance_grid))[law.class_index]
+    above the genetic variance in a fit that predicts well. Averaged over the priors of the law's components."""
+    return law.over_priors(lambda scales, density: np.exp(scales) * (np.exp(density) @ np.exp(law.log_variance_grid))[law.class_index])
 
 
 def accuracy(outcome: np.ndarray, score: np.ndarray, covariates: np.ndarray) -> tuple[float, float]:

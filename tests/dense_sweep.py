@@ -7,7 +7,7 @@ import numpy as np
 
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.mean_field import tilted_law
-from sv_pgs.scale_mixture_ep import class_log_density, log_scale
+from sv_pgs.scale_mixture import class_log_density, log_scale
 
 
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})

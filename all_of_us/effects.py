@@ -225,7 +225,7 @@ def effect_summaries(
     trait: str, arm: str, classes: NDArray, bins: NDArray, lengths: F64Array, effects: VariantEffects, log_scale: F64Array, frequency: F64Array,
 ) -> dict[str, Rows]:
     """One model's rows of EFFECTS_BY_CLASS, POSTERIOR_BY_LENGTH, POSTERIOR_ENRICHMENT and ``frequency_dependence``'s tables, by file
-    name, from its records in store order, ``log_scale`` the log of the learned prior's scale u_j of each."""
+    name, from its records in store order, ``log_scale`` the log of the learned prior's scale u_j of each, averaged over the priors where the fit has several."""
     parts, second = _RecordParts.of(classes, lengths), effects.second_moment
 
     def signs_and_sizes(member: BoolArray) -> Sequence[Any]:
@@ -512,7 +512,8 @@ def _effects_batch(
         )
         classes, bins = records.classes[rows], records.bins[rows]
         frequency = np.asarray(table.sum_code, dtype=np.float64)[rows] / (2.0 * CODES_PER_DOSAGE * records.sample_count)
-        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, np.asarray(scoring.posterior_draws.log_scale), frequency)
+        learned = np.log(scoring.posterior_draws.over_priors(lambda scales, _density: np.exp(scales)))
+        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, learned, frequency)
         if loci:
             trained = int(cohort.training[:, cohort.all_rows_model(trait)].sum())
             tables[LOCUS_VARIANCE.name] = locus_variance(

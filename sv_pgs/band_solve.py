@@ -25,7 +25,7 @@ import numpy as np
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.host_kernels import add_product, cross, product as dense_product
 from sv_pgs.memory_broker import HOST_PIECE_BYTES
-from sv_pgs.scale_mixture_ep import CavityMoves
+from sv_pgs.prior_curvature import CavityMoves
 
 _EPSILON = float(np.finfo(np.float64).eps)
 

@@ -3,13 +3,12 @@ from __future__ import annotations
 import struct
 import zipfile
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
 import numpy as np
 
-from sv_pgs._typing import F32Array, I32Array, NDArray
+from sv_pgs._typing import NDArray
 
 
 class InputError(ValueError):
@@ -70,12 +69,3 @@ def map_archive(path: str | Path, names: Sequence[str]) -> dict[str, NDArray]:
     if arrays.keys() != set(names):
         raise _other_names(path, set(arrays), names)
     return arrays
-
-
-@dataclass(slots=True)
-class TieMap:
-    """The variants with their duplicates merged: ``kept_indices`` are the groups' representatives, ``original_to_reduced`` each
-    variant's group, ``signs`` +1 for a copy of the representative and -1 for a negated copy."""
-    kept_indices: I32Array
-    original_to_reduced: I32Array
-    signs: F32Array

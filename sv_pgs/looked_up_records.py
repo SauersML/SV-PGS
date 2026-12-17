@@ -911,6 +911,8 @@ class LookedUpRecords:
         stretch = np.repeat(np.arange(len(stretches)), self.counts)
         self.level = np.clip((signal[order] - self.middle[stretch]) / np.where(high > low, self.half_range, 1.0)[stretch], -1.0, 1.0)
         self.design = np.ascontiguousarray(design[order])
+        # in the same order, for ``looked_up_moves``: P, the likelihood's mean h / P, and a
+        self.precision, self.centre, self.signal = precision[order], shift[order] / precision[order], signal[order]
         self.theta, self.offset = np.array(theta, dtype=np.float64), place[order] - self.design @ theta
         # no part holds records of two stretches
         parts, starts = min(_PARTS, order.shape[0] // _TOGETHER + 1), np.concatenate([[0], np.cumsum(self.counts)])
