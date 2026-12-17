@@ -1,5 +1,5 @@
-"""``learn_law``'s laws on a card, those of many traits and starts at once (``cuda/law.cu``): from their numbers to what ``CardSampler`` draws from, and from its draws to
-the slopes that ``learn_law.Update`` takes. What has an entry for each record stays on the card; numbers go there and slopes by stretch come back.
+"""``effect_law``'s laws on a card, those of many traits and starts at once (``cuda/law.cu``): from their numbers to what ``CardSampler`` draws from, and from its draws to
+the slopes that ``effect_law.Update`` takes. What has an entry for each record stays on the card; numbers go there and slopes by stretch come back.
 
 ``CardStarts`` is ``learn_on_genotypes.Starts`` on a card."""
 from __future__ import annotations
@@ -10,16 +10,16 @@ from typing import Any
 
 import numpy as np
 
-from benchmarks.averages import learn_law
 from benchmarks.averages.learn_on_genotypes import Engine
 from benchmarks.averages.on_card import OnCard
+from sv_pgs import effect_law
 from sv_pgs.card_sampler import Layout, Prior
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import to_host
 from sv_pgs.piece_chains import SUMS
 from sv_pgs.piece_sweeps import PIECE
 
-NUMBERS, _THREADS = len(learn_law.TRAIT), 256
+NUMBERS, _THREADS = len(effect_law.TRAIT), 256
 
 
 class CardLaws:
@@ -27,7 +27,7 @@ class CardLaws:
     not learned, per standard deviation of what the covariates leave.
 
     The slopes are those of the pieces of ``layout``, with whose groups the sampler has to read. ``owner`` [chain] is each chain's law and ``sets`` [chain] its half of that law's chains,
-    2 law or 2 law + 1. ``passes`` count in a read, and ``parts`` is as ``learn_law.slopes_of`` takes it."""
+    2 law or 2 law + 1. ``passes`` count in a read, and ``parts`` is as ``effect_law.slopes_of`` takes it."""
 
     def __init__(
         self, cupy: Any, columns: np.ndarray, base: np.ndarray, squares: Any, layout: Layout, owner: np.ndarray, sets: np.ndarray, passes: int, parts: int,
@@ -43,7 +43,7 @@ class CardLaws:
         for numbers, group in zip(layout.pieces, layout.genotypes.groups, strict=True):
             within = []
             for number, start, stop in zip(numbers, group.starts[:-1], group.starts[1:], strict=True):
-                own = start + learn_law.borders_of(stop - start, parts)
+                own = start + effect_law.borders_of(stop - start, parts)
                 self._counts[number] = own.size - 1
                 within.append(np.pad(own, (0, parts + 1 - own.size), mode="edge"))
             self._borders.append((cupy.asarray(np.stack(within), dtype=np.int32), cupy.asarray(list(numbers), dtype=np.int32)))
@@ -57,7 +57,7 @@ class CardLaws:
             self._values, cupy.asarray(numbers, dtype=np.float64), self._base, self._acting, self._log_scale, np.int64(records), np.int32(laws),
         ))
         nobody = np.zeros((0, self._values.shape[1])), np.zeros(0)
-        nodes = [learn_law.nodes_of(own, *nobody) for own in numbers]
+        nodes = [effect_law.nodes_of(own, *nobody) for own in numbers]
         weights, variances, acts, rates, stretches = (
             cupy.asarray(np.stack(values), dtype=np.float32)
             for values in zip(*((np.exp(own.log_weight)[None], np.exp(own.log_variance), own.acts, own.rates, own.stretches) for own in nodes))
@@ -100,7 +100,7 @@ class CardStarts:
             for piece, start, stop in zip(pieces, group.starts[:-1], group.starts[1:], strict=True)
         }
         self.stretches = [within[piece] for piece in range(len(within))]
-        self._parts = learn_law.pieces_of(len(within))
+        self._parts = effect_law.pieces_of(len(within))
         self._laws = CardLaws(self._on.cupy, columns, base - np.log(engine.left), self._on.squares, self._layout, law, self._sets, inner, self._parts)
         self._passes, self._total, self._visits = inner, None, np.zeros(base.size)
 
@@ -138,7 +138,7 @@ class CardStarts:
         ))
 
     def slopes(self, moved: Iterable[int], parts: int) -> list[list[np.ndarray]]:
-        """Of each law, what ``learn_law.Update.take`` wants of the pieces that ``moved`` in the last read: [halves, ``parts``, numbers] from each."""
+        """Of each law, what ``effect_law.Update.take`` wants of the pieces that ``moved`` in the last read: [halves, ``parts``, numbers] from each."""
         if parts != self._parts:
             raise ValueError(f"the slopes were added up in {self._parts} parts a piece, not {parts}")
         return self._laws.slopes(moved)
