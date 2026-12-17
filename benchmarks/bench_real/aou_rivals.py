@@ -13,6 +13,19 @@ arm's, or with ``--arms`` those of with_sv too. Each fold's GWAS and linkage dis
 The last two choose their setting by the partial r^2 in a slice of the training families that their GWAS leaves out. No
 held-out person enters a fit or a choice. A yes/no trait is fitted as 0 and 1.
 
+Only LDpred2 runs unless ``--methods`` says otherwise, because the others cost more than they look. Seconds for a fold of 20,000
+made-up training people and 30,000 records on 16 cores of an EPYC 7763, by the number of records within ``WINDOW_CM`` of each:
+
+==================  =====  =====
+records in reach    2,000  9,000
+==================  =====  =====
+LDpred2 alone          38     82
+``ct`` adds             6      9
+``lassosum2`` adds     26     48
+==================  =====  =====
+
+Not in these numbers: ``ct`` and ``lassosum2`` read the tuning people's dosages from the store once more, one pass for both.
+
 FOLDER gets two files for each method: ``<method>.jsonl``, a line of aggregates per trait, and ``<method>_held_out.npz``, the
 held-out people's scores by cohort row (``held_out_scores``). The scores stay in the workspace, and so do the copies in the
 run's baseline directory (``--baselines``), which the report compares with both arms, and the folds' fits in ``--units``,

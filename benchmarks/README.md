@@ -70,4 +70,5 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 written, what had been seen by then, and every later amendment. `sv_gain_meta.py` and `fastpgs_meta.py` carry them out. A
 replication in newer participants was planned ([its plan](https://github.com/SauersML/SV-PGS/blob/071cc54520b015b2a72a23f4998ef71f2c052698/benchmarks/bench_real/SV_REPLICATION_PRESPEC.txt))
 and dropped on 16 December 2026; no result of it is reported here. `aou_rivals.py`
-fits other methods on the same people as a run. Only aggregates leave the workspace.
+fits other methods on the same people as a run: LDpred2, and if asked lassosum2 and C+T, whose cost its docstring gives. Only
+aggregates leave the workspace.
