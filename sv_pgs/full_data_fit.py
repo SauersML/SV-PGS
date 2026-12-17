@@ -37,6 +37,7 @@ import numpy as np
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
+from sv_pgs.card_solves import Precision
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
@@ -52,7 +53,7 @@ from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, entering as entering_card
+from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, card_forms, entering as entering_card
 from sv_pgs.scale_mixture_ep import (
     CavityMoves,
     Cavity,
@@ -1070,10 +1071,22 @@ class _FullDataMeanField:
         grouped = self.ties.sums(split.weight, right)
         group_omega = np.zeros(self.ties.group_count)
         group_omega[self.ties.group] = omega
-        precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
         models, root = metric
         assert self.directions is not None
         source, xp = self.gaussian.source, self.gaussian.array_module
+        codes = self.card_codes(source)
+        if codes is not None:
+            # Beside every other fit's that waits for one now, with products over the genotypes that the sweeps have on the card.
+            own = Precision(np.square(root[:, model]), noise, split.group_precision, group_omega, grouped, tolerance)
+            solved = source.together(card_forms, (codes, self.directions, own))
+            if isinstance(solved, np.linalg.LinAlgError):
+                raise solved
+            timing(
+                "curvature_form", time.perf_counter() - started, directions=self.directions.count, columns=right.shape[1], rank=solved.rank,
+                products=solved.products, error=solved.error, negative=solved.negative,
+            )
+            return split.conditional_form(right) + solved.form, solved.error
+        precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
         # The model's mean weight: of a mask, the share of the people it trains on.
         scale = float(np.mean(np.square(root[:, model]))) / noise
         loadings, middles, strong = with_strong_records(self.directions, source, self.gaussian.covariates, scale, split.group_precision, group_omega)
@@ -1678,8 +1691,9 @@ class _FullDataMeanField:
 
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
-                # Its solve keeps two dense blocks for every product, in all more than anything else in the fit.
-                with self.gaussian.source.turn():
+                # On the host its solve keeps two dense blocks for every product, in all more than anything else in the fit. A card solves many fits' together.
+                source = self.gaussian.source
+                with source.turn() if self.card_codes(source) is None else contextlib.nullcontext():
                     answer = mean_field_curvature(
                         moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
                         lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),

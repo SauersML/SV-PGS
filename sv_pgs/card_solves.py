@@ -114,11 +114,13 @@ class CardSolves:
         self._launch("turn", (places.size, len(self.members)), self.small, sums, owner, places, turned, diseases, chromosomes)
         self._launch("scatter", grid, self.loadings, *self.places, self.root, self.inverse, owner, places, turned, given, out, records, columns, chromosomes)
 
-    def each(self, wanted: Sequence[Precision]) -> list[InverseForm]:
-        """The form of each request, as many side by side as the ledger has room for beside the genotypes."""
+    def each(self, wanted: Sequence[Precision]) -> list[InverseForm | np.linalg.LinAlgError]:
+        """The form of each request, or why it has none, as many side by side as the ledger has room for beside the genotypes."""
         cupy, people, found = self.cupy, self.genotypes.people, []
-        if not all(np.all(np.abs(own.t) + own.diagonal > 0.0) for own in wanted):
-            raise np.linalg.LinAlgError("the precision's diagonal is not positive: it has no preparation")
+        able = [bool(np.all(np.abs(own.t) + own.diagonal > 0.0)) for own in wanted]
+        if not all(able):
+            others = iter(self.each([own for own, good in zip(wanted, able) if good]))
+            return [next(others) if good else np.linalg.LinAlgError("the precision's diagonal is not positive: it has no preparation") for good in able]
         # A request's columns with everything that a solve holds of them, its precision in double and single, H of every chromosome in single, one of them
         # and its inverse in double, and its people.
         double, single = np.dtype(np.float64).itemsize, np.dtype(np.float32).itemsize
@@ -130,7 +132,7 @@ class CardSolves:
             found += self._side_by_side(wanted[len(found) : max(len(found) + 1, int(np.searchsorted(ends, before + room, side="right")))])
         return found
 
-    def _side_by_side(self, wanted: Sequence[Precision]) -> list[InverseForm]:
+    def _side_by_side(self, wanted: Sequence[Precision]) -> list[InverseForm | np.linalg.LinAlgError]:
         cupy = self.cupy
         weights = cupy.zeros((len(wanted), self.genotypes.people), dtype=np.float32)
         for own, mine in zip(wanted, weights):
@@ -144,7 +146,7 @@ class CardSolves:
             right[first:start] = cupy.asarray(own.columns).T
         return self.forms(right, owner, np.array([own.tolerance for own in wanted]))
 
-    def forms(self, right: Any, owner: np.ndarray, tolerance: F64Array) -> list[InverseForm]:
+    def forms(self, right: Any, owner: np.ndarray, tolerance: F64Array) -> list[InverseForm | np.linalg.LinAlgError]:
         """T'R^-1 T of every disease of ``prepare``, whose columns T ``right`` [column][record] holds one after the other, by ``owner`` [column]. The form is
         T'Y + Y'(T - R Y), whose error is E'R E for solutions Y with error E and, since T - R Y comes from a product of its own in two parts, what that one
         rounds of Y'X'WX Y: r and d are whole numbers of 2^-21 of their largest there. A column
@@ -158,12 +160,13 @@ class CardSolves:
         for start in range(0, columns, held):
             here = slice(start, start + held)
             numbers[here] = self._solve(right[here], owner[here], tolerance[owner[here]], solution[here], residual[here])
-        found = []
+        found: list[InverseForm | np.linalg.LinAlgError] = []
         for disease in range(int(self.root.shape[0])):
             part = slice(*np.searchsorted(owner, (disease, disease + 1)).tolist())
             count, (starts, least, most, products) = part.stop - part.start, numbers[part].T
             if not np.all(np.isfinite(starts)):
-                raise np.linalg.LinAlgError("the curvature's columns or their preparation are not finite")
+                found.append(np.linalg.LinAlgError("the curvature's columns or their preparation are not finite"))
+                continue
             if not np.any(starts > 0.0):
                 found.append(InverseForm(np.zeros((count, count)), 0.0, 0, 0, 0))
                 continue

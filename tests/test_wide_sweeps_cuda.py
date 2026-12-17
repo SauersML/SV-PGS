@@ -3,17 +3,20 @@ joins nor on where the genotypes wait."""
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sv_pgs import full_data_fit, wide_sweeps
 from sv_pgs.card_genotypes import CardGenotypes
+from sv_pgs.card_solves import Precision
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import one_read
 from sv_pgs.memory_broker import device_pool, memory_scope
 from sv_pgs.packed_genotypes import PackedGenotypes
-from sv_pgs.wide_sweeps import WideSweeps
+from sv_pgs.tie_members import MemberSplit
+from sv_pgs.wide_sweeps import WideSweeps, card_forms
 from tests.stores import TRAINING
 from tests.test_sweep_models_cuda import _cuda_budget, _store_oracles
 
@@ -44,6 +47,37 @@ def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, mon
     np.testing.assert_allclose(device.noise, host.noise, rtol=4.0 * np.sqrt(0.5 / host.draw_count / host.residual_dimension.min()))
     for name in ("variance", "fourth"):
         np.testing.assert_allclose(getattr(device, name), getattr(host, name), rtol=0.05, err_msg=name)
+
+
+def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: Path) -> None:
+    budget = _cuda_budget(1)
+    with memory_scope(budget):
+        oracle_of, starts = _store_oracles(tmp_path, budget)
+        host, device = oracle_of("host"), oracle_of("cuda")
+        assert all(point is not None for point in host(list(starts)))
+        source = device.gaussian.source
+        host.directions = device.directions = full_data_fit.fitted_directions(host.gaussian.source, host.gaussian.covariates, SimpleNamespace(ld=host._ld), 3)
+        wanted, exact, forms = [], [], []
+        for model in (0, 1):
+            omega, tau, _live = host._sites(model)
+            split = MemberSplit(host.ties, tau)
+            right = np.random.default_rng(model).standard_normal((omega.size, 6)) / np.sqrt(host.variance[:, [model]])
+            given = right, split, omega, float(host.noise[model]), model
+            exact.append(host._inverse_form(*given, (host.models, host.root), 1e-12)[0] - split.conditional_form(right))
+            form, error = device._inverse_form(*given, (device.models, device.root), 1e-4)
+            forms.append((form - split.conditional_form(right), error))
+            of_groups = np.zeros(host.ties.group_count)
+            of_groups[host.ties.group] = omega
+            wanted.append(Precision(np.square(device.root[:, model]), given[3], split.group_precision, of_groups, host.ties.sums(split.weight, right), 1e-4))
+        nothing = wanted[0]._replace(t=np.zeros_like(wanted[0].t), diagonal=np.zeros_like(wanted[0].diagonal))
+        codes = device.card_codes(source)
+        first, refused, second = one_read(source, [(card_forms, [(codes, device.directions, own) for own in (wanted[0], nothing, wanted[1])])])[0]
+        assert isinstance(refused, np.linalg.LinAlgError)
+        for beside, (form, error), expected in zip((first, second), forms, exact, strict=True):
+            size = np.linalg.cholesky(expected)
+            for found, claimed in ((form, error), (beside.form, beside.error)):
+                off = np.linalg.norm(np.linalg.solve(size, np.linalg.solve(size, found - expected).T), 2)
+                assert 0.0 < claimed <= 1e-3 and off <= 1e-3, (off, claimed)
 
 
 def test_a_model_s_sweeps_are_the_same_whoever_joins_or_leaves(tmp_path: Path) -> None:
