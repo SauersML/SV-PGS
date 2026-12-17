@@ -105,28 +105,32 @@ def one_of_many(estimates: np.ndarray, chances: np.ndarray, variances: np.ndarra
     return np.einsum("jkd,jk->jd", weights, kept) * estimates / (np.exp(-top) + weights.sum(axis=(0, 1)))
 
 
-def few_large(gram: np.ndarray, data: np.ndarray, chances: np.ndarray, variances: np.ndarray) -> np.ndarray:
+def few_large(gram: np.ndarray, data: np.ndarray, chances: np.ndarray, variances: np.ndarray, sweeps: int = SWEEPS) -> np.ndarray:
     """[records, traits]: the posterior mean effects by Gibbs sampling, if the log-likelihood is u'data - u'gram u / 2 and
-    record j's effect is normal with variance ``variances[j, k]`` with probability ``chances[j, k]``, or zero."""
+    record j's effect is normal with variance ``variances[j, k]`` with probability ``chances[j, k]``, or zero. A third axis gives each trait its own prior."""
     rng = np.random.default_rng(2)
+    warm_up = sweeps * WARM_UP // SWEEPS
+    if chances.ndim == 2:
+        chances, variances = chances[:, :, None], variances[:, :, None]
     effects, total = np.zeros_like(data), np.zeros_like(data)
     odds = np.log(np.maximum(chances / (1.0 - chances.sum(axis=1, keepdims=True)), 1e-300))
-    spread = 1.0 / (np.diag(gram)[:, None] + 1.0 / variances)
+    spread = 1.0 / (np.diag(gram)[:, None, None] + 1.0 / variances)
     logs = odds + 0.5 * np.log(spread / variances)
-    for sweep in range(SWEEPS + WARM_UP):
+    for sweep in range(sweeps + warm_up):
         for record in range(len(gram)):
             left = data[record] - gram[record] @ effects + gram[record, record] * effects[record]
-            weights = logs[record][:, None] + 0.5 * spread[record][:, None] * np.square(left)
+            weights = logs[record] + 0.5 * spread[record] * np.square(left)
             top = np.maximum(weights.max(axis=0), 0.0)
             weights = np.exp(weights - top)
             weights /= np.exp(-top) + weights.sum(axis=0)
-            means = spread[record][:, None] * left
-            if sweep >= WARM_UP:
+            means = spread[record] * left
+            if sweep >= warm_up:
                 total[record] += (weights * means).sum(axis=0)
             part = (rng.random(left.size) > np.cumsum(weights, axis=0)).sum(axis=0)
             chosen = np.minimum(part, len(weights) - 1)
-            effects[record] = np.where(part < len(weights), means[chosen, np.arange(left.size)] + np.sqrt(spread[record][chosen]) * rng.standard_normal(left.size), 0.0)
-    return total / SWEEPS
+            loose = np.sqrt(np.broadcast_to(spread[record], means.shape)[chosen, np.arange(left.size)])
+            effects[record] = np.where(part < len(weights), means[chosen, np.arange(left.size)] + loose * rng.standard_normal(left.size), 0.0)
+    return total / sweeps
 
 
 class Study:

@@ -2,11 +2,11 @@
 
 *The third round's rule and forecast were written before any of its fits.*
 
-**Answer.** Yes, by a little. `fitted_term`, the fitted prior averaged over a factor on all its variances with each solution weighed by bound and determinant, raises r2 by .0040 on average over eight
-settings of new traits (standard error .0002), by up to .016 in strong LD where every record acts, and its largest loss is .0008. It passes the rule below. It isn't in the package yet: the determinant is
-worked out here at the cost of the cube of the number of records.
+**Answer.** It looks like a small yes, and it isn't settled. `fitted_term`, the fitted prior averaged over a factor on all its variances with each solution weighed by bound and determinant, raises r2 by .0040 on
+average over eight settings of new traits (standard error .0002), by up to .016 in strong LD where every record acts, and its largest loss is .0008. That met the rule below, **but the pass is withdrawn**: the
+determinant was taken with a limit that doesn't belong there, and the limit acted in more than half of the traits looked at again (see "The limit"). The form without it has to pass on new traits.
 
-It doesn't close the gap to ridge regression. Where every record acts, ridge with one variance per allele is surely better than `fitted_term` in six of seven settings, by .0025 to .015.
+It misses the target against ridge regression. Where every record acts, ridge with one variance per allele is surely better than `fitted_term` in six of seven settings, by .0025 to .015.
 
 Five fixed shapes for the prior beside the fitted one are dropped: they raise r2 by .009 and .010 on average, but lower it by .004 and .003 where every record has a small effect, h2 is .05 and there is no LD.
 
@@ -20,9 +20,14 @@ are: for a Gaussian prior by exactly
 with v_j the posterior variances and R the correlations of the columns after the covariates. In a yes/no trait both are taken in the metric of the trait's weights. The bound therefore prefers small variances,
 and solutions that rest on them. Does r2 rise if each solution counts by exp(bound + T), and does it help to average the prior's overall level, or its shape, by the same weights?
 
-At a solution where the search stopped early the matrix can have a negative eigenvalue, so here a_j^2 is at most 1. The limit belongs to this experiment only.
+In all three rounds a_j^2 was limited to 1, because the matrix can have a negative eigenvalue. That was a mistake, see "The limit".
 
 ## What is compared
+
+**Where the rows are.** `fits.tsv` holds the third round's fits by `fitted`, `fitted_term` and `ridge_per_allele`, which the answer rests on. The two earlier rounds and the other methods, 13,000 more rows, are in the
+same file at commit 77d4d209:
+
+    git show 77d4d209:benchmarks/results/solution_weights/fits.tsv
 
 Data sets of `benchmarks/correctness.py`: 600 records in 60 blocks of 10, 1,000 people in training, 500 scored, r2 with the true genetic value. LD within a block none or .98, every record causal or 5 %, h2 .05
 or .2. Each data set is fitted once, and every method weighs solutions made from that fit.
@@ -141,12 +146,26 @@ r2 on the same traits (standard error), and the share of true genetic values ins
 | no LD, all causal, h2 .02 | -.0001 (.0001) | .0000 (.0000) | -.0001 (.0001) | 64.2 % | 89.6 % | 89.6 % |
 | **average of the first eight** | +.0040 (.0002) | +.0006 (.0001) | +.0046 (.0002) | | | |
 
-- **`fitted_term` passes all three points.** The largest loss is .0008 (upper end .0010), without LD, 5 % causal, h2 .2. Coverage there is .24 points further from 90 %, and nearer everywhere else.
+- **`fitted_term` met all three points, with the limit on a_j^2.** The pass is withdrawn (next section). The largest loss is .0008 (upper end .0010), without LD, 5 % causal, h2 .2. Coverage there is .24 points further from 90 %, and nearer everywhere else.
 - **On top of weights for each place** the factor and T pass as well. `places` alone gains .0006, so it doesn't replace them.
 - **Left out:** 5 of 2,610 data sets, each without any result. In three the fit found no certified start. In the other two an undefined name in the package at this
   commit hides the cause, probably the limit of 50 minutes.
 - **Against the forecast:** `fitted_term` came out within .0015 in seven of the eight settings. It gained more in strong LD with 5 % causal at h2 .05 (.0053, not .002) and with few cases (.0057, not .002), and less in
   `runaway` (.009, not .02). `places` was expected to gain about as much in strong LD and did so only with 5 % causal at h2 .2.
+
+### The limit
+
+*Added after the third round.*
+
+At fixed means the bound is largest at the posterior variances V, and there its curvature in the means is -V^(-1/2) J V^(-1/2), with J the matrix in T. So J has no negative eigenvalue at a maximum of the bound, however large
+the a_j^2 are. A negative one says that the bound still rises along that direction: the search has stopped at a saddle. The cure is to go on along it, not to limit a_j^2. J must also be made from the variances of one
+solution, never from those of an average over several.
+
+- **How often the limit acted:** of 159 traits of the third round, 32 from each of five settings less one without a fit, 90 have a solution with a_j^2 above 1 under `fitted_term`. T, averaged over a trait's solutions,
+  moved by up to 1.9 nats. In the two settings with 5 % causal and h2 .2 the median is .17 and .34 nats, in the other three it is 0.
+- **How often a search had stopped at a saddle:** 152 of 1,527 solutions with any weight have one negative direction. They hold 3.6 % of the weight in `fitted_term`.
+- **Searched to the end there is none.** In three larger simulated traits, one LD region each under the true prior, 39 searches from different starts end in 14 solutions, with a_j^2 up to 3.8 and no negative eigenvalue. An average
+  over eleven of these solutions has seven.
 
 ### Beside ridge regression
 
@@ -160,8 +179,8 @@ r2 on the same traits (standard error), and the share of true genetic values ins
 | strong LD, all causal, h2 .008 | +.0262 (.0033) | +.0283 (.0030) | -.0052 (.0015) | -.0031 (.0012) |
 | no LD, all causal, h2 .02 | +.0085 (.0012) | +.0085 (.0012) | -.0025 (.0008) | -.0025 (.0008) |
 
-- **The target as written is met:** `fitted_term` is nowhere surely below ridge on standardized genotypes. `fitted` is, in strong LD at h2 .2, and not in the weaker settings where that was expected.
-- **That target was too easy.** In these traits an effect's variance per allele goes as the genotype variance to the power -.38, which is nearer to ridge per allele (0) than to ridge on standardized genotypes (-1). Ridge per allele is the stronger of the two on these traits, and it is the one the package is held against elsewhere in this repository. Against it `fitted_term` is surely lower in every one of these
+- **The target counts against the stronger of the two, and is missed.** As written it named ridge on standardized genotypes, and against that it is met: `fitted_term` is nowhere surely below it. `fitted` is, in strong LD at h2 .2, and not in the weaker settings where that was expected.
+- **Why that one was too easy.** In these traits an effect's variance per allele goes as the genotype variance to the power -.38, which is nearer to ridge per allele (0) than to ridge on standardized genotypes (-1). Ridge per allele is the stronger of the two on these traits, and it is the one the package is held against elsewhere in this repository. Against it `fitted_term` is surely lower in every one of these
   settings but one: no LD, h2 .2.
 
 ## What this doesn't show
