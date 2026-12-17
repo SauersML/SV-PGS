@@ -78,10 +78,11 @@ if [ -z "$prebuilt" ]; then
 fi
 case "$UV_EXTRAS" in
   # The CUDA libraries come from the gpu extra's nvidia-* wheels, which CuPy does not search: the Batch image has the driver and no
-  # toolkit ("CuPy failed to load libnvrtc.so.12"). A fit job that cannot reach its GPU, or compile and run a kernel on it, stops here:
-  # it would fit on the CPUs at the GPU VM's price until its cap.
+  # toolkit ("CuPy failed to load libnvrtc.so.12"). A fit job stops here where its driver would use fewer cards than the job pays for
+  # (GPU_COUNT), or one of them adds wrongly: it would fit on what is left, the CPUs at worst, at the whole VM's price until its cap.
   *gpu*) export LD_LIBRARY_PATH="$(ls -d "$RUN"/venv/lib/python3.12/site-packages/nvidia/*/lib | paste -sd:)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-         "$RUN/venv/bin/python" -c "import cupy, sys; sys.exit(cupy.cuda.runtime.getDeviceCount() < 1 or float(cupy.eye(2).sum()) != 2.0)" \
+         "$RUN/venv/bin/python" -c "import cupy, sys; from sv_pgs.compute_budget import detect_compute_budget; cards = detect_compute_budget().device_ids
+sys.exit(len(cards) != $GPU_COUNT or not all(cupy.cuda.Device(card).use() or float(cupy.eye(2).sum()) == 2.0 for card in cards))" \
            || { mark "exit-no-gpu"; exit 1; } ;;
 esac
 # The markers' times split a start into its parts: the VM's boot to "started", the environment to "env-ready".

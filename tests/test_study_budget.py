@@ -373,6 +373,28 @@ def test_a_run_s_second_job_starts_only_beside_the_other_arm_s_or_other_chromoso
     assert not started(FIT_ARMS="with_sv", BUDGET_SLOT="train-5")
 
 
+@pytest.mark.parametrize("cards, sums, starts", [((0, 1), {}, True), ((0,), {}, False), ((), {}, False), ((0, 1), {1: 3.0}, False), (None, {}, False)])
+def test_a_fit_job_starts_only_with_all_the_cards_it_pays_for(tmp_path, cards, sums, starts):
+    """``cards`` are those its driver would use (None: finding them fails), ``sums`` what a card makes of 1 + 1 where that is wrong."""
+    script = _submitted({**_fake_cloud(tmp_path), "GPU_COUNT": "2"})[1]
+    check = script[script.index('case "$UV_EXTRAS" in\n', script.index("uv sync")):script.index("# The markers' times split")]
+    stubs, python = tmp_path / "stubs", tmp_path / "venv/bin/python"
+    (stubs / "sv_pgs").mkdir(parents=True)
+    (stubs / "sv_pgs/__init__.py").write_text("")
+    (stubs / "sv_pgs/compute_budget.py").write_text(f"from types import SimpleNamespace\ndetect_compute_budget = lambda: SimpleNamespace(device_ids=tuple({cards}))\n")
+    (stubs / "cupy.py").write_text(
+        "from types import SimpleNamespace\nused = []\n"
+        "cuda = SimpleNamespace(Device=lambda card: SimpleNamespace(use=lambda: used.append(card)))\n"
+        f"eye = lambda size: SimpleNamespace(sum=lambda: {sums}.get(used[-1], 2.0))\n"
+    )
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/bin/bash\nPYTHONPATH={stubs} exec {sys.executable} "$@"\n')
+    python.chmod(0o755)
+    ran = subprocess.run(["bash", "-c", f'mark() {{ echo "$1"; }}\n{check}\nmark ready'], env={**os.environ, "RUN": str(tmp_path), "UV_EXTRAS": "--extra gpu", "GPU_COUNT": "2"},
+                         capture_output=True, text=True)
+    assert ran.stdout.split() == (["ready"] if starts else ["exit-no-gpu"]), ran.stderr
+
+
 def test_an_after_script_is_one_of_the_source_tree(tmp_path):
     environment = _fake_cloud(tmp_path)
     for refused_script in ("../escape.sh", "/abs/path.sh", "benchmarks/run.py"):
