@@ -147,17 +147,6 @@ def test_a_push_sends_only_what_changed_and_a_finished_step_drops_its_partial(tm
     assert not (mirror / "fit.partial").exists() and (mirror / "fit" / COMPLETE_FILE).is_file()
 
 
-def test_a_partial_under_another_key_replaces_the_mirrored_one(tmp_path: Path) -> None:
-    run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
-    remote = DirectoryRemote(mirror)
-    push(run, remote)
-    _write(run / "fit.partial" / KEY_FILE, "newkey")
-    (run / "fit.partial" / "models" / "snv_indel" / "asthma.json").unlink()
-    push(run, remote)
-    assert (mirror / "fit.partial" / KEY_FILE).read_text() == "newkey"
-    assert not (mirror / "fit.partial" / "models" / "snv_indel" / "asthma.json").exists()
-
-
 def test_an_interrupted_push_is_never_restored_and_a_restore_keeps_what_the_disk_holds(tmp_path: Path) -> None:
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     remote = DirectoryRemote(mirror)
@@ -245,22 +234,6 @@ def test_a_push_killed_in_the_middle_goes_on_where_it_stopped(tmp_path: Path, un
     again = _Recording(mirror)
     push(run, again)
     assert again.sent == []
-
-
-def test_a_step_made_again_under_another_key_sends_only_the_files_that_differ(tmp_path: Path) -> None:
-    run, mirror = tmp_path / "run", tmp_path / "mirror"
-    for shard in range(3):
-        _write(run / "store" / "store" / str(shard), bytes([shard]) * 100)
-    _write(run / "store" / COMPLETE_FILE, '{"key": "b"}')
-    push(run, DirectoryRemote(mirror))
-    _write(run / "store" / "store" / "1", b"y" * 100)
-    (run / "store" / "store" / "2").unlink()
-    _write(run / "store" / COMPLETE_FILE, '{"key": "c"}')
-    remote = _Recording(mirror)
-    push(run, remote)
-    assert remote.sent == ["store/store/1"]
-    restore(tmp_path / "restored", DirectoryRemote(mirror))
-    assert _tree(tmp_path / "restored" / "store") == _tree(run / "store")
 
 
 class _FailingRemote(DirectoryRemote):
@@ -1019,14 +992,11 @@ def test_a_step_made_again_under_its_own_key_keeps_its_mirrored_copy(tmp_path: P
     _write(run / "samples" / COMPLETE_FILE, '{"key": "a", "finished": "later"}')
     push(run, remote)
     assert (mirror / "samples" / COMPLETE_FILE).read_bytes() == pushed
-    # A partial under the completed step's own key leaves the mirrored step; one under another key does not.
+    # A partial under the completed step's own key leaves the mirrored step.
     other = tmp_path / "other"
     _write(other / "store.partial" / KEY_FILE, "b")
     push(other, remote)
     assert (mirror / "store" / COMPLETE_FILE).is_file()
-    _write(other / "store.partial" / KEY_FILE, "newstore")
-    push(other, remote)
-    assert not (mirror / "store").exists() and (mirror / "store.partial" / KEY_FILE).read_text() == "newstore"
 
 
 def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(tmp_path: Path, monkeypatch) -> None:

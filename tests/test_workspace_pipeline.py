@@ -48,7 +48,7 @@ from all_of_us.effects import (
     read_locus_panel,
     variant_effects,
 )
-from all_of_us.fit import RESTART_DIRECTORY, fit_budget, fit_filtered, region_records, structural_lengths, structural_records
+from all_of_us.fit import fit_budget, fit_filtered, region_records, structural_lengths, structural_records
 from all_of_us.held_out import (
     HeldOutCell,
     HeldOutTrait,
@@ -68,8 +68,8 @@ from all_of_us.held_out import (
 from all_of_us.measurement import _group_code_moments, group_moments
 from all_of_us.mirror import adopt, push, restore
 from all_of_us.people import Cohort, development_calibration, read_cohort
-from all_of_us.pipeline import FINISH_INPUTS, _STEPS, _export_step, _steps, _stop_before_repeating, completed_through, run_pipeline
-from all_of_us.run import COMPLETE_FILE, KEY_FILE, Run, STEP_NAMES, STEP_VERSIONS, StepPart
+from all_of_us.pipeline import _STEPS, _export_step, _steps, _stop_before_repeating, completed_through, run_pipeline
+from all_of_us.run import COMPLETE_FILE, FINISH_INPUTS, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, StepPart
 from all_of_us.samples import samples_inputs
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
 from all_of_us.sites import StrataSites, path_counts, read_tandem_repeats, store_group_first, strata_manifest
@@ -749,7 +749,7 @@ def test_what_a_changed_step_would_repeat_is_every_finished_store_or_fit_that_re
 
     def stopped(name: str, refit: bool = False) -> str:
         config = SimpleNamespace(run_directory=tmp_path, truth_calls=None, diseases=("gout",), traits=(), fit_regions=None, model_folds=lambda: (0,))
-        run = SimpleNamespace(config=config, repeats={"fit"} if refit else set())
+        run = Run(config, None, BUDGET, {}, repeats=frozenset({"fit"} if refit else ()))
         try:
             _stop_before_repeating(run, steps[name])
         except RuntimeError as error:
@@ -762,7 +762,9 @@ def test_what_a_changed_step_would_repeat_is_every_finished_store_or_fit_that_re
     (tmp_path / "store/_COMPLETE.json").write_text("{}")
     assert {name: stopped(name) for name in STEP_NAMES if stopped(name)} == {"store": "store"} and stopped("store", refit=True) == "store"
     # A region's fit with one saved model is repeated by every step up to it, unless a person says so.
-    (tmp_path / "regions/apoe/fit.partial/models/snv_indel/gout").mkdir(parents=True)
+    model = tmp_path / "regions/apoe/fit.partial/models/snv_indel/gout"
+    model.mkdir(parents=True)
+    (model / "model.pickle").touch()
     assert [name for name in STEP_NAMES if stopped(name) == "fit"] == ["samples", "phenotypes", "cohort", "measurement", "direct_sv", "fit"]
     assert not any(stopped(name, refit=True) for name in STEP_NAMES if name != "store")
 
@@ -783,6 +785,7 @@ def test_the_stop_at_an_older_fit_says_which_why_and_what_a_refit_costs(workspac
     if record is None:
         for model in ("with_sv/atrial_fibrillation", "with_sv/total_bilirubin", "snv_indel/total_bilirubin"):
             (run_directory / "fit.partial/models" / model).mkdir(parents=True)
+            (run_directory / "fit.partial/models" / model / "model.pickle").touch()
         (run_directory / "fit.partial/models/with_sv/total_bilirubin.json").write_text("{}")
     else:
         (run_directory / "fit").mkdir(parents=True)

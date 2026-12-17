@@ -595,15 +595,16 @@ def test_an_arm_job_given_its_partner_finishes_the_run_from_both_arms_parts_or_l
     _spec, arm_script = _submitted(environment)
     spec, merge_script = _submitted(environment, job="merge", FIT_ARMS="", BUDGET_SLOT="evaluate")
     assert spec["taskGroups"][0]["taskCount"] == 1 and "accelerators" not in json.dumps(spec)
-    mirrored = "--config {ops}/run_config.json --mirror gs://workspace/svpgs/study/run"
+    url = "gs://workspace/svpgs/study/run"
+    mirrored = f"--config {{ops}}/run_config.json --mirror {url}"
     partner = "--partner gs://workspace/svpgs/partner/run"
 
     calls, markers, status = _ran_task(tmp_path, arm_script, "adopting", "adopted")
     # The arm job's mirror calls name its arm until it finishes the run, which holds every arm.
     arm = "--fit-arm with_sv"
     expected = [
-        f"run-mirror restore {mirrored} {arm}", f"workspace-run --config {{ops}}/run_config.json --through report {arm}", f"run-mirror push {mirrored} {arm}",
-        f"run-mirror adopt {mirrored} {arm} {partner}", "workspace-run --config {ops}/run_config.json --through report --finish", f"run-mirror push {mirrored}",
+        f"run-mirror restore {mirrored} {arm}", f"workspace-run --config {{ops}}/run_config.json --through report --mirror {url} {arm}", f"run-mirror push {mirrored} {arm}",
+        f"run-mirror adopt {mirrored} {arm} {partner}", f"workspace-run --config {{ops}}/run_config.json --through report --mirror {url} --finish", f"run-mirror push {mirrored}",
     ]
     assert calls == [call.format(ops=tmp_path / "adopting" / "ops") for call in expected]
     assert status == 0 and {"merge-started", "exit-0"} <= markers

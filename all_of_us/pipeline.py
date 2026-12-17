@@ -2,9 +2,13 @@
 
 A step writes into ``<run>/<step>.partial`` and is complete once that directory, holding COMPLETE_FILE with the step's key, is
 renamed to ``<run>/<step>``. The key is a digest of the config and files the step reads, the keys of the steps before it and its
-version (STEP_VERSIONS). A rerun skips every step whose key is unchanged, resumes a partial step from what it has finished, and
-moves a step whose key changed aside as ``<step>.superseded-<key>``, but stops first where that would repeat a finished step
-that no run makes again unasked (``Step.if_finished``).
+version (STEP_VERSIONS).
+
+Before it makes a step, a run looks for one with that key: on this disk, in the run's mirror in the workspace bucket, and in the
+mirrors of the runs it is based on (``Run.find``). It brings a finished step to this disk only when something reads its files, and
+goes on from what a stopped run finished of a step. A step under another key is moved aside as ``<step>.superseded-<key>`` and
+leaves the mirror, but the run stops first where that would repeat a finished step that no run makes again unasked
+(``Step.if_finished``).
 
 Every output is derived from participants and stays in the workspace: nothing is sent anywhere, and moving a staged file out is a
 person's action. Progress shows only as empty marker files named by step and event."""
@@ -20,17 +24,22 @@ import shutil
 import time
 from typing import Any, Mapping, Sequence
 
+from all_of_us.bucket import Remote
 from all_of_us.config import ARMS, REGIONS_DIRECTORY, WorkspaceBindings, WorkspaceConfig
 from all_of_us.direct_sv import direct_sv_inputs, direct_sv_step
 from all_of_us.effects import CONFIDENCE_LEVEL, JACKKNIFE_BLOCKS, effects_step
 from all_of_us.fit import fit_budget, fit_step
 from all_of_us.measurement import measurement_step
+from all_of_us.mirror import fetch_units
 from all_of_us.people import cohort_step
 from all_of_us.report import report_inputs, report_step
 from all_of_us.run import (
     ARM_PARTS,
+    CARRIED,
     COMPLETE_FILE,
+    Disk,
     KEY_FILE,
+    PARTIAL,
     Run,
     STEP_NAMES,
     Step,
@@ -66,16 +75,12 @@ def _finished_as(versions: Mapping[str, int] | None) -> str:
     return "finished before steps had versions" if versions is None else f"of version {' and '.join(map(str, sorted(set(versions.values()))))}"
 
 
-def _record_versions(directory: Path) -> dict[str, int] | None:
-    return json.loads((directory / COMPLETE_FILE).read_text(encoding="utf-8")).get("versions")
-
-
 def _why_again(run: Run, step: Step) -> str:
-    """Why ``step``, of which the run holds something under another key, has to be made again."""
-    here, now = run.config.run_directory / step.name, step_versions(step, run.config)
-    if not (here / COMPLETE_FILE).is_file():
+    """Why ``step``, of which there is something under another key, has to be made again."""
+    records = [record for place in run.places(step.name) if (record := place.read(f"{step.name}/{COMPLETE_FILE}")) is not None]
+    if not records:
         return f"the {step.name} step begun there is of another version, config or input"
-    before = _record_versions(here)
+    before, now = json.loads(records[0]).get("versions"), step_versions(step, run.config)
     if before is not None and all(before.get(name, number) == number for name, number in now.items()):
         return f"the {step.name} step's input files or its config are not those it was made from"
     either = ", or its input files or config have changed" if before is None else ""
@@ -94,22 +99,46 @@ def _refit_cost(config: WorkspaceConfig) -> str:
 
 
 def _stop_before_repeating(run: Run, step: Step) -> None:
-    """Called before what is here of ``step`` under another key is set aside: stops the run where a finished step with
-    ``Step.if_finished``, in the run or in one of its regions, is ``step`` or reads it, so that it would be made again.
-    A fit is finished from its first saved model."""
+    """Called before ``step``, of which there is something under another key, is made: stops the run where a finished step with
+    ``Step.if_finished``, of the run or of one of its regions, is ``step`` or reads it, so that it would be made again. A fit is
+    finished from its first saved model."""
     for kept in _STEPS:
         if kept.if_finished is None or kept.name in run.repeats or step.name not in {kept.name, *_steps_read(kept.name)}:
             continue
-        root = run.config.run_directory
-        for place in (root, *sorted(root.glob(f"{REGIONS_DIRECTORY}/*"))):
-            finished, begun = place / kept.name, place / f"{kept.name}.partial"
-            if (finished / COMPLETE_FILE).is_file():
-                held = f"{finished} holds a finished {kept.name} ({_finished_as(_record_versions(finished))})"
-            elif saved := len({path.with_suffix("") for path in begun.glob("models/*/*")}):
-                held = f"{begun} holds an unfinished {kept.name} with {saved} saved models (one an arm and trait)"
-            else:
-                continue
-            raise RuntimeError(f"{held}, which this run would make again: {_why_again(run, step)}. {kept.if_finished(run.config)}")
+        for place in run.places(kept.name):
+            regions = sorted({name.split("/")[1] for name in place.sizes(f"{REGIONS_DIRECTORY}/")})
+            for held in (place, *(place.within(f"{REGIONS_DIRECTORY}/{region}/") for region in regions)):
+                here, record = f"{held.url.rstrip('/')}/{kept.name}", held.read(f"{kept.name}/{COMPLETE_FILE}")
+                models = held.sizes(f"{kept.name}{PARTIAL}/models/") if record is None else {}
+                if record is not None:
+                    found = f"{here} holds a finished {kept.name} ({_finished_as(json.loads(record).get('versions'))})"
+                elif models:
+                    saved = len({"/".join(name.split("/")[:4]).removesuffix(".json") for name in models})
+                    found = f"{here}{PARTIAL} holds an unfinished {kept.name} with {saved} saved models (one an arm and trait)"
+                else:
+                    continue
+                raise RuntimeError(f"{found}, which this run would make again: {_why_again(run, step)}. {kept.if_finished(run.config)}")
+
+
+def _give_up_others(run: Run, step: Step, key: str) -> None:
+    """Make way for ``step`` under ``key``: what is there of it under another key is set aside on this disk and removed from the
+    mirror, unless that would repeat finished work (``_stop_before_repeating``). Only the driver removes it: a push that finds
+    another key in the mirror refuses to write there."""
+    others = []
+    for place in run.places(step.name):
+        record, begun = place.read(f"{step.name}/{COMPLETE_FILE}"), place.read(f"{step.name}{PARTIAL}/{KEY_FILE}")
+        if record is not None and json.loads(record)["key"] != key:
+            others.append((place, step.name, json.loads(record)["key"]))
+        if begun is not None and begun.decode() != key and place not in run.bases:
+            others.append((place, f"{step.name}{PARTIAL}", begun.decode()))
+    if others:
+        _stop_before_repeating(run, step)
+    for place, name, other in others:
+        if isinstance(place, Disk):
+            set_aside(place.root / name, other)
+        elif place is run.mirror:
+            # Its record or key first: cut off here, what is left of it is not taken for a step.
+            place.delete(sorted(place.sizes(f"{name}/"), key=lambda entry: entry not in (f"{name}/{COMPLETE_FILE}", f"{name}/{KEY_FILE}")))
 
 
 def _run_step(run: Run, step: Step) -> dict[str, Any]:
@@ -120,45 +149,40 @@ def _run_step(run: Run, step: Step) -> dict[str, Any]:
     # Every run keys every step, a completed one too, so a resumed run's start pays each step's input identities
     # (``each``): ``timing: <step>_key`` gives what each one cost.
     started = time.perf_counter()
+    for name in step.key_reads:
+        run.output(name)
     key = step_key(step, run.config, run.keys)
     timing(f"{step.name}_key", time.perf_counter() - started)
     root = run.config.run_directory
-    final = root / step.name
-    if (final / COMPLETE_FILE).is_file():
-        record = json.loads((final / COMPLETE_FILE).read_text(encoding="utf-8"))
-        if record["key"] == key:
-            # A completed fit was checked when its partial was finalized (below); checking it again here would load
-            # every saved model on each later pass, which a resumed score or effects step must not do.
-            run.keys[step.name] = key
-            write_marker(run.config, step.name, "skipped")
-            timing(f"step_{step.name}", time.perf_counter() - started, state="reused")
-            return dict(record["summary"])
-        if run.finish and STEP_NAMES.index(step.name) < STEP_NAMES.index("fit"):
-            raise ValueError(f"{step.name} is complete here under another key, and a finishing run makes no step before the fit.")
-        _stop_before_repeating(run, step)
-        set_aside(final, record["key"])
-    elif final.exists():
+    final, partial = root / step.name, root / f"{step.name}{PARTIAL}"
+    if final.exists() and not (final / COMPLETE_FILE).is_file():
         raise RuntimeError(f"{final} exists without {COMPLETE_FILE}, so this driver did not write it; move it away first.")
-    elif run.finish and STEP_NAMES.index(step.name) < STEP_NAMES.index("fit"):
+    found = run.find(step.name, key)
+    if found is not None:
+        # A finished fit was checked when its partial was finalized (below); checking it again here would load
+        # every saved model on each later pass, which a resumed score or effects step must not do.
+        if final.exists() and not isinstance(found.place, Disk):
+            set_aside(final, json.loads((final / COMPLETE_FILE).read_text(encoding="utf-8"))["key"])
+        run.keys[step.name] = key
+        write_marker(run.config, step.name, "skipped")
+        timing(f"step_{step.name}", time.perf_counter() - started, state="reused")
+        return dict(json.loads(found.record)["summary"])
+    if run.finish and step.name in CARRIED:
+        raise ValueError(f"{step.name} is not complete here under this run's key, and a finishing run makes no step before the fit.")
+    if run.finish and step.name in ("fit", *ARM_PARTS) and (partial / KEY_FILE).is_file() and (partial / KEY_FILE).read_text(encoding="utf-8") != key:
         raise ValueError(
-            f"{step.name} is not complete here, and a finishing run makes no step before the fit: restore it first "
-            "(run-mirror restore --finishing)."
+            f"the {step.name} parts here are keyed {(partial / KEY_FILE).read_text(encoding='utf-8')[:16]}, not {key[:16]}: the arms' runs "
+            "ran other code or config than this finishing run, which makes none of them."
         )
-    partial = root / f"{step.name}.partial"
-    if partial.exists():
-        written_key = (partial / KEY_FILE).read_text(encoding="utf-8") if (partial / KEY_FILE).is_file() else "unkeyed"
-        if written_key != key and run.finish and step.name in ("fit", *ARM_PARTS):
-            raise ValueError(
-                f"the {step.name} parts here are keyed {written_key[:16]}, not {key[:16]}: the arms' runs ran other code "
-                "or config than this finishing run, which makes none of them."
-            )
-        if written_key != key:
-            _stop_before_repeating(run, step)
-            set_aside(partial, written_key)
+    _give_up_others(run, step, key)
+    if partial.exists() and not (partial / KEY_FILE).is_file():
+        set_aside(partial, "unkeyed")
     partial.mkdir(parents=True, exist_ok=True)
     (partial / KEY_FILE).write_text(key, encoding="utf-8")
     write_marker(run.config, step.name, "started")
     try:
+        if run.mirror is not None:
+            fetch_units(run.mirror, partial, key)
         summary = step.body(run, partial)
     except StepPart:
         # The steps after this one key their parts by it (ARM_PARTS), as they would key their whole steps.
@@ -205,7 +229,7 @@ _STEPS = (
     Step("samples", (), samples_inputs, samples_step),
     # The store reads only the samples step's half manifests and groups (``_store_sample_layout``), so it follows samples
     # directly and is keyed by them, not by phenotypes, cohort or the folds.
-    Step("store", (), store_inputs, store_step, if_finished=lambda config: "A store takes days to convert. To convert it again, move it away."),
+    Step("store", (), store_inputs, store_step, key_reads=("samples",), if_finished=lambda config: "A store takes days to convert. To convert it again, move it away."),
     Step("phenotypes", (), phenotype_inputs, phenotypes_step, definitions=True),
     Step(
         "cohort", ("samples", "phenotypes"),
@@ -233,10 +257,6 @@ _STEPS = (
     ),
     Step("export", ("report", "effects"), lambda config: config.export, _export_step),
 )
-FINISH_INPUTS = ("samples", "cohort")
-"""The steps before the fit whose files a finishing run reads: the samples step's, which the store's key reads
-(``_store_sample_layout``), and the cohort (``read_cohort``); of the others it reads only their COMPLETE_FILE, for
-their keys (``all_of_us.mirror.restore``'s ``finishing``)."""
 
 
 def _steps(run: Run, steps: Sequence[Step], through: str | None, label: str) -> dict[str, dict[str, Any]]:
@@ -279,8 +299,11 @@ def run_pipeline(
     finish: bool = False,
     # Set a finished fit aside and fit again, where the run would stop (``_stop_before_repeating``).
     refit: bool = False,
+    # This run's copy in the workspace bucket, and those of the runs it is based on, each looked through for finished steps.
+    mirror: Remote | None = None,
+    bases: Sequence[Remote] = (),
 ) -> dict[str, dict[str, Any]]:
-    """Run every step in order, through ``through`` when given, going on from what the run directory holds.
+    """Run every step in order, through ``through`` when given, going on from what is finished here or in a mirror.
 
     With ``fit_regions`` the steps before the fit are made once, and each region's fit and later steps in its own directory
     (``_region_steps``), their summaries named REGIONS_DIRECTORY/<name>/<step>. No step's key names
@@ -296,13 +319,12 @@ def run_pipeline(
         raise ValueError("a finishing run neither converts a store shard nor fits an arm.")
     run = Run(
         config, bindings, budget, {}, None if store_shard is None else (config.chromosomes[store_shard],), None if fit_arms is None else tuple(fit_arms),
-        finish=finish, repeats=frozenset({"fit"} if refit else ()),
+        finish=finish, repeats=frozenset({"fit"} if refit else ()), mirror=mirror, bases=tuple(bases),
     )
     if config.fit_regions is None:
         return _steps(run, _STEPS, through, "")
-    before_fit = STEP_NAMES[: STEP_NAMES.index("fit")]
-    summaries = _steps(run, [step for step in _STEPS if step.name in before_fit], through, "")
-    if run.parts or through in before_fit:
+    summaries = _steps(run, [step for step in _STEPS if step.name in CARRIED], through, "")
+    if run.parts or through in CARRIED:
         return summaries
     for name, region in config.region_runs():
         summaries.update({f"{REGIONS_DIRECTORY}/{name}/{done}": summary for done, summary in _region_steps(run, region, through).items()})
@@ -314,14 +336,17 @@ def _region_steps(shared: Run, config: WorkspaceConfig, through: str | None) -> 
     steps before the fit are linked there under their own keys, so no region makes them again. Where the fit stopped after its
     part (``fit_arms``), the region's later steps stop at theirs (ARM_PARTS)."""
     config.run_directory.mkdir(parents=True, exist_ok=True)
-    later = [step for step in _STEPS if STEP_NAMES.index(step.name) >= STEP_NAMES.index("fit")]
-    for name in STEP_NAMES[:STEP_NAMES.index("fit")]:
+    later = [step for step in _STEPS if step.name not in CARRIED]
+    for name in CARRIED:
         link = config.run_directory / name
         if link.exists() and not link.is_symlink():
             raise RuntimeError(f"{link} is not the shared run's {name}; move it away first.")
         if not link.is_symlink():
-            link.symlink_to(os.path.relpath(shared.output(name), config.run_directory), target_is_directory=True)
-    run = Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, finish=shared.finish, repeats=shared.repeats)
+            link.symlink_to(os.path.relpath(shared.config.run_directory / name, config.run_directory), target_is_directory=True)
+    run = Run(
+        config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, finish=shared.finish, repeats=shared.repeats,
+        mirror=None if shared.mirror is None else shared.mirror.within(f"{REGIONS_DIRECTORY}/{config.run_directory.name}/"), shared=shared,
+    )
     return _steps(run, later, through, f"region {config.run_directory.name}: ")
 
 

@@ -16,7 +16,7 @@ from all_of_us.config import ARMS
 from all_of_us.direct_sv import final_store
 from all_of_us.fit import checked_trait_model, fitted_model_directory, structural_records
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.run import KEY_FILE, Run, StepPart, write_json
+from all_of_us.run import BATCHES, KEY_FILE, Run, StepPart, write_json
 from sv_pgs import held_out_comparison
 from sv_pgs._typing import F64Array
 from sv_pgs.artifact import NonFinitePredictions, model_part
@@ -33,8 +33,6 @@ LOGGER = logging.getLogger(__name__)
 STRUCTURAL_PART = "structural"
 """The name suffix of an all-rows model's structural part (``artifact.model_part`` on ``structural_records``), whose
 genetic score the score step writes beside the model's own for the effects step's variance decomposition."""
-BATCHES = "batches"
-"""The folder of a score or effects step's units (``batch_unit``)."""
 
 
 @dataclass(frozen=True, slots=True)

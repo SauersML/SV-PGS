@@ -37,6 +37,10 @@ class Version:
 class Remote(Protocol):
     """A mirror: objects named by their path relative to the run directory, '/'-separated, each whole or absent."""
 
+    @property
+    def url(self) -> str:
+        """Where it is, for messages and for the runs that are based on it."""
+
     def within(self, prefix: str) -> Remote:
         """The mirror of the objects under ``prefix`` ('/'-ended), named relative to it."""
 
@@ -81,6 +85,10 @@ class GcsRemote:
         self._bucket = self._client.bucket(bucket, user_project=project)
         self._root = prefix.strip("/") + "/" if prefix.strip("/") else ""
         self._url = url
+
+    @property
+    def url(self) -> str:
+        return self._url
 
     def __reduce__(self) -> tuple:
         return _process_remote, (self._url,)

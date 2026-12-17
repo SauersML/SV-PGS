@@ -30,6 +30,14 @@ def build_parser() -> argparse.ArgumentParser:
     workspace_parser.add_argument("--config", required=True, help="The run config JSON supplied inside the workspace.")
     workspace_parser.add_argument("--through", choices=STEP_NAMES, default=None, help="Stop after this step.")
     workspace_parser.add_argument(
+        "--mirror", default=None,
+        help="This run's mirror, gs://<workspace bucket>/<prefix>: what is finished there is not made again, and is brought here once it is read.",
+    )
+    workspace_parser.add_argument(
+        "--base", action="append", default=None,
+        help="The mirror of a run this one is based on, whose finished steps before the fit serve this run (repeatable; see run-mirror --base).",
+    )
+    workspace_parser.add_argument(
         "--store-shard", type=int, default=None,
         help="Convert only the config's chromosome at this index in the store step, one task of a fan-out (run_pipeline).",
     )
@@ -91,26 +99,35 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _mirrors(args: argparse.Namespace) -> tuple[bucket.Remote, list[mirror.Base]]:
+    """The run's mirror, and those of the runs it is based on."""
+    remote = bucket.GcsRemote(args.mirror)
+    return remote, mirror.bases_of(args.mirror, remote, args.base or (), lambda url: mirror.Base(bucket.GcsRemote(url), url, mounted(url)))
+
+
 def _main_impl(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "workspace-run":
         if os.environ.get(QUIET_STACK_SECONDS):
             sample_quiet_stacks(float(os.environ[QUIET_STACK_SECONDS]))
+        if args.base and args.mirror is None:
+            raise SystemExit("workspace-run --base needs --mirror, which names the runs this one is based on.")
+        remote, bases = (None, []) if args.mirror is None else _mirrors(args)
         summaries = run_pipeline(
             WorkspaceConfig.read(args.config), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,
-            fit_arms=args.fit_arm, finish=args.finish, refit=args.refit,
+            fit_arms=args.fit_arm, finish=args.finish, refit=args.refit, mirror=remote, bases=[base.remote for base in bases],
         )
         for step in summaries:
             print(f"{step}\tcomplete")
         return 0
 
-    run_directory, remote = WorkspaceConfig.read(args.config).run_directory, bucket.GcsRemote(args.mirror)
+    run_directory = WorkspaceConfig.read(args.config).run_directory
+    remote, bases = _mirrors(args)
     if args.action == "adopt":
         if args.partner is None or args.partner.rstrip("/") == args.mirror.rstrip("/"):
             raise SystemExit("run-mirror adopt needs --partner, the other arm's run mirror.")
         print("partner\t" + ("adopted" if mirror.adopt(run_directory, bucket.GcsRemote(args.partner)) else "waiting"))
         return 0
-    bases = mirror.bases_of(args.mirror, remote, args.base or (), lambda url: mirror.Base(bucket.GcsRemote(url), url, mounted(url)))
     if args.action == "push":
         mirror.push(run_directory, remote, bases=bases, arms=args.fit_arm)
     else:

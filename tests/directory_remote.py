@@ -19,6 +19,10 @@ class DirectoryRemote:
     def __init__(self, root: Path) -> None:
         self._root = Path(root)
 
+    @property
+    def url(self) -> str:
+        return str(self._root)
+
     def within(self, prefix: str) -> DirectoryRemote:
         inside = copy.copy(self)
         inside._root = self._root / prefix
