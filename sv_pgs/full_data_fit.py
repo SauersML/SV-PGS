@@ -607,10 +607,12 @@ class _FullDataMeanField:
         self._ld = statistics.ld
         self.member_blocks = _members_by_block(self.ties, [self._ld.block(index).reduced_columns for index in range(self._ld.block_count)])
         if order_seed is not None:
-            # A mixture component's sweep order (``_mode_mixture``): each block's members in a random order, so coordinate
+            # A mixture component's sweep order (``_mode_mixture``): the members of each piece of neighbours in a random order, so coordinate
             # ascent can end in another mode between near-duplicate columns.
             order = np.random.default_rng([seed, order_seed])
-            self.member_blocks = tuple(order.permutation(members) for members in self.member_blocks)
+            self.member_blocks = tuple(
+                np.concatenate([order.permutation(piece) for piece in np.split(members, range(1024, members.shape[0], 1024))]) for members in self.member_blocks
+            )
         # The order's name: only oracles that visit the members alike can sweep together (``_sweep_each``).
         self.visits = hashlib.blake2b(b"".join(members.tobytes() for members in self.member_blocks)).digest()
         self.sign = np.asarray(self.ties.sign, dtype=np.float64)
