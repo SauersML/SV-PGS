@@ -57,8 +57,12 @@ $$\mathrm{ELBO}=-\tfrac{n-k}2\log2\pi\sigma^2-\frac{\lVert r\rVert^2+\sum_js_jv_
 For a Gaussian prior $R^{-1}$ is the exact posterior covariance and
 $\log p(y)=\mathrm{ELBO}+\tfrac12\big(\sum_j\log(1/v_j)-\log|R|\big)$.
 
-**Several modes.** Near-duplicate columns make several fixed points. Distinct ones $c$ are mixed with
-$w_c\propto e^{\mathrm{ELBO}_c}$, without the correction above.
+**Several modes.** Near-duplicate columns make several fixed points. Distinct ones $c$ are mixed with $w_c\propto e^{\mathcal E_c}$, where
+
+$$\mathcal E=\mathrm{ELBO}-\tfrac12\sum_b\log\big|I+\big(a_ia_j(r_{ij}-\delta_{ij})\big)_{i,j\in b}\big|,\qquad a_j^2=\min(P_jv_j,1),$$
+
+is the correction above within each LD block $b$, $r$ being the columns' correlations (`block_gain`). The ELBO alone treats the effects as independent.
+Where columns are correlated it misses more the larger the prior variances are, so weights from it favour variances that are too small.
 
 ## Empirical Bayes
 
@@ -81,12 +85,12 @@ variance for every effect are often within a nat of each other, while one of the
 Both are peaks of the evidence for the same prior: one variance is its edge, a log-normal one lattice step wide with every penalty weight at infinity.
 So both are kept, with equal shares beforehand, and each is solved again with every $u_j$ multiplied by a factor $a$. Prior $k$ at factor $a$ and mode $c$ weighs
 
-$$w_{kac}\propto\Pi_k(a)\,e^{\mathrm{ELBO}_{kac}-\frac12x_k'S_\rho x_k},$$
+$$w_{kac}\propto\Pi_k(a)\,e^{\mathcal E_{kac}-\frac12x_k'S_\rho x_k},$$
 
 $\Pi_k(a)$ being the share of the prior on the trait's heritability that lies nearest to what prior $k$ expects at $a$, the mean of $W/(W+\pi^2/3)$ over its draws of
 $W=\sum_j\beta_j^2$. That prior is log-normal in $h^2/(1-h^2)$ with median 0.1 and standard deviation 2 in the log, a choice made on simulated traits.
 A saved model holds every component with its own prior. Where the components' scores lie further from their average than the average lies from zero, the
-fit says that the data leave its scores open. Two approximations: the ELBO is a lower bound, which can miss more under one prior than under another, and only two shapes are averaged.
+fit says that the data leave its scores open. Two approximations: $\mathcal E$ is exact only for a Gaussian prior and one block, and only two shapes are averaged.
 
 **The learned variance is no estimate of heritability.** The data fix where a class's density of log variance lies and how wide it
 is. Its mean variance hangs on the far upper tail, which they hardly fix. Simulated: 2,000 variants of four classes in pairs at
