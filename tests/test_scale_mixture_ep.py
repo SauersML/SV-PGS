@@ -3247,27 +3247,37 @@ def test_a_plan_after_a_refused_release_is_a_new_one(monkeypatch):
 
 
 @pytest.mark.parametrize("together, heights, ends", [
-    (False, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): 3.0}, (0, 1)), (True, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): -1.0}, (1,)),
-], ids=["later", "together"])
-def test_what_a_taken_back_release_gained_answers_only_for_its_own_place_and_weight(monkeypatch, together, heights, ends):
-    """Two weights at infinity. Later: the first one loses a nat and is put back, the second gains two, and with that one free the first gains a
-    nat: what it lost before says nothing any more. Together: both are freed at once and lose, though the second alone gains two."""
+    (False, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): 3.0}, (0, 1)), (False, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): 3.0}, (0, 1)),
+    (True, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): -1.0}, (1,)), (True, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): -1.0}, (1,)),
+], ids=["later", "later, unpolished", "together", "together, left closed"])
+def test_what_a_taken_back_release_gained_answers_only_for_its_own_place_and_weight(monkeypatch, request, together, heights, ends):
+    """Two weights at infinity, the others open. Later: the first one loses a nat and is put back, the second gains two, and with that one free the first gains a
+    nat: what it lost before says nothing any more, also where x is not at its maximum when nothing else is left to gain. Together: both are
+    freed at once and lose, though the second alone gains two, also where the search tries the first alone and just leaves it closed."""
+    unpolished, closes = "unpolished" in request.node.name, "left closed" in request.node.name
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
-    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
-    size, names = start.coefficients.size, [block.name for block in prior.smoothing_blocks]
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.where(np.arange(len(prior.smoothing_blocks)) < 2, np.inf, 0.0))
+    size, names, target = start.coefficients.size, [block.name for block in prior.smoothing_blocks], start.coefficients + 1.0
 
-    def height(weights) -> float:
-        return heights[tuple(block for block in (0, 1) if np.isfinite(weights[block]))]
+    def reached(hyperparameters) -> bool:
+        return np.array_equal(hyperparameters.coefficients, target)
+
+    def height(hyperparameters) -> float:
+        return heights[tuple(block for block in (0, 1) if np.isfinite(hyperparameters.log_smoothing[block]))] + 0.5 * reached(hyperparameters)
 
     def step(_prior, hyperparameters, *arguments, held_edges, **keywords):
         weights = np.array(hyperparameters.log_smoothing, copy=True)
         free = [block for block in (0, 1) if weights[block] == np.inf and block not in held_edges]
+        if closes and free == [0]:
+            free = []
         weights[free if together else free[:1]] = 0.0
-        return _stub_step(replace(hyperparameters, log_smoothing=weights), 9.0 if free else height(weights), held_edges)
+        if unpolished and not free and np.isfinite(weights[1]) and not reached(hyperparameters):
+            return _stub_step(replace(hyperparameters, coefficients=target), height(hyperparameters) + 0.5, held_edges)
+        return _stub_step(replace(hyperparameters, log_smoothing=weights), 9.0 if free else height(hyperparameters), held_edges)
 
     _stub_engine(
         monkeypatch, hyper_step=step, outer_state=lambda _prior, hyperparameters, *arguments: _stub_state(
-            size, value=height(hyperparameters.log_smoothing), polished=True, offset=0.0),
+            size, value=height(hyperparameters), polished=not reached(hyperparameters), offset=0.0),
         newton=lambda view, weights, coefficients, *arguments: _stub_newton(view, weights, coefficients, np.zeros(size), 0.0),
     )
     course = engine.Course()
@@ -3276,9 +3286,10 @@ def test_what_a_taken_back_release_gained_answers_only_for_its_own_place_and_wei
         _EVIDENCE_TOLERANCE, [course],
     )
     assert fit.certified, fit.refusal
-    assert tuple(np.flatnonzero(np.isfinite(fit.hyperparameters.log_smoothing))) == ends
-    if together:
+    assert tuple(np.flatnonzero(np.isfinite(fit.hyperparameters.log_smoothing[:2]))) == ends
+    if together and not closes:
         assert course.tried[names[0]] == (1, -3.0)
+    assert reached(fit.hyperparameters) == unpolished
 
 
 def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):

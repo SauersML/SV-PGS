@@ -5391,19 +5391,29 @@ def fit_hyperparameters(
         alone = frozenset[int]().union(*(blocks for blocks in refusals[model] if len(blocks) == 1))
         return alone.union(*(sorted(blocks - alone)[1:] for blocks in refusals[model]))
 
-    def asks_again(model: int, remaining: float) -> bool:
-        """Whether the fit would certify but for releases that were taken back where V was lower by more than the tolerance: what they gained was
-        measured from another place. They are forgotten, so the next plan may free their weights again. Each time takes such a rise of V."""
+    def outdated(model: int, refusal: _Refusal) -> bool:
+        """Whether V has risen by more than the tolerance since: what the release gained was measured from another place."""
         state = states[model]
-        if state is None or not state.polished:
-            return False
-        past = [blocks for blocks, refusal in refusals[model].items() if _level(state) > refusal.level + tolerance]
-        if not past or remaining - sum(refusals[model][blocks].promised for blocks in past) > tolerance:
+        return state is not None and _level(state) > refusal.level + tolerance
+
+    def asks_again(model: int, step: HyperStep, remaining: float) -> bool:
+        """Whether another plan from this polished state may free what this one held, where only that stands before a certificate. Releases taken back
+        at a lower V are forgotten, and each time takes such a rise. Of a release of several, a weight that ``step`` tried alone and left
+        closed keeps that answer, and the next one's turn comes."""
+        state = states[model]
+        past = [blocks for blocks, refusal in refusals[model].items() if outdated(model, refusal)]
+        if state is None or not state.polished or remaining - sum(refusals[model][blocks].promised for blocks in past) > tolerance:
             return False
         for blocks in past:
             del refusals[model][blocks]
-        log(f"eb outer: model {model} asks again for {len(past)} releases taken back where V was lower")
-        return True
+        held = held_closed(model)
+        turned = {
+            position: step.closed[position][1] for blocks in refusals[model] if len(blocks) > 1 and blocks & held
+            for position in blocks - held if step.closed.get(position, (0, np.nan))[0]
+        }
+        for position, gained in turned.items():
+            refusals[model][frozenset((position,))] = _Refusal(level=_level(state), gained=gained, promised=0.0, ended="")
+        return bool(past or turned)
 
     def refuse_release(model: int, freed: MixtureHyperparameters, gained: float | None, predicted: float) -> None:
         """The model returns to the state its release left. ``gained`` is what the release came to at its own fixed point, None without a value there:
@@ -5458,7 +5468,8 @@ def fit_hyperparameters(
         itself (``HyperStep.closed``) or by a release of this weight alone, at the release's own fixed point."""
         alone = {
             position: (1, refusal.gained)
-            for blocks, refusal in refusals[model].items() if len(blocks) == 1 and refusal.gained is not None for position in blocks
+            for blocks, refusal in refusals[model].items() if len(blocks) == 1 and refusal.gained is not None and not outdated(model, refusal)
+            for position in blocks
         }
         return {position: answer for position, answer in (alone | dict(step.closed)).items() if step.hyperparameters.log_smoothing[position] == np.inf}
 
@@ -5508,7 +5519,7 @@ def fit_hyperparameters(
             end_walk(model, step, np.inf, "the quadratic model of the evidence at x is not finite")
             return None
         tail = tail_of(model)
-        if polishes and remaining <= tolerance and not newton.definite:
+        if polishes and remaining <= tolerance and step is not None and not newton.definite and unanswered(model, step):
             # Only the weights at infinity are still to be tried, which takes a polished x, and x's model has no maximum here: polished
             # along its negative curvature, a fit with nothing left to gain ran for hours.
             end_walk(model, step, newton.decrement, f"x has no maximum to go to before a plan can try {', '.join(unanswered(model, step))}")
@@ -5742,7 +5753,7 @@ def fit_hyperparameters(
             # cleared the state's error. A state whose polish already ended below x's resolution is not asked again.
             log(f"eb outer: model {model} polishes before its trial: predicted {predicted:.4g} + remainder {remainders[model]:.3g} within the state's error {state.error:.3g}")
             return inner(model, step, remaining, True)
-        if asks_again(model, remaining):
+        if asks_again(model, step, remaining):
             return plan(model)
         if remaining <= tolerance and not state.polished and unanswered(model, step):
             # Nothing is left to gain with the weights at infinity held there, and this plan was not free to try them: x is polished, and
@@ -5990,7 +6001,7 @@ def fit_hyperparameters(
                             progressed(model)
                             continue
                         measured = _remaining_gain(entry.predicted, remainders[model] + unjudged(model), state, entry.step, tolerance)
-                        if entry.fraction == 1.0 and not entry.certifying and asks_again(model, float(measured)):
+                        if entry.fraction == 1.0 and not entry.certifying and asks_again(model, entry.step, float(measured)):
                             pending[model] = None
                             continue
                         if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance:
@@ -6035,7 +6046,7 @@ def fit_hyperparameters(
                             # gain bound is the remaining gain to any certifiable point along the step, and the fit
                             # certifies where it is within the tolerance and the fraction's trial moves q's mean within
                             # the certificate's budget.
-                            if asks_again(model, fraction_remaining):
+                            if asks_again(model, entry.step, fraction_remaining):
                                 pending[model] = None
                                 continue
                             current = points[model]
