@@ -22,10 +22,12 @@ COLUMNS = 128
 DIRECTIONS = 768
 """The directions kept of one chromosome's genotypes at 100,000 records."""
 REPEATS = 5
-HALF, SINGLE, DOUBLE = 2, 0, 1
+BLOCK = 1_024
+"""The records that a sweep steps together."""
+HALF, SINGLE = 2, 0
 """``cudaDataType``."""
-COMPUTE_SINGLE, COMPUTE_DOUBLE = 74, 78
-"""``cublasComputeType_t``: float32 sums (of float16 factors: on the tensor cores), float64 sums."""
+COMPUTE_SINGLE = 74
+"""``cublasComputeType_t``: float32 sums of float16 factors, on the tensor cores."""
 
 SOURCE = r"""
 // Read: 16 bytes a step for each thread, neighbours beside each other. bytes read: 16 * steps * threads
@@ -147,17 +149,15 @@ class Card:
         """One thread an item."""
         self.module.get_function(name)((-(-items // threads),), (threads,), arguments)
 
-    def product(self, left: Any, right: Any, out: Any, across: bool, kind: int, compute: int) -> None:
-        """out[column][row] = the tile left[record][person] times right[column][.], over the records or (``across``) over the people."""
+    def product(self, left: Any, right: Any, out: Any, across: bool) -> None:
+        """out[column][row] = the float16 tile left[record][person] times right[column][.], over the records or (``across``) over the people."""
         cublas, handle = self.cupy.cuda.cublas, self.cupy.cuda.device.get_cublas_handle()
         cublas.setStream(handle, self.cupy.cuda.get_current_stream().ptr)
-        precise = np.float64 if kind == DOUBLE else np.float32
-        one, zero = np.ones(1, precise), np.zeros(1, precise)
+        one, zero = np.ones(1, np.float32), np.zeros(1, np.float32)
         records, people = left.shape
         cublas.gemmEx(
             handle, cublas.CUBLAS_OP_T if across else cublas.CUBLAS_OP_N, cublas.CUBLAS_OP_N, records if across else people, right.shape[0], people if across else records,
-            one.ctypes.data, left.data.ptr, kind, people, right.data.ptr, kind, right.shape[1], zero.ctypes.data, out.data.ptr,
-            DOUBLE if kind == DOUBLE else SINGLE, out.shape[1], compute, -1,
+            one.ctypes.data, left.data.ptr, HALF, people, right.data.ptr, HALF, right.shape[1], zero.ctypes.data, out.data.ptr, SINGLE, out.shape[1], COMPUTE_SINGLE, -1,
         )
 
     def time(self, what: str, work: Callable[[], None], *, moved: float = 0.0, multiplied: float = 0.0, error: Callable[[], float] | None = None) -> None:
@@ -199,7 +199,7 @@ def products(card: Card) -> None:
     row_words, people = PEOPLE // 16, PEOPLE
     generator = cupy.random.default_rng(1)
     # Two draws of a bit each: codes 0, 1 and 2 (never 3), at a frequency of a half.
-    low, high = (generator.integers(0, 2**32, (RECORDS, row_words), dtype=np.uint32) for _ in range(2))
+    low, high = (generator.integers(0, 256, (RECORDS, 4 * row_words), dtype=np.uint8).view(np.uint32) for _ in range(2))
     words = (low & high & 0x55555555) << 1 | ((low ^ high) & 0x55555555)
     del low, high
     codes = cupy.empty((RECORDS, people), np.float16)
@@ -229,16 +229,22 @@ def products(card: Card) -> None:
         def whole() -> None:
             card.launch("decode_half", words.size, words, codes, count)
             cut()
-            card.product(codes, pieces, sums, across, HALF, COMPUTE_SINGLE)
+            card.product(codes, pieces, sums, across)
             card.launch("join", out.size, sums, peaks, out, *shape_out)
 
         work = float(RECORDS) * people * COLUMNS
         card.time(f"{way}, split in two", cut, moved=2 * right.nbytes)
         for columns in (32, 128, 256):
             card.time(
-                f"{way}, float16, {columns} columns", lambda: card.product(codes, pieces[:columns], sums[:columns], across, HALF, COMPUTE_SINGLE), moved=codes.nbytes,
+                f"{way}, float16, {columns} columns", lambda: card.product(codes, pieces[:columns], sums[:columns], across), moved=codes.nbytes,
                 multiplied=work * columns / COLUMNS,
             )
+        few_given, few_made = (given, BLOCK) if across else (BLOCK, made)
+        few, found = pieces.ravel()[: 2 * COLUMNS * few_given].reshape(-1, few_given), sums.ravel()[: 2 * COLUMNS * few_made].reshape(-1, few_made)
+        card.time(
+            f"{way}, float16, {2 * COLUMNS} columns, {BLOCK} records", lambda: card.product(codes[:BLOCK], few, found, across), moved=codes[:BLOCK].nbytes,
+            multiplied=2.0 * BLOCK * people * COLUMNS,
+        )
         card.time(f"{way}, {COLUMNS} traits from 2 bits in two float16 pieces", whole, moved=words.nbytes + 2 * codes.nbytes, multiplied=work, error=lambda: largest(out, across, right))
         del pieces, sums
         if not across:
@@ -256,7 +262,7 @@ def products(card: Card) -> None:
     del codes
     cupy.get_default_memory_pool().free_all_blocks()
 
-    for kind, compute, dtype, records in ((SINGLE, COMPUTE_SINGLE, np.float32, RECORDS // 2), (DOUBLE, COMPUTE_DOUBLE, np.float64, RECORDS // 4)):
+    for dtype, records in ((np.float32, RECORDS // 2), (np.float64, RECORDS // 4)):
         tile = cupy.empty((records, people), np.float32)
         card.launch("decode_single", records * row_words, words, tile, np.int64(records * row_words))
         tile = tile.astype(dtype)
@@ -264,7 +270,7 @@ def products(card: Card) -> None:
             given, made, way = (people, records, "X'u") if across else (records, people, "X v")
             right, out = generator.standard_normal((COLUMNS, given), dtype=dtype), cupy.empty((COLUMNS, made), dtype)
             card.time(
-                f"{way}, {np.dtype(dtype).name}, {COLUMNS} columns, {records} records", lambda: card.product(tile, right, out, across, kind, compute), moved=tile.nbytes,
+                f"{way}, {np.dtype(dtype).name}, {COLUMNS} columns, {records} records", lambda: cupy.matmul(right, tile.T if across else tile, out=out), moved=tile.nbytes,
                 multiplied=float(records) * people * COLUMNS,
             )
         del tile, right, out
@@ -281,10 +287,11 @@ def grams(card: Card) -> None:
     """One disease's Z'WZ, and the genotypes' own Gram, which no disease changes."""
     cupy = card.cupy
     generator = cupy.random.default_rng(2)
-    for rows, dtype, kind in ((DIRECTIONS, np.float16, HALF), (DIRECTIONS, np.float32, SINGLE), (RECORDS, np.float16, HALF)):
+    for rows, dtype in ((DIRECTIONS, np.float16), (DIRECTIONS, np.float32), (RECORDS, np.float16)):
         tile = generator.integers(-1, 2, (rows, PEOPLE), dtype=np.int8).astype(dtype)
         out = cupy.empty((rows, rows), np.float32)
-        card.time(f"Gram of {rows} rows, {np.dtype(dtype).name}", lambda: card.product(tile, tile, out, True, kind, COMPUTE_SINGLE), moved=tile.nbytes, multiplied=float(rows) ** 2 * PEOPLE)
+        work = (lambda: card.product(tile, tile, out, True)) if dtype is np.float16 else (lambda: cupy.matmul(tile, tile.T, out=out))
+        card.time(f"Gram of {rows} rows, {np.dtype(dtype).name}", work, moved=tile.nbytes, multiplied=float(rows) ** 2 * PEOPLE)
         del tile, out
         cupy.get_default_memory_pool().free_all_blocks()
 
