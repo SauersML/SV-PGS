@@ -28,6 +28,7 @@ from numpy.typing import NDArray
 from sv_pgs import host_kernels
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.column_space import column_space
+from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import MAXIMUM_CODE, DosageStore
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import (
@@ -48,7 +49,7 @@ PROBES = 32
 sqrt(2 / PROBES), and with r equal eigenvalues of G of sqrt(2 / (PROBES r)). Only the start of the empirical Bayes reads it."""
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _moments(codes, sums, squares, largest):
     """Each record's sum and sum of squares over the samples, and its largest code as the store has it, modulo 256."""
     for row in numba.prange(codes.shape[0]):
@@ -60,7 +61,7 @@ def _moments(codes, sums, squares, largest):
         sums[row], squares[row], largest[row] = total, square, most
 
 
-@numba.njit(nogil=True, cache=True)
+@compiled(nogil=True)
 def _product(first, second):
     total = np.int64(0)
     for i in range(first.shape[0]):

@@ -12,13 +12,14 @@ from typing import Any, Sequence
 import numba
 import numpy as np
 
+from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import PANEL
 from sv_pgs.host_kernels import _FOUR, _LINE, HostCodes, _add4, _block_side, _launch_blas, launch
 from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST
 
 
-@numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
+@compiled(nogil=True, fastmath={"reassoc", "contract"})
 def _project4(p, q, r, s, values):
     """Four variants' codes' products with ``values``."""
     a = b = c = d = 0.0
@@ -31,13 +32,13 @@ def _project4(p, q, r, s, values):
     return a, b, c, d
 
 
-@numba.njit(nogil=True, cache=True)
+@compiled(nogil=True)
 def _add(step, values, out):
     for i in range(out.shape[0]):
         out[i] += step * values[i]
 
 
-@numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
+@compiled(nogil=True, fastmath={"reassoc", "contract"})
 def _weigh(mask, values, out):
     """out = mask values, and its sum."""
     total = 0.0
@@ -47,7 +48,7 @@ def _weigh(mask, values, out):
     return total
 
 
-@numba.njit(nogil=True, cache=True, error_model="numpy")
+@compiled(nogil=True, error_model="numpy")
 def _update(
     means, scales, rows, signs, first, model, panel_first, partials, totals, gram, coupling, noise, squares, base, conditional, steps, covariate_steps,
     mean, variance, shift, third, fourth, pieces,
@@ -77,7 +78,7 @@ def _update(
             covariate_steps[index] += coupling[index, member] * steps[member]
 
 
-@numba.njit(nogil=True, cache=True, error_model="numpy")
+@compiled(nogil=True, error_model="numpy")
 def _update_model(
     model, means, scales, rows, signs, first, panel_first, partials, totals, grams, couplings, noise, squares, base, conditional, steps, covariate_steps,
     mean, variance, shift, third, fourth, pieces,
@@ -90,7 +91,7 @@ def _update_model(
     )
 
 
-@numba.njit(parallel=True, nogil=True, cache=True, error_model="numpy")
+@compiled(parallel=True, nogil=True, error_model="numpy")
 def _panel_step(
     codes, place, means, scales, rows, signs, applied, projected, panel_first, size, covariates, masks, residuals, partials, totals, grams, couplings,
     noise, squares, base, conditional, steps, covariate_steps, mean, variance, shift, third, fourth, pieces,
@@ -146,7 +147,7 @@ def _panel_step(
                 )
 
 
-@numba.njit(parallel=True, nogil=True, cache=True, error_model="numpy")
+@compiled(parallel=True, nogil=True, error_model="numpy")
 def _panel_grams(codes, place, means, scales, rows, signs, mask, covariates, factor, size, grams, couplings):
     """Per panel of the members ``rows``, with Z = M X and W = Z'(M C) F for the masked ``covariates`` M C: Z'Z - W W' in ``grams``
     and F W' in ``couplings``."""

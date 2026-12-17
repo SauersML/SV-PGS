@@ -28,10 +28,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
-import numba
 from scipy.special import ndtri
 
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.compiled import compiled
 
 _FLOAT64_BYTES = np.dtype(np.float64).itemsize
 
@@ -54,7 +54,7 @@ MEMBER_STREAM = 0
 COMPONENT_STREAM = 1
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _uniforms(ids: np.ndarray, draws: np.ndarray, stream: int, key: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
     """Two uniforms per (id, draw) of a stream, from Philox4x32-10's output words 0 and 1, on [0, 1), and 2 and 3, on
     (0, 1): shifted by half their spacing, and below 1 where the largest midpoint rounds up to it (ndtri(1) is infinite).

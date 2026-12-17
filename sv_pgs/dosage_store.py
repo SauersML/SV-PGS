@@ -46,11 +46,11 @@ import threading
 from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence
 
 import google_crc32c
-import numba
 import numpy as np
 import zstandard
 
 from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
+from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.config import VariantClass
 from sv_pgs.memory_broker import HOST, PINNED, broker_for, current_broker
@@ -1530,7 +1530,7 @@ def code_sums(codes: U8Array) -> tuple[I64Array, I64Array]:
     return sums, squares
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _add_code_sums(codes, sums, squares):
     for row in range(codes.shape[0]):
         for start in range(0, codes.shape[1], _CODE_SUM_SAMPLES):
