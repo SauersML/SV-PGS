@@ -114,12 +114,13 @@ def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, range | N
 
 
 class Starts:
-    """The chains of ``count`` starts, side by side."""
+    """The chains of ``count`` starts, side by side, and all that has an entry for each record: ``learned`` sees numbers, slopes by piece and means, so the same calls can stand for a card."""
 
-    def __init__(self, engine: Engine, count: int, chains: int, inner: int, seed: int) -> None:
+    def __init__(self, engine: Engine, columns: np.ndarray, base: np.ndarray, count: int, chains: int, inner: int, seed: int) -> None:
         main, (start, chain) = engine.main, np.divmod(np.arange(count * chains), chains)
-        self.engine, self.count, self._each = engine, count, chains
-        self.noise, self.seconds = np.full(count, engine.noise), 0.0
+        self.engine, self.count, self._each, self._columns, self._base = engine, count, chains, columns, base
+        self.noise, self.seconds, self.stretches = np.full(count, engine.noise), 0.0, engine.stretches
+        self._total, self._visits = np.zeros((count, 2, engine.rows.size)), np.zeros(engine.rows.size)
         # As in ``learn_law.learn``, an eighth of the passes goes before those that count.
         self.moving = PieceChains(
             main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(nothing_yet(main), count * chains)], names=np.column_stack([start, chain]),
@@ -127,63 +128,77 @@ class Starts:
         )
 
     def hold(self, laws: list[learn_law.Nodes]) -> None:
+        """Each start's chains draw from its law from now on."""
         for start, law in enumerate(laws):
             self.moving.laws[start] = Law(
                 law.log_weight[None], law.log_variance[None], law.log_scale - np.log(self.engine.left), acting=law.acting, acts=law.acts, rates=law.rates, stretches=law.stretches,
             )
 
-    def read(self, pieces: range | None = None) -> None:
-        """The ``pieces`` move, or all; then each start's noise is what its chains leave."""
+    def hold_at(self, numbers: list[np.ndarray]) -> None:
+        """``hold`` at the laws of these numbers."""
+        self.hold([learn_law.nodes_of(own, self._columns, self._base) for own in numbers])
+
+    def read(self, pieces: range | None = None, keep: bool = False) -> None:
+        """The ``pieces`` move, or all; then each start's noise is what its chains leave. ``keep``: the effects' means in this read count for ``means``."""
+        self.moving.restart()
         began, main = time.perf_counter(), self.engine.main
         residuals = main.gaussian.source.together(one_read, (self.moving, np.repeat(self.noise, self._each), pieces))
         self.noise = np.square(residuals).sum(axis=1).reshape(self.count, self._each).mean(axis=1) / main.residual_dimension[0]
         self.seconds += time.perf_counter() - began
+        found = self.moving.averages()
+        self._found = found.reshape(self.count, 2, *found.shape[1:])
+        if keep:
+            here = np.concatenate([self.stretches[at] for at in (range(len(self.stretches)) if pieces is None else pieces)])
+            self._total[:, :, here] += self._found[:, :, SUMS.index("mean"), here]
+            self._visits[here] += 1.0
 
-    def averages(self, rows: slice | int) -> np.ndarray:
-        """[starts, halves, ...]: those ``rows`` of the chains' averages since the last ``restart``."""
-        found = self.moving.averages()[:, rows]
-        return found.reshape(self.count, 2, *found.shape[1:])
+    def slopes(self, moved: range, parts: int) -> list[list[np.ndarray]]:
+        """Of each start, what ``learn_law.Update.take`` wants of the pieces that ``moved`` in the last read: [halves, ``parts``, numbers] from each."""
+        of_starts = []
+        for start, found in enumerate(self._found):
+            own, chance = [], self.moving.laws[start].acting
+            for rows in (self.stretches[at] for at in moved):
+                slopes = found[:, len(SUMS) :, rows]
+                slopes[:, 0] -= chance[rows]
+                own.append(learn_law.slopes_of(slopes, self._columns[rows], parts))
+            of_starts.append(own)
+        return of_starts
+
+    def means(self) -> np.ndarray:
+        """The effects' means over the reads that were kept since the last call, per standard deviation [starts, halves, records]. Every record needs one."""
+        found = self._total / self._visits
+        self._total[:], self._visits[:] = 0.0, 0.0
+        return found
 
 
 def learned(engine: Engine, columns: np.ndarray, base: np.ndarray, names: list[str], chains: int, inner: int, rounds: int, share: int, seed: int) -> tuple[Starts, list[dict], np.ndarray]:
-    """The chains where they ended, what ``learn_law.learn`` gives of each start, and the effects' means over the last half of the rounds, as ``averaged`` gives them."""
-    began, stretches, ways = time.perf_counter(), engine.stretches, [[] for _name in names]
-    updates = [learn_law.Update(name, engine.level, columns.shape[1], len(stretches), rounds, seed) for name in names]
-    starts = Starts(engine, len(names), chains, inner, seed)
-    sets, late, visits = starts.moving.rounds(share), np.zeros((len(names), 2, engine.rows.size)), np.zeros(engine.rows.size)
+    """The chains where they ended, what ``learn_law.learn`` gives of each start, and the effects' means over the last half of the rounds."""
+    began, ways = time.perf_counter(), [[] for _name in names]
+    starts = Starts(engine, columns, base, len(names), chains, inner, seed)
+    updates = [learn_law.Update(name, engine.level, columns.shape[1], len(starts.stretches), rounds, seed) for name in names]
+    sets = starts.moving.rounds(share)
     for turn in range(rounds):
-        laws = [learn_law.nodes_of(update.numbers, columns, base) for update in updates]
-        starts.hold(laws)
+        starts.hold_at([update.numbers for update in updates])
         if turn == 0:
             starts.read()  # the way from no effects to those of the first law
-        starts.moving.restart()
-        moved = range(len(stretches)) if turn == 0 else sets[turn % len(sets)]
-        starts.read(moved)
-        found = starts.averages(slice(None))
-        if turn >= rounds - rounds // 2:
-            here = np.concatenate([stretches[at] for at in moved])
-            late[:, :, here] += found[:, :, SUMS.index("mean"), here]
-            visits[here] += 1.0
+        moved = range(len(starts.stretches)) if turn == 0 else sets[turn % len(sets)]
+        starts.read(moved, keep=turn >= rounds - rounds // 2)
         told = turn % max(rounds // 6, 1) == 0 or turn == rounds - 1
-        for update, law, own, noise, way in zip(updates, laws, found[:, :, len(SUMS) :], starts.noise, ways, strict=True):
-            own[:, 0] -= law.acting
-            gain = update.take(moved, [learn_law.slopes_of(own[:, :, stretches[at]], columns[stretches[at]], update.pieces) for at in moved])
+        for update, slopes, noise, way in zip(updates, starts.slopes(moved, updates[0].pieces), starts.noise, ways, strict=True):
+            gain = update.take(moved, slopes)
             if told:
                 way.append({"round": turn, "promised": round(gain, 2), "noise": round(float(noise), 5), "numbers": np.round(update.numbers[:NUMBERS], 2).tolist()})
         if told:
             print("ROUND", json.dumps({"seconds": round(time.perf_counter() - began, 1), "reading": round(starts.seconds, 1), "peak_gb": peak(), **{name: way[-1] for name, way in zip(names, ways)}}), flush=True)
     seconds = round(time.perf_counter() - began, 1)
-    return starts, [{**update.found(), "way": way, "seconds": seconds} for update, way in zip(updates, ways)], late / visits
+    return starts, [{**update.found(), "way": way, "seconds": seconds} for update, way in zip(updates, ways)], starts.means()
 
 
-def averaged(starts: Starts, laws: list[learn_law.Nodes], burn: int, kept: int) -> np.ndarray:
-    """The effects' means with the laws held, per standard deviation [starts, halves, records]."""
-    starts.hold(laws)
+def averaged(starts: Starts, burn: int, kept: int) -> np.ndarray:
+    """The effects' means under the laws that the starts hold, as ``Starts.means`` gives them."""
     for read in range(burn + kept):
-        if read == burn:
-            starts.moving.restart()
-        starts.read()
-    return starts.averages(SUMS.index("mean"))
+        starts.read(keep=read >= burn)
+    return starts.means()
 
 
 def true_law(file: Path, engine: Engine) -> learn_law.Nodes | None:
@@ -273,11 +288,15 @@ def main(arguments: list[str] | None = None) -> None:
                 }), flush=True)
                 starts, found, late = learned(engine, columns, base, given.starts, given.chains, given.inner, *given.rounds, given.seed)
                 here = time.perf_counter()
-                held = averaged(starts, [learn_law.nodes_of(one["numbers"], columns, base) for one in found], given.burn, given.kept)
+                starts.hold_at([one["numbers"] for one in found])
+                held = averaged(starts, given.burn, given.kept)
                 averaging = time.perf_counter() - here
                 own = judged(problem, engine, np.concatenate([held, late]))
                 law = true_law(given.cohort / "laws" / f"{trait}.true.npz", engine) if given.truth else None
-                truth = [None] * starts.count if law is None else judged(problem, engine, averaged(starts, [law] * starts.count, given.burn, given.kept))
+                truth = [None] * starts.count
+                if law is not None:
+                    starts.hold([law] * starts.count)
+                    truth = judged(problem, engine, averaged(starts, given.burn, given.kept))
                 for name, one, reached, last, best in zip(given.starts, found, own[: starts.count], own[starts.count :], truth, strict=True):
                     write(given.out / f"{trait}.{name}.npz", engine, problem.records["kind"].size, one, names, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
                     print("LEARNED", trait, name, json.dumps({
