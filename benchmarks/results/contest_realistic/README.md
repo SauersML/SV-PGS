@@ -30,8 +30,13 @@ traits have both numbers as published, on a whole chromosome, so that every tool
   yes/no traits, and SBayesR, run as SBayesRC's own package without annotations (`sbayesrc_plain`). Versions and settings are those of `contest_sizes` and `CONTEST.md`; none is chosen on these
   seeds. BayesR, gVAMP and the lasso are left out: in `contest_sizes` they had the lowest means with 10,000 people.
 - **Chance:** two identical calls of MegaPRS can differ by 0.2 in `r2` on one trait. It runs three times on every trait, and the mean of the three `r2` counts.
-- **SV-PGS:** one commit, named here before its first fit. The first column is a clean test.
-- **Computer:** all fits of one trait on one type of processor, 16 cores, at most 12 hours.
+- **SV-PGS:** two commits, each a row of its own. `ddc6839d52aeba5f0b220012915e8030d7a8cd2b` fits the first six seeds of all four kinds, and the few cases below. It searches the prior from one start only, a known fault that
+  was repaired later the same day, and every table says so. The bar is judged on the second: the first later commit of `main` that is released for fits of this size and fits yes/no traits. Its hash follows
+  here before its first fit. What the second gains over the first shows what the changes between them are worth. Until 12:58 (US Central) on 17 December 2026 this page planned one commit; it was changed
+  before any fit of SV-PGS on these traits.
+- **More few cases:** `real_few_cases_binary_1` gets 24 seeds, 2000000 to 2000023, for LDpred2, the elastic net, MegaPRS and SV-PGS. The twelve more were decided when the first six seeds of these three
+  tools had been read, because their `r2` ran from 0.002 to 0.26 between seeds, and before any fit of SV-PGS. They have a table of their own; the bar keeps the twelve seeds planned first.
+- **Computer:** all fits of one trait on one type of processor, 16 cores, at most 12 hours. Logistic ridge regression gets 32 cores, because it didn't end within two hours on 16; its seconds say so.
 - **Measures:** as in `contest_sizes`. A failed fit counts as 0 for every tool. A fit stopped at the limit is counted by itself, and if there is one, every comparison is shown twice: with it
   as 0, and without its trait for all tools.
 
@@ -58,6 +63,7 @@ The first four conditions of `contest_sizes`, word for word, over these four kin
 - **`r2` of the best tool:** about 0.2 for the measured trait, 0.35 for the most polygenic, 0.08 for the disease, 0.05 for the few cases.
 - **SV-PGS less the tool named beforehand:** between -0.02 and +0.01 in every kind. Level over all four. The bar is missed on the slope, 1.1 to 1.5 where `r2` is above 0.05, and probably on the
   first condition, because the tools lie close together where the signal is this weak.
+- **SV-PGS from one start** is 0.00 to 0.03 in `r2` below the later commit, most where few records act.
 - **SBayesR** gets through on at least 40 of the 48 traits, unlike on 5 Mb.
 - **Ridge regression** is within 0.02 of the best tool for the most polygenic trait and clearly behind for the disease and the few cases.
 

@@ -21,7 +21,7 @@ def _watched(held: dict, sample: bool = False):
     search, scoring = full_data_fit._mode_mixture, stage2_wiring.scoring_models
 
     def searched(main, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, *rest, **options):
-        held["first"] = {"mean": main.mean[:, 0].copy(), "shift": main.shift[:, 0].copy(), "noise": float(main.noise[0]), "elbo": float(main.elbo[0])}
+        held["first"] = {"mean": main.mean[:, 0].copy(), "shift": main.shift[:, 0].copy(), "noise": float(main.noise[0]), "elbo": float(main.elbo[0]), "residual": np.array(main.residual[0])}
         if sample:
             from benchmarks.averages import in_package
 
@@ -57,14 +57,16 @@ def problem_of(held: dict, codes: np.ndarray, covariates: np.ndarray, dtype=np.f
     )
     size = np.diag(problem.precision)
     pulls = problem.score - problem.precision @ problem.first + size * problem.first
+    # The residual is that of the package's means wherever its ascent stopped; its shifts are the products' only as far as the ascent has settled.
     checks = {
         "squares": float(np.abs(size * noise / main.member_squares[:, 0] - 1.0).max()),
-        "shifts": float(np.abs(pulls - held["first"]["shift"]).max() / np.abs(held["first"]["shift"]).max()),
+        "residual": float(np.linalg.norm(trait - problem.first @ training - held["first"]["residual"]) / np.linalg.norm(trait)),
     }
-    if max(checks.values()) > 1e-2:
+    settled = float(np.abs(pulls - held["first"]["shift"]).max() / np.abs(held["first"]["shift"]).max())
+    if max(checks.values()) > 1e-3:
         raise ValueError(f"not the package's problem: {checks}")
     return problem, {"scored": columns[:, trained:], "package": np.asarray(held["mixture"].mean[:, 0]), "solutions": int(held["mixture"].counts[0]), "noise": noise, "rows": rows,
-                     "search": held["search"], "inside": held.get("inside"), **checks}
+                     "search": held["search"], "inside": held.get("inside"), "shifts": settled, **checks}
 
 
 def of_correctness(setting: correctness.Setting, seed: int, sample: bool = False) -> tuple[Problem, dict]:

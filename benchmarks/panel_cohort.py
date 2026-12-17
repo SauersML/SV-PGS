@@ -1,6 +1,7 @@
 """A cohort of any size from real haplotypes of several chromosomes, SVs among the records, with imputation's errors and many traits.
 
     python -m benchmarks.panel_cohort PARTS OUT [--training 100000] [--test 10000] [--records 1000000] [--traits 100]
+        [--shares 0.002 0.01 0.03 0.1 0.3] [--heritabilities 0.1]
 
 PARTS holds the donors' haplotypes of the public 1000 Genomes panel, one file a chromosome (``panel_parts``). A person is a
 mosaic of them, as in ``prior_study.cohort``: five groups, two of them admixed. OUT gets ``store``, the dosages as a fit reads
@@ -13,9 +14,9 @@ whole numbers, and the others lie together in the same people. And the panel its
 allele there is a random one with a probability that gives the class's r2 of ``simulate``. ``quality`` is each record's
 r2 between dosage and genotype in the first people.
 
-``quantitative`` is a measured trait, ``trait000`` and on are yes/no traits with shares of cases SHARES and numbers of causal
-records CAUSAL in turn. Causal records are drawn as in ``simulate``, SVs more often and with larger effects. Everything is a
-function of the sizes and the seed.
+``quantitative`` is a measured trait, ``trait000`` and on are yes/no traits: the shares of cases take turns fastest, then the numbers
+of causal records CAUSAL, then the heritabilities, of which the measured trait has the first. Causal records
+are drawn as in ``simulate``, SVs more often and with larger effects. Everything is a function of the arguments.
 """
 from __future__ import annotations
 
@@ -35,10 +36,10 @@ from benchmarks.prior_study.cohort import EFFECTIVE_POPULATION_SIZE, GROUPS, SUP
 from benchmarks.prior_study.traits import study_table
 
 HERITABILITY = 0.1
-"""Of the measured trait and of each disease's liability, for about an eighth of the genome."""
+"""Of the measured trait and of each disease's liability unless others are asked for, for about an eighth of the genome."""
 MEASURED_CAUSAL = 5_000
 SHARES = (0.002, 0.01, 0.03, 0.1, 0.3)
-"""Of cases, in turn over the yes/no traits."""
+"""Of cases, unless others are asked for."""
 CAUSAL = (300, 3_000, 30_000)
 UNSURE_CENTIMORGANS = 0.03
 """The mean length of the stretch in which imputation doesn't know where a haplotype changes its donor."""
@@ -247,7 +248,7 @@ def store_table(records: dict[str, np.ndarray], sums: np.ndarray, squares: np.nd
     )
 
 
-def build(parts: list[Path], out: Path, training: int, test: int, wanted: int, diseases: int, seed: int) -> dict:
+def build(parts: list[Path], out: Path, training: int, test: int, wanted: int, diseases: int, shares: list[float], heritabilities: list[float], seed: int) -> dict:
     from sv_pgs.dosage_store import code_sums, write_dosage_store
 
     begun, people = time.time(), training + test
@@ -269,7 +270,8 @@ def build(parts: list[Path], out: Path, training: int, test: int, wanted: int, d
     kind, exon, frequency = np.concatenate(kinds), np.concatenate(exons), np.concatenate(frequencies)
     simulate.CAUSAL_WEIGHT, simulate.EFFECT_SCALE = SV_WEIGHT, SV_SCALE
     names = ["quantitative", *(f"trait{index:03d}" for index in range(diseases))]
-    causal = [MEASURED_CAUSAL, *(CAUSAL[index // len(SHARES) % len(CAUSAL)] for index in range(diseases))]
+    causal = [MEASURED_CAUSAL, *(CAUSAL[index // len(shares) % len(CAUSAL)] for index in range(diseases))]
+    heritable = [heritabilities[0], *(heritabilities[index // (len(shares) * len(CAUSAL)) % len(heritabilities)] for index in range(diseases))]
     causal = [max(1, round(number * wanted / 1_000_000)) for number in causal]
     entries, owners, effects = [], [], []
     for index, number in enumerate(causal):
@@ -317,19 +319,19 @@ def build(parts: list[Path], out: Path, training: int, test: int, wanted: int, d
     components = simulate.principal_components(np.concatenate(panel), simulate.PRINCIPAL_COMPONENTS, rng)
     traits, facts = {}, []
     for index, name in enumerate(names):
-        values = np.sqrt(HERITABILITY) / genetic[:, index].std() * (genetic[:, index] - genetic[:, index].mean())
-        liability = simulate.liability(values, age, sex, HERITABILITY, np.random.default_rng([seed, 5, index]))
-        share = None if index == 0 else SHARES[(index - 1) % len(SHARES)]
+        values = np.sqrt(heritable[index]) / genetic[:, index].std() * (genetic[:, index] - genetic[:, index].mean())
+        liability = simulate.liability(values, age, sex, heritable[index], np.random.default_rng([seed, 5, index]))
+        share = None if index == 0 else shares[(index - 1) % len(shares)]
         traits[name] = liability if share is None else simulate.with_cases(liability, share)
         traits["genetic" if index == 0 else f"genetic_{name}"] = values if index == 0 else values.astype(np.float32)
-        facts.append({"name": name, "causal": causal[index], "cases": None if share is None else int(traits[name][:training].sum()),
+        facts.append({"name": name, "causal": causal[index], "heritability": heritable[index], "cases": None if share is None else int(traits[name][:training].sum()),
                       "sv_share_of_genetic_variance": round(float(np.cov(structural[:, index], genetic[:, index])[0, 1] / genetic[:, index].var()), 4)})
     np.savez(folder / "records.npz", class_names=np.array(CLASSES), effect=effect, **records)
     np.savez(folder / "people.npz", covariates=np.column_stack([age, sex, components]), covariate_names=np.array(["age", "sex", *[f"pc{k + 1}" for k in range(simulate.PRINCIPAL_COMPONENTS)]]),
              training=np.arange(people) < training, group=table["group"])
     np.savez_compressed(folder / "traits.npz", **traits)
     summary = {
-        "training": training, "test": test, "records": wanted, "heritability": HERITABILITY, "causal": causal[0], "seed": seed, "chromosomes": [part.stem for part in parts],
+        "training": training, "test": test, "records": wanted, "heritability": heritable[0], "causal": causal[0], "seed": seed, "chromosomes": [part.stem for part in parts],
         "classes": dict(zip(CLASSES, np.bincount(kind, minlength=len(CLASSES)).tolist())), "share_of_dosages_between_whole_numbers": round(1 - float(whole[[0, 127, 254]].sum() / whole.sum()), 5),
         "minor_below_1_percent": int((np.minimum(frequency, 1 - frequency) < 0.01).sum()),
         "quality_by_class": {name: round(float(quality[kind == index].mean()), 3) for index, name in enumerate(CLASSES) if (kind == index).any()}, "traits": facts,
@@ -357,10 +359,12 @@ def main() -> None:
     parser.add_argument("--test", type=int, default=10_000)
     parser.add_argument("--records", type=int, default=1_000_000)
     parser.add_argument("--traits", type=int, default=100)
+    parser.add_argument("--shares", type=float, nargs="+", default=SHARES)
+    parser.add_argument("--heritabilities", type=float, nargs="+", default=[HERITABILITY])
     parser.add_argument("--seed", type=int, default=20261217)
     given = parser.parse_args()
     parts = sorted(given.parts.glob("chr[0-9]*[0-9].npz"), key=lambda path: int(path.stem.removeprefix("chr")))
-    build(parts, given.out, given.training, given.test, given.records, given.traits, given.seed)
+    build(parts, given.out, given.training, given.test, given.records, given.traits, given.shares, given.heritabilities, given.seed)
 
 
 if __name__ == "__main__":
