@@ -23,8 +23,8 @@
 // the nodes, for all records side by side, gives each law near its z (``law_at``); a step then costs ten operations, and a walk only where z
 // moved far, which the stretch's warp then shares.
 //
-// One block of 256 threads a disease and block of records. Bytes a round: 2 WIDTH^2 read, less what steps below ``least`` skip: at 1,024 records the correlation is
-// 2 MB and stays in the card's cache. Operations: 25 NODES WIDTH for a walk, 2 WIDTH^2 a round.
+// One block of 256 threads a disease and block of records. Bytes a round: 2 WIDTH^2 read, each row a place ahead of its step, since waiting for it takes as long
+// as the step: at 1,024 records the correlation is 2 MB and stays in the card's cache. Operations: 25 NODES WIDTH for a walk, 2 WIDTH^2 a round.
 //
 // Constants from the caller: WIDTH (a multiple of 256: the most records of a block), STRETCHES (at most 8), NODES.
 // Shapes: products, steps [disease][record of the group]; correlation [block of the group][WIDTH][WIDTH], in UNIT; starts [block of the group + 1]: their first
@@ -131,7 +131,21 @@ extern "C" __global__ void chain(
         }
         if (thread < STRETCHES) most_of[thread] = 0.0f;
         __syncthreads();
+        float coming[STRETCHES][OWN];  // the next place's rows, on their way from the card's memory while this place steps
+        #pragma unroll
+        for (int stretch = 0; stretch < STRETCHES; ++stretch)
+            #pragma unroll
+            for (int own = 0; own < OWN; ++own) coming[stretch][own] = (float)own_correlation[(long long)turn[stretch * PLACES] * WIDTH + own * 256 + thread];
         for (int place = 0; place < PLACES; ++place) {
+            float row[STRETCHES][OWN];
+            const int next = min(place + 1, PLACES - 1);
+            #pragma unroll
+            for (int stretch = 0; stretch < STRETCHES; ++stretch)
+                #pragma unroll
+                for (int own = 0; own < OWN; ++own) {
+                    row[stretch][own] = coming[stretch][own];
+                    coming[stretch][own] = (float)own_correlation[(long long)turn[stretch * PLACES + next] * WIDTH + own * 256 + thread];
+                }
             if (warp < STRETCHES) {
                 const int record = turn[warp * PLACES + place];
                 float step = 0.0f;
@@ -162,11 +176,9 @@ extern "C" __global__ void chain(
             #pragma unroll
             for (int stretch = 0; stretch < STRETCHES; ++stretch) {
                 const float step = step_of[stretch];
-                if (fabsf(step) > least) {
-                    const short* const row = own_correlation + (long long)turn[stretch * PLACES + place] * WIDTH + thread;
-                    #pragma unroll
-                    for (int own = 0; own < OWN; ++own) moved[own] = fmaf((float)row[own * 256], step * UNIT, moved[own]);
-                }
+                if (!(fabsf(step) > least)) continue;
+                #pragma unroll
+                for (int own = 0; own < OWN; ++own) moved[own] = fmaf(row[stretch][own], step * UNIT, moved[own]);
             }
             #pragma unroll
             for (int own = 0; own < OWN; ++own) t[own * 256 + thread] -= moved[own];
