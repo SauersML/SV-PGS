@@ -28,7 +28,7 @@ def test_a_trait_gets_its_line_in_the_studies(haplotypes, tmp_path, cases):  # n
     assert line["converged"] in ("yes", "no") and 0 <= line["r2"] <= 1
     if cases:
         with np.load(tmp_path / "kept.npz") as kept:
-            assert kept["trait0_shares"].size > 1, "this fit has one prior, so it doesn't test the average over several"
+            assert kept["trait0_log_density"].shape[1] == kept["trait0_nodes"].size and kept["trait0_log_scale"].size == kept["trait0_store_rows"].size
         assert np.isfinite(float(line["best_other"]))
 
 

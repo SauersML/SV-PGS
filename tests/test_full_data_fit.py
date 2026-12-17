@@ -53,10 +53,10 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
 
     parts = [fit.member_mean[:, 0], fit.hyperparameters[0].coefficients, np.atleast_1d(fit.hyperparameters[0].log_smoothing),
              np.array([float(fit.noise_variance[0])])]
-    parts += [*fit.member_components[0], fit.component_weights[0].ravel(), fit.member_places[0], fit.covariate_coefficients[:, 0], fit.posteriors[0].draws]
+    parts += [fit.covariate_coefficients[:, 0], fit.posteriors[0].variance, fit.posteriors[0].draws]
     np.testing.assert_array_equal(certificate.state_digest[0], state_digest(parts))
     assert not np.array_equal(certificate.state_digest[0], state_digest([fit.member_mean[:, 0] * 2.0, *parts[1:]]))
-    scoring = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
+    scoring = scoring_models(fit, problem.statistics, [TraitType.QUANTITATIVE], seed=12)
     # The draws are held once: what is scored are the states that the chains left.
     draws = fit.posteriors[0].draws
     assert draws.shape == (problem.prior.variant_count, DRAWS) and draws.dtype == np.float32 and np.shares_memory(scoring[0].posterior_draws.effects, draws)
@@ -73,7 +73,7 @@ def test_a_measured_traits_noise_and_mean_are_those_of_its_draws(tmp_path: Path)
     draws scatter about the mean that is scored."""
     problem = trait_problem(tmp_path, 7)
     fit = problem.fit()
-    assert fit.certificate.sampled[0]
+    assert fit.certificate.sampled[0] and 0.0 < fit.certificate.chains_error[0] < 0.1
     posterior, basis = fit.posteriors[0], np.linalg.qr(problem.covariates[:TRAINING])[0]
     project = lambda values: values - basis @ (basis.T @ values)
     columns, targets = project(problem.standardized()[:TRAINING]), project(problem.targets[:TRAINING, None])
@@ -303,7 +303,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     assert all("its empirical Bayes ended" in reason for reason in certificate.refusals)
     assert certificate.noise_gain[0] <= 0.5 / DRAWS
     assert fit.member_mean.shape == (member_count, 1)
-    scoring = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
+    scoring = scoring_models(fit, problem.statistics, [TraitType.QUANTITATIVE], seed=12)
     scores = score_genetic(problem.store, ScoringPlan.from_models(scoring), cpu_budget())
     np.testing.assert_allclose(scores.means[:TRAINING, 0], problem.standardized()[:TRAINING] @ fit.member_mean[:, 0], rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[TRAINING:, 0], problem.genetic[TRAINING:])[0, 1] > 0.5
@@ -805,9 +805,9 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
     mixture = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts))
     assert orders == list(range(1, MODE_ORDERS + 1)) and solving == [[0, 1]] * MODE_ORDERS
     for model in range(2):
-        count, weights = int(mixture.counts[model]), mixture.weights[model]
+        count, weights, place = int(mixture.counts[model]), mixture.averages[model].weights, mixture.averages[model].place
         np.testing.assert_allclose(weights.sum(axis=0), 1.0, rtol=1e-12)
-        assert np.all(weights >= 0.0) and weights.shape[0] == count and mixture.places[model].max() == weights.shape[1] - 1
+        assert np.all(weights >= 0.0) and weights.shape[0] == count and place.max() == weights.shape[1] - 1
         assert np.all(np.isfinite(mixture.mean[:, model]))
 
 
@@ -932,7 +932,7 @@ def test_the_mode_mixture_holds_each_mode_once(monkeypatch: pytest.MonkeyPatch) 
     assert weighed == [[(0.0, 0.0), (2.1, 3.0), (9.0, 0.0)], [(0.0, 0.0), (9.0, 0.0)]]
     assert mixture.counts.tolist() == [3, 2] and mixture.unresolved.tolist() == [1, 1]
     # Each model's laws are its own solutions', in their order, and the better of two that repeat each other is the one there.
-    for (shift, omega), modes in zip(mixture.components, ([0.0, 2.1, 9.0], [0.0, 9.0]), strict=True):
+    for (shift, omega), modes in zip([average.laws for average in mixture.averages], ([0.0, 2.1, 9.0], [0.0, 9.0]), strict=True):
         assert shift.tolist() == [[mode] for mode in np.float32(modes)] and omega.tolist() == [[1.0]] * len(modes)
 
 
@@ -953,8 +953,8 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
         alone = mixture([column])
         count = int(alone.counts[0])
         assert together.counts[column] == count
-        np.testing.assert_allclose(together.weights[column], alone.weights[0], rtol=1e-6, atol=1e-9)
-        np.testing.assert_array_equal(together.places[column], alone.places[0])
+        np.testing.assert_allclose(together.averages[column].weights, alone.averages[0].weights, rtol=1e-6, atol=1e-9)
+        np.testing.assert_array_equal(together.averages[column].place, alone.averages[0].place)
         np.testing.assert_allclose(together.mean[:, column], alone.mean[:, 0], rtol=1e-6, atol=1e-9)
         assert together.unresolved[column] == alone.unresolved[0]
 

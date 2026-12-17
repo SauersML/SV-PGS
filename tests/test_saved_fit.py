@@ -12,6 +12,7 @@ from sv_pgs.saved_fit import ModelFit
 from sv_pgs.saved_values import read, write
 from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
+from tests.oracles import draws_of
 from tests.test_draw_laws import _law
 from tests.test_fit_model import _certificate
 
@@ -19,7 +20,7 @@ from tests.test_fit_model import _certificate
 def _fit(seed):
     rng = np.random.default_rng(seed)
     scoring = ScoringModel(
-        np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), _law(rng, rows=3, draws=8),
+        np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), draws_of(_law(rng, rows=3, draws=8)),
         np.zeros(1), TraitType.BINARY, 0.3, 0.7, np.zeros((1, 8)), np.zeros((1, 1)),
     )
     return ModelFit(
@@ -50,7 +51,7 @@ def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path):
     _equal(fit, loaded)
     # Held in its file, not in memory, and nobody can write there.
     law = loaded.scoring.posterior_draws
-    assert not any(array.flags.owndata or array.flags.writeable for array in (law.shift, law.omega, loaded.scoring.coefficients))
+    assert not any(array.flags.owndata or array.flags.writeable for array in (law.effects, law.mean, loaded.scoring.coefficients))
 
 
 def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):

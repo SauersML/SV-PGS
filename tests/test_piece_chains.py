@@ -135,7 +135,7 @@ def test_the_overall_size_is_drawn_with_the_effects() -> None:
         if turn == 100:
             chains.restart()
         read(chains, problem, noise)
-        rescaled(chains, problem["residuals"][0], noise, noise, prior, random)
+        rescaled(chains, problem["residuals"][:1], float(np.sum(np.square(problem["residuals"][0]))), noise, noise, prior, random)
         if turn >= 100:
             sizes.append(chains.sizes.copy())
     places = np.linspace(-6.0, 8.0, 57)
@@ -173,7 +173,7 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
     chains, target, taken = 4_000, np.array([0.6, 0.8]), []
     # The effects explain the whole trait, so the best factor is 1.
     moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.zeros(chains)), sizes=np.zeros(chains), resize=lambda factors, _targets: taken.append(factors))
-    rescaled(moving, target, np.full(chains, 1e-24), np.ones(chains), lambda _place: 0.0, np.random.default_rng(3))
+    rescaled(moving, [target], float(target @ target), np.full(chains, 1e-24), np.ones(chains), lambda _place: 0.0, np.random.default_rng(3))
     # Uniform over slices of half width sqrt(2 E) deviations, E exponential: a variance of two thirds.
     moves = (taken[0] - 1.0) / 1e-12
     assert abs(moves.mean()) < 0.06 and abs(np.mean(np.square(moves)) - 2.0 / 3.0) < 0.06

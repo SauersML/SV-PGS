@@ -641,7 +641,7 @@ def _fit_group(
             """The model from ``fit`` on ``prior``'s lattice, its modes searched there, with what its lattice check left ``unresolved``."""
             searched = fit.search([0])
             started = time.perf_counter()
-            scoring, = scoring_models(searched, prior, statistics, [trait_type], draw_count, seed=_seed(seed, 2), records=own.places, folder=work_dir)
+            scoring, = scoring_models(searched, statistics, [trait_type], seed=_seed(seed, 2), records=own.places, folder=work_dir)
             digest = prior_schema_digest(
                 nodes=prior.log_variance_grid, floor=np.array([prior.kernel_floor]), top=np.array([prior.kernel_top]),
                 class_index=own.class_index, offsets=measure, rows=own.rows, annotations=own.annotated,

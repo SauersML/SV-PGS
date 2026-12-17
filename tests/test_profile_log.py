@@ -213,22 +213,6 @@ def test_the_search_for_other_solutions_is_the_solves_between_the_loops() -> Non
         assert [found[name] for name in parts] == expected
 
 
-def test_a_solution_counts_by_the_share_of_its_prior(tmp_path: Path) -> None:
-    # A quarter on the fitted prior, whose own solution has .2 at both of its places and the other one .8; three quarters on a prior with one.
-    law = {"weights": np.array([[0.2, 0.2, 0.0], [0.8, 0.8, 0.0], [0.0, 0.0, 1.0]]), "place": np.array([[0, 1], [2, 2]]), "shares": np.array([0.25, 0.75])}
-    terms = {"mixture_components": np.array([3]), "remaining_gain": np.array([0.5])}
-    np.savez(tmp_path / "arrays.npz", **{f"certificate/{name}": values for name, values in terms.items()}, **{f"scoring/0/draw_law/{name}": values for name, values in law.items()})
-    (tmp_path / "model.json").write_text(json.dumps({"model_names": ["trait"], "refusals": [], "acceptance": {"accepted": True, "issues": []}}))
-    assert profile_log.verdict(tmp_path) == {"converged": "yes", "open_gain": "0.5", "best_other": f"{np.log(0.75 / 0.05):.3g}"}
-
-
-def test_a_sampled_posterior_has_no_other_solution(tmp_path: Path) -> None:
-    terms = {"mixture_components": np.array([1]), "remaining_gain": np.array([0.5])}
-    np.savez(tmp_path / "arrays.npz", **{f"certificate/{name}": values for name, values in terms.items()}, **{"scoring/0/draw_law/effects": np.zeros((3, 4), dtype=np.float32)})
-    (tmp_path / "model.json").write_text(json.dumps({"model_names": ["trait"], "refusals": [], "acceptance": {"accepted": True, "issues": []}}))
-    assert profile_log.verdict(tmp_path) == {"converged": "yes", "open_gain": "0.5", "best_other": ""}
-
-
 @pytest.mark.parametrize("names", [["trait"], ["other", "trait"]])
 def test_a_saved_model_says_whether_it_converged_and_what_it_left_open(tmp_path: Path, capsys: pytest.CaptureFixture[str], names: list[str]) -> None:
     from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
@@ -236,13 +220,8 @@ def test_a_saved_model_says_whether_it_converged_and_what_it_left_open(tmp_path:
     model, zeros = len(names) - 1, np.zeros(len(names))
     terms = {name: zeros for name in (*FINITE_TERMS, *ENDING_TERMS, "budget_unresolved", "restored_best", "unresolved")}
     terms |= {"remaining_gain": np.arange(len(names)) + 0.00123, "outer_criterion_met": np.arange(len(names)) == model}
-    terms["mixture_components"] = np.array([1, 2])[-len(names):]
-    # Over its two records, one at each place, the trait's other solution is e times as likely as its own; the other trait has none, so its mixture
-    # ends in a zero.
-    own = 1.0 / (1.0 + np.e) + np.array([-0.1, 0.1])
-    weights = {f"scoring/{index}/draw_law/weights": np.array([own, 1.0 - own]) if index == model else np.array([[1.0, 1.0], [0.0, 0.0]]) for index in range(len(names))}
-    weights |= {f"scoring/{index}/draw_law/place": np.arange(2) for index in range(len(names))}
-    np.savez(tmp_path / "arrays.npz", **{f"certificate/{name}": values for name, values in terms.items()}, **weights)
+    terms["best_other"] = np.array([np.nan, 1.0])[-len(names):]
+    np.savez(tmp_path / "arrays.npz", **{f"certificate/{name}": values for name, values in terms.items()})
     # Of two traits, the other one failed: the folder's own verdict is on both.
     (tmp_path / "model.json").write_text(json.dumps({"model_names": names, "refusals": [], "acceptance": {"accepted": len(names) == 1, "issues": []}}))
     assert profile_log.verdict(tmp_path, model) == {"converged": "yes", "open_gain": f"{model + 0.00123:.3g}", "best_other": "1"}

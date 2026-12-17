@@ -11,8 +11,8 @@ The draws are those of ``correctness.py`` with strong LD, an effect in every rec
 ``near_start``  begun at one narrow bell with the variance that an exact normal model learns from the same people
 
 ``evidence`` is what the package compares two ends of a search by: ``bound``, its bound on the log evidence, less the penalty on the prior's
-shape. ``linked`` is what the bound leaves out because it treats linked records as independent (``linked_part``): for normal effects their sum is the
-exact evidence. ``python -m benchmarks.summarize wrong_priors`` makes ``cures.tsv``: the share of the lost r2 that each method wins back."""
+shape. ``apart`` is how far the fit's score lies from the exact posterior's under the prior it learned (``--sampled``), over that score's standard deviation.
+``python -m benchmarks.summarize wrong_priors`` makes ``cures.tsv``: the share of the lost r2 that each method wins back."""
 from __future__ import annotations
 
 import argparse
@@ -27,7 +27,6 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -43,57 +42,19 @@ ORDINARY = (0, 2, 3, 5, 6, 7, 8, 9, 10, 11)
 ARMS = {"own": "full", "true_prior": "oracle", "near_start": "full_near_start"}
 BASE, BEST = "main", "main, true_prior"
 """The methods between whose r2 a cure is placed."""
-MEASURES = ("bound", "evidence", "linked", "linked_most", "solutions", "unfactored", "variance_most", "exact", "sampled", "sampled_error", "r2_factored", "r2_linked",
-            "apart", "apart_factored", "apart_linked", "apart_chains", "learned_variance", "people_genetic", "widest", "people_variance")
+MEASURES = ("bound", "evidence", "exact", "sampled", "sampled_error", "apart", "apart_chains", "learned_variance", "people_genetic", "widest", "people_variance")
 SECONDS = 900
-EACH = ("weight", "above_first", "variance_most", "least_eigenvalue", "linked")
-"""``solutions.tsv``: a fit's solutions one by one; ``above_first`` is a solution's bound less the first one's."""
 RARE = 0.01
 
 
-def widest(law) -> float:
+def widest(law: dict[str, np.ndarray]) -> float:
     """The share of the learned prior's total that its widest components carry, those that hold at most ``RARE`` of the records."""
-    variance, kinds = np.exp(np.asarray(law.log_variance_grid, dtype=np.float64)), np.asarray(law.class_index)
-    order, rare, whole = np.argsort(-variance), 0.0, 0.0
-    for component, share in enumerate(getattr(law, "weights", (1.0,))):  # a sampled posterior has one prior and no solutions
-        log_scale, log_density = law.prior_of(component) if getattr(law, "prior", None) is not None else (law.log_scale, law.log_density)
-        weight = np.exp(np.atleast_2d(log_density))[:, order]
-        weight /= weight.sum(axis=1, keepdims=True)
-        worth, scale = weight * variance[order], share * np.exp(np.asarray(log_scale))
-        rare += (scale * np.where(np.cumsum(weight, axis=1) <= RARE, worth, 0.0).sum(axis=1)[kinds]).sum()
-        whole += (scale * worth.sum(axis=1)[kinds]).sum()
-    return float(rare / whole)
-
-
-def linked_part(draw: correctness.Draw, scoring) -> tuple[dict, np.ndarray]:
-    """-1/2 log|I + V^1/2 C V^1/2| in nats: V the effects' posterior variances, C the genotypes' products over the noise with 0 on the diagonal, the
-    covariates taken out. A fit's solutions are weighed by their bounds and ``bound`` is the first one's, so the part is log sum (w / w_first) exp(part);
-    ``linked_most`` is the largest summand's log. None where a matrix isn't positive definite, which can happen where an effect's posterior variance is
-    above the noise over its genotype's square (``variance_most`` > 1; never for a normal prior), and for a law with several priors, which has no one
-    bound. Also the effects' posterior means in each solution."""
-    law = scoring.posterior_draws
-    if getattr(law, "prior", None) is not None or not hasattr(law, "weights"):
-        return {}, np.zeros((0, 0))
-    genotypes = correctness.beyond_covariates(draw, draw.dosage[np.asarray(scoring.store_rows), : correctness.TRAINED])
-    genotypes /= np.linalg.norm(genotypes, axis=1, keepdims=True)
-    products, count, each, means = genotypes @ genotypes.T, len(genotypes), [], []
-    for component in np.flatnonzero(law.weights):
-        alone = replace(law, shift=law.shift[[component]], omega=law.omega[[component]], weights=np.ones(1))
-        square = alone.marginal_summary(0, count, np.zeros(count))[0]
-        means.append((2.0 * square - alone.marginal_summary(0, count, np.sqrt(square))[0]) / (2.0 * np.sqrt(square)))
-        known = np.sqrt(np.maximum(square - means[-1] ** 2, 0.0) * law.omega[component])
-        whole = known[:, None] * products * known
-        np.fill_diagonal(whole, 1.0)
-        spectrum = np.linalg.eigvalsh(whole)
-        each.append({
-            "weight": float(law.weights[component]), "above_first": float(np.log(law.weights[component] / law.weights[0])), "variance_most": float(np.square(known).max()),
-            "least_eigenvalue": float(spectrum[0]), "linked": -0.5 * float(np.log(spectrum).sum()) if spectrum[0] > 0.0 else None,
-        })
-    summands = [solution["above_first"] + solution["linked"] for solution in each if solution["linked"] is not None]
-    return {
-        "linked": float(np.logaddexp.reduce(summands)) if len(summands) == len(each) else None, "linked_most": max(summands, default=None), "solutions": len(each),
-        "unfactored": sum(solution["weight"] for solution in each if solution["linked"] is None), "variance_most": max(solution["variance_most"] for solution in each), "each": each,
-    }, np.array(means)
+    variance, weight, scale = np.exp(law["nodes"]), np.exp(law["log_density"]), np.exp(law["log_scale"])
+    order = np.argsort(-variance)
+    weight = weight[:, order] / weight.sum(axis=1, keepdims=True)
+    worth = weight * variance[order]
+    rare, whole = np.where(np.cumsum(weight, axis=1) <= RARE, worth, 0.0).sum(axis=1), worth.sum(axis=1)
+    return float((scale * rare[law["class_index"]]).sum() / (scale * whole[law["class_index"]]).sum())
 
 
 def exact_evidence(draw: correctness.Draw, noise: float) -> float:
@@ -106,42 +67,36 @@ def exact_evidence(draw: correctness.Draw, noise: float) -> float:
     return float(-0.5 * (freedom * np.log(2.0 * np.pi * noise) + np.linalg.slogdet(precision)[1] + trait @ trait / noise - seen @ np.linalg.solve(precision, seen)))
 
 
-def sampled(draw: correctness.Draw, scoring, noise: float, sweeps: int) -> tuple[float, float, np.ndarray]:
-    """Of the prior a fit ended with, at this noise, by chains and not by the fit: the log evidence (``gibbs.log_evidence``), with the same constant left
+def sampled(draw: correctness.Draw, scoring, law: dict[str, np.ndarray], noise: float, sweeps: int) -> tuple[float, float, np.ndarray]:
+    """Of the prior ``law`` that a fit ended with, at this noise, by chains and not by the fit: the log evidence (``gibbs.log_evidence``), with the same constant left
     out as in ``exact_evidence``, its Monte Carlo error, and each chain's posterior mean of the effects."""
     from benchmarks import gibbs
     from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
-    law = scoring.posterior_draws
     genotypes, trait = (correctness.beyond_covariates(draw, values[..., : correctness.TRAINED]) for values in (draw.dosage[np.asarray(scoring.store_rows)], draw.trait))
     length = np.linalg.norm(genotypes, axis=1)
     genotypes /= length[:, None]
-    log_density, square = np.atleast_2d(np.asarray(law.log_density, dtype=np.float64)), np.square(length * CODES_PER_DOSAGE / np.asarray(scoring.signed_scales, dtype=np.float64))
-    variance = np.exp(np.asarray(law.log_scale)[:, None] + np.asarray(law.log_variance_grid)) * square[:, None]
-    problem = (genotypes @ genotypes.T, genotypes @ trait, noise, log_density - np.logaddexp.reduce(log_density, axis=1, keepdims=True), np.asarray(law.class_index), variance, sweeps, draw.seed)
+    log_density, square = law["log_density"], np.square(length * CODES_PER_DOSAGE / np.asarray(scoring.signed_scales, dtype=np.float64))
+    variance = np.exp(law["log_scale"][:, None] + law["nodes"]) * square[:, None]
+    problem = (genotypes @ genotypes.T, genotypes @ trait, noise, log_density - np.logaddexp.reduce(log_density, axis=1, keepdims=True), law["class_index"], variance, sweeps, draw.seed)
     above, error = gibbs.log_evidence(*problem)
     freedom = correctness.TRAINED - draw.covariates.shape[1]
     return float(above - 0.5 * (freedom * np.log(2.0 * np.pi * noise) + trait @ trait / noise)), error, gibbs.sample(*problem).mean / np.sqrt(square)
 
 
-def weighed(draw: correctness.Draw, scoring, each: list[dict], means: np.ndarray, chains: np.ndarray) -> dict[str, float]:
-    """The scores of new people with a fit's solutions weighed as the fit does, the same without those that have no ``linked`` (``factored``), and these
-    times exp(``linked``): r2 with the truth, and ``apart``, the distance from the exact posterior's score under the fit's own prior over that score's
-    standard deviation. ``apart_chains`` is the exact score's own Monte Carlo error."""
+def apart(draw: correctness.Draw, scoring, chains: np.ndarray) -> dict[str, float]:
+    """How far the fit's scores of new people lie from the exact posterior's under its own prior (``chains`` [chains, effects]), over that score's standard deviation, and that
+    score's own Monte Carlo error."""
     from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
     dosage = draw.dosage - draw.dosage[:, : correctness.TRAINED].mean(axis=1)[:, None]
     people = dosage[np.asarray(scoring.store_rows), correctness.TRAINED :] * (CODES_PER_DOSAGE / np.asarray(scoring.signed_scales, dtype=np.float64))[:, None]
-    true, exact = draw.effects @ dosage[:, correctness.TRAINED :], chains @ people
-    size, scores = exact.mean(axis=0).std(), {"": np.asarray(scoring.coefficients) @ people}
-    known = np.array([solution["linked"] is not None for solution in each])
-    if known.any():
-        above, part = (np.array([solution[name] for solution in each if solution["linked"] is not None]) for name in ("above_first", "linked"))
-        for name, weight in (("_factored", above), ("_linked", above + part)):
-            scores[name] = np.exp(weight - np.logaddexp.reduce(weight)) @ means[known] @ people
-    found = {f"apart{name}": float(np.sqrt(np.square(score - exact.mean(axis=0)).mean()) / size) for name, score in scores.items()}
-    found |= {f"r2{name}": float(np.corrcoef(true, score)[0, 1] ** 2) for name, score in scores.items() if name}
-    return found | {"apart_chains": float(np.sqrt(exact.var(axis=0, ddof=1).mean() / len(exact)) / size)}
+    exact = chains @ people
+    size = exact.mean(axis=0).std()
+    return {
+        "apart": float(np.sqrt(np.square(np.asarray(scoring.coefficients) @ people - exact.mean(axis=0)).mean()) / size),
+        "apart_chains": float(np.sqrt(exact.var(axis=0, ddof=1).mean() / len(exact)) / size),
+    }
 
 
 def one(out: Path, method: str, commit: str, arm: str, seed: int, sweeps: int) -> None:
@@ -177,17 +132,15 @@ def one(out: Path, method: str, commit: str, arm: str, seed: int, sweeps: int) -
         with patch.object(arms, "fit_arm", keeping), patch.object(correctness, "judged", with_people), patch.object(stage2_wiring, "fit_models", keeping_fit):
             found = correctness.by_the_package(draw, ARMS[arm])
         meta = kept["result"]["meta"]
-        found |= {"bound": meta["bounds"][-1], "evidence": meta["evidence"][-1], "seconds": round(meta["fit_seconds"], 2), "people_genetic": kept.get("people"), "widest": widest(kept["fitted"].scoring[0].posterior_draws)}
-        part, means = linked_part(draw, kept["fitted"].scoring[0])
-        found |= part or {"note": "; ".join(filter(None, (found["note"], "a law over several priors has no one bound: nothing linked, sampled or apart")))}
+        found |= {"bound": meta["bounds"][-1], "evidence": meta["evidence"][-1], "seconds": round(meta["fit_seconds"], 2), "people_genetic": kept.get("people"), "widest": widest(kept["result"]["prior"])}
         if arm == "true_prior":
             found["exact"] = exact_evidence(draw, float(kept["fitted"].noise_variance[0]))
     except Exception as error:  # noqa: BLE001 - whatever ends a fit is its row
         found = {"note": f"no score: {type(error).__name__}: {error}"[:200]}
     signal.alarm(0)
-    if sweeps and "each" in found:
-        found["sampled"], found["sampled_error"], chains = sampled(draw, kept["fitted"].scoring[0], float(kept["fitted"].noise_variance[0]), sweeps)
-        found |= weighed(draw, kept["fitted"].scoring[0], found["each"], means, chains)
+    if sweeps and "bound" in found:
+        found["sampled"], found["sampled_error"], chains = sampled(draw, kept["fitted"].scoring[0], kept["result"]["prior"], float(kept["fitted"].noise_variance[0]), sweeps)
+        found |= apart(draw, kept["fitted"].scoring[0], chains)
     row = {"seed": seed, "method": method if arm == "own" else f"{method}, {arm}", "commit": commit[:8], "seconds": round(time.time() - began, 2), **found}
     (out / "rows" / f"{method}.{arm}.{seed}.json").write_text(json.dumps(row))
 
@@ -220,8 +173,6 @@ def fits(out: Path, methods: dict[str, str], chosen: list[str], at_once: int, sw
     for row in rows:
         row["converged"] = {True: "yes", False: "no"}.get(row.get("converged"), "")
     (out / "fits.tsv").write_text(table_text((*FITS, *MEASURES), sorted(rows, key=lambda row: (row["method"], row["seed"]))))
-    each = [{"seed": row["seed"], "method": row["method"], "solution": place, **solution} for row in rows for place, solution in enumerate(row.get("each") or ())]
-    (out / "solutions.tsv").write_text(table_text(("seed", "method", "solution", *EACH), each))
     print(tables(out)["cures.tsv"])
 
 

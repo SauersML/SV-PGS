@@ -42,7 +42,7 @@ from scipy.stats import qmc
 
 from benchmarks import panel_people, profile_log
 from benchmarks.drivers_map import APART
-from benchmarks.prior_study.arms import accuracy, law_variance, provenance
+from benchmarks.prior_study.arms import accuracy, laws_learned, learned_with, provenance
 from benchmarks.prior_study.ceiling import conditional_terms, linked, sweep_once
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
@@ -312,12 +312,12 @@ def by_side(study: Study, trait: int, scoring: object) -> dict[str, list[float]]
     from all_of_us.effects import variant_effects
 
     count, rows = study.causal.size, scoring.store_rows
-    found = variant_effects(scoring, np.full(count, float(CODES_PER_ALLELE)), MEMORY)
+    found = variant_effects(scoring, np.full(count, float(CODES_PER_ALLELE)))
     draws = np.zeros((count, scoring.draw_count))
     draws[rows] = np.square(scoring.posterior_draws.tile(0, rows.size))
     observed = (study.codes[:, : study.training] / CODES_PER_ALLELE).var(axis=1)
     columns = {"true": np.square(study.effects[trait]) * study.spread, "seen": np.square(study.effects[trait]) * observed, "true_per_allele": np.square(study.effects[trait])}
-    for name, values in (("posterior", found.standardized_second_moment), ("prior", law_variance(scoring.posterior_draws)), ("posterior_per_allele", found.second_moment)):
+    for name, values in (("posterior", found.standardized_second_moment), ("prior", scoring.posterior_draws.prior_variance), ("posterior_per_allele", found.second_moment)):
         columns[name] = np.zeros(count)
         columns[name][rows] = values
     told, structural = {}, study.records["kind"] >= SVS
@@ -328,14 +328,13 @@ def by_side(study: Study, trait: int, scoring: object) -> dict[str, list[float]]
     return told
 
 
-def keep_posterior(path: Path, study: Study, scorings: Sequence, noises: Sequence[float]) -> None:
-    """What a later question about the effects needs: each trait's posterior law and its noise, and the truth."""
+def keep_posterior(path: Path, study: Study, scorings: Sequence, laws: Sequence[Mapping[str, np.ndarray]]) -> None:
+    """What a later question about the effects needs: each trait's posterior draws, the law and noise it learned, and the truth."""
     arrays = {name: study.records[name] for name in ("kind", "sv_length", "frequency", "quality")} | {name: getattr(study, name) for name in ("effects", "causal", "variance", "spread")}
-    for trait, (scoring, noise) in enumerate(zip(scorings, noises, strict=True)):
-        law = scoring.posterior_draws.arrays() | {name: getattr(scoring, name) for name in ("store_rows", "signed_scales", "coefficients")} | {"noise": np.array(noise)}
+    for trait, (scoring, learned) in enumerate(zip(scorings, laws, strict=True)):
+        law = dict(learned) | scoring.posterior_draws.arrays() | {name: getattr(scoring, name) for name in ("store_rows", "signed_scales", "coefficients")}
         arrays |= {f"trait{trait}_{name}": values for name, values in law.items()}
-    single = {name for name, values in arrays.items() if values.dtype == np.float64 and not name.endswith("_weights")}  # the law checks that its weights add up to 1
-    np.savez_compressed(path, **{name: values.astype(np.float32) if name in single else values for name, values in arrays.items()})
+    np.savez_compressed(path, **{name: values.astype(np.float32) if values.dtype == np.float64 else values for name, values in arrays.items()})
 
 
 def peak_gb(start: bool = False) -> float:
@@ -381,7 +380,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
         (root / "work").mkdir()
         peak_gb(start=True)
         started = time.perf_counter()
-        with DosageStore.open(root / "store") as store, logged(log, keep), contextlib.redirect_stderr(log):
+        with DosageStore.open(root / "store") as store, logged(log, keep), contextlib.redirect_stderr(log), laws_learned() as learned:
             model = fit(FitRequest(
                 store=store, store_columns=np.arange(people), covariates=study.covariates, covariate_names=names, covariate_columns=np.ones((count, len(names)), dtype=bool),
                 targets=np.where(training[:, None], study.traits, np.nan), training=np.repeat(training[:, None], count, axis=1), model_names=tuple(f"trait{trait}" for trait in range(count)),
@@ -394,7 +393,8 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
         verdicts = [profile_log.verdict(root / "model", trait) for trait in range(count)]
     terms, means = model.certificate, predicted.genetic.means
     if keep is not None:
-        keep_posterior(keep, study, model.scoring, model.noise_variance)
+        laws = [learned_with(learned, np.asarray(scoring.coefficients))[1] or {} for scoring in model.scoring]
+        keep_posterior(keep, study, model.scoring, [law | {"noise": np.array(noise)} for law, noise in zip(laws, model.noise_variance, strict=True)])
     return [{
         **judged(study, trait, means[:, trait]), **(risks(study, trait, means[:, trait], predicted.predictive_mean[:, trait]) if binary else {}),
         **verdicts[trait], "seconds": seconds, "peak_gb": peak,
