@@ -77,6 +77,19 @@ def _update(
             covariate_steps[index] += coupling[index, member] * steps[member]
 
 
+@numba.njit(nogil=True, cache=True, error_model="numpy")
+def _update_model(
+    model, means, scales, rows, signs, first, panel_first, partials, totals, grams, couplings, noise, squares, base, conditional, steps, covariate_steps,
+    mean, variance, shift, third, fourth, pieces,
+):
+    """``_update`` for one of the models, which writes its own columns alone."""
+    _update(
+        means, scales, rows, signs, first, model, panel_first, partials[model], totals[model], grams[model], couplings[model], noise[model],
+        squares[:, model], base, conditional, steps[model], covariate_steps[model], mean[:, model], variance[:, model], shift[:, model], third[:, model],
+        fourth[:, model], pieces[:, model],
+    )
+
+
 @numba.njit(parallel=True, nogil=True, cache=True, error_model="numpy")
 def _panel_step(
     codes, place, means, scales, rows, signs, applied, projected, panel_first, size, covariates, masks, residuals, partials, totals, grams, couplings,
@@ -119,13 +132,18 @@ def _panel_step(
                     for member in range(four, min(four + _FOUR, coming.shape[0])):
                         partials[model, block, member] = products[member - four]
     if coming.shape[0]:
-        panel, last = panel_first // PANEL, projected[0] + projected[1]
-        for model in range(models):
-            _update(
-                means, scales, coming, signs[projected[0] : last], projected[0], model, panel_first, partials[model], totals[model], grams[panel, model],
-                couplings[panel, model], noise[model], squares[:, model], base, conditional, steps[model], covariate_steps[model],
-                mean[:, model], variance[:, model], shift[:, model], third[:, model], fourth[:, model], pieces[:, model],
+        own, gram, coupling = signs[projected[0] : projected[0] + projected[1]], grams[panel_first // PANEL], couplings[panel_first // PANEL]
+        if models == 1:  # the workers would take longer to start than the one update
+            _update_model(
+                0, means, scales, coming, own, projected[0], panel_first, partials, totals, gram, coupling, noise, squares, base, conditional, steps,
+                covariate_steps, mean, variance, shift, third, fourth, pieces,
             )
+        else:
+            for task in numba.prange(models):
+                _update_model(
+                    np.int64(task), means, scales, coming, own, projected[0], panel_first, partials, totals, gram, coupling, noise, squares, base, conditional,
+                    steps, covariate_steps, mean, variance, shift, third, fourth, pieces,
+                )
 
 
 @numba.njit(parallel=True, nogil=True, cache=True, error_model="numpy")
