@@ -181,7 +181,8 @@ def test_penalized_gradient_and_hessian_match_finite_differences(offset_group_co
     coefficients = hyperparameters.coefficients
 
     def evaluate(point):
-        return _penalized(prior, _data_objective(prior, point, cavity, _WORKING_BYTES), hyperparameters.log_smoothing, penalty, point)
+        objective = _data_objective(prior, point, cavity, _WORKING_BYTES)
+        return _penalized(prior, objective, hyperparameters.log_smoothing, penalty, cavity, _WORKING_BYTES, point)[:3]
 
     _value, gradient, hessian = evaluate(coefficients)
     step = 1e-6
@@ -1463,7 +1464,7 @@ def test_the_outer_step_never_certifies_where_the_total_curvature_is_indefinite(
     hyperparameters = _hyperparameters(prior, 18, log_smoothing=2.0)
     penalty = _penalty_matrix(prior, hyperparameters.log_smoothing)
     objective = _data_objective(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES)
-    _value, _gradient, hessian = _penalized(prior, objective, hyperparameters.log_smoothing, penalty, hyperparameters.coefficients)
+    hessian = _penalized(prior, objective, hyperparameters.log_smoothing, penalty, cavity, _WORKING_BYTES, hyperparameters.coefficients)[2]
     mapping = prior.coefficient_map
     saddle = CurvatureCorrection(coefficient_map=mapping, matrix=mapping.T @ (2.0 * objective.hessian - np.eye(mapping.shape[0])) @ mapping)
     expected = -hessian + saddle.matrix
@@ -3296,8 +3297,14 @@ def test_a_place_is_made_exact_enough_for_the_trial_that_leaves_it(monkeypatch):
     def newton(view, weights, coefficients, *arguments):
         return _stub_newton(view, weights, coefficients, tops[weights.tobytes()] - coefficients, left(weights, coefficients))
 
+    def offset(asked):
+        """What makes E - P at the point the stubbed state's value: the steps of x are judged by it."""
+        weights, coefficients = asked.log_smoothing, asked.coefficients
+        own = _data_value(prior, coefficients, cavity, _WORKING_BYTES) - _penalty_value(prior, weights, coefficients)[0]
+        return height(weights) - left(weights, coefficients) - own
+
     def fixed_points(hyperparameters):
-        return [_stub_point(prior, cavity, precision_norm=lambda direction: 0.0, evidence_offset=0.0) for _asked in hyperparameters]
+        return [_stub_point(prior, cavity, precision_norm=lambda direction: 0.0, evidence_offset=offset(asked)) for asked in hyperparameters]
 
     first = outer_state(prior, start)
     assert first.decrement <= tolerance and first.error > 9.9 * tolerance
