@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from itertools import pairwise
@@ -44,6 +45,7 @@ MINIMUM_DONOR_COUNT = 3
 SV_LENGTH = 50
 BATCH = 1024
 CHROMOSOME = "chr22"
+FILES = ("vcf", "index", "ped", "repeats", "refseq")
 
 
 @dataclass(frozen=True)
@@ -214,38 +216,58 @@ def donor_records(files: dict[str, Path], region: tuple[int, int] | None, worker
     return annotate(records, files["repeats"], files["refseq"], CHROMOSOME), donors, founders
 
 
+def recipe_records(files: dict[str, Path], recipe: Recipe, workers: int) -> tuple[dict[str, np.ndarray], list[str], dict[str, str]]:
+    """``donor_records``, thinned to the recipe's number."""
+    records, donors, founders = donor_records(files, recipe.region, workers)
+    if recipe.records is not None and recipe.records < records["cls"].size:
+        svs, others = np.flatnonzero(records["cls"] == 3), np.flatnonzero(records["cls"] != 3)
+        kept = np.sort(np.concatenate([svs, np.random.default_rng(SEED).choice(others, size=recipe.records - svs.size, replace=False)]))
+        records = {name: values[kept] for name, values in records.items()}
+    return records, donors, founders
+
+
+def mosaics(
+    haplotypes: np.ndarray, cm: np.ndarray, donors: list[str], founders: dict[str, str], recipe: Recipe,
+) -> tuple[dict[str, np.ndarray], Iterator[tuple[int, np.ndarray, np.ndarray]]]:
+    """The people's table and, a batch at a time, its first person, the sums over each one's two haplotypes [people, records] and
+    their realized ancestry. ``haplotypes`` [2 * donors, records] holds the donors' alleles, or any other number for each of them."""
+    counts = np.array([list(founders.values()).count(superpop) for superpop, _mean, _generations in GROUPS.values()])
+    people, proportions, generations = draw_people(recipe.people, counts / counts.sum(), recipe.test_fraction, np.random.default_rng(SEED))
+    ancestry = np.repeat([SUPERPOPS.index(founders[donor]) for donor in donors], 2)
+    donor_columns = [np.flatnonzero(ancestry == index) for index in range(len(SUPERPOPS))]
+
+    def batches() -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
+        rng = np.random.default_rng(SEED + int(CHROMOSOME.removeprefix("chr")))
+        for start in range(0, recipe.people, BATCH):
+            rows = np.zeros((min(BATCH, recipe.people - start), cm.size), dtype=haplotypes.dtype)
+            realized = np.zeros((rows.shape[0], len(SUPERPOPS)), dtype=np.float32)
+            for index, row in enumerate(rows):
+                for _haplotype in range(2):
+                    begins, columns, ancestries = haplotype_path(cm, proportions[start + index], generations[start + index], donor_columns, rng)
+                    for begin, stop, column in zip(begins, np.append(begins[1:], cm.size), columns):
+                        row[begin:stop] += haplotypes[column, begin:stop]
+                    np.add.at(realized[index], ancestries, np.diff(np.append(cm[begins], cm[-1])) / 2.0)
+            yield start, rows, realized
+
+    return people, batches()
+
+
 def build(name: str, folder: Path, workers: int = 8) -> Path:
     """The cohort ``name`` in ``folder``, built unless it is there."""
     out, recipe = folder / name, COHORTS[name]
     if out.exists():
         return out
-    records, donors, founders = donor_records(fetch(folder / "public", ["vcf", "index", "ped", "repeats", "refseq"]), recipe.region, workers)
-    if recipe.records is not None and recipe.records < records["cls"].size:
-        svs, others = np.flatnonzero(records["cls"] == 3), np.flatnonzero(records["cls"] != 3)
-        kept = np.sort(np.concatenate([svs, np.random.default_rng(SEED).choice(others, size=recipe.records - svs.size, replace=False)]))
-        records = {name: values[kept] for name, values in records.items()}
+    records, donors, founders = recipe_records(fetch(folder / "public", list(FILES)), recipe, workers)
     haplotypes = np.ascontiguousarray(records.pop("haplotypes").T)
     print("records:", dict(zip(("SNV", "indel", "repeat", "SV"), np.bincount(records["cls"], minlength=4).tolist())), flush=True)
-
-    counts = np.array([list(founders.values()).count(superpop) for superpop, _mean, _generations in GROUPS.values()])
-    people, proportions, generations = draw_people(recipe.people, counts / counts.sum(), recipe.test_fraction, np.random.default_rng(SEED))
-    ancestry = np.repeat([SUPERPOPS.index(founders[donor]) for donor in donors], 2)
-    donor_columns = [np.flatnonzero(ancestry == index) for index in range(len(SUPERPOPS))]
-    cm, count = records["cm"], records["cm"].size
-    rng = np.random.default_rng(SEED + int(CHROMOSOME.removeprefix("chr")))
+    people, batches = mosaics(haplotypes, records["cm"], donors, founders, recipe)
     # In memory and written once: columns written to a memory map on a network disk are far slower than the mosaic.
-    codes = np.zeros((count, recipe.people), dtype=np.uint8)
+    codes = np.zeros((records["cm"].size, recipe.people), dtype=np.uint8)
     realized = np.zeros((recipe.people, len(SUPERPOPS)), dtype=np.float32)
-    for start in range(0, recipe.people, BATCH):
-        rows = np.zeros((min(BATCH, recipe.people - start), count), dtype=np.uint8)
-        for row, person in zip(rows, range(start, recipe.people)):
-            for _haplotype in range(2):
-                begins, columns, ancestries = haplotype_path(cm, proportions[person], generations[person], donor_columns, rng)
-                for begin, stop, column in zip(begins, np.append(begins[1:], count), columns):
-                    row[begin:stop] += haplotypes[column, begin:stop]
-                np.add.at(realized[person], ancestries, np.diff(np.append(cm[begins], cm[-1])) / 2.0)
-        codes[:, start:start + BATCH] = rows.T * np.uint8(CODES_PER_DOSAGE)
-        print(f"people {min(start + BATCH, recipe.people)}/{recipe.people}", flush=True)
+    for start, rows, ancestries in batches:
+        stop = start + rows.shape[0]
+        codes[:, start:stop], realized[start:stop] = rows.T * np.uint8(CODES_PER_DOSAGE), ancestries
+        print(f"people {stop}/{recipe.people}", flush=True)
     if (found := hashlib.sha256(codes).hexdigest()) != recipe.sha256:
         raise SystemExit(f"these are not the genotypes of the cohort {name}: their sha256 is {found}, not {recipe.sha256}")
     partial = folder / f"{name}.partial"

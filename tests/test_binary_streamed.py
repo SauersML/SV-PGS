@@ -18,7 +18,7 @@ from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.full_data_fit import _FullDataMeanField, fit_empirical_bayes, fitted_directions, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import _FullDataMeanField, fit_empirical_bayes, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
@@ -308,7 +308,6 @@ def test_a_binary_trait_s_orders_beside_each_other_give_the_mixture_they_give_on
     *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
     start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
     main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
-    main.windows = fitted_directions(gaussian.source, gaussian.covariates, statistics, 13).windows
     assert main([start])[0] is not None
     apart, beside = (_mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (start,), beside=number) for number in (1, DRAWS))
     assert_the_same_mixture(beside, apart)

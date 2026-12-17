@@ -158,15 +158,16 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
         np.testing.assert_array_equal(regressions, expected)
 
 
-def test_oracles_with_lattices_of_their_own_read_together_and_end_as_each_does_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from sv_pgs.scale_mixture_ep import extended_lattice
     from tests.test_full_data_fit import _two_trait_oracle
 
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
-    alone, together, reads = [oracle_of([0]), oracle_of([1])], [oracle_of([0]), oracle_of([1])], []
+    alone, together, sweeps = [oracle_of([0]), oracle_of([1])], [oracle_of([0]), oracle_of([1])], []
     longer, starts[1] = extended_lattice(prior, starts[1])
     alone[1].prior = together[1].prior = longer
-    monkeypatch.setattr("sv_pgs.side_by_side.one_read", lambda source, kinds: reads.append(max(len(requests) for _work, requests in kinds)) or dual_solve.one_read(source, kinds))
+    batched = full_data_fit.PanelSweeps
+    monkeypatch.setattr(full_data_fit, "PanelSweeps", lambda *arguments, **options: sweeps.append(len(options["names"])) or batched(*arguments, **options))
     source, totals = alone[0].gaussian.source, [[], []]
 
     def run(job: int, seat) -> None:
@@ -175,7 +176,7 @@ def test_oracles_with_lattices_of_their_own_read_together_and_end_as_each_does_a
             totals[job].append(together[job]._sweeps({0: starts[job]})[0])
 
     side_by_side(source, [0, 1], 2, run)
-    assert 2 in reads
+    assert sweeps == [2]
     for job in range(2):
         expected = [alone[job]._sweeps({0: starts[job]})[0] for _sweep in range(3)]
         np.testing.assert_allclose(totals[job], expected, rtol=1e-9)
