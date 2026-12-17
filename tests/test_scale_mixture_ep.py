@@ -1948,6 +1948,33 @@ def test_the_fused_host_objective_is_the_sum_of_the_components():
     np.testing.assert_allclose(_data_value(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES, np), held, rtol=1e-12)
 
 
+@pytest.mark.parametrize("annotated", [True, False])
+def test_the_search_sums_to_the_same_bits_with_any_memory(monkeypatch, annotated):
+    """The objective, the value and the lines' sums over the same records with more and less memory, their kernel rows held or not. The pieces are
+    the same ones, so every bit is."""
+    from sv_pgs import memory_broker
+
+    monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", 1 << 14)
+    prior, cavity = _problem(variant_count=600, seed=51, node_count=12)
+    if not annotated:
+        prior = engine.without_annotations(prior)
+    hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
+    directions = np.eye(prior.coefficient_size)[:, [0, -1]]
+    steps = {0: np.linspace(-1.0, 1.0, 7), 1: np.linspace(-0.5, 0.5, 5)}
+    found = []
+    for working_bytes in (1 << 14, 1 << 17, 1 << 20, 1 << 30):
+        token = engine._STEP_CACHE.set({})
+        try:
+            objective = engine._data_objective(prior, hyperparameters.coefficients, cavity, working_bytes)
+            value = engine._data_value(prior, hyperparameters.coefficients, cavity, working_bytes)
+            lines = engine._lines(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, directions, cavity, working_bytes)(steps)
+        finally:
+            engine._STEP_CACHE.reset(token)
+        found.append(np.concatenate([[objective.value, value], objective.gradient, objective.hessian.ravel(), lines[0], lines[1]]))
+    for other in found[1:]:
+        np.testing.assert_array_equal(other, found[0])
+
+
 def _reference_variant_derivatives(prior, coefficients, cavity):
     """The derivatives of ``_variant_derivatives``' docstring from the dense components, two-pass centred."""
     from sv_pgs.scale_mixture_ep import _KernelRows, class_log_density, log_scale

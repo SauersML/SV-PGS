@@ -490,6 +490,17 @@ def current_broker() -> MemoryBroker | None:
     return _CURRENT.get()
 
 
+HOST_PIECE_BYTES = 1 << 26
+DEVICE_PIECE_BYTES = 1 << 28
+"""The bytes of one piece of a sum over the records. A sum's last digits depend on where it is cut, and near a tie a search on
+its last digits: the memory that is free says how many pieces are held at once, never how large one is."""
+
+
+def piece_bytes(array_module: Any, room: int) -> int:
+    """The bytes of one piece of a sum where ``array_module`` puts its arrays: always the same, and less only where all the ``room`` is less."""
+    return min(HOST_PIECE_BYTES if array_module is np else DEVICE_PIECE_BYTES, int(room))
+
+
 def grantable(array_module: Any, nbytes: int, evicting: bool = True) -> int:
     """How much of a working set of ``nbytes``, planned for the host, may be allocated at once where ``array_module`` puts
     its arrays: all of it on the host; on the current device no more than the ledger can still grant, or than is free there
