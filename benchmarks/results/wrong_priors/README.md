@@ -1,0 +1,42 @@
+# In strong LD the fit prefers a wrong prior. What cures it?
+
+**Question.** SV-PGS learns its prior by maximizing a bound on the log evidence. The bound treats linked records as independent. Does it still have its
+highest value near the right prior? And if not, which change of the fit brings the lost accuracy back?
+
+**Compared.** Twenty data sets of [`correctness`](../correctness): 1,000 people in training and 500 to score, 600 records in 60 blocks with strong LD, an effect in
+every record, a quantitative trait of heritability .2. In ten of them, the *runaway* draws, main at 39fd5627 learned more than 1.4 times the true prior variance,
+up to 392 times. The ten *ordinary* draws are the first ten others.
+
+| `method` | |
+|---|---|
+| `main` | SV-PGS at ecf34d31, as it is |
+| `main, true_prior` | the same with the prior the effects were drawn from |
+| `main, near_start` | the same, begun at the variance that an exact normal model learns from these people |
+| `before_average`, `average`, `joint` | 48cd041b; afa72066, which averages over factors on the prior's variances, weighed by the bound; 438e008b, which adds to each weight what a joint law of each LD block gains |
+
+| Column of `fits.tsv` | |
+|---|---|
+| `bound`, `evidence` | the bound where the search ended, and the same less the penalty on the prior's shape, by which the fit compares two ends |
+| `learned_variance` | the learned prior variance, summed over the records, over the true one |
+| `people_genetic` | the genetic variance among the scored people under the posterior, over the true one |
+| `widest` | the share of the learned prior variance in its widest components, those that hold at most 1% of the records |
+
+**Answer.** Not known yet.
+
+## The rule for a cure, and what is expected
+
+Written before any fit of `average` or `joint` on these draws was seen.
+
+- **A cure** wins back at least half of the r2 that `main` loses to the true prior in the runaway draws, learns a variance within a factor of two of the true one
+  in at least eight of the ten, and loses nothing in the ordinary draws (no more than .005 in r2 on average).
+- The runaway draws were chosen because the fit failed there. So whatever passes here is confirmed on new draws, 100 to 199 of the same setting, before it counts.
+- **`average`** wins back less than a tenth. Its weights come from the same bound.
+- **`joint`** wins back a tenth to a third. Its weights are better, but it weighs only priors that the search has found, stretched by a factor, and the search finds the
+  wrong shape from both starts.
+
+## To run it again
+
+    uv run python benchmarks/wrong_priors.py OUT --methods main=ecf34d31 --arms own true_prior near_start --at-once 4
+    uv run python benchmarks/wrong_priors.py OUT --methods NAME=COMMIT --at-once 4
+
+A second start leaves out the fits that have a row.

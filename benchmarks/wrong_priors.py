@@ -1,0 +1,162 @@
+"""Twenty data sets where the fit's criterion prefers a wrong prior: the standing test for whatever is meant to cure that.
+
+    uv run python benchmarks/wrong_priors.py OUT --methods main=HEAD joint=COMMIT --at-once 4
+    uv run python benchmarks/wrong_priors.py OUT --methods main=HEAD --arms true_prior near_start --at-once 4
+
+The draws are those of ``correctness.py`` with strong LD, an effect in every record and heritability .2: in ``RUNAWAY`` the fit learned
+1.5 to 117,000 times the true prior variance, ``ORDINARY`` are the first ten others. Each package is unpacked from its commit. Its arms:
+
+``own``         the package as it is
+``true_prior``  with the prior the effects were drawn from; it learns only the noise
+``near_start``  begun at one narrow bell with the variance that an exact normal model learns from the same people
+
+``evidence`` is what the package compares two ends of a search by: ``bound``, its bound on the log evidence, less the penalty on the prior's
+shape. ``python -m benchmarks.summarize wrong_priors`` makes ``cures.tsv``: the share of the lost r2 that each method wins back."""
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import os
+import platform
+import signal
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from benchmarks import correctness  # noqa: E402
+from benchmarks.summarize import FITS, read_table, table_text  # noqa: E402
+
+SETTING = "strong_ld_1_causal_h0.2"
+RUNAWAY = (1, 4, 15, 24, 32, 44, 49, 67, 75, 76)
+ORDINARY = (0, 2, 3, 5, 6, 7, 8, 9, 10, 11)
+ARMS = {"own": "full", "true_prior": "oracle", "near_start": "full_near_start"}
+BASE, BEST = "main", "main, true_prior"
+"""The methods between whose r2 a cure is placed."""
+MEASURES = ("bound", "evidence", "learned_variance", "people_genetic", "widest", "people_variance")
+SECONDS = 900
+RARE = 0.01
+
+
+def widest(prior: dict) -> float:
+    """The share of the learned prior's total that its widest components carry, those that hold at most ``RARE`` of the records."""
+    variance = np.exp(np.asarray(prior["nodes"], dtype=np.float64))
+    order = np.argsort(-variance)
+    weight = np.exp(np.atleast_2d(prior["log_density"]))[:, order]
+    weight /= weight.sum(axis=1, keepdims=True)
+    worth, scale, kinds = weight * variance[order], np.exp(np.asarray(prior["log_scale"])), np.asarray(prior["class_index"])
+    rare = np.where(np.cumsum(weight, axis=1) <= RARE, worth, 0.0).sum(axis=1)
+    return float((scale * rare[kinds]).sum() / (scale * worth.sum(axis=1)[kinds]).sum())
+
+
+def one(out: Path, method: str, commit: str, arm: str, seed: int) -> None:
+    """One fit in this process, with the package of the working directory."""
+    sys.path.insert(0, os.getcwd())
+    from benchmarks.prior_study import arms
+
+    draw, fit_arm, judged, kept = correctness.drawn(correctness.SETTINGS[SETTING], seed), arms.fit_arm, correctness.judged, {}
+
+    def keeping(*arguments, **options) -> list[dict]:
+        found = fit_arm(*arguments, **options)
+        kept["result"] = found[0]
+        return found
+
+    def with_people(draw, mean: np.ndarray, draws: np.ndarray) -> dict:
+        scored = draw.dosage[:, correctness.TRAINED :]
+        kept["people"] = float((draws.T @ scored).var(axis=1).mean() / (draw.effects @ scored).var())
+        return judged(draw, mean, draws)
+
+    def too_long(_signal, _frame) -> None:
+        raise TimeoutError(f"no end after {SECONDS} s")
+
+    signal.signal(signal.SIGALRM, too_long)
+    signal.alarm(SECONDS)
+    began = time.time()
+    try:
+        with patch.object(arms, "fit_arm", keeping), patch.object(correctness, "judged", with_people):
+            found = correctness.by_the_package(draw, ARMS[arm])
+        meta, prior = kept["result"]["meta"], kept["result"]["prior"]
+        found |= {"bound": meta["bounds"][-1], "evidence": meta["evidence"][-1], "people_genetic": kept.get("people"), "widest": widest(prior) if prior else None}
+    except Exception as error:  # noqa: BLE001 - whatever ends a fit is its row
+        found = {"note": f"no score: {type(error).__name__}: {error}"[:200]}
+    signal.alarm(0)
+    row = {"seed": seed, "method": method if arm == "own" else f"{method}, {arm}", "commit": commit[:8], "seconds": round(time.time() - began, 2), **found}
+    (out / "rows" / f"{method}.{arm}.{seed}.json").write_text(json.dumps(row))
+
+
+def fits(out: Path, methods: dict[str, str], chosen: list[str], at_once: int) -> None:
+    """Every fit that has no row yet, and ``fits.tsv`` from all rows."""
+    (out / "rows").mkdir(parents=True, exist_ok=True)
+    repository = Path(__file__).resolve().parents[1]
+    methods = {name: subprocess.run(["git", "-C", str(repository), "rev-parse", "--verify", f"{commit}^{{commit}}"], stdout=subprocess.PIPE, check=True, text=True).stdout.strip() for name, commit in methods.items()}
+    share = max(1, len(os.sched_getaffinity(0)) // at_once)
+    threads = {name: "1" for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")} | {"NUMBA_NUM_THREADS": str(share)}
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch, ThreadPoolExecutor(at_once) as pool:
+        trees = {commit: correctness.unpacked(commit, Path(scratch) / commit[:8]) for commit in dict.fromkeys(methods.values())}
+
+        def run(part: tuple[int, tuple[str, str], str]) -> None:
+            seed, (method, commit), arm = part
+            if (out / "rows" / f"{method}.{arm}.{seed}.json").exists():
+                return
+            command = [sys.executable, os.path.abspath(__file__), str(out), "--one", method, commit, arm, str(seed)]
+            with (out / "rows" / f"{method}.{arm}.{seed}.log").open("w") as log:
+                # Kernels compiled once for each package, and not shared between two of them.
+                ended = subprocess.run(command, cwd=trees[commit], env=os.environ | threads | {"NUMBA_CACHE_DIR": str(trees[commit] / "kernels")}, stderr=log).returncode
+            print(f"{method} {arm} {seed}: {'done' if not ended else f'ended with {ended}'}", file=sys.stderr, flush=True)
+
+        list(pool.map(run, itertools.product((*RUNAWAY, *ORDINARY), methods.items(), chosen)))
+    setting = correctness.SETTINGS[SETTING]
+    same = {"scenario": SETTING, "heritability": setting.heritability, "trained": "all", "people": correctness.TRAINED, "records": correctness.RECORDS, "variants": "all", "scored": "all", "cores": share,
+            "tool": "SV-PGS", "python": platform.python_version()}
+    rows = [same | json.loads(path.read_text()) for path in sorted((out / "rows").glob("*.json"))]
+    for row in rows:
+        row["converged"] = {True: "yes", False: "no"}.get(row.get("converged"), "")
+    (out / "fits.tsv").write_text(table_text((*FITS, *MEASURES), sorted(rows, key=lambda row: (row["method"], row["seed"]))))
+    print(tables(out)["cures.tsv"])
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """``cures.tsv``: for each method and group of draws, the r2 that is missing to the true prior, the share of ``BASE``'s loss won back, and the
+    learned variance. Only draws that the method, ``BASE`` and ``BEST`` all scored."""
+    r2: dict[str, dict[int, float]] = {}
+    learned: dict[str, dict[int, float]] = {}
+    for row in read_table(folder / "fits.tsv", (*FITS, *MEASURES)):
+        if row["r2"] and row["people_variance"]:
+            r2.setdefault(row["method"], {})[int(row["seed"])] = float(row["r2"])
+            learned.setdefault(row["method"], {})[int(row["seed"])] = float(row["learned_variance"])
+    rows = []
+    for (group, draws), method in itertools.product((("runaway", RUNAWAY), ("ordinary", ORDINARY)), r2):
+        both = [seed for seed in draws if all(seed in r2.get(name, {}) for name in (method, BASE, BEST))]
+        if not both:
+            continue
+        lost, base = (sum(r2[BEST][seed] - r2[name][seed] for seed in both) for name in (method, BASE))
+        sizes = [learned[method][seed] for seed in both]
+        rows.append({"group": group, "method": method, "draws": len(both), "r2_lost": lost / len(both), "won_back": 1.0 - lost / base, "learned_median": statistics.median(sizes),
+                     "within_twofold": sum(0.5 <= size <= 2.0 for size in sizes)})
+    return {"cures.tsv": table_text(("group", "method", "draws", "r2_lost", "won_back", "learned_median", "within_twofold"), rows)}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--methods", nargs="+", default=[], metavar="METHOD=COMMIT")
+    parser.add_argument("--arms", nargs="+", choices=list(ARMS), default=["own"])
+    parser.add_argument("--at-once", type=int, default=1, help="processes, each on its share of the cores")
+    parser.add_argument("--one", nargs=4, help=argparse.SUPPRESS)
+    given = parser.parse_args()
+    if given.one:
+        method, commit, arm, seed = given.one
+        return one(given.out, method, commit, arm, int(seed))
+    fits(given.out.resolve(), dict(item.split("=") for item in given.methods), given.arms, given.at_once)
+
+
+if __name__ == "__main__":
+    main()
