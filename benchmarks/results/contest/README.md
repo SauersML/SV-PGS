@@ -39,6 +39,8 @@ to +.090), LDpred2 +.019 (-.017 to +.056), MegaPRS -.012 (-.079 to +.055). SV-PG
 - One of SV-PGS's 50 fits did not converge. The other 49 are from before this was stored, so `converged` is empty there; all of them ended.
 - SV-PGS is slow: 9 minutes in the median on 8 cores and up to 100, where LDpred2, MegaPRS and the elastic net take 5 to 45 seconds. It needs about
   5 GB, the others 0.6 to 5. The fits ran on at least three types of processor (empty where it was not stored), and times on different ones don't compare.
+- Two of SV-PGS's fits, `annotated` and `infinitesimal` with seed 0, were repeated from a fresh clone and came out .001 lower in r2. They had 24 GB; the
+  fits in the table ran eight side by side in 80 GB. Whether the memory is the cause is not known yet. Ridge regression repeated exactly.
 - Seeds 20 to 29 of `binary_5` and `binary_20` exist too. Nobody has read a score of them. They stay closed until the repair of SV-PGS's yes/no fits is
   finished, and then decide those two scenarios. Fresh traits for all ten scenarios are next (`../contest_fresh`).
 

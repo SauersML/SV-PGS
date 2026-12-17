@@ -3,13 +3,5 @@ __pycache__/
 .claude/
 *.log
 sv_pgs.egg-info/
-# All of Us results drawn for the poster (aou_results.py): aggregate, but kept out of the public repository until the
-# results are released
-docs/poster/ashg2026/figures/fig_aou_*
-docs/poster/ashg2026/figures/aou_*
-docs/poster/ashg2026/aou_numbers.json
-docs/poster/ashg2026/aou_vs_ldpred2.json
-docs/poster/ashg2026/aou_ancestry.json
-docs/poster/ashg2026/figures/imputation/*.json
-docs/poster/ashg2026/figures/imputation/*.pdf
-docs/poster/ashg2026/figures/imputation/*.png
+# An old copy may still hold biobank tables drawn for the poster, which are not public.
+docs/poster/

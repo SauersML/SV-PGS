@@ -49,8 +49,8 @@ RESTORING = ".restoring"
 COMPOSE_SOURCES = 32
 """Cloud Storage's compose: at most 32 source objects into one (cloud.google.com/storage/docs/composite-objects)."""
 COMPOSING = ".composing"
-"""Where a parallel composite upload's parts wait for their compose, under the mirror's root and outside every step's
-and the restart store's names, so a part a killed push leaves behind is never read as a file of either."""
+"""Where a parallel composite upload's parts wait for their compose, outside every step's and restart
+folder's names, so a part that a killed push leaves behind is never read as a file of either."""
 DIRECTORIES = ".directories.json"
 """Beside a mirrored step, its directories, which Cloud Storage keeps only as the prefixes of objects: an empty one is
 restored from this list."""
@@ -136,8 +136,8 @@ class GcsRemote:
         return _process_remote(f"{self._url.rstrip('/')}/{prefix}")
 
     def pool(self) -> Executor:
-        # Processes, not threads: the client's per-chunk Python work shares one interpreter lock, and a thread per CPU
-        # restored 547 GB at 140 MB/s. Spawned, not forked: a forked child would share this client's connections.
+        # Processes, not threads: the client's Python work on each chunk would share one interpreter lock. Spawned, not forked:
+        # a forked child would share this client's connections.
         return ProcessPoolExecutor(max_workers=_cpus(), mp_context=multiprocessing.get_context("spawn"))
 
     def sizes(self, prefix: str) -> dict[str, int]:
