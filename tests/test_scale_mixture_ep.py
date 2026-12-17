@@ -630,6 +630,48 @@ def _best_log_normal(prior, cavity):
     return best
 
 
+def test_the_model_in_the_masses_is_the_objective_to_second_order():
+    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
+    x, mapping = _hyperparameters(prior, 40, log_smoothing=2.0).coefficients, prior.coefficient_map
+    objective = _data_objective(prior, x, cavity, _WORKING_BYTES)
+    model = engine._MassModel.about(prior, objective, x, 0.0)
+    here, _metric = model.objective(x)
+    size = np.linalg.norm(mapping.T @ objective.hessian @ mapping)
+    assert here.value == pytest.approx(objective.value, rel=1e-13) and model.value(x) == here.value
+    np.testing.assert_allclose(mapping.T @ here.gradient, mapping.T @ objective.gradient, rtol=0.0, atol=1e-11 * size)
+    np.testing.assert_allclose(mapping.T @ here.hessian @ mapping, mapping.T @ objective.hessian @ mapping, rtol=0.0, atol=1e-11 * size)
+    direction = np.random.default_rng(3).standard_normal(x.size)
+    direction /= np.linalg.norm(direction)
+    far, near = (abs(model.value(x + step * direction) - _data_value(prior, x + step * direction, cavity, _WORKING_BYTES)) for step in (0.1, 0.05))
+    assert 6.0 < far / near < 10.0
+
+
+def test_the_model_in_the_masses_has_the_derivatives_it_gives():
+    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
+    x, mapping = _hyperparameters(prior, 40, log_smoothing=2.0).coefficients, prior.coefficient_map
+    model = engine._MassModel.about(prior, _data_objective(prior, x, cavity, _WORKING_BYTES), x, 0.5)
+    place = x + 0.3 * np.random.default_rng(4).standard_normal(x.size)
+    found, metric = model.objective(place)
+    gradient, hessian, step = mapping.T @ found.gradient, mapping.T @ found.hessian @ mapping, 1e-5
+    for column in np.eye(x.size):
+        ahead, behind = model.objective(place + step * column)[0], model.objective(place - step * column)[0]
+        assert (ahead.value - behind.value) / (2.0 * step) == pytest.approx(float(gradient @ column), abs=1e-6 * np.linalg.norm(gradient))
+        np.testing.assert_allclose(mapping.T @ (ahead.gradient - behind.gradient) / (2.0 * step), hessian @ column, rtol=0.0, atol=1e-6 * np.linalg.norm(hessian))
+    assert np.all(metric >= 0.0)
+
+
+@pytest.mark.parametrize("log_weight", (-2.0, 4.0))
+def test_a_maximization_from_the_flat_density_reads_the_records_a_few_times(monkeypatch, log_weight):
+    """By steps in the log masses it took 34 to 207 passes with curvature and more without on problems like this one."""
+    prior, cavity = _log_normal_problem(31)
+    weights, passes, read = np.full(len(prior.smoothing_blocks), log_weight), [], engine._data_objective
+    monkeypatch.setattr(engine, "_data_objective", lambda *arguments, **options: passes.append(None) or read(*arguments, **options))
+    x, objective = _maximize_coefficients(prior, weights, initial_hyperparameters(prior).coefficients, cavity, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    _value, gradient, hessian = engine._penalized(prior, objective, weights, _penalty_matrix(prior, weights), x)
+    assert np.linalg.eigvalsh(-hessian)[0] > 0.0 and 0.5 * float(gradient @ np.linalg.solve(-hessian, gradient)) <= _EVIDENCE_TOLERANCE
+    assert len(passes) <= 10
+
+
 @pytest.mark.slow
 def test_the_hyper_steps_evidence_is_at_least_the_exact_infinity_edges():
     prior, cavity = _log_normal_problem(33)
@@ -2550,7 +2592,7 @@ def test_a_closed_weight_is_promised_a_gain_where_the_evidence_of_a_quadratic_ob
     def quadratic(_prior, coefficients, *_rest):
         moved = information @ (mapping @ coefficients)
         value = float((pull - 0.5 * moved) @ (mapping @ coefficients))
-        return engine._Objective(value=value, gradient=pull - moved, hessian=-information, magnitude=abs(value), rounding=0.0)
+        return engine._Objective(value=value, gradient=pull - moved, hessian=-information, magnitude=abs(value), rounding=0.0, outer=np.zeros(0))
 
     monkeypatch.setattr(engine, "_data_objective", quadratic)
     curvature, slope = mapping.T @ information @ mapping, mapping.T @ pull
@@ -2582,7 +2624,7 @@ def test_a_direction_that_only_rounding_curves_promises_nothing(monkeypatch):
     size, count = prior.coefficient_map.shape[0], len(prior.smoothing_blocks)
     noise = np.random.default_rng(6).uniform(-1e-15, 1e-15, (size, size + 1))
     monkeypatch.setattr(engine, "_data_objective", lambda *_arguments: engine._Objective(
-        value=0.0, gradient=noise[:, 0], hessian=noise[:, 1:] + noise[:, 1:].T, magnitude=0.0, rounding=0.0,
+        value=0.0, gradient=noise[:, 0], hessian=noise[:, 1:] + noise[:, 1:].T, magnitude=0.0, rounding=0.0, outer=np.zeros(0),
     ))
     lower, upper = np.full(count, -8.0), np.full(count, 12.0)
     promised = engine._promised_places(
