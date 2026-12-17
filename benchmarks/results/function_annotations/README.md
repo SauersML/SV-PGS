@@ -37,13 +37,16 @@ tables agree.
 
 1. **The upper limit, without the engine:** the exact posterior mean by Gibbs sampling, given the true prior; given the best prior that a function of the
    annotations can make; and given a prior that knows only the shares and variances of SVs and of small variants.
-2. **The engine:** fitted with no annotations but length and frequency; with the true expected variance as an annotation; with the ten annotations; with the
-   same ten shuffled among the variants of a class, which makes them useless; and with both.
+2. **The engine:** fitted with no annotations but length and frequency; with the true expected variance as an annotation; with the three annotations that we
+   expect most from, which are the change of the gene, the conservation and the promoters; with these three taken from another variant of the same sort, which
+   makes them useless; and with both. All annotations of `sv-pgs annotate` come after the three.
 
 Quantitative traits, and yes/no traits with 200, 1,000 and 5,000 cases among 10,000 people. Training on all ancestries and on Europeans alone. Accuracy is the
 squared correlation with the true genetic value in held-out people, by ancestry, and also for the SVs' part alone.
 
-Fits in which an annotation's weight was never tried say nothing about it. They are counted apart.
+**Three searches** for the prior are run side by side on the same traits, because the package's own hardly ever tries an annotation's weight: the package as it
+is, one that tries every weight, and one in which a model of the fit's criterion decides which weights are worth trying. Fits in which an annotation's weight
+was never tried say nothing about that annotation, and fits that end without a certificate may not be the solution. Both are counted apart.
 
 ## What was expected
 

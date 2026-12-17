@@ -5,11 +5,11 @@ are in ``results/function_annotations/README.md``.
         --conserved <UCSC phastConsElements100way> --registry <ENCODE registry 4> --tables <folder for sv-pgs annotate> --out FUNCTION
     python -m benchmarks.function_prior limit --cohort <cohort/chr22> --function FUNCTION --people 10000 --heritability 0.05 --out <limit.tsv>
     python -m benchmarks.function_prior draw --cohort <cohort/chr22> --function FUNCTION --heritability 0.05 --out TRAITS
-    python -m benchmarks.function_prior fit --cohort <cohort/chr22> --function FUNCTION --columns annotations --people 10000 --traits TRAITS/<trait> ... --out FITS
+    python -m benchmarks.function_prior fit --cohort <cohort/chr22> --function FUNCTION --columns few --people 10000 --traits TRAITS/<trait> ... --out FITS
 
 ``describe`` finds the alleles of the cohort's records again and writes their annotations and the law that the effects follow.
 ``limit`` is the best score anybody can make: the exact posterior mean by Gibbs sampling, under three priors. ``draw`` writes the
-same traits for the engine, quantitative and yes/no, and ``fit`` fits them with one of five sets of annotations.
+same traits for the engine, quantitative and yes/no, and ``fit`` fits them with one set of annotations.
 """
 from __future__ import annotations
 
@@ -43,8 +43,10 @@ each element, over that of a small variant."""
 PRIORS = ("true", "annotations", "classes")
 CASES = {"quantitative": None, "cases_2": 0.02, "cases_10": 0.1, "cases_50": 0.5}
 """The share of cases of each kind of trait: 200, 1,000 and 5,000 of 10,000 people."""
-COLUMNS = ("none", "true", "annotations", "useless", "annotations and useless")
-"""What the engine is given beside the length."""
+FEW = ("gene_change", "conservation", "promoters")
+"""The annotations that we expected most from, chosen before any fit."""
+COLUMNS = {"none": ((), ()), "true": (("expected",), ()), "few": (FEW, ()), "few, useless": ((), FEW), "few and useless": (FEW, FEW), "all": (None, ()), "all, useless": ((), None)}
+"""What the engine is given beside length and frequency: annotations, and annotations of another variant. None stands for all of them."""
 
 
 def cohort_variants(root: Path, vcf: Path, ped: Path, chrom: str) -> tuple[list[Variant], int]:
@@ -277,12 +279,9 @@ def columns_for(name: str, annotations: dict[str, np.ndarray], expected: np.ndar
     result, rng, other = {"sv_length": length.astype(np.float64)}, np.random.default_rng([STUDY_SEED, 8_002]), np.arange(structural.size)
     for members in (np.flatnonzero(structural), np.flatnonzero(~structural)):
         other[members] = rng.permutation(members)
-    if name == "true":
-        result["expected"] = np.log(expected)
-    if name.startswith("annotations"):
-        result |= annotations
-    if name.endswith("useless"):
-        result |= {f"useless_{column}": values[other] for column, values in annotations.items()}
+    known = annotations | {"expected": np.log(expected)}
+    right, useless = (tuple(annotations) if chosen is None else chosen for chosen in COLUMNS[name])
+    result |= {column: known[column] for column in right} | {f"useless_{column}": known[column][other] for column in useless}
     return result, {column: LEGENDS[column.removeprefix("useless_")] for column in result if column.removeprefix("useless_") in LEGENDS}
 
 
@@ -292,7 +291,7 @@ def fit(args: argparse.Namespace) -> None:
     laws = {name.replace(", ", "_").replace(" ", "_"): name for name in LAWS}
     group = "Europeans" if args.european else "everyone"
     for folder in args.traits:
-        out = args.out / args.columns.replace(" ", "_") / f"{folder.name}-{args.people}-{group}.json"
+        out = args.out / args.columns.replace(",", "").replace(" ", "_") / f"{folder.name}-{args.people}-{group}.json"
         if out.exists():
             continue
         share, size = law(counts, structural, laws[max((name for name in laws if folder.name.startswith(f"{name}_")), key=len)])

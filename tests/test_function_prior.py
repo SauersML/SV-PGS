@@ -53,10 +53,11 @@ def test_the_annotations_best_prior_finds_a_law_that_they_can_say() -> None:
 
 def test_useless_columns_are_those_of_another_variant_of_the_same_sort() -> None:
     counts, structural = made()
-    annotations, expected = {"gene_change": np.arange(20_003) % 7, "conservation": np.arange(20_003.0)}, np.ones(20_003)
+    annotations = {"gene_change": np.arange(20_003) % 7, "conservation": np.arange(20_003.0), "promoters": np.zeros(20_003), "enhancers": np.zeros(20_003)}
+    expected = np.ones(20_003)
     sets = {name: columns_for(name, annotations, expected, structural, np.ones(20_003)) for name in COLUMNS}
-    assert {name: len(columns) for name, (columns, _legends) in sets.items()} == {"none": 1, "true": 2, "annotations": 3, "useless": 3, "annotations and useless": 5}
-    columns, legends = sets["annotations and useless"]
+    assert {name: len(columns) for name, (columns, _legends) in sets.items()} == {"none": 1, "true": 2, "few": 4, "few, useless": 4, "few and useless": 7, "all": 5, "all, useless": 5}
+    columns, legends = sets["few and useless"]
     assert set(legends) == {"gene_change", "useless_gene_change"}
     other = columns["useless_conservation"].astype(int)
     assert np.array_equal(np.sort(other), np.arange(20_003)) and np.array_equal(structural[other], structural) and np.mean(other == np.arange(20_003)) < 0.01
