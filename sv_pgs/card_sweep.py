@@ -114,6 +114,7 @@ class CardSweeps:
         ))
         outcomes = self.outcomes.get()
         if outcomes.any():
+            # Before r moves back: the move writes over the curvature of the whole step.
             kernel("chain", "shorten", **constants)((count,), (_THREADS,), (
                 self.products, *prior, *held, laws.settled, starts, stops, state.curvatures, self.lengths, self.outcomes, self.proposed, self.divergences,
                 self.objective, records, diseases, classes,
