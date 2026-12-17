@@ -3,7 +3,9 @@
 **Answer.** The first calculation couldn't. It said that a score trained in Europeans gains 1.9 times as much from structural variants (SVs, 50 bp or
 more) in admixed Africans as in Europeans. In nine simulated traits it gains 0.63 times as much (95% range 0.10 to 1.17), so that was wrong. A second
 calculation, made after this miss, was then right for five traits whose fits its author hadn't seen: a gain per share of the SVs' variance of 0.31 in
-Europeans and 0.15 in admixed Africans, where the fits gave 0.31 (standard error 0.04) and 0.14 (0.05).
+Europeans and 0.15 in admixed Africans, where the fits gave 0.31 (standard error 0.04) and 0.14 (0.05). For traits as weak as real ones a third
+version was right at a heritability of 0.008 and twice too high at 0.05. After the first miss, theory had Europeans and
+admixed Africans in the right order each time and the size within a factor of two, no better.
 
 ## What was compared
 
@@ -86,27 +88,35 @@ Compared trait by trait:
 - **`closest record` can't be told apart from `all neighbours`** on these traits.
 - The first prediction, from simulated family trees, is wrong on these five in both groups: 0.20 and 0.38 against 0.31 and 0.14.
 
-## Written down, not measured yet
+## The third prediction: traits as weak as real ones, with every record
 
-**Traits as weak as real ones, with all 72,508 records of the region:** seeds 200 to 215, trained in 10,000 Europeans or 10,000 people of all groups, heritability 0.05 and 0.008. The fits will be in
-[`sv_gain_all_records`](../sv_gain_all_records/README.md). Gain per share with the true prior, with its error over the 16 traits:
+All 72,508 records of the region, seeds 200 to 215, 10,000 people in training. The fits are in [`sv_gain_all_records`](../sv_gain_all_records/README.md). The version that counts was named before any of
+them existed: `background`, which takes the many weak effects of the other records together and the SVs one by one on top. Gain per share with the true prior, compared trait by trait:
 
-| Trained in, heritability | Europeans | East Asians | Admixed Africans | South Asians | Admixed Americans |
-|---|---|---|---|---|---|
-| Europeans, 0.05 | 0.34 (0.06) | 0.28 (0.07) | 0.20 (0.04) | 0.36 (0.06) | 0.32 (0.06) |
-| Europeans, 0.008 | 0.24 (0.07) | 0.14 (0.05) | 0.10 (0.03) | 0.18 (0.06) | 0.18 (0.05) |
-| all groups, 0.05 | 0.32 (0.06) | 0.38 (0.05) | 0.32 (0.04) | 0.37 (0.04) | 0.37 (0.05) |
-| all groups, 0.008 | 0.14 (0.05) | 0.20 (0.07) | 0.11 (0.04) | 0.11 (0.05) | 0.11 (0.04) |
+| Trained in, heritability | | Europeans | East Asians | Admixed Africans | South Asians | Admixed Americans |
+|---|---|---|---|---|---|---|
+| Europeans, 0.05 | `background` | 0.34 | 0.28 | 0.20 | 0.36 | 0.32 |
+| | the fits | 0.15 (0.06) | 0.12 (0.06) | 0.10 (0.04) | 0.17 (0.07) | 0.15 (0.07) |
+| | verdict | **wrong** | **wrong** | **wrong** | **wrong** | **wrong** |
+| all groups, 0.008 | `background` | 0.14 | 0.20 | 0.11 | 0.11 | 0.11 |
+| | the fits | 0.10 (0.05) | 0.14 (0.06) | 0.09 (0.04) | 0.08 (0.05) | 0.08 (0.04) |
+| | verdict | right | right | right | right | right |
 
-- **The version that counts here is `background`.** It takes the many weak effects of the other records together and the SVs one by one on top. The version that held above takes one causal record at a time and all others as known.
-  With every record there are about 145 causal ones in reach of each other instead of 23, so that can't be right any more. This was decided before any of these fits existed.
-- **It was written down twice.** First as a mean over 24 other traits of the same recipe (`from other traits`, 17:38), then for the 16 traits themselves with their own noise (18:02). The second is compared with the fits trait by
-  trait.
-- **Another author's prediction disagrees.** The exact posterior means in `sv_gain_all_records`, for the same effects with other noise, give about half of these gains when trained in Europeans at 0.05: 0.17 in Europeans and 0.11 in
-  admixed Africans. `background` spreads the other records' effects over all of them, where the true prior knows that few have one. So its score without SVs comes out too low, and what that score misses looks like a gain of
-  the SVs. Seen side by side, before any fit, we expect the other one to be right.
+- **At 0.05 it says about twice too much, in every group.** It spreads the other records' effects over all of them, where the true prior knows that few have one. So its score without SVs comes out too low, with an r2 of 0.40
+  against 0.43 in Europeans, and what that score misses looks like a gain of the SVs. This was named as its weak spot beforehand.
+- **At 0.008 it is right, but always on the high side:** by 0.02 to 0.06 in all five groups.
+- **With one density at 0.008** it says 0.01 and the fits gain 0.002. That counts as right and says only that there is next to nothing to gain without a better prior.
+- **What it is worth to know that few records have an effect:** 0.036 (0.008) in the r2 without SVs at 0.05, trained and scored in Europeans, and 0.012 (0.005) at 0.008, trained on all groups. That is the fits' r2 less the calculated one on the same traits.
+- **`all neighbours`, which held above, isn't a way out.** At 0.05 it is right in four groups and wrong in admixed Africans, but its r2 without SVs is 0.22 against 0.43. It takes all other causal records as known, one at a
+  time, and here about 145 of them lie within reach of each other instead of 23.
+- **Another author's calculation held at 0.05.** The exact posterior means in `sv_gain_all_records` give 0.17 in Europeans and 0.11 in admixed Africans. We had written before the fits that we expected it to be right there
+  and `background` to be wrong. At 0.008 it gives 0.19 for all people together, where the fits gain 0.09 (0.04).
 
-**Weaker signals and 16,000 people**, from the first calculation. They share its fault, so we expect them to be wrong.
+**Not measured yet:** trained in all groups at 0.05, where `background` says 0.32 to 0.38, and trained in Europeans at 0.008, where it says 0.10 to 0.24. By what is known now the first will be too high. `predicted.tsv` has both.
+
+`background` was written down twice: first as a mean over 24 other traits of the same recipe (`from other traits`, 17:38), then for these 16 traits with their own noise (18:02). The second counts.
+
+**Weaker signals and 16,000 people**, from the first calculation, also stand in `predicted.tsv`. They share its fault, so we expect them to be wrong.
 
 ## A rule for other ancestries: what it got right and wrong
 
