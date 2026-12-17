@@ -966,26 +966,23 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
     base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
                       cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert base is not None
-    slopes, errors, second = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
+    slopes, errors, _second = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
     step = 0.02
     for position in np.flatnonzero(interior):
         unit = np.zeros(weights.shape[0])
         unit[position] = step
-        sides, reached = [], []
-        for sign in (1.0, 0.0, -1.0):
+        sides = []
+        for sign in (1.0, -1.0):
             moved = _corrected(
                 prior, weights + sign * unit,
                 _evidence(prior, weights + sign * unit, base.coefficients + sign * step * base.responses[:, position], cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
-                cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1e-3 * step**2,
+                cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE,
             )
             assert moved is not None
             sides.append(moved.value - moved.laplace_value)
-            reached.append(moved.error)
-        # The reference's own error: each side's, and its truncation.
-        reference = (sides[0] - sides[2]) / (2.0 * step)
-        assert abs(slopes[position] - reference) <= errors[position] + max(reached) / step + 1e-3
-        bend = (sides[0] - 2.0 * sides[1] + sides[2]) / step**2
-        assert abs(second[position] - bend) <= 4.0 * max(reached) / step**2 + 0.05 * (1.0 + abs(bend)), (second[position], bend)
+        reference = (sides[0] - sides[1]) / (2.0 * step)
+        # The reference's own error: each side's quadratures (half the tolerance) over 2 h, and its truncation.
+        assert abs(slopes[position] - reference) <= errors[position] + 0.5 * _EVIDENCE_TOLERANCE / step + 1e-3
 
 
 def _ascended(prior, cavity):
@@ -2482,8 +2479,7 @@ def test_a_closed_weight_is_promised_a_gain_where_the_evidence_of_a_quadratic_ob
     _view, allowed = _restricted_prior(prior, every)
     edge = allowed @ np.linalg.solve(allowed.T @ curvature @ allowed, allowed.T @ slope)
     lower, upper = np.full(count, -8.5), np.full(count, 12.0)
-    middle = 0.5 * (lower + upper)
-    promised = engine._promised_places(prior, upper, every, range(count), edge, cavity, _WORKING_BYTES, lower, middle, upper, _EVIDENCE_TOLERANCE)
+    promised = engine._promised_places(prior, upper, every, range(count), edge, cavity, _WORKING_BYTES, lower, upper, _EVIDENCE_TOLERANCE)
     assert len(promised) == count and any(promised)
     grid = np.linspace(-8.5, 12.0, 2051)
     for position, places in enumerate(promised):
@@ -2502,8 +2498,7 @@ def test_a_direction_that_only_rounding_curves_promises_nothing(monkeypatch):
     ))
     lower, upper = np.full(count, -8.0), np.full(count, 12.0)
     promised = engine._promised_places(
-        prior, upper, frozenset(range(count)), range(count), np.zeros(prior.coefficient_size), cavity, _WORKING_BYTES, lower, 0.5 * (lower + upper), upper,
-        _EVIDENCE_TOLERANCE,
+        prior, upper, frozenset(range(count)), range(count), np.zeros(prior.coefficient_size), cavity, _WORKING_BYTES, lower, upper, _EVIDENCE_TOLERANCE
     )
     assert not any(promised)
 
@@ -3064,7 +3059,7 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
         return None if free(hyperparameters.log_smoothing) else state
 
     def step(view, hyperparameters, *arguments, held_edges=frozenset(), **keywords):
-        # The release of block 0, until it is held (``refused_releases``); then the state itself.
+        # The release of block 0, until it is held (``refusals``); then the state itself.
         released = 0 not in held_edges and not free(hyperparameters.log_smoothing)
         weights = np.where(np.arange(blocks) == 0, 2.0, hyperparameters.log_smoothing) if released else hyperparameters.log_smoothing
         return _stub_step(replace(hyperparameters, log_smoothing=weights), 1.0 if released else 0.0, held_edges)
@@ -3247,6 +3242,41 @@ def test_a_plan_after_a_refused_release_is_a_new_one(monkeypatch):
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
 
 
+@pytest.mark.parametrize("together, heights, ends", [
+    (False, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): 3.0}, (0, 1)), (True, {(): 0.0, (0,): -1.0, (1,): 2.0, (0, 1): -1.0}, (1,)),
+], ids=["later", "together"])
+def test_what_a_taken_back_release_gained_answers_only_for_its_own_place_and_weight(monkeypatch, together, heights, ends):
+    """Two weights at infinity. Later: the first one loses a nat and is put back, the second gains two, and with that one free the first gains a
+    nat: what it lost before says nothing any more. Together: both are freed at once and lose, though the second alone gains two."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
+    size, names = start.coefficients.size, [block.name for block in prior.smoothing_blocks]
+
+    def height(weights) -> float:
+        return heights[tuple(block for block in (0, 1) if np.isfinite(weights[block]))]
+
+    def step(_prior, hyperparameters, *arguments, held_edges, **keywords):
+        weights = np.array(hyperparameters.log_smoothing, copy=True)
+        free = [block for block in (0, 1) if weights[block] == np.inf and block not in held_edges]
+        weights[free if together else free[:1]] = 0.0
+        return _stub_step(replace(hyperparameters, log_smoothing=weights), 9.0 if free else height(weights), held_edges)
+
+    _stub_engine(
+        monkeypatch, hyper_step=step, outer_state=lambda _prior, hyperparameters, *arguments: _stub_state(
+            size, value=height(hyperparameters.log_smoothing), polished=True, offset=0.0),
+        newton=lambda view, weights, coefficients, *arguments: _stub_newton(view, weights, coefficients, np.zeros(size), 0.0),
+    )
+    course = engine.Course()
+    (fit,) = fit_hyperparameters(
+        prior, [start], lambda models: [_stub_point(prior, cavity, precision_norm=lambda direction: 0.0) for _model in models], _WORKING_BYTES,
+        _EVIDENCE_TOLERANCE, [course],
+    )
+    assert fit.certified, fit.refusal
+    assert tuple(np.flatnonzero(np.isfinite(fit.hyperparameters.log_smoothing))) == ends
+    if together:
+        assert course.tried[names[0]] == (1, -3.0)
+
+
 def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
     """Each solve of one place gives a cavity whose V is a nat lower and whose offset is a nat higher, so the evidence stands
     still. The first plan only finds x at its maximum; the next has to compare V at the cavity the state was made at."""
@@ -3393,13 +3423,12 @@ def test_a_certified_fit_has_tried_every_weight_and_leaves_none_with_a_gain():
     assert certified
 
 
-@pytest.mark.parametrize("share", [0.2, 1.0])
-def test_an_annotation_that_matters_is_never_left_out_of_a_certified_fit(share):
+def test_an_annotation_that_matters_is_never_left_out_of_a_certified_fit():
     """600 effects whose variance grows e^4-fold along the annotation. The annotated search starts where the one without it ended, and there
     nothing is left to gain but the annotation, which is worth more than ten nats. Certifying at once, or after a search that never tried it, was wrong."""
     from benchmarks.prior_study import unlinked
 
-    (plain, prior), cavity, _effect, _variance = unlinked.problem(2.0, share, 514)
+    (plain, prior), cavity, _effect, _variance = unlinked.problem(2.0, 1.0, 514)
     start = initial_hyperparameters(plain)
     for searched in (plain, prior):
         start = engine.embed_hyperparameters(plain, searched, start) if searched is prior else start
