@@ -316,11 +316,10 @@
 "units": {"held": {"stage0": {"ld/ld_adjacent.f32": ["03d47496babd"],
 "ld/ld_adjacent_square_columns.f64": ["03d47496babd"],
 "ld/ld_adjacent_square_rows.f64": ["03d47496babd"],
-"ld/ld_blocks.json": ["4c4a9b77ac9f", 343124084.0, 200541329.0],
+"ld/ld_blocks.json": ["d3ab42fda9d0", 343124084.0, 200541329.0],
 "ld/ld_covariate_cross.f64": ["b9399a87b391", 5163.14999, -327.77137],
 "ld/ld_diagonal.f64": ["ff6bf27fc8a3", 317.260155, 1.20809947],
 "ld/ld_grams.f32": ["d02af043f041", 2708598.58, -8111.58582],
-"ld/ld_lag_excess.f64": ["ff6bf27fc8a3", 1709.84157, 1.06158235],
 "ld/ld_projected_scores.f64": ["ff6bf27fc8a3", 10324.7563, -226.733426],
 "ld/ld_square_columns.f64": ["ff6bf27fc8a3", 343124084.0, -1883904.48],
 "statistics.npz:active_rows": ["b6827087a5f5"],
@@ -345,4 +344,4 @@
 "statistics.npz:tie_kept": ["f4ede58de05e"],
 "statistics.npz:tie_reduced": ["f4ede58de05e"],
 "statistics.npz:tie_signs": ["db16d51b4182", 318.0, 1.29398601]}},
-"versions": {"stage0": 1}}}
+"versions": {"stage0": 2}}}
