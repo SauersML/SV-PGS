@@ -107,14 +107,20 @@ class People:
         self.places = cupy.asarray([own.data.ptr for own in self.covariates], dtype=np.uint64)
         self.weights = weights
         self._seat(cupy, residuals, owner)
+        shape = len(weights), self.wide
+        self.weighted, self.grams, self.inverses = cupy.empty(shape), np.empty((*shape, self.wide)), cupy.empty((*shape, self.wide))
+        self.weigh(cupy, slice(0, len(weights)))
+
+    def weigh(self, cupy: Any, diseases: slice) -> None:
+        """What the weights of these diseases give with their covariates, once they have changed: for those ``beside``, too."""
         sums = [
             by_chunk(cupy, own[: self.wide], cupy.concatenate([weight[None], own[: self.wide].astype(np.float64) * weight]))
-            for own, weight in zip(self.covariates, weights, strict=True)
+            for own, weight in zip(self.covariates[diseases], self.weights[diseases], strict=True)
         ]
         found = self.share.sum_of_chunks(cupy, cupy.stack(sums, axis=1))  # [disease][covariate][the weights and then the covariates times them]
-        self.weighted, self.grams = found[:, :, 0].copy(), to_host(found[:, :, 1:])
+        self.weighted[diseases], self.grams[diseases] = found[:, :, 0], to_host(found[:, :, 1:])
         # Of (C'WC)^+: among the people of one disease a covariate can be constant.
-        self.inverses = cupy.asarray(np.linalg.pinv(self.grams, rcond=self.share.everybody * np.finfo(np.float64).eps, hermitian=True))
+        self.inverses[diseases] = cupy.asarray(np.linalg.pinv(self.grams[diseases], rcond=self.share.everybody * np.finfo(np.float64).eps, hermitian=True))
 
     def _seat(self, cupy: Any, residuals: Any, owner: np.ndarray) -> None:
         columns, own = residuals.shape[0], self.wide

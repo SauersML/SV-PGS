@@ -37,6 +37,7 @@ from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, moments_on_log_odds
 from sv_pgs.scale_mixture import MomentStart
@@ -61,6 +62,8 @@ class Engine(NamedTuple):
     """Of each trait, what Stage 0 says; for a yes/no one on the log odds."""
     values: np.ndarray
     """Of each trait, everybody's [traits, people of the fit]."""
+    main_of: Callable[[int, Any], Any]
+    """The ``main`` of one of the traits, by its number, with its genotypes from a source: this one, or a seat there (``side_by_side``)."""
 
     @property
     def levels(self) -> np.ndarray:
@@ -99,13 +102,19 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], va
             moments = moment_starts(of_all[0], np.zeros(of_all[0].ties.member_count), np.repeat(gaussian.training_counts, of_all[0].score.shape[1]))
             if len(moments) != values.shape[1]:
                 raise ValueError(f"the covariates explain {values.shape[1] - len(moments)} of the traits")
-            main = _FullDataMeanField(gaussian, statistics, None, draw_count, working_bytes, seed, np.array([moments[0].noise]))
+            noises = [moment.noise for moment in moments]
+
+            def main_of(trait: int, source: Any) -> Any:
+                own = DualGaussian(source=source, training=gaussian.training, targets=values[:, [trait]], covariates=gaussian.adjusted)
+                return _FullDataMeanField(own, of_one(of_all[0], trait), None, draw_count, working_bytes, seed, np.array([noises[trait]]))
+
+            main = _FullDataMeanField(gaussian, statistics, None, draw_count, working_bytes, seed, np.array([noises[0]]))
             # Stage 0 has a yes/no trait's zeros and ones, whose moments say how large the effects on the log odds are.
             moments = [moments_on_log_odds(moment, BernoulliSites.start(own)) if yes_or_no(own) else moment for moment, own in zip(moments, values.T, strict=True)]
             people = int(main.training_counts[0])
             work(Engine(
                 main, np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), np.maximum(main.member_squares[:, 0] / people, 1e-9), people,
-                moments, values.T,
+                moments, values.T, main_of,
             ))
             ended.append(None)
         except Exception as error:  # the package would take an error of arithmetic for a trait without a fit
@@ -243,7 +252,7 @@ def main(arguments: list[str] | None = None) -> None:
                     write(given.out / f"{trait}.{name}.npz", engine, records, one, design, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
                     print("LEARNED", trait, name, json.dumps({
                         "rounds": one["rounds"], "share": share, "chains": given.chains, "inner": given.inner, **reached, "from the last rounds": last, "with the true law": best,
-                        "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names), "near": one["near"], "drops": one["drops"],
+                        "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names), "near": one["near"], "away": one["away"], "drops": one["drops"],
                         "way": [{"round": at["round"], "promised": round(at["promised"], 2), "noise": round(at["noise"], 5), "numbers": np.round(at["numbers"], 2).tolist()} for at in one["way"]],
                     }), flush=True)
 

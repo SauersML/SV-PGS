@@ -236,7 +236,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('card_tables.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, as everywhere; no result depends on it'),
     ('card_law.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, as everywhere; no result depends on it'),
     ('card_log_odds.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, as everywhere; no result depends on it'),
-    ('card_sampler.py', 'likelihoods'): ('definitional', frozenset({6.0}), 'the fourth derivative of log(1 + e^eta) is p (1 - p) (1 - 6 p (1 - p))'),
+    ('card_sampler.py', 'Likelihoods.tell'): ('definitional', frozenset({6.0}), 'the fourth derivative of log(1 + e^eta) is p (1 - p) (1 - 6 p (1 - p))'),
     ('card_shares.py', 'CHUNK'): ('derived', frozenset({8192}), 'the people of one block of threads in a move, CHUNK in cuda/genotypes.cu: 32 for each of 256 threads; it orders the terms of a sum'),
     ('card_genotypes.py', '_PEAK'): ('definitional', frozenset({1024.0}), 'a column\'s peak in the units of its higher piece of 11 digits, as the kernels cut it (cuda/genotypes.cu)'),
     ('card_genotypes.py', '_MOST_DIRECTLY'): ('derived', frozenset({3}), 'eight columns: the values of a thread\'s 16 people in eight columns take 128 of its 255 registers; no result depends on it'),
@@ -415,7 +415,7 @@ PENDING: dict[tuple[str, str], tuple[frozenset[object], str]] = {
     ('effect_law.py', 'posterior'): (frozenset({4, 10}), "a tenth of the sweeps over the widths goes before those that count, chosen by hand: end both by the sampler's own error (the four numbers of TRAIT stand before the columns')"),
     ('effect_law.py', 'start'): (frozenset({0.003, 0.05, 0.2, 0.95, 4.2}), "where the learning begins, three laws chosen by hand to lie on different sides of the answer: begin at one that the products' own fourth powers give"),
     ('effect_law.py', 'Update.__init__'): (frozenset({0.05}), "the middle of the prior for the small variance, a twentieth of the expected one, chosen by hand: learn it from the traits of a cohort"),
-    ('effect_law.py', 'Update.take'): (frozenset({0.3, 0.7, 60}), "how the information is averaged over rounds and how many sweeps over the widths a step takes, chosen by hand: weigh the rounds by their own errors, and end the sweeps by theirs"),
+    ('effect_law.py', 'Update.take'): (frozenset({60}), "how many sweeps over the widths a step takes, chosen by hand: end them by their own error"),
     ('effect_law.py', 'Update.found'): (frozenset({2000}), "the sweeps over the widths for the posterior at the end, chosen by hand: end them by their own error"),
 }
 
