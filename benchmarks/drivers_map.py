@@ -30,7 +30,7 @@ LOGARITHMIC = {"people", "records", "heritability", "causal", "density", "cases"
 SIDES = {"svs": "SVs", "others": "others"}
 TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
 """What ``drivers.by_side`` says of the SVs and of the others, as ``fits.tsv`` has it."""
-FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "ridge", "r2", "slope", "without_svs", "converged", "converged_without_svs", "open_gain", "excess_log_loss",
+FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "ridge", "r2", "slope", "without_svs", "converged", "converged_without_svs", "open_gain", "best_other", "excess_log_loss",
         "seconds", *LOG, "peak_gb", "cores", "commit", "python", "processor", "note", "moved", "svs_alike", *(f"{side}_{what}" for side in SIDES for what in TOLD))
 FOLDS, SHUFFLES, SEED = 10, 5, 0
 MATTERS = 0.01
@@ -53,8 +53,8 @@ def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
         yield {
             **study["knobs"], **told, "sv_variance": study.get("sv_share"), "svs_alike": "yes" if study["knobs"]["sv_variance"] is None else "no", **{name: study.get(name) for name in ("point", "seed", "cores", "commit", "python", "processor")}, "trait": trait, "note": why, "moved": " ".join(study["moved"]),
             "best": best.get("r2"), "best_apart": best.get("apart"), "ridge": found.get("ridge", {}).get("r2"), "without_svs": hidden.get("r2"),
-            **{name: fit.get(name) for name in ("r2", "slope", "open_gain", "excess_log_loss", "seconds", "peak_gb")}, **fit.get("log", {}),
-            **{name: None if not kept else "yes" if kept["converged"] else "no" for name, kept in (("converged", fit), ("converged_without_svs", hidden))},
+            **{name: fit.get(name) for name in ("r2", "slope", "converged", "open_gain", "best_other", "excess_log_loss", "seconds", "peak_gb")}, **fit.get("log", {}),
+            "converged_without_svs": hidden.get("converged"),
         }
 
 
@@ -73,6 +73,7 @@ OUTCOMES = {
     "lead over ridge": lambda row: share_of_best(row, float(row["r2"]) - float(row["ridge"])) if row["ridge"] and row["r2"] else None,
     "SVs add": lambda row: float(row["r2"]) - float(row["without_svs"]) if row["r2"] and row["without_svs"] else None,
     "SVs' share, told less true": lambda row: sv_share(row, "posterior") - sv_share(row, "seen") if row["svs_posterior"] else None,
+    "stops below another solution": lambda row: float(float(row["best_other"]) > 0) if row["best_other"] else None,
     "settles": lambda row: float(row["converged"] == "yes") if row["converged"] else None,
     "seconds": lambda row: math.log(float(row["seconds"])) if row["seconds"] else None,
 }

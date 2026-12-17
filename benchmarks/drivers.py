@@ -289,12 +289,12 @@ def peak_gb(start: bool = False) -> float:
 def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[str, object]]:
     """The package's fit of all traits together, for each trait; ``hidden``: every SV has one value in everybody. Its seconds are those of
     all traits together. The posterior goes to the file ``keep``, the log beside it."""
-    from sv_pgs.artifact import predict
+    from sv_pgs.artifact import predict, save_model
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.fit_model import FitRequest, fit
-    from sv_pgs.model_acceptance import acceptance, ending_notes, subset_refusals
+    from sv_pgs.model_acceptance import ending_notes, subset_refusals
 
     people, count = study.traits.shape
     training, binary = np.arange(people) < study.training, np.unique(study.traits).size == 2
@@ -318,17 +318,18 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
             ))
             seconds, peak = time.perf_counter() - started, peak_gb()
             predicted = predict(model, store, np.flatnonzero(~training), study.covariates[~training], budget)
-    terms, means = {name: np.asarray(values) for name, values in model.certificate.items()}, predicted.genetic.means
-    refusals = [subset_refusals(model.refusals, [trait]) for trait in range(count)]
+        save_model(root / "model", model)
+        verdicts = [profile_log.verdict(root / "model", trait) for trait in range(count)]
+    terms, means = model.certificate, predicted.genetic.means
     if keep is not None:
         keep_posterior(keep, study, model.scoring)
         keep.with_suffix(".log.gz").write_bytes(gzip.compress(log.getvalue().encode()))
     return [{
         **judged(study, trait, means[:, trait]), **(risks(study, trait, means[:, trait], predicted.predictive_mean[:, trait]) if binary else {}),
-        "converged": acceptance({name: values[[trait]] for name, values in terms.items()}, refusals[trait])["accepted"], "open_gain": float(terms["remaining_gain"][trait]), "seconds": seconds, "peak_gb": peak,
+        **verdicts[trait], "seconds": seconds, "peak_gb": peak,
         "log": profile_log.row(log.getvalue()), "open_stages": int(terms["open_stages"][trait]), "never_tried": int(terms["never_tried"][trait]),
         "components": int(terms["mixture_components"][trait]), "endings": ending_notes(terms, trait),
-        "refusals": refusals[trait], "effects": by_side(study, trait, model.scoring[trait]),
+        "refusals": subset_refusals(model.refusals, [trait]), "effects": by_side(study, trait, model.scoring[trait]),
     } for trait in range(count)]
 
 
