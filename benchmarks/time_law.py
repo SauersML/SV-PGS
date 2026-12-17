@@ -3,10 +3,12 @@
     uv run --with msprime==1.4.5 python -m benchmarks.time_law cohort WORK
     uv run python -m benchmarks.time_law fits WORK people > rows.tsv
     uv run python -m benchmarks.time_law row LOG
+    uv run python -m benchmarks.time_law tables benchmarks/results/time_law
 
 ``cohort`` simulates the people and draws the traits. ``fits`` fits every value of one knob, or the ``both`` sizes at once, for
 each seed, one fit after the other: upwards for an even seed and downwards for an odd one, so that a machine that gets slower
-doesn't look like a law. ``row`` reads the parts from the log of any fit.
+doesn't look like a law. ``row`` reads the parts from the log of any fit. ``tables`` writes the laws, their check and the spread
+of the repeated factors (``benchmarks.factor_spread``) beside the rows they are made of.
 
 A smaller size is the cohort's first people and first records, with a store of its own. A trait has the same causal records at
 every number of people. Its heritability is ``HERITABILITY`` for each record, so one causal record explains as much at every size.
@@ -24,6 +26,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from statistics import median
 from typing import NamedTuple
 
 import numpy as np
@@ -224,6 +227,7 @@ OPERATIONS = {
     "rounds": (("rounds",), ()), "forms": (("forms",), ()), "products a form": (("products",), ("forms",)), "sweeps a solve": (("sweeps", "other_sweeps"), ("solves", "other_solves")),
 }
 """What is fitted: the sum of the first columns over the sum of the second, or over 1."""
+ARMS_OF = ("processor", "commit", "busy", "arm", "factors", "least", "median", "most", "over_twice_the_least", "seconds_spotrf_median", "queued_seconds_median", "others_seconds_median")
 FITTED = 20_000
 """The laws are from fits with at most this many people and records and one knob moved."""
 
@@ -254,8 +258,23 @@ def law(rows: list[dict[str, str]], operation: str) -> tuple[np.ndarray, np.ndar
     return found, errors, float(spread)
 
 
+def factor_arms(rows: list[dict[str, str]]) -> list[dict[str, object]]:
+    """Each setting of ``benchmarks.factor_spread`` on each machine: the spread of one factor's seconds, and who had the processors."""
+    groups: dict[tuple[str, ...], list[dict[str, str]]] = {}
+    for row in rows:
+        groups.setdefault(tuple(row[name] for name in ("processor", "commit", "busy", "arm")), []).append(row)
+    made = []
+    for (kind, commit, busy, arm), some in groups.items():
+        seconds = [float(row["seconds"]) for row in some]
+        made.append({"processor": kind, "commit": commit, "busy": busy, "arm": arm, "factors": len(some), "least": min(seconds), "median": median(seconds), "most": max(seconds),
+                     "over_twice_the_least": sum(value > 2.0 * min(seconds) for value in seconds),
+                     **{f"{name}_median": median(float(row[name] or "nan") for row in some) for name in ("seconds_spotrf", "queued_seconds", "others_seconds")}})
+    return made
+
+
 def tables(folder: Path) -> dict[str, str]:
-    """``law.tsv``: each operation's cost at the middle size and its exponents. ``check.tsv``: the sizes the laws were not fitted to."""
+    """``law.tsv``: each operation's cost at the middle size and its exponents. ``check.tsv``: the sizes the laws were not fitted to.
+    ``factor_arms.tsv``: ``factor_arms``."""
     rows = [row for row in read_table(folder / "fits.tsv", (*FITS, *OWN)) if row["seconds"]]
     small = [row for row in rows if row["knob"] in VALUES and max(int(row["people"]), int(row["records"])) <= FITTED]
     laws, checks = [], []
@@ -274,6 +293,7 @@ def tables(folder: Path) -> dict[str, str]:
     return {
         "law.tsv": table_text(("operation", "fits", "at_the_middle", *VALUES, "spread", *(f"{knob}_se" for knob in VALUES)), laws),
         "check.tsv": table_text(("operation", "people", "records", "fits", "predicted", "observed", "ratio", "holds"), checks),
+        "factor_arms.tsv": table_text(ARMS_OF, factor_arms(read_table(folder / "factor.tsv", ("arm", "busy", "seconds", "seconds_spotrf", "queued_seconds", "others_seconds")))),
     }
 
 
@@ -288,6 +308,7 @@ def main() -> None:
     fits.add_argument("--most", type=float, help="leave out the values above this one")
     fits.add_argument("--minutes", type=float, default=40, help="one fit's time limit")
     commands.add_parser("row").add_argument("log", type=Path)
+    commands.add_parser("tables").add_argument("folder", type=Path)
     cutting, single = commands.add_parser("cut"), commands.add_parser("one")
     for name, kind in (("work", Path), ("people", int), ("records", int)):
         cutting.add_argument(name, type=kind)
@@ -296,6 +317,9 @@ def main() -> None:
     given = parser.parse_args()
     if given.command == "cohort":
         cohort(given.work)
+    elif given.command == "tables":
+        for name, made in tables(given.folder).items():
+            (given.folder / name).write_text(made, encoding="utf-8")
     elif given.command == "cut":
         cut(given.work, given.people, given.records)
     elif given.command == "one":
