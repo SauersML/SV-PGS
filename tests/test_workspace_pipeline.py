@@ -431,9 +431,11 @@ def test_the_memory_of_a_run_is_counted_from_its_finished_steps_and_nothing_is_m
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     bindings = _bindings(_Recorder(), client)
-    shutil.rmtree(config.run_directory / "direct_sv")
+    record = config.run_directory / "direct_sv" / COMPLETE_FILE
+    finished = record.read_bytes()
+    record.unlink()
     assert memory_report(config, bindings, BUDGET).startswith("the direct_sv step isn't finished in ")
-    run_pipeline(config, bindings, BUDGET, through="direct_sv")
+    record.write_bytes(finished)
     before = sorted(config.run_directory.rglob("*"))
     said = memory_report(config, bindings, BUDGET).splitlines()
     assert sorted(config.run_directory.rglob("*")) == before

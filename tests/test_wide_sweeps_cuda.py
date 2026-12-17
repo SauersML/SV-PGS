@@ -162,11 +162,12 @@ def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: 
                 beside, beside.gaussian = copy(oracle), copy(oracle.gaussian)
                 beside.gaussian.source = seat
                 try:
-                    form, error = beside._inverse_form(right.copy(), split, *rest, (oracle.models, oracle.root), tolerance)
+                    form, error, answers = beside._inverse_form(right.copy(), split, *rest, (oracle.models, oracle.root), tolerance, answers=2)
                 except np.linalg.LinAlgError as refused:
                     found[number] = refused
                 else:
                     found[number] = form - split.conditional_form(right.copy()), error
+                    np.testing.assert_allclose(right.T @ answers, form[:, 4:], atol=1e-2 * np.abs(np.diagonal(form)).max())
 
             side_by_side(oracle.gaussian.source, range(requests), requests, solve, requests)
             return [found[number] for number in range(requests)]

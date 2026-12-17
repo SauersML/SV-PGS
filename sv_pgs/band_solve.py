@@ -36,13 +36,16 @@ _EPSILON = float(np.finfo(np.float64).eps)
 
 
 class InverseForm(NamedTuple):
-    """T'R^-1 T, the relative error it reached, T's rank, the products it took, and how many negative directions of R it met."""
+    """T'R^-1 T, the relative error it reached, T's rank, the products it took, and how many negative directions of R it met; and R^-1 T by record for the
+    columns whose answers were asked for, with the largest relative error of one, as the root of e'R e."""
 
     form: F64Array
     error: float
     rank: int
     products: int
     negative: int
+    answers: F64Array
+    answers_error: float
 
 
 def strong_records(precision: F64Array, omega: F64Array) -> I64Array:
@@ -64,17 +67,21 @@ def _add(xp: Any, block: Any, small: F64Array, out: Any) -> None:
 
 
 def inverse_form(
-    onto: Callable[[F64Array, F64Array, I64Array, F64Array], Any], product: Callable[[F64Array, Any], Any],
-    right: F64Array, precision: F64Array, omega: F64Array, tolerance: float, xp: Any = np, rounded: float = 0.0,
+    onto: Callable[[F64Array, F64Array, I64Array, F64Array], Any], product: Callable[[F64Array, Any], Any], transposed: Callable[[Any], F64Array],
+    right: F64Array, precision: F64Array, omega: F64Array, tolerance: float, xp: Any = np, rounded: float = 0.0, answers: int = 0,
 ) -> InverseForm:
     """T'R^-1 T for ``right`` = T [records, k], t = ``precision`` (infinite where a record can't respond) and ``omega`` = diag(A'A).
-    ``onto``: (d, U, S, e) -> [A diag(d) T U, A_S diag(e)], and ``product``: (d, P) -> A diag(d) A'P, both as arrays of ``xp``, where the blocks stay.
+    ``onto``: (d, U, S, e) -> [A diag(d) T U, A_S diag(e)], and ``product``: (d, P) -> A diag(d) A'P, both as arrays of ``xp``, where the blocks stay. ``transposed``: P -> A'P, on the host.
     ``rounded``: the part of their size that these products round, where that is more than float64's.
 
     It stops where the error is estimated at ``tolerance`` relative to the form in every direction, r'|C|^-1 r in the place of r'C^-1 r where C is
     indefinite, or where there is no more to have: what is left is less than what the products round of Phi, or a step changes less than float64
     resolves, its rounding times G's largest eigenvalue over the form's least. The error it returns is the largest of the three: mostly
     far below what was asked, since a step gains one or two digits. LinAlgError where R is singular, to the digits of its products.
+
+    The last ``answers`` columns c also get R^-1 c [records, answers], by one ``transposed`` more. With z = A R^-1 c, which the blocks hold,
+    it is (c - A'z) / t, and for the strong records what their elimination gives. Its error is of first order where the form's is of second, so the solve
+    goes on until ``tolerance`` holds for it too, or the root of what the products round.
 
     Block Lanczos: orthonormal blocks Q_i with B = Q_1 F, on which G is the block tridiagonal K, so Phi is F'(K^-1)_11 F. A column that has converged
     leaves a small row in the next link and not a nearly dependent block, which would turn rounding into errors of order one. What is left is
@@ -94,9 +101,9 @@ def inverse_form(
     if not np.all(np.isfinite(square)):
         raise np.linalg.LinAlgError("the linear response's columns are not finite")
     turn, back = _independent(square, np.sqrt(np.diagonal(square)))
-    rank = turn.shape[1]
+    rank, asked = turn.shape[1], right.shape[1] - answers
     if not rank:
-        return InverseForm(np.zeros(square.shape), 0.0, 0, 0, 0)
+        return InverseForm(np.zeros(square.shape), 0.0, 0, 0, 0, np.zeros((right.shape[0], answers)), 0.0)
     held, own = turn.T @ held @ turn, own @ turn
     blocks: list[F64Array] = []
 
@@ -110,16 +117,40 @@ def inverse_form(
             columns, scale = dense_product(columns, turned) if xp is np else columns @ xp.asarray(turned), left @ scale
         return columns, scale
 
-    def held_against_a_product(answers: F64Array) -> tuple[F64Array, F64Array]:
-        """Phi from Y = Q ``answers`` and D, and L with L'L = D'D and what the products round, as parts of B'Y (twice, for B's own) and of Y'(G - I) Y."""
-        solution, start = xp.zeros((blocks[0].shape[0], answers.shape[1])), 0
+    def of_people(coefficients: F64Array) -> Any:
+        """Q ``coefficients``."""
+        combined, start = xp.zeros((blocks[0].shape[0], coefficients.shape[1])), 0
         for kept in blocks:
-            _add(xp, kept, answers[start : start + kept.shape[1]], solution)
+            _add(xp, kept, coefficients[start : start + kept.shape[1]], combined)
             start += kept.shape[1]
+        return combined
+
+    def through(seen: F64Array) -> tuple[F64Array, F64Array]:
+        """The columns whose answers are asked for, in the form's own units, and [I; C^-1 r] times them."""
+        units = np.linalg.solve(seen[:rank], back[:, asked:])
+        return units, seen @ units
+
+    def answers_error(left: F64Array, seen: F64Array) -> float:
+        """The answers' largest relative error where Phi's is L'L, for L = ``left``."""
+        units, columns = through(seen)
+        sizes = np.linalg.norm(units, axis=0)
+        return float(np.max(np.linalg.norm(left @ columns, axis=0)[sizes > 0.0] / sizes[sizes > 0.0], initial=0.0))
+
+    def by_record(coefficients: F64Array, seen: F64Array) -> F64Array:
+        """R^-1 c from the blocks' ``coefficients`` of G^-1 B."""
+        _units, columns = through(seen)
+        there = transposed(of_people(coefficients @ columns)) if blocks else 0.0
+        found = weights[:, None] * (right[:, asked:] - there)
+        found[strong] = sizes[:, None] * columns[rank:]
+        return found
+
+    def held_against_a_product(coefficients: F64Array) -> tuple[F64Array, F64Array]:
+        """Phi from Y = Q ``coefficients`` and D, and L with L'L = D'D and what the products round, as parts of B'Y (twice, for B's own) and of Y'(G - I) Y."""
+        solution = of_people(coefficients)
         image = product(weights, solution)
         missed = -image - solution
         _add(xp, blocks[0], scale, missed)
-        spread = scale.T @ answers[:first] + _across(solution, missed)
+        spread = scale.T @ coefficients[:first] + _across(solution, missed)
         spread = 0.5 * (spread + spread.T)
         lost = _across(missed, missed) + rounded * (2.0 * spread + _across(solution, image))
         lengths, axes = np.linalg.eigh(0.5 * (lost + lost.T))
@@ -151,17 +182,22 @@ def inverse_form(
             rounding = float(_EPSILON * scale.shape[1] * np.max(values, initial=1.0) / least)
             settled = earlier is not None and np.linalg.norm(whitener.T @ (form - earlier) @ whitener, 2) <= rounding
             unseen = digits * _of_the_form(ends / np.sqrt(values)[:, None], seen)
-            if reached <= max(tolerance, rounded, unseen) or settled:
+            enough = reached <= max(tolerance, rounded, unseen) and (not answers or answers_error(left, seen) <= max(tolerance, np.sqrt(max(rounded, unseen))))
+            if enough or settled:
+                coefficients = vectors @ (ends / values[:, None])
                 if rounded and blocks:
-                    spread, lost = held_against_a_product(vectors @ (ends / values[:, None]))
+                    spread, left = held_against_a_product(coefficients)
                     found, products = _eliminated(held, own, level, spread), products + 1
                     if found is not None:
                         form, seen, _least, negative = found
-                        reached = _of_the_form(lost, seen)
+                        reached = _of_the_form(left, seen)
                 error = max(reached, rounding, unseen)
                 if found is None or not error < 1.0:
                     raise np.linalg.LinAlgError("the mean-field posterior's precision is singular to its products' digits")
-                return InverseForm(back.T @ form @ back, error, rank, products, negative)
+                by_records, off = np.zeros((right.shape[0], 0)), 0.0
+                if answers:
+                    by_records, off, products = by_record(coefficients, seen), max(answers_error(left, seen), np.sqrt(max(rounding, unseen))), products + 1
+                return InverseForm(back.T @ form @ back, error, rank, products, negative, by_records, off)
             earlier = form
         if not block.shape[1] or found is None and np.sum(np.square(left)) <= digits * np.sum(np.square(ends) / values[:, None]):
             raise np.linalg.LinAlgError("the mean-field posterior's precision is singular: its linear response has no solution")
