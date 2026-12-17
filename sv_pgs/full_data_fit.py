@@ -39,7 +39,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.band_solve import BandFactor, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices, native_blocks
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
+from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, certified_block_cg, column_squares, mean_right_hand_side
 from sv_pgs.fast_scoring import ScoringModel
@@ -91,16 +91,16 @@ work; past this the model is refused every new trial and returns its best state,
 
 
 def stage0_lattice(
-    statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float
+    statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float, highest: float = np.inf,
 ) -> tuple[F64Array, float, float]:
     """The start lattice for one trait from Stage 0's single-variant likelihoods: precision n R_jj / sigma^2 and shift
     X~_j' y / sigma^2, which bound every cavity's; one per tie member (its group's column, signed), with
-    ``log_variance_offset`` over the members (Stage 0's active rows)."""
+    ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: the log variance past which one effect is as good as another."""
     ld = statistics.ld
     ties = TieGroups.from_tie_map(statistics.tie_map)
     single_precision = statistics.sample_count * ld.ld_diagonal() / noise
     single_shift = np.concatenate([ld.block(block_index).projected_score[:, target_index] for block_index in range(ld.block_count)]) / noise
-    return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance)
+    return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance, highest)
 
 
 def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64Array, ...]:
@@ -162,6 +162,22 @@ def moment_starts(statistics: GenotypeSufficientStatistics, priors: Sequence[Sca
         )
         for target in range(len(priors))
     ]
+
+
+def moments_on_log_odds(moment: MomentStart, sites: BernoulliSites) -> MomentStart:
+    """A yes/no trait's start from the ``moment`` of its sites' response: a share h^2 of the variance of zeros and ones is, to first
+    order in the effects, a genetic variance of h^2 / (p (1 - p)) on the log odds, p the training prevalence.
+
+    It starts at pi^2 / 3 at most, the logistic law's own variance, which makes the heritability of the liability one half. With few cases
+    the moments can't tell h^2 and give one half of it, which would be a genetic variance of 1 / (2 p)."""
+    prevalence = training_prevalence(sites.labels[sites.training])
+    genetic = min(moment.heritability / (prevalence * (1.0 - prevalence)), np.pi**2 / 3.0)
+    return replace(moment, genetic_variance=genetic, noise=1.0, mean_variance=moment.mean_variance * genetic / moment.genetic_variance)
+
+
+def _starts(statistics: GenotypeSufficientStatistics, priors: Sequence[ScaleMixturePrior], sites: Sequence[BernoulliSites | None]) -> list[MomentStart]:
+    """``moment_starts``, a yes/no trait's on its log odds."""
+    return [moment if entry is None else moments_on_log_odds(moment, entry) for moment, entry in zip(moment_starts(statistics, priors), sites, strict=True)]
 
 
 def covariate_residual_variance(targets: F64Array, training: F64Array, covariates: F64Array) -> F64Array:
@@ -2000,7 +2016,7 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
 
 def frequency_slopes(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, log_genotype_variance: F64Array, start_noise: F64Array,
-    draw_count: int, working_bytes: int, seed: int, sites: Sequence[BernoulliSites | None], band: GramBand | None = None,
+    highest: float, draw_count: int, working_bytes: int, seed: int, sites: Sequence[BernoulliSites | None], band: GramBand | None = None,
 ) -> F64Array:
     """Each model's slope of an effect's log prior variance per allele over log Var(genotype), learned with one variance for every effect
     (``scale_mixture_ep.fit_slope``): the measure its empirical Bayes starts from. ``offsets`` are one variance per allele's.
@@ -2013,14 +2029,14 @@ def frequency_slopes(
     count, tolerance = gaussian.model_count, 0.5 / draw_count
     shift = FREQUENCY_SLOPE[0] * log_genotype_variance
     measure = offsets + shift - shift.max()
-    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), measure, tolerance) for target in range(count)]
+    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), measure, tolerance, highest) for target in range(count)]
     nodes, floor, top = lattices[0]
     shared = scale_mixture_prior(
         class_index=np.zeros(measure.shape[0], dtype=np.int64), log_variance_offset=measure, annotation_design=log_genotype_variance[:, None],
         annotation_groups=(AnnotationGroup(columns=np.zeros(1, dtype=np.int64), penalty=np.zeros((1, 1))),), nodes=nodes, floor=floor, top=top,
     )
     priors = [on_lattice(shared, *lattice) for lattice in lattices]
-    moments = moment_starts(statistics, priors)
+    moments = _starts(statistics, priors, sites)
     noise = np.array([1.0 if entry is not None else moment.noise for entry, moment in zip(sites, moments)])
     oracle = _FullDataMeanField(gaussian, statistics, priors, draw_count, working_bytes, seed, noise, sites=list(sites)) if band is None else (
         _GramMeanField(gaussian, statistics, priors, draw_count, working_bytes, seed, noise, sites=list(sites), band=band)
@@ -2076,8 +2092,8 @@ def fit_empirical_bayes(
     # solve's iterations grow with the prior signal per sample, which a start at the lattice centre puts far past it.
     if np.asarray(statistics.target_gram).shape[0] != gaussian.model_count:
         raise ValueError("Stage 0's targets must be the models, in order")
-    moments = moment_starts(statistics, priors)
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
+    moments = _starts(statistics, priors, model_sites)
     binary = np.array([entry is not None for entry in model_sites])
     # ``band``: the Gram-space route (``_GramMeanField``: the band's sweeps, the far field refined from the samples, the
     # dual solver's solves).

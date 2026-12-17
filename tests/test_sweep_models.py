@@ -202,14 +202,30 @@ def test_a_model_s_sweep_is_the_same_whichever_models_share_it() -> None:
     assert_same_as_alone(batched_sweeps(np, kernels, problem, range(3), 3), lambda model: batched_sweeps(np, kernels, problem, (model,), 3))
 
 
-def test_a_sweep_is_the_same_on_any_number_of_threads() -> None:
+def test_many_models_sweep_as_they_do_alone_to_rounding() -> None:
+    """More models than go straight from the codes: their blocks are matrix products, whose sums run in another order."""
+    problem, kernels, columns = sweep_problem(np, 5), CpuPanelKernels(), (0, 1, 2) * 3
+    assert len(columns) > host_sweep._FEW
+    alone = [batched_sweeps(np, kernels, problem, (model,), 3) for model in range(3)]
+    for sweep, (residuals, totals, moments) in enumerate(batched_sweeps(np, kernels, problem, columns, 3)):
+        for row, model in enumerate(columns):
+            own_residuals, own_totals, own_moments = alone[model][sweep]
+            np.testing.assert_allclose(residuals[row], own_residuals[0], rtol=1e-9, atol=1e-10 * np.linalg.norm(own_residuals[0]))
+            np.testing.assert_allclose(totals[row], own_totals[0], rtol=1e-9)
+            for name in MOMENTS:
+                expected = own_moments[name][:, 0]
+                np.testing.assert_allclose(moments[name][:, row], expected, rtol=1e-9, atol=1e-11 * (1.0 + np.max(np.abs(expected))), err_msg=name)
+
+
+@pytest.mark.parametrize("columns", [(0, 1, 2), (0, 1, 2) * 3])
+def test_a_sweep_is_the_same_on_any_number_of_threads(columns: tuple[int, ...]) -> None:
     problem, workers = sweep_problem(np, 6), numba.get_num_threads()
     if workers == 1:
         pytest.skip("needs more than one Numba worker")
-    several = batched_sweeps(np, CpuPanelKernels(), problem, range(3), 3)
+    several = batched_sweeps(np, CpuPanelKernels(), problem, columns, 3)
     numba.set_num_threads(1)
     try:
-        one = batched_sweeps(np, CpuPanelKernels(), problem, range(3), 3)
+        one = batched_sweeps(np, CpuPanelKernels(), problem, columns, 3)
     finally:
         numba.set_num_threads(workers)
     for (residuals, totals, moments), (one_residuals, one_totals, one_moments) in zip(several, one, strict=True):
