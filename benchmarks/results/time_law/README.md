@@ -91,3 +91,8 @@ lost 22 of 894 s, one 277 s, and one 616 of 2,595 s. The last two are upper limi
 
 *Limits.* The band is made up. Its LD is so strong that the first attempt at each factor fails and a second one is made, so a factor here is two
 attempts; the fits needed one. Only one width was measured.
+
+*Again.* The factor and its script have left main, since the curvature no longer factors a band. The last commit with both is `4468c180`:
+
+    git checkout 4468c180
+    uv run python -m benchmarks.factor_spread --rounds 25 > factor.tsv

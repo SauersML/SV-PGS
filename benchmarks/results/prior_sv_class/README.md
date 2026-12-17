@@ -71,6 +71,12 @@ A trait counts once both versions have finished it. It takes at least 24 of the 
 scenarios; with fewer nothing is decided. Slow fits finish last and could differ from the others, so among the ten scenarios the seeds that every scenario has finished are
 also counted by themselves, and the second rule has to hold there too. Traits that aren't finished are named.
 
+## Two ways to fit
+
+Quantitative traits can be fitted over the genotypes or over a band of their Gram matrix, and only the first way is meant to stay. SV traits 16 to 31 and the ten of `sv_per_record` and `sv_per_base` are fitted over the genotypes, all other
+quantitative ones over the band, each trait in the same way by every version. This was written before any fit over the genotypes had been read. The rules above hold for all traits
+together. The 26 over the genotypes are also counted by themselves, and there the mean r2 must be higher too.
+
 ## Together with the learned slope
 
 `../prior_slope` changes the same prior and is judged at the same time. If both go in, they go in together only if the fits with both show it: on at least 16

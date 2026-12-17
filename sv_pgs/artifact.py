@@ -43,7 +43,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, require_scorable, subset_refusals
+from sv_pgs.model_acceptance import acceptance, ending_notes, failures, found_nothing, require_scorable, subset_refusals
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
@@ -209,8 +209,9 @@ class FittedModel:
                 LOGGER.error("%s FAILED: it has no effects and is never scored; %s", self.model_names[index], failed[self.model_names[index]])
                 continue
             own, notes = f"model {index}: ", ending_notes(self.certificate, index)
-            notes += [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own if not converged else own + SIZE_OPEN)]
-            if converged and not notes:
+            if not converged:
+                notes += [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
+            elif not notes:
                 continue
             LOGGER.warning("%s %s", self.model_names[index], "; ".join((
                 "converged at the place it reached" if converged

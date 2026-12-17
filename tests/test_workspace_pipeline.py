@@ -864,6 +864,17 @@ def _store_research_ids() -> list[str]:
     return [_research_of(name) for half in _sequencing_names() for batch in half for name in batch] + list(TRUTH)
 
 
+def _fills_of_two_groups(values: np.ndarray, parity: np.ndarray) -> np.ndarray:
+    """What a person without a call (NaN) gets in each of two groups: its called mean drawn towards the common one. For two groups
+    the variance between them that accounts for their means' distance has this closed form."""
+    called = [values[(parity == group) & np.isfinite(values)] for group in (0, 1)]
+    means = np.array([own.mean() for own in called])
+    errors = np.concatenate(called).var() / np.array([own.size for own in called])
+    between = max(((means[0] - means[1]) ** 2 - errors.sum()) / 2.0, 0.0)
+    common = np.average(means, weights=1.0 / (between + errors))
+    return common + between / (between + errors) * (means - common)
+
+
 def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(fitting) -> None:
     """The direct read-based channel on the dry-run cohort: every kept GATK-SV record a store row in coordinate order,
     filled no-calls, its reported r^2 from its calls' and fills' errors, left out of snv_indel and fitted by
@@ -919,10 +930,9 @@ def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(fitting) -> N
             assert unit == (254 // values[called].max() if kind == "copy_number" else 127)
             np.testing.assert_array_equal(codes[row][called], values[called] * unit)
             if kind != "paired":
-                # An unpaired record's no-calls (absent people's included) take their ancestry group's observed mean.
-                for group in (0, 1):
-                    mean = values[called & (parity == group)].mean()
-                    np.testing.assert_array_equal(codes[row][~called & (parity == group)], int(np.floor(mean * unit + 0.5)))
+                # An unpaired record's no-calls, absent people's included.
+                for group, fill in enumerate(_fills_of_two_groups(np.where(called, values, np.nan), parity)):
+                    np.testing.assert_array_equal(codes[row][~called & (parity == group)], int(np.floor(fill * unit + 0.5)))
         assert int(table.value_origin[rows[2]]) == -2
         # The reported r^2: the filled row's variance within the groups, of which the calls' error (CNQ; none for a hard
         # call) is no part of the genotype's, against the fills' error (their group's called variance, shrunk to the pooled
@@ -935,13 +945,15 @@ def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(fitting) -> N
             called = [values[(parity == group) & np.isfinite(values)] for group in (0, 1)]
             missing = np.array([np.count_nonzero((parity == group) & ~np.isfinite(values)) for group in (0, 1)])
             squares = [own.size * own.var() for own in called]
-            signal, counted = sum(squares), sum(own.size for own in called)
-            pooled = signal / (counted - 2)
+            counted = sum(own.size for own in called)
+            pooled = sum(squares) / (counted - 2)
             fourth = sum(np.sum((own - own.mean()) ** 4) for own in called) / counted
             variances = np.array([own.var(ddof=1) for own in called])
             noise = (fourth - pooled**2) / np.array([own.size for own in called])
             between = max(variances.var(ddof=1) - noise.mean(), 0.0)
             unexplained = missing @ np.maximum(pooled + between / (between + noise) * (variances - pooled) - miscall, 0.0)
+            filled = np.where(np.isfinite(values), values, _fills_of_two_groups(values, parity)[parity])
+            signal = sum(np.count_nonzero(parity == group) * filled[parity == group].var() for group in (0, 1))
             shared = signal - counted * miscall
             expected = shared**2 / (signal * (shared + unexplained))
             if record[-1] == "paired":
@@ -2748,14 +2760,6 @@ def test_the_prior_moments_are_those_of_the_fitted_scale_mixture() -> None:
     draws = generator.normal(size=nodes.shape[0]) * np.sqrt(np.exp(log_scale[member] + grid[nodes]))
     assert moments.absolute_effect[member] == pytest.approx(np.abs(draws).mean() * unit[member], rel=0.01)
     assert moments.variance[member] == pytest.approx(np.mean(draws**2), rel=0.05)
-    # A quarter of the law at these variances and the rest, in two components, at four times them.
-    law = ProductMixtureDraws(
-        class_index=classes, log_scale=np.stack([log_scale, log_scale + np.log(4.0)]), log_density=np.stack([log_density, log_density]), log_variance_grid=grid,
-        shift=np.zeros((3, 5)), omega=np.zeros((3, 5)), weights=np.array([0.5, 0.25, 0.25]), key=(1, 2), draw_count=4, prior=np.array([1, 0, 1]),
-    )
-    averaged = prior_moments(SimpleNamespace(posterior_draws=law), unit)
-    np.testing.assert_allclose(averaged.variance, (0.25 + 0.75 * 4.0) * moments.variance, rtol=1e-12)
-    np.testing.assert_allclose(averaged.absolute_effect, (0.25 + 0.75 * 2.0) * moments.absolute_effect, rtol=1e-12)
 
 
 @pytest.mark.parametrize("unknown", [30, 5])

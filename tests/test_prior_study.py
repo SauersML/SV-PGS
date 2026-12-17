@@ -1,10 +1,12 @@
 """The traits of the prior study come from the prior they claim, and the oracle's prior is that prior."""
 
+import itertools
 import json
 import sys
 
 import numpy as np
 import pytest
+from scipy.integrate import trapezoid
 from scipy.optimize import brentq, minimize
 from scipy.special import expit, logit
 from scipy.stats import norm
@@ -387,12 +389,13 @@ def test_the_learned_share_doesnt_depend_on_the_weights_of_the_other_records():
 def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
     # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights. The line integrals
-    # that ``svs_given`` replaces are taken only where the Laplace form fails, which this small problem may not need: the next test.
+    # that ``svs_given`` replaces are taken only where the Laplace form fails, and two searches are compared only where the first one
+    # misses its criterion, which this small problem may not need: they have tests of their own.
     replaced, names = arms.replaced, []
 
     def required(module, required=True, **values):
         names.extend(values)
-        needed = "_lines" not in values and ("hyper_step" not in values or arm not in ("one_gaussian", "oracle"))
+        needed = not {"_lines", "take_better"} & set(values) and ("hyper_step" not in values or arm not in ("one_gaussian", "oracle"))
         return replaced(module, required=needed, **values)
 
     monkeypatch.setattr(arms, "replaced", required)
@@ -461,75 +464,6 @@ def test_a_fit_without_the_svs_sees_none_of_them_and_is_judged_on_all(arm, small
     assert (small_cohort / "observed_truth.npy").read_bytes() == before
 
 
-def test_the_svs_keep_the_prior_they_are_given_and_the_others_learn_theirs(small_cohort, tmp_path, monkeypatch):
-    options = ["--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0"]
-    priors = {}
-    for arm in ("svs_given", "one_density"):
-        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
-        arms.main()
-        priors[arm] = dict(np.load(tmp_path / f"{arm}_truth_all_n600" / "sv_30_h0.5_s0" / "prior.npz"))
-    truth, given = np.load(small_cohort / "study" / "sv_30_h0.5_s0" / "truth.npz"), priors["svs_given"]
-    svs, held = given["class_index"] == 1, np.exp(given["log_density"][1])
-    np.testing.assert_array_equal(svs, truth["class_index"][given["rows"]] == 1)
-    seen = np.flatnonzero(held > 1e-100)
-    np.testing.assert_allclose(held[seen], [1.0 - truth["weights"][1, -1], truth["weights"][1, -1]])
-    assert seen[0] == 0
-    variance = np.exp(given["log_scale"][svs] + given["nodes"][seen[1]]) / given["deviation"][svs] ** 2
-    np.testing.assert_allclose(variance, np.exp(truth["nodes"][-1] + truth["log_scale"][given["rows"][svs]]))
-    # The other records' density is a learned one: it moved from the start and has no part of the SVs'.
-    others = np.exp(given["log_density"][0])
-    assert others.sum() == pytest.approx(1.0) and np.abs(np.interp(priors["one_density"]["nodes"], given["nodes"], others) - np.exp(priors["one_density"]["log_density"][0])).max() > 1e-4
-
-
-def test_the_exact_scores_under_each_prior_and_what_each_part_closes_of_the_gap(small_cohort, tmp_path, monkeypatch):
-    from benchmarks.prior_study import medium_svs
-
-    fits, out, name = tmp_path / "fits", tmp_path / "table", "sv_30_h0.5_s0"
-    for arm in ("one_density", "oracle"):
-        options = ["--arm", arm, "--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0", "--out", str(fits)]
-        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), *options])
-        arms.main()
-    methods = ["exact", "exact_under_oracle", "exact_under_one_density", "exact_under_svs_given", *medium_svs.LEARNING]
-    options = ["--people", "600", "--traits", "sv_30_h0.5", "--seeds", "0", "--methods", *methods, "--sweeps", "4000", "--workers", "2"]
-    monkeypatch.setattr(sys, "argv", ["medium_svs", "exact", "--cohort", str(small_cohort), "--fits", str(fits), *options])
-    medium_svs.main()
-    scores = {folder.parent.name.removesuffix("_truth_all_n600"): np.load(folder / "scores.npy") for folder in fits.glob(f"*/{name}")}
-    assert set(scores) == {*methods, "one_density", "oracle"} - {"exact_under_svs_given"}  # that fit wasn't made
-    # Two samplers, one prior: one keeps exact zeros and knows the noise, the other has the engine's lattice and its noise.
-    assert np.std(scores["exact"] - scores["exact_under_oracle"]) < 0.05 * np.std(scores["exact"])
-    learned = json.loads((fits / "exact_by_class_truth_all_n600" / name / "result.json").read_text())["learned"]
-    assert np.shape(learned) == (2, 2) and all(0.0 < share < 0.2 for share, _size in learned)
-    cohort, svs = arms.Cohort.open(small_cohort, "truth", 600), np.flatnonzero(np.load(small_cohort / "variants.npz")["cls"] == 3)
-    others = np.setdiff1d(np.arange(200), svs)
-    known, seen = (np.column_stack([np.ones(people.size), cohort.dosages(others, people).T]) for people in (cohort.training, cohort.test))
-    np.savez(tmp_path / "tagging.npz", row=svs, predicted=(seen @ np.linalg.lstsq(known, cohort.dosages(svs, cohort.training).T, rcond=None)[0]).T)
-    monkeypatch.setattr(sys, "argv", ["medium_svs", "table", "--cohort", str(small_cohort), "--fits", str(fits), "--people", "600", "--tagging", str(tmp_path / "tagging.npz"), "--commit", "none", "--out", str(out),
-                                      "--beside", "again", str(fits / "oracle_truth_all_n600"), "other"])
-    medium_svs.main()
-    rows = [dict(zip(medium_svs.FITS, line.split("\t"))) for line in (out / "fits.tsv").read_text().splitlines()[1:]]
-    assert {(row["method"], row["scored"]) for row in rows} == {(method, scored) for method in (*scores, "again") for scored in ("all", "first", "second")}
-    assert {(row["method"], row["commit"]) for row in rows} == {("again", "other"), *((method, "none") for method in scores)}
-    assert medium_svs.tables(out)["shares.tsv"] == (out / "shares.tsv").read_text()
-
-
-def test_the_shares_of_the_gap_are_those_of_the_same_traits_and_svs():
-    from benchmarks.prior_study.medium_svs import shares
-
-    same = {"scenario": "sv_10", "heritability": "0.05", "people": "10000"}
-    values = {"exact": (0.7, 0.6), "one_density": (0.5, 0.5), "oracle": (0.65, 0.55), "svs_given": (0.6, "")}
-    fits = [{**same, "seed": str(seed), "method": method, "scored": "all", "r2": str(r2[seed])} for method, r2 in values.items() for seed in (0, 1)]
-    svs = [{**same, "trained": "all", "seed": str(seed), "record": "7", "people_x_h2": "5", "weight": weight, "exact": "0.8", "one_density": "0.2", "oracle": held, "svs_given": ""}
-           for seed, weight, held in ((0, "3", "0.8"), (1, "1", "0.2"))]
-    found = {(row["measure"], row["people_x_h2"], row["made_right"]): row for row in shares(fits, svs)}
-    prior = found["r2", "", "the true prior instead of the learned one"]
-    assert (prior["seeds"], prior["gap"], prior["closed"], prior["share"]) == (2, pytest.approx(0.15), pytest.approx(0.1), pytest.approx(2 / 3))
-    given = found["r2", "", "the SVs' own prior given, the rest learned"]
-    assert (given["seeds"], given["gap"], given["share"]) == (1, pytest.approx(0.2), pytest.approx(0.5))  # only the trait that has it
-    held = found["held of an SV", "3 to 10", "the true prior instead of the learned one"]
-    assert held["svs"] == 2 and held["share"] == pytest.approx(3 * 0.6 / (4 * 0.6))
-    assert ("held of an SV", "10 to 30", "the true prior instead of the learned one") not in found
-
-
 def test_a_yes_no_score_is_judged_in_log_odds_and_an_svs_strength_on_the_liability(small_cohort, tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["traits", "--cohort", str(small_cohort), "--seeds", "1", "--scenarios", "cases_10", "--heritabilities", "0.5"])
     traits.main()
@@ -565,6 +499,285 @@ def test_the_true_prior_of_a_yes_no_trait_is_given_in_log_odds(small_cohort, tmp
     expected = on_liability[prior["rows"]] * np.square(prior["deviation"] * unit)
     np.testing.assert_allclose(given, expected, rtol=1e-6)
     assert np.isclose(record["variance"]["true"], record["variance"]["learned"], rtol=1e-6)
+    # The exact score under the same prior is in the same unit. Ridge regression's is that of the zeros and ones over their variance.
+    from benchmarks.prior_study.exact_reml import fit_exact_gaussian
+    from benchmarks.prior_study import medium_svs
+
+    monkeypatch.setattr(sys, "argv", ["medium_svs", "exact", "--cohort", str(small_cohort), "--fits", str(tmp_path), "--people", "600", "--traits", "cases_10_h0.5", "--seeds", "0",
+                                      "--methods", "exact_under_oracle", "exact_under_full", "--workers", "1"])
+    medium_svs.main()
+    assert not (tmp_path / "exact_under_full_truth_all_n600").exists()  # that fit wasn't made
+    monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", "exact_gaussian", "--out", str(tmp_path), *options])
+    arms.main()
+    package, exact, ridge = (np.load(tmp_path / f"{arm}_truth_all_n600" / folder.name / "scores.npy") for arm in ("oracle", "exact_under_oracle", "exact_gaussian"))
+    assert np.corrcoef(package, exact)[0, 1] > 0.95 and 0.85 < np.std(exact) / np.std(package) < 1.18
+    cohort = arms.Cohort.open(small_cohort, "truth", 600)
+    trained, held = (cohort.dosages(np.arange(200), people) for people in (cohort.training, cohort.test))
+    centre, covariates, cases = trained.mean(axis=1, keepdims=True), cohort.covariates[cohort.training], drawn["phenotype"][cohort.training]
+    plain = fit_exact_gaussian((trained - centre).astype(np.float32), covariates, cases[:, None], arms.DRAW_COUNT, traits.STUDY_SEED).effects[:, 0, 0] @ (held - centre)
+    left = np.sum(np.square(cases - covariates @ np.linalg.lstsq(covariates, cases, rcond=None)[0])) / (600 - covariates.shape[1])
+    np.testing.assert_allclose(ridge, plain / left, atol=1e-3 * np.std(ridge))
+    assert 0.05 < left < 0.1  # with 10% cases it is .09 less what the covariates say
+
+
+def test_the_quadratic_of_a_yes_no_trait_gives_the_posterior_mean_of_its_log_odds_model():
+    from benchmarks.prior_study.medium_svs import log_odds_products
+
+    rng, people = np.random.default_rng(11), 600
+    counts = rng.binomial(2, [[0.3], [0.1], [0.4]], (3, people)).astype(np.float32)
+    counts[2] = 1.0  # the same in everybody
+    covariates = np.column_stack([np.ones(people), rng.standard_normal(people)])
+    cases = (rng.random(people) < expit(covariates @ [-2.6, 0.7] + [0.6, -0.5] @ (counts[:2] - counts[:2].mean(axis=1, keepdims=True)))).astype(np.float64)
+    precision = 1.0 / np.array([0.2, 0.2])  # of the two effects' normal prior
+
+    def mean_at(genetic: np.ndarray) -> np.ndarray:
+        gram, score = log_odds_products(counts, covariates, cases, genetic)
+        assert not gram[2].any() and score[2] == 0.0
+        return np.linalg.solve(gram[:2, :2] + np.diag(precision), score[:2])
+
+    first = mean_at(np.zeros(people))
+    second = mean_at(first @ counts[:2])
+    # The exact posterior, by draws from a wide normal around its mode, weighted.
+    design, prior = np.column_stack([covariates, counts[:2].T]), np.concatenate([[0.0, 0.0], precision])
+    cost = lambda x: np.logaddexp(0.0, x @ design.T).sum(axis=-1) - x @ design.T @ cases + 0.5 * np.square(x) @ prior
+    mode = minimize(cost, np.zeros(4)).x
+    risk = expit(design @ mode)
+    root = np.linalg.inv(np.linalg.cholesky((design * (risk * (1.0 - risk))[:, None]).T @ design + np.diag(prior)))
+    normal = rng.standard_normal((20_000, 4))
+    draws = mode + 1.2 * normal @ root
+    weight = 0.5 * np.square(normal).sum(axis=1) - cost(draws)
+    weight = np.exp(weight - weight.max())
+    mean = (weight @ draws / weight.sum())[2:]
+    deviation = np.sqrt(weight @ np.square(draws[:, 2:] - mean) / weight.sum())
+    assert np.all(np.abs(second - mean) < 0.25 * deviation), (first, second, mean, deviation)  # with about 50 cases
+    assert np.all(np.abs(second - mode[2:]) < 0.05 * deviation), (second, mode, deviation)  # with a normal prior its mean is the mode
+
+
+def test_the_svs_keep_the_prior_they_are_given_and_the_others_learn_theirs(small_cohort, tmp_path, monkeypatch):
+    options = ["--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0"]
+    priors = {}
+    for arm in ("svs_given", "one_density"):
+        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
+        arms.main()
+        priors[arm] = dict(np.load(tmp_path / f"{arm}_truth_all_n600" / "sv_30_h0.5_s0" / "prior.npz"))
+    truth, given = np.load(small_cohort / "study" / "sv_30_h0.5_s0" / "truth.npz"), priors["svs_given"]
+    svs, held = given["class_index"] == 1, np.exp(given["log_density"][1])
+    np.testing.assert_array_equal(svs, truth["class_index"][given["rows"]] == 1)
+    seen = np.flatnonzero(held > 1e-100)
+    np.testing.assert_allclose(held[seen], [1.0 - truth["weights"][1, -1], truth["weights"][1, -1]])
+    assert seen[0] == 0
+    variance = np.exp(given["log_scale"][svs] + given["nodes"][seen[1]]) / given["deviation"][svs] ** 2
+    np.testing.assert_allclose(variance, np.exp(truth["nodes"][-1] + truth["log_scale"][given["rows"][svs]]))
+    # The other records' density is a learned one: it moved from the start and has no part of the SVs'.
+    others = np.exp(given["log_density"][0])
+    assert others.sum() == pytest.approx(1.0) and np.abs(np.interp(priors["one_density"]["nodes"], given["nodes"], others) - np.exp(priors["one_density"]["log_density"][0])).max() > 1e-4
+
+
+def test_the_exact_scores_under_each_prior_and_what_each_part_closes_of_the_gap(small_cohort, tmp_path, monkeypatch):
+    from benchmarks.prior_study import medium_svs
+
+    fits, out, name = tmp_path / "fits", tmp_path / "table", "sv_30_h0.5_s0"
+    for arm in ("one_density", "oracle"):
+        options = ["--arm", arm, "--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0", "--out", str(fits)]
+        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), *options])
+        arms.main()
+    methods = ["exact", "exact_under_oracle", "exact_under_one_density", "exact_under_svs_given", *medium_svs.LEARNING, *medium_svs.FAMILIES]
+    options = ["--people", "600", "--traits", "sv_30_h0.5", "--seeds", "0", "--methods", *methods, "--sweeps", "4000", "--workers", "2"]
+    monkeypatch.setattr(sys, "argv", ["medium_svs", "exact", "--cohort", str(small_cohort), "--fits", str(fits), *options])
+    medium_svs.main()
+    scores = {folder.parent.name.removesuffix("_truth_all_n600"): np.load(folder / "scores.npy") for folder in fits.glob(f"*/{name}")}
+    assert set(scores) == {*methods, "one_density", "oracle"} - {"exact_under_svs_given"}  # that fit wasn't made
+    # Two samplers, one prior: one keeps exact zeros and knows the noise, the other has the engine's lattice and its noise.
+    assert np.std(scores["exact"] - scores["exact_under_oracle"]) < 0.05 * np.std(scores["exact"])
+    learned = json.loads((fits / "exact_by_class_truth_all_n600" / name / "result.json").read_text())["learned"]
+    assert np.shape(learned) == (2, 2) and all(0.0 < share < 0.2 for share, _size in learned)
+    cohort, svs = arms.Cohort.open(small_cohort, "truth", 600), np.flatnonzero(np.load(small_cohort / "variants.npz")["cls"] == 3)
+    others = np.setdiff1d(np.arange(200), svs)
+    known, seen = (np.column_stack([np.ones(people.size), cohort.dosages(others, people).T]) for people in (cohort.training, cohort.test))
+    np.savez(tmp_path / "tagging.npz", row=svs, predicted=(seen @ np.linalg.lstsq(known, cohort.dosages(svs, cohort.training).T, rcond=None)[0]).T)
+    monkeypatch.setattr(sys, "argv", ["medium_svs", "table", "--cohort", str(small_cohort), "--fits", str(fits), "--people", "600", "--tagging", str(tmp_path / "tagging.npz"), "--commit", "none", "--out", str(out),
+                                      "--beside", "again", str(fits / "oracle_truth_all_n600"), "other"])
+    medium_svs.main()
+    rows = [dict(zip(medium_svs.FITS, line.split("\t"))) for line in (out / "fits.tsv").read_text().splitlines()[1:]]
+    assert {(row["method"], row["scored"]) for row in rows} == {(method, scored) for method in (*scores, "again") for scored in ("all", "first", "second")}
+    assert {(row["method"], row["commit"]) for row in rows} == {("again", "other"), *((method, "none") for method in scores)}
+    assert medium_svs.tables(out)["shares.tsv"] == (out / "shares.tsv").read_text()
+
+
+def test_the_solved_posterior_of_normal_effects_is_the_sampled_one():
+    from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
+    from benchmarks.prior_study.medium_svs import normal_mean
+
+    rng = np.random.default_rng(4)
+    design = rng.standard_normal((400, 30))
+    design[:, 1::2] = 0.8 * design[:, ::2] + 0.6 * design[:, 1::2]
+    variance = np.where(np.arange(30) < 10, 0.02, 0.002)
+    outcome = design @ (np.sqrt(variance) * rng.standard_normal(30)) + np.sqrt(0.7) * rng.standard_normal(400)
+    gram, score = design.T @ design, design.T @ outcome
+    solved = normal_mean(gram, score, 0.7, variance)
+    np.testing.assert_allclose((gram / 0.7 + np.diag(1.0 / variance)) @ solved, score / 0.7)
+    sampled = posterior_mean(gram.astype(np.float32), score, 0.7, np.ones(30), variance, *linked(gram), 2_000, 40_000, 3, ALL_GIVEN)[0]
+    np.testing.assert_allclose(solved, sampled, atol=0.03 * np.sqrt(variance.min()))
+
+
+def _two_classes(apart: bool):
+    """1,500 unlinked records seen in 5,000 people, 200 of them in a class that is like the others or has many large effects."""
+    rng, records = np.random.default_rng(8), 1_500
+    group = (np.arange(records) < 200).astype(np.int64)
+    share, spread = np.where(apart & (group == 1), 0.4, 0.05), np.where(apart & (group == 1), 0.1, 0.03)
+    effects = np.where(rng.random(records) < share, spread * rng.standard_normal(records), 0.0)
+    score = 5_000.0 * effects + np.sqrt(5_000.0) * rng.standard_normal(records)
+    return np.diag(np.full(records, 5_000.0)).astype(np.float32), score, group, np.full(records, 0.002)
+
+
+def test_a_class_learned_with_the_others_or_by_itself_is_what_the_sampler_of_the_best_score_gives():
+    from benchmarks.prior_study.ceiling import CAUSAL, linked, posterior_mean
+    from benchmarks.prior_study.own_class import RULES, learned_mean
+
+    gram, score, group, level = _two_classes(True)
+    for name, groups in (("together", np.zeros_like(group)), ("own", group)):
+        known, _present, prior = posterior_mean(gram, score, 1.0, np.full(score.size, CAUSAL), level, *linked(gram), 100, 400, 5, groups)
+        mean, learned, shared = learned_mean(gram, score, 1.0, level, group, RULES[name], *linked(gram), 100, 400, 5, CAUSAL)
+        np.testing.assert_allclose(mean, known, rtol=1e-6, atol=1e-12)
+        np.testing.assert_allclose(learned[: len(prior)], prior)
+        assert shared == (name == "together")
+
+
+def test_the_evidence_of_a_classs_effects_is_the_integral_over_its_share_and_variance():
+    from benchmarks.prior_study.own_class import log_evidence
+
+    share, variance = np.linspace(0.0, 1.0, 20_001)[1:-1], np.exp(np.linspace(-14.0, 25.0, 40_001))
+    for members, effects, squares in ((11.0, 0.0, 0.0), (11.0, 3.0, 5.0), (200.0, 7.0, 0.3)):
+        over_share = trapezoid(share**effects * (1.0 - share) ** (members - effects), share)
+        # The variance's prior is a scaled inverse chi-square with 2 degrees of freedom at 1: exp(-1 / v) / v^2.
+        over_variance = trapezoid(np.exp(-1.0 / variance - 0.5 * squares / variance) / variance**2 * (2.0 * np.pi * variance) ** (-0.5 * effects) * variance, np.log(variance))
+        assert log_evidence(members, effects, squares) == pytest.approx(np.log(over_share * over_variance), abs=2e-3)
+
+
+def test_a_class_leans_on_the_others_as_the_integral_over_the_width_says():
+    """The means that ``lean`` draws, against sums over a grid of the class's two numbers, the others' known so well that they stand still."""
+    from benchmarks.prior_study.own_class import WIDTHS, lean
+
+    counted = np.array([[4e6, 4e4, 4e4], [40.0, 6.0, 30.0]])
+    odds, size = np.log(0.01 / 0.99), 0.0
+    grid_odds, grid_size = np.meshgrid(np.linspace(-14.0, 6.0, 801), np.linspace(-9.0, 12.0, 841), indexing="ij")
+    likelihood = 6.0 * grid_odds - 40.0 * np.logaddexp(0.0, grid_odds) - 3.0 * grid_size - 15.0 * np.exp(-grid_size)
+    apart = np.square(grid_odds - odds) + np.square(grid_size - size)
+    weight = sum(np.exp(likelihood - likelihood.max() - 0.5 * apart / width**2) / width**2 for width in WIDTHS)
+    expected = [np.sum(weight * grid_odds) / weight.sum(), np.sum(weight * grid_size) / weight.sum()]
+    place, width, drawn = np.array([[odds, size], [odds, size]]), 1.0, []
+    for step in range(60_000):
+        width = lean(place, counted, width)
+        if step >= 1_000:
+            drawn.append(place[1].copy())
+    np.testing.assert_allclose(np.mean(drawn, axis=0), expected, atol=0.05)
+
+
+def test_the_evidence_decides_whether_a_class_has_a_prior_of_its_own():
+    from benchmarks.prior_study.ceiling import CAUSAL, linked
+    from benchmarks.prior_study.own_class import EITHER, FAR, learned_mean
+
+    for begin in (CAUSAL, FAR):
+        shared = {}
+        for apart in (False, True):
+            gram, score, group, level = _two_classes(apart)
+            shared[apart] = learned_mean(gram, score, 1.0, level, group, EITHER, *linked(gram), 400, 2_000, 6, begin)[2]
+        assert shared[True] < 0.01 and shared[False] > 0.5
+
+
+def test_a_class_of_svs_is_drawn_learned_and_scored(small_cohort, tmp_path, monkeypatch):
+    from benchmarks.prior_study import own_class
+
+    options = ["--heritability", "0.5", "--people", "600", "--seeds", "2", "--sizes", "5", "20", "--sweeps", "300", "--workers", "2", "--out", str(tmp_path / "rows.jsonl")]
+    monkeypatch.setattr(sys, "argv", ["own_class", "--cohort", str(small_cohort), *options])
+    own_class.main()
+    rows = [json.loads(line) for line in (tmp_path / "rows.jsonl").read_text().splitlines()]
+    assert len(rows) == 2 * 2 * 4 * 5 and all(-0.05 <= row["r2"] <= 1.0 for row in rows)
+    mean = {method: np.mean([row["r2"] for row in rows if row["method"] == method]) for method in ("best", *own_class.RULES)}
+    assert mean["best"] > 0.2 and all(mean[method] > 0.5 * mean["best"] for method in own_class.RULES)
+    table = dict(np.load(small_cohort / "study_table.npz"))
+    codes = np.load(small_cohort / "observed_truth.npy")[:, :600]
+    small, large = (own_class.drawn("apart", size, 3, np.load(small_cohort / "variants.npz")["cls"] == 3, codes.var(axis=1), table["frequency"], 0.5) for size in (5, 20))
+    assert small["group"].sum() == 5 and large["group"].sum() == 20 and np.all(large["group"] >= small["group"])
+    for trait in (small, large):
+        assert np.sum(trait["causal"] * trait["variance"] * codes.var(axis=1)) == pytest.approx(0.5)
+
+
+def test_a_trait_that_exists_is_learned_with_all_its_svs_as_the_class(small_cohort, tmp_path, monkeypatch):
+    from benchmarks.prior_study import own_class
+    from benchmarks.prior_study.ceiling import read_trait
+
+    folder = small_cohort / "study" / "infinitesimal_h0.5_s0"
+    options = ["--heritability", "0.5", "--people", "600", "--sweeps", "300", "--workers", "2", "--methods", "own", "together", "--traits", str(folder)]
+    monkeypatch.setattr(sys, "argv", ["own_class", "--cohort", str(small_cohort), *options, "--out", str(tmp_path / "rows.jsonl")])
+    own_class.main()
+    own, together = (json.loads(line) for line in (tmp_path / "rows.jsonl").read_text().splitlines())
+    svs = np.load(small_cohort / "variants.npz")["cls"] == 3
+    assert (own["kind"], own["seed"], own["method"], together["method"]) == ("infinitesimal", 0, "own", "together")
+    assert own["size"] == svs.sum() and own["with_effect"] == np.count_nonzero(read_trait(folder)["effects"][svs]) == svs.sum()
+    assert min(own["r2"], together["r2"]) > 0.3 and together["together"] == 1.0 and own["together"] == 0.0
+
+
+def test_the_best_start_is_the_fit_that_ended_with_the_most_evidence(tmp_path):
+    from benchmarks.prior_study.medium_svs import BEST_START, STARTS, fit_folder
+
+    def ended(arm, *evidence):
+        folder = tmp_path / f"{arm}_truth_all_n600" / "sv_30_h0.5_s0"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "result.json").write_text(json.dumps({"evidence": evidence}))
+        np.savez(folder / "prior.npz")
+        return folder
+
+    first, second = ended(STARTS[0], 9.0, -5.0), ended(STARTS[1], 1.0, -4.0)
+    assert fit_folder(tmp_path, BEST_START, 600, "sv_30_h0.5_s0") is None  # one start is missing
+    assert fit_folder(tmp_path, STARTS[0], 600, "sv_30_h0.5_s0") == first
+    ended(STARTS[2], 20.0, float("nan"))
+    assert fit_folder(tmp_path, BEST_START, 600, "sv_30_h0.5_s0") == second
+    ended(STARTS[0]), ended(STARTS[1], float("nan"))
+    assert fit_folder(tmp_path, BEST_START, 600, "sv_30_h0.5_s0") is None
+
+
+def test_the_four_steps_add_up_to_what_the_learned_prior_loses():
+    from benchmarks.prior_study.medium_svs import BEST, PARTS, UNDER
+
+    for family, start, end in (("one density", BEST, f"{UNDER}one_density"), ("SVs in their own class", BEST, f"{UNDER}full_sv_class")):
+        steps = [scores for part, scores in PARTS.items() if part.startswith(f"{family}, step")]
+        assert steps[0][0] == start and steps[-1][1] == end
+        assert all(before[1] == after[0] for before, after in itertools.pairwise(steps))
+
+
+@pytest.mark.parametrize("by_class", [False, True])
+def test_the_best_prior_of_a_family_is_the_average_of_the_true_ones(by_class):
+    from benchmarks.prior_study.medium_svs import best_in_family
+
+    table = _table(4_000, np.random.default_rng(3))
+    varies, weight = np.arange(4_000) % 7 > 0, 2.0 * table["frequency"] * (1.0 - table["frequency"])
+    trait = {"causal": np.where(table["is_sv"], 0.1, 0.01), "variance": weight**traits.ALPHA * np.where(table["is_sv"], 10.0, 1.0)}
+    prior = best_in_family(trait, varies, table["is_sv"], table["frequency"], by_class)
+    density = np.exp(prior["log_density"])
+    np.testing.assert_allclose(density.sum(axis=1), 1.0)
+    given = np.exp(prior["log_scale"]) * (density @ np.exp(prior["nodes"]))[prior["class_index"]]
+    for members in (varies & table["is_sv"], varies & ~table["is_sv"]) if by_class else (varies,):
+        assert np.isclose(given[members].sum(), (trait["causal"] * trait["variance"])[members].sum(), rtol=0.01)
+        assert np.isclose(1.0 - density[prior["class_index"][members][0], 0], trait["causal"][members].mean())
+
+
+def test_the_shares_of_the_gap_are_those_of_the_same_traits_and_svs():
+    from benchmarks.prior_study.medium_svs import shares
+
+    same = {"scenario": "sv_10", "heritability": "0.05", "people": "10000"}
+    values = {"exact": (0.7, 0.6), "one_density": (0.5, 0.5), "oracle": (0.65, 0.55), "svs_given": (0.6, "")}
+    fits = [{**same, "seed": str(seed), "method": method, "scored": "all", "r2": str(r2[seed])} for method, r2 in values.items() for seed in (0, 1)]
+    svs = [{**same, "trained": "all", "seed": str(seed), "record": "7", "people_x_h2": "5", "weight": weight, "exact": "0.8", "one_density": "0.2", "oracle": held, "svs_given": ""}
+           for seed, weight, held in ((0, "3", "0.8"), (1, "1", "0.2"))]
+    found = {(row["measure"], row["people_x_h2"], row["made_right"]): row for row in shares(fits, svs)}
+    prior = found["r2", "", "the true prior instead of the learned one"]
+    assert (prior["seeds"], prior["gap"], prior["closed"], prior["share"]) == (2, pytest.approx(0.15), pytest.approx(0.1), pytest.approx(2 / 3))
+    given = found["r2", "", "the SVs' own prior given, the rest learned"]
+    assert (given["seeds"], given["gap"], given["share"]) == (1, pytest.approx(0.2), pytest.approx(0.5))  # only the trait that has it
+    held = found["held of an SV", "3 to 10", "the true prior instead of the learned one"]
+    assert held["svs"] == 2 and held["share"] == pytest.approx(3 * 0.6 / (4 * 0.6))
+    assert ("held of an SV", "10 to 30", "the true prior instead of the learned one") not in found
 
 
 def test_the_one_gaussian_arm_keeps_a_start_that_is_a_density_already():
@@ -622,7 +835,11 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
     monkeypatch.setattr(arms.scale_mixture_ep, "hyper_step", lambda _prior, held_edges: "step")
     monkeypatch.setattr(arms.stage2_wiring, "fit_empirical_bayes", lambda **_arguments: None)
-    oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]), ended_at=lambda model, _fit, tolerance: oracle.elbo[model] - tolerance)
+    # The second model goes back to its start.
+    monkeypatch.setattr(arms.full_data_fit._FullDataMeanField, "keep_start", lambda _oracle, fits, _tolerance: fits)
+    oracle = SimpleNamespace(
+        elbo=np.array([-5.0, -6.0]), kept_start=np.array([False, True]), best=[None, (SimpleNamespace(elbo=-5.75), None)], ended_at=lambda model, _fit, tolerance: oracle.elbo[model] - tolerance,
+    )
     base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
     with arms.learning_watched() as stages:
         arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle, 0, 0.5)
@@ -631,25 +848,35 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
         arms.stage2_wiring.fit_empirical_bayes(starts=["a start"])
         assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
         arms.stage2_wiring.fit_empirical_bayes()
-        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle, 0, 0.5)
+        fits = arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle, 0, 0.5)
+        arms.full_data_fit._FullDataMeanField.keep_start(oracle, fits, 0.5)
+        del fits
     assert [stage.untried for stage in stages] == [[["class", "length"], []]]
     assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
-    assert stages[0].bounds == [-5.0, -6.0] and stages[0].evidence == [-5.5, -6.5]
+    assert stages[0].bounds == [-5.0, -6.0] and stages[0].evidence == [-5.5, -5.75]
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 
-@pytest.mark.parametrize("arm", ["full_sparse_start", "full_near_start"])
-def test_a_start_replaces_one_variance_only_until_the_modes_are_searched(monkeypatch, arm):
-    from sv_pgs import full_data_fit
+def test_two_searches_of_one_stage_are_one_entry_with_the_ends_that_are_kept(monkeypatch):
+    """The engine searches again from another start where a first search failed. A model that the second one saved has converged."""
+    from types import SimpleNamespace
 
-    monkeypatch.setattr(arms, "sparse_start", lambda *_arguments: "a start")
-    monkeypatch.setattr(arms, "near_start", lambda *_arguments: "a start")
-    monkeypatch.setattr(full_data_fit, "fit_place", lambda *_arguments: ["one variance"])
-    monkeypatch.setattr(full_data_fit, "_mode_mixture", lambda *_arguments, **_options: "modes")
-    with arms.arm_prior(arm, None, np.zeros(0), 1, near=1e-4):
-        assert full_data_fit.fit_place(None, [1e-6], None, 0, 0.5) == ["a start"]
-        assert full_data_fit._mode_mixture() == "modes"
-        assert full_data_fit.fit_place(None, [1e-6], None, 0, 0.5) == ["one variance"]
+    ends = iter([(False, -9.0), (True, -7.0)])
+
+    def learn(_prior, _starts, _oracle, _working_bytes, _tolerance):
+        certified, evidence = next(ends)
+        return [SimpleNamespace(certified=certified, refusal="", unresolved=0 if certified else 2, step=SimpleNamespace(evidence=evidence - model)) for model in range(2)]
+
+    monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
+    monkeypatch.setattr(arms.full_data_fit._FullDataMeanField, "take_better", lambda _oracle, _other, fits, others, _tolerance: ([others[0], fits[1]], np.array([True, False])))
+    prior, ended_at = SimpleNamespace(smoothing_blocks=[]), lambda _model, fit, _tolerance: fit.step.evidence
+    with arms.learning_watched() as stages:
+        first = arms.full_data_fit._timed_hyperparameters(prior, [], SimpleNamespace(elbo=np.array([-9.5, -10.5]), ended_at=ended_at), 0, 0.01)
+        second = arms.full_data_fit._timed_hyperparameters(prior, [], SimpleNamespace(elbo=np.array([-7.5, -8.5]), ended_at=ended_at), 0, 0.01)
+        kept, _taken = arms.full_data_fit._FullDataMeanField.take_better(None, None, first, second, 0.01)
+    assert kept == [second[0], first[1]] and len(stages) == 1
+    assert stages[0].outcomes == ["certified", "uncertified"] and stages[0].unresolved == [0, 2]
+    assert stages[0].bounds == [-7.5, -10.5] and stages[0].evidence == [-7.0, -10.0]
 
 
 def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_the_first_stage():
@@ -671,9 +898,38 @@ def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_t
     first_stage = full_data_fit.fit_place
     with arm_prior("full_sparse_start", None, np.zeros(0), 1):
         begun = full_data_fit.fit_place(prior, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
+        own = full_data_fit.initial_hyperparameters(prior, 1e-6)
     assert full_data_fit.fit_place is first_stage
+    np.testing.assert_array_equal(own.coefficients, begun[0].coefficients)
     for start, mean_variance in zip(begun, (1e-6, 1e-4), strict=True):
         np.testing.assert_array_equal(start.coefficients, sparse_start(prior, mean_variance).coefficients)
+
+
+def test_the_true_start_is_the_average_of_the_true_densities():
+    from benchmarks.prior_study.arms import true_start
+    from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
+
+    nodes, offset = np.arange(-30.0, 5.0, 0.5), np.linspace(-1.0, 0.0, 300)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(300, dtype=np.int64), log_variance_offset=offset, annotation_design=np.zeros((300, 0)), annotation_groups=(), nodes=nodes, floor=nodes[0], top=nodes[-1],
+    )
+    strong = np.arange(300) < 30
+    place, causal = np.where(strong, -5.0, -12.0), np.where(strong, 0.1, 0.02)
+    (density,) = np.exp(class_log_density(prior, true_start(prior, place + offset, causal).coefficients))
+    assert np.isclose(density[nodes > -8.5].sum(), 0.01, rtol=0.01) and np.isclose(density[(nodes > -15.5) & (nodes < -8.5)].sum(), 0.018, rtol=0.01)
+    assert np.isclose(density[nodes < -15.5].sum(), 0.972, rtol=0.001)
+
+
+def test_the_starts_of_one_density_lead_to_the_same_evidence(small_cohort, tmp_path, monkeypatch):
+    ended = {}
+    for arm in ("one_density", "one_density_true_start", "one_density_sparse_start"):
+        options = ["--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0"]
+        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
+        arms.main()
+        ended[arm] = json.loads((tmp_path / f"{arm}_truth_all_n600" / "sv_30_h0.5_s0" / "result.json").read_text())
+    values = [record["evidence"][-1] for record in ended.values()]
+    assert all(value is not None for value in values) and all(record["r2"] > 0.3 for record in ended.values())
+    assert np.ptp(values) < 0.5 or not all(record["converged"] for record in ended.values()), values
 
 
 @pytest.mark.parametrize(("chosen", "refused"), [
