@@ -99,25 +99,22 @@ GENETIC_VARIANCE = Table("genetic_variance.tsv", "trait", "n", labels="quantity"
 """The variance of the all-rows ``with_sv`` model's genetic score over the trait's n observed cohort rows, split between
 its structural part and the rest (``genetic_variance_decomposition``)."""
 _POSTERIOR = "posterior_enrichment posterior_enrichment_standard_error posterior_enrichment_ci_low posterior_enrichment_ci_high"
-PRIOR_BY_LENGTH = Table(
-    "prior_by_length.tsv", "trait arm variant_class length_bin", "variants",
-    values=f"prior_variance prior_variance_geometric prior_expected_absolute_effect prior_enrichment posterior_second_moment {_POSTERIOR}",
+POSTERIOR_BY_LENGTH = Table(
+    "posterior_by_length.tsv", "trait arm variant_class length_bin", "variants", values=f"posterior_second_moment {_POSTERIOR}",
 )
-"""The learned prior by class and length bin (``prior_moments``), as means over its records, with a delete-one-block jackknife.
-Records keep their other annotations, so this is no effect of length alone."""
-PRIOR_ENRICHMENT = Table(
-    "prior_enrichment.tsv", "trait arm variant_class", "variants",
-    values=f"prior_variance prior_enrichment prior_share posterior_second_moment {_POSTERIOR} posterior_share posterior_share_ci_low posterior_share_ci_high "
+"""Per class and length bin, its records' mean E[beta^2 | data] on standardized genotypes, and that relative to the SNVs' mean, with a
+delete-one-block jackknife. Records keep their other annotations, so this is no effect of length alone."""
+POSTERIOR_ENRICHMENT = Table(
+    "posterior_enrichment.tsv", "trait arm variant_class", "variants",
+    values=f"posterior_second_moment {_POSTERIOR} posterior_share posterior_share_ci_low posterior_share_ci_high "
     "variant_share heritability_enrichment heritability_enrichment_ci_low heritability_enrichment_ci_high",
 )
-"""The same per class, and the heritability enrichment of Finucane et al. 2015 (Nat Genet 47:1228) read from the posterior. The
-prior columns have no interval: a fit saves a point estimate of its hyperparameters."""
+"""The same per class, and the heritability enrichment of Finucane et al. 2015 (Nat Genet 47:1228) read from the posterior. No table
+has the learned prior's variance: it is no estimate of heritability (docs/model.md)."""
 EFFECT_BY_FREQUENCY = Table(
-    "effect_by_frequency.tsv", "trait arm variant_class frequency_bin", "variants",
-    values="heterozygosity prior_variance_per_allele posterior_second_moment_per_allele",
+    "effect_by_frequency.tsv", "trait arm variant_class frequency_bin", "variants", values="heterozygosity posterior_second_moment_per_allele",
 )
-"""Per class and minor allele frequency bin, the mean 2p(1 - p), and the prior variance and posterior second moment of one
-allele's effect."""
+"""Per class and minor allele frequency bin, the mean 2p(1 - p) and the posterior second moment of one allele's effect."""
 _DIFFERENCE = "alpha_minus_snv alpha_minus_snv_standard_error alpha_minus_snv_ci_low alpha_minus_snv_ci_high"
 FREQUENCY_ALPHA = Table(
     "frequency_alpha.tsv", "trait arm variant_class", "variants",
@@ -125,7 +122,7 @@ FREQUENCY_ALPHA = Table(
     notes="interpretation",
 )
 """Per class, alpha (Speed et al. 2012, AJHG 91:1011): the record-weighted slope of log per-allele effect variance on log mean
-2p(1 - p). Descriptive: the prior's frequency term is shared by every class."""
+2p(1 - p); ``prior_alpha`` is that of the prior's scales u_j. Descriptive: the prior's frequency term is shared by every class."""
 LOCUS_VARIANCE = Table(
     "locus_variance.tsv", "trait arm locus kind chromosome start end variant_class variants rare_left_out genetic_variance genome_share window_share"
 )
@@ -139,7 +136,7 @@ ARMS_AND_BASELINE = Table(
 TABLES = {
     table.name: table for table in (
         ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, PARTIAL_R2, PAIRED_DIFFERENCES, META_ANALYSIS, TRAIT_COVARIANCE, HETEROGENEITY,
-        EFFECTS_BY_CLASS, GENETIC_VARIANCE, PRIOR_BY_LENGTH, PRIOR_ENRICHMENT, EFFECT_BY_FREQUENCY, FREQUENCY_ALPHA,
+        EFFECTS_BY_CLASS, GENETIC_VARIANCE, POSTERIOR_BY_LENGTH, POSTERIOR_ENRICHMENT, EFFECT_BY_FREQUENCY, FREQUENCY_ALPHA,
         LOCUS_VARIANCE, ARMS_AND_BASELINE,
     )
 }

@@ -393,13 +393,13 @@ def test_the_learned_share_doesnt_depend_on_the_weights_of_the_other_records():
 def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
     # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights. The line integrals
-    # that ``svs_given`` replaces are taken only where the Laplace form fails, and two searches are compared only where the first one
-    # misses its criterion, which this small problem may not need: they have tests of their own.
+    # that ``svs_given`` replaces are taken only where the Laplace form fails, which this small problem may not need: they have a
+    # test of their own.
     replaced, names = arms.replaced, []
 
     def required(module, required=True, **values):
         names.extend(values)
-        needed = not {"_lines", "take_better"} & set(values) and ("hyper_step" not in values or arm not in ("one_gaussian", "oracle"))
+        needed = "_lines" not in values and ("hyper_step" not in values or arm not in ("one_gaussian", "oracle"))
         return replaced(module, required=needed, **values)
 
     monkeypatch.setattr(arms, "replaced", required)
@@ -863,28 +863,6 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 
-def test_two_searches_of_one_stage_are_one_entry_with_the_ends_that_are_kept(monkeypatch):
-    """The engine searches again from another start where a first search failed. A model that the second one saved has converged."""
-    from types import SimpleNamespace
-
-    ends = iter([(False, -9.0), (True, -7.0)])
-
-    def learn(_prior, _starts, _oracle, _working_bytes, _tolerance):
-        certified, evidence = next(ends)
-        return [SimpleNamespace(certified=certified, refusal="", unresolved=0 if certified else 2, step=SimpleNamespace(evidence=evidence - model)) for model in range(2)]
-
-    monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
-    monkeypatch.setattr(arms.full_data_fit._FullDataMeanField, "take_better", lambda _oracle, _other, fits, others, _tolerance: ([others[0], fits[1]], np.array([True, False])))
-    prior, ended_at = SimpleNamespace(smoothing_blocks=[]), lambda _model, fit, _tolerance: fit.step.evidence
-    with arms.learning_watched() as stages:
-        first = arms.full_data_fit._timed_hyperparameters(prior, [], SimpleNamespace(elbo=np.array([-9.5, -10.5]), ended_at=ended_at), 0, 0.01)
-        second = arms.full_data_fit._timed_hyperparameters(prior, [], SimpleNamespace(elbo=np.array([-7.5, -8.5]), ended_at=ended_at), 0, 0.01)
-        kept, _taken = arms.full_data_fit._FullDataMeanField.take_better(None, None, first, second, 0.01)
-    assert kept == [second[0], first[1]] and len(stages) == 1
-    assert stages[0].outcomes == ["certified", "uncertified"] and stages[0].unresolved == [0, 2]
-    assert stages[0].bounds == [-7.5, -10.5] and stages[0].evidence == [-7.0, -10.0]
-
-
 def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_the_first_stage():
     from benchmarks.prior_study.arms import SPARSE_SHARE, arm_prior, near_start, sparse_start
     from sv_pgs import full_data_fit
@@ -904,9 +882,7 @@ def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_t
     first_stage = full_data_fit.fit_place
     with arm_prior("full_sparse_start", None, np.zeros(0), 1):
         begun = full_data_fit.fit_place(prior, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
-        own = full_data_fit.initial_hyperparameters(prior, 1e-6)
     assert full_data_fit.fit_place is first_stage
-    np.testing.assert_array_equal(own.coefficients, begun[0].coefficients)
     for start, mean_variance in zip(begun, (1e-6, 1e-4), strict=True):
         np.testing.assert_array_equal(start.coefficients, sparse_start(prior, mean_variance).coefficients)
 

@@ -1,4 +1,4 @@
-"""Numba kernels on the host: their scheduling, the products of int8 genotype codes (``HostCodes``), those of dense blocks of
+"""Numba kernels on the host: their scheduling, the products of packed genotype codes (``HostCodes``), those of dense blocks of
 sample-side columns (``cross``, ``product``, ``complement``) and that of a stored float32 matrix (``promoted_product``)."""
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
-from functools import cache, cached_property
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,9 @@ import scipy.linalg.cython_blas  # noqa: F401  (the BLAS of Numba's np.dot, load
 from numpy.typing import NDArray
 from threadpoolctl import ThreadpoolController
 
-from sv_pgs.compiled import compiled
+from sv_pgs.compiled import LAUNCH, compiled, launch
+from sv_pgs.dosage_store import MAXIMUM_CODE
+from sv_pgs.packed_codes import PackedCodes, entry_of, first_entry, room, stretch
 
 
 class _Schedules(threading.local):
@@ -27,16 +29,6 @@ class _Schedules(threading.local):
 
 
 _schedules = _Schedules()
-
-# Numba's workqueue layer, its fallback without TBB and OpenMP, crashes where two threads launch parallel kernels at once.
-# Every launch holds this lock and uses every worker anyway.
-_LAUNCH = threading.Lock()
-
-
-def launch(kernel, *arguments):
-    """``kernel(*arguments)`` with no other parallel kernel running in the process."""
-    with _LAUNCH:
-        return kernel(*arguments)
 
 
 def _one_worker(start, kernel, workers, arguments):
@@ -79,7 +71,7 @@ def _blas() -> ThreadpoolController:
 def _launch_blas(kernel, *arguments):
     """``launch`` for a kernel whose workers call BLAS, on one thread each."""
     # inside the launch lock: a limit that another thread's outlived would restore one thread for good
-    with _LAUNCH, nullcontext() if all(library.num_threads == 1 for library in _blas().lib_controllers) else _blas().limit(limits=1):
+    with LAUNCH, nullcontext() if all(library.num_threads == 1 for library in _blas().lib_controllers) else _blas().limit(limits=1):
         kernel(*arguments)
 
 
@@ -141,29 +133,30 @@ def _task_rows(count: int, most: int) -> int:
     return -(-share // -(-share // most))
 
 
-@compiled(parallel=True, nogil=True)
-def _count_carriers(codes, place, flipped, samples, out):
-    for variant in numba.prange(out.shape[0]):
-        row, zero, count = codes[place[variant], :samples], 127 if flipped[variant] else -127, 0
-        for i in range(samples):
-            count += row[i] != zero
-        out[variant] = count
-
-
 @compiled(nogil=True)
-def _carriers(codes, words, flipped, row, start, stop, value, index):
-    """The nonzero u of the variant in ``row`` of the codes at samples start..stop and where they are; returns their count. A word that holds
-    only the commoner homozygote is passed over whole."""
-    zero = np.uint64(0x7F7F7F7F7F7F7F7F) if flipped else np.uint64(0x8181818181818181)
-    sign, count, first = -1 if flipped else 1, 0, start
-    while first < stop:
-        last = min(first + _LINE, stop)
-        if last - first == _LINE and first % _LINE == 0 and words[row, first // _LINE] == zero:
+def _carriers(codes, flipped, record, start, stop, held, value, index):
+    """The nonzero u of the record at samples start..stop, ``start`` a multiple of 4, and where they are; returns their count. A list of
+    those who aren't the commoner homozygote has them; else a word of the unpacked codes that holds only that one is passed over whole."""
+    common, sign, count, first = MAXIMUM_CODE if flipped else 0, -1 if flipped else 1, 0, 0
+    if codes.kind[record] == 0 and codes.base[record] == common:
+        last = codes.lists[record, 1]
+        for entry in range(first_entry(codes.words, codes.lists[record, 0], last, start), last):
+            sample, code = entry_of(codes.words[entry])
+            if sample >= stop:
+                break
+            value[count], index[count] = sign * (code - common), sample
+            count += 1
+        return count
+    row, zero = stretch(codes, record, start, stop, held), np.uint64(0x7F7F7F7F7F7F7F7F) if flipped else np.uint64(0x8181818181818181)
+    words = held[: row.shape[0] // _LINE * _LINE].view(np.uint64)
+    while first < row.shape[0]:
+        last = min(first + _LINE, row.shape[0])
+        if last - first == _LINE and words[first // _LINE] == zero:
             first = last
             continue
         for i in range(first, last):
-            minor = 127 + sign * np.int64(codes[row, i])
-            value[count], index[count] = minor, i
+            minor = 127 + sign * np.int64(row[i])
+            value[count], index[count] = minor, start + i
             count += minor != 0
         first = last
     return count
@@ -203,7 +196,7 @@ def _convert(codes, sign, shift, out):
 
 
 @compiled(parallel=True, nogil=True)
-def _back(codes, words, place, flipped, minor, scale, listed, left, sums, squared, rows, span, out):
+def _back(codes, place, flipped, minor, scale, listed, left, sums, squared, rows, span, out):
     """out = X'left, or (X * X)'left where ``squared``."""
     variants, (samples, columns) = minor.shape[0], left.shape
     for task in numba.prange(-(-variants // rows)):
@@ -214,17 +207,18 @@ def _back(codes, words, place, flipped, minor, scale, listed, left, sums, square
             dense += not listed[variant]
         total, part = np.zeros((last - first, columns)), np.empty((dense, columns))
         value, index, buffer = np.empty(span + 1), np.empty(span + 1, np.int64), np.empty(dense * span)
+        held = np.empty(room(span), np.int8)
         for start in range(0, samples, span):
             stop = min(samples, start + span)
             block = buffer[: dense * (stop - start)].reshape((dense, stop - start))
             at = 0
             for variant in range(first, last):
                 if listed[variant]:
-                    count = _carriers(codes, words, flipped[variant], place[variant], start, stop, value, index)
+                    count = _carriers(codes, flipped[variant], place[variant], start, stop, held, value, index)
                     _combine(value, index, count, left, total, variant - first)
                 else:
                     shift = 127.0 - minor[variant] if squared else 127.0
-                    _convert(codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, shift, block[at])
+                    _convert(stretch(codes, place[variant], start, stop, held), -1.0 if flipped[variant] else 1.0, shift, block[at])
                     if squared:
                         block[at] *= block[at]
                     at += 1
@@ -244,7 +238,7 @@ def _back(codes, words, place, flipped, minor, scale, listed, left, sums, square
 
 
 @compiled(parallel=True, nogil=True)
-def _forward(codes, words, place, flipped, listed, dense, scaled, offset, rows, span, image):
+def _forward(codes, place, flipped, listed, dense, scaled, offset, rows, span, image):
     """image += U'scaled - offset; ``listed`` and ``dense`` name the variants of each kind."""
     samples, columns = image.shape
     for task in numba.prange(-(-samples // rows)):
@@ -252,19 +246,19 @@ def _forward(codes, words, place, flipped, listed, dense, scaled, offset, rows, 
         stop = min(samples, start + rows)
         height = stop - start
         total, part = np.zeros((height, columns)), np.empty((height, columns))
-        operand, buffer = np.empty((span, columns)), np.empty(span * height)
+        operand, buffer, held = np.empty((span, columns)), np.empty(span * height), np.empty(room(height), np.int8)
         for first in range(0, dense.shape[0], span):
             count = min(span, dense.shape[0] - first)
             block = buffer[: count * height].reshape((count, height))
             for r in range(count):
                 variant = dense[first + r]
-                _convert(codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, 127.0, block[r])
+                _convert(stretch(codes, place[variant], start, stop, held), -1.0 if flipped[variant] else 1.0, 127.0, block[r])
                 operand[r] = scaled[variant]
             np.dot(block.T, operand[:count], part)
             total += part
         value, index = np.empty(height + 1), np.empty(height + 1, np.int64)
         for variant in listed:
-            count = _carriers(codes, words, flipped[variant], place[variant], start, stop, value, index)
+            count = _carriers(codes, flipped[variant], place[variant], start, stop, held, value, index)
             _scatter(value, index, count, start, scaled[variant], total)
         for i in range(height):
             for k in range(columns):
@@ -301,11 +295,11 @@ def _back_few(codes, place, flipped, minor, scale, left, sums, rows, span, out):
     for task in numba.prange(-(-variants // rows)):
         first = np.int64(task) * rows
         last = min(variants, first + rows)
-        total = np.zeros((last - first, width))
+        total, held = np.zeros((last - first, width)), np.empty(room(span), np.int8)
         for start in range(0, samples, span):
             stop = min(samples, start + span)
             for variant in range(first, last):
-                row, sign, part = codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, total[variant - first]
+                row, sign, part = stretch(codes, place[variant], start, stop, held), -1.0 if flipped[variant] else 1.0, total[variant - first]
                 if width == 2:
                     s, t = _dot2(row, sign, left[0, start:stop], left[1, start:stop])
                     part[0] += s
@@ -336,11 +330,11 @@ def _forward_few(codes, place, signed, shift, offset, rows, image):
     for task in numba.prange(-(-samples // rows)):
         start = np.int64(task) * rows
         stop = min(samples, start + rows)
-        total = np.zeros((columns, stop - start))
+        total, held = np.zeros((columns, stop - start)), np.empty((_FOUR, room(stop - start)), np.int8)
         for four in range(shift.shape[1]):
             v = _FOUR * four
-            p, q = codes[place[v], start:stop], codes[place[min(v + 1, final)], start:stop]
-            r, s = codes[place[min(v + 2, final)], start:stop], codes[place[min(v + 3, final)], start:stop]
+            p, q = stretch(codes, place[v], start, stop, held[0]), stretch(codes, place[min(v + 1, final)], start, stop, held[1])
+            r, s = stretch(codes, place[min(v + 2, final)], start, stop, held[2]), stretch(codes, place[min(v + 3, final)], start, stop, held[3])
             for k in range(columns):
                 _add4(total[k], p, q, r, s, signed[k, v], signed[k, v + 1], signed[k, v + 2], signed[k, v + 3], shift[k, four])
         for i in range(stop - start):
@@ -362,28 +356,30 @@ def _forward_squares(codes, place, means, weights, rows, image):
     for task in numba.prange(-(-image.shape[0] // rows)):
         start = np.int64(task) * rows
         stop = min(image.shape[0], start + rows)
+        held = np.empty(room(stop - start), np.int8)
         for variant in range(place.shape[0]):
-            _add_squares(codes[place[variant], start:stop], means[variant], weights[variant], image[start:stop])
+            _add_squares(stretch(codes, place[variant], start, stop, held), means[variant], weights[variant], image[start:stop])
 
 
 @compiled(parallel=True, nogil=True)
 def _standardize(codes, place, means, scales, out):
     """out[r] = the standardized genotypes of the variant in row place[r] of the codes."""
     for r in numba.prange(place.shape[0]):
-        row, target, mean, scale = codes[place[r]], out[r], means[r], scales[r]
+        row, target = stretch(codes, place[r], 0, out.shape[1], np.empty(room(out.shape[1]), np.int8)), out[r]
+        mean, scale = means[r], scales[r]
         for i in range(out.shape[1]):
             target[i] = (np.float64(row[i]) - mean) / scale
 
 
 class HostCodes:
-    """Products with one block's standardized genotypes x = (s - mean) / scale on the host, from its int8 codes s [p, n]: the first
-    ``samples`` columns of ``codes``, in the rows ``place`` (its first p where not given), read where they lie.
+    """Products with one block's standardized genotypes x = (s - mean) / scale on the host, from its signed codes s [p, n]: the
+    records ``place`` of ``codes``, read where they lie.
 
     Each variant is counted from its commoner homozygote: u = 127 + s where the mean is at most 0, else 127 - s, in
     [0, 254]. Then x = (u - m) / d with m = 127 - |mean| and d = +-scale. The centring subtracts m, which is small for a
     rare variant, so little cancels. The sums are fp64 and exact but for their rounding.
 
-    A product with at most ``_FEW`` columns multiplies every code as it is (X right adds the 127 of ``_FOUR`` variants to
+    A product with at most ``_FEW`` columns multiplies every unpacked code as it is (X right adds the 127 of ``_FOUR`` variants to
     their sum in one term, so there a rare variant's 127 does cancel). With more columns, a
     variant that few samples carry (``_listed``) enters by the list of its carriers, and the other codes are converted to
     float64 a cache-sized block at a time and multiplied by BLAS, one thread a worker.
@@ -391,27 +387,17 @@ class HostCodes:
     The transients of a product are a few such blocks a worker.
     """
 
-    def __init__(
-        self, codes: NDArray[np.int8], samples: int, means: NDArray[np.float64], scales: NDArray[np.float64], place: NDArray[np.int64] | None = None,
-    ) -> None:
-        self.codes, self.samples = np.ascontiguousarray(codes), int(samples)
-        self.place = np.arange(means.shape[0], dtype=np.int64) if place is None else np.ascontiguousarray(place, dtype=np.int64)
+    def __init__(self, codes: PackedCodes, place: NDArray[np.int64], means: NDArray[np.float64], scales: NDArray[np.float64]) -> None:
+        self.packed, self.codes, self.samples = codes, codes.arrays, codes.people
+        self.place = np.ascontiguousarray(place, dtype=np.int64)
         # the kernels check no bounds
-        if self.place.shape != means.shape or self.samples > self.codes.shape[1] or np.any((self.place < 0) | (self.place >= self.codes.shape[0])):
-            raise ValueError(f"{means.shape[0]} variants of {self.samples} samples need a row each of the {self.codes.shape} codes")
+        if self.place.shape != means.shape or np.any((self.place < 0) | (self.place >= codes.kind.size)):
+            raise ValueError(f"{means.shape[0]} variants need a record each of the {codes.kind.size}")
         self.size = self.place.size * self.samples
         self.means, self.scales = means, scales
         self.flipped = means > 0.0
         self.minor, self.signed_scales = 127.0 - np.abs(means), np.where(self.flipped, -scales, scales)
-        self.words = self.codes[:, : self.codes.shape[1] // _LINE * _LINE].view(np.uint64)
-
-    @cached_property
-    def carriers(self) -> NDArray[np.int64]:
-        """Each variant's samples other than the commoner homozygotes."""
-        carriers = np.empty(self.means.shape[0], dtype=np.int64)
-        with workers_for(self.size):
-            launch(_count_carriers, self.codes, self.place, self.flipped, self.samples, carriers)
-        return carriers
+        self.carriers = self.samples - codes.homozygotes[self.place, self.flipped.astype(np.int64)]
 
     def _listed(self, columns: int) -> NDArray[np.bool_]:
         """The variants whose list costs less than their part of a block in a product with ``columns`` columns. A block multiplies
@@ -456,7 +442,7 @@ class HostCodes:
         side = _block_side()
         with workers_for(self.size * operand.shape[1]):
             _launch_blas(
-                _back, self.codes, self.words, self.place, self.flipped, self.minor, self.signed_scales, listed, operand, operand.sum(axis=0), squared, _task_rows(out.shape[0], side), side, out,
+                _back, self.codes, self.place, self.flipped, self.minor, self.signed_scales, listed, operand, operand.sum(axis=0), squared, _task_rows(out.shape[0], side), side, out,
             )
         return out
 
@@ -480,9 +466,9 @@ class HostCodes:
         scaled = np.ascontiguousarray(operand / self.signed_scales[:, None])
         offset, listed, side = (self.minor[:, None] * scaled).sum(axis=0), self._listed(columns), _block_side()
         with workers_for(self.size * columns):
-            rows = -(-_task_rows(self.samples, side) // _LINE) * _LINE  # whole words of codes, which ``_carriers`` passes over
+            rows = -(-_task_rows(self.samples, side) // _LINE) * _LINE  # ``_carriers`` starts at multiples of 4
             _launch_blas(
-                _forward, self.codes, self.words, self.place, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image,
+                _forward, self.codes, self.place, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image,
             )
 
     def row_squares(self, weights: Any) -> NDArray[np.float64]:

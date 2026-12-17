@@ -16,6 +16,17 @@ lower from 20 kb on (r2 .100 against .114 at 50 to 100 kb, standard errors .008 
 
 The 1.3 and the 2.4 were chosen to meet the number of variants, so that row tests nothing in the last two columns. More mutations leave LD as it is.
 
+**Rarer variants.** In 525 unrelated Europeans, counting variants with 5 or more copies of the rarer allele, the version with all three changes has
+the number of people from 1 to 5% too, which nothing was chosen for. Below 1% it has 1.4 times as many.
+
+| Variants per megabase | People | Simulator as it is | With all three changes |
+|---|---|---|---|
+| 5 copies to 1% | 700 | 396 | 980 |
+| 1% to 5% | 1,008 | 433 | 1,014 |
+| 5% and more | 2,112 | 881 | 2,138 |
+
+The people come from five groups and the simulated ones from one. That should give people more rare variants, not fewer.
+
 **Compared.** 122 unrelated people of the group CEU in the public 1000 Genomes panel, in 114 random windows of 2 Mb over all autosomes, and as many
 simulated people in as many windows. r2 is that of the allele counts of two variants, each with a frequency of 5% or more, less what chance adds.
 
@@ -25,14 +36,15 @@ crossovers happen to make up for something else that is missing: in people, reco
 stretches with little of it carry most of the LD over long distances.
 
 **What it doesn't show.**
-- Other groups than CEU, and variants rarer than 5%.
+- LD in other groups than CEU, and that of variants rarer than 5%.
 - Why people have 1.3 times as many common variants as the matching rates give.
-- Whether the number of variants below 5% is right too.
+- Whether the simulator has too many variants below 1% or the panel lacks some.
 - What the difference does to a fit's time or accuracy.
 - The cohorts of `benchmarks/prior_study` aren't in question: they are mosaics of real haplotypes. In one check of two windows with 150 people,
   their r2 agreed with that of the people they were made from.
 
-**Files.** `ld.tsv` has the mean and the standard error over windows for each source and distance.
+**Files.** `ld.tsv` has the mean and the standard error over windows for each source and distance, `rare.tsv` the same for the counts (57 windows,
+the same command with `--rare`).
 
 **Again,** with the panel of every autosome from the folder that `benchmarks/fetch.py` names, its index files, and Beagle's zip file of maps;
 2 minutes on 8 cores with less than 24 GB:
