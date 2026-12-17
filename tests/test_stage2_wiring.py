@@ -376,6 +376,26 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
             np.testing.assert_allclose(getattr(own, name), getattr(alone, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
 
 
+def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
+    """Three traits on three training sets. The search of the first has no room (a stub), and the second has no more people than covariates: both are
+    failed, each with its reason, and the third is fitted."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    few = np.arange(store.n_samples) < 2
+    training = np.column_stack([~few, few, np.arange(store.n_samples) >= 10])
+    engine = stage2_wiring.fit_empirical_bayes
+
+    def watched(**arguments):
+        if np.asarray(arguments["gaussian"].targets).shape[0] == store.n_samples - 2:
+            raise MemoryError("no room (stub)")
+        return engine(**arguments)
+
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched)
+    fitted = _fit(store, covariate, np.column_stack([trait] * 3), training, tmp_path / "work", 5)
+    room, people, none = failures(fitted.certificate.refusals, 3)
+    assert "no room (stub)" in room and "no residual degrees of freedom" in people and not none
+    assert [scoring.store_rows.size > 0 for scoring in fitted.scoring] == [False, False, True]
+
+
 def _three_traits(root: Path):
     """``trait_store``, its covariate, and three traits on its genetic value each on
     two training sets (all samples but the last fifth, all but the first): (store, covariate, model targets [n, 6],

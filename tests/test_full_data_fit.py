@@ -417,6 +417,24 @@ def test_each_model_keeps_the_start_whose_search_ended_with_more_evidence(tmp_pa
     assert not restored.any()
 
 
+@pytest.mark.parametrize(("ended", "taken"), [(np.inf, False), (20.0, False), (0.0, True)], ids=["ended without it", "ended stiffer", "ended as free"])
+def test_a_freer_prior_s_higher_elbo_takes_no_model_from_where_its_search_ended(tmp_path: Path, ended: float, taken: bool) -> None:
+    """The search tried a rougher density at weights of 1, where the ELBO is five nats higher. That says it is the better place only
+    if the search ended at weights as free: at stiffer ones its roughness costs more than it brings."""
+    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+
+    oracle_of, (start, _other), _statistics, _prior = _two_trait_oracle(tmp_path)
+    oracle = oracle_of([0])
+    settled = MixtureHyperparameters(coefficients=start.coefficients, log_smoothing=np.full_like(start.log_smoothing, ended))
+    rougher = start.coefficients + 0.01 * np.random.default_rng(2).standard_normal(start.coefficients.size)
+    assert None not in oracle([MixtureHyperparameters(coefficients=rougher, log_smoothing=np.zeros_like(start.log_smoothing))])
+    tried = oracle.best[0]
+    assert None not in oracle([settled])
+    oracle.best[0], tried[0].elbo = tried, float(oracle.elbo[0]) + 5.0
+    (chosen,), restored = oracle.restore_best([settled], 0.5 / DRAWS)
+    assert restored.tolist() == [taken] and chosen is (tried[1] if taken else settled)
+
+
 def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The densities' search from their own start raises before any fixed point: the fit is the one from one variance, and its note of that stage names the failure."""
     from sv_pgs import full_data_fit
@@ -578,6 +596,30 @@ def test_a_restored_model_waits_while_another_model_solves(tmp_path: Path, monke
     # Its carried solve, and its cold solve where the cold start's measured need is within the budget
     # (``_FullDataMeanField._solved``); model 1 is not solved.
     assert solved[0] == 0 and set(solved) == {0}
+
+
+def test_a_solve_that_does_not_end_is_refused_and_takes_no_other_model_with_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A solve gets what is left of its model's allowance, the first one ``SOLVE_PASSES`` sweeps. The model that is still moving then has no
+    fixed point there; the other one has its own."""
+    from sv_pgs import full_data_fit
+
+    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
+    oracle, elbo = oracle_of([0, 1]), full_data_fit._FullDataMeanField._elbo
+    rising = [0.0]
+
+    def endless(self, model, *sweep):
+        value, rounding = elbo(self, model, *sweep)
+        rising[0] += float(model == 0)
+        return value + 1e6 * rising[0] * (model == 0), rounding
+
+    monkeypatch.setattr(full_data_fit._FullDataMeanField, "_elbo", endless)
+    monkeypatch.setattr(full_data_fit, "SOLVE_PASSES", 200)
+    points = oracle(list(starts))
+    assert points[0] is None and points[1] is not None
+    assert oracle.model_passes[0] == 200 and oracle.model_passes[1] < 200
+    assert oracle.refusals == ["FloatingPointError: model 0: no fixed point in 200 sweeps, all that this solve had"]
+    oracle.pass_allowance = np.array([250, 250])
+    assert oracle(list(starts))[0] is None and oracle.model_passes[0] == 250
 
 
 def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

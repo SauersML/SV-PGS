@@ -126,9 +126,12 @@ def _block_side() -> int:
 _LINE = 8
 """The bytes of a word, and the float64 values of a cache line."""
 
-_FEW = 4
+_FOUR = 4
 """The columns whose sums ``_dot4`` holds in registers while it passes over a variant's codes once, and the variants ``_add4`` adds
-in one pass over the samples. A product with no more columns than that is made straight from the int8 codes."""
+in one pass over the samples."""
+
+_FEW = 2 * _FOUR
+"""The most columns of a product that is made straight from the int8 codes, four at a time: the second four finds the codes in the cache."""
 
 
 def _task_rows(count: int, most: int) -> int:
@@ -293,7 +296,7 @@ def _dot4(codes, sign, a, b, c, d):
 
 @compiled(parallel=True, nogil=True)
 def _back_few(codes, place, flipped, minor, scale, left, sums, rows, span, out):
-    """out = X'left' for the first columns of ``left`` [2 or 4, samples], a contiguous row a column."""
+    """out = X'left' for the first columns of ``left`` [2 or whole fours, samples], a contiguous row a column."""
     variants, (width, samples) = out.shape[0], left.shape
     for task in numba.prange(-(-variants // rows)):
         first = np.int64(task) * rows
@@ -308,11 +311,12 @@ def _back_few(codes, place, flipped, minor, scale, left, sums, rows, span, out):
                     part[0] += s
                     part[1] += t
                 else:
-                    s, t, v, w = _dot4(row, sign, left[0, start:stop], left[1, start:stop], left[2, start:stop], left[3, start:stop])
-                    part[0] += s
-                    part[1] += t
-                    part[2] += v
-                    part[3] += w
+                    for k in range(0, width, _FOUR):
+                        s, t, v, w = _dot4(row, sign, left[k, start:stop], left[k + 1, start:stop], left[k + 2, start:stop], left[k + 3, start:stop])
+                        part[k] += s
+                        part[k + 1] += t
+                        part[k + 2] += v
+                        part[k + 3] += w
         for variant in range(first, last):
             for k in range(out.shape[1]):
                 out[variant, k] = (total[variant - first, k] - minor[variant] * sums[k]) / scale[variant]
@@ -334,7 +338,7 @@ def _forward_few(codes, place, signed, shift, offset, rows, image):
         stop = min(samples, start + rows)
         total = np.zeros((columns, stop - start))
         for four in range(shift.shape[1]):
-            v = _FEW * four
+            v = _FOUR * four
             p, q = codes[place[v], start:stop], codes[place[min(v + 1, final)], start:stop]
             r, s = codes[place[min(v + 2, final)], start:stop], codes[place[min(v + 3, final)], start:stop]
             for k in range(columns):
@@ -379,8 +383,8 @@ class HostCodes:
     [0, 254]. Then x = (u - m) / d with m = 127 - |mean| and d = +-scale. The centring subtracts m, which is small for a
     rare variant, so little cancels. The sums are fp64 and exact but for their rounding.
 
-    A product with at most ``_FEW`` columns reads every code once and multiplies it as it is (X right adds the 127 of
-    ``_FEW`` variants to their sum in one term, so there a rare variant's 127 does cancel). With more columns, a
+    A product with at most ``_FEW`` columns multiplies every code as it is (X right adds the 127 of ``_FOUR`` variants to
+    their sum in one term, so there a rare variant's 127 does cancel). With more columns, a
     variant that few samples carry (``_listed``) enters by the list of its carriers, and the other codes are converted to
     float64 a cache-sized block at a time and multiplied by BLAS, one thread a worker.
 
@@ -429,19 +433,19 @@ class HostCodes:
         columns = operand.shape[1]
         if columns > _FEW:
             return self._back_product(operand, self._listed(columns), False)
-        rows = np.zeros((2 if columns <= 2 else _FEW, self.samples))
+        rows = np.zeros((2 if columns <= 2 else -(-columns // _FOUR) * _FOUR, self.samples))
         rows[:columns] = operand.T
         out = np.empty((self.means.shape[0], columns))
         with workers_for(self.size * columns):
             launch(
-                _back_few, self.codes, self.place, self.flipped, self.minor, self.signed_scales, rows, rows.sum(axis=1), _task_rows(out.shape[0], _block_side()), self._few_samples(), out,
+                _back_few, self.codes, self.place, self.flipped, self.minor, self.signed_scales, rows, rows.sum(axis=1), _task_rows(out.shape[0], _block_side()), self._few_samples(columns), out,
             )
         return out
 
     @staticmethod
-    def _few_samples() -> int:
+    def _few_samples(columns: int) -> int:
         """The samples a pass with few columns takes at a time: their float64 rows fill half a core's cache."""
-        return _block_side() ** 2 // (2 * _FEW)
+        return _block_side() ** 2 // (2 * max(columns, _FOUR))
 
     def back_squared(self, weights: Any) -> NDArray[np.float64]:
         """(X * X)' weights [p, K] for weights [n, K]."""
@@ -464,14 +468,14 @@ class HostCodes:
             raise ValueError(f"image must be [{self.samples}, {columns}]")
         # The offsets are no BLAS products: its threads would spin beside the kernel's.
         if columns <= _FEW:
-            signed = np.zeros((columns, -(-variants // _FEW) * _FEW))
+            signed = np.zeros((columns, -(-variants // _FOUR) * _FOUR))
             held = signed[:, :variants]
             np.divide(operand.T, self.signed_scales, out=held)
             offset = (self.minor * held).sum(axis=1)
-            shift = 127.0 * signed.reshape(columns, signed.shape[1] // _FEW, _FEW).sum(axis=2)
+            shift = 127.0 * signed.reshape(columns, signed.shape[1] // _FOUR, _FOUR).sum(axis=2)
             held[:, self.flipped] *= -1.0
             with workers_for(self.size * columns):
-                launch(_forward_few, self.codes, self.place, signed, shift, offset, _task_rows(self.samples, self._few_samples()), image)
+                launch(_forward_few, self.codes, self.place, signed, shift, offset, _task_rows(self.samples, self._few_samples(columns)), image)
             return
         scaled = np.ascontiguousarray(operand / self.signed_scales[:, None])
         offset, listed, side = (self.minor[:, None] * scaled).sum(axis=0), self._listed(columns), _block_side()
@@ -485,7 +489,7 @@ class HostCodes:
         """(X * X) weights [n] for weights [p]."""
         operand, image = self._operand(np.reshape(weights, (-1, 1)), self.means.shape[0])[:, 0] / np.square(self.scales), np.zeros(self.samples)
         with workers_for(self.size):
-            launch(_forward_squares, self.codes, self.place, self.means, operand, _task_rows(self.samples, self._few_samples()), image)
+            launch(_forward_squares, self.codes, self.place, self.means, operand, _task_rows(self.samples, self._few_samples(1)), image)
         return image
 
     def columns(self, variants: Any) -> NDArray[np.float64]:
