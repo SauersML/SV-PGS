@@ -3,6 +3,29 @@
 *Written before any fit of this folder. The two large fits in `predicted_runs.tsv` were running, and `seen` says what was known of them.
 The rounds of `a` had ended a few minutes before, which was seen only afterwards; its search for other solutions was still running.*
 
+**Answer. The cost of simple steps can be predicted from small fits; the time of a whole fit cannot.** What makes a large fit slow is how the search for the prior goes,
+and that differs from trait to trait. The laws held in 31 of 48 checks (`check.tsv`, within 25%).
+
+One step, at 10,000 people, 10,000 records and two cores, and the power with which it grows (`law.tsv`):
+
+| | seconds | people | records | width of the LD | cores | checks held |
+|---|---|---|---|---|---|---|
+| reading and LD | 10 | 0.59 | 1.15 | 0.57 | -0.53 | 3 of 3 |
+| the quickest factor of the LD | 0.20 | 0.25 | 1.14 | 1.45 | -0.29 | 3 of 3 |
+| a product with the genotypes | 0.08 | 0.72 | 0.78 | none | -0.51 | 2 of 3 |
+| a step with the factor | 0.19 | none | 0.74 | 0.58 | none | 3 of 3 |
+| a sweep for the means | 0.06 | 0.44 | 1.35 | none | -0.47 | 1 of 3 |
+| the prior, a round | 1.7 | -0.62 | 0.40 | none | -0.74 | 0 of 3 |
+| one other solution | 0.4 | 1.7 | 1.9 | none | -0.86 | 0 of 3 |
+
+- **The prior's law fails at every larger size**, by 1.4 to 2.8 times too little. It is also what broke the prediction for 100,000 people.
+- **More cores help little at this size:** two traits took 145 and 103 s on one core, 72 and 89 s on two, 62 and 74 s on four, 52 and 70 s on eight, 76 and 67 s on sixteen. The accuracy was
+  the same on any number of cores, to all five digits kept.
+- **Six of 84 fits had not ended after 40 minutes**, while 72 took less than five. The laws cannot say so, because they are made of the fits that ended.
+
+*What these numbers are not.* All fits here were forced onto the route over the LD band (`route`); by itself a fit chooses. They are from 2831ead6, and the ones by cores from b833ed38, before
+later repairs of the search. The largest size, 40,000 people and 40,000 records at once, has no finished fit.
+
 **Question.** A fit reads the genotypes, then goes round between the means of the effects, the curvature of the evidence and the prior,
 and at the end searches for other solutions. How do the seconds of each part grow with the people, the records, the width of the LD, the
 share of causal records, the traits and the cores? If fits of a few minutes give that law, it says what a large fit will take. Where a large
