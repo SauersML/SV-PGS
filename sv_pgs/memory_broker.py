@@ -23,8 +23,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
-import numpy as np
-
 from sv_pgs import gpu_guard
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 
@@ -38,11 +36,6 @@ is what its ``used_bytes`` counts."""
 def device_pool(device_id: int) -> str:
     """The pool name of CUDA device ``device_id``."""
     return f"device{int(device_id)}"
-
-
-def to_host(values: Any) -> np.ndarray:
-    """``values`` as a host array: a copy of a device's array, and a host array itself."""
-    return np.asarray(values.get() if hasattr(values, "get") else values)
 
 
 @dataclass(eq=False)
@@ -180,12 +173,16 @@ class MemoryBroker:
             raise KeyError(f"no memory pool {pool!r}: this budget has {sorted(self.capacities)}")
         return (PINNED, HOST) if pool == PINNED else (pool,)
 
-    def _fits(self, charged: tuple[str, ...], nbytes: int) -> bool:
+    def _counted(self, lease: Lease, pool: str) -> bool:
+        """Whether ``lease``'s bytes are part of ``pool``'s held bytes (a metered pool counts its live arrays instead)."""
+        return pool in lease.pools and pool not in self.meters
+
+    def _fits(self, charged: tuple[str, ...], nbytes: int, ignoring: Lease | None = None) -> bool:
         def fits(pool: str) -> bool:
             bound = self.bounds.get(pool)
             if bound is not None and int(bound()) + nbytes <= self.capacities[pool]:
                 return True  # held <= bound: the request fits whatever the meter would read
-            return self.held(pool) + nbytes <= self.capacities[pool]
+            return self.held(pool) - (ignoring.nbytes if ignoring is not None and self._counted(ignoring, pool) else 0) + nbytes <= self.capacities[pool]
 
         return all(fits(pool) for pool in charged)
 
@@ -199,18 +196,18 @@ class MemoryBroker:
                 continue
             self.peaks[pool] = max(self.peaks[pool], self.held(pool) + (pending if pool in self.meters else 0))
 
-    def _make_room(self, charged: tuple[str, ...], nbytes: int, purpose: str) -> None:
+    def _make_room(self, charged: tuple[str, ...], nbytes: int, purpose: str, ignoring: Lease | None = None) -> None:
         """Return the metered pools' unused blocks, then evict idle caches charged to ``charged``, newest first (each
         eviction's blocks returned in turn), until ``nbytes`` more fit; MemoryError if they cannot."""
-        if self._fits(charged, nbytes):
+        if self._fits(charged, nbytes, ignoring):
             return
         self._settle(charged)
-        if self._fits(charged, nbytes):
+        if self._fits(charged, nbytes, ignoring):
             return
         for lease in reversed([lease for lease in self.leases if lease.cache and not lease.users and set(lease.pools) & set(charged)]):
             self._evict(lease)
             self._settle(charged)
-            if self._fits(charged, nbytes):
+            if self._fits(charged, nbytes, ignoring):
                 return
         raise MemoryError(
             f"{purpose} needs {nbytes / 1e9:.3f} GB of {'+'.join(charged)} memory that the budget does not hold: {self.describe()}"
@@ -507,21 +504,3 @@ def current_broker() -> MemoryBroker | None:
     """The current scope's broker, None outside every scope (for code that is handed no budget: it charges the scope's
     ledger where there is one)."""
     return _CURRENT.get()
-
-
-def grantable(array_module: Any, nbytes: int, evicting: bool = True) -> int:
-    """How much of a working set of ``nbytes``, planned for the host, may be allocated at once where ``array_module`` puts
-    its arrays: all of it on the host; on the current device no more than the ledger can still grant, or than is free there
-    outside a ledger. With ``evicting`` the ledger's idle caches count as free, and allocating that much drops them; a pass
-    that is to leave them in place asks without. 0 where nothing is left: a caller that needs one piece takes one."""
-    if array_module is np:
-        return int(nbytes)
-    runtime = array_module.cuda.runtime
-    broker, pool = current_broker(), device_pool(runtime.getDevice())
-    if broker is None or pool not in broker.capacities:
-        free = runtime.memGetInfo()[0] + array_module.get_default_memory_pool().free_bytes()
-    elif evicting:
-        free = broker.reclaimable(pool)
-    else:
-        free = broker.remaining(pool)
-    return max(0, min(int(nbytes), int(free)))
