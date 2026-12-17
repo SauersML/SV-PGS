@@ -2,9 +2,9 @@
 
 *The third part, strong LD, is done. The first two are still being fitted; all of their text was written before any fit was read.*
 
-**Answer.** In strong LD, yes: once every weight is tried, r2 rises from .514 to .586 (+.071, 95% interval +.053 to +.090, 16 traits), because the fit then learns
-its curve over frequency, but only 3 of those 16 fits converge. A prior that begins with one variance per standardized genotype, which these traits have,
-gains as much without trying any weight, and all of its fits converge. For the contest's traits and for SVs it isn't known yet.
+**Answer.** In strong LD the fit begins at the wrong size of effects, and trying every weight doesn't yet get it out. Begun with one variance per standardized
+genotype, which these traits have, r2 rises from .514 to .583 (+.069, 95% interval +.051 to +.086, 16 traits) and every fit converges. With every weight tried it is
+.586, but most of those fits return a state that their search had already left; where the search's end is kept, .534 remains. For the contest's traits and for SVs it isn't known yet.
 
 ## The question
 
@@ -127,16 +127,22 @@ On seeds 32 to 47 (`fits.tsv`; the seven known traits agree):
 |---|---|---|---|---|
 | `full` | .514 | | | 15 of 16 |
 | `full_all_tried` | .586 | +.071 (+.053 to +.090) | 15 | 3 |
+| `search_end`: every weight tried, the search's end kept | .534 | +.020 (-.002 to +.042) | 4 | 3 |
 | `per_genotype` | .583 | +.069 (+.051 to +.086) | 16 | 16 |
 | `ridge` | .460 | -.055 (-.077 to -.032) | 0 | 16 |
 | `true_prior` | .630 | +.116 (+.094 to +.138) | 16 | |
 
 - **The assumed effect sizes are the cause of this much of the loss,** by the first rule: `per_genotype` gains well over .02.
-- **The change repairs it,** by the second rule: it closes all of that gain, and no trait loses.
-- **It costs the certificate.** In 12 of the 13 fits that didn't converge, the package put back an earlier state of the search, one with a higher bound
-  (`earlier_state`). Such a fit predicts better here, but nothing shows that no more was to be gained.
+- **The change seems to repair it,** by the second rule: it closes all of that gain, and no trait loses. **But the gain isn't the search's own.** In 12 of the 13
+  fits that didn't converge, the package put back an earlier state of the search, one with a higher bound (`earlier_state`), and nothing shows that no more was
+  to be gained there.
+- **With the search's end kept, most of it is gone.** The same 16 traits were fitted again with and without one more change: a fit returns the state its search
+  ended at wherever V has a value there, and not an earlier one with a higher bound. r2 falls from .586 to .534 (-.051, 95% interval -.074 to -.029): worse in 11
+  traits, by up to .101, better in 1. As many fits converge, 3. The condition set before these fits was that r2 isn't worse on average and no trait loses more than
+  .02, so that change is out. In four of these traits (seeds 43, 44, 46 and 47) the search had found states with a bound 17 to 28 nats higher and went back to
+  where it began. Why it doesn't stay there is being looked into.
 - **The slope is learned:** between -1.4 and -0.6 in 15 of 16 traits. `full` learned it in one, seed 35, where both fits are the same.
-- **V agrees.** It is higher for `per_genotype` than for `full` in all 16 traits, by 2 to 28 nats and by more than 5 in 15. For `full_all_tried` it is known in only
+- **V agrees with `per_genotype`.** It is higher for `per_genotype` than for `full` in all 16 traits, by 2 to 28 nats and by more than 5 in 15. For `full_all_tried` it is known in only
   3 of the 16, since a fit that returns an earlier state has no V for it: 23, 12 and 0 nats higher.
 - **.047 are left** between `per_genotype` and the true prior, and the size of the effects doesn't explain them.
 
@@ -152,9 +158,12 @@ Gibbs chains of 24,000 sweeps; no method can be expected to beat it.
 From a clean checkout, on Linux:
 
     git fetch origin tag experiment/prior_sweeps/930eabbb tag experiment/prior_untried/627546ed
+    git fetch origin tag experiment/prior_untried/4333d6f7 tag experiment/prior_untried/02bc3f1e
     uv run --with msprime python benchmarks/prior_study/strong_ld.py frequency OUT --seeds 32 33 34 35 --at-once 4
+    uv run --with msprime python benchmarks/prior_study/strong_ld.py search_end OUT --seeds 32 33 34 35 --at-once 4
 
-The four traits take about ten minutes on 16 cores and less than 40 GB of memory. All 23 are seeds 8 to 11, 13 to 15 and 32 to 47.
+The second command makes `search_end` and, as `highest_bound`, the same without that last change; both give every trait of a group its own lattice, which changes
+r2 by less than .00001 here. In the first command the four traits take about ten minutes on 16 cores and less than 40 GB of memory. All 23 are seeds 8 to 11, 13 to 15 and 32 to 47.
 
 
 ## What this can't show
@@ -163,3 +172,4 @@ The four traits take about ten minutes on 16 cores and less than 40 GB of memory
 - What a real trait would gain: the signal in this region is far above that of a real trait, and its effects may depend on frequency in another way. In the third part
   the true slope is -1, far from the 0 where a fit begins; traits whose slope is nearer to 0 should gain less.
 - Whether strong LD is needed for the gain, or only a slope far from 0. All traits of the third part have both.
+- That trying every weight can't work. Only that the search, as it is, doesn't keep what it finds.
