@@ -270,8 +270,8 @@ def main() -> None:
     for order in range(max(given.orders, 1)):
         if given.orders:
             blocks = [rng.permutation(np.arange(first, min(first + 1_024, SIZE.records))) for first in range(0, SIZE.records, 1_024)]
-            # The short last block stays last, so that every block still holds neighbours.
-            wanted = np.concatenate([blocks[number] for number in (*rng.permutation(len(blocks) - 1), len(blocks) - 1)])
+            # The short last block stays last, so that every block still holds neighbours; blocks that step together have to stay far apart.
+            wanted = np.concatenate(blocks if given.together else [blocks[number] for number in (*rng.permutation(len(blocks) - 1), len(blocks) - 1)])
             back = np.empty_like(placed)
             back[placed] = np.arange(placed.size)
             problem.reorder(back[wanted])
