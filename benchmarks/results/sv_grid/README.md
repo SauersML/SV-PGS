@@ -37,8 +37,43 @@ Two rules were fixed before the first fit. T is an SV's largest r2 with one othe
 - **Simple rule:** gain = share x (1 - T) x L(s). What the neighbours miss, as soon as the SV can be found.
 - **Neighbour's rule:** gain = share x (L(s) - T x L(T x s)). The neighbour's effect has to be learned too, from a weaker signal.
 
-They differ most for SVs of medium strength with good neighbours: at s = 12 and T = .8 the gain per share is .08 by the first and .15 by the second. `predicted.tsv` will hold the prediction for every trait, made
-from what acts in it, before anybody reads a fit.
+They differ most for SVs of medium strength with good neighbours: at s = 12 and T = .8 the gain per share is .08 by the first and .15 by the second. `predicted.tsv` holds the prediction for every trait, made
+from what acts in it, before anybody read a fit.
+
+## What the predictions say
+
+`benchmarks/sv_grid_theory.py` made them from the panel and the places alone. Besides the two rules there is a calculation for the exact posterior: each acting SV among the other records of its place, sampled under the true prior with
+the SV and without it, as if everything else that acts were known. It is judged on its own and doesn't compete with the rules.
+
+Gain per share, in the mean over all studies and traits of a kind:
+
+| Largest r2 with a neighbour | Rule | s about 4 | 12 | 40 | 120 |
+|---|---|---|---|---|---|
+| under .3 | simple | 0.30 | 0.54 | 0.77 | 0.85 |
+| under .3 | neighbour's | 0.33 | 0.59 | 0.83 | 0.89 |
+| under .3 | calculated | 0.62 | 0.77 | 0.88 | 0.86 |
+| .3 to .8 | simple | 0.16 | 0.27 | 0.39 | 0.43 |
+| .3 to .8 | neighbour's | 0.23 | 0.36 | 0.45 | 0.46 |
+| .3 to .8 | calculated | 0.42 | 0.49 | 0.50 | 0.49 |
+| over .8 | simple | 0.02 | 0.03 | 0.04 | 0.03 |
+| over .8 | neighbour's | 0.03 | 0.04 | 0.04 | 0.04 |
+| over .8 | calculated | 0.17 | 0.15 | 0.15 | 0.14 |
+
+**The calculation expects far more than both rules where neighbours tell nearly everything, and where the SVs are weak.** Without the SV its neighbours have to stand in for it, and the prior takes each of them for a small variant
+that seldom acts and explains little.
+
+**It also contradicts the first expectation below,** that frequency makes no difference to the exact posterior. The calculated gain is larger for rare SVs than for common ones as soon as neighbours tell something:
+
+| Largest r2 with a neighbour | Rule | 0.5 to 1% | 1 to 5% | over 5% |
+|---|---|---|---|---|
+| under .3 | simple | 0.61 | 0.58 | 0.57 |
+| under .3 | calculated | 0.78 | 0.76 | 0.78 |
+| .3 to .8 | simple | 0.30 | 0.36 | 0.24 |
+| .3 to .8 | calculated | 0.55 | 0.51 | 0.37 |
+| over .8 | simple | 0.03 | 0.02 | 0.03 |
+| over .8 | calculated | 0.19 | 0.16 | 0.11 |
+
+Common SVs probably have more near copies among their neighbours, which the largest r2 doesn't count. The expectation was written first and stays as it is. The fits decide between the two.
 
 ## How it will be judged
 
