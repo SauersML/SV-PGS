@@ -31,12 +31,12 @@ from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, codes_of
 from sv_pgs import card_sampler
 from sv_pgs.card_genotypes import Covariates, People
+from sv_pgs.card_log_odds import LogOdds
 from sv_pgs.card_sampler import CardSampler, Prior, likelihoods, squares, two_layouts
 from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_genotypes import GROUP
 from sv_pgs.piece_chains import SUMS
 from sv_pgs.scale_mixture import class_log_density, log_scale
-from sv_pgs.yes_no_terms import about
 
 PARTS = 4
 
@@ -79,18 +79,16 @@ class OnCard:
         basis = np.linalg.qr(to_host(main.gaussian.adjusted.own))[0]
         (self._owner, chain), records = np.divmod(np.arange(self.count * chains), chains), main.ties.member_count
         owner, adjusting = self._owner, Covariates(cupy, self._placed(np.sqrt(people) * basis.T))
-        self._adjusting, self.references = [adjusting] * self.count, None
+        self._adjusting, self.about = [adjusting] * self.count, None
         if kinds == {True}:
-            self._labels, self._design = self._placed(values).astype(np.float64), adjusting.among(adjusting.count).T.astype(np.float64)
-            self._counted, self.noise = cupy.arange(self._labels.shape[1]) < people, np.ones(self.count)
-            self.references = [about(own, self._design, cupy.zeros(own.size), self._counted, cupy) for own in self._labels]
-            weights = cupy.stack([own.weights for own in self.references]).astype(np.float32)
-            self.targets = cupy.concatenate([own.slopes(self._design, own.predictor[None]) for own in self.references]).astype(np.float32)
+            self.about, self.noise = LogOdds(cupy, self._adjusting, values), np.ones(self.count)
+            weights, without = self.about.weights, self.about.pull
         else:
             left, self._dimension = values - (values @ basis) @ basis.T, people - basis.shape[1]
             self.noise, self.targets, weights = np.square(left).sum(axis=1) / self._dimension, self._placed(left), self._placed(np.ones((self.count, people)))
+            without = self.targets
         self.layouts = two_layouts(cupy, people, store.packed, store.means, store.scales, main.ties.group, main.sign, adjusting, owner.size, beside)
-        state = self._told(weights, self.targets[cupy.asarray(owner)], cupy.zeros((records, self.count), dtype=np.float32))
+        state = self._told(weights, without[cupy.asarray(owner)], cupy.zeros((records, self.count), dtype=np.float32))
         self.sampler = CardSampler(
             cupy, self.layouts, state, None, cupy.zeros((records, owner.size), dtype=np.float32), names=np.column_stack([owner, chain]), sets=2 * owner + 2 * chain // chains,
             passes=passes, seed=seed, before=before, numbers=numbers,
@@ -103,24 +101,20 @@ class OnCard:
         return placed
 
     def _told(self, weights: Any, residuals: Any, effects: Any) -> People:
-        """The people at these ``weights`` [trait][person], with what they say of the records: ``squares``, and of yes/no traits' the ``likelihoods``, whose references are written about ``effects``
-        [record][trait]."""
+        """The people at these ``weights`` [trait][person], with what they say of the records: ``squares``, and for yes/no traits the ``likelihoods``, written about log odds with these ``effects``
+        [record][trait] in them."""
         state = People(self.cupy, self._adjusting, weights, residuals, self._owner)
         self.squares = squares(self.cupy, self.layouts[0], state)
-        self.likelihoods = None if self.references is None else likelihoods(self.cupy, self.layouts[0], state, self.squares, self.references, effects)
+        self.likelihoods = None if self.about is None else likelihoods(self.cupy, self.layouts[0], state, self.squares, self.about, effects)
         return state
 
     def turn(self) -> None:
         """The likelihood of each yes/no trait is written anew, about the mean log odds of its chains as they stand; the chains keep their effects. That of a measured trait is the same about any."""
-        if self.references is None:
+        if self.about is None:
             return
-        state, prior = self.sampler.state, self.sampler.prior
-        for trait, reference in enumerate(self.references):
-            own = slice(trait * self.chains, (trait + 1) * self.chains)
-            odds = reference.odds(state.residuals[own].astype(np.float64))
-            self.references[trait] = new = about(self._labels[trait], self._design, odds.mean(axis=0), self._counted, self.cupy)
-            state.weights[trait], state.residuals[own] = new.weights, new.slopes(self._design, odds)
-        self.sampler.state = self._told(state.weights, state.residuals, self.sampler.effect.reshape(-1, self.count, self.chains).mean(axis=2))
+        residuals, prior = self.sampler.state.residuals, self.sampler.prior
+        self.about.turn(residuals)
+        self.sampler.state = self._told(self.about.weights, residuals, self.sampler.effect.reshape(-1, self.count, self.chains).mean(axis=2))
         if prior is not None:
             self.sampler.prior = replace(prior, squares=self.squares, likelihoods=self.likelihoods)
 
@@ -133,7 +127,7 @@ class OnCard:
     def read(self, part: range | list[int] | None = None, gather: Callable[..., None] | None = None) -> None:
         """The effects are drawn anew, all or those of a ``part`` of the first layout; then each measured trait's noise is what its chains leave. ``gather`` as in ``CardSampler.read``."""
         self.sampler.read(np.repeat(self.noise, self.chains), part, gather)
-        if self.references is None:
+        if self.about is None:
             self.noise = self.sampler.measured(self.targets)[0].reshape(self.count, self.chains).mean(axis=1) / self._dimension
 
 

@@ -232,6 +232,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('card_sweep.py', 'CardSweeps.seat'): ('definitional', frozenset({3, 4, 5}), 'a group\'s four sums, the three whole numbers kept of each disease, and the five numbers of a walked law'),
     ('card_sweep.py', 'CardSweeps._step'): ('spec', frozenset({32}), 'the CUDA warp width (CUDA C++ Programming Guide, warpSize = 32)'),
     ('card_genotypes.py', '(_VALUES, _SQUARES, _SQUARES_LOW, _CUBES, _FOURTHS)'): ('definitional', frozenset({3, 4}), 'what the kernel decode writes, numbered as in cuda/genotypes.cu'),
+    ('card_log_odds.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, as everywhere; no result depends on it'),
     ('card_sampler.py', 'likelihoods'): ('definitional', frozenset({6.0}), 'the fourth derivative of log(1 + e^eta) is p (1 - p) (1 - 6 p (1 - p))'),
     ('card_shares.py', 'CHUNK'): ('derived', frozenset({8192}), 'the people of one block of threads in a move, CHUNK in cuda/genotypes.cu: 32 for each of 256 threads; it orders the terms of a sum'),
     ('card_genotypes.py', '_PEAK'): ('definitional', frozenset({1024.0}), 'a column\'s peak in the units of its higher piece of 11 digits, as the kernels cut it (cuda/genotypes.cu)'),

@@ -1,0 +1,51 @@
+"""The log odds that yes/no traits' likelihoods are written about on a card are the processors' (``yes_no_terms.about``), and so are the residuals that chains keep about them."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from sv_pgs.card_genotypes import Covariates
+from sv_pgs.card_log_odds import LogOdds
+from sv_pgs.compute_budget import _try_import_cupy
+from sv_pgs.yes_no_terms import about
+
+cupy = _try_import_cupy()
+pytestmark = pytest.mark.cuda
+
+PEOPLE, PADDED, CHAINS = 9_000, 9_216, 3
+
+
+def test_log_odds_and_residuals_are_those_of_the_processors() -> None:
+    """A disease of one person in 200, one of one in 25 whose cases a covariate separates from most others, and one of three in ten that a tenth of the people don't count for. More than one chunk of people.
+    The chains turn twice."""
+    rng, everybody = np.random.default_rng(5), np.arange(PEOPLE)
+    covariates = np.stack([np.ones(PEOPLE), rng.standard_normal(PEOPLE), rng.random(PEOPLE) < 0.3, np.where(everybody < 360, 1.0, rng.random(PEOPLE) < 0.01)])
+    labels = np.stack([rng.random(PEOPLE) < 1.0 / (1.0 + np.exp(5.3 - 0.6 * covariates[1])), everybody < 360, rng.random(PEOPLE) < 1.0 / (1.0 + np.exp(0.9 + 0.8 * covariates[2]))]).astype(np.float64)
+    labels[2, rng.random(PEOPLE) < 0.1] = np.nan
+    counted, zeros = ~np.isnan(labels), np.nan_to_num(labels)
+
+    def single(values: np.ndarray) -> object:
+        return cupy.asarray(np.pad(values, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32)
+
+    card = LogOdds(cupy, [Covariates(cupy, single(covariates))] * 3, labels)
+    host = [about(own, covariates.T, np.zeros(PEOPLE), here) for own, here in zip(zeros, counted, strict=True)]
+    odds = np.stack([own.predictor + rng.normal(0.0, 0.4, (CHAINS, PEOPLE)) for own in host]) * counted[:, None]
+
+    def kept(references: list) -> np.ndarray:
+        return np.concatenate([own.residuals(covariates.T, each) * np.sqrt(own.weights) for own, each in zip(references, odds, strict=True)])
+
+    residuals = single(kept(host))
+    for turn in range(3):
+        for trait, own in enumerate(host):
+            # A case with a chance of .002 has a residual near 1, of which single precision keeps 6e-8: 3e-5 in its log odds after a turn.
+            for name, bar in (("predictor", 1e-4), ("chance", 1e-6), ("weights", 1e-6), ("pull", 1e-6)):
+                found = getattr(card, name)[trait].get()
+                np.testing.assert_allclose(found[:PEOPLE], getattr(own, name), atol=bar, err_msg=f"{name} of trait {trait} after {turn} turns")
+                assert not found[PEOPLE:].any()
+        np.testing.assert_allclose(residuals.get()[:, :PEOPLE], kept(host), atol=2e-6, err_msg=f"after {turn} turns")
+        assert not residuals.get()[:, PEOPLE:].any()
+        if turn < 2:
+            card.turn(residuals)
+            # What a chain's residuals say of its log odds has the covariates' best part about the old ones.
+            odds = np.stack([own.predictors(np.divide(each, np.sqrt(own.weights), out=np.zeros_like(each), where=own.weights > 0.0)) for own, each in zip(host, kept(host).reshape(3, CHAINS, PEOPLE), strict=True)])
+            host = [about(own, covariates.T, each.mean(axis=0), here) for own, each, here in zip(zeros, odds, counted, strict=True)]

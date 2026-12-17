@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from sv_pgs.card_genotypes import PEOPLE_A_BLOCK, CardGenotypes, Covariates, People, far_apart
+from sv_pgs.card_log_odds import LogOdds
 from sv_pgs.card_shares import CHUNK, Share, alone, by_chunk
 from sv_pgs.card_sweep import correlate
 from sv_pgs.cuda import kernel
@@ -23,7 +24,7 @@ from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_genotypes import GROUP, PackedGenotypes
 from sv_pgs.piece_chains import LINKED, SUMS
 from sv_pgs.piece_sweeps import _UNIT, PIECE
-from sv_pgs.yes_no_terms import BEYOND, CURVE, DEVIATIONS, Reference, _points
+from sv_pgs.yes_no_terms import BEYOND, CURVE, DEVIATIONS, _points
 
 _THREADS = 256
 _LANES = 32
@@ -192,14 +193,11 @@ class Likelihoods:
     gain: np.ndarray
 
 
-def likelihoods(cupy: Any, layout: Layout, people: People, squares: Any, references: Sequence[Reference], effects: Any) -> Likelihoods:
-    """What the ``people``, who have the weights of the traits' ``references``, say about these. ``squares`` [record][trait] are the records' at these weights, and ``effects`` [record][trait] what the
-    references are written about, both on the card in float32."""
-    def placed(name: str) -> Any:
-        return cupy.concatenate([people.share.placed(cupy, getattr(own, name)[None]) for own in references])
-
-    chance, traits = placed("chance"), len(references)
-    columns = cupy.concatenate([people.weights, people.weights * (1.0 - 2.0 * chance), people.weights * (1.0 - 6.0 * chance * (1.0 - chance)), placed("pull")])
+def likelihoods(cupy: Any, layout: Layout, people: People, squares: Any, about: LogOdds, effects: Any) -> Likelihoods:
+    """What the ``people``, who have the weights of the log odds that the likelihoods are written ``about``, say there. ``squares`` [record][trait] are the records' at these weights, and ``effects``
+    [record][trait] those in the log odds, both on the card in float32."""
+    chance, traits = about.chance, len(about.chance)
+    columns = cupy.concatenate([people.weights, people.weights * (1.0 - 2.0 * chance), people.weights * (1.0 - 6.0 * chance * (1.0 - chance)), about.pull])
     totals = people.share.sum_of_chunks(cupy, by_chunk(cupy, columns, cupy.ones_like(columns[:1])))[:, 0]
     terms, far = cupy.empty((*squares.shape, len(CURVE)), dtype=np.float32), []
     for group, members, sums in zip(layout.genotypes.groups, layout.members, layout.genotypes.powers(people, columns), strict=True):

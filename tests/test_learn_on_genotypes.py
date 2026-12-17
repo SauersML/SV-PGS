@@ -176,7 +176,8 @@ def test_a_card_learns_two_traits_at_once(cohort: Path, trait: str) -> None:
                 # What a chain's log odds have beside its effects is the covariates' alone, after three turns.
                 codes = problem.store.read_codes(0, problem.store.n_variants)[engine.rows][:, problem.training].astype(np.float64)
                 state, own = starts._on.sampler.state, np.column_stack([np.ones(engine.people), problem.covariates[problem.training]])
-                odds = starts._on.references[0].odds(state.residuals[:4].astype(np.float64)).get()[:, : engine.people]
+                predictor, pull, weights = (getattr(starts._on.about, name)[0, : engine.people].get().astype(np.float64) for name in ("predictor", "pull", "weights"))
+                odds = predictor + (pull - state.residuals[:4, : engine.people].get()) / weights
                 left = (odds - starts._on.sampler.effect[:, :4].get().T.astype(np.float64) @ (codes / engine.scales[:, None])).T
                 assert np.abs(left - own @ np.linalg.lstsq(own, left, rcond=None)[0]).max() < 1e-3
 
