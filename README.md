@@ -21,7 +21,7 @@ uv sync --extra gpu    # NVIDIA GPU, CUDA 12
 uv run sv-pgs version
 ```
 
-A GPU is used when one is present. Expect to need one for a whole-genome cohort.
+A GPU is used when one is present. Whether that makes a whole fit faster or cheaper has not been measured yet.
 
 ## Fit and score
 
