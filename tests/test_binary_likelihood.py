@@ -204,16 +204,17 @@ def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
 
 
 def test_the_ascent_goes_on_where_a_full_step_leaves_no_weight() -> None:
-    """Three cases among 3,000 people, all the carriers of one variant among them, under a wide prior: the first solve puts the cases' predictors near 1,000."""
-    labels = np.zeros(3_000)
+    """Three cases among 3,000 people, all the carriers of one variant among them, under a wide prior. From the likelihood's own curvature at
+    everybody's risk, which bounds nothing, the first solve puts the cases' predictors near 1,000."""
+    labels, everybody = np.zeros(3_000), np.ones(3_000, dtype=bool)
     labels[:3] = 1.0
     solve = _dense_step(labels[:, None], 1e6, [])
-    start = BernoulliSites.start(labels)
+    start = BernoulliSites.at(labels, everybody, np.full(3_000, logit(labels.mean())), np.zeros(3_000))
     first = solve(start)
     assert start.updated(first.mean, first.variance)[0].rounding() == np.inf
     sites, state, ascent = bernoulli_ascent(solve, start, 1e-8)
     assert np.all(np.isfinite(state.mean)) and np.isfinite(ascent.bound)
-    rebuilt = BernoulliSites.at(labels, np.ones(3_000, dtype=bool), state.mean, state.variance)
+    rebuilt = BernoulliSites.at(labels, everybody, state.mean, state.variance)
     np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-2, atol=1e-6)
     # Nobody gains from a bound below the one at no effect.
     assert ascent.bound >= bernoulli_ascent(_dense_step(labels[:, None], 1e-6, []), start, 1e-8)[2].bound
