@@ -36,7 +36,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | With few cases or weak power, is SV-PGS as accurate as the best other method? | Not known yet. | [`contest_few_cases`](results/contest_few_cases) |
 | On 24 fresh traits per scenario, where is SV-PGS more accurate than other methods, and where less? | Not known yet. | [`contest_fresh`](results/contest_fresh) |
 | Is SV-PGS right about how sure it is? | Not known yet. | [`correctness`](results/correctness) |
-| Where does the fit lose accuracy: in the prior it learns, or in its approximation? | Not known yet. | [`error_profile`](results/error_profile) |
+| Where does the fit lose accuracy: in the prior it learns, or in its approximation? | So far for traits where a tenth of the structural variants have large effects: in the prior. Of .078 (standard error .007) in r2 below the best possible score, the approximation costs only .005 (.002) to .010 (.002). Three quarters of what the learned prior loses, .053 (.008) of .070, is that one density for all records can't say that these variants differ. With a class of their own, the prior with the highest evidence comes within .003 (.001). | [`error_profile`](results/error_profile) |
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
 | Do different structural variants that break the same gene change its expression alike? | Not known yet. | [`gene_sharing_expression`](results/gene_sharing_expression) |
