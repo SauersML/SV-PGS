@@ -81,7 +81,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('product_statistics.py', 'BLOCK_RECORDS'): ('derived', frozenset({8192}), 'the records of a block: the fastest of the widths timed (512 to 8,192, 100,000 people), whose codes three at a time are the memory of the pass; the fit sweeps by blocks, whose order moves its last digits alone'),
     ('product_statistics.py', 'PROBES'): ('derived', frozenset({32}), 'random columns of the estimate of ||G e_j||^2: relative standard error of their sum at most sqrt(2 / 32), and it moves the start of the empirical Bayes alone'),
     ('product_statistics.py', '_Rows.__init__'): ('derived', frozenset({3}), 'byte accounting of the blocks of codes live at once: the one at work, the next one and the one being read'),
-    ('host_kernels.py', '_FEW'): ('definitional', frozenset({4}), 'columns that _dot4 names and variants that _add4 names; it orders the terms of a sum and changes nothing else'),
+    ('host_kernels.py', '_FOUR'): ('definitional', frozenset({4}), 'columns that _dot4 names and variants that _add4 names; it orders the terms of a sum and changes nothing else'),
     ('host_kernels.py', '_dot2'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
     ('host_kernels.py', '_dot4'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
     ('host_kernels.py', 'HostCodes.accumulate'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),

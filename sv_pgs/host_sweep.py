@@ -13,7 +13,7 @@ import numba
 import numpy as np
 
 from sv_pgs.device_sweep import PANEL
-from sv_pgs.host_kernels import _FEW, _LINE, HostCodes, _add4, _block_side, _launch_blas, launch
+from sv_pgs.host_kernels import _FOUR, _LINE, HostCodes, _add4, _block_side, _launch_blas, launch
 from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST
 
@@ -102,7 +102,7 @@ def _panel_step(
             mask, residual, step = masks[model, low:high], residuals[model, low:high], scaled[model]
             if moving.shape[0]:
                 line[:] = -centre[model]
-                for four in range(0, moving.shape[0], _FEW):
+                for four in range(0, moving.shape[0], _FOUR):
                     p, q = codes[place[moving[four]], low:high], codes[place[moving[min(four + 1, last_moving)]], low:high]
                     r, s = codes[place[moving[min(four + 2, last_moving)]], low:high], codes[place[moving[min(four + 3, last_moving)]], low:high]
                     _add4(line, p, q, r, s, step[four], step[four + 1], step[four + 2], step[four + 3], 0.0)
@@ -112,11 +112,11 @@ def _panel_step(
                     residual[i] -= mask[i] * line[i]
             if coming.shape[0]:
                 totals[model, block] = _weigh(mask, residual, line)
-                for four in range(0, coming.shape[0], _FEW):
+                for four in range(0, coming.shape[0], _FOUR):
                     p, q = codes[place[coming[four]], low:high], codes[place[coming[min(four + 1, last_coming)]], low:high]
                     r, s = codes[place[coming[min(four + 2, last_coming)]], low:high], codes[place[coming[min(four + 3, last_coming)]], low:high]
                     products = _project4(p, q, r, s, line)
-                    for member in range(four, min(four + _FEW, coming.shape[0])):
+                    for member in range(four, min(four + _FOUR, coming.shape[0])):
                         partials[model, block, member] = products[member - four]
     if coming.shape[0]:
         panel, last = panel_first // PANEL, projected[0] + projected[1]
