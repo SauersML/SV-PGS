@@ -27,7 +27,7 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
 from sv_pgs.fit_model import FitRequest
-from sv_pgs.model_acceptance import acceptance
+from sv_pgs.model_acceptance import acceptance, unscorable_codes
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.units import Unit, clean, empty, facts, places
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
@@ -387,6 +387,7 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any]:
                 "outer_criterion_met": sum(sum(values["outer_criterion_met"]) for values in by_trait.values()),
                 "refusals": sum(len(values["refusals"]) for values in by_trait.values()),
                 "uncertified": [name for name in cohort.trait_names if not by_trait[name]["acceptance"]["accepted"]],
+                "failed": [name for name in cohort.trait_names if unscorable_codes(by_trait[name]["acceptance"])],
             }
             for arm, by_trait in saved.items()
         },
