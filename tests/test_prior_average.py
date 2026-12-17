@@ -126,6 +126,8 @@ class _Stub:
     def evidence(mode: int, at: float) -> float:
         return -0.25 * at * at - 0.5 * mode
 
+    _less_penalty = full_data_fit._FullDataMeanField._less_penalty
+
     def binary_component(self, _model):
         return None
 
