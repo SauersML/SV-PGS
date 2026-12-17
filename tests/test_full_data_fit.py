@@ -329,7 +329,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
     """Two traits on the same training rows (a group's models, ``stage2_wiring.model_groups``), Stage 0 over both: a
     function building the mean-field oracle of any of them in order, the moment starts of each, Stage 0's statistics and
     the prior. With ``twin``, one more covariate: the first moved by ``twin`` times noise."""
-    from sv_pgs.full_data_fit import _FullDataMeanField, fitted_directions
+    from sv_pgs.full_data_fit import _FullDataMeanField
     from sv_pgs.scale_mixture_ep import initial_hyperparameters
 
     store, covariate, targets, genetic = trait_store(tmp_path / "store", 7)
@@ -349,16 +349,13 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
-    directions = fitted_directions(source, store_covariates, statistics, 1)
     starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
 
     def oracle(columns: list[int]) -> _FullDataMeanField:
         gaussian = DualGaussian(
             source=source, training=mask[:, columns], targets=traits[:, columns], covariates=store_covariates,
         )
-        field = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise[columns])
-        field.directions = directions
-        return field
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise[columns])
 
     return oracle, starts, statistics, prior
 

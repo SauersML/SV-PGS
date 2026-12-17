@@ -10,11 +10,9 @@ import pytest
 from sv_pgs import fit_memory
 from sv_pgs.annotation_design import annotation_design, frequency_annotation, most_columns
 from sv_pgs.cli import main
-from sv_pgs.fit_memory import GB, FitSize, once_bytes, peak_bytes, places_within, require
+from sv_pgs.fit_memory import GB, FitSize, peak_bytes, places_within, require
 from sv_pgs.full_data_fit import MODE_ORDERS
 from sv_pgs.memory_broker import TooLittleMemory
-from sv_pgs.thin_factors import cohort_directions, direction_bytes
-from tests.oracles import DenseDualSource
 from tests.stores import trait_store
 
 SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
@@ -24,7 +22,7 @@ def test_more_of_anything_never_takes_less() -> None:
     least = peak_bytes(SIZE, 16)
     larger = [
         SIZE._replace(people=40_000), SIZE._replace(covariates=20), SIZE._replace(genotypes=6 * 10**9), SIZE._replace(table=2 * 10**9), SIZE._replace(annotations=30),
-        SIZE._replace(chromosomes=(300_000, 200_000, 100_000)), SIZE._replace(threads=32), SIZE._replace(nodes=2 * SIZE.nodes), SIZE._replace(curvature=2 * SIZE.curvature),
+        SIZE._replace(chromosomes=(300_000, 200_000, 100_000)), SIZE._replace(threads=32), SIZE._replace(nodes=2 * SIZE.nodes), SIZE._replace(columns=2 * SIZE.columns), SIZE._replace(products=2 * SIZE.products),
     ]
     assert all(peak_bytes(size, 16) > least for size in larger)
     assert peak_bytes(SIZE, 16, 2) > least and peak_bytes(SIZE, 64, 1, 64) > peak_bytes(SIZE, 64)
@@ -44,14 +42,6 @@ def test_the_refusal_names_a_machine_that_fits() -> None:
     with pytest.raises(TooLittleMemory, match=r"What would fit: a machine with \d+ GB free$") as refusal:
         require(SIZE, 64, needed - 1)
     require(SIZE, 64, int(re.search(r"(\d+) GB free$", str(refusal.value))[1]) * GB)
-
-
-def test_the_directions_take_no_more_than_counted() -> None:
-    generator = np.random.default_rng(3)
-    design, covariates = generator.standard_normal((90, 130)), np.ones((90, 1))
-    found = cohort_directions(DenseDualSource(design, [(0, 40), (40, 75), (75, 130)]), covariates, [0, 75], 3)
-    held = sum(loadings.nbytes for loadings in found.loadings) + sum(middle.nbytes for _blocks, middle in found.middles)
-    assert held <= direction_bytes(90, (75, 55), 55) <= 2 * held
 
 
 def test_a_design_has_no_more_columns_than_counted() -> None:

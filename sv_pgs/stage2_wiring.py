@@ -630,7 +630,7 @@ def _fit_group(
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
     # One for all fits of these training rows, whatever their models and lattices.
-    directions = fitted_directions(source, covariates, statistics, _seed(seed, 0))
+    directions = None if source.array_module is np else fitted_directions(source, covariates, statistics, _seed(seed, 0))
     lacking = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
     missing = [column for column in lacking if now is None or now[genetic[column]]]
     seats, room, orders_beside = 1, share, 1
