@@ -438,6 +438,7 @@ class _ModelState:
     effective: float
     mean_move: float
     noise_gain: float
+    site_rate: float
     elbo: float
     version: int
     sites: BernoulliSites | None = None
@@ -876,7 +877,8 @@ class _FullDataMeanField:
             mean=self.mean[:, model].copy(), variance=self.variance[:, model].copy(), shift=self.shift[:, model].copy(),
             third=self.third[:, model].copy(), fourth=self.fourth[:, model].copy(), residual=self.residual[model].copy(),
             noise=float(self.noise[model]), effective=float(self.effective[model]), mean_move=float(self.mean_move[model]),
-            noise_gain=float(self.noise_gain[model]), elbo=float(self.elbo[model]), version=self.version, sites=self.sites[model],
+            noise_gain=float(self.noise_gain[model]), site_rate=float(self.site_rate[model]), elbo=float(self.elbo[model]),
+            version=self.version, sites=self.sites[model],
         ))
 
     def _move_sites(self, model: int, sites: BernoulliSites | None) -> None:
@@ -896,7 +898,7 @@ class _FullDataMeanField:
         self.residual[model] = self._cold_residual[model].copy()
         self.noise[model] = self._cold_noise[model]
         self.effective[model] = float(self.prior.variant_count)
-        self.mean_move[model], self.noise_gain[model], self.elbo[model] = np.inf, np.inf, -np.inf
+        self.mean_move[model], self.noise_gain[model], self.site_rate[model], self.elbo[model] = np.inf, np.inf, 0.0, -np.inf
 
     def _restore_state(self, state: _ModelState, model: int) -> None:
         """Model ``model`` back at ``state``: its metric, columns and residual, its scalars, and its sites from them."""
@@ -905,7 +907,7 @@ class _FullDataMeanField:
             getattr(self, name)[:, model] = getattr(state, name)
         self.residual[model] = state.residual.copy()
         self.noise[model], self.effective[model] = state.noise, state.effective
-        self.mean_move[model], self.noise_gain[model], self.elbo[model] = state.mean_move, state.noise_gain, state.elbo
+        self.mean_move[model], self.noise_gain[model], self.site_rate[model], self.elbo[model] = state.mean_move, state.noise_gain, state.site_rate, state.elbo
         self._at[model] = state
 
     def _rewind(self, state: _ModelState, model: int) -> None:
@@ -1239,8 +1241,8 @@ class _FullDataMeanField:
                     model_sites, value, rounding, (center, spread), remaining, base, back,
                     lambda earlier: float(earlier[2] @ (self.mean[:, model] - earlier[0].mean)),
                 )
-                self.site_rate[model] = ascent.rate
                 if following is None:
+                    self.site_rate[model] = ascent.rate
                     self.noise_gain[model] = ascent.pending - remaining
                     self.elbo[model] = ascent.bound
                     done("solved")

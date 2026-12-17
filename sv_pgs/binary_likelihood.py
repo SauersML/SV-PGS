@@ -358,10 +358,11 @@ class SiteAscent:
     **A step that lowers L** is taken again, shorter. From a base that has more left than a quarter of what the shorter step
     can gain, no length need raise L: the old sites' quadratic rises there, not L. That base is solved on first.
 
-    **The end.** A whole step gains (P + rest) / t^2 of the quadratic. L's own is 1 / c of that where c < 1, and each step takes only a
-    share of what is left: of two steps in a row, how much less the second still finds, over what the first took. ``rate`` is what one leaves of it,
-    and goes on from a trait's last solve to its next, whose few steps may not show it. c and the share are measured along one direction, so
-    ``pending`` can be below what is left."""
+    **The end.** A whole step gains G = (P + rest) / t^2 of the quadratic. L's own is 1 / c of that where c < 1, and a step takes only a
+    share of what is left: of two steps in a row, how much less the second could take, G l (2 - c l) at the length l = 1 / c or one, over what the
+    first took. ``rate`` is what one leaves of it. It goes on from a trait's finished solve to its next, whose few steps may not show it. c and
+    the share are measured along one direction, so ``pending`` can be below what is left. Where neither L nor
+    the quadratic moved by more than rounding, nothing more can be found."""
 
     tolerance: float
     rate: float = 0.0
@@ -401,18 +402,21 @@ class SiteAscent:
         self._wanted = None
         if base is None or again:
             # The first solution, or an earlier one solved on: L starts anew.
-            whole, rise = gain + remaining, 0.0
+            gained, rise, whole = gain, 0.0, gain + remaining
         else:
-            rise, gained = bound - self.bound, value - self.bound
+            gained, rise = value - self.bound, bound - self.bound
             whole = (max(gained, 0.0) + remaining) / self._length**2
             self._curvature = self._bend(base, moments, gained, rise, rounding, resistance)
             if rise > 0.0:
+                length = 1.0 / max(1.0, self._curvature)
+                taking = whole * length * (2.0 - self._curvature * length)
                 if self._found is not None:
-                    self.rate = 1.0 - min((self._found[0] - rise - remaining) / self._found[1], 1.0)
-                self._found = rise + remaining, rise
+                    self.rate = 1.0 - min((self._found[0] - taking) / self._found[1], 1.0)
+                self._found = taking, rise
         slowest = min(1.0, self._curvature) * (1.0 - self.rate)
-        self.pending = whole / slowest if slowest > 0.0 else np.inf
-        if self.pending <= self.tolerance and rise >= -rounding:
+        settled = max(gained, abs(rise)) + remaining <= rounding < np.inf
+        self.pending = rounding if settled else whole / slowest if slowest > 0.0 else np.inf
+        if settled or self.pending <= self.tolerance and rise >= -rounding:
             self.bound = bound
             return None
         if base is None or again or rise > 0.0:

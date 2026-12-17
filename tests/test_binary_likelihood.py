@@ -265,6 +265,25 @@ def test_a_solver_that_stops_early_ends_near_the_maximum() -> None:
     assert all(ascent.bound >= maximum - 5.0 * EARLY_TOLERANCE for ascent in ended if ascent is not None)
 
 
+def test_a_solve_at_its_maximum_ends_whatever_the_last_one_s_rate() -> None:
+    """A rate of one says that steps take nothing of what is left; at the maximum no step can show another."""
+    generator = np.random.default_rng(3)
+    genotype = generator.normal(size=(60, 1))
+    labels = (genotype[:, 0] >= np.sort(genotype[:, 0])[-3]).astype(float)
+    solve = _dense_step(genotype, 1e4, [])
+    sites, state, reached = bernoulli_ascent(solve, BernoulliSites.start(labels), 1e-12)
+    ascent = SiteAscent(1e-8, rate=1.0)
+    for _solve in range(60):
+        state = solve(sites)
+        value, rounding = state.value + sites.constant(), state.rounding + sites.rounding()
+        following = ascent.advance(sites, value, rounding, (state.mean, state.variance), 0.0, lambda: None, lambda _state: None, None)
+        if following is None:
+            break
+        sites = following
+    assert following is None
+    assert ascent.bound == pytest.approx(reached.bound, abs=1e-9)
+
+
 def test_the_null_model_is_calibrated_in_the_large_and_near_the_maximum_likelihood_fit() -> None:
     generator = np.random.default_rng(7)
     covariates = np.column_stack([np.ones(8000), generator.normal(size=8000)])
