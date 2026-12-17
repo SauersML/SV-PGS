@@ -1,9 +1,9 @@
-"""The yardstick: twelve settings, made to be hard, with the scores of four other methods stored. One command says how a version of the package does.
+"""The yardstick: twelve settings, made to be hard, and five like real traits, with the scores of four other methods stored. One command says how a version of the package does.
 
     uv run --with msprime==1.3.4 --with numpy==1.26.4 python -m benchmarks.yardstick fit FOLDER NAME=COMMIT ... --workers 7
     uv run python -m benchmarks.summarize yardstick
 
-``fit`` makes the same 144 studies every time (``SETTINGS`` x ``SEEDS``, two traits each), fits every trait by itself with each COMMIT, in the
+``fit`` makes the same 204 studies every time (``EVERY`` x ``SEEDS``, two traits each and four in those of ``REAL``), fits every trait by itself with each COMMIT, in the
 study code of that commit, and adds the rows to ``results/yardstick/fits.tsv``. A study that a version already has there is left out, so a run that
 was cut off goes on where it stopped, and ``--seeds`` splits it into several. The other methods are fitted only for a study that ``rivals.tsv`` lacks
 (R and LDAK on the PATH). ``add`` takes the lines of a run made elsewhere.
