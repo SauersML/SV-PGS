@@ -897,6 +897,37 @@ def test_starts_that_find_one_basin_are_corrected_once(monkeypatch):
     assert best is not None and len(calls) == 1
 
 
+@pytest.mark.parametrize("silent", [None, 1], ids=["all answer", "one has no value"])
+def test_a_weight_whose_trials_have_no_value_was_not_tried(monkeypatch, silent):
+    """Every weight starts at infinity, and V is a nat lower wherever a trial has a value. For one weight no start has one: what that weight would
+    gain nobody knows, so the search leaves it out of those it tried."""
+    prior, cavity = annotated_problem(101)
+    start = initial_hyperparameters(prior)
+    bounds = _smoothing_bounds(prior, _data_objective(prior, start.coefficients, cavity, _WORKING_BYTES))
+    everything, edge_evidence = frozenset(range(len(bounds))), engine._edge_evidence
+
+    def trial(view, weights, infinite, *arguments, screen=None, **keywords):
+        if screen is None:
+            return edge_evidence(view, weights, infinite, *arguments, **keywords)
+        return None if everything - infinite == {silent} else screen - 1.0
+
+    monkeypatch.setattr(engine, "_edge_evidence", trial)
+    weights, _coefficients, _evidence_there, tried = engine._maximize_evidence(
+        prior, np.full(len(bounds), np.inf), start.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, bounds, _EVIDENCE_TOLERANCE,
+    )
+    assert np.all(weights == np.inf) and tried == everything - {silent}
+
+
+def test_a_trial_below_its_screen_says_how_high_it_came():
+    """A trial that loses answers with its Laplace V, the one the same place has without a screen; one above its screen answers as if there were none."""
+    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
+    hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
+    arguments = (prior, hyperparameters.log_smoothing, [hyperparameters.coefficients], cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    best = _best_certified(*arguments)
+    assert _best_certified(*arguments, screen=best.laplace_value) == best.laplace_value
+    assert _best_certified(*arguments, screen=best.laplace_value - 1.0).value == best.value
+
+
 def test_a_trait_with_no_effect_above_the_noise_still_gets_a_lattice_and_a_fit_start():
     # prior-terms' case: every single-variant likelihood is flat to the tolerance, so the kernel range is empty.
     generator = np.random.default_rng(71)
@@ -2439,7 +2470,7 @@ def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic
     try:
         step = engine._checked_hyper_step(
             check, evidence, anchored, np.zeros(1), np.ones(1, dtype=bool), cavity, correction, _WORKING_BYTES,
-            _EVIDENCE_TOLERANCE, np.eye(prior.coefficient_size), np.zeros(1),
+            _EVIDENCE_TOLERANCE, np.eye(prior.coefficient_size), np.zeros(1), frozenset({0}),
         )
         del anchored, correction
         resolved = step.resolve(0.25, reference())
@@ -2479,7 +2510,7 @@ def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch
         )
 
     monkeypatch.setattr(engine, "_smoothing_bounds", lambda *arguments: [(-2.0, 2.0)] * count)
-    monkeypatch.setattr(engine, "_maximize_evidence", lambda *arguments: (here.copy(), start.coefficients, reading(0.0)))
+    monkeypatch.setattr(engine, "_maximize_evidence", lambda *arguments: (here.copy(), start.coefficients, reading(0.0), frozenset()))
     monkeypatch.setattr(engine, "_stationarity", stationarity)
     monkeypatch.setattr(engine, "_best_certified", lambda *arguments: reading(1.0))
     monkeypatch.setattr(engine, "_evidence", lambda *arguments: None)
@@ -2505,11 +2536,12 @@ def _stub_state(size, **changes):
     return replace(state, **changes)
 
 
-def _stub_step(hyperparameters, evidence):
-    return engine.HyperStep(
+def _stub_step(hyperparameters, evidence, **changes):
+    step = engine.HyperStep(
         hyperparameters=hyperparameters, evidence=evidence, smoothing_gradient=0.0, stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0),
         stationarity_gain=0.0,
     )
+    return replace(step, **changes)
 
 
 def _stub_newton(view, weights, coefficients, gradient, decrement, **changes):
@@ -3041,7 +3073,7 @@ def test_a_refused_move_of_a_weight_that_nothing_judged_leaves_its_promise_open(
     def step(_prior, hyperparameters, *arguments, held_edges, held_finite, **keywords):
         moves = 0 not in (held_finite if edge else held_edges)
         weights = np.where((np.arange(start.log_smoothing.size) == 0) & moves, np.inf if edge else 0.0, first)
-        return _stub_step(replace(hyperparameters, log_smoothing=weights), promised if moves else 0.0)
+        return _stub_step(replace(hyperparameters, log_smoothing=weights), promised if moves else 0.0, tried=frozenset(range(len(names))) - held_edges)
 
     _stub_engine(
         monkeypatch, outer_state=lambda *arguments: _stub_state(size, polished=True), hyper_step=step,
