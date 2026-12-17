@@ -42,7 +42,7 @@ def main() -> None:
     parser.add_argument("store", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--starts", nargs="+", default=["few", "wide"])
-    parser.add_argument("--rounds", type=learn_law.schedule, default=(65, 8), help="ROUNDS, or ROUNDS/SHARE")
+    parser.add_argument("--rounds", type=learn_law.schedule, default=(65, 8), help="ROUNDS, or ROUNDS/SHARE; more follow until a trait has settled")
     for name, number in (("traits", 100), ("chains", 4), ("inner", 10), ("burn", 2), ("kept", 8), ("seed", 11)):
         parser.add_argument(f"--{name}", type=int, default=number)
     parser.add_argument("--columns", nargs="*", default=[])
@@ -87,7 +87,7 @@ def main() -> None:
         for law, (trait, start) in enumerate(laws):
             truth, own = beyond(covariates, genetic[trait, problem.test]), np.stack([[score_beyond(covariates, half) for half in part] for part in scores[:, law]])
             print("LEARNED", names[trait], start, json.dumps({
-                "r2": round(r2_of(own[0], truth), 5), "endless": round(noiseless(own[0], truth), 5), "from the last rounds": round(r2_of(own[1], truth), 5),
+                "rounds": found[law]["rounds"], "r2": round(r2_of(own[0], truth), 5), "endless": round(noiseless(own[0], truth), 5), "from the last rounds": round(r2_of(own[1], truth), 5),
                 "largest effect of each half": np.round(np.abs(both[0][law]).max(axis=1), 4).tolist(), "settled": every[trait].verdict._asdict(), **learn_law.told(found[law], design.names),
             }), flush=True)
         print("END", json.dumps({"seconds": round(time.perf_counter() - began, 1), "learning": found[0]["seconds"], "card_gb": round((whole - free) / 1e9, 1), "peak_gb": peak()}), flush=True)

@@ -12,7 +12,7 @@ from scipy.stats import norm
 
 from benchmarks.averages import learn_on_genotypes
 from benchmarks.compare_commits import beyond
-from sv_pgs import effect_law
+from sv_pgs import effect_law, law_learning
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.law_learning import PASSES, Starts, Trait, averaged, learn, one_read
 from sv_pgs.piece_chains import SUMS
@@ -121,7 +121,7 @@ def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_is_read_o
         labels, others = engine.values[0] if trait == "ill" else None, np.arange(engine.rows.size) % 3 == 1
         for unread in (np.nan, 50.0):
             learnt = learn(
-                engine.main, engine.moments[0], np.where(others[:, None], 0.0, columns), np.where(others, unread, base), np.flatnonzero(~others), labels, seed=3, rounds=6, share=2,
+                engine.main, engine.moments[0], np.where(others[:, None], 0.0, columns), np.where(others, unread, base), np.flatnonzero(~others), labels, seed=3, rounds=6, share=2, again=0,
             )
             assert not learnt.means[:, :, others].any() and np.all(learnt.means[:, :, ~others].any(axis=(0, 1)))
             assert not learnt.chains.moving.effect[:, others].any()
@@ -136,22 +136,23 @@ def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_is_read_o
 
 @pytest.mark.parametrize("trait", ["made_up", "ill"])
 def test_a_learner_that_is_stopped_after_every_round_ends_as_one_that_never_was(cohort: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait: str) -> None:
-    """To the bit, and so do its chains where they go on with the last laws."""
-    done, rounds = [], 6
+    """To the bit, also where as many rounds follow again, and so do its chains where they go on with the last laws."""
+    done, rounds, judged = [], 6, law_learning.verdict
+    monkeypatch.setattr(law_learning, "verdict", lambda *given: judged(*given)._replace(settled=False))
 
     def work(engine: learn_on_genotypes.Engine) -> None:
         _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
         labels = engine.values[0] if trait == "ill" else None
 
         def found() -> tuple:
-            learnt = learn(engine.main, engine.moments[0], columns, base, labels=labels, seed=3, rounds=rounds, share=2)
+            learnt = learn(engine.main, engine.moments[0], columns, base, labels=labels, seed=3, rounds=rounds, share=2, again=1)
             laws = [{name: value for name, value in law.items() if name != "seconds"} for law in learnt.laws]
             learnt.chains.read(keep=True)
             return laws, learnt.means, learnt.noise, tuple(learnt.verdict), learnt.chains.means(), learnt.chains.noise
 
         expected = found()
         ended, stops = stopped_at_every_save(tmp_path, found, monkeypatch)
-        assert _bits(ended) == _bits(expected) and stops == rounds + 1  # and once more with all that they left
+        assert _bits(ended) == _bits(expected) and stops == 2 * rounds + 1  # and once more with all that they left
         done.append(True)
 
     with learn_on_genotypes.opened(cohort, cohort / "store", trait) as problem:
@@ -170,7 +171,7 @@ def test_a_card_learns_two_traits_at_once(cohort: Path, trait: str) -> None:
 
             def fit(number: int, seat: Any) -> None:
                 labels = engine.values[number] if trait == "ill" else None
-                learnt = learn(engine.main_of(number, seat), engine.moments[number], columns, base, labels=labels, seed=3, rounds=25, share=2)
+                learnt = learn(engine.main_of(number, seat), engine.moments[number], columns, base, labels=labels, seed=3, rounds=25, share=2, again=0)
                 learnt.chains.hold_at([law["numbers"] for law in learnt.laws])
                 held = averaged(learnt.chains, 2, 8)
                 found[number] = learn_on_genotypes.judged(problem, engine, np.concatenate([held, learnt.means])), learnt.noise, learnt.chains.explained(), learnt.chains.copied(CHAINS, PASSES).states()
