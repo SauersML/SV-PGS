@@ -1,11 +1,12 @@
 """The precision of a mean field in every direction asked for, of many diseases together on a card (``cuda/solves.cu``)."""
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any, NamedTuple, Sequence
 
 import numpy as np
 
 from sv_pgs._typing import F64Array
+from sv_pgs.band_solve import InverseForm
 from sv_pgs.card_genotypes import CardGenotypes, People
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import grantable
@@ -17,20 +18,41 @@ _NUMBERS = 11
 """A column's numbers in ``solves.cu``, and the places of those read here."""
 _VECTORS = 7
 """The vectors that a column needs only while it is solved."""
+_FOUND = 4
+"""What a solve tells of each column (``CardSolves._solve``)."""
+_HELD = 3
+"""The arrays that last from a request's first solve to its form: T, Y and T - R Y; t, x'Wx and their quotient; the weights, a residual and its pieces."""
+_ROUND = 2.0**-10
+"""How far a round brings a residual down: its products, in one part, are good to eleven binary digits."""
+_CLOSER = 0.25
+"""The share of its error that a round may leave at most for another one to follow: half the residual."""
 _LEFT = 5
 _START = 8
 _LEAST = 9
 _MOST = 10
 
 
+class Precision(NamedTuple):
+    """A disease's R = diag(t) + X'WX / noise over the variants, X less the covariates' part, and the columns T [variant][column] of which T'R^-1 T is
+    wanted, to a share ``tolerance`` of itself. ``diagonal`` is X'WX / noise's own; where t is infinite the variant takes no part."""
+
+    weights: F64Array
+    noise: float
+    t: F64Array
+    diagonal: F64Array
+    columns: F64Array
+    tolerance: float
+
+
 class CardSolves:
-    """Forms T'R^-1 T with R = diag(t) + X'WX / noise, X less the covariates' part, for the genotypes of one card.
+    """Forms T'R^-1 T of many diseases for the genotypes of one card (``each``).
 
-    ``loadings`` and ``middles`` as ``band_solve.ThinPreparation`` takes them, with Z'Z as the middles: what prepares every disease's solves is
-    laid out once."""
+    ``loadings`` and ``middles`` are ``thin_factors.CohortDirections``': what prepares every disease's solves is laid out once."""
 
-    def __init__(self, cupy: Any, genotypes: CardGenotypes, loadings: Sequence[np.ndarray], middles: Sequence[tuple[Sequence[int], F64Array]]) -> None:
-        self.cupy, self.genotypes = cupy, genotypes
+    def __init__(
+        self, cupy: Any, genotypes: CardGenotypes, covariates: Any, loadings: Sequence[np.ndarray], middles: Sequence[tuple[Sequence[int], F64Array]],
+    ) -> None:
+        self.cupy, self.genotypes, self.covariates = cupy, genotypes, covariates
         order = [block for members, _middle in middles for block in members]
         if order != list(range(len(loadings))):
             raise ValueError("the chromosomes' blocks have to follow each other")
@@ -60,7 +82,8 @@ class CardSolves:
     def prepare(self, state: People, precision: Any, squares: Any, noise: Any) -> None:
         """For the diseases of ``state``: ``precision`` t and ``squares`` x'Wx [record][disease] and ``noise`` [disease], float64 on the card."""
         cupy, (records, diseases) = self.cupy, precision.shape
-        self.state, self.precision, self.noise = state, precision, noise
+        # A variant of infinite t is 0 in every solution.
+        self.state, self.precision, self.noise = state, cupy.where(cupy.isfinite(precision), precision, 0.0), noise
         level = state.weights.astype(np.float64).sum(axis=1) / self.genotypes.counted / noise
         self.root, self.inverse = (cupy.empty((diseases, records), dtype=np.float32) for _ in range(2))
         self._launch("diagonals", (-(-records // _THREADS), diseases), precision, squares / noise, self.held, level, np.int32(records), np.int32(diseases), self.root, self.inverse)
@@ -89,55 +112,122 @@ class CardSolves:
         self._launch("turn", (places.size, len(self.members)), self.small, sums, owner, places, turned, diseases, chromosomes)
         self._launch("scatter", grid, self.loadings, *self.places, self.root, self.inverse, owner, places, turned, given, out, records, columns, chromosomes)
 
-    def forms(self, right: Any, owner: np.ndarray, tolerance: float) -> tuple[list[F64Array], int, F64Array]:
-        """T'R^-1 T of every disease of ``prepare`` whose columns T ``right`` [column][record] holds one after the other, by ``owner`` [column], and
-        the products it took, and each column's estimated error. The form is T'Y + Y'(T - R Y), whose error is E'R E for solutions Y with error
-        E: a column stops where that is below ``tolerance`` of its own entry, or where products bring it no closer.
+    def each(self, wanted: Sequence[Precision]) -> list[InverseForm]:
+        """The form of each request, as many side by side as the ledger has room for beside the genotypes."""
+        cupy, people, found = self.cupy, self.genotypes.people, []
+        if not all(np.all(np.abs(own.t) + own.diagonal > 0.0) for own in wanted):
+            raise np.linalg.LinAlgError("the precision's diagonal is not positive: it has no preparation")
+        # A request's columns with everything that a solve holds of them, its precision in double and single, H of every chromosome in single, one of them
+        # and its inverse in double, and its people.
+        double, single = np.dtype(np.float64).itemsize, np.dtype(np.float32).itemsize
+        fixed = (len(self.members) * single + 2 * double) * self.wide**2 + int(self.starts[-1]) * _HELD * (double + single) + _HELD * people * single
+        ends = np.cumsum([fixed + (_HELD + _VECTORS) * own.columns.size * double for own in wanted])
+        while len(found) < len(wanted):
+            before = int(ends[len(found) - 1]) if found else 0
+            room = grantable(cupy, int(ends[-1]) - before, evicting=False)
+            found += self._side_by_side(wanted[len(found) : max(len(found) + 1, int(np.searchsorted(ends, before + room, side="right")))])
+        return found
+
+    def _side_by_side(self, wanted: Sequence[Precision]) -> list[InverseForm]:
+        cupy = self.cupy
+        weights = cupy.zeros((len(wanted), self.genotypes.people), dtype=np.float32)
+        for own, mine in zip(wanted, weights):
+            mine[: own.weights.size] = cupy.asarray(own.weights, dtype=np.float32)
+        noise, owner = np.array([own.noise for own in wanted]), np.repeat(np.arange(len(wanted)), [own.columns.shape[1] for own in wanted])
+        t, diagonal = (cupy.asarray(np.column_stack(values)) for values in ([own.t for own in wanted], [own.diagonal * own.noise for own in wanted]))
+        self.prepare(People(cupy, self.covariates, weights, cupy.zeros_like(weights), np.arange(len(wanted))), t, diagonal, cupy.asarray(noise))
+        right, start = cupy.empty((owner.size, int(self.starts[-1]))), 0
+        for own in wanted:
+            start, first = start + own.columns.shape[1], start
+            right[first:start] = cupy.asarray(own.columns).T
+        return self.forms(right, owner, np.array([own.tolerance for own in wanted]))
+
+    def forms(self, right: Any, owner: np.ndarray, tolerance: F64Array) -> list[InverseForm]:
+        """T'R^-1 T of every disease of ``prepare``, whose columns T ``right`` [column][record] holds one after the other, by ``owner`` [column]. The form is
+        T'Y + Y'(T - R Y), whose error is E'R E for solutions Y with error E, and T - R Y comes from a product of its own in two parts. A column
+        ends where that is below its disease's ``tolerance`` of the column's own entry, or where another round brings it no closer.
 
         As many columns are solved at a time as the ledger has room for beside the genotypes: no column's result depends on it."""
         cupy, columns = self.cupy, right.shape[0]
-        solution, residual, errors, products = cupy.zeros(right.shape), right.copy(), np.zeros(columns), 0
+        solution, residual, numbers = cupy.zeros(right.shape), right.copy(), np.empty((columns, _FOUND))
         each = _VECTORS * right.shape[1] * right.itemsize
         held = max(1, grantable(cupy, columns * each, evicting=False) // each)
         for start in range(0, columns, held):
             here = slice(start, start + held)
-            errors[here], taken = self._solve(right[here], owner[here], tolerance, solution[here], residual[here])
-            products += taken
-        forms = []
+            numbers[here] = self._solve(right[here], owner[here], tolerance[owner[here]], solution[here], residual[here])
+        found = []
         for disease in range(int(self.root.shape[0])):
-            own = np.flatnonzero(owner == disease)
-            part = slice(int(own[0]), int(own[-1]) + 1) if own.size else slice(0, 0)
-            form = (right[part] @ solution[part].T + solution[part] @ residual[part].T).get()
-            forms.append(0.5 * (form + form.T))
-        return forms, products, errors
+            part = slice(*np.searchsorted(owner, (disease, disease + 1)).tolist())
+            count, (starts, least, most, products) = part.stop - part.start, numbers[part].T
+            if not np.all(np.isfinite(starts)):
+                raise np.linalg.LinAlgError("the curvature's columns or their preparation are not finite")
+            if not np.any(starts > 0.0):
+                found.append(InverseForm(np.zeros((count, count)), 0.0, 0, 0, 0))
+                continue
+            left = cupy.empty(residual[part].shape)
+            self._apply(cupy.full(count, disease, dtype=np.int32), cupy.arange(count, dtype=np.int32), residual[part], left)
+            form, remains = ((one @ other.T).get() for one, other in ((right[part], solution[part]), (residual[part], left)))
+            form += (solution[part] @ residual[part].T).get()
+            form = 0.5 * (form + form.T)
+            # In units of T'M^-1 T's diagonal. |M^-1 R| is at most ``most``, so T'|R|^-1 T is at least 1 / most there: the least that an error is a share of.
+            scale = np.divide(1.0, starts, out=np.zeros(count), where=starts > 0.0)
+            values, axes = np.linalg.eigh(scale[:, None] * form * scale)
+            turned = (scale[:, None] * axes) / np.sqrt(np.maximum(np.abs(values), 1.0 / most.max()))
+            error = float(np.linalg.norm(turned.T @ remains @ turned, 2) / least[starts > 0.0].min())
+            seen = np.abs(values) > np.finfo(np.float32).eps * np.abs(values).max()
+            found.append(InverseForm(form, error, int(np.count_nonzero(seen)), int(products.max()), int(np.count_nonzero(values[seen] < 0.0))))
+        return found
 
-    def _solve(self, right: Any, owner: np.ndarray, tolerance: float, solution: Any, residual: Any) -> tuple[F64Array, int]:
-        """Y and T - R Y for the columns T ``right``, into ``solution`` from 0 and ``residual`` from T: the estimated errors and the products."""
+    def _solve(self, right: Any, owner: np.ndarray, tolerance: F64Array, solution: Any, residual: Any) -> F64Array:
+        """Y and T - R Y for the columns T ``right``, into ``solution`` from 0 and ``residual`` from T, in rounds of minimal residuals, each for what the one
+        before left. Of each column |T| in M^-1's metric, the least and the largest eigenvalue of M^-1 R that it met, and its products."""
         cupy, (columns, records) = self.cupy, right.shape
         count, diseases = np.int32(records), np.int32(self.root.shape[0])
-        owners, everyone = cupy.asarray(owner, dtype=np.int32), cupy.arange(columns, dtype=np.int32)
-        newer = right.copy()
-        older, last, oldest = (cupy.zeros(right.shape) for _ in range(3))
-        z, directions, images = (cupy.empty(right.shape) for _ in range(3))
-        numbers, products = cupy.empty((columns, _NUMBERS)), 0
-        self._apply(owners, everyone, newer, z)
-        self._launch("begin", (columns,), newer, z, numbers, count)
-        working, errors = np.flatnonzero(numbers[:, _START].get() > 0.0), np.zeros(columns)
-        lefts: list[F64Array] = []
+        owners = cupy.asarray(owner, dtype=np.int32)
+        newer, older, last, oldest, z, directions, images = (cupy.empty(right.shape) for _ in range(_VECTORS))
+        numbers, products = cupy.empty((columns, _NUMBERS)), np.zeros(columns)
+        begun, errors, least, most = np.zeros(columns), np.full(columns, np.inf), np.full(columns, np.inf), np.zeros(columns)
+        working = np.arange(columns)
         while working.size:
-            places, grid = cupy.asarray(working, dtype=np.int32), (int(working.size),)
-            self._launch("direct", grid, z, numbers, places, directions, count)
-            self.genotypes.images(self.state, owner[working], directions[: working.size], images[: working.size])
-            self._launch("lanczos", grid, images, directions, self.precision, self.noise, owners, places, newer, older, numbers, count, diseases)
-            newer, older = older, newer
+            places = cupy.asarray(working, dtype=np.int32)
+            newer[...] = residual
+            for vectors in (older, last, oldest):
+                vectors[...] = 0.0
             self._apply(owners, places, newer, z)
-            self._launch("advance", grid, directions, newer, z, places, last, oldest, solution, residual, numbers, count)
-            last, oldest, products = oldest, last, products + 1
-            found = numbers.get()
-            lefts.append(found[:, _LEFT])
-            own = found[working]
-            errors[working] = own[:, _LEFT] ** 2 * own[:, _MOST] / (own[:, _LEAST] * own[:, _START] ** 2)
-            # One product can leave a residual as it is where R has negative directions, two only where nothing more is to be had.
-            closer = products <= 2 or lefts[-1][working] < (1.0 - np.finfo(np.float32).eps) * lefts[-3][working]
-            working = working[(errors[working] > tolerance) & closer]
-        return errors, products
+            self._launch("begin", (int(working.size),), newer, z, places, numbers, count)
+            starts = numbers.get()[:, _START]
+            if not products.any():
+                begun = starts.copy()
+                working = working[starts > 0.0]  # false, too, where a column is not finite
+            else:
+                reached = starts[working] ** 2 * most[working] / (least[working] * begun[working] ** 2)
+                closer = reached < _CLOSER * errors[working]
+                errors[working] = reached
+                working = working[closer & (reached > tolerance[working])]
+            at_work, lefts = working, []
+            while at_work.size:
+                places, grid = cupy.asarray(at_work, dtype=np.int32), (int(at_work.size),)
+                self._launch("direct", grid, z, numbers, places, directions, count)
+                self.genotypes.images(self.state, owner[at_work], directions[: at_work.size], images[: at_work.size], 1)
+                self._launch("lanczos", grid, images, directions, self.precision, self.noise, owners, places, newer, older, numbers, count, diseases)
+                newer, older = older, newer
+                self._apply(owners, places, newer, z)
+                self._launch("advance", grid, directions, newer, z, places, last, oldest, solution, numbers, count)
+                last, oldest = oldest, last
+                products[at_work] += 1
+                own = numbers.get()
+                lefts.append(own[:, _LEFT])
+                left = own[at_work, _LEFT]
+                least[at_work], most[at_work] = np.minimum(least[at_work], own[at_work, _LEAST]), np.maximum(most[at_work], own[at_work, _MOST])
+                goes_on = (left > _ROUND * starts[at_work]) & (left**2 * most[at_work] > 0.5 * tolerance[at_work] * least[at_work] * begun[at_work] ** 2)
+                # One product can leave a residual as it is where R has negative directions, two only where nothing more is to be had.
+                if len(lefts) > 2:
+                    goes_on &= left < (1.0 - np.finfo(np.float32).eps) * lefts[-3][at_work]
+                at_work = at_work[goes_on]
+            if working.size:
+                places = cupy.asarray(working, dtype=np.int32)
+                directions[: working.size] = solution[places]
+                self.genotypes.images(self.state, owner[working], directions[: working.size], images[: working.size])
+                self._launch("remain", (int(working.size),), right, solution, images, self.precision, self.noise, owners, places, residual, count, diseases)
+                products[working] += 1
+        return np.column_stack([begun, least, most, products])

@@ -29,7 +29,7 @@ def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, mon
         device = oracle_of("cuda")
         device.draw_count = 1 << 14  # a solve ends within 3e-5 nats of its optimum
         assert all(point is not None for point in device(list(starts)))
-        assert max(len(group.blocks) for group in device._codes._sweeps.groups) == beside
+        assert max(len(group.blocks) for group in device._codes._sweeps.genotypes.groups) == beside
         monkeypatch.undo()
         host = oracle_of("host")
         host.draw_count = device.draw_count

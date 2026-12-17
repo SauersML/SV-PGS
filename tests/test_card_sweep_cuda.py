@@ -92,7 +92,8 @@ def _swept(problem, stretches, passes, beside=(1, 1, 1)):
         genotypes.load(first, codes[first : first + WIDTH, :PEOPLE], means[first : first + WIDTH], scales[first : first + WIDTH])
     assert sum(block.code_rows.size for block in genotypes.blocks) == RECORDS // 5
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.asarray(residuals.astype(np.float32)), np.arange(DISEASES))
-    sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), WIDTH, stretches, beside)
+    genotypes.arrange(beside, np.arange(RECORDS), np.ones(RECORDS))
+    sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), WIDTH, stretches)
     sweeps.seat(DISEASES)
     shape = (RECORDS, DISEASES)
     laws = Laws(

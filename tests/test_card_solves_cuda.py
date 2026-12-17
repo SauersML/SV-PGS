@@ -1,4 +1,5 @@
-"""Many diseases' forms T'R^-1 T on a card are the dense ones, also where R has a negative direction, and so is the preparation."""
+"""Many diseases' forms T'R^-1 T on a card are the dense ones, also where R has a negative direction, and so is the preparation. The card holds the
+records in an order of its own, and some of them twice, also negated."""
 from __future__ import annotations
 
 import numpy as np
@@ -6,7 +7,7 @@ import pytest
 
 from sv_pgs import card_solves
 from sv_pgs.card_genotypes import CardGenotypes, People
-from sv_pgs.card_solves import CardSolves
+from sv_pgs.card_solves import CardSolves, Precision
 from sv_pgs.compute_budget import _try_import_cupy
 
 cupy = _try_import_cupy()
@@ -46,17 +47,21 @@ def _problem():
     people = [np.linalg.qr(free[:, block * WIDTH : (block + 1) * WIDTH] @ rng.standard_normal((WIDTH, 20)))[0] for block in range(BLOCKS)]
     loadings = [(free[:, block * WIDTH : (block + 1) * WIDTH].T @ people[block]).astype(np.float32) for block in range(BLOCKS)]
     middles = [(members, (lambda beside: beside.T @ beside)(np.hstack([people[block] for block in members]))) for members in MIDDLES]
-    card = CardGenotypes(cupy, PEOPLE, WIDTH, 4)
-    for first in range(0, BLOCKS * WIDTH, WIDTH):
-        card.load(first, codes[first : first + WIDTH], means[first : first + WIDTH], scales[first : first + WIDTH])
+    count = BLOCKS * WIDTH
+    variants = np.concatenate([rng.permutation(count), rng.permutation(count)[:WIDTH]])
+    signs = np.where(rng.random(variants.size) < 0.5, -1, 1)
+    card = CardGenotypes(cupy, PEOPLE, 2 * WIDTH, 4)
+    for first in range(0, variants.size, WIDTH):
+        own, sign = variants[first : first + WIDTH], signs[first : first + WIDTH]
+        card.load(first, (codes[own] * sign[:, None]).astype(np.int8), means[own] * sign, scales[own])
+    card.arrange((2, 2, 1), variants, signs)
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.zeros((DISEASES, PADDED), dtype=np.float32), np.arange(DISEASES))
     squares = np.stack([np.diagonal(gram) * level for gram, level in zip(grams, noise)], axis=1)
-    return card, state, grams, precision, squares, noise, loadings, middles, weights
+    return CardSolves(cupy, card, cupy.asarray(covariates), loadings, middles), state, grams, precision, squares, noise, loadings, middles, weights
 
 
 def test_the_preparation_is_the_inverse_of_its_own_matrix() -> None:
-    card, state, grams, precision, squares, noise, loadings, middles, weights = _problem()
-    solves = CardSolves(cupy, card, loadings, middles)
+    solves, state, grams, precision, squares, noise, loadings, middles, weights = _problem()
     solves.prepare(state, cupy.asarray(precision), cupy.asarray(squares), cupy.asarray(noise))
     count = BLOCKS * WIDTH
     for disease, gram in enumerate(grams):
@@ -81,46 +86,65 @@ def test_the_preparation_is_the_inverse_of_its_own_matrix() -> None:
 
 
 def test_the_forms_are_the_dense_ones() -> None:
-    card, state, grams, precision, squares, noise, loadings, middles, _weights = _problem()
+    prepared, state, grams, precision, squares, noise, loadings, middles, _weights = _problem()
     rng = np.random.default_rng(2)
     owner = np.array([0, 0, 1, 1, 1, 1, 1, 2])
     right = rng.standard_normal((owner.size, BLOCKS * WIDTH)) * np.sqrt(np.abs(precision) + squares / noise)[:, owner].T
     right[3] = 0.0
     found = []
-    for kept in (loadings, [np.zeros_like(part) + (np.arange(part.shape[1]) == 0) * 1e-9 for part in loadings]):
-        solves = CardSolves(cupy, card, [part.astype(np.float32) for part in kept], middles)
+    none = [((np.arange(part.shape[1]) == 0) * np.full(part.shape, 1e-9)).astype(np.float32) for part in loadings]
+    for solves in (prepared, CardSolves(cupy, prepared.genotypes, prepared.covariates, none, middles)):
         solves.prepare(state, cupy.asarray(precision), cupy.asarray(squares), cupy.asarray(noise))
-        forms, products, errors = solves.forms(cupy.asarray(right), owner, 1e-7)
-        assert errors.max() <= 1e-7
-        found.append(products)
+        forms = solves.forms(cupy.asarray(right), owner, np.full(DISEASES, 1e-7))
+        found.append(max(form.products for form in forms))
         for disease, form in enumerate(forms):
             total, own = np.diag(precision[:, disease]) + grams[disease], right[owner == disease]
             assert (np.linalg.eigvalsh(total)[0] < 0.0) == (disease == 1)
             wanted = own @ np.linalg.solve(total, own.T)
-            assert np.linalg.norm(form - wanted) <= 1e-5 * np.linalg.norm(wanted)
+            assert np.linalg.norm(form.form - wanted) <= 1e-5 * np.linalg.norm(wanted)
+            assert form.error < 1e-5 and form.rank == np.linalg.matrix_rank(own)
     assert found[0] < found[1], found
 
 
+def test_each_request_is_answered_as_the_host_answers_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    solves, _state, grams, precision, squares, noise, _loadings, _middles, weights = _problem()
+    rng = np.random.default_rng(4)
+    precision[rng.choice(BLOCKS * WIDTH, 30, replace=False), 0] = np.inf  # variants whose effects have no variance
+    wanted, forms = [], []
+    for disease, count in ((2, 3), (0, 5), (1, 2), (0, 1)):
+        diagonal = squares[:, disease] / noise[disease]
+        # Lengths over twelve orders of magnitude, as the directions of a curvature have them.
+        columns = rng.standard_normal((BLOCKS * WIDTH, count)) * np.sqrt(np.abs(np.where(np.isfinite(precision[:, disease]), precision[:, disease], 0.0)) + diagonal)[:, None]
+        columns *= np.logspace(0.0, -6.0, count)
+        wanted.append(Precision(weights[disease, :PEOPLE].astype(float), noise[disease], precision[:, disease], diagonal, columns, 1e-6))
+        held = np.isfinite(precision[:, disease])
+        total = (np.diag(np.where(held, precision[:, disease], 0.0)) + grams[disease])[np.ix_(held, held)]
+        forms.append(columns[held].T @ np.linalg.solve(total, columns[held]))
+    for room in (1.0, 0.5, 0.0):
+        monkeypatch.setattr(card_solves, "grantable", lambda _cupy, nbytes, evicting: int(room * nbytes))
+        for own, form, found in zip(wanted, forms, solves.each(wanted), strict=True):
+            size = np.sqrt(np.abs(np.diagonal(form)))
+            np.testing.assert_allclose(found.form / size[:, None] / size, form / size[:, None] / size, atol=2e-5)
+            assert found.error < 1e-4 and found.rank == own.columns.shape[1]
+
+
 def test_columns_solved_in_portions_give_the_same_forms(monkeypatch: pytest.MonkeyPatch) -> None:
-    card, state, _grams, precision, squares, noise, loadings, middles, _weights = _problem()
+    solves, state, _grams, precision, squares, noise, _loadings, _middles, _weights = _problem()
     owner = np.array([0, 0, 1, 1, 1, 2, 2])
     right = cupy.asarray(np.random.default_rng(3).standard_normal((owner.size, BLOCKS * WIDTH)))
-    solves = CardSolves(cupy, card, loadings, middles)
     solves.prepare(state, cupy.asarray(precision), cupy.asarray(squares), cupy.asarray(noise))
-    whole, _products, _errors = solves.forms(right, owner, 1e-7)
+    whole = solves.forms(right, owner, np.full(DISEASES, 1e-7))
     monkeypatch.setattr(card_solves, "grantable", lambda _cupy, nbytes, evicting: 3 * nbytes // owner.size)
-    portions, _products, _errors = solves.forms(right, owner, 1e-7)
-    for one, other in zip(whole, portions, strict=True):
-        np.testing.assert_allclose(other, one, atol=1e-12 * np.abs(one).max())
+    for one, other in zip(whole, solves.forms(right, owner, np.full(DISEASES, 1e-7)), strict=True):
+        np.testing.assert_allclose(other.form, one.form, atol=1e-12 * np.abs(one.form).max())
 
 
 def test_a_singular_precision_ends_and_says_how_far_it_came() -> None:
-    card, state, grams, _precision, squares, noise, loadings, middles, _weights = _problem()
+    solves, state, grams, _precision, squares, noise, _loadings, _middles, _weights = _problem()
     # t is less than nothing by an eigenvalue of X'WX: one direction has no solution.
     lengths = [np.linalg.eigvalsh(gram)[-1] for gram in grams]
     precision = np.repeat(-np.array(lengths)[None], BLOCKS * WIDTH, axis=0)
-    solves = CardSolves(cupy, card, loadings, middles)
     solves.prepare(state, cupy.asarray(precision), cupy.asarray(squares), cupy.asarray(noise))
     axis = np.linalg.eigh(grams[0])[1][:, -1]
-    forms, _products, errors = solves.forms(cupy.asarray(axis[None]), np.array([0]), 1e-10)
-    assert errors[0] > 1e-10 and np.isfinite(forms[0]).all()
+    found = solves.forms(cupy.asarray(axis[None]), np.array([0]), np.full(DISEASES, 1e-10))[0]
+    assert found.error > 1e-10 and np.isfinite(found.form).all()

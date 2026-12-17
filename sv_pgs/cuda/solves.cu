@@ -14,7 +14,7 @@
 // sums, turned [i][chromosome][WIDE] single. WIDE, a multiple of 256, is the caller's constant: the most directions of a chromosome.
 //
 // Bytes for P records, S columns and w directions a block: ``gather`` and ``scatter`` 4 P w each for every TOGETHER columns and 12 to 20 P S,
-// ``lanczos`` 40 P S, ``advance`` 64 P S. Operations: ``weigh`` P w^2 a disease, ``gather`` and ``scatter`` 2 P w a column each.
+// ``lanczos`` 40 P S, ``advance`` 56 P S. Operations: ``weigh`` P w^2 a disease, ``gather`` and ``scatter`` 2 P w a column each.
 
 #define TILE 64
 #define DEPTH 32
@@ -69,7 +69,7 @@ extern "C" __global__ void weigh(
             const int at = part * SIDE * SIDE + thread, k = at / TILE, line = at % TILE, record = from + k;
             const bool present = record < stop;
             const float* const own = loadings + (long long)(record - start) * width;
-            const float scale = present ? roots[record] * (roots[record] / inverses[record]) : 0.0f;
+            const float scale = present && inverses[record] > 0.0f ? roots[record] * (roots[record] / inverses[record]) : 0.0f;  // 0 for a record of infinite t
             given_left[k][line] = present && row_tile * TILE + line < width ? scale * own[row_tile * TILE + line] : 0.0f;
             given_right[k][line] = present && column_tile * TILE + line < width ? own[column_tile * TILE + line] : 0.0f;
         }
@@ -208,18 +208,18 @@ __device__ __forceinline__ double sum_of_block(double value, double* const part_
 #define NUMBERS 11
 
 // One block a column from here on. The start, from newer = the right-hand side and z = M^-1 newer.
-extern "C" __global__ void begin(const double* const newer, const double* const z, double* const numbers, const int records)
+extern "C" __global__ void begin(const double* const newer, const double* const z, const int* const places, double* const numbers, const int records)
 {
     __shared__ double part_of[32];
-    const long long base = (long long)blockIdx.x * records;
+    const long long base = (long long)places[blockIdx.x] * records;
     double sum = 0.0;
     for (int record = threadIdx.x; record < records; record += blockDim.x) sum += newer[base + record] * z[base + record];
     sum = sum_of_block(sum, part_of);
     if (threadIdx.x) return;
-    double* const own = numbers + blockIdx.x * NUMBERS;
+    double* const own = numbers + places[blockIdx.x] * NUMBERS;
     #pragma unroll
     for (int i = 0; i < NUMBERS; ++i) own[i] = 0.0;
-    own[BETA] = own[LEFT] = own[START] = sqrt(fmax(sum, 0.0));
+    own[BETA] = own[LEFT] = own[START] = sqrt(sum < 0.0 ? 0.0 : sum);  // not a number stays none
     own[COSINE] = -1.0;
     own[LEAST] = 1.7976931348623157e308;
 }
@@ -254,11 +254,11 @@ extern "C" __global__ void lanczos(
     if (threadIdx.x == 0) own[ALFA] = alfa;
 }
 
-// The rotation that takes the new link, the step w in the place of the one before the last, the solution and its residual
-// r = sine^2 r - left cosine newer / beta. ``newer`` is ``lanczos``'s result, z = M^-1 newer.
+// The rotation that takes the new link, the step w in the place of the one before the last, and the solution. ``newer`` is ``lanczos``'s result,
+// z = M^-1 newer.
 extern "C" __global__ void advance(
     const double* const directions, const double* const newer, const double* const z, const int* const places, const double* const last, double* const oldest,
-    double* const solution, double* const residual, double* const numbers, const int records)
+    double* const solution, double* const numbers, const int records)
 {
     __shared__ double part_of[32];
     const long long from = (long long)blockIdx.x * records, base = (long long)places[blockIdx.x] * records;
@@ -268,7 +268,7 @@ extern "C" __global__ void advance(
     const double beta = sqrt(fmax(sum_of_block(sum, part_of), 0.0));
     const double above = own[EPSILON], delta = own[COSINE] * own[BAR] + own[SINE] * own[ALFA], bar = own[SINE] * own[BAR] - own[COSINE] * own[ALFA];
     const double gamma = fmax(sqrt(bar * bar + beta * beta), 2.2250738585072014e-308), cosine = bar / gamma, sine = beta / gamma;
-    const double step = cosine * own[LEFT], left = sine * own[LEFT], turn = beta > 0.0 ? left * cosine / beta : 0.0;
+    const double step = cosine * own[LEFT], left = sine * own[LEFT];
     const double epsilon = own[SINE] * beta, next = -own[COSINE] * beta;
     __syncthreads();
     for (int record = threadIdx.x; record < records; record += blockDim.x) {
@@ -276,9 +276,20 @@ extern "C" __global__ void advance(
         const double w = (directions[from + record] - above * oldest[at] - delta * last[at]) / gamma;
         oldest[at] = w;
         solution[at] += step * w;
-        residual[at] = sine * sine * residual[at] - turn * newer[at];
     }
     if (threadIdx.x) return;
     own[BEFORE] = own[BETA]; own[BETA] = beta; own[BAR] = next; own[EPSILON] = epsilon; own[LEFT] = left; own[COSINE] = cosine; own[SINE] = sine;
     own[LEAST] = fmin(own[LEAST], gamma); own[MOST] = fmax(own[MOST], gamma);
+}
+
+// residual = right - R solution of the columns at work, from ``products`` [i][record] = -X'WX solution.
+extern "C" __global__ void remain(
+    const double* const right, const double* const solution, const double* const products, const double* const precision, const double* const noise,
+    const int* const owner, const int* const places, double* const residual, const int records, const int diseases)
+{
+    const int column = places[blockIdx.x], disease = owner[column];
+    const long long from = (long long)blockIdx.x * records, base = (long long)column * records;
+    const double level = noise[disease];
+    for (int record = threadIdx.x; record < records; record += blockDim.x)
+        residual[base + record] = right[base + record] - precision[(long long)record * diseases + disease] * solution[base + record] + products[from + record] / level;
 }

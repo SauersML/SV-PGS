@@ -88,7 +88,8 @@ def test_a_column_alone_has_the_same_bits() -> None:
         np.testing.assert_array_equal(one[2], other[0])
 
 
-def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too() -> None:
+@pytest.mark.parametrize("beside", ((1, 1), (2,)))
+def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too(beside: tuple[int, ...]) -> None:
     codes, covariates, weights, _residuals, _steps = _problem()
     rng = np.random.default_rng(6)
     for part, minus in ((codes[0], 1), (codes[1], -1)):  # one and five carriers of an allele, or everybody but them
@@ -101,9 +102,10 @@ def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too
     codes[0][9] = np.where(covariates[1] > 0.0, 127, 0)
     covariates[2] = covariates[1] > 0.0
     assert PADDED == -(-PEOPLE // 512) * 512
-    card = CardGenotypes(cupy, PEOPLE, WIDTH, 11)
+    card = CardGenotypes(cupy, PEOPLE, max(beside) * WIDTH, 11)
     for number, part in enumerate(codes):
         card.load(number * WIDTH, part[:, :PEOPLE], part[:, :PEOPLE].mean(axis=1), part[:, :PEOPLE].std(axis=1))
+    card.arrange(beside, np.arange(2 * WIDTH), np.ones(2 * WIDTH))
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.zeros((3, PADDED), dtype=np.float32), np.arange(3))
     out, regressions = cupy.full((2 * WIDTH, 3), np.nan), cupy.empty((2 * WIDTH, 3, 4), dtype=np.float32)
     card.squares(state, out, regressions)
@@ -111,12 +113,13 @@ def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too
     card.spread(state, cupy.asarray(variance), regressions, spread)
     every = np.concatenate(codes)[:, :PEOPLE].astype(float)
     design = (every - every.mean(axis=1, keepdims=True)) / every.std(axis=1, keepdims=True)
-    wanted, all_of_it = np.empty(out.shape), np.empty(out.shape)
+    wanted, all_of_it, spanned = (np.empty(out.shape) for _array in range(3))
     from_usual = every - 127.0 * np.rint(every.mean(axis=1, keepdims=True) / 127.0)
     assert not spread[:, PEOPLE:].any()
     for disease, weight in enumerate(weights[:, :PEOPLE].astype(float)):
         basis = np.linalg.qr((covariates[:, :PEOPLE] * np.sqrt(weight)).T)[0]
         rows = design * np.sqrt(weight)
+        spanned[:, disease] = np.linalg.norm(rows @ basis, axis=1) * np.sqrt(rows**2 @ (basis**2).sum(axis=1))
         rows = rows - (rows @ basis) @ basis.T
         wanted[:, disease] = (rows**2).sum(axis=1)
         all_of_it[:, disease] = from_usual**2 @ weight / every.var(axis=1)
@@ -124,8 +127,10 @@ def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too
         np.testing.assert_allclose(spread[disease, :PEOPLE].get(), exact, rtol=1e-5)
     assert not out[9].any()
     wanted[9] = 0.0
-    # What single precision rounds: a weight by half a unit, the scale's square by one, the mean's part by a half, and each addition to w'x^2 by at most half
-    # a unit of the sum so far, together 1/6 sqrt(n) units in the root mean square over n terms of one sign, of which four times as much is allowed.
-    units = 2.0 + 4.0 / 6.0 * np.sqrt(np.count_nonzero(from_usual, axis=1))
-    apart = np.abs(out.get() - wanted) / all_of_it / np.finfo(np.float32).eps
-    assert np.all(apart <= units[:, None]), f"{(apart / units[:, None]).max():.2f} times what is allowed"
+    # What single precision rounds: a weight's two pieces of 11 digits by at most two units, the scale's square by one, the mean's part by a half, and each
+    # addition to w'x^2 by at most half a unit of the sum so far, together 1/6 sqrt(n) units in the root mean square over n terms of one sign. The
+    # covariates' columns are in one piece, whose terms round by at most 2^-11 of themselves. Of both root mean squares four times as much is allowed.
+    units = 3.5 + 4.0 / 6.0 * np.sqrt(np.count_nonzero(from_usual, axis=1))
+    allowed = units[:, None] * np.finfo(np.float32).eps * all_of_it + 4.0 * 2.0 * 2.0**-11 / np.sqrt(3.0) * spanned
+    apart = np.abs(out.get() - wanted) / allowed
+    assert np.all(apart <= 1.0), f"{apart.max():.2f} times what is allowed"

@@ -15,11 +15,14 @@ from typing import Any, Sequence
 import numpy as np
 
 from sv_pgs.card_genotypes import GROUP, CardGenotypes, People, far_apart
+from sv_pgs.card_solves import CardSolves, Precision
 from sv_pgs.card_sweep import CardSweeps, Laws
 from sv_pgs.column_space import column_space
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS
+from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
+from sv_pgs.thin_factors import CohortDirections
 
 WIDTH = 1024
 """The records of a block that share one correlation. With 20,000 people, 20,000 records and eight yes/no traits, one round over such blocks took
@@ -48,19 +51,31 @@ class CardCodes:
         self._order = [number for group_blocks in self._groups for number in group_blocks]
         self.members = np.concatenate([blocks[number] for number in self._order])
         self._sweeps: CardSweeps | None = None
+        self._solves: tuple[CohortDirections, CardSolves] | None = None
 
     def seated(self, source: Any, diseases: int) -> CardSweeps:
         """The sweeps over these codes, with room for ``diseases``."""
+        sweeps = self._held(source)
+        sweeps.seat(diseases)
+        return sweeps
+
+    def solves(self, source: Any, directions: CohortDirections) -> CardSolves:
+        """The solves over these codes, prepared by ``directions``."""
+        sweeps = self._held(source)
+        if self._solves is None or self._solves[0] is not directions:
+            self._solves = directions, CardSolves(self.cupy, sweeps.genotypes, sweeps.covariates, directions.loadings, directions.middles)
+        return self._solves[1]
+
+    def _held(self, source: Any) -> CardSweeps:
         if self._sweeps is None:
-            self._sweeps = self._loaded(source, diseases)
-        self._sweeps.seat(diseases)
+            self._sweeps = self._loaded(source)
         self._sweeps.genotypes.recall()
         return self._sweeps
 
-    def _loaded(self, source: Any, diseases: int) -> CardSweeps:
+    def _loaded(self, source: Any) -> CardSweeps:
         cupy, people = self.cupy, self.people
         basis = column_space(self._covariates)[0].T * np.sqrt(people)
-        genotypes = CardGenotypes(cupy, people, WIDTH * max(map(len, self._groups)), max(diseases, 1 + basis.shape[0]))
+        genotypes = CardGenotypes(cupy, people, WIDTH * max(map(len, self._groups)), 1 + basis.shape[0])
         covariates = cupy.zeros((basis.shape[0], genotypes.people), dtype=np.float32)
         exact = cupy.asarray(basis)
         covariates[:, :people] = exact
@@ -78,8 +93,8 @@ class CardCodes:
                     genotypes.load(int(firsts[len(expected)]), codes, means, scales)
                     few = (codes[:PANEL].astype(np.float64) - cupy.asarray(means[:PANEL])[:, None]) / cupy.asarray(scales[:PANEL])[:, None]
                     expected.append(exact @ few.T)
-        genotypes.arrange()
-        return CardSweeps(cupy, genotypes, covariates, WIDTH, 1, [len(blocks) for blocks in self._groups], [expected[number] for number in self._order])
+        genotypes.arrange([len(blocks) for blocks in self._groups], self._group[self.members], self._sign[self.members])
+        return CardSweeps(cupy, genotypes, covariates, WIDTH, 1, [expected[number] for number in self._order])
 
 
 _ORDERS: weakref.WeakKeyDictionary[Any, weakref.WeakValueDictionary[bytes, CardCodes]] = weakref.WeakKeyDictionary()
@@ -98,6 +113,12 @@ def card_codes(
     if codes is None:
         codes = orders[visits] = CardCodes(cupy, member_blocks, group, sign, covariates)
     return codes
+
+
+def card_forms(source: Any, wanted: Sequence[tuple[CardCodes, CohortDirections, Precision]]) -> BlockWork:
+    """Each request's T'R^-1 T, with products over its codes: all of them are the same genotypes, in one order or another, and share the first one's."""
+    codes, directions, _own = wanted[0]
+    return BlockWork(answers=lambda: codes.solves(source, directions).each([own for _codes, _directions, own in wanted]))
 
 
 @dataclass(frozen=True)
