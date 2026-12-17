@@ -1,6 +1,6 @@
 import numpy as np
 
-from benchmarks.function_prior import CAUSAL, COLUMNS, ENRICHMENT, columns_for, fitted_mean, law, merged, priors
+from benchmarks.function_prior import CAUSAL, COLUMNS, ENRICHMENT, SV_CLASS, classes_for, columns_for, fitted_mean, law, merged, priors
 
 
 def test_merged_intervals_cover_the_same_bases_and_lie_apart() -> None:
@@ -42,11 +42,11 @@ def test_effects_follow_the_enrichments_and_an_sv_adds_up_what_it_removes() -> N
 
 def test_the_annotations_best_prior_finds_a_law_that_they_can_say() -> None:
     counts, structural = made()
+    counts["enhancers"][100:200] = 0  # where two elements meet only the strongest counts, which no sum of annotations says
     share, size = law(counts, structural, "share")
     known = priors(share, size, structural, {"gene_change": np.where(counts["conserved exons"] > 0, 6, 0), "enhancers": np.log1p(counts["enhancers"])})
     small = ~structural
-    np.testing.assert_allclose(known["annotations"][0][:100], share[:100], rtol=0.02)
-    np.testing.assert_allclose(known["annotations"][0][3_000:20_000], share[3_000], rtol=0.02)
+    np.testing.assert_allclose(known["annotations"][0][small], share[small], rtol=0.02)
     np.testing.assert_allclose(known["classes"][0][small], share[small].mean())
     np.testing.assert_allclose(np.sum(known["classes"][0] * known["classes"][1]), np.sum(share * size), rtol=1e-4)
 
@@ -56,12 +56,18 @@ def test_useless_columns_are_those_of_another_variant_of_the_same_sort() -> None
     annotations = {"gene_change": np.arange(20_003) % 7, "conservation": np.arange(20_003.0), "promoters": np.zeros(20_003), "enhancers": np.zeros(20_003)}
     expected = np.ones(20_003)
     sets = {name: columns_for(name, annotations, expected, structural, np.ones(20_003)) for name in COLUMNS}
-    assert {name: len(columns) for name, (columns, _legends) in sets.items()} == {"none": 1, "true": 2, "few": 4, "few, useless": 4, "few and useless": 7, "all": 5, "all, useless": 5}
+    assert {name: len(columns) for name, (columns, _legends) in sets.items()} == {"none": 1, "true": 2, "few": 4, "few, useless": 4, "few and useless": 7, "all": 5, "all, useless": 5, "none, SV class": 1, "few, SV class": 4}
     columns, legends = sets["few and useless"]
     assert set(legends) == {"gene_change", "useless_gene_change"}
     other = columns["useless_conservation"].astype(int)
     assert np.array_equal(np.sort(other), np.arange(20_003)) and np.array_equal(structural[other], structural) and np.mean(other == np.arange(20_003)) < 0.01
     np.testing.assert_array_equal(columns["useless_gene_change"], annotations["gene_change"][other])
+
+
+def test_the_svs_get_a_class_of_their_own_only_where_the_set_says_so() -> None:
+    names, structural = np.array(["snv", "deletion", "deletion", "insertion"]), np.array([False, False, True, True])
+    np.testing.assert_array_equal(classes_for("few", names, structural), names)
+    np.testing.assert_array_equal(classes_for("few, SV class", names, structural), ["snv", "deletion", SV_CLASS, SV_CLASS])
 
 
 def test_a_fitted_mean_is_the_mean_of_each_group() -> None:

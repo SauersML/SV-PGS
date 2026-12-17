@@ -29,6 +29,7 @@ from benchmarks.prior_study.cohort import MINIMUM_DONOR_COUNT, draw_donors, read
 from benchmarks.prior_study.tagging import SV, all_counts, blocks, products
 from benchmarks.prior_study.traits import ALPHA, COVARIATE_EFFECTS, STUDY_SEED, ZERO_NODE, save
 from sv_pgs.annotation_design import annotation_design
+from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.function_annotations import LEGENDS, Reference, annotate, changed_spans, touched, variant_of
 from sv_pgs.gene_changes import Variant
@@ -45,8 +46,10 @@ CASES = {"quantitative": None, "cases_2": 0.02, "cases_10": 0.1, "cases_50": 0.5
 """The share of cases of each kind of trait: 200, 1,000 and 5,000 of 10,000 people."""
 FEW = ("gene_change", "conservation", "promoters")
 """The annotations that we expected most from, chosen before any fit."""
-COLUMNS = {"none": ((), ()), "true": (("expected",), ()), "few": (FEW, ()), "few, useless": ((), FEW), "few and useless": (FEW, FEW), "all": (None, ()), "all, useless": ((), None)}
-"""What the engine is given beside length and frequency: annotations, and annotations of another variant. None stands for all of them."""
+COLUMNS = {"none": ((), ()), "true": (("expected",), ()), "few": (FEW, ()), "few, useless": ((), FEW), "few and useless": (FEW, FEW), "all": (None, ()), "all, useless": ((), None), "none, SV class": ((), ()), "few, SV class": (FEW, ())}
+"""What the engine is given beside length and frequency: annotations, and annotations of another variant. None stands for all of them.
+With "SV class" all SVs are in one class of their own; otherwise the package's classes stand, in which a long deletion is with the short ones."""
+SV_CLASS = VariantClass.OTHER_COMPLEX_SV.value
 
 
 def cohort_variants(root: Path, vcf: Path, ped: Path, chrom: str) -> tuple[list[Variant], int]:
@@ -285,6 +288,15 @@ def columns_for(name: str, annotations: dict[str, np.ndarray], expected: np.ndar
     return result, {column: LEGENDS[column.removeprefix("useless_")] for column in result if column.removeprefix("useless_") in LEGENDS}
 
 
+def classes_for(name: str, class_names: np.ndarray, structural: np.ndarray) -> np.ndarray:
+    """The variants' classes in one of ``COLUMNS``."""
+    if not name.endswith("SV class"):
+        return class_names
+    if np.any(class_names[~structural] == SV_CLASS):
+        raise SystemExit("small variants are in the class that is meant for the SVs alone")
+    return np.where(structural, SV_CLASS, class_names)
+
+
 def fit(args: argparse.Namespace) -> None:
     (annotations, counts), cohort = read_function(args.function), Cohort.open(args.cohort, "truth", args.people, "EUR" if args.european else "all")
     structural = cohort.variants["cls"] == SV
@@ -296,7 +308,8 @@ def fit(args: argparse.Namespace) -> None:
             continue
         share, size = law(counts, structural, laws[max((name for name in laws if folder.name.startswith(f"{name}_")), key=len)])
         chosen, legends = columns_for(args.columns, annotations, share * size, structural, cohort.table["sv_length"])
-        result, = fit_arm(replace(cohort, annotations=chosen, legends=legends), [folder], "full", False)
+        table = {**cohort.table, "class_names": classes_for(args.columns, cohort.table["class_names"], structural)}
+        result, = fit_arm(replace(cohort, table=table, annotations=chosen, legends=legends), [folder], "full", False)
         out.parent.mkdir(parents=True, exist_ok=True)
         record = {**assess(cohort, result), "columns": args.columns, "trained_on": group, **provenance()}
         out.write_text(json.dumps(record, indent=1))
