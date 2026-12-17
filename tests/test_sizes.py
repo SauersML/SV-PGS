@@ -39,7 +39,7 @@ def test_a_version_that_is_better_everywhere_meets_the_bar(tmp_path):
     assert over_all["bayesr"]["svpgs_less_other"] == "+0.0210" and over_all["bayesr"]["pairs"] == "6" and over_all["logistic_ridge"]["scenario"] == "all 1"
 
 
-@pytest.mark.parametrize("method, missed", [("svpgs", "14"), ("bayesr", "")])
+@pytest.mark.parametrize("method, missed", [("svpgs", "14"), ("bayesr", "1")])  # one lost fit widens the interval, also where the other tool lost it
 def test_a_fit_without_a_result_counts_as_nothing_for_everybody(tmp_path, method, missed):
     made = fits(tmp_path, lambda row: row | {"r2": "", "seconds": ""} if (row["method"], row["scenario"], row["seed"]) == (method, "sparse", 331) else row)
     assert {number for number, verdict in verdicts(made).items() if verdict == "missed"} == set(missed)
