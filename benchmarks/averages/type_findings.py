@@ -29,8 +29,8 @@ from benchmarks.averages.yes_no import YesNo
 from benchmarks.law_test import STRUCTURAL, Trait, commit, drawn, pieces
 from benchmarks.simulate import CODES_PER_ALLELE
 from benchmarks.variant_effects import SOURCE, known
+from sv_pgs.annotation_design import RARE_VARIANCE
 from sv_pgs.effects_by_type import ALL, Layout, Tally, quantities, variant_types
-from sv_pgs.prior_search import RARE_VARIANCE
 
 SWEEPS, SETTLED, OF_A_LAW = 10, 10, 3
 """Sweeps of a round, the rounds before the first draw, and those under each law, the first of which settles."""

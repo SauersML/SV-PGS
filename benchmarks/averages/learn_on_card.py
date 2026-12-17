@@ -25,7 +25,7 @@ from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.compare_commits import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED
-from sv_pgs.prior_search import RARE_VARIANCE
+from sv_pgs.annotation_design import RARE_VARIANCE
 
 
 def main() -> None:

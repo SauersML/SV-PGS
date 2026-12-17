@@ -40,6 +40,7 @@ from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, Seen, codes_of
 from benchmarks.prior_study.arms import replaced
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import stage2_wiring
+from sv_pgs.annotation_design import RARE_VARIANCE
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
@@ -49,7 +50,6 @@ from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, moments_on_log_odds
 from sv_pgs.piece_chains import SUMS, Law, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Part, entering
-from sv_pgs.prior_search import RARE_VARIANCE
 from sv_pgs.yes_no_terms import Reference, about
 
 NUMBERS = len(learn_law.TRAIT)

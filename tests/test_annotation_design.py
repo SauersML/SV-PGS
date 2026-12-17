@@ -5,9 +5,11 @@ import pytest
 from scipy.interpolate import BSpline
 from scipy.integrate import quad
 
-from sv_pgs.annotation_design import FREQUENCY, annotation_design, frequency_annotation, smooth_shift_record, spline_basis, structural_records
+from sv_pgs.annotation_design import (
+    FREQUENCY, RARE_VARIANCE, annotation_design, frequency_annotation, law_columns, smooth_shift_record, spline_basis, structural_records,
+)
 from sv_pgs.memory_broker import HOST_PIECE_BYTES
-from sv_pgs.prior_search import fit_hyperparameters, hyper_step
+from sv_pgs.prior_search import FREQUENCY_SLOPE, fit_hyperparameters, hyper_step
 from sv_pgs.scale_mixture import (
     _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, initial_hyperparameters,
     scale_mixture_prior, without_annotations,
@@ -401,3 +403,21 @@ def test_structural_records_are_long_or_symbolic_and_never_repeats() -> None:
     lengths = np.array([1.0, 49.0, 50.0, 400.0, np.nan, 40.0, 5_000.0])
     assert structural_records(labels, index, lengths).tolist() == [False, False, True, False, True, False, True]
     assert structural_records(labels, index, None).tolist() == [False, False, False, False, True, True, True]
+
+
+def test_a_law_s_scale_has_the_stored_variance_and_its_frequency_the_true_genotype_s() -> None:
+    variance, half = np.array([0.4, 0.02, 0.1, 0.1]), np.log([1.0, 1.0, 1.0, 0.5])
+    structural, lengths = np.array([False, True, True, True]), np.array([1.0, 100.0, np.nan, 10_000.0])
+    in_gene = np.array([1.0, 0.0, 0.0, 1.0])
+    names, columns, scale = law_columns(variance, half, structural, lengths, {"in_gene": in_gene})
+    assert names == ["frequency", "SV", "SV length", "in_gene"]
+    np.testing.assert_allclose(columns.mean(axis=0), 0.0, atol=1e-15)
+    np.testing.assert_allclose(np.exp(scale).mean(), 1.0)
+    # The last record is the third one's equal but for r^2 = .5: its true genotype varies twice as much, its stored one as much.
+    true = np.array([0.4, 0.02, 0.1, 0.2]) + RARE_VARIANCE
+    np.testing.assert_allclose(np.diff(columns[:, 0]), np.diff(np.log(true)))
+    np.testing.assert_allclose(np.diff(scale), np.diff(np.log(variance) + FREQUENCY_SLOPE[0] * np.log(true)))
+    # A length that isn't known is the mean of those that are.
+    np.testing.assert_allclose(columns[:, 2], np.log([1.0, 0.1, 1.0, 10.0]), atol=1e-12)
+    with pytest.raises(ValueError, match="in_gene"):
+        law_columns(variance, half, structural, lengths, {"in_gene": np.where(in_gene == 1.0, np.nan, 0.0)})

@@ -24,6 +24,7 @@ from scipy.interpolate import BSpline
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import VariantClass
+from sv_pgs.prior_search import FREQUENCY_SLOPE
 from sv_pgs.scale_mixture import AnnotationGroup, _sum_to_zero_rows
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
@@ -38,6 +39,9 @@ LOG_SCALE_ANNOTATIONS = ("sv_length",)
 nearly linear over all structural variants."""
 FREQUENCY = "log_genotype_variance"
 """The annotation of the frequency function: log Var(G_j), G_j the record's true genotype."""
+RARE_VARIANCE = 0.012
+"""The variance of a genotype whose rarer allele has a frequency of .6 %, below which an effect's size hardly depends on frequency in the simulations
+of selection of Schoech et al. 2019. Neither paper of ``FREQUENCY_SLOPE`` has a measurement in people for rare variants alone."""
 
 
 def structural_records(labels: Sequence[str], class_index: I64Array, lengths: F64Array | None) -> BoolArray:
@@ -52,7 +56,7 @@ def structural_records(labels: Sequence[str], class_index: I64Array, lengths: F6
 def frequency_annotation(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
     """The frequency function as an annotation. With s the slope a fit starts from (``prior_search.FREQUENCY_SLOPE``), its linear coefficient c
     spans the alpha models among common variants, Var(b_j) proportional to Var(G_j)^(s + c): s + c = 0 is one prior variance per allele, -1 one
-    per standardized true genotype. Among rare ones the start is flat (``prior_search.RARE_VARIANCE``)."""
+    per standardized true genotype. Among rare ones the start is flat (``RARE_VARIANCE``)."""
     return {FREQUENCY: np.asarray(log_genotype_variance, dtype=np.float64)}
 
 
@@ -201,6 +205,30 @@ def annotation_design(
             groups.append(AnnotationGroup(columns=columns, penalty=candidate.penalty[np.ix_(local, local)], name=candidate.name))
     names = [name for candidate in candidates for name in candidate.names]
     return AnnotationDesign(design=design[:, kept], groups=tuple(groups), names=tuple(names[column] for column in kept))
+
+
+def law_columns(
+    variance: F64Array, log_reliability: F64Array, structural: BoolArray, lengths: np.ndarray, annotations: Mapping[str, np.ndarray], bend: float = RARE_VARIANCE,
+) -> tuple[list[str], F64Array, F64Array]:
+    """The columns over which a law of the effects is learned from samples: their names, the columns [records, columns], each less its mean, and every
+    record's log scale where all their numbers are 0, the scale's mean being 1.
+
+    ``variance`` is Var(D), the stored dosage's in units of an allele or a copy, and Var(G) = Var(D) / r^2 the true genotype's
+    (``imputation_reliability``). An effect of one unit of G has a variance that goes with (Var(G) + ``bend``) to the published power, so the number of the
+    column "frequency", log(Var(G) + ``bend``), is how far a trait is from it. The scale is that of the standardized dosage's effect and so has
+    Var(D): with r^2 in it as well an imputed record would be shrunk twice.
+
+    "SV" is the step to a structural variant. "SV length" is the log of its length less the mean of theirs, so that the step keeps its own number,
+    and 0 for every other record and where the length isn't known."""
+    frequency = np.log(variance / np.exp(log_reliability) + bend)
+    scale = np.log(variance) + FREQUENCY_SLOPE[0] * frequency
+    length, known = np.log(np.maximum(np.asarray(lengths, dtype=np.float64), 1.0)), structural & np.isfinite(lengths)
+    length = np.where(known, length - length[known].sum() / max(np.count_nonzero(known), 1), 0.0)
+    for name, values in annotations.items():
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"annotation {name!r} has no value for {np.count_nonzero(~np.isfinite(values))} records: a learned law needs one for each")
+    columns = np.stack([values.astype(np.float64) - values.mean() for values in (frequency, structural, length, *annotations.values())], axis=1)
+    return ["frequency", "SV", "SV length", *annotations], columns, scale - np.log(np.exp(scale).mean())
 
 
 def smooth_shift_record(

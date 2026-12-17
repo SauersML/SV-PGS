@@ -59,13 +59,13 @@ from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, Too
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
-    FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, most_columns, smooth_shift_record, structural_records,
+    FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, annotation_design, frequency_annotation, most_columns, smooth_shift_record, structural_records,
 )
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
-from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE, STRUCTURAL_SPREAD
+from sv_pgs.prior_search import FREQUENCY_SLOPE, STRUCTURAL_SPREAD
 from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, OwnPlaces, PriorRecords, ScaleMixturePrior, extended_lattice, halved_lattice, over_more_records, prior_over, prior_records,
 )

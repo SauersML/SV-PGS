@@ -40,8 +40,9 @@ from scipy.special import log_ndtr
 from benchmarks.averages.law_slopes import placed
 from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CODES_PER_ALLELE
+from sv_pgs.annotation_design import RARE_VARIANCE, law_columns
 from sv_pgs.compiled import compiled
-from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE
+from sv_pgs.prior_search import FREQUENCY_SLOPE
 
 REGION = 1500
 SIDE_BY_SIDE = 4
@@ -601,14 +602,10 @@ def told(found: dict, names: list[str]) -> dict:
 
 
 def columns_of(records: dict[str, np.ndarray], spread: np.ndarray, bend: float) -> tuple[list[str], np.ndarray, np.ndarray]:
-    """The names, ``law_test``'s; the columns, centred: log(the genotype's variance + ``bend``), structural or not, the log of a structural variant's length less their mean and 0 for all others, so that
-    the step to structural variants keeps its own number, and the annotations that the cohort names; and every record's log scale where all their numbers are 0. There an effect's variance per allele goes with (the genotype's variance + ``bend``) to the published power, so the frequency's number is how far a trait is from it."""
-    names, bent = [str(name) for name in records["annotation_names"]], np.log(np.maximum(spread + bend, 1e-12))
-    base = np.log(np.maximum(spread, 1e-12)) + FREQUENCY_SLOPE[0] * bent
-    structural, length = records["kind"] >= STRUCTURAL, np.log(np.maximum(records["sv_length"], 1).astype(np.float64))
-    length = np.where(structural, length - length[structural].sum() / max(np.count_nonzero(structural), 1), 0.0)
-    found = [bent, structural, length, *(records[name] for name in names)]
-    return ["frequency", "SV", "SV length", *names], np.stack([values.astype(np.float64) - values.mean() for values in found], axis=1), base - np.log(np.exp(base).mean())
+    """``law_columns`` of a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: the variance of each stored genotype per allele; one that never varies
+    counts as nearly constant. A cohort says nothing about its records' reliability, so each counts as the true genotype."""
+    annotations = {str(name): records[name] for name in records["annotation_names"]}
+    return law_columns(np.maximum(spread, 1e-12), np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], annotations, bend)
 
 
 def known_of(file: Path | None, trait: str, names: list[str]) -> np.ndarray | None:
