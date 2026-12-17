@@ -154,7 +154,10 @@ def _more_traits(data: Data) -> None:
 
 
 def _little_memory(data: Data) -> None:
-    data.memory = 1 << 27
+    """Hardly more than what a fit of this size asks for before it begins, so one that is refused, or runs out later, is a failure."""
+    from sv_pgs.fit_memory import PROCESS_BYTES
+
+    data.memory = PROCESS_BYTES + (1 << 27)
 
 
 # What is done to the records comes before the traits are drawn, everything else after.
