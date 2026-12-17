@@ -16,8 +16,10 @@ from __future__ import annotations
 import numba
 import numpy as np
 
+from sv_pgs.compiled import compiled
 
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+
+@compiled(fastmath={"reassoc", "contract"})
 def _node_term(variance, log_variance, omega, log_density):
     """A node's part of every law at precision ``omega``, whatever its shift: log pi - log(1 + v omega) / 2 and the conditional
     variance c = v / (1 + v omega).
@@ -30,7 +32,7 @@ def _node_term(variance, log_variance, omega, log_density):
     return log_density - 0.5 * np.log1p(ratio), 1.0 / (1.0 / variance + omega) if variance > 0.0 else 0.0
 
 
-@numba.njit(parallel=True, cache=True, fastmath={"reassoc", "contract"})
+@compiled(parallel=True, fastmath={"reassoc", "contract"})
 def node_terms(log_scale, grids, nodes, omega, rows, log_density, base, conditional):
     """``base[j, k]`` and ``conditional[j, k]`` = the terms of row j's node of variance exp(log_scale[j] + grid[k]), its lattice the
     first ``nodes[m]`` of ``grids[m]``: the rows take the M lattices in turn, m = j mod M. Past its lattice a row is left as it was."""
@@ -42,7 +44,7 @@ def node_terms(log_scale, grids, nodes, omega, rows, log_density, base, conditio
             base[member, node], conditional[member, node] = _node_term(np.exp(log_variance), log_variance, omega[member], log_density[rows[member], node])
 
 
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+@compiled(fastmath={"reassoc", "contract"})
 def law_moments(h, base, conditional, weights):
     """The law at shift ``h`` whose nodes have the terms ``base`` and ``conditional``, as (log normalizer, mean, variance, third and
     fourth central moments); ``weights`` is scratch and may be ``base``. With d_k = h c_k - m, mu_3 = sum_k w_k (d_k^3 + 3 c_k d_k)
@@ -74,7 +76,7 @@ def law_moments(h, base, conditional, weights):
     return peak + np.log(total), new_mean, second * share, third * share, fourth * share
 
 
-@numba.njit(parallel=True, cache=True)
+@compiled(parallel=True)
 def tilted_laws(h, omega, rows, log_density, node_variance, log_node_variance):
     """Every member's ``tilted_law``, one a row."""
     laws = np.empty((h.shape[0], 5))
@@ -86,7 +88,7 @@ def tilted_laws(h, omega, rows, log_density, node_variance, log_node_variance):
     return laws
 
 
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+@compiled(fastmath={"reassoc", "contract"})
 def tilted_law(h, omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional):
     """Member ``member``'s q_j at precision ``omega`` and shift ``h``, its prior's scale mixture times exp(h b - omega b^2 / 2) over
     the lattice, as ``law_moments`` gives it; ``log_weights`` and ``conditional`` are scratch."""
@@ -95,7 +97,7 @@ def tilted_law(h, omega, row, member, log_density, node_variance, log_node_varia
     return law_moments(h, log_weights, conditional, log_weights)
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def sample_nodes(responsibility, uniform, nodes):
     """``nodes[j, k]`` is the number of row j's cumulative responsibilities strictly below ``uniform[j, k]``, capped at
     the last node: the inverse CDF of the row's node law (``draw_laws.ProductMixtureDraws``), by bisection. One row's
