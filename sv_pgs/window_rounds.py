@@ -107,6 +107,8 @@ def _crowding(overlaps: list[np.ndarray]) -> np.ndarray:
         between = overlaps[first + 1].astype(np.float64)
         for last in range(first + 2, len(overlaps)):
             between = between @ overlaps[last]
+            if not between.size:  # one of the two has no directions, and nothing is linked through it
+                break
             if (last - first) % 2:
                 continue
             link = float(np.sqrt(max(np.linalg.eigvalsh(between.T @ between)[-1], 0.0)))

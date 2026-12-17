@@ -57,6 +57,23 @@ def test_the_term_is_the_dense_determinant_s(monkeypatch: pytest.MonkeyPatch, wi
     np.testing.assert_allclose(found.term, term, rtol=1e-5, atol=1e-4)
 
 
+@pytest.mark.parametrize("wide", [0.3, 6.0])
+def test_windows_without_directions_take_no_part(monkeypatch: pytest.MonkeyPatch, wide: float) -> None:
+    monkeypatch.setattr(window_rounds, "_SHARED", 1e-9)
+    monkeypatch.setattr(window_rounds, "WINDOW", 20)
+    noise, records = 0.8, _records(120, 1)
+    for window in (0, 2, 5):
+        records[:, 20 * window:20 * (window + 1)] = 0.0
+    squares = np.sum(records**2, axis=0)
+    variance = wide * noise / np.where(squares > 0.0, squares, 1.0)
+    windows = _windows(records, [120])
+    assert np.flatnonzero(windows.ranks == 0).tolist() == [0, 2, 5]
+    found = linked_effects(windows, np.arange(120), variance, squares, noise)
+    term, negative = _dense(records, np.arange(120), variance, noise)
+    assert found.negative == negative
+    np.testing.assert_allclose(found.term, term, rtol=1e-5, atol=1e-4)
+
+
 def test_records_without_a_variance_have_no_part() -> None:
     records = _records(120, 1)
     squares, variance = np.sum(records**2, axis=0), np.zeros(120)
