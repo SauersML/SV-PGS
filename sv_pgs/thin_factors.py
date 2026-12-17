@@ -67,9 +67,11 @@ def cohort_directions(source: Any, covariates: Any, group_starts: Sequence[int],
             image = tile.matmat(records)
             image -= _product(xp, basis, _cross(xp, basis, image))
             values, turn = xp.linalg.eigh(_cross(xp, image, image))
-            # None where the block is nothing but covariates.
-            kept = values > values[-1:].sum() * max(image.shape) * np.finfo(np.float64).eps
+            kept = values > values[-1] * max(image.shape) * np.finfo(np.float64).eps
             directions = _product(xp, image, turn[:, kept] / xp.sqrt(values[kept]))
+            if not directions.shape[1]:  # the block is nothing but covariates
+                records = records[:, :0]
+                break
             records = tile.rmatmat(directions)
         loadings.append(np.asarray(to_host(records), dtype=np.float32))
         value, own = int(group[index]), np.asarray(to_host(directions), dtype=np.float64)
