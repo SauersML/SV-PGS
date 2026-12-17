@@ -56,6 +56,11 @@ SVs differ from each other in both, which a class's one share and one variance c
 Expected in r2: `own` - `together` .05 (.03 to .07), `either` - `together` the same, and `own` .03 (.01 to .06) below the best possible score.
 If `own` - `together` is above .03 by more than two standard errors, the gain of a class doesn't hang on the form of the effects. Below .015 it does.
 
+## Where the package is fitted too
+
+16 traits of `sv_1` (heritability .05, seeds 0 to 15) are also fitted by the package, with and without a class of the SVs' own (`prior_sv_class`).
+There SVs are like the other records, as in `alike` with 176 variants, so the same is expected: `own` - `together` -.002 (-.006 to .001), `either` - `together` 0 (-.001 to .001).
+
 ## How it will be read
 
 1. **`own` costs too much** where it is below `together` by more than .003 on average and by more than two standard errors.
