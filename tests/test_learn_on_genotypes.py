@@ -9,8 +9,9 @@ import numpy as np
 import pytest
 from scipy.stats import norm
 
-from benchmarks.averages import learn_on_genotypes
+from benchmarks.averages import learn_law, learn_on_genotypes
 from benchmarks.averages.card_law import CardStarts
+from sv_pgs.piece_chains import SUMS
 from tests.stores import SAMPLES, TRAINING, trait_store
 
 ACTING = 15
@@ -68,6 +69,32 @@ def test_a_trait_starts_beside_others_as_it_does_alone(cohort: Path) -> None:
     for together, first, second in zip(*found, strict=True):
         assert together.shape == (2,) and together[0] != together[1]
         np.testing.assert_allclose(together, np.concatenate([first, second]), rtol=1e-6)
+
+
+def test_the_slopes_and_means_of_a_piece_are_those_of_sums_by_record(cohort: Path) -> None:
+    done = []
+
+    def work(engine: learn_on_genotypes.Engine) -> None:
+        _names, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+        starts, beside = (learn_on_genotypes.Starts(engine, columns, base, 2, 4, 10, 3) for _own in range(2))
+        moved, parts = range(0, len(engine.stretches), 2), learn_law.pieces_of(len(engine.stretches))
+        for own in (starts, beside):
+            own.hold_at([learn_law.start(name, engine.levels[0], columns.shape[1]) for name in ("few", "wide")])
+        starts.read(moved, keep=True)
+        engine.main.gaussian.source.together(learn_on_genotypes.one_read, (beside.moving, np.repeat(beside.noise, 4), moved, None))
+        assert "sums" not in vars(starts.moving) and not starts.moving.visits.any()
+        averages, slopes = beside.moving.averages().reshape(2, 2, -1, engine.rows.size), starts.slopes(moved, parts)
+        for start in range(2):
+            for place, rows in enumerate(engine.stretches[piece] for piece in moved):
+                expected = averages[start][:, len(SUMS) :, rows]
+                expected[:, 0] -= beside.moving.laws[start].acting[rows]
+                np.testing.assert_array_equal(slopes[start][place], learn_law.slopes_of(expected, columns[rows], parts))
+                np.testing.assert_array_equal(starts._total[start][:, rows], averages[start][:, SUMS.index("mean"), rows])
+        done.append(True)
+
+    with learn_on_genotypes.opened(cohort, cohort / "store", "made_up") as problem:
+        learn_on_genotypes.on_genotypes(problem, 1, work)
+    assert done
 
 
 @pytest.mark.cuda
