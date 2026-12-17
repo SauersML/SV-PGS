@@ -120,8 +120,7 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     squared in float64 on Stage 0's device and summed by column, by row and in all while Stage 0 held it, so no Gram
     is read here (reading them all again took about 4 minutes of a whole-genome arm's disk at every fit: 150-169 GB of
     LD store [real] at 700 MiB/s), and G_jj is the stored float32 diagonal, which n R_jj rounds back to exactly
-    (``GramBand``). Each sum is taken as and in the order the start took it when it read the Grams (that version is
-    ``tests/stage0_support.py``'s, and ``tests/test_stage0_sums.py`` checks the two agree).
+    (``GramBand``).
 
     ``rows``: how many of Stage 0's rows count for each target, all where None. Of a share s of the rows, taken at random, a Gram
     entry G_jk is s G_jk on average, and its square s^2 G_jk^2 + s (1 - s) G_jj G_kk / n."""
