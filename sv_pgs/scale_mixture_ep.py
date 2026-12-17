@@ -5787,23 +5787,23 @@ def fit_hyperparameters(
                                 )
                                 pending[model] = None
                                 continue
-                        # The remaining gain to any certifiable point along the step: the most any fraction up to this
-                        # one reaches (``segment_reach``: the quadratic through the state's slope and this fraction's
-                        # gain peaks before it where the gain fell, and a measured fall never certifies by itself), its
-                        # resolution, the polish's tail, and the step's own stationarity gain and evidence error (the
-                        # whole-trial certificate's terms).
+                        # The remaining gain along the step: the most any fraction up to this one reaches
+                        # (``segment_reach``: the quadratic through the state's slope and this fraction's gain peaks before it
+                        # where the gain fell, and a measured fall never certifies by itself) or what the plan promises beyond,
+                        # which nothing has measured, with the fraction's resolution, the polish's tail, and the step's own
+                        # stationarity gain and evidence error (the whole-trial certificate's terms).
                         fraction_remaining = (
-                            max(segment_reach(model, entry.step.hyperparameters.coefficients - hyperparameters[model].coefficients, entry.fraction, gain), 0.0)
+                            max(segment_reach(model, entry.step.hyperparameters.coefficients - hyperparameters[model].coefficients, entry.fraction, gain), entry.predicted, 0.0)
                             + unjudged[model] + resolution + state.tail + entry.step.evidence_error + entry.step.stationarity_gain
                         )
                         # (Not from a blended halving: its trial is off the segment at rho-hat that this bound reads.)
                         if state.polished and whole_uncertifiable[model] and not entry.blended and fraction_remaining <= tolerance:
                             # The whole step's end has no certified value (on gene 1 [real] it lies along the width
-                            # -> 0 ray where the curvature has saturated), so the model's prediction beyond this
-                            # fraction is void and its remainder cannot be measured; the fraction's own certified
-                            # gain bound is the remaining gain to any certifiable point along the step, and the fit
-                            # certifies where it is within the tolerance and the fraction's trial moves q's mean within
-                            # the certificate's budget.
+                            # -> 0 ray where the curvature has saturated), so the plan's remainder cannot be measured. The
+                            # fit certifies where the plan promises nothing there either, this fraction reaches nothing, and
+                            # its trial moves q's mean within the certificate's budget. A promise beyond stays open: from a
+                            # place without effects, where V is flat, a plan promised 88 nats, half its step gained nothing,
+                            # and a fit certified there missed a record that explains a fifth of the trait.
                             current = points[model]
                             moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
                             allowed = np.full(moves.shape[0], 2.0 * tolerance)
