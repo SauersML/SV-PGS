@@ -3602,6 +3602,37 @@ def test_evidence_gradient_away_from_the_fixed_point_matches_finite_differences(
 
 
 @pytest.mark.parametrize("annotated", [False, True])
+def test_the_slope_a_search_ends_by_is_v_s_own_away_from_the_fixed_point(annotated):
+    # Whatever the climb has learned on its way, the end is judged by Laplace's slope and the corrections' measured one: together the difference of the V
+    # that every step was accepted on.
+    prior, hyperparameters, cavity = _line_problem(annotated)
+    x, weights, tolerance, step = hyperparameters.coefficients, hyperparameters.log_smoothing, 1e-4, 0.02
+    compared = 0
+    for center, matrix in _responses_to_try(prior, x, cavity)[1]:
+        anchored = _with_response(prior, matrix, center, cavity, 4.0)
+        correction = CurvatureCorrection(coefficient_map=prior.coefficient_map, matrix=matrix)
+
+        def value(at, start):
+            found = _evidence(anchored, at, start, cavity, correction, _WORKING_BYTES, 0.0)
+            return None if found is None else _corrected(anchored, at, found, cavity, correction, _WORKING_BYTES, tolerance)
+
+        base = value(weights, x)
+        if base is None:
+            continue
+        slopes, errors = prior_evidence._correction_slopes(
+            anchored, weights, base, np.ones(weights.shape[0], dtype=bool), cavity, _WORKING_BYTES, np.full(weights.shape[0], 1e-3),
+        )
+        for position, unit in enumerate(np.eye(weights.shape[0])):
+            sides = [value(weights + side * step * unit, base.coefficients) for side in (1.0, -1.0)]
+            if not np.isfinite(errors[position]) or None in sides:
+                continue
+            reference = (sides[0].value - sides[1].value) / (2.0 * step)
+            assert abs(base.gradient[position] + slopes[position] - reference) <= errors[position] + tolerance / step + 1e-3
+            compared += 1
+    assert compared > 1
+
+
+@pytest.mark.parametrize("annotated", [False, True])
 def test_the_climb_over_the_weights_ends_at_v_s_maximum_and_not_in_ever_shorter_tries(annotated, monkeypatch):
     # V is Laplace's and the lines' corrections. A climb by Laplace's slope alone is promised a rise where V has its maximum, and shortens its step to 1e-8.
     prior, hyperparameters, cavity = _line_problem(annotated)
