@@ -4018,15 +4018,20 @@ def _edge_evidence(
     return (allowed, evidence) if isinstance(evidence, _Evidence) else evidence
 
 
-@contextlib.contextmanager
-def _weight_trial(position: int) -> Iterator[None]:
-    """A line in the log for V at one weight moved to or from its edge: a search has two for each weight, and each can take minutes."""
+def _weight_trial(
+    position: int, base: float, evidence: Callable[[], tuple[F64Array, _Evidence] | float | None]
+) -> tuple[F64Array, _Evidence] | float | None:
+    """``evidence``, V at one weight moved to or from its edge, with a line in the log: a search has two for each weight, and each can take
+    minutes. ``gain`` is V less ``base``, the V it has to pass; none where no start has a value."""
     began, left = time.perf_counter(), _PASSES_LEFT.get()
     before = 0 if left is None else left[0]
-    try:
-        yield
-    finally:
-        timing("weight_trial", time.perf_counter() - began, weight=position, passes=0 if left is None else before - left[0])
+    trial = evidence()
+    value = trial[1].value if isinstance(trial, tuple) else trial
+    timing(
+        "weight_trial", time.perf_counter() - began, weight=position, passes=0 if left is None else before - left[0],
+        gain="none" if value is None else f"{value - base:.4g}",
+    )
+    return trial
 
 
 def _maximize_evidence(
@@ -4116,8 +4121,9 @@ def _maximize_evidence(
                 # The outer loop measured this block's move to its edge at its own fixed point and it lost.
                 continue
             trial_infinite = infinite | {position}
-            with _weight_trial(position):
-                trial = _edge_evidence(prior, weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
+            trial = _weight_trial(position, current_value, functools.partial(
+                _edge_evidence, prior, weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance,
+            ))
             if trial is not None and trial[1].value > current_value + tolerance and (best_edge is None or trial[1].value > best_edge[1][1].value):
                 best_edge = (trial_infinite, trial)
         if best_edge is not None:
@@ -4144,11 +4150,10 @@ def _maximize_evidence(
                 trial_infinite = infinite - {position}
                 trial_weights = weights.copy()
                 trial_weights[position] = 0.5 * (lower[position] + upper[position])
-                with _weight_trial(position):
-                    trial = _edge_evidence(
-                        prior, trial_weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance,
-                        screen=current_value + tolerance,
-                    )
+                trial = _weight_trial(position, current_value, functools.partial(
+                    _edge_evidence, prior, trial_weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance,
+                    screen=current_value + tolerance,
+                ))
                 if trial is None:
                     continue
                 answered.add(position)
