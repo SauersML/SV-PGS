@@ -4,11 +4,13 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+import pytest
 from scipy.optimize import minimize_scalar
 from scipy.special import expit
 
 from benchmarks import law_test
 from benchmarks.averages import learn_law, yes_no
+from benchmarks.compare_commits import score_beyond
 from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 
@@ -145,6 +147,20 @@ def test_a_likelihood_is_flat_beside_covariates_where_all_carriers_are_cases_or_
     assert 6.0 < counted[0] < 11.0
     assert 3.0 <= counted[1] < 5.0
     assert counted[2] * scale[2] > 1000.0
+
+
+def test_a_score_or_a_mean_that_is_not_a_number_is_an_error():
+    score, covariates = np.random.default_rng(2).standard_normal(50), np.zeros((50, 1))
+    np.testing.assert_allclose(score_beyond(covariates, score), score - score.mean())
+    assert not score_beyond(covariates, np.ones(50)).any()
+    score[7] = np.inf
+    with pytest.raises(ValueError, match="for 1 of 50 people"):
+        score_beyond(covariates, score)
+    products = learn_law.Products.of(100.0 * np.eye(3, dtype=np.float32), np.array([1.0, np.nan, 2.0]), 100.0, 100, 1)
+    law = np.full(3, 0.5), np.full(3, -4.0), 0.5, np.full(3, -12.0)
+    with ThreadPoolExecutor(1) as pool, pytest.raises(ValueError, match="records, the first of them") as found:
+        learn_law.means_of(products, [law, law], 4, 1, pool)
+    assert found.value.__notes__ == ["law 1 of 2"]
 
 
 def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path):

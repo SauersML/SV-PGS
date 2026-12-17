@@ -21,8 +21,9 @@ import json
 import os
 import resource
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
 from itertools import product
@@ -229,8 +230,18 @@ def swept(products: Products, prior: Callable[[int], tuple], effect: np.ndarray,
         group = moving[turn::turns]
         found.update(zip(group, pool.map(one, group, [effect.astype(np.float32)] * len(group))))
     if not np.isfinite(means).all():
-        raise ValueError(f"the effects' means aren't numbers in {np.count_nonzero(~np.isfinite(means))} records")
+        raise ValueError(f"the effects' means aren't numbers in {np.count_nonzero(~np.isfinite(means))} records, the first of them {np.flatnonzero(~np.isfinite(means))[:10].tolist()}")
     return [found[at] for at in moving], means
+
+
+@contextmanager
+def said(where: str) -> Iterator[None]:
+    """An error from inside says ``where`` it was."""
+    try:
+        yield
+    except ValueError as error:
+        error.add_note(where)
+        raise
 
 
 def means_of(products: Products, laws: Sequence[Law | Mixture], rounds: int, seed: int, pool: ThreadPoolExecutor, start: np.ndarray | None = None) -> np.ndarray:
@@ -243,10 +254,11 @@ def means_of(products: Products, laws: Sequence[Law | Mixture], rounds: int, see
     products, effect = products.about(products.per_code(early), effect) if before else (products, effect)
     for place, law in enumerate(laws):
         prior = cache(products.priors(law))
-        for turn in range(own):
-            _slopes, means = swept(products, prior, effect, explained, 0, 10, seed + 1000 * (place * own + turn), pool)
-            if turn >= own // 5:
-                total += products.per_code(means)
+        with said(f"law {place + 1} of {len(laws)}"):
+            for turn in range(own):
+                _slopes, means = swept(products, prior, effect, explained, 0, 10, seed + 1000 * (place * own + turn), pool)
+                if turn >= own // 5:
+                    total += products.per_code(means)
     return total / (len(laws) * (own - own // 5))
 
 
@@ -489,7 +501,8 @@ def main() -> None:
 
             def judged(*chains: Sequence[Law | Mixture]) -> tuple[list[float], np.ndarray]:
                 """r2 and ``lost`` of two chains together, and the r2 of each, from the laws of each; and the genetic score of both together for everybody held out, in the trait's own unit."""
-                means = [means_of(products, laws, given.last, 7_000_000 * copy, pool) for copy, laws in enumerate(chains, 1)]
+                with said(f"trait {name}"):
+                    means = [means_of(products, laws, given.last, 7_000_000 * copy, pool) for copy, laws in enumerate(chains, 1)]
                 scores = [mean.astype(np.float32) @ held for mean in (0.5 * (means[0] + means[1]), *means)]
                 together, *alone = map(trait.judged, scores)
                 return [round(value, 5) for value in (*together, *(one[0] for one in alone))], scores[0]
@@ -502,7 +515,8 @@ def main() -> None:
             print("TRUE", name, json.dumps({"r2, lost, chains": truth, "noise": round(trait.noise, 5)}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
             for begin, (rounds, share) in product(given.starts, given.rounds):
                 kept = given.out / (f"{name}.{begin}.npz" if len(given.rounds) == 1 else f"{name}.{begin}.{rounds}of{share}.npz")
-                found = learn(learned_on, columns, base, begin, rounds, given.sweeps, pool, 11, share, given.acting, known_of(given.known, name, design.names), np.load(given.first / kept.name)["numbers"] if given.first else None)
+                with said(f"trait {name}, start {begin}"):
+                    found = learn(learned_on, columns, base, begin, rounds, given.sweeps, pool, 11, share, given.acting, known_of(given.known, name, design.names), np.load(given.first / kept.name)["numbers"] if given.first else None)
                 one, passes = [each(found["numbers"], columns, base)], round(1 + (rounds - 1) / share, 1)
                 drawn = [each(numbers, columns, base) for numbers in found["draws"][np.linspace(0, len(found["draws"]) - 1, 2 * given.laws).astype(int)]]
                 (own, alone), middle = judged(one, one), time.perf_counter()
