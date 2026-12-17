@@ -3251,7 +3251,7 @@ def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
         mean = np.full(prior.variant_count, 0.0 if slow and out < 5.0 else out)
         return [_stub_point(prior, cavity, mean=mean, precision_norm=lambda move: float(move @ move), evidence_offset=0.0)]
 
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     told = "\n".join(lines) + "\n" + fit.refusal
     weights, out = fit.hyperparameters.log_smoothing, along(fit.hyperparameters.coefficients)
     assert free(weights, 0) == (ending in ("higher", "left")), told
