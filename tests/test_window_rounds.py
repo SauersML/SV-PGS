@@ -180,6 +180,22 @@ def test_rounds_reach_the_one_top_beside_windows_without_directions(monkeypatch:
     _reach_the_top(records, prior)
 
 
+@pytest.mark.parametrize("prior", [1e-3, 1e-1])
+def test_records_that_the_chosen_people_do_not_carry_are_not_linked(monkeypatch: pytest.MonkeyPatch, prior: float) -> None:
+    """The directions come from every other person here; a third of the records varies among the others alone."""
+    monkeypatch.setattr(window_rounds, "WINDOW", 20)
+    monkeypatch.setattr(window_rounds, "_PEOPLE", PEOPLE // 2)
+    chosen = np.linspace(0, PEOPLE - 1, PEOPLE // 2).astype(np.int64)
+    records, unseen = np.random.default_rng(17).standard_normal((PEOPLE, 300)), np.arange(0, 300, 3)
+    records[np.ix_(chosen, unseen)] = 0.7  # any one value: the covariates take it out but for rounding
+    records -= records.mean(axis=0)
+    windows = _windows_of(records)[0]
+    np.testing.assert_allclose(windows.left[unseen], 1.0)
+    links = [windows.beside[low:high] for low, high in zip(windows.starts[2][:-1], windows.starts[2][1:])]
+    assert max(np.abs(link).max(initial=0.0) for link in links) < 0.9
+    _reach_the_top(records, prior)
+
+
 def test_a_round_that_keeps_the_last_direction_needs_fewer(monkeypatch: pytest.MonkeyPatch) -> None:
     """One stretch over fifteen windows and a wide prior: how the windows share what all their records have in common is known a thousand times less well than its sum."""
     monkeypatch.setattr(window_rounds, "WINDOW", 12)

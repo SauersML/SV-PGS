@@ -156,7 +156,11 @@ def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) ->
         for first in range(low, high, _UNPACKED):  # everybody's columns, a few records at a time
             rows = np.arange(first, min(first + _UNPACKED, high))
             columns[:, rows - low] = np.asarray(tile.columns(rows))[people]
-        return _directions(columns - basis @ (basis.T @ columns))
+        rest = columns - basis @ (basis.T @ columns)
+        # Of a record that varies among none of these people only rounding is left, the same for all such records: at length one they'd be copies of each other.
+        sizes, whole_sizes = (np.sqrt(np.einsum("ij,ij->j", values, values)) for values in (rest, columns))
+        rest[:, sizes <= people.size * _EPSILON * whole_sizes] = 0.0
+        return _directions(rest)
 
     overlaps, before = [], None
     with ThreadPoolExecutor(numba.get_num_threads()) as pool:
