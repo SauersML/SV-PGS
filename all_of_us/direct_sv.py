@@ -14,9 +14,20 @@ from typing import Any, Iterator, Sequence
 import numpy as np
 
 from all_of_us.config import WorkspaceConfig
+from all_of_us.gatksv_source import GatksvBlock, GatksvSource
+from all_of_us.gatksv_store_rows import (
+    GatksvRows,
+    ImputedSvRecords,
+    PairEvidence,
+    RELIABILITY_SOURCES,
+    gatksv_block_rows,
+    gatksv_sites,
+    one_to_one,
+)
 from all_of_us.measurement import MEASUREMENT_MODEL_FILE, group_moments
 from all_of_us.people import read_cohort
 from all_of_us.run import Run, each, genotype_file_fingerprint, remove_own, write_json
+from all_of_us.sample_crosswalk import ABSENT_COLUMN, SampleCrosswalk, source_columns_for_store_samples
 from all_of_us.samples import read_samples
 from all_of_us.sites import (
     GeneIntervals,
@@ -31,6 +42,7 @@ from all_of_us.sites import (
     strata_complexity_legend,
 )
 from all_of_us.store import chromosome_facts, clear_chromosome, finish_store, record_chromosome
+from all_of_us.sv_pairs import MINIMUM_PAIRING_Z, MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
 from sv_pgs._typing import BoolArray, I64Array, NDArray, U8Array
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import VariantClass
@@ -48,20 +60,8 @@ from sv_pgs.dosage_store import (
     write_variant_columns,
 )
 from sv_pgs.feature_identity import chromosome_identity
-from sv_pgs.gatksv_source import GatksvBlock, GatksvSource
-from sv_pgs.gatksv_store_rows import (
-    GatksvRows,
-    ImputedSvRecords,
-    PairEvidence,
-    RELIABILITY_SOURCES,
-    gatksv_block_rows,
-    gatksv_sites,
-    one_to_one,
-)
-from sv_pgs.sample_crosswalk import ABSENT_COLUMN, SampleCrosswalk, source_columns_for_store_samples
 from sv_pgs.store_converter import NO_LOCUS, gene_overlap, unbreakable_group_first
 from sv_pgs.store_rows import StoreRowReader
-from sv_pgs.sv_pairs import MINIMUM_PAIRING_Z, MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
 from sv_pgs.variant_typing import is_sequence_allele
 
 ROW_SOURCE = "row_source"
