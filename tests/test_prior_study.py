@@ -7,8 +7,9 @@ import sys
 import numpy as np
 import pytest
 from scipy.integrate import trapezoid
-from scipy.optimize import minimize
+from scipy.optimize import brentq, minimize
 from scipy.special import expit, logit
+from scipy.stats import norm
 
 from benchmarks.prior_study import arms, sv_gain, traits
 
@@ -499,9 +500,26 @@ def test_the_solved_posterior_of_normal_effects_is_the_sampled_one():
     outcome = design @ (np.sqrt(variance) * rng.standard_normal(30)) + np.sqrt(0.7) * rng.standard_normal(400)
     gram, score = design.T @ design, design.T @ outcome
     solved = normal_mean(gram, score, 0.7, variance)
-    sampled = posterior_mean(gram.astype(np.float32), score, 0.7, np.ones(30), variance, *linked(gram), 2_000, 40_000, 3, ALL_GIVEN)[0]
-    np.testing.assert_allclose(solved, sampled, atol=0.03 * np.sqrt(variance.min()))
     np.testing.assert_allclose((gram / 0.7 + np.diag(1.0 / variance)) @ solved, score / 0.7)
+    options = (variance, *linked(gram), 2_000, 40_000, 3, ALL_GIVEN)
+    sampled = posterior_mean(gram.astype(np.float32), score, 0.7, np.full(30, 1.0 - 1e-9), *options)[0]
+    np.testing.assert_allclose(solved, sampled, atol=0.03 * np.sqrt(variance.min()))
+    with pytest.raises(ValueError, match="surely there"):
+        posterior_mean(gram.astype(np.float32), score, 0.7, np.ones(30), *options)
+
+
+def test_what_a_unit_of_liability_is_worth_is_found_with_a_few_people_far_out():
+    """Of such populations one in fourteen made whole Newton steps run away."""
+    for seed in range(60):
+        rng = np.random.default_rng([5, seed])
+        known = 0.29 * rng.standard_normal(1_500)
+        for carriers in rng.integers(1, 16, 12):  # rare variants, each with a large effect
+            known[rng.choice(1_500, carriers, replace=False)] += rng.standard_normal() * np.sqrt(0.3 / 12 * 1_500 / carriers)
+        slope = arms.log_odds_per_liability(known, np.sqrt(0.95), 0.02)
+        threshold = brentq(lambda place, known=known: norm.sf((place - known) / np.sqrt(0.95)).mean() - 0.02, -20.0, 60.0)
+        risk = norm.sf((threshold - known) / np.sqrt(0.95))
+        level = brentq(lambda level, known=known, slope=slope: np.mean(expit(level + slope * known)) - 0.02, -300.0, 300.0)
+        assert slope > 0.0 and np.mean((risk - expit(level + slope * known)) * known) == pytest.approx(0.0, abs=1e-9)
 
 
 def _two_classes(apart: bool):

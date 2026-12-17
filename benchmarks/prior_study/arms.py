@@ -337,12 +337,19 @@ def log_odds_per_liability(known: np.ndarray, residual: float, cases: float) -> 
     reach = 9.0 * residual
     threshold = brentq(lambda t: norm.sf((t - known) / residual).mean() - cases, known.min() - reach, known.max() + reach)
     risk, level, slope = norm.sf((threshold - known) / residual), logit(cases), 0.0
+
+    def loss(level: float, slope: float) -> float:
+        return np.mean(np.logaddexp(0.0, level + slope * known) - risk * (level + slope * known))
+
     for _step in range(100):
         fitted = expit(level + slope * known)
         weight, missed = fitted * (1.0 - fitted), risk - fitted
         centre = weight @ known / weight.sum()
         change = missed @ (known - centre) / (weight @ np.square(known - centre))
-        level, slope = level + missed.sum() / weight.sum() - change * centre, slope + change
+        shift, part, now = missed.sum() / weight.sum() - change * centre, 1.0, loss(level, slope)
+        while part > 1e-9 and loss(level + part * shift, slope + part * change) > now + 1e-12:
+            part *= 0.5  # with few cases and a few people far out, whole steps can run away
+        level, slope = level + part * shift, slope + part * change
         if abs(change) < 1e-9 * abs(slope):
             return float(slope)
     raise FloatingPointError("the logistic model of the risk found no slope")
