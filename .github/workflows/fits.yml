@@ -22,6 +22,9 @@ env:
   UV_PYTHON: "3.12"
   OPENBLAS_NUM_THREADS: 1
   NUMBA_CACHE_DIR: ${{ github.workspace }}/kernels
+  # GitHub's machines have several kinds of processors. A kernel compiled for what all of them can do is kept for all.
+  NUMBA_CPU_NAME: x86-64-v3
+  NUMBA_CPU_FEATURES: ""
   UV_PYTHON_PREFERENCE: only-managed  # as on the machines of the real runs, whose Python lacks what older systems lack
 
 jobs:
