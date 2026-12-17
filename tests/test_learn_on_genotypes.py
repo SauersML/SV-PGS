@@ -132,9 +132,10 @@ def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_is_read_o
 
 
 @pytest.mark.cuda
-def test_a_card_learns_two_traits_at_once(cohort: Path) -> None:
+@pytest.mark.parametrize("trait", ["made_up", "ill"])
+def test_a_card_learns_two_traits_at_once(cohort: Path, trait: str) -> None:
     found = []
-    with learn_on_genotypes.opened(cohort, cohort / "store", "made_up") as problem:
+    with learn_on_genotypes.opened(cohort, cohort / "store", trait) as problem:
         traits, of_law = np.stack([problem.values, problem.values[::-1]]), np.array([0, 0, 1, 1])
 
         def work(engine: learn_on_genotypes.Engine) -> None:
@@ -145,8 +146,15 @@ def test_a_card_learns_two_traits_at_once(cohort: Path) -> None:
             starts.hold_at([law["numbers"] for law in laws])
             held = averaged(starts, 2, 8)
             found.extend([learn_on_genotypes.judged(problem, engine, np.concatenate([held[:2], late[:2]])), starts.noise])
+            if trait == "ill":
+                # What a chain's log odds have beside its effects is the covariates' alone, after three turns.
+                codes = problem.store.read_codes(0, problem.store.n_variants)[engine.rows][:, problem.training].astype(np.float64)
+                state, own = starts._on.sampler.state, np.column_stack([np.ones(engine.people), problem.covariates[problem.training]])
+                odds = starts._on.references[0].odds(state.residuals[:4].astype(np.float64)).get()[:, : engine.people]
+                left = (odds - starts._on.sampler.effect[:, :4].get().T.astype(np.float64) @ (codes / engine.scales[:, None])).T
+                assert np.abs(left - own @ np.linalg.lstsq(own, left, rcond=None)[0]).max() < 1e-3
 
         learn_on_genotypes.on_genotypes(problem, 1, work, traits)
     reached, noise = found
-    assert all(own["r2"] > 0.4 for own in reached), reached  # as the processors' test above asks: at most .1 below more than .5
-    assert np.all(np.abs(noise[:2] - 0.5) < 0.15), noise
+    assert all(own["r2"] > (0.4 if trait == "made_up" else 0.2) for own in reached), reached  # as the processors' test above asks: at most .1 below more than .5, or .3
+    assert np.all(np.abs(noise[:2] - (0.5 if trait == "made_up" else 1.0)) < 0.15), noise

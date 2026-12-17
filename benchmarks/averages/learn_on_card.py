@@ -1,8 +1,8 @@
-"""``learn_law``'s laws for many measured traits at once, learned from the genotypes on one card, and what the effects under them predict.
+"""``learn_law``'s laws for many traits at once, learned from the genotypes on one card, and what the effects under them predict.
 
-    python -m benchmarks.averages.learn_on_card COHORT STORE OUT [--traits 100] [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--burn 2] [--kept 8] [--beside 4] [--columns in_exon] [--bend 0]
+    python -m benchmarks.averages.learn_on_card COHORT STORE OUT [--traits 100] [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--burn 2] [--kept 8] [--beside 4] [--columns in_exon] [--bend 0] [--yes_no]
 
-COHORT is a folder of ``panel_cohort`` and STORE its genotypes; the traits are those of ``on_card``. The rounds are ``law_learning.learned`` with every start of every trait as a law
+COHORT is a folder of ``panel_cohort`` and STORE its genotypes; the traits are those of ``on_card``, or with ``--yes_no`` its yes/no traits, whose effects are on the log odds. The rounds are ``law_learning.learned`` with every start of every trait as a law
 of its own: all laws' chains are columns of the same reads, and what has an entry for each record stays on the card.
 
 OUT.npz has the numbers of all laws with their quadratic, from which a law can be made for any records with the same columns. ``r2`` is with the genetic value of the people outside the fit, beyond the
@@ -40,13 +40,14 @@ def main() -> None:
         parser.add_argument(f"--{name}", type=int, default=number)
     parser.add_argument("--columns", nargs="*", default=[])
     parser.add_argument("--bend", type=float, default=RARE_VARIANCE, help="``learn_law``'s")
+    parser.add_argument("--yes_no", action="store_true")
     given = parser.parse_args()
     if given.chains < 2 or given.chains % 2:
         parser.error("a start needs an even number of chains, half of them for each half of its slopes")
     if given.rounds[0] // 2 < given.rounds[1]:
         parser.error("the last half of the rounds has to move every piece")
     began = time.perf_counter()
-    names, values, genetic = traits_of(given.cohort, given.traits)
+    names, values, genetic = traits_of(given.cohort, given.traits, given.yes_no)
     laws = [(trait, start) for trait in range(given.traits) for start in given.starts]
 
     def work(engine: Engine) -> None:
@@ -56,7 +57,7 @@ def main() -> None:
         free, whole = cupy.cuda.runtime.memGetInfo()
         print("READY", json.dumps({
             "commit": commit(), "card": cupy.cuda.runtime.getDeviceProperties(0)["name"].decode(), "records": int(engine.rows.size), "people": engine.people, "outside": int(problem.test.size),
-            "traits": given.traits, "starts": given.starts, "chains": given.chains, "inner": given.inner, "beside": given.beside, "pieces": len(starts.stretches), "columns": columns_named,
+            "traits": given.traits, "yes_no": given.yes_no, "starts": given.starts, "chains": given.chains, "inner": given.inner, "beside": given.beside, "pieces": len(starts.stretches), "columns": columns_named,
             "processors": len(os.sched_getaffinity(0)), "seconds before the chains": round(ready, 1), "seconds to lay out": round(time.perf_counter() - began - ready, 1),
             "card_gb": round((whole - free) / 1e9, 1), "peak_gb": peak(),
         }), flush=True)
