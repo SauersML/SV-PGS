@@ -25,8 +25,6 @@ from tests.workspace import (  # noqa: F401 (fixtures)
     _Recorder,
     _bindings,
     _completed_at,
-    _identifier,
-    _info,
     _research_of,
     _sequencing_names,
     before_the_fit,
