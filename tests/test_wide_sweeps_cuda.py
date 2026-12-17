@@ -1,4 +1,5 @@
-"""The fit's sweeps over wide blocks on a card (``wide_sweeps``): a solve ends where the host's does, and a model's sweeps don't depend on who joins."""
+"""The fit's sweeps over wide blocks on a card (``wide_sweeps``): a solve ends where the host's does, and a model's sweeps depend neither on who
+joins nor on where the genotypes wait."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,8 +8,9 @@ import numpy as np
 import pytest
 
 from sv_pgs import full_data_fit
+from sv_pgs.card_genotypes import CardGenotypes
 from sv_pgs.device_sweep import MOMENTS
-from sv_pgs.memory_broker import memory_scope
+from sv_pgs.memory_broker import device_pool, memory_scope
 from sv_pgs.wide_sweeps import WideSweeps
 from tests.test_sweep_models_cuda import DEVICE_COUNT, _cuda_budget, _store_oracles
 
@@ -56,3 +58,28 @@ def test_a_model_s_sweeps_are_the_same_whoever_joins_or_leaves(tmp_path: Path) -
             oracle._fetch_moments()
         for name in MOMENTS:
             np.testing.assert_allclose(getattr(one, name)[:, 0], getattr(alone, name)[:, 0], rtol=1e-4, atol=1e-5 * np.abs(getattr(alone, name)[:, 0]).max(), err_msg=name)
+
+
+def test_sweeps_are_the_same_with_genotypes_that_the_ledger_sent_to_the_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    budget = _cuda_budget(1)
+    with memory_scope(budget) as broker:
+        oracle_of, starts = _store_oracles(tmp_path, budget)
+        oracle, requests = oracle_of("cuda"), {0: starts[0], 1: starts[1]}
+        source = oracle.gaussian.source
+        here = [full_data_fit._sweep_each(source, [(oracle, requests)])[0] for _sweep in range(2)]
+        blocks = oracle._codes._sweeps.genotypes.blocks
+        assert not any(block.away for block in blocks)
+        oracle._fetch_moments()
+        other = oracle_of("cuda")
+        assert other.card_codes(source) is oracle.card_codes(source)
+        with monkeypatch.context() as patched:
+            patched.setattr(CardGenotypes, "recall", lambda _genotypes: None)
+            broker.evict_idle(device_pool(budget.device_ids[0]))
+            assert all(block.away for block in blocks)
+            there = [full_data_fit._sweep_each(source, [(other, requests)])[0] for _sweep in range(2)]
+            assert all(block.away for block in blocks)
+        for wanted, got in zip(here, there, strict=True):
+            for values, others in zip(wanted, got, strict=True):
+                np.testing.assert_array_equal(others, values)
+        full_data_fit._sweep_each(source, [(other, requests)])
+        assert not any(block.away for block in blocks)

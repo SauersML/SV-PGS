@@ -56,11 +56,6 @@ class CardSweeps:
             self.correlations.append(found)
         self.seat(1)
 
-    @property
-    def nbytes(self) -> int:
-        """What stays on the card whichever diseases are swept."""
-        return self.genotypes.nbytes + sum(int(found.nbytes) for found in self.correlations)
-
     def seat(self, diseases: int) -> None:
         """Room for ``diseases`` in one sweep, their objectives from 0."""
         cupy, width = self.cupy, self.width

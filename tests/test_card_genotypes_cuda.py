@@ -27,11 +27,13 @@ def _problem():
     return codes, covariates, weights, residuals, rng.standard_normal((2, 5, WIDTH)) * 0.01
 
 
-def _run(codes, covariates, weights, residuals, steps, owner):
+def _run(codes, covariates, weights, residuals, steps, owner, away=()):
     card = CardGenotypes(cupy, PEOPLE, WIDTH, len(owner))
     moments = [(part[:, :PEOPLE].mean(axis=1), part[:, :PEOPLE].std(axis=1)) for part in codes]
     for number, part in enumerate(codes):
         card.load(number * WIDTH, part[:, :PEOPLE], *moments[number])
+    for number in away:
+        card.blocks[number].leave()
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.asarray(residuals), owner)
     card.begin(state)
     products, curvatures = [], []
@@ -67,6 +69,14 @@ def test_the_products_are_the_dense_ones() -> None:
             residual = residual - move
         np.testing.assert_allclose(after[column], designs[-1] @ residual, atol=3e-6 * np.linalg.norm(residual) * np.sqrt(PEOPLE))
         np.testing.assert_allclose(left[column], residual, atol=1e-5 * np.abs(residual).max())
+
+
+@pytest.mark.parametrize("away", [(0, 1), (0,), (1,)])
+def test_blocks_that_wait_in_the_host_s_memory_give_the_same_bits(away) -> None:
+    problem = _problem()
+    here, there = (_run(*problem, OWNER, places) for places in ((), away))
+    for one, other in zip((*here[1], *here[2], here[3], here[4]), (*there[1], *there[2], there[3], there[4]), strict=True):
+        np.testing.assert_array_equal(other, one)
 
 
 def test_a_column_alone_has_the_same_bits() -> None:

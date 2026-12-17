@@ -1,13 +1,16 @@
 """Genotypes that stay on one card, multiplied there and back with many columns at once (``cuda/genotypes.cu``)."""
 from __future__ import annotations
 
+import weakref
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
+from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.cuda import kernel
-from sv_pgs.memory_broker import to_host
+from sv_pgs.device_plan import _current_device
+from sv_pgs.memory_broker import PINNED, current_broker, device_pool, to_host
 
 GROUP = 512
 """The people who share a row of words: every array of people is padded to whole groups."""
@@ -21,21 +24,64 @@ _VALUES, _SQUARES, _SQUARES_LOW = 0, 1, 2
 """What a decoder writes into the tile (``genotypes.cu``)."""
 
 
-@dataclass(frozen=True)
+@dataclass(eq=False)
 class CardBlock:
-    """Records ``first`` to ``last``: the whole genotypes' ``words`` at 2 bits and the others' ``codes`` at 8, each with its rows in the tile and
-    their shifts, and every record's mean and scale in the tile's units."""
+    """Records ``first`` to ``last``, block ``number``. ``packed`` holds the whole genotypes' words at 2 bits and then the others' codes at 8, as
+    bytes: on the card, or ``away`` in the host's page-locked memory. Beside them the rows of either in the tile and their shifts, and every
+    record's mean and scale in the tile's units."""
 
+    number: int
     first: int
     last: int
-    words: Any
+    packed: Any
     word_rows: Any
     word_shifts: Any
-    codes: Any
     code_rows: Any
     code_shifts: Any
     means: Any
     scales: Any
+    lease: Any = None
+
+    @property
+    def away(self) -> bool:
+        return isinstance(self.packed, np.ndarray)
+
+    def stay(self) -> None:
+        """The ledger may send the block to the host's memory from now on, and does so at once if it finds no room."""
+        broker, pool = current_broker(), device_pool(self.packed.device.id)
+        if broker is None or pool not in broker.capacities:
+            return
+        # The ledger must not keep a block that nobody else holds.
+        held = weakref.ref(self)
+        self.lease = broker.admit(pool, self.packed.nbytes, "a block of genotypes", lambda: held().leave(), allocated=True)
+        if self.lease is None:
+            self.leave()
+        else:
+            self.lease.release_with(self)
+
+    def leave(self) -> None:
+        broker, size = current_broker(), int(self.packed.nbytes)
+        lease = None if broker is None else broker.reserve(PINNED, size, "a block of genotypes that waits for the card")
+        packed = np.frombuffer(_try_import_cupy().cuda.alloc_pinned_memory(size), dtype=np.uint8, count=size)
+        self.packed.get(out=packed)
+        self.packed, self.lease = packed, lease
+        if lease is not None:
+            lease.release_with(self)
+
+    def come_back(self) -> None:
+        self.packed, lease = _try_import_cupy().asarray(self.packed), self.lease
+        if lease is not None:
+            lease.release()
+        self.stay()
+
+
+@dataclass(eq=False)
+class _Berth:
+    """Room on the card for one block that is away: which one is in it, or on its way, and the event of its arrival."""
+
+    room: Any
+    block: CardBlock | None = None
+    arrived: Any = None
 
 
 class People:
@@ -65,12 +111,8 @@ class CardGenotypes:
     def __init__(self, cupy: Any, counted: int, width: int, columns: int) -> None:
         self.cupy, self.counted, self.people, self.blocks = cupy, counted, -(-counted // GROUP) * GROUP, []
         self.tile, self.centres = cupy.empty((width, self.people), dtype=np.float16), cupy.empty(0)
+        self._berths: list[_Berth] = []
         self.widen(columns)
-
-    @property
-    def nbytes(self) -> int:
-        kept = (values for block in self.blocks for values in vars(block).values() if not isinstance(values, int))
-        return sum(int(values.nbytes) for values in (*kept, self.tile, self.pieces, self.sums))
 
     def widen(self, columns: int) -> None:
         """Room for products with ``columns`` columns at once."""
@@ -96,15 +138,49 @@ class CardGenotypes:
         kept = dosage.get() != 0
         whole, others = (cupy.asarray(np.flatnonzero(rows), dtype=np.int32) for rows in (~kept, kept))
         unit = np.where(kept, 128.0, 127.0)
+        packed = cupy.concatenate([words[whole].ravel().view(np.uint8), padded[others].ravel().view(np.uint8)])
         self.blocks.append(CardBlock(
-            first, first + records, words[whole], whole, placed[whole], padded[others], others, placed[others], cupy.asarray((means + 127.0 * shifts) / unit, dtype=np.float32),
+            len(self.blocks), first, first + records, packed, whole, placed[whole], others, placed[others], cupy.asarray((means + 127.0 * shifts) / unit, dtype=np.float32),
             cupy.asarray(scales / unit, dtype=np.float32),
         ))
+        self.blocks[-1].stay()
+
+    def recall(self) -> None:
+        """The blocks that are away come back where the card has room again without sending another one off."""
+        broker, pool = current_broker(), device_pool(_current_device(self.cupy))
+        for block in self.blocks:
+            if block.away and broker is not None and pool in broker.capacities:
+                if not broker.admits(pool, block.packed.nbytes):
+                    return
+                if self._berths:
+                    self._sender.synchronize()
+                block.come_back()
+
+    def _brought(self, block: CardBlock) -> Any:
+        """The packed genotypes of a block that is away, on the card. They were sent while the block before was worked on, and the next one's set off."""
+        cupy = self.cupy
+        if not self._berths:
+            self._sender = cupy.cuda.Stream(non_blocking=True)
+            self._berths = [_Berth(cupy.empty(self.tile.size, dtype=np.uint8)) for _berth in range(2)]
+        berth = next((berth for berth in self._berths if berth.block is block), None) or self._send(block, self._berths[0])
+        cupy.cuda.get_current_stream().wait_event(berth.arrived)
+        following = self.blocks[(block.number + 1) % len(self.blocks)]
+        if following.away and all(other.block is not following for other in self._berths):
+            self._send(following, next(other for other in self._berths if other is not berth))
+        return berth.room[: block.packed.nbytes]
+
+    def _send(self, block: CardBlock, berth: _Berth) -> _Berth:
+        # What still reads the block that was there goes first.
+        self._sender.wait_event(self.cupy.cuda.get_current_stream().record())
+        berth.room.data.copy_from_host_async(block.packed.ctypes.data, block.packed.nbytes, self._sender)
+        berth.block, berth.arrived = block, self._sender.record()
+        return berth
 
     def open(self, block: CardBlock, what: int = _VALUES) -> None:
         """``block`` into the tile: its values, or a part of their squares."""
+        packed, whole = self._brought(block) if block.away else block.packed, block.word_rows.size * (self.people // 4)
         for name, codes, rows, shifts, wide in (
-            ("decode_whole", block.words, block.word_rows, block.word_shifts, 16), ("decode_bytes", block.codes, block.code_rows, block.code_shifts, 4),
+            ("decode_whole", packed[:whole], block.word_rows, block.word_shifts, 16), ("decode_bytes", packed[whole:], block.code_rows, block.code_shifts, 4),
         ):
             count, row = rows.size * (self.people // wide), self.people // wide
             if count:
