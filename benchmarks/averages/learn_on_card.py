@@ -6,7 +6,8 @@ COHORT is a folder of ``panel_cohort`` and STORE its genotypes; the traits are t
 of its own: all laws' chains are columns of the same reads, and what has an entry for each record stays on the card.
 
 OUT.npz has the numbers of all laws with their quadratic, from which a law can be made for any records with the same columns. ``r2`` is with the genetic value of the people outside the fit, beyond the
-covariates, once with the laws held at what was learned and once from the last half of the rounds."""
+covariates, once with the laws held at what was learned and once from the last half of the rounds. The largest effect, per standard deviation, is told for each half of a law's chains: the card's
+draws inside a piece take the records' correlations at equal weights, so where a yes/no trait's weights follow ancestry its posterior is only nearly right, and a chain that runs away shows there."""
 from __future__ import annotations
 
 import argparse
@@ -72,7 +73,8 @@ def main() -> None:
         for law, (trait, start) in enumerate(laws):
             truth, own = beyond(covariates, genetic[trait, problem.test]), np.stack([[score_beyond(covariates, half) for half in part] for part in scores[:, law]])
             print("LEARNED", names[trait], start, json.dumps({
-                "r2": round(r2_of(own[0], truth), 5), "endless": round(noiseless(own[0], truth), 5), "from the last rounds": round(r2_of(own[1], truth), 5), **learn_law.told(found[law], columns_named),
+                "r2": round(r2_of(own[0], truth), 5), "endless": round(noiseless(own[0], truth), 5), "from the last rounds": round(r2_of(own[1], truth), 5),
+                "largest effect of each half": np.round(np.abs(held[law]).max(axis=1), 4).tolist(), **learn_law.told(found[law], columns_named),
             }), flush=True)
         print("END", json.dumps({"seconds": round(time.perf_counter() - began, 1), "learning": found[0]["seconds"], "means": round(averaging, 1), "peak_gb": peak()}), flush=True)
 
