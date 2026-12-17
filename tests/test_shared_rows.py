@@ -24,9 +24,10 @@ def _cohort(exceptions, imputed):
 
 
 def _both(codes, place=None):
-    codes = codes if place is None else codes[place]
-    means, scales = codes.mean(axis=1), codes.std(axis=1)
-    return (rows(form.of(codes), np.arange(len(codes)), means, np.where(scales > 0, scales, 1.0)) for rows, form in ((HostCodes, PackedCodes), (SharedRows, SharedCodes)))
+    """Both forms of the products, for the records ``place`` of all that ``codes`` holds."""
+    place = np.arange(len(codes)) if place is None else place
+    means, scales = codes[place].mean(axis=1), codes[place].std(axis=1)
+    return (rows(form.of(codes), place, means, np.where(scales > 0, scales, 1.0)) for rows, form in ((HostCodes, PackedCodes), (SharedRows, SharedCodes)))
 
 
 @pytest.mark.parametrize("imputed", [False, True])
@@ -47,13 +48,31 @@ def test_shared_rows_keep_every_code_and_multiply_as_the_codes_do(exceptions, im
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
 
 
-def test_shared_rows_read_the_variants_they_are_given_in_that_order():
-    codes = _cohort(0.02, True)
-    place = np.random.default_rng(7).permutation(VARIANTS)[:600]
+@pytest.mark.parametrize("place", [
+    np.random.default_rng(7).permutation(VARIANTS)[:600],  # in another order, some of every group
+    np.arange(300, 900)[np.random.default_rng(8).random(600) < 0.7],  # begins and ends within a group, with gaps
+    np.arange(1_024, 1_030),  # few of the last group
+])
+def test_products_take_the_records_they_are_given_and_no_others(place):
+    codes, rng = _cohort(0.02, True), np.random.default_rng(9)
     today, shared = _both(codes, place)
-    np.testing.assert_array_equal(shared.codes(np.arange(600)), codes[place])
-    left = np.random.default_rng(8).standard_normal((PEOPLE, 5))
-    np.testing.assert_allclose(shared.back(left), today.back(left), rtol=0, atol=1e-10)
+    np.testing.assert_array_equal(shared.codes(np.arange(place.size)), codes[place])
+    np.testing.assert_array_equal(shared.columns(np.arange(5)), today.columns(np.arange(5)))
+    left, right = rng.standard_normal((PEOPLE, 5)), rng.standard_normal((place.size, 5))
+    image, other = np.zeros((PEOPLE, 5)), np.zeros((PEOPLE, 5))
+    today.accumulate(right, image)
+    shared.accumulate(right, other)
+    for expected, actual in (
+        (today.back(left), shared.back(left)), (today.back_squared(left**2), shared.back_squared(left**2)), (image, other), (today.row_squares(right[:, 0] ** 2), shared.row_squares(right[:, 0] ** 2)),
+    ):
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
+
+
+def test_products_refuse_a_record_twice_or_outside_the_form():
+    codes = _cohort(0.0, False)
+    for place in ([3, 3], [0, VARIANTS], [-1, 0]):
+        with pytest.raises(ValueError):
+            SharedRows(SharedCodes.of(codes), np.array(place), np.zeros(2), np.ones(2))
 
 
 def test_the_number_of_workers_changes_no_bit():
