@@ -137,6 +137,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('dosage_store.py', 'DEFAULT_INNER_CHUNK_ROWS'): ('derived', frozenset({64}), 'minimax-regret chunk rows over read runs no shorter than the smallest Stage 0 tile, from the measured read-path cost fit'),
     ('full_data_fit.py', '_FullDataMeanField._dense_columns'): ('derived', frozenset({3}), "byte accounting of the panel Gram build's dense columns: the members, the masked members and the product's copy"),
     ('engine_kernels.py', '_tilted_row_bytes'): ('derived', frozenset({3}), "byte accounting of a chunk's device copies: its three float64 inputs (log u, P, h)"),
+    ('full_data_fit.py', 'ridge_fit'): ('math', frozenset({3.0}), "a normal distribution's fourth central moment, 3 sigma^4"),
     ('restricted_likelihood.py', 'LOGISTIC_VARIANCE'): ('math', frozenset({3.0}), "the standard logistic distribution's variance, pi^2 / 3"),
     ('scale_mixture_ep.py', '_moving_line_sum'): ('derived', frozenset({3}), "byte accounting of a (row, step) pair on the device: its three float64 outputs (log Z, mean, variance) beside its inputs"),
     ('scale_mixture_ep.py', '_lines.values'): ('derived', frozenset({3}), "byte accounting of a piece of rows x steps: its products, their lost mask and their logs"),
