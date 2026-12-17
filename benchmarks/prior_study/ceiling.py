@@ -103,6 +103,8 @@ def sweep_once(field, gram, noise, offset, conditional, beta, starts, partners, 
     for _move in range(active.size):
         place = np.random.randint(active.size)
         j = active[place]
+        if offset[j] == np.inf:  # sure not to be zero, so it can't move away
+            continue
         first, last = starts[j], starts[j + 1]
         leaving = _weigh(field, gram, noise, offset, conditional, beta, partners, first, last, j, here)
         target, running, chosen = np.random.random(), 0.0, first
@@ -152,8 +154,6 @@ def posterior_mean(gram, score, noise, causal, variance, starts, partners, burn,
     With ``group``, the number of each record's group, these two are not given but learned with the effects, for each group:
     ``causal`` and ``variance`` are then only where the search starts, and the variances' ratios within a group. With
     ``ALL_GIVEN`` nothing is learned."""
-    if causal.max() >= 1.0:
-        raise ValueError("an effect that is surely there can't move to another record: where all are, solve for the mean")
     np.random.seed(seed)
     records, groups = score.size, group.max() + 1 if group.size else 0
     beta, field, mean, present = np.zeros(records), score.copy(), np.zeros(records), np.zeros(records)

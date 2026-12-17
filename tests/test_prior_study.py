@@ -505,11 +505,8 @@ def test_the_solved_posterior_of_normal_effects_is_the_sampled_one():
     gram, score = design.T @ design, design.T @ outcome
     solved = normal_mean(gram, score, 0.7, variance)
     np.testing.assert_allclose((gram / 0.7 + np.diag(1.0 / variance)) @ solved, score / 0.7)
-    options = (variance, *linked(gram), 2_000, 40_000, 3, ALL_GIVEN)
-    sampled = posterior_mean(gram.astype(np.float32), score, 0.7, np.full(30, 1.0 - 1e-9), *options)[0]
+    sampled = posterior_mean(gram.astype(np.float32), score, 0.7, np.ones(30), variance, *linked(gram), 2_000, 40_000, 3, ALL_GIVEN)[0]
     np.testing.assert_allclose(solved, sampled, atol=0.03 * np.sqrt(variance.min()))
-    with pytest.raises(ValueError, match="surely there"):
-        posterior_mean(gram.astype(np.float32), score, 0.7, np.ones(30), *options)
 
 
 def test_what_a_unit_of_liability_is_worth_is_found_with_a_few_people_far_out():
