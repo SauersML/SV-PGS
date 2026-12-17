@@ -53,5 +53,8 @@ slope back. The test of this step compares it with a full search.
 ## What this can't show
 
 - What real traits gain. All these effects follow one straight line in log Var(genotype), which is the form the fit looks for.
+- How large the gain is in real LD. LD reaches further in the simulated strong LD traits than in the people they imitate:
+  the population history was estimated with 2.35e-8 mutations per base and generation (Gutenkunst et al. 2009), while `benchmarks/simulate.py` draws them at 1.25e-8.
+  The comparison of the versions is fair, as each fits the same people.
 - A slope that bends or differs between classes of variants. The function of the allele frequency can still open later, as before.
 - Anything about many more people, where the data outweigh where a prior starts.
