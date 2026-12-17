@@ -123,7 +123,8 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     start's relative prior variances. y'y after the covariates comes from the target and covariate Grams; ||X'y||^2
     from the projected scores; tr G, sum_j u_j G_jj, sum_j u_j ||G e_j||^2 and ||G||_F^2 from the projected Grams,
     within each block and with its neighbours (the LD Stage 0 keeps; farther pairs enter as zero, which only moves
-    the start). The Gram sums are Stage 0's (``LdGramStore.square_columns`` and its kin): each block's float32 Gram
+    the start). A Stage 0 made from products keeps no Gram: its column sums are estimates over all pairs, near and far
+    (``product_statistics``). The Gram sums are Stage 0's (``LdGramStore.square_columns`` and its kin): each block's float32 Gram
     squared in float64 on Stage 0's device and summed by column, by row and in all while Stage 0 held it, so no Gram
     is read here (reading them all again took about 4 minutes of a whole-genome arm's disk at every fit: 150-169 GB of
     LD store [real] at 700 MiB/s), and G_jj is the stored float32 diagonal, which n R_jj rounds back to exactly.
@@ -277,19 +278,15 @@ class FitCertificate:
     state_digest: np.ndarray
     # What a met criterion does not say, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
     # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
-    # of those, how many stand at infinity (their part of the prior is off) without one trial that gave a value, so
-    # that nothing says what they would gain, and their names; how many stand there after their release was taken back; and how far, in
-    # nats, a stage ended below an earlier place of its own, 0 where none did. Then for each of the prior's weights, in its order, what
-    # stands behind it where it is at infinity: at how many places of its range a trial gave a value (-1 for a weight that is not at
-    # infinity), and the most V gained at them, in nats.
+    # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
+    # that nothing says what they would gain, and their names; how many stand there after their release was taken back;
+    # and how far, in nats, a stage ended below an earlier place of its own, 0 where none did.
     open_stages: I64Array
     penalty_weights: I64Array
     never_tried: I64Array
     untried_weights: np.ndarray
     refused_releases: I64Array
     fell: F64Array
-    closed_places: tuple[tuple[int, ...], ...]
-    closed_gains: tuple[tuple[float, ...], ...]
 
 
 @dataclass(frozen=True)
@@ -410,20 +407,22 @@ def _transposed_products(source: Any, wanted: list[Any]) -> BlockWork:
     return BlockWork(block=block, shared={"samples": samples}, answers=lambda: shares(back, wanted))
 
 
-def _variance_sums(source: Any, wanted: list[tuple[F64Array, F64Array]]) -> BlockWork:
-    """For each (group variances V, the groups' regressions b): sum_g V_g x_g^2 (n) and sum_g x_g V_g b_g' (n x k)."""
-    regressions = [own for _variances, own in wanted]
+def _variance_sums(source: Any, wanted: list[tuple[F64Array, F64Array, F64Array]]) -> BlockWork:
+    """For each (group variances V, the groups' regressions b, their means m): sum_g V_g x_g^2 (n), sum_g x_g V_g b_g' (n x k) and X m (n)."""
+    regressions = [own for _variances, own, _means in wanted]
+    width = sum(own.shape[1] for own in regressions)
 
     def block(_start: int, _stop: int, tile: Any, _shared: dict, rows: dict, image: Any, squares: Any) -> None:
         for number in range(len(wanted)):
             squares[:, number] += tile.weighted_row_squares(rows["variances", number])
         scaled = [rows["variances", number][:, None] * rows["regressions", number] for number in range(len(wanted))]
-        tile.accumulate_matmat(joined(source.array_module, scaled), image, 0.5 * _EPSILON)
+        means = [rows["means", number][:, None] for number in range(len(wanted))]
+        tile.accumulate_matmat(joined(source.array_module, [*scaled, *means]), image, 0.5 * _EPSILON)
 
     return BlockWork(
-        block=block, images=(sum(own.shape[1] for own in regressions), len(wanted)),
-        rows={(name, number): own for number, request in enumerate(wanted) for name, own in zip(("variances", "regressions"), request, strict=True)},
-        answers=lambda image, squares: list(zip(squares.T, shares(image, regressions), strict=True)),
+        block=block, images=(width + len(wanted), len(wanted)),
+        rows={(name, number): own for number, request in enumerate(wanted) for name, own in zip(("variances", "regressions", "means"), request, strict=True)},
+        answers=lambda image, squares: list(zip(squares.T, shares(image, regressions), image[:, width:].T, strict=True)),
     )
 
 
@@ -555,6 +554,13 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
     return held
 
 
+def state_bytes(sample_count: int, member_count: int, covariate_count: int) -> int:
+    """What one model's state takes on the host for as long as its fit runs."""
+    return _FLOAT_BYTES * (
+        (len(_MODEL_STATE_ARRAYS) - 1 + len(_ORACLE_MEMBER_ARRAYS) + covariate_count) * member_count + (1 + len(_ORACLE_SAMPLE_ARRAYS)) * sample_count
+    )
+
+
 class _FullDataMeanField:
     # The cohort's directions, which prepare the curvature's solves (``band_solve``); None where nobody asks for a curvature: a
     # sibling oracle's.
@@ -622,11 +628,7 @@ class _FullDataMeanField:
         self.training_counts = np.asarray(gaussian.training_counts, dtype=np.int64)
         self._broker = current_broker()
         if self._broker is not None:
-            state_bytes = _FLOAT_BYTES * model_count * (
-                (len(_MODEL_STATE_ARRAYS) - 1 + len(_ORACLE_MEMBER_ARRAYS) + int(gaussian.covariates.shape[1])) * prior.variant_count
-                + (1 + len(_ORACLE_SAMPLE_ARRAYS)) * self.sample_count
-            )
-            lease = self._broker.reserve(HOST, state_bytes, "the mean-field oracle's state")
+            lease = self._broker.reserve(HOST, model_count * state_bytes(self.sample_count, prior.variant_count, int(gaussian.covariates.shape[1])), "the mean-field oracle's state")
             lease.release_with(self)
         # A binary model's sites (``binary_likelihood``): its metric is W = diag(omega) at unit noise, known,
         # rebuilt whenever its sites move; a quantitative model's is its training mask, fixed, over the noise the sweeps
@@ -817,10 +819,10 @@ class _FullDataMeanField:
             )
             self.version += 1
 
-    def _reweight(self, model: int, sites: BernoulliSites) -> None:
-        """A binary model's new sites with q held (``binary_likelihood``): the metric moves and the residual is q's in it."""
+    def _reweight(self, model: int, sites: BernoulliSites, fitted: Any) -> None:
+        """A binary model's new sites with q held (``binary_likelihood``): the metric moves and the residual is q's in it, from its X m."""
         self._move_sites(model, sites)
-        self.residual[model], = self._sample_residuals([model])
+        self.residual[model] = self.projected_targets[model] - self._in_metric(fitted[:, None], [model])[:, 0]
         self.reweights += 1
 
     def _dense_columns(self) -> int:
@@ -829,10 +831,10 @@ class _FullDataMeanField:
         column_bytes = 3 * self.sample_count * np.dtype(np.float64).itemsize
         return max(1, grantable(self.gaussian.array_module, self.working_bytes) // column_bytes)
 
-    def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array]:
-        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``).
+    def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array, Any]:
+        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``), and X m.
 
-        E eta_i = z_i - r_i / sqrt(omega_i). With U = C F (F F' = (C'WC)^+), a group's column less its weighted regression on
+        With U = C F (F F' = (C'WC)^+), E eta = X m + U U'W (z - X m), and a group's column less its weighted regression on
         the covariates is x_g - U b_g, b_g = U'W x_g. Its effect has variance V_g (its members' sum: each member is its own
         independent factor) and the covariates' coefficients have (C'WC)^+, so
 
@@ -841,8 +843,8 @@ class _FullDataMeanField:
 
         One read of the store, whose products are as narrow as the covariates; the b_g are the column squares' read's
         (``_group_columns``)."""
-        rows, root = self.training[:, model] > 0.0, self.root[:, model]
-        mean = np.where(rows, self.targets[:, model] - self.residual[model] / np.where(rows, root, 1.0), 0.0)
+        rows, sites = self.training[:, model] > 0.0, self.sites[model]
+        assert sites is not None
         xp = self.gaussian.array_module
         held, factor = self.regressions[model]
         basis = xp.ascontiguousarray(self.models.covariates @ factor)
@@ -850,12 +852,13 @@ class _FullDataMeanField:
         moment = np.eye(held.shape[1])
         for start, stop in self.gaussian.source.block_bounds:
             moment += (held[start:stop].T * variances[start:stop]) @ held[start:stop]
-        squares, image = self.gaussian.source.together(_variance_sums, (variances, held))
+        squares, image, fitted = self.gaussian.source.together(_variance_sums, (variances, held, self._group_values(self.mean[:, model])))
         self.gaussian.count.note(1, "predictor-variances")
         self.passes += 1
         self.model_passes[model] += 1
         variance = squares + xp.sum((basis @ xp.asarray(moment) - 2.0 * image) * basis, axis=1)
-        return mean, np.where(rows, np.asarray(to_host(variance), dtype=np.float64), 0.0)
+        mean = fitted + basis @ (basis.T @ (xp.asarray(sites.pull) - xp.asarray(sites.weights) * fitted))
+        return *(np.where(rows, np.asarray(to_host(values), dtype=np.float64), 0.0) for values in (mean, variance)), fitted
 
     # state
 
@@ -955,9 +958,12 @@ class _FullDataMeanField:
     def _image(self, coefficients: F64Array, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
         """Xp c (n x r) for c (p x r): the tiles' X_b c_b, weighted (the training mask, or W^1/2) and projected, in one
         ``model``'s metric or each column in its own of r models."""
+        return self._in_metric(_times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64))), model, metric)
+
+    def _in_metric(self, image: Any, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
+        """``_image`` from the plain X c."""
         models, root = self._metric(metric)
         xp = self.gaussian.array_module
-        image = _times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64)))
         masked = image * xp.asarray(root[:, model].reshape(self.sample_count, -1))
         columns = np.array(np.broadcast_to(model, image.shape[1]), dtype=np.int64)
         return np.asarray(to_host(models.complement(masked, xp.asarray(columns))), dtype=np.float64)
@@ -1169,6 +1175,7 @@ class _FullDataMeanField:
         started = time.perf_counter()
         sweeps = 0
         ascent = SiteAscent(tolerance)
+        fitted: Any = None  # X m at the state whose sites move next
 
         def done(outcome: str) -> None:
             seconds = time.perf_counter() - started
@@ -1176,9 +1183,11 @@ class _FullDataMeanField:
             log(f"mean-field solve: model {model} {outcome} after {sweeps} sweeps in {seconds:.1f} s, {passes} passes")
             timing("mean_field_solve", seconds, model=model, outcome=outcome, sweeps=sweeps, **({"per_sweep": seconds / sweeps} if sweeps else {}))
 
-        def back(state: _ModelState) -> None:
+        def back(kept: tuple[_ModelState, Any]) -> None:
             # What a device's sweeps hold belongs to the state that is given up.
+            nonlocal fitted
             self._fetch_moments()
+            state, fitted = kept
             self._rewind(state, model)
 
         while True:
@@ -1207,7 +1216,7 @@ class _FullDataMeanField:
             if self.sites[model] is not None:
                 shorter = ascent.overshot(value, float(self._bernoulli_ceiling[model]), back)
                 if shorter is not None:
-                    self._reweight(model, shorter)
+                    self._reweight(model, shorter, fitted)
                     elbo, gain, previous_gain = ascent.bound, None, None
                     continue
             self.elbo[model] = value
@@ -1231,16 +1240,16 @@ class _FullDataMeanField:
                 # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one
                 # read for the predictor variances.
                 self._fetch_moments()
+                center, spread, fitted = self._predictor_moments(model)
                 following = ascent.advance(
-                    model_sites, value, rounding, self._predictor_moments(model), remaining,
-                    lambda: self._state(model), back,
+                    model_sites, value, rounding, (center, spread), remaining, lambda: (self._state(model), fitted), back,
                 )
                 if following is None:
                     self.noise_gain[model] = ascent.pending
                     self.elbo[model] = ascent.bound
                     done("solved")
                     return
-                self._reweight(model, following)
+                self._reweight(model, following, fitted)
                 elbo = ascent.bound
                 gain = previous_gain = None
 
@@ -1513,7 +1522,7 @@ class _FullDataMeanField:
         cross = _transposed_times(self.gaussian.source, self.weights[:, model:model + 1] * covariates)
         factor = np.asarray(to_host(self.models.covariate_factor[model]), dtype=np.float64)
         covariance = factor @ factor.T
-        mean, variance = self._predictor_moments(model)
+        mean, variance, _fitted = self._predictor_moments(model)
         rows = self.training[:, model] > 0.0
         anchor, loading = covariance @ (covariates.T @ model_sites.pull), covariance @ cross.T
         return BinaryComponent(
@@ -1589,11 +1598,10 @@ def fit_full_data(**problem: Any) -> FullDataFit:
 
 
 def fitted_directions(source: Any, covariates: Any, statistics: GenotypeSufficientStatistics, seed: int) -> CohortDirections:
-    """The cohort's directions (``thin_factors``) for every fit on ``source``, charged to the ledger while they live. LD ends
-    where Stage 0's blocks are not linked."""
+    """The cohort's directions (``thin_factors``) for every fit on ``source``, charged to the ledger while they live."""
     ld = statistics.ld
     boundaries = np.asarray(ld.block_boundaries, dtype=np.int64)
-    directions = cohort_directions(source, covariates, [int(boundaries[block]) for block in range(ld.block_count) if block == 0 or not ld.has_adjacent(block)], seed)
+    directions = cohort_directions(source, covariates, [int(boundaries[block]) for block in range(ld.block_count) if ld.starts_chromosome(block)], seed)
     broker = current_broker()
     if broker is not None:
         broker.reserve(HOST, directions.nbytes, "the cohort's directions").release_with(directions)
@@ -1812,7 +1820,6 @@ def _searched_fit(
     """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its mode ``mixture``."""
     blocks = fixed_points.prior.smoothing_blocks
     infinite = [{block.name for block, weight in zip(blocks, fitted.log_smoothing) if weight == np.inf} for fitted in hyperparameters]
-    untried = [sorted(name for name in names if not course.tried.get(name, (0,))[0]) for names, course in zip(infinite, courses)]
     model_count = gaussian.model_count
     unresolved = unresolved + mixture.unresolved
     # The residual variance of the mixture: each component's own at its weight, as its mean and draws are.
@@ -1868,10 +1875,8 @@ def _searched_fit(
             state_digest=digests,
             open_stages=np.array([len(course.open) for course in courses], dtype=np.int64),
             penalty_weights=np.full(model_count, len(blocks), dtype=np.int64),
-            never_tried=np.array([len(names) for names in untried], dtype=np.int64),
-            untried_weights=np.array([", ".join(names) for names in untried]),
-            closed_places=tuple(tuple(course.tried.get(block.name, (0,))[0] if block.name in names else -1 for block in blocks) for names, course in zip(infinite, courses)),
-            closed_gains=tuple(tuple(course.tried.get(block.name, (0, np.nan))[1] if block.name in names else np.nan for block in blocks) for names, course in zip(infinite, courses)),
+            never_tried=np.array([len(names - course.tried) for names, course in zip(infinite, courses)], dtype=np.int64),
+            untried_weights=np.array([", ".join(sorted(names - course.tried)) for names, course in zip(infinite, courses)]),
             refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),
             fell=np.array([course.fell for course in courses], dtype=np.float64),
         ),

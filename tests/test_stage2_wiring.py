@@ -334,7 +334,7 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     liabilities = np.column_stack([trait, trait, genetic + noise[:, 0], trait, genetic + noise[:, 1]])
     labels = (liabilities > np.quantile(liabilities, [0.5, 0.5, 0.8, 0.7, 0.9], axis=0).diagonal()).astype(np.float64)
     labels[:, 1] = 0.0
-    engine, stage0 = stage2_wiring.fit_empirical_bayes, stage2_wiring.compute_genotype_statistics
+    engine, stage0 = stage2_wiring.fit_empirical_bayes, stage2_wiring.compute_product_statistics
     beside = stage2_wiring.side_by_side
     fitted: list[int] = []  # a disease once more for a fit on a moved lattice
     passes: list[int] = []
@@ -364,7 +364,7 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
         return _fit(store, covariate, labels[:, columns], training, tmp_path / name, 5, trait_types=(TraitType.BINARY,) * len(columns), identity={"store": "store"})
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched)
-    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", counted)
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", counted)
     monkeypatch.setattr(stage2_wiring, "side_by_side", seats_of)
     with pytest.raises(KeyboardInterrupt):
         fit([0, 1, 2, 3, 4], "together")
@@ -400,8 +400,8 @@ def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Pat
     training[:, 1] &= ~carried[rare]
     labels[~training] = np.nan
     passes: list[int] = []
-    stage0 = stage2_wiring.compute_genotype_statistics
-    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", lambda *arguments, **keywords: passes.append(1) or stage0(*arguments, **keywords))
+    stage0 = stage2_wiring.compute_product_statistics
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *arguments, **keywords: passes.append(1) or stage0(*arguments, **keywords))
 
     def fit(name: str, models: list[int]):
         return _fit(store, covariate, labels[:, models], training[:, models], tmp_path / name, 5, trait_types=(TraitType.BINARY,) * len(models)).scoring
@@ -432,6 +432,31 @@ def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkey
     room, people, none = failures(fitted.certificate.refusals, 3)
     assert "no room (stub)" in room and "no residual degrees of freedom" in people and not none
     assert [scoring.store_rows.size > 0 for scoring in fitted.scoring] == [False, False, True]
+
+
+@pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])
+def test_a_trait_whose_blocks_have_no_room_is_refused_before_anything_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait_type: TraitType) -> None:
+    """It gets no smaller blocks, which would be another fit: its reason says how much is needed and how much is free."""
+    store, covariate, targets, training = _one_trait(tmp_path / "store")
+    if trait_type is TraitType.BINARY:
+        targets = (targets > np.median(targets)).astype(np.float64)
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *arguments, **keywords: pytest.fail("Stage 0 was begun"))
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, trait_types=(trait_type,), budget=cpu_budget(100_000))
+    (reason,) = failures(fitted.certificate.refusals, 1)
+    assert re.search(rf"{training.sum():,} people and {store.n_variants:,} records need 0\.\d+ GB of memory, and 0\.000 GB are free", reason), reason
+    assert fitted.scoring[0].store_rows.size == 0
+
+
+def test_an_error_without_text_fails_its_trait_all_the_same(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As Python's own MemoryError has none. The model once had an empty reason, by which it was taken for a fitted one."""
+
+    def no_room(*_arguments, **_keywords):
+        raise MemoryError
+
+    store, covariate, targets, training = _one_trait(tmp_path / "store")
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", no_room)
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
+    assert failures(fitted.certificate.refusals, 1) == ["MemoryError"] and not fitted.scoring[0].store_rows.size
 
 
 def _three_traits(root: Path):
@@ -515,7 +540,7 @@ def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkey
     """Also a stopped fit's group folder, whose name the group takes again, may stay behind."""
     store, covariate, targets, training, _held_out = _three_traits(tmp_path / "store")
     expected = _fit(store, covariate, targets[:, :1], training[:, :1], tmp_path / "removed", 3)
-    stopped = tmp_path / "kept" / "model0" / "band"
+    stopped = tmp_path / "kept" / "model0" / "stage0"
     stopped.mkdir(parents=True)
     (stopped / "half.bin").write_bytes(b"half")
 
@@ -786,7 +811,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         # Only the densities' searches try a weight, and only they end below a place they had.
         fell = 2.5 if densities else 0.0
         if densities:
-            courses[0].tried[prior.smoothing_blocks[0].name] = 1, 0.0
+            courses[0].tried.add(prior.smoothing_blocks[0].name)
         tried.append(len(courses[0].tried))
         stages.append((bool(prior.annotation_groups), prior.grid_size))
         return [

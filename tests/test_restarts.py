@@ -13,45 +13,6 @@ from sv_pgs.genotype_statistics import STATISTICS, compute_genotype_statistics, 
 from sv_pgs.units import RECORD
 from tests.budgets import cpu_budget
 
-_BLOCK_CAP = 64
-"""Stage 0's least block cap (``genotype_statistics``)."""
-
-
-def test_stage0_is_found_by_its_inputs_and_serves_wherever_its_block_cap_fits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The block cap is a resource choice: a unit cut at a cap this machine's memory holds serves whatever the disk
-    would choose now (a restored unit fills the disk the cap was read from), and a unit cut at a larger cap is made
-    again at this machine's."""
-    from tests.stores import trait_store
-
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    rows = np.arange(400)
-    covariates = np.column_stack([np.ones(rows.shape[0]), covariate[rows]])
-    limits = {"memory": 2 * _BLOCK_CAP, "disk": 2 * _BLOCK_CAP}
-    monkeypatch.setattr(stage2_wiring, "_cap_limits", lambda *args: (limits["memory"], store.n_variants))
-    monkeypatch.setattr(stage2_wiring, "_block_cap", lambda *args: min(limits["memory"], limits["disk"]))
-    made = []
-    compute = stage2_wiring.compute_genotype_statistics
-
-    def counted(source, samples, covariates, targets, budget, block_cap, out_dir):
-        made.append(block_cap)
-        return compute(source, samples, covariates, targets, budget, block_cap, out_dir)
-
-    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", counted)
-
-    def stage0():
-        return stage2_wiring._stage0(
-            store, np.arange(store.n_variants), rows, covariates, targets[rows, None],
-            cpu_budget(), tmp_path, tmp_path / "restart", "store",
-        )
-
-    first = stage0().build
-    limits["disk"] = _BLOCK_CAP
-    assert stage0().build == first and made == [2 * _BLOCK_CAP]
-    limits["memory"] = _BLOCK_CAP
-    second = stage0()
-    assert made == [2 * _BLOCK_CAP, _BLOCK_CAP] and second.build != first and load_statistics(second.place).boundaries.block_cap == _BLOCK_CAP
-    store.close()
-
 
 def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> None:
     from tests.test_genotype_statistics import BLOCK_CAP, _statistics_dataset
@@ -85,10 +46,10 @@ def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> Non
 def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_its_mirrored_restart_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A request of one model is preempted at its oracle's eighth call; its unit is pushed to a mirror and brought to a
-    fresh run directory, where the same request runs again in a fresh work directory: Stage 0 is read, not made, and
-    the fit is the undisturbed one to the last bit. A third run finds the finished model, and a fit whose engine changed is made
-    again with the change logged.
+    """A request of one model is preempted at its oracle's eighth call; its units are pushed to a mirror and brought to a fresh run
+    directory, where the same request runs again in a fresh work directory: Stage 0 is read, not made, and the fit is the
+    undisturbed one to the last bit. A third run finds the finished model, and a fit whose engine changed is made again with
+    the change logged.
 
     The request goes through ``fit_model.fit``, so whatever a fit keeps between runs is in play here."""
     from all_of_us.mirror import push
@@ -126,7 +87,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     capsys.readouterr()
 
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", original_call)
-    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", lambda *args, **kwargs: pytest.fail("made Stage 0 again"))
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *args, **kwargs: pytest.fail("made Stage 0 again"))
     resumed = fit(tmp_path / "second", "fresh-work")
     assert "Stage 0 reused from its restart unit" in capsys.readouterr().err
     np.testing.assert_array_equal(resumed.scoring[0].coefficients, reference.scoring[0].coefficients)
