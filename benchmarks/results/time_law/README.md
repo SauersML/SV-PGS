@@ -3,7 +3,7 @@
 *Written before any fit of this folder. The two large fits in `predicted_runs.tsv` were running, and `seen` says what was known of them.
 The rounds of `a` had ended a few minutes before, which was seen only afterwards; its search for other solutions was still running.*
 
-**Answer. The cost of simple steps can be predicted from small fits; the time of a whole fit cannot.** What makes a large fit slow is how the search for the prior goes,
+**Answer.** The cost of simple steps can be predicted from small fits; the time of a whole fit cannot. What makes a large fit slow is how the search for the prior goes,
 and that differs from trait to trait. The laws held in 31 of 48 checks (`check.tsv`, within 25%).
 
 One step, at 10,000 people, 10,000 records and two cores, and the power with which it grows (`law.tsv`):
