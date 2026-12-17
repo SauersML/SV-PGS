@@ -369,8 +369,8 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, ne
             ]
         return production_fit(**{"starts": starts, **arguments})
 
-    def keep_moments(statistics, prior):
-        found = production_moments(statistics, prior)
+    def keep_moments(statistics, priors):
+        found = production_moments(statistics, priors)
         members["moments"] = np.log([moment.mean_variance for moment in found])
         return found
 
