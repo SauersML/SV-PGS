@@ -6,8 +6,8 @@ block:
 
 - ``core_spans``: the reference bases a record changes, on 0-based half-open coordinates
   (a pure insertion spans the two bases around its insertion point).
-- ``value_matched_background``: the imputation's error-rate background is removed
-  where the dosage equals a background value the site's paths predict, and nowhere else.
+- ``background_milli``: the imputation's error-rate background, which is removed where the dosage equals a background value the
+  site's paths predict, and nowhere else.
 - ``tr_loci``: each record's tandem-repeat locus, the repeat interval that contains its core.
 - ``unbreakable_group_first``: the store's ``group_first``, merging bubbles, same-POS sets and
   TR loci into contiguous row spans a Stage 0 block may never cut.
@@ -15,8 +15,8 @@ block:
   ``assemble_half``: one batch file, checked in lockstep against the site list (gate G2), read as
   popped imputed DS (FORMAT gate G4, background removed), as a plain imputation tool's DS (G4
   where the file writes GP), or as hard calls (the long-read panel members' half), and encoded;
-  then a half's batches side by side in batch order, no-calls filled with the ancestry group's
-  measured mean over the whole store, written as the half's shards.
+  then a half's batches side by side in batch order, no-calls filled with what the measured people
+  of the whole store say of the ancestry group (``group_means``), written as the half's shards.
 - ``write_store_manifest``: the MANIFEST with each half's measurement and the gate results.
 
 Everything here is AoU panel-derived site structure or genotype-derived data once applied
@@ -52,6 +52,7 @@ from sv_pgs.dosage_store import (
     write_half_samples,
     write_manifest,
 )
+from sv_pgs.group_means import drawn_means
 from sv_pgs.variant_typing import trimmed_allele_cores
 
 # GLIMPSE2 --err-imp of the aou2 imputation.
@@ -95,40 +96,13 @@ def core_spans(positions: NDArray, refs: Sequence[str], alts: Sequence[str]) -> 
     return starts, ends
 
 
-@dataclass(frozen=True, slots=True)
-class BackgroundCorrection:
-    """A block's corrected dosages and the floor-QC counts of the correction."""
-
-    dosage_milli: NDArray
-    zeroed: I64Array
-    unmatched_low: I64Array
-
-
-def value_matched_background(dosage_milli: NDArray, kept_paths: NDArray, carrying_paths: NDArray) -> BackgroundCorrection:
-    """Zero each dosage that equals a background value its site predicts; leave every other value.
-
-    Per record, with K = ``kept_paths`` = min(10, N_PATHS_TOTAL) and m = ``carrying_paths`` = the
-    record's paths among the bubble's first K path records, a haplotype on the floor carries
-    q = m w / (1 + K w), w = eps / (1 - eps) for eps = IMPUTATION_ERROR_RATE, which is pop's odds
-    normalization of GLIMPSE2's floor posterior. The backgrounds are {0, q, 2q} per sample; a dosage (3 decimals) equal to
-    round_half_up(1000 q) or round_half_up(2000 q) is background and set to 0. This covers a
-    single-path record (1 and 2 milli), a PL-bearing record (per-sample floors 0 and 2 eps) and
-    a record none of whose paths was kept (m = 0, nothing changes). ``dosage_milli`` is
-    [records, samples] integer; ``zeroed`` counts the changed entries per record and
-    ``unmatched_low`` the entries left nonzero below one stored code step (few, and on carriers).
-    """
-    corrected = np.array(dosage_milli)
-    if corrected.dtype.kind not in "iu" or corrected.ndim != 2:
-        raise ValueError("value_matched_background needs integer dosage thousandths [records, samples].")
-    background = background_milli(kept_paths, carrying_paths)
-    if background.shape[0] != corrected.shape[0]:
-        raise ValueError("value_matched_background needs one kept-path and one carrying-path count per record.")
-    counts = np.array([_remove_background(row, *values) for row, values in zip(corrected, background)], dtype=np.int64).reshape(-1, 2)
-    return BackgroundCorrection(dosage_milli=corrected, zeroed=counts[:, 0], unmatched_low=counts[:, 1])
-
-
 def background_milli(kept_paths: NDArray, carrying_paths: NDArray) -> I64Array:
-    """Each record's backgrounds q and 2q in thousandths [records, 2] (``value_matched_background``)."""
+    """Each record's backgrounds q and 2q in thousandths [records, 2], rounded half up as the dosages are to 3 decimals.
+
+    With K = ``kept_paths`` = min(10, N_PATHS_TOTAL) and m = ``carrying_paths`` = the record's paths among the bubble's first K path
+    records, a haplotype on the floor carries q = m w / (1 + K w), w = eps / (1 - eps) for eps = IMPUTATION_ERROR_RATE, which is pop's
+    odds normalization of GLIMPSE2's floor posterior. This covers a single-path record (1 and 2 milli), a PL-bearing record (per-sample
+    floors 0 and 2 eps) and a record none of whose paths was kept (m = 0, nothing changes)."""
     kept = np.asarray(kept_paths, dtype=np.float64)
     carrying = np.asarray(carrying_paths, dtype=np.float64)
     if np.any(carrying > kept) or np.any(kept > MAXIMUM_KEPT_PATHS) or np.any(carrying < 0):
@@ -376,7 +350,7 @@ class PlainExpectedSites(ExpectedSites):
     A plain record names itself by ``plain_record_identifier``, and its site line holds every field of
     ``plain_record_site``, so a batch file's md5 over them covers all the store reads from the site list. Each record
     is its own single path (K = 1), and no path of it carries an imputation floor (m = 0): a plain tool's DS is its
-    posterior, with no popped background to remove, so ``value_matched_background`` changes nothing (q = 0).
+    posterior, with no popped background to remove, so ``_remove_background`` changes nothing (q = 0).
     """
 
     @classmethod
@@ -738,9 +712,8 @@ def no_call_fill(group_sums: I64Array, group_counts: I64Array) -> NDArray:
     """Each record's fill for a no-call [records, groups], in thousandths rounded half up.
 
     ``group_sums``/``group_counts`` total the measured dosages of every batch of every half of the
-    chromosome. The fill is the ancestry group's measured mean, the best linear predictor of a
-    genotype with no measurement, or the record's pooled mean where the group has none. A record
-    measured in no sample fails.
+    chromosome. The fill is the ancestry group's mean as ``drawn_means`` gives it, a person's variance
+    being a genotype's at the pooled allele frequency. A record measured in no sample fails.
     """
     sums = np.asarray(group_sums, dtype=np.int64)
     counts = np.asarray(group_counts, dtype=np.int64)
@@ -748,8 +721,7 @@ def no_call_fill(group_sums: I64Array, group_counts: I64Array) -> NDArray:
     if np.any(measured == 0):
         raise ValueError(f"record {int(np.argmin(measured))}: no sample has a measurement.")
     pooled = sums.sum(axis=1) / measured
-    means = np.where(counts > 0, sums / np.maximum(counts, 1), pooled[:, None])
-    return np.floor(means + 0.5).astype(np.uint16)
+    return np.floor(drawn_means(sums, counts, pooled * (MAXIMUM_DOSAGE_MILLI - pooled) / 2) + 0.5).astype(np.uint16)
 
 
 def _half_code_blocks(
