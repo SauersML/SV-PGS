@@ -287,58 +287,6 @@ def _layout_of(metadata: Mapping[str, Any]) -> CodeArrayLayout:
     )
 
 
-def shard_rows_for(record_counts: Sequence[int], *, inner_rows: int, parallel_writers: int, arrays_per_count: int) -> int:
-    """Rows per shard (a multiple of ``inner_rows``) for arrays of ``record_counts`` rows.
-
-    Nothing a read costs depends on the shard size: a range decodes by inner chunk and costs the
-    same across a shard boundary, except that a zero-copy view of
-    the page cache must lie inside one shard. A writer fills a shard sequentially and encodes its
-    inner chunks on the worker pool, so shards add parallelism only where whole shards are written
-    in parallel (the synthetic store's generator). Every shard costs the reader one descriptor
-    and one mapping. So the fewest shards serve best, within two bounds: at least
-    ``parallel_writers`` shards over ``record_counts`` (one writer per shard), and descriptors for
-    ``arrays_per_count`` arrays of each count within this process's hard limit. It is the largest
-    multiple of ``inner_rows`` that gives ``parallel_writers`` shards, raised if the limit needs it.
-    """
-    counts = [int(count) for count in record_counts]
-    if not counts or min(counts) < 0 or inner_rows < 1 or parallel_writers < 1 or arrays_per_count < 1:
-        raise ValueError("shard_rows_for needs record counts, positive inner rows, writers and arrays per count.")
-
-    def shards(rows: int) -> int:
-        return sum(max(1, -(-count // rows)) for count in counts)
-
-    def largest_chunks(enough: Any) -> int:
-        """The largest chunk count m in [1, whole] with enough(m * inner_rows); shards() only grows as m shrinks."""
-        low, high = 1, whole_chunks
-        while low < high:
-            middle = (low + high + 1) // 2
-            low, high = (middle, high) if enough(middle * inner_rows) else (low, middle - 1)
-        return low
-
-    def smallest_chunks(fits: Any) -> int:
-        """The smallest chunk count m in [1, whole] with fits(m * inner_rows)."""
-        low, high = 1, whole_chunks
-        while low < high:
-            middle = (low + high) // 2
-            low, high = (low, middle) if fits(middle * inner_rows) else (middle + 1, high)
-        return low
-
-    whole_chunks = max(1, -(-max(counts) // inner_rows))
-    rows = largest_chunks(lambda rows: shards(rows) >= parallel_writers) * inner_rows
-    _, hard_limit = resource.getrlimit(resource.RLIMIT_NOFILE)
-    if hard_limit != resource.RLIM_INFINITY:
-        # the store's reader holds a descriptor and a mapping per shard beside what is open now
-        open_now = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else 0
-
-        def fits(rows: int) -> bool:
-            return 2 * arrays_per_count * shards(rows) + open_now <= hard_limit
-
-        if not fits(whole_chunks * inner_rows):
-            raise RuntimeError(f"{arrays_per_count * len(counts)} arrays need more descriptors than the hard limit {hard_limit} allows.")
-        rows = max(rows, smallest_chunks(fits) * inner_rows)
-    return rows
-
-
 def create_code_array(
     directory: Path,
     row_count: int,
@@ -350,10 +298,11 @@ def create_code_array(
 ) -> CodeArrayLayout:
     """Write the Zarr v3 metadata of an empty code array and return its layout.
 
-    ``shard_rows`` defaults to ``shard_rows_for`` with one writer: the whole array is one shard.
+    By default the whole array is one shard: a read costs the same at any shard size, and every shard costs the reader
+    a descriptor and a mapping.
     """
     if shard_rows is None:
-        shard_rows = shard_rows_for([row_count], inner_rows=inner_rows, parallel_writers=1, arrays_per_count=1)
+        shard_rows = -(-row_count // inner_rows) * inner_rows
     layout = CodeArrayLayout(
         row_count=row_count, sample_count=sample_count, shard_rows=shard_rows, inner_rows=inner_rows, codec=codec
     )
