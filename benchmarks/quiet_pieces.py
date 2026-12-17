@@ -131,7 +131,7 @@ def watch(route: str | None, cap: int | None, every: int, orders: int | None) ->
             mixture = search(main, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, *given, **named)
         finally:
             now["stage"] = "closing"
-        kept.update(average=mixture.mean[:, 0].copy(), modes=int(mixture.counts[0]), components=[part[:, 0].copy() for part in mixture.component_means], shares=mixture.weights[:, 0].copy())
+        kept.update(average=mixture.mean[:, 0].copy(), modes=int(mixture.counts[0]), shares=mixture.weights[:, 0].copy())
         return mixture
 
     full_data_fit._mode_mixture = searched
