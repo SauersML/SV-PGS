@@ -729,9 +729,7 @@ class PieceSweeps:
     def begin(self, noise: np.ndarray) -> None:
         """One sweep of each model at its ``noise`` begins: ``step`` with every block in order, then ``end``. It begins from the residuals as ``end`` gives them,
         so a model that goes on elsewhere (``part``) goes on to the bit."""
-        self._noise, self._ahead, self._next = np.array(noise, dtype=np.float64), iter(self._pieces.of_block), 0
-        self._carried = np.ascontiguousarray((self._models.masks * self._models.residuals).T)
-        self._sums = column_sums(self._carried)
+        self._open(noise)
         state = self._models
         for model, held in enumerate(state.held):
             if np.isnan(held[_VARIANCE]).all():
@@ -740,6 +738,19 @@ class PieceSweeps:
                     _begin_laws, np.zeros(1, dtype=np.int64), state.classes[model][None], state.squares[model][None], state.log_scale[model][None],
                     state.log_density[own], state.grid[own], state.node_counts[own], self._noise[own], held[None],
                 )
+
+    def _open(self, noise: np.ndarray) -> None:
+        """Before the first block: each model's weighted residuals beside each other."""
+        self._noise, self._ahead, self._next = np.array(noise, dtype=np.float64), iter(self._pieces.of_block), 0
+        self._carried = np.ascontiguousarray((self._models.masks * self._models.residuals).T)
+        self._sums = column_sums(self._carried)
+
+    def _close(self) -> None:
+        """After the last block: the residuals as the blocks have left them."""
+        if next(self._ahead, None) is not None:
+            raise ValueError("a sweep ends before its last block")
+        masks = self._models.masks
+        np.divide(self._carried.T, masks, out=self._models.residuals, where=masks > 0.0)
 
     def step(self, start: int, tile: Any) -> None:
         """The next block, whose first column is ``start``."""
@@ -756,13 +767,10 @@ class PieceSweeps:
 
     def end(self) -> tuple[np.ndarray, np.ndarray]:
         """After the last block: (the residuals [M, n], the totals [M, ``PIECE_COLUMNS``] of the ELBO's pieces)."""
-        if next(self._ahead, None) is not None:
-            raise ValueError("a sweep ends before its last block")
+        self._close()
         totals = np.empty((self.model_count, PIECE_COLUMNS))
         for model, (held, squares) in enumerate(zip(self._models.held, self._models.squares)):
             totals[model] = held[_KL].sum(), (squares * held[_VARIANCE]).sum(), held[_SIZE].sum()
-        masks = self._models.masks
-        np.divide(self._carried.T, masks, out=self._models.residuals, where=masks > 0.0)
         return self.residuals(), totals
 
     def onward(self, model: int, tolerance: float) -> float:
