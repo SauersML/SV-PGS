@@ -13,8 +13,8 @@ of its own that can be killed, so a crash, a hang and a dead process are results
   ``CLEARLY`` and by more than a fifth.
 - ``left_out``: what a fit can know about itself without the truth, for quantitative traits. Half the training people times the log
   of ridge's generalized cross-validation over the fit's, n |y - f|^2 / (n - tr df/dy)^2: positive where the fit predicts a person
-  it hasn't seen better than ridge does. A fit's f has df/dy = X R^-1 X' / s with R = diag(1 / v - omega) + X'X / s, v the
-  posterior variances (``full_data_fit``), and what its modes' weights add (``divergence``).
+  it hasn't seen better than ridge does. A fit's f has df/dy = X V X' / s, V the posterior
+  covariance of its effects and s the noise, from its draws (``divergence``).
 - ``sweeps``: the passes over the records in the fit's solves; ``plans``: how often the search planned its prior; ``most_values``,
   ``most_passes``, ``most_lines``: the most evaluations of the evidence, of the objective and of its line integrals that one plan
   took. They say where a loop needs a bound.
@@ -225,30 +225,13 @@ def cross_validation(residual: np.ndarray, divergence: float) -> float:
 
 
 def divergence(scoring, noise: float, codes: np.ndarray, basis: np.ndarray) -> float:
-    """tr df/dy of a quantitative fit on its training people, whose ``codes`` [people, records] these are: each mode's own, record by
-    record at its weight there, and at every place the modes' variance about their mean over the noise."""
+    """tr df/dy of a quantitative fit on its training people, whose ``codes`` [people, records] these are: given the prior and the noise it is the posterior variance of their
+    scores over the noise."""
     law = scoring.posterior_draws
     columns = codes / scoring.signed_scales
     columns -= basis @ (basis.T @ columns)
-    prior = np.exp(-law.log_variance_grid[None, :] - law.log_scale[:, None])
-    own = law.weights[:, law.place]
-    total, means = float(basis.shape[1]), []
-    for shift, omega, weight in zip(law.shift, law.omega, own):
-        spread = 1.0 / (omega[:, None] + prior)
-        chance = law.log_density[law.class_index] + 0.5 * np.log(spread * prior) + 0.5 * shift[:, None] ** 2 * spread
-        chance = np.exp(chance - chance.max(axis=1, keepdims=True))
-        chance /= chance.sum(axis=1, keepdims=True)
-        mean = shift * np.sum(chance * spread, axis=1)
-        variance = np.sum(chance * (spread + (shift[:, None] * spread) ** 2), axis=1) - mean**2
-        gained = variance / (1.0 - omega * variance) / noise
-        system = np.eye(codes.shape[0]) + (columns * gained) @ columns.T
-        total += float(weight * gained @ np.sum(columns * np.linalg.solve(system, columns), axis=0))
-        means.append(mean)
-    about = np.array(means) - np.sum(own * means, axis=0)
-    for place, weights in enumerate(law.weights.T):
-        here = law.place == place
-        total += float(weights @ np.sum((about[:, here] @ columns[:, here].T) ** 2, axis=1)) / noise
-    return total
+    members, draws = law.shape
+    return float(basis.shape[1] + np.square(columns @ (law.tile(0, members) - law.means(0, members)[:, None])).sum() / draws / noise)
 
 
 def ridge(data: Data, index: int) -> tuple[np.ndarray, float]:
@@ -302,7 +285,7 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
         training, scoring = np.flatnonzero(data.training[:, index]), own.scoring[0]
         people = np.concatenate([training, scored])
         genetic, linear = _scores([own], store, people, data.covariates[people], budget, None)
-        row |= {"r2": squared_correlation(genetic.means[training.size:, 0], data.genetic[scored, index]), "modes": scoring.posterior_draws.weights.shape[0]}
+        row |= {"r2": squared_correlation(genetic.means[training.size:, 0], data.genetic[scored, index]), "modes": int(own.certificate["mixture_components"][0])}
         if data.kinds[index] == "quantitative" and np.isfinite(ridge_error) and not failed:
             codes = np.asarray(store.read_codes(0, store.n_variants), dtype=np.float64)[scoring.store_rows][:, training].T
             spent = divergence(scoring, float(own.noise_variance[0]), codes, free(training.size, data.covariates[training]))

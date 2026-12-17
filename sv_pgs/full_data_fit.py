@@ -2375,12 +2375,12 @@ def fit_empirical_bayes(
     def search(models: Sequence[int]) -> FullDataFit:
         started, read = time.perf_counter(), gaussian.count.passes
         posteriors: list[Posterior | None] = [None] * gaussian.model_count
-        for model in models:
-            if not binary[model]:
-                posteriors[model] = once("posterior", lambda: sample_posterior(fixed_points, model, hyperparameters[model], draw_count, seed), keeps=True)
+        averaged, measured, without = [model for model in models if binary[model]], [model for model in models if not binary[model]], []
+        for model in measured:
+            draws = _filed((prior.variant_count, draw_count), np.float32, folder)
+            posteriors[model] = once("posterior", lambda: sample_posterior(fixed_points, model, hyperparameters[model], draws, seed), keeps=True)
         sampled, before, read = time.perf_counter(), read, gaussian.count.passes
-        timing("posterior_chains", sampled - started, models=len(models), reads=read - before, reads_before=before)
-        averaged, without = [model for model in models if binary[model]], []
+        timing("posterior_chains", sampled - started, models=len(measured), reads=read - before, reads_before=before)
         mixture = _mode_mixture(
             fixed_points, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
             orders=MODE_ORDERS if mode_orders is None else mode_orders, models=averaged, beside=orders_beside, folder=folder,
@@ -3056,7 +3056,7 @@ def scoring_models(
     and the law of its K posterior draws, and the covariate coefficients. Tied members are equal on the training samples
     only, so each keeps its effect.
 
-    The draws are a law (``draw_laws.ProductMixtureDraws``: the mixture's components, weights and
+    A measured trait's draws are the states its chains left (``draw_laws.SampledDraws``). A yes/no trait's are a law (``draw_laws.ProductMixtureDraws``: the mixture's components, weights and
     lattice, O(components x members), each draw's component drawn from the weights), drawn a tile of rows at a time
     when scored or exported; nothing of the size members x draws is formed here. The covariate coefficients'
     conditional means per draw take one read of the store: a quantitative model's alpha - (C'WC)^+ C'W X (b_k - m), W its training mask and m its means; a
@@ -3079,11 +3079,15 @@ def scoring_models(
     for model, trait_type in enumerate(trait_types):
         model_alpha = alpha[:, model]
         shift_value = genetic_variance = 0.0
-        shift, omega = fit.member_components[model]
-        law = SampledDraws(effects=posterior.draws if whole else posterior.draws[records], key=seed_key(seed)) if (posterior := fit.posteriors[model]) is not None else ProductMixtureDraws(
-            class_index=class_index, **_law_priors(prior, fit.hyperparameters[model].coefficients, fit.component_priors[model], records, folder),
-            log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64), shift=at_records(shift), omega=at_records(omega),
-            weights=fit.component_weights[model], place=at_records(fit.member_places[model]), key=seed_key(seed), draw_count=draw_count,
+        (shift, omega), posterior = fit.member_components[model], fit.posteriors[model]
+        learned = {
+            "class_index": class_index, **_law_priors(prior, fit.hyperparameters[model].coefficients, fit.component_priors[model], records, folder),
+            "log_variance_grid": np.asarray(prior.log_variance_grid, dtype=np.float64), "key": seed_key(seed),
+        }
+        law: DrawLaw = ProductMixtureDraws(
+            **learned, shift=at_records(shift), omega=at_records(omega), weights=fit.component_weights[model], place=at_records(fit.member_places[model]), draw_count=draw_count,
+        ) if posterior is None else SampledDraws(
+            **learned, effects=posterior.draws if whole else posterior.draws[records], mean=posterior.mean[records], variance=posterior.variance[records], positive=posterior.positive[records],
         )
         binary = fit.binary_components[model]
         if binary is not None:

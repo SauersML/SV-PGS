@@ -162,11 +162,18 @@ def test_a_law_over_several_priors_takes_one_for_all_members_of_a_draw():
 
 def test_sampled_draws_keep_their_numbers_and_their_weights():
     effects = np.random.default_rng(3).standard_normal((7, 5)).astype(np.float32)
-    law = SampledDraws(effects=effects, key=(3, 4))
+    mean = effects.mean(axis=1, dtype=np.float64)
+    law = SampledDraws(
+        effects=effects, mean=mean, variance=effects.var(axis=1, dtype=np.float64), positive=np.mean(effects > 0.0, axis=1), class_index=np.arange(7) % 2, log_scale=np.arange(7.0),
+        log_density=np.log([[0.5, 0.5], [0.1, 0.9]]), log_variance_grid=np.array([-2.0, 0.0]), key=(3, 4),
+    )
+    np.testing.assert_allclose(law.marginal_summary(2, 5, np.full(3, 0.4))[0], np.mean(np.square(effects[2:5].astype(np.float64) - 0.4), axis=1), rtol=1e-6)
     part = law.subset(np.array([1, 4, 6]))
+    np.testing.assert_array_equal(part.over_priors(lambda scales, density: scales + density[part.class_index, 1]), np.array([1.0, 4.0, 6.0]) + np.log([0.9, 0.5, 0.5]))
     np.testing.assert_array_equal(part.tile(0, 3), effects[[1, 4, 6]].astype(np.float64))
     np.testing.assert_array_equal(part.random_weights(0, 3), law.random_weights(0, 7)[[1, 4, 6]])
     again = law_from_arrays(part.arrays())
     np.testing.assert_array_equal(again.tile(1, 3), part.tile(1, 3))
+    np.testing.assert_array_equal(again.means(0, 3), mean[[1, 4, 6]])
     np.testing.assert_array_equal(again.random_weights(0, 3), part.random_weights(0, 3))
     assert law.shape == (7, 5) and tile_rows(law, 5 * 8 * 5) == 5

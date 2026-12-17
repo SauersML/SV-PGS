@@ -70,7 +70,7 @@ from sv_pgs.dosage_store import (
     VariantTable,
     write_dosage_store,
 )
-from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.draw_laws import DrawLaw
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.prior_search import HyperStep, OuterFit
@@ -652,7 +652,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
             "prior_variance": None if prior is None else law_variance(law),
             "prior": None if prior is None else {
                 # With "component_prior", the scale and density hold several priors, one per component of weight "component_weights" each.
-                **({} if law.prior is None else {"component_prior": law.prior, "component_weights": component_shares(law)}),
+                **({} if getattr(law, "prior", None) is None else {"component_prior": law.prior, "component_weights": component_shares(law)}),
                 "class_index": law.class_index, "log_scale": law.log_scale, "log_density": law.log_density, "nodes": law.log_variance_grid,
                 "rows": np.asarray(scoring.store_rows), "deviation": np.abs(np.asarray(scoring.signed_scales)) / CODES_PER_DOSAGE, "noise": float(fitted.noise_variance[index]),
             },
@@ -817,7 +817,7 @@ def class_genetic_values(cohort: Cohort, truth: dict) -> np.ndarray:
     return parts
 
 
-def law_variance(law: ProductMixtureDraws) -> np.ndarray:
+def law_variance(law: DrawLaw) -> np.ndarray:
     """The learned prior's variance of each record's effect on its standardized genotype, from the law a fit saves: beta_j ~ sum_k
     pi_ck N(0, u_j e^t_k) has u_j sum_k pi_ck e^t_k. Weight on variances the data hardly limit counts in full, so its sum can be far
     above the genetic variance in a fit that predicts well. Averaged over the priors of the law's components."""

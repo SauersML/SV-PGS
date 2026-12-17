@@ -27,6 +27,11 @@ _HALVES = 2
 """The chains add up in two halves: how far these lie apart is the average's error."""
 
 
+def sampling_bytes(members: int, samples: int, nodes: int) -> int:
+    """The host's bytes that a model's sampling holds beside its fixed point: the chains, their halves' sums and one of their signs. The draws lie in a file."""
+    return CHAINS * chain_bytes(members, samples, nodes) + np.dtype(np.float64).itemsize * (_HALVES * len(SUMS) + 1) * members
+
+
 def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, seed: int, kind: type[PieceChains] = PieceChains) -> PieceChains:
     """``chains`` chains of ``part``'s only model on ``main``'s genotypes, with their sums in ``groups`` groups, one after the other."""
     sets = np.arange(chains) * groups // chains
@@ -47,28 +52,30 @@ def one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> Block
 
 @dataclass(frozen=True)
 class Posterior:
-    """A model's posterior: its effects' ``mean`` [members], ``draws`` of all of them together [members, K] and the average ``noise`` variance."""
+    """A model's posterior: its effects' ``mean``, ``variance`` and how often each was ``positive`` [members], ``draws`` of all of them together [members, K], and the average ``noise`` variance."""
 
     mean: F64Array
+    variance: F64Array
+    positive: F64Array
     draws: F32Array
     noise: float
 
 
-def sample_posterior(main: Any, model: int, hyperparameters: Any, draw_count: int, seed: int) -> Posterior:
-    """The posterior of ``model`` at ``hyperparameters``, from its fixed point in ``main``."""
-    part, members, broker = main._part({model: hyperparameters}), main.pieces.members, current_broker()
-    nbytes = CHAINS * chain_bytes(members.size, main.sample_count, part.grid.shape[-1]) + np.dtype(np.float64).itemsize * _HALVES * len(SUMS) * members.size
+def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Array, seed: int) -> Posterior:
+    """The posterior of ``model`` at ``hyperparameters``, from its fixed point in ``main``. ``draws`` [members, K] takes its draws."""
+    part, broker = main._part({model: hyperparameters}), current_broker()
+    nbytes = sampling_bytes(draws.shape[0], main.sample_count, part.grid.shape[-1])
     with broker.reserve(HOST, nbytes, "a posterior's chains") if broker is not None else nullcontext():
-        return _sampled(main, model, part, draw_count, seed)
+        return _sampled(main, model, part, draws, seed)
 
 
-def _sampled(main: Any, model: int, part: Part, draw_count: int, seed: int) -> Posterior:
+def _sampled(main: Any, model: int, part: Part, draws: F32Array, seed: int) -> Posterior:
     source, members, moving = main.gaussian.source, main.pieces.members, chains_from(main, part, CHAINS, _HALVES, PASSES, seed)
     random, noise, degrees = np.random.default_rng([seed, model]), np.full(CHAINS, float(main.noise[model])), float(main.residual_dimension[model])
+    draw_count, noises, above = draws.shape[1], [], np.zeros(members.size, dtype=np.int64)
     states = -(-draw_count // CHAINS)
     # The states kept lie evenly over the reads that count, the last one among them.
     keeping = {BURN + READS * (number + 1) // states - 1: number for number in range(states)}
-    draws, noises = np.empty((members.size, draw_count), dtype=np.float32), []
     for read in range(BURN + READS):
         if read == BURN:
             moving.restart()
@@ -76,15 +83,18 @@ def _sampled(main: Any, model: int, part: Part, draw_count: int, seed: int) -> P
         noise = np.square(residuals).sum(axis=1) / random.chisquare(degrees, size=CHAINS)
         if read >= BURN:
             noises.append(noise)
+            above += np.count_nonzero(moving.effect > 0.0, axis=0)
         if (number := keeping.get(read)) is not None:
             first = number * CHAINS
             draws[members, first : first + CHAINS] = moving.effect[: draw_count - first].T
     halves = moving.sums[:, SUMS.index("mean")] / moving.visits[:, None]
-    mean, apart = np.empty(members.size), np.empty((members.size, 1))
+    square, variance = (moving.sums[:, SUMS.index(name)].sum(axis=0) / moving.visits.sum() for name in ("square of the mean", "variance"))
+    mean, apart, spread, positive = np.empty(members.size), np.empty((members.size, 1)), np.empty(members.size), np.empty(members.size)
     mean[members], apart[members, 0] = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
+    spread[members], positive[members] = variance + np.maximum(square - np.square(halves.mean(axis=0)), 0.0), above / (READS * CHAINS)
     wrong, whole = (float(np.sum(np.square(main._image(values, model)))) for values in (apart, mean[:, None]))
     log(
         f"posterior: model {model}: {CHAINS} chains, {BURN} + {READS} reads of {PASSES} passes; noise {np.mean(noises):.6g} from {float(main.noise[model]):.6g} at the fixed point; "
         f"the chains' error is {wrong / whole if whole else 0.0:.3g} of the score's variance"
     )
-    return Posterior(mean=mean, draws=draws, noise=float(np.mean(noises)))
+    return Posterior(mean=mean, variance=spread, positive=positive, draws=draws, noise=float(np.mean(noises)))
