@@ -154,7 +154,7 @@ def fold_effects(train: StoreView, tuning: np.ndarray, wanted: Sequence[str], co
 
     tuned = set(wanted) - {"ldpred2"}
     everybody = methods.Marginal(codes, train.covariates, train.phenotype)
-    others = methods.Marginal(lambda rows: read["codes"][:, ~tuning], train.covariates[~tuning], train.phenotype[~tuning]) if tuned else None
+    others = methods.Marginal(lambda rows: np.compress(~tuning, read["codes"], axis=1), train.covariates[~tuning], train.phenotype[~tuning]) if tuned else None
     part_effects, part_errors = np.empty((2, train.records.size))
 
     def marginal(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
