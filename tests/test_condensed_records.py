@@ -138,6 +138,27 @@ def test_the_lines_over_condensed_records_are_the_passes_over_every_record(monke
                 assert abs(value - (direct.value - penalty)) <= 1e-12 * (direct.magnitude + abs(penalty)) + direct.rounding
 
 
+def test_the_means_moves_over_condensed_records_are_the_sums_over_every_record():
+    prior, cavity, hyperparameters = _plain_problem()
+    x, mapping, generator = hyperparameters.coefficients, prior.coefficient_map, np.random.default_rng(65)
+    center = mapping @ x
+    start = engine._start_at(prior, center, cavity, _WORKING_BYTES)
+    derivatives = engine._variant_derivatives(prior, x, cavity, _WORKING_BYTES)
+    first_order, every = np.empty((prior.variant_count, center.shape[0])), np.eye(center.shape[0])
+    for rows, means, _variances in derivatives.moves(prior, every, _WORKING_BYTES, every):
+        first_order[rows] = means
+    metric = (first_order / derivatives.variance[:, None]).T @ first_order
+    np.testing.assert_allclose(start.metric, metric, rtol=1e-6, atol=1e-6 * np.max(np.abs(metric)))
+    for length in (0.01, 1.0, 100.0):
+        place = x + length * generator.standard_normal(x.shape[0])
+        moments = engine.tilted_moments(prior, engine.MixtureHyperparameters(place, hyperparameters.log_smoothing), cavity, _WORKING_BYTES)
+        moves, away = moments.mean - derivatives.mean, mapping @ place - center
+        sums = engine._move_sums(prior, place, away, cavity, _WORKING_BYTES, start)[0]
+        first = first_order @ away
+        wanted = [np.sum(moves**2 / derivatives.variance), np.sum(moves**2 / moments.variance), np.sum(moves * first / derivatives.variance), np.sum(cavity.precision * moves**2)]
+        np.testing.assert_allclose(sums, wanted, rtol=1e-6)
+
+
 def test_a_hyper_step_of_many_records_is_certified():
     prior, cavity, hyperparameters = _plain_problem(5000)
     assert engine._condensed(prior, hyperparameters.coefficients, cavity)[2].shape[0] < prior.variant_count
