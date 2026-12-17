@@ -20,10 +20,10 @@ import numba
 import numpy as np
 
 from sv_pgs.compiled import compiled
-from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes
+from sv_pgs.shared_covariates import Adjusted
 
 SUMS = ("mean", "square of the mean", "variance", "shift")
 """What the sums of a set are over its chains' passes over a member: of the conditional law's mean, its square, the variance and the shift h."""
@@ -356,9 +356,9 @@ def _beside(table: np.ndarray, load: np.ndarray, left: np.ndarray) -> np.ndarray
 
 
 def _loads(genotypes: _Genotypes, directions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """How much of each member's standard deviation goes along each of the covariates' ``directions`` [n, k], orthonormal but for their means, which are off; and the share of
+    """How much of each member's standard deviation goes along each of the covariates' ``directions`` [n, k] over everybody (``Adjusted.directions``); and the share of
     its variance that they leave. Two members' correlation beside the covariates is what the table has, less the product of their loads, over the roots of those shares. Like
-    the table this is of all people alike, and so the same for every trait with these covariates."""
+    the table this is of all people alike, and so the same for every trait with these covariates, also for one that only people of one ancestry have."""
     codes, everybody = genotypes.codes, np.ones((directions.shape[0], 1))
     spread = (codes.back_squared(everybody) - np.square(codes.back(everybody)) / everybody.size)[:, 0]
     varies = spread > everybody.size * np.finfo(np.float64).eps
@@ -390,18 +390,20 @@ class PieceChains(PieceSweeps):
     """The models of ``parts`` as chains, each from the means its ``Part`` holds: ``begin``, ``step`` and ``end`` as for sweeps, at ``end`` the residuals alone.
 
     ``names`` [chains, 2]: each one's trait and its number among the trait's chains. With the ``seed`` they alone decide its random numbers, so a trait's chains are the same to
-    the bit whatever stands beside them. All that is told of members is in the fit's own order, whichever pieces they are in. ``sets``: the set of sums that each adds to. At a visit a chain goes ``before`` times through a piece's members and then ``passes`` times
+    the bit whatever stands beside them. ``adjusted``: each trait's covariates, the traits in rising order. All that is told of members is in the fit's own order, whichever pieces they are in. ``sets``: the set of sums that each adds to. At a visit a chain goes ``before`` times through a piece's members and then ``passes`` times
     more, which count. ``laws`` [trait]: at first the ``Part``'s, with an entry for the slope in each of ``numbers`` once a law has rates; they may be others at every read."""
 
     def __init__(
-        self, source: Any, group: np.ndarray, sign: np.ndarray, covariates: np.ndarray, parts: Sequence[Part], *, names: np.ndarray, sets: Sequence[int], passes: int, seed: int,
+        self, source: Any, group: np.ndarray, sign: np.ndarray, adjusted: Sequence[Adjusted], parts: Sequence[Part], *, names: np.ndarray, sets: Sequence[int], passes: int, seed: int,
         before: int = 0, numbers: int = 0,
     ) -> None:
-        super().__init__(source, group, sign, covariates, parts)
+        super().__init__(source, group, sign, adjusted[0].values, parts)
         self._names, self._sets = np.asarray(names, dtype=np.int64), np.asarray(sets, dtype=np.int64)
         if self._names.shape != (self.model_count, 2) or self._sets.shape != (self.model_count,) or np.unique(self._names, axis=0).shape[0] != self.model_count:
             raise ValueError(f"{self.model_count} chains need a name of their own and a set of sums each")
         state, (traits, self._first, self._owner) = self._models, np.unique(self._names[:, 0], return_index=True, return_inverse=True)
+        if len(adjusted) != traits.size:
+            raise ValueError(f"{traits.size} traits need their covariates each, not {len(adjusted)}")
         place = np.argsort(self._pieces.members)  # of each member among the pieces', the order of a ``Part``
         self.laws = {
             int(trait): Law(state.log_density[one, :, : state.node_counts[one]], state.grid[one, :, : state.node_counts[one]], state.log_scale[one][place])
@@ -414,14 +416,13 @@ class PieceChains(PieceSweeps):
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
         self._links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
         self._weights, self._image = self._weights.astype(np.float32), self._image.astype(np.float32)
-        columns = [tuple(state.columns[one].tolist()) for one in self._first]
-        sets = sorted(set(columns))
-        self._covered, self._directions = np.array([sets.index(own) for own in columns], dtype=np.int64), []
-        for own in sets:
-            directions = self._covariates[:, own] @ covariate_whitener(np, self._covariates[:, own])
-            self._directions.append(directions - directions.mean(axis=0))
-        shape = len(sets), self.effect.shape[1]
-        lanes, broker = -(-max(map(len, sets)) // _LANES) * _LANES, current_broker()
+        # The same covariates are one array there (``shared_covariates``), whoever has the trait.
+        everybody = [id(own.everybody) for own in adjusted]
+        different = list(dict.fromkeys(everybody))
+        self._covered = np.array([different.index(own) for own in everybody], dtype=np.int64)
+        self._directions = [adjusted[everybody.index(own)].directions for own in different]
+        shape = len(different), self.effect.shape[1]
+        lanes, broker = -(-max(own.shape[1] for own in self._directions) // _LANES) * _LANES, current_broker()
         if broker is not None:
             broker.reserve(HOST, shape[0] * shape[1] * (np.dtype(np.float32).itemsize * lanes + np.dtype(np.float64).itemsize), "what covariates explain of each record").release_with(self)
         self._load, self._left = np.zeros((*shape, lanes), dtype=np.float32), np.empty(shape)
