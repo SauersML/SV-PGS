@@ -217,7 +217,7 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
 def test_each_draws_covariates_are_those_of_its_effects_in_its_own_modes_metric(tmp_path: Path) -> None:
     """The covariates' mean given a draw's effects b, (C'WC)^-1 C'W (z - X b) in the metric W of the mode b came from, against dense algebra, copies
     of a variant and negated ones among the records; and at a mode's own means, its ``alpha``."""
-    _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 9, tied=True)
+    _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 8, tied=True)
     assert statistics.tie_map.kept_indices.shape[0] < statistics.active_rows.shape[0]
 
     def fitted(component, effects: np.ndarray) -> np.ndarray:
@@ -230,6 +230,7 @@ def test_each_draws_covariates_are_those_of_its_effects_in_its_own_modes_metric(
     assert [label for label, _columns in gaussian.count.records[reads:]] == ["draws"]
     law = model.posterior_draws
     effects = law.tile(0, statistics.active_rows.shape[0])
+    assert np.unique(law.components_of_draws()).shape[0] > 1
     for draw, index in enumerate(law.components_of_draws()):
         np.testing.assert_allclose(model.covariate_draws[:, draw], fitted(fit.binary_components[index][0], effects[:, draw]), rtol=1e-9)
 
