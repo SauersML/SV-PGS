@@ -824,7 +824,7 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
     calls = []
 
     class Oracle:
-        model_count = 2
+        model_count, windows = 2, None
 
         def __init__(self, *arguments, order_seed=None, **keywords):
             self.order_seed = order_seed
@@ -883,7 +883,7 @@ def test_a_search_solves_every_start_before_its_orders() -> None:
     draws = 2
 
     class Oracle:
-        model_count = 2
+        model_count, windows = 2, None
 
         def __init__(self, *arguments, order_seed=None, start_mean=None, **keywords):
             self.order_seed = order_seed

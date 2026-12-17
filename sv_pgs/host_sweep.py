@@ -15,7 +15,7 @@ import numpy as np
 
 from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import PANEL
-from sv_pgs.host_kernels import _CALL, _FOUR, _LINE, HostCodes, _add4, _block_side, _launch_blas, launch
+from sv_pgs.host_kernels import _FOUR, _LINE, HostCodes, _add4, _block_side, _call_columns, _launch_blas, launch
 from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST
 from sv_pgs.packed_codes import room, stretch
@@ -125,11 +125,11 @@ def _few_models(codes, place, moving, coming, scaled, centre, covariate_steps, c
 
 
 @compiled(nogil=True)
-def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, covariates, low, high, masks, residuals, partials, totals):
-    """The same as matrix products of ``_CALL`` models each, models of zeros among the last, for which the codes are converted once for all models."""
+def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, covariates, low, high, masks, residuals, partials, totals, call):
+    """The same as matrix products of ``call`` models each, models of zeros among the last, for which the codes are converted once for all models."""
     models, width, own = residuals.shape[0], high - low, covariates.shape[0]
-    calls = range(0, models, _CALL)
-    filled = len(calls) * _CALL
+    calls = range(0, models, call)
+    filled = len(calls) * call
     held, lines, row = np.empty((max(moving.shape[0] + own, coming.shape[0]), width)), np.zeros((filled, width)), np.empty(room(width), np.int8)
     if moving.shape[0]:
         for member in range(moving.shape[0]):
@@ -140,7 +140,7 @@ def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, 
         steps[:models, : moving.shape[0]] = scaled[:, : moving.shape[0]]
         steps[:models, moving.shape[0] :] = -covariate_steps
         for first in calls:
-            np.dot(steps[first : first + _CALL], held[: steps.shape[1]], lines[first : first + _CALL])
+            np.dot(steps[first : first + call], held[: steps.shape[1]], lines[first : first + call])
         for model in range(models):
             mask, residual, line = masks[model], residuals[model], lines[model]
             for i in range(width):
@@ -151,19 +151,19 @@ def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, 
         for model in range(models):
             totals[model] = _weigh(masks[model], residuals[model], lines[model])
         for first in calls:
-            products = np.dot(lines[first : first + _CALL], held[: coming.shape[0]].T)
-            for model in range(first, min(first + _CALL, models)):
+            products = np.dot(lines[first : first + call], held[: coming.shape[0]].T)
+            for model in range(first, min(first + call, models)):
                 partials[model, : coming.shape[0]] = products[model - first]
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
 def _panel_step(
     codes, place, means, scales, rows, signs, applied, projected, panel_first, size, covariates, masks, residuals, partials, totals, grams, couplings,
-    noise, squares, base, conditional, node_counts, steps, covariate_steps, mean, variance, shift, third, fourth, pieces, direct,
+    noise, squares, base, conditional, node_counts, steps, covariate_steps, mean, variance, shift, third, fourth, pieces, direct, call,
 ):
     """Per model, r -= M (X d - C a) for the steps d of the members ``applied`` and a of the covariates, and then the members
     ``projected`` updated in order (``_update``) from their products with M r; each of the two is (its first position, its width).
-    ``direct``: each model straight from the codes (``_few_models``)."""
+    ``direct``: each model straight from the codes (``_few_models``), or else ``call`` models at a time."""
     models, samples = residuals.shape
     moving, coming = rows[applied[0] : applied[0] + applied[1]], rows[projected[0] : projected[0] + projected[1]]
     scaled, centre = np.zeros((models, PANEL)), np.zeros(models)
@@ -183,7 +183,7 @@ def _panel_step(
         else:
             _many_models(
                 codes, place, moving, coming, scaled, centre, covariate_steps, covariates[:, low:high], low, high, masks[:, low:high], residuals[:, low:high],
-                partials[:, block], totals[:, block],
+                partials[:, block], totals[:, block], call,
             )
     if coming.shape[0]:
         panel, last = panel_first // PANEL, projected[0] + projected[1]
@@ -255,7 +255,7 @@ class CpuPanelKernels:
             _panel_step, codes.codes, codes.place, codes.means, codes.scales, device.rows, device.signs, applied, projected, panel_first, state.threads,
             device.covariates_t, state.masks, residuals, state.partials, state.partial_totals, grams, couplings, state.noise, state.squares, state.base,
             state.conditional, state.node_counts, state.steps, state.covariate_steps, state.mean, state.variance, state.shift, state.third, state.fourth,
-            state.pieces, state.direct,
+            state.pieces, state.direct, _call_columns(state.masks.shape[0]),
         )
 
     def node_moments(self, **_arrays: Any) -> None:
