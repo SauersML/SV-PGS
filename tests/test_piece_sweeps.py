@@ -328,7 +328,13 @@ def test_a_law_is_that_of_its_nodes_one_by_one(omega: float, h: float, log_scale
         terms[:, node] = _node_term(variance[node], log_scale + grid[node], omega, density[node])
     expected = law_moments(h, terms[0], terms[1], np.empty(67))
     piece_sweeps._nodes(omega, log_scale, density, grid, scratch)
-    np.testing.assert_allclose(piece_sweeps._law(h, omega, scratch), expected, rtol=1e-9, atol=1e-13 * np.sqrt(expected[4]))
+    # The moments go by the nodes' distances from the mean, which are no more exact than the mean is.
+    _normalizer, mean, variance, _third, fourth = expected
+    spread = np.sqrt(variance)
+    rounding = 1e-13 + 16.0 * np.finfo(np.float64).eps * abs(mean) / spread
+    sizes = np.array([1.0, spread, variance, spread * np.sqrt(fourth), fourth])
+    error = np.abs(np.subtract(piece_sweeps._law(h, omega, scratch), expected))
+    assert np.all(error <= 1e-9 * np.abs(expected) + rounding * sizes), (error, expected)
 
 
 def test_blocks_out_of_place_are_refused() -> None:
