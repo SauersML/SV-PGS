@@ -44,11 +44,12 @@ def test_the_value_is_within_its_bound_at_every_density_and_scale(tolerance):
     assert table.bound == tolerance * count
     for theta in (np.zeros(3), np.array([1.0, -1.0, 1.0])):
         for log_density in _densities(grid):
-            log_density = log_density - np.logaddexp.reduce(log_density)
             exact = _log_normalizers(log_density, grid, log_scale + design @ theta, precision, shift)
-            # the bound, and the rounding of a table's own values: each a few operations a node
+            value, error = table.value(log_density[None], theta)
+            assert table.bound <= error <= 100 * table.bound
+            # beside it the rounding of the points' values and weights: each a few operations a node or a degree
             rounding = 64 * _EPSILON * float(np.abs(exact).sum() + count)
-            assert abs(float(table.value(log_density, theta) - exact.sum())) <= table.bound + rounding
+            assert abs(float(value - exact.sum())) <= error + rounding
 
 
 @pytest.mark.parametrize("offset_groups", [0, 3])
@@ -58,17 +59,17 @@ def test_value_gradient_and_hessian_are_the_records_own(offset_groups):
     table = _table(prior, cavity, start, 1e-13)
     for coefficients in (start, _moved(prior, start, 0.2, 1), _moved(prior, start, 3.0, 2)):
         every = engine._data_objective(prior, coefficients, cavity, _WORKING_BYTES, np)
-        value, magnitude, gradient, hessian = table.objective(*_place(prior, coefficients))
-        assert abs(value - every.value) <= table.bound + every.rounding
+        value, error, magnitude, gradient, hessian = table.objective(*_place(prior, coefficients))
+        assert abs(value - every.value) <= error + every.rounding
         assert magnitude >= abs(value)
         found = engine._Objective(value=value, gradient=gradient, hessian=hessian, magnitude=magnitude, rounding=0.0)
         engine._balance(prior, coefficients, found)
         np.testing.assert_allclose(gradient, every.gradient, atol=1e-9 * np.abs(every.gradient).max(), rtol=0.0)
         np.testing.assert_allclose(hessian, every.hessian, atol=1e-8 * np.abs(every.hessian).max(), rtol=0.0)
         alone = table.objective(*_place(prior, coefficients), hessian_too=False)
-        assert abs(alone[0] - value) <= every.rounding and not alone[3].any()
-        np.testing.assert_allclose(table.objective(*_place(prior, coefficients))[2], alone[2], atol=1e-9 * np.abs(gradient).max(), rtol=0.0)
-        assert abs(table.value(*_place(prior, coefficients)) - value) <= every.rounding
+        assert abs(alone[0] - value) <= every.rounding and not alone[4].any()
+        np.testing.assert_allclose(table.objective(*_place(prior, coefficients))[3], alone[3], atol=1e-9 * np.abs(gradient).max(), rtol=0.0)
+        assert abs(table.value(*_place(prior, coefficients))[0] - value) <= every.rounding
 
 
 def test_the_derivatives_are_those_of_the_looked_up_sum_itself():
@@ -77,12 +78,12 @@ def test_the_derivatives_are_those_of_the_looked_up_sum_itself():
     start = _hyperparameters(prior, 5).coefficients
     table = _table(prior, cavity, start, 1e-5)
     log_density, theta = _place(prior, start)
-    _value, _magnitude, gradient, hessian = table.objective(log_density, theta)
+    _value, _error, _magnitude, gradient, hessian = table.objective(log_density, theta)
     direction, step = np.random.default_rng(2).standard_normal(theta.shape[0]), 1e-6
     ahead, behind = (table.objective(log_density, theta + sign * step * direction) for sign in (1.0, -1.0))
     slope = gradient[prior.density_size :] @ direction
     assert abs((ahead[0] - behind[0]) / (2.0 * step) - slope) <= 1e-6 * (1.0 + abs(slope))
-    differences, expected = (ahead[2] - behind[2]) / (2.0 * step), hessian[:, prior.density_size :] @ direction
+    differences, expected = (ahead[3] - behind[3]) / (2.0 * step), hessian[:, prior.density_size :] @ direction
     np.testing.assert_allclose(differences, expected, atol=1e-5 * np.abs(expected).max(), rtol=0.0)
 
 
@@ -114,7 +115,7 @@ def test_the_result_does_not_depend_on_the_threads():
         one = _table(prior, cavity, start, 1e-10).objective(*_place(prior, start))
     finally:
         numba.set_num_threads(workers)
-    assert many[0] == one[0] and np.array_equal(many[2], one[2]) and np.array_equal(many[3], one[3])
+    assert many[:3] == one[:3] and np.array_equal(many[3], one[3]) and np.array_equal(many[4], one[4])
 
 
 def test_a_cavity_without_a_positive_precision_is_refused():
