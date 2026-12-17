@@ -59,34 +59,6 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None):
     return store, covariate, labels, sites, statistics, prior, gaussian, standardized, store_covariates
 
 
-def test_the_weighted_dual_solve_matches_dense_algebra(tmp_path: Path) -> None:
-    _store_, _covariate, _labels_, sites, _statistics, _prior, gaussian, standardized, covariates = _problem(tmp_path, 3)
-    generator = np.random.default_rng(4)
-    moved = BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=SAMPLES), generator.random(SAMPLES))
-    weights = moved.weights
-    rows = moved.training
-    # The column squares in the new metric, by dense algebra: ||(I - H_W) W^1/2 x_j||^2.
-    root = np.sqrt(weights[rows])
-    whitened_covariates = root[:, None] * covariates[rows]
-    complement = np.eye(rows.sum()) - whitened_covariates @ np.linalg.pinv(whitened_covariates)
-    design = complement @ (root[:, None] * standardized[rows])
-    gaussian.reweight(
-        sample_weights=weights[:, None], targets=moved.response[:, None], unit_squares=np.sum(design * design, axis=0)[:, None], key=(moved.key,),
-    )
-    member_count = standardized.shape[1]
-    precision = generator.random(member_count) + 0.5
-    right = generator.normal(size=(member_count, 1))
-    gaussian.set_sites(site_precision=precision[:, None], noise_variance=np.ones(1))
-    solved, certificate, _duals = gaussian.posterior_solve(right, 0, 1e-9)
-    assert float(certificate[0]) <= 1e-9
-    # The joint Gaussian over (alpha, beta), alpha flat: precision [C'WC, C'WX; X'WC, X'WX + diag tau].
-    features = np.hstack([covariates[rows], standardized[rows]])
-    joint = features.T @ (weights[rows][:, None] * features)
-    joint[covariates.shape[1]:, covariates.shape[1]:] += np.diag(precision)
-    expected = np.linalg.solve(joint, np.concatenate([np.zeros((covariates.shape[1], 1)), right]))[covariates.shape[1]:]
-    assert np.allclose(np.asarray(solved), expected, rtol=1e-6, atol=1e-7)
-
-
 def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_ones(tmp_path: Path) -> None:
     _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
     moments = moment_starts(statistics, [prior])
@@ -162,7 +134,7 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         return BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=SAMPLES), generator.random(SAMPLES))
 
     def reads() -> int:
-        return sum(label == "column-squares" for label, _columns, _error in gaussian.count.records)
+        return sum(label == "column-squares" for label, _columns in gaussian.count.records)
 
     def held(broker) -> list:
         return [lease for lease in broker.leases if lease.purpose == purpose]

@@ -1,6 +1,6 @@
 """The contest: SV-PGS and other methods on the people and traits of ``benchmarks/prior_study``, over seeds.
 
-    python -m benchmarks.contest prepare --source <prior_study cohort/chr22> --training 10000 --out COHORT
+    python -m benchmarks.contest prepare --source <prior_study cohort> --training 10000 --out COHORT
     python -m benchmarks.contest fit --cohort COHORT --out RESULTS --methods gmrm megaprs --traits 'sparse_h0.05_s*' --workers 8
     python -m benchmarks.contest table --cohort COHORT --out RESULTS --traits '*_s[0-4]'
     python -m benchmarks.contest rows --cohort COHORT COHORT.no_svs --out RESULTS --traits '*_s[0-4]' > fits.tsv
@@ -370,7 +370,7 @@ def rows(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) 
             row = run | {"scenario": scenario, "heritability": heritability, "seed": seed, "trained": "all", "people": int(training.sum()), "records": records, "variants": variants,
                          "method": path.stem, "scored": "all", "r2": run.get("genetic_r2"), "slope": run.get("calibration_slope"), "tested": int((~training).sum()), "trait_r2": run.get("r2"),
                          "cases": int(outcome.sum()) if compare_commits.kind_of(outcome) == "binary" else None, "log_loss": -run["log_density"] if "log_density" in run and "auc" in run else None,
-                         "tool": TOOLS[path.stem], "note": None if not reason else "stopped at the time limit" if "did not finish in" in reason else f"failed: {reason.splitlines()[-1]}"}
+                         "tool": TOOLS.get(path.stem, "this repository"), "note": None if not reason else "stopped at the time limit" if "did not finish in" in reason else f"failed: {reason.splitlines()[-1]}"}
             lines.append("\t".join(cell(row.get(column)) for column in COLUMNS))
     return "\n".join(lines)
 
