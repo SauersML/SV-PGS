@@ -16,7 +16,7 @@ from sv_pgs import artifact, fit_model, stage2_wiring
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.scale_mixture_ep import prior_second_moment
 from tests.oracles import normal_law
-from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
+from tests.workspace import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
 
 
 def test_the_effects_step_reads_the_prior_a_full_data_fit_learned(fitting, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
