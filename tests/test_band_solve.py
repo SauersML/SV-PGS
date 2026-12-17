@@ -83,7 +83,7 @@ def test_the_thin_preparation_is_its_own_matrix_s_inverse_and_the_form_the_dense
     omega, precision = np.diagonal(gram).copy(), 100.0 * np.exp(generator.normal(size=count))
     pairs = (np.arange(wider) * 53)[:, None] + np.arange(2)
     precision[pairs] = -0.5 * omega[pairs]
-    preparation = ThinPreparation(loadings, middles, precision, omega)
+    preparation = ThinPreparation([(part,) for part in loadings], middles, precision, omega)
     held = np.zeros((count, count))
     for members, middle in middles:
         rows = np.concatenate([np.arange(spans[block].start, spans[block].stop) for block in members])
