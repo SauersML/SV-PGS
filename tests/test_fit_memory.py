@@ -11,7 +11,6 @@ from sv_pgs import fit_memory
 from sv_pgs.annotation_design import annotation_design, frequency_annotation, most_columns
 from sv_pgs.cli import main
 from sv_pgs.fit_memory import GB, FitSize, Learning, learned_bytes, learned_within, peak_bytes, places_within, require, require_learned
-from sv_pgs.full_data_fit import MODE_ORDERS
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import table_bytes
 from tests.stores import trait_store
@@ -111,5 +110,5 @@ def test_the_command_says_what_the_fit_asks_for(tmp_path: Path, capsys: pytest.C
     )
     assert main(["memory", str(store.root), str(tmp_path / "cohort.npz")]) == 0
     said = capsys.readouterr().out.splitlines()
-    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 traits, {MODE_ORDERS} orders each; genotypes 0\.0 GB", said[0])
-    assert fit_memory.PROCESS_BYTES / GB < float(re.fullmatch(r"one trait after the other, however many: (\d+\.\d) GB", said[1])[1])
+    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 traits; genotypes 0\.0 GB", said[0]) and re.fullmatch(r"all of it runs on \d+ processors?", said[1])
+    assert fit_memory.PROCESS_BYTES / GB < float(re.fullmatch(r"one trait after the other, however many: (\d+\.\d) GB", said[2])[1])

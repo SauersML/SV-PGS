@@ -114,7 +114,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 print("genes\t" + str(args.genes))
             elif args.command == "memory":
                 budget = detect_compute_budget()
-                print(memory_report(cohort_request(args.store, args.cohort, Path(), budget), budget.host_bytes))
+                print(memory_report(cohort_request(args.store, args.cohort, Path(), budget)))
             elif args.command == "fit":
                 failed = write_model(args.store, args.cohort, args.model, detect_compute_budget())
                 print("model\t" + str(args.model))

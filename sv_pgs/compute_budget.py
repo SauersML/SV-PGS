@@ -95,7 +95,6 @@ class ComputeBudget:
     device_ids: tuple[int, ...]
     device_names: tuple[str, ...]
     device_bytes: tuple[int, ...]
-    device_compute_capabilities: tuple[tuple[int, int], ...]
     host_bytes: int
     cpu_threads: int
 
@@ -107,24 +106,8 @@ class ComputeBudget:
         return self.host_bytes
 
     def describe(self) -> str:
-        if self.device_kind == "cpu":
-            return (
-                f"cpu threads={self.cpu_threads} host_usable={self.host_bytes / 1e9:.1f} GB"
-            )
-        devices = ", ".join(
-            f"{device_id}:{name} sm{major}{minor} {usable / 1e9:.1f} GB"
-            for device_id, name, usable, (major, minor) in zip(
-                self.device_ids,
-                self.device_names,
-                self.device_bytes,
-                self.device_compute_capabilities,
-                strict=True,
-            )
-        )
-        return (
-            f"cuda devices=[{devices}] cpu threads={self.cpu_threads} "
-            f"host_usable={self.host_bytes / 1e9:.1f} GB"
-        )
+        cards = [f"graphics card {number} ({name}, {free / 1e9:.1f} GB free)" for number, name, free in zip(self.device_ids, self.device_names, self.device_bytes, strict=True)]
+        return ", ".join([*cards, f"{self.cpu_threads} processor{'' if self.cpu_threads == 1 else 's'}", f"{self.host_bytes / 1e9:.1f} GB of memory free"])
 
 
 def _cgroup_memory_headroom_bytes(
@@ -242,7 +225,7 @@ def detect_compute_budget() -> ComputeBudget:
     listed = 0 if cupy is None else int(cupy.cuda.runtime.getDeviceCount())
     exposed = max(exposed_device_count(), listed)
     in_the_way = [] if listed == exposed else [_cupy()[1] if cupy is None else "CUDA does not list the others"]
-    cards: list[tuple[int, str, int, tuple[int, int]]] = []
+    cards: list[tuple[int, str, int]] = []
     for device_id in range(listed):
         with _cupy_device_context(cupy, device_id):
             cupy.get_default_memory_pool().free_all_blocks()
@@ -252,7 +235,7 @@ def detect_compute_budget() -> ComputeBudget:
         if free_bytes < 2 * DEVICE_PIECE_BYTES:
             in_the_way.append(f"card {device_id} has {free_bytes / 1e6:.0f} MB of its memory free, and a fit needs {2 * DEVICE_PIECE_BYTES / 1e6:.0f} MB")
         else:
-            cards.append((device_id, properties["name"].decode("utf-8"), int(free_bytes), (int(properties["major"]), int(properties["minor"]))))
+            cards.append((device_id, properties["name"].decode("utf-8"), int(free_bytes)))
     asked_for = "CUDA_VISIBLE_DEVICES" in os.environ
     if cards and cards[0][0] != 0:
         # What a fit keeps on one card is on CuPy's current one, the first. Among cards asked for, CuPy's numbers are not the user's.
@@ -269,9 +252,8 @@ def detect_compute_budget() -> ComputeBudget:
         device_ids=tuple(card[0] for card in cards),
         device_names=tuple(card[1] for card in cards),
         device_bytes=tuple(card[2] for card in cards),
-        device_compute_capabilities=tuple(card[3] for card in cards),
         host_bytes=usable_host_bytes(),
         cpu_threads=len(os.sched_getaffinity(0)),
     )
-    log("  compute budget: " + budget.describe())
+    log("this machine: " + budget.describe())
     return budget

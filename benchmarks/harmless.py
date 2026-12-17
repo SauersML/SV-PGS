@@ -159,7 +159,7 @@ def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
         value_origin=np.zeros(records, dtype=np.int64), group_first=np.arange(records, dtype=np.int64), sum_code=sums[0], sum_code2=sums[1], annotations={"quality": np.ones(records)},
         annotation_legends={}, id_bytes=np.frombuffer(b"".join(names), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, names)]).astype(np.int64),
     )
-    budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=2 << 30, cpu_threads=given.threads)
+    budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), host_bytes=2 << 30, cpu_threads=given.threads)
     models, columns = given.traits.shape[1], given.covariates.shape[1]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         folder = Path(directory)

@@ -508,7 +508,7 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
     # The chromosomes are independent: one process each, every one with its share of the host and the threads.
     workers = max(1, min(run.budget.cpu_threads, len(pending)))
     worker_budget = dataclasses.replace(
-        run.budget, device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(),
+        run.budget, device_kind="cpu", device_ids=(), device_names=(), device_bytes=(),
         host_bytes=run.budget.host_bytes // workers, cpu_threads=max(1, run.budget.cpu_threads // workers),
     )
     merge = _Merge(config, worker_budget, directory, source_root, crosswalk, complexity_legend, fit_columns, column_groups, group_count)

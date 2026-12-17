@@ -253,7 +253,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('phenotype_measurement.py', '_GOLDEN'): ('math', frozenset({3.0, 5.0}), 'golden-section ratio (3 - sqrt 5) / 2'),
     ('phenotype_measurement.py', '_FLOAT64_BYTES'): ('definitional', frozenset({8}), 'float64 itemsize'),
     ('progress.py', '_QUIET_SECONDS'): ('unit', frozenset({60.0}), 'one minute without a progress line; only the log reads it'),
-    ('progress.py', 'elapsed'): ('unit', frozenset({60}), 'seconds per minute and minutes per hour'),
+    ('progress.py', 'spelled'): ('unit', frozenset({60}), 'seconds per minute and minutes per hour'),
     ('progress.py', '_sizes'): ('unit', frozenset({1024}), 'bytes in the kB of /proc/self/status (proc(5))'),
     ('related_traits.py', 'NORMAL_MEDIAN'): ('math', frozenset({0.4549}), "the median of a chi-square value with one degree of freedom, 0.45494"),
     ('related_traits.py', '_ROWS'): ('derived', frozenset({16}), '2^16 effects are added up at once; it changes the memory, the time and the last digits alone'),
