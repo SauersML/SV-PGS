@@ -31,6 +31,7 @@
 #define PLACES (WIDTH / STRETCHES)
 #define OWN (WIDTH / 256)
 #define NEAR .3f  // how far a may lie from a law's own before a new walk
+#define INFINITY __int_as_float(0x7F800000)  // there is no <math.h> where a kernel is compiled at run time
 
 // The law at a, near ``law``: log Z by the same series.
 __device__ __forceinline__ float log_normalizer_near(const Law& law, const float a)
