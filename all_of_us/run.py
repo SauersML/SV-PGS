@@ -26,7 +26,14 @@ LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
+<<<<<<< HEAD
     "samples": 2, "store": 3, "store of truth_calls": 2, "phenotypes of diseases": 2, "phenotypes of traits": 3, "cohort": 2,
+||||||| 35c875d6
+    "samples": 2, "store": 3, "store of truth_calls": 2, "phenotypes of diseases": 2, "phenotypes of traits": 3, "cohort": 1,
+    "measurement": 3, "direct_sv": 4, "fit": 49, "score": 2, "report": 4, "effects": 5, "export": 2,
+=======
+    "samples": 2, "store": 3, "store of truth_calls": 2, "phenotypes of diseases": 2, "phenotypes of traits": 3, "cohort": 1,
+>>>>>>> origin/main
     "measurement": 3, "direct_sv": 4, "fit": 50, "score": 2, "report": 4, "effects": 5, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
