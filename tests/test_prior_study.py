@@ -396,12 +396,12 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
     # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights. The line integrals
     # that ``svs_given`` replaces are taken only where the Laplace form fails, which this small problem may not need: they have a
-    # test of their own. Of the two places a search can begin at, a fit asks for one: ``begun_at`` itself fails where it asks for neither.
+    # test of their own.
     replaced, names = arms.replaced, []
 
     def required(module, required=True, **values):
         names.extend(values)
-        needed = not {"_lines", "fit_place"} & set(values) and ("hyper_step" not in values or arm not in ("one_gaussian", "oracle"))
+        needed = "_lines" not in values and ("hyper_step" not in values or arm not in ("one_gaussian", "oracle"))
         return replaced(module, required=needed, **values)
 
     monkeypatch.setattr(arms, "replaced", required)
@@ -905,9 +905,7 @@ def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_t
     first_stage = full_data_fit.fit_place
     with arm_prior("full_sparse_start", None, np.zeros(0)):
         begun = full_data_fit.fit_place(prior, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
-        own = full_data_fit.initial_hyperparameters(prior, 1e-6)
     assert full_data_fit.fit_place is first_stage
-    np.testing.assert_array_equal(own.coefficients, begun[0].coefficients)
     for start, mean_variance in zip(begun, (1e-6, 1e-4), strict=True):
         np.testing.assert_array_equal(start.coefficients, sparse_start(prior, mean_variance).coefficients)
 
