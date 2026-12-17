@@ -10,6 +10,7 @@ from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Pieces
+from sv_pgs.posterior_chains import rescaled
 from tests.test_piece_sweeps import Source, made, part_of
 
 
@@ -106,6 +107,37 @@ def test_chains_have_the_posterior_s_moments(ancestry: bool) -> None:
         wanted, error = (evidence[0] - evidence[1]) / (2.0 * far), slopes[:, number].std(ddof=1) / np.sqrt(count)
         assert abs(slopes[:, number].mean() - wanted) <= 5.0 * error + 1e-4, (number, slopes[:, number].mean(), wanted, error)
         assert error < 0.03, (number, error)
+
+
+
+def test_the_overall_size_is_drawn_with_the_effects() -> None:
+    """After every read all of a chain's effects and their variances go by a factor (``posterior_chains.rescaled``): the effects then have the posterior averaged over sizes."""
+    problem, count = linked_problem(1), 16
+    pieces, noise, random = Pieces(problem["member_blocks"]), np.repeat(problem["noise"], count), np.random.default_rng(3)
+    chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), count)], [0], sets=range(count), passes=2, seed=5)
+
+    def prior(size: float) -> float:
+        return -0.5 * ((size - 1.0) / 1.2) ** 2
+
+    sizes = []
+    for turn in range(3_100):
+        if turn == 100:
+            chains.restart()
+        read(chains, problem, noise)
+        rescaled(chains, problem["residuals"][0], noise, noise, prior, random)
+        if turn >= 100:
+            sizes.append(chains.sizes.copy())
+    places = np.linspace(-6.0, 8.0, 57)
+    exactly = [exact(problem | {"log_scale": problem["log_scale"] + place}) for place in places]
+    weight = np.array([evidence + prior(place - np.log(problem["noise"][0])) for place, (evidence, _moments) in zip(places, exactly)])
+    weight = np.exp(weight - np.logaddexp.reduce(weight))
+    of, own = dict(zip(SUMS, np.moveaxis(chains.averages(), 1, 0))), np.mean(sizes, axis=0)
+    found = {"mean": of["mean"], "second moment": of["variance"] + of["square of the mean"], "size": own[:, None]}
+    wanted = {name: (weight @ np.array([moments[name] for _evidence, moments in exactly]))[pieces.members] for name in ("mean", "second moment")} | {"size": np.array([weight @ places])}
+    for name, values in found.items():
+        error = values.std(axis=0, ddof=1) / np.sqrt(count)
+        assert np.all(np.abs(values.mean(axis=0) - wanted[name]) <= 5.0 * error + 2e-3 * np.max(np.abs(wanted[name]))), (name, values.mean(axis=0), wanted[name], error)
+        assert np.max(error) < 0.1 * np.max(np.abs(wanted[name])), (name, error)
 
 
 def ancestry_problem(seed: int, samples: int = 400) -> dict:

@@ -9,7 +9,8 @@ from __future__ import annotations
 from typing import Callable, Generator
 
 import numpy as np
-from scipy.special import ndtr
+from scipy.interpolate import PchipInterpolator
+from scipy.special import ndtr, ndtri
 
 from sv_pgs._typing import F64Array
 from sv_pgs.scale_mixture import OwnPlaces, ScaleMixturePrior, _density_and_scale, class_log_density
@@ -23,6 +24,7 @@ the integral is of the order exp(-pi^2 / step), and sharing a record between two
 HERITABILITY_MEDIAN_ODDS = 0.1
 """The median of h / (1 - h) under the prior on a trait's heritability h (``heritability_prior``). An even prior on h has nine tenths of its mass
 above .1 and lost more in simulated yes/no traits with few cases."""
+
 
 
 def heritability_prior(log_odds: float) -> float:
@@ -66,6 +68,29 @@ def expected_heritability(prior: ScaleMixturePrior, coefficients: F64Array, own:
         return float(np.log(-(weights @ np.expm1(logs))) - np.log(weights @ np.exp(logs)))
 
     return log_odds
+
+
+
+def size_prior(prior: ScaleMixturePrior, coefficients: F64Array, own: OwnPlaces | None = None) -> Callable[[float], float]:
+    """The log density that ``heritability_prior`` gives the log factor on a prior's variances, less the log of the noise variance (``expected_heritability``), but for a constant.
+    From a table over factors of e, out to where the last digits of its share are lost: the heritability's log odds are smooth in the factor."""
+    log_odds, middle = expected_heritability(prior, coefficients, own), float(np.log(HERITABILITY_MEDIAN_ODDS))
+    places = [0.0]
+    odds, reach = [log_odds(places[0])], float(ndtri(_EPSILON))
+    while 0.5 * (odds[0] - middle) > reach:
+        places.insert(0, places[0] - 1.0)
+        odds.insert(0, log_odds(places[0]))
+    while 0.5 * (odds[-1] - middle) < -reach:
+        places.append(places[-1] + 1.0)
+        odds.append(log_odds(places[-1]))
+    curve = PchipInterpolator(places, odds, extrapolate=False)
+    slope = curve.derivative()
+
+    def log_density(place: float) -> float:
+        rises = float(slope(place)) if places[0] < place < places[-1] else 0.0
+        return float(np.log(rises) - 0.5 * np.square(0.5 * (curve(place) - middle))) if rises > 0.0 else -np.inf
+
+    return log_density
 
 
 def _prior_masses(log_odds: F64Array, step: float) -> F64Array:
