@@ -1,0 +1,15 @@
+# Should the package learn what the variants of a gene share?
+
+*The fits are running. Nobody has read one yet.*
+
+These are the traits that decide it. The question, the model, the design, the rule and what is expected are in [`gene_sharing`](../gene_sharing/README.md), and were
+written there before a fit was read:
+
+- **Traits:** seeds 1000 to 1127 on the first set of 100 genes, seeds 2000 to 2127 on the second, each with nothing shared (rho 0) and with 0.7 of the effect shared. These
+  variants have the strength that 100,000 people would give them in a real trait.
+- **People:** 10,000 of all ancestry groups to train, 20,001 held out.
+- **Scores:** own effects only, genes only, and both, each with the package's default prior, learned from the data.
+- **Limit** for "not worse": 0.0033 in r2 of the whole trait.
+
+`fits.tsv` has a row per fit, `carriers.tsv` how the people who carry such a variant do, and `sets.tsv` the two sets of genes side by side and together. What the best
+scores reach on these very traits is in `predicted.tsv`.

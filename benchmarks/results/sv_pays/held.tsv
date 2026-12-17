@@ -89,3 +89,51 @@ sv_10_often	0.05	all	10000	all	one_density	all	above 30	16	44	6.101	0.99554
 sv_10_often	0.05	all	10000	all	one_density	AFR_admixed	0 to 5	18	151	0.31809	0.10306
 sv_10_often	0.05	all	10000	all	one_density	AFR_admixed	5 to 30	18	87	2.2337	0.32933
 sv_10_often	0.05	all	10000	all	one_density	AFR_admixed	above 30	17	56	8.1666	0.87465
+sv_10_often_binary_10	0.2	all	10000	all	one_density	all	0 to 5	18	169	0.45456	0.055523
+sv_10_often_binary_10	0.2	all	10000	all	one_density	all	5 to 30	18	112	2.6005	0.42214
+sv_10_often_binary_10	0.2	all	10000	all	one_density	all	above 30	17	56	6.8294	0.96033
+sv_10_often_binary_10	0.2	all	10000	all	one_density	AFR_admixed	0 to 5	18	140	0.24818	0.10953
+sv_10_often_binary_10	0.2	all	10000	all	one_density	AFR_admixed	5 to 30	17	77	1.4415	0.3595
+sv_10_often_binary_10	0.2	all	10000	all	one_density	AFR_admixed	above 30	17	77	9.0287	0.89011
+sv_10_often_binary_10	0.2	all	10000	all	oracle	all	0 to 5	18	169	0.45456	0.2747
+sv_10_often_binary_10	0.2	all	10000	all	oracle	all	5 to 30	18	112	2.6005	0.72513
+sv_10_often_binary_10	0.2	all	10000	all	oracle	all	above 30	17	56	6.8294	0.96618
+sv_10_often_binary_10	0.2	all	10000	all	oracle	AFR_admixed	0 to 5	18	140	0.24818	0.29915
+sv_10_often_binary_10	0.2	all	10000	all	oracle	AFR_admixed	5 to 30	17	77	1.4415	0.6089
+sv_10_often_binary_10	0.2	all	10000	all	oracle	AFR_admixed	above 30	17	77	9.0287	0.93729
+sv_10_often_binary_2	0.2	all	10000	all	one_density	all	0 to 5	18	250	1.8179	0.067435
+sv_10_often_binary_2	0.2	all	10000	all	one_density	all	5 to 30	18	68	4.26	0.5344
+sv_10_often_binary_2	0.2	all	10000	all	one_density	all	above 30	12	19	3.8065	0.9457
+sv_10_often_binary_2	0.2	all	10000	all	one_density	AFR_admixed	0 to 5	18	177	0.65152	0.056417
+sv_10_often_binary_2	0.2	all	10000	all	one_density	AFR_admixed	5 to 30	18	78	3.0664	0.2472
+sv_10_often_binary_2	0.2	all	10000	all	one_density	AFR_admixed	above 30	16	39	7.0005	0.75406
+sv_10_often_binary_2	0.2	all	10000	all	oracle	all	0 to 5	18	250	1.8179	0.26005
+sv_10_often_binary_2	0.2	all	10000	all	oracle	all	5 to 30	18	68	4.26	0.7851
+sv_10_often_binary_2	0.2	all	10000	all	oracle	all	above 30	12	19	3.8065	0.9663
+sv_10_often_binary_2	0.2	all	10000	all	oracle	AFR_admixed	0 to 5	18	177	0.65152	0.30173
+sv_10_often_binary_2	0.2	all	10000	all	oracle	AFR_admixed	5 to 30	18	78	3.0664	0.50834
+sv_10_often_binary_2	0.2	all	10000	all	oracle	AFR_admixed	above 30	16	39	7.0005	0.91012
+sv_10_often_binary_50	0.2	all	10000	all	one_density	all	0 to 5	18	131	0.17747	0.10321
+sv_10_often_binary_50	0.2	all	10000	all	one_density	all	5 to 30	18	123	1.7701	0.64203
+sv_10_often_binary_50	0.2	all	10000	all	one_density	all	above 30	18	83	7.9368	0.99029
+sv_10_often_binary_50	0.2	all	10000	all	one_density	AFR_admixed	0 to 5	18	114	0.10959	0.12531
+sv_10_often_binary_50	0.2	all	10000	all	one_density	AFR_admixed	5 to 30	18	68	0.62297	0.63178
+sv_10_often_binary_50	0.2	all	10000	all	one_density	AFR_admixed	above 30	18	112	9.9858	0.91876
+sv_10_often_binary_50	0.2	all	10000	all	oracle	all	0 to 5	18	131	0.17747	0.28298
+sv_10_often_binary_50	0.2	all	10000	all	oracle	all	5 to 30	18	123	1.7701	0.81458
+sv_10_often_binary_50	0.2	all	10000	all	oracle	all	above 30	18	83	7.9368	0.98095
+sv_10_often_binary_50	0.2	all	10000	all	oracle	AFR_admixed	0 to 5	18	114	0.10959	0.30356
+sv_10_often_binary_50	0.2	all	10000	all	oracle	AFR_admixed	5 to 30	18	68	0.62297	0.76666
+sv_10_often_binary_50	0.2	all	10000	all	oracle	AFR_admixed	above 30	18	112	9.9858	0.94886
+sv_10_often	0.2	all	10000	all	one_density	all	0 to 5	18	120	0.1311	0.050854
+sv_10_often	0.2	all	10000	all	one_density	all	5 to 30	18	100	1.0463	0.6871
+sv_10_often	0.2	all	10000	all	one_density	all	above 30	18	117	8.707	0.98799
+sv_10_often	0.2	all	10000	all	one_density	AFR_admixed	0 to 5	18	96	0.063823	0.12437
+sv_10_often	0.2	all	10000	all	one_density	AFR_admixed	5 to 30	18	70	0.40545	0.65064
+sv_10_often	0.2	all	10000	all	one_density	AFR_admixed	above 30	18	128	10.249	0.95608
+sv_10_often	0.2	all	10000	all	oracle	all	0 to 5	18	120	0.1311	0.30004
+sv_10_often	0.2	all	10000	all	oracle	all	5 to 30	18	100	1.0463	0.88046
+sv_10_often	0.2	all	10000	all	oracle	all	above 30	18	117	8.707	0.99017
+sv_10_often	0.2	all	10000	all	oracle	AFR_admixed	0 to 5	18	96	0.063823	0.34726
+sv_10_often	0.2	all	10000	all	oracle	AFR_admixed	5 to 30	18	70	0.40545	0.79255
+sv_10_often	0.2	all	10000	all	oracle	AFR_admixed	above 30	18	128	10.249	0.97712

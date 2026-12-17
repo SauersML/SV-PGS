@@ -38,7 +38,7 @@ from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
 from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import VariantClass
-from sv_pgs.memory_broker import HOST, broker_for
+from sv_pgs.memory_broker import HOST, begin, broker_for
 from sv_pgs.sample_ids import ResearchId, SequencingId
 
 
@@ -1005,7 +1005,7 @@ class DosageStore:
                 for piece_start, piece_stop in zip(cuts[:-1], cuts[1:]):
                     rows = slice(out_row + piece_start - local_start, out_row + piece_stop - local_start)
                     tasks.append(
-                        self._pool.submit(self._fill_piece, array, piece_start, piece_stop, half_columns, out[rows, output_columns])
+                        begin(self._pool, self._fill_piece, array, piece_start, piece_stop, half_columns, out[rows, output_columns])
                     )
         # Every piece is done with ``out`` before a failure is raised.
         wait(tasks)
@@ -1058,7 +1058,7 @@ class DosageStore:
             return ring[position % depth][: (stop - start) * selection.indices.size].reshape(stop - start, -1)
 
         def submit(position: int) -> None:
-            in_flight.append(prefetch.submit(self._read_into, *ranges[position], selection, block(position)))
+            in_flight.append(begin(prefetch, self._read_into, *ranges[position], selection, block(position)))
 
         # Every slot but the consumer's is read concurrently: one block has only as many independent pieces as inner
         # chunks, so a lone reader leaves most of the pool idle while it decodes or waits.

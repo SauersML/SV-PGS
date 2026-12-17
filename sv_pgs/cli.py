@@ -4,6 +4,7 @@ import argparse
 import logging
 import subprocess
 import sys
+import traceback
 from collections.abc import Callable, Sequence
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
@@ -14,6 +15,7 @@ from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.data import InputError
 from sv_pgs.fit_model import write_model
 from sv_pgs.function_annotations import TABLES, annotate_store
+from sv_pgs.gpu_guard import is_cuda_error
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -114,8 +116,17 @@ def _main_impl(argv: list[str] | None = None) -> int:
             else:
                 write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
                 print("predictions\t" + str(args.output))
-        except (InputError, OSError) as error:
+        except (InputError, OSError, MemoryError) as error:
             sys.stderr.write(f"sv-pgs {args.command}: {error}\n")
+            return 1
+        except RuntimeError as error:
+            if not is_cuda_error(error):
+                raise
+            traceback.print_exc()
+            sys.stderr.write(
+                f"sv-pgs {args.command}: the graphics card failed. Run the same command again: a fit keeps its finished models. If the card "
+                "fails again, set CUDA_VISIBLE_DEVICES to nothing, and the command runs on the processors.\n"
+            )
             return 1
         return 0
 

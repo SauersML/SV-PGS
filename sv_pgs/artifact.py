@@ -44,12 +44,12 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import acceptance, ending_notes, failures, found_nothing, require_scorable, subset_refusals
+from sv_pgs.model_acceptance import acceptance, ending_notes, failures, found_nothing, require_scorable, subset_refusals, what_was_left
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v5"
+MODEL_FORMAT = "svpgs-model v6"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance")
@@ -183,7 +183,10 @@ class FittedModel:
             if term.shape[:1] != (model_count,):
                 raise ValueError(f"certificate term {name!r} needs one entry per model.")
             # A padded term carries NaN past each model's count, so only the kind is checked, never finiteness.
-            if term.dtype.kind not in "fiub":
+            if name == "untried_weights":
+                if term.dtype.kind != "U":
+                    raise ValueError("certificate term 'untried_weights' must hold each model's names as text.")
+            elif term.dtype.kind not in "fiub":
                 raise ValueError(f"certificate term {name!r} must be a numeric or boolean array.")
 
     @property
@@ -211,6 +214,7 @@ class FittedModel:
                 continue
             own, notes = f"model {index}: ", ending_notes(self.certificate, index)
             if not converged:
+                notes = [what_was_left(self.certificate, index), *notes]
                 notes += [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
             elif not notes:
                 continue

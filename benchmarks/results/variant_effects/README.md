@@ -52,7 +52,9 @@ Every quantity is a function of the effects. It's worked out in many draws of al
 and the 90% interval goes from their 5% to their 95% point. For a source quantity, each variant also gets a random weight in each draw (exponential, a Bayesian bootstrap).
 This needs no second fit.
 
-The learned prior itself isn't used: its variance is up to three times the true one (`docs/model.md`).
+The learned prior itself isn't used, because its variance can be far off in both directions. `docs/model.md` has it up to 3.4 times too large. In [`correctness`](../correctness), with
+1,000 people, 600 records and an effect on each of them, the median fit learned .10 to .25 of the true variance for SVs and .44 to .99 for common small variants. The draws also hold
+what the data say, so how much of this reaches the shares is for the studies to show.
 
 **"The data can't tell"** stands instead of a verdict where the interval holds both half and twice the neutral value: a share equal to the type's share of the
 variants, a ratio of 1. For a slope it's both -.5 and .5, and for a count an upper end more than four times the lower one. An interval "before the data" to compare
@@ -79,10 +81,17 @@ rest. The truth of a genome quantity comes from the effects that were drawn, tha
 settings are fitted once more with people made of the real haplotypes of chromosome 22 (`panel_people`), whose SVs are the real ones among their real neighbours. **Rule 2 has to hold
 there.** If it holds only where the links are weak, the command says so for the variants where it doesn't.
 
-**Are the links really weaker, or are real SVs only rarer?** Over the first 16 settings, 66% of the real SVs had no small variant with an r2 of .2 or more, against 35% in the
-coalescent's people. Real SVs are also rarer, and a rare variant can't have a large r2 with a common one. `sv_links` splits both by allele frequency, and asks as many small
-variants the same. Written down before the split was seen: at the same frequencies the real SVs are still linked more weakly, and this makes up at least half of the 31 points. Small
-variants of the two kinds of people differ by less than 10 points. If they differ as much as the SVs do, it's the haplotypes and not the SVs.
+**Are the links really weaker, or are real SVs only rarer?** Mostly weaker, but so are those of small variants. `people.tsv` splits both by allele frequency, over 64 settings and
+without a fit; each share has a standard error of about 2 points. 61% of the real SVs have no small variant with an $r^2$ of .2 or more, against 28% in the coalescent's people. Of these
+34 points,
+
+- 7 are frequency: as frequent as the coalescent's SVs, the real ones would be at 54%;
+- 17 belong to the haplotypes: small variants, drawn at random and asked the same at the same frequencies, are at 44% in real haplotypes and at 27% in the coalescent's people;
+- 9 are the SVs' own.
+
+Written down before the split was seen: at least half of the gap stays at the same frequencies (right, 26 of 34 points), and small variants differ by less than 10 points (wrong, 18).
+Why the real haplotypes link their variants less isn't shown. Chromosome 22 recombines more than most, and the genotypes, those of SVs above all, are read from short reads with errors.
+The studies have up to two records per kilobase. With all variants of a real genome, all these shares would be smaller.
 
 Until 1 to 3 hold, every row of the report says "experimental, interval not calibrated", it draws no conclusions, and this page names the coverage reached so far.
 The command that writes the report comes into the package with estimates alone once rule 2 holds, and its intervals follow with draws that hold what they say.
@@ -97,15 +106,18 @@ effects moved too (means of five traits; on traits whose effects follow the anno
 shares, one overall variance is hardly enough either: it moves all types together, and a share is about the difference between them.
 
 **The prior doesn't know these types.** Its class of deletions holds those of one base and those of 5,000, and only a smooth curve over the length tells them apart. In the
-fits that tried the weights of its classes, the classes stayed alike (`prior_sv_class`). So draws are planned in which each type here has a variance of its own that moves
-along. A type with few variants says little about its own variance, so its share will be shown under three widths of the prior on that variance: a
-standard deviation of .5, 1 and 2 for its logarithm. Where they differ clearly, the share depends on the prior and not on the data. One variance of its own for each type
-seems to be enough: in the same simulations it held the truth in 83 to 93% of the cases with one shape of the effects for all types, although that shape had five times too many effects.
-With a shape learned for each type it was 66 to 91%. This holds without strong LD only. From a correlation of .8 on, the draws also have to respect LD: averaged over the prior they
-then held the truth in 84 to 99% of the cases, and in 37 to 97% if they took the variants as independent.
+fits that tried the weights of its classes, the classes stayed alike (`prior_sv_class`). So draws were tried in which SVs have a variance of
+their own that moves along ([`posterior_draws`](../posterior_draws), 144 fits). Their 90% intervals for the SVs' genetic variance held the truth in 75% of the fits with a certificate and
+in 71% of the others. With the fit's own law it was 31 and 29%, and with one variance for all types 49 and 33%. **So a variance of its own helps most and isn't enough, and the report
+has no intervals for now.** A type with few variants says little about its own variance, so its share will be shown under three widths of the prior on that variance: a
+standard deviation of .5, 1 and 2 for its logarithm. Where they differ clearly, the share depends on the prior and not on the data. In smaller
+simulations without strong LD, such a variance for each type had held the truth in 83 to 93% of the cases. From a correlation of .8 on, the draws also have to respect LD: averaged over
+the prior they then held it in 84 to 99%, and in 37 to 97% if they took the variants as independent.
 
 The variance of each type starts from a fixed value that neither the fit nor the truth sets. Only the shape of the prior counts the data a little twice: it is the learned one, and has
-seen them through its curve over the length. How much that matters is to be tested.
+seen them through its curve over the length. With the true shape in its place
+the same intervals held in 91% of the fits with a certificate (standard error 4) and in 81% of the others (4). So the shape may be all that is missing in the first, and isn't in the second.
+But certificates are more frequent at a heritability of .05 (25 of 48 fits) than at .2 (30 of 96), so part of this difference may be the settings'.
 
 The genetic variance and the shares are also worked out over the 3,000 people of each study who weren't in training. Among the people in training, chance correlations between
 distant variants count as well.
@@ -151,9 +163,14 @@ uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl --
 
 ```
 uv run python -m benchmarks.panel_people FOLDER --workers 8
-uv run --with msprime python -m benchmarks.drivers --points 0 128 --methods package without_svs --panel FOLDER/panel --workers 8 --keep KEPT --out real.jsonl
+uv run --with msprime python -m benchmarks.drivers --points 0 128 --methods reference package without_svs --panel FOLDER/panel --workers 8 --keep KEPT --out real.jsonl
 uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl real.jsonl --panel FOLDER/panel --out benchmarks/results/variant_effects --workers 8
 ```
 
 The first makes the fits of [`drivers`](../drivers) and keeps each fit's posterior. The second fits nothing: it simulates each study's people again from its seed and
 writes `summary.tsv`, `traits.tsv`, `knobs.tsv`, `links.tsv` and `counts.tsv`. The other three do the same with the 128 studies on real haplotypes beside them.
+
+`people.tsv` comes from commit 6e511b4a, which holds its script. It takes 4 minutes on 4 cores, after `panel_people`:
+
+    git checkout 6e511b4a
+    uv run --with msprime python -m benchmarks.sv_links FOLDER/panel --points 0 64 --workers 3 --out people.tsv

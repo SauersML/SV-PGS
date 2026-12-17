@@ -1,7 +1,8 @@
 """What hardware this process may use: its devices, their free memory, the host memory and the CPU threads.
 
-Every block size, batch size, prefetch depth and chunk length is derived from a ``ComputeBudget``. CUDA is used where CuPy sees at
-least one device; a node with NVIDIA devices that CuPy cannot use, or not all of them, raises rather than run on the CPU or the rest.
+Every block size, batch size, prefetch depth and chunk length is derived from a ``ComputeBudget``. CUDA is used where CuPy can compute
+on a device; where an NVIDIA device is there and cannot be used, one line of the log says why, and the work runs without it. A device
+that ``CUDA_VISIBLE_DEVICES`` names was asked for, so there the same is an error.
 
 Memory is measured: the host's is the kernel's MemAvailable, capped by every memory cgroup of the process and by RLIMIT_AS, and a
 device's is what is free once the CUDA context and the cuBLAS and cuSOLVER workspaces exist. These are the capacities of
@@ -14,11 +15,13 @@ import importlib.util
 import os
 import re
 import resource
+import tempfile
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal
 
+from sv_pgs.data import InputError
 from sv_pgs.progress import log
 
 _CGROUP_V1_UNLIMITED = (2**63 - 1) // os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PAGE_SIZE")
@@ -54,34 +57,36 @@ def _load_cuda_wheels() -> None:
 
 @cache
 def _cupy() -> tuple[Any | None, str]:
-    """CuPy where it sees a CUDA device, else None and what is in the way."""
+    """CuPy where it can compute on every CUDA device it sees, else None and what is in the way."""
     try:
         _load_cuda_wheels()
+        kernels = Path(os.environ.get("CUPY_CACHE_DIR") or Path.home() / ".cupy" / "kernel_cache")
+        try:
+            kernels.mkdir(parents=True, exist_ok=True)
+            tempfile.TemporaryFile(dir=kernels).close()
+        except OSError:  # a home folder that cannot be written: each start compiles its kernels again
+            os.environ["CUPY_CACHE_IN_MEMORY"] = "1"
         import cupy
 
         devices = int(cupy.cuda.runtime.getDeviceCount())
-    except (ImportError, OSError, RuntimeError, AttributeError) as error:  # not installed, or without a library or driver it needs
-        return None, f"{type(error).__name__}: {error}"
+        for device_id in range(devices):
+            with cupy.cuda.Device(device_id):
+                _initialize_device_libraries(cupy)
+    except ModuleNotFoundError:
+        return None, "CuPy is not installed (uv sync --extra gpu installs it)"
+    except Exception as error:  # a library or the driver missing, too old or not working: each has its own class
+        return None, " ".join(f"{type(error).__name__}: {error}".split())
     return (cupy, "") if devices else (None, f"CuPy {cupy.__version__} sees no device")
 
 
 def _try_import_cupy() -> Any | None:
-    """CuPy, or None when it is missing or sees no CUDA device."""
+    """CuPy, or None where it cannot compute on a CUDA device."""
     return _cupy()[0]
 
 
 def _cupy_device_context(cupy: Any, device_id: int) -> AbstractContextManager[Any]:
     """``device_id`` as CuPy's current device; nothing where NumPy stands in for CuPy (a layout over devices checked on the host)."""
     return cupy.cuda.Device(int(device_id)) if hasattr(cupy, "cuda") else nullcontext()
-
-
-def _nvidia_driver_diagnostic() -> str:
-    """The loaded NVIDIA kernel driver and its device nodes, read from procfs and /dev."""
-    device_files = ",".join(sorted(str(path) for path in Path("/dev").glob("nvidia*"))) or "<none>"
-    driver_version = Path("/proc/driver/nvidia/version")
-    if not driver_version.exists():
-        return f"nvidia_driver=not_loaded /dev={device_files}"
-    return "nvidia_driver=" + driver_version.read_text(encoding="utf-8").strip().replace("\n", " | ") + f" /dev={device_files}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,76 +219,53 @@ def _initialize_device_libraries(cupy: Any) -> None:
     cupy.cuda.get_current_stream().synchronize()
 
 
-def exposed_device_count() -> int | None:
-    """Devices exposed to this process: the entries of ``CUDA_VISIBLE_DEVICES``, else the
-    ``/dev/nvidia<N>`` device nodes, else None when neither says anything."""
+def exposed_device_count() -> int:
+    """Devices exposed to this process: those ``CUDA_VISIBLE_DEVICES`` names, by number or UUID, else the
+    ``/dev/nvidia<N>`` device nodes."""
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
     if visible is not None:
-        entries = [entry for entry in visible.split(",") if entry.strip() not in ("", "-1")]
-        return len(entries)
-    nodes = [path for path in Path("/dev").glob("nvidia*") if re.fullmatch(r"nvidia\d+", path.name)]
-    return len(nodes) if nodes else None
-
-
-def check_visible_devices(budget: ComputeBudget) -> None:
-    """Raise if a device is exposed to this process but the budget cannot use it."""
-    exposed = exposed_device_count()
-    if exposed is None:
-        return
-    usable = len(budget.device_ids) if budget.device_kind == "cuda" else 0
-    if usable != exposed:
-        raise RuntimeError(
-            f"{exposed} CUDA device(s) are exposed to this process but {usable} are usable; "
-            "every exposed device must work, or be hidden with CUDA_VISIBLE_DEVICES."
-        )
+        return sum(re.fullmatch(r"\d+|(GPU|MIG)-.+", entry.strip()) is not None for entry in visible.split(","))
+    return sum(re.fullmatch(r"nvidia\d+", path.name) is not None for path in Path("/dev").glob("nvidia*"))
 
 
 def detect_compute_budget() -> ComputeBudget:
-    cpu_threads = len(os.sched_getaffinity(0))
-    host_bytes = _usable_host_bytes()
+    """This process's budget as it stands: every CUDA device CuPy can compute on that has room for a fit, else the host's processors."""
+    from sv_pgs.memory_broker import DEVICE_PIECE_BYTES  # it imports this module
+
     cupy = _try_import_cupy()
-    if cupy is None:
-        if exposed_device_count():
-            raise RuntimeError(
-                "NVIDIA devices are exposed to this process but CuPy cannot use them: "
-                + _cupy()[1]
-                + " | "
-                + _nvidia_driver_diagnostic()
-            )
-        budget = ComputeBudget(
-            device_kind="cpu",
-            device_ids=(),
-            device_names=(),
-            device_bytes=(),
-            device_compute_capabilities=(),
-            host_bytes=host_bytes,
-            cpu_threads=cpu_threads,
-        )
-        log("  compute budget: " + budget.describe())
-        return budget
-    device_ids = tuple(range(int(cupy.cuda.runtime.getDeviceCount())))
-    names: list[str] = []
-    usable: list[int] = []
-    capabilities: list[tuple[int, int]] = []
-    for device_id in device_ids:
+    listed = 0 if cupy is None else int(cupy.cuda.runtime.getDeviceCount())
+    exposed = max(exposed_device_count(), listed)
+    in_the_way = [] if listed == exposed else [_cupy()[1] if cupy is None else "CUDA does not list the others"]
+    cards: list[tuple[int, str, int, tuple[int, int]]] = []
+    for device_id in range(listed):
         with _cupy_device_context(cupy, device_id):
-            _initialize_device_libraries(cupy)
             cupy.get_default_memory_pool().free_all_blocks()
             free_bytes, _total_bytes = cupy.cuda.runtime.memGetInfo()
             properties = cupy.cuda.runtime.getDeviceProperties(device_id)
-        name = properties["name"]
-        names.append(name.decode("utf-8") if isinstance(name, bytes) else str(name))
-        usable.append(int(free_bytes))
-        capabilities.append((int(properties["major"]), int(properties["minor"])))
+        # A fit's jobs and its reads get half the card each, and no piece of a sum over the records is made smaller to fit.
+        if free_bytes < 2 * DEVICE_PIECE_BYTES:
+            in_the_way.append(f"card {device_id} has {free_bytes / 1e6:.0f} MB of its memory free, and a fit needs {2 * DEVICE_PIECE_BYTES / 1e6:.0f} MB")
+        else:
+            cards.append((device_id, properties["name"].decode("utf-8"), int(free_bytes), (int(properties["major"]), int(properties["minor"]))))
+    asked_for = "CUDA_VISIBLE_DEVICES" in os.environ
+    if cards and cards[0][0] != 0:
+        # What a fit keeps on one card is on CuPy's current one, the first. Among cards asked for, CuPy's numbers are not the user's.
+        others = "" if asked_for else f": CUDA_VISIBLE_DEVICES={','.join(str(card[0]) for card in cards)} leaves it out"
+        in_the_way.append(f"a fit cannot do without the first of its cards{others}")
+        cards = []
+    if in_the_way:
+        why = f"{len(cards)} of {exposed} graphics cards can be used: {'; '.join(in_the_way)}"
+        if asked_for:
+            raise InputError(f"{why}. CUDA_VISIBLE_DEVICES asks for them; with CUDA_VISIBLE_DEVICES= the work runs on the processors.")
+        log(f"  {why}{'' if cards else '. The work runs on the processors'}")
     budget = ComputeBudget(
-        device_kind="cuda",
-        device_ids=device_ids,
-        device_names=tuple(names),
-        device_bytes=tuple(usable),
-        device_compute_capabilities=tuple(capabilities),
-        host_bytes=host_bytes,
-        cpu_threads=cpu_threads,
+        device_kind="cuda" if cards else "cpu",
+        device_ids=tuple(card[0] for card in cards),
+        device_names=tuple(card[1] for card in cards),
+        device_bytes=tuple(card[2] for card in cards),
+        device_compute_capabilities=tuple(card[3] for card in cards),
+        host_bytes=_usable_host_bytes(),
+        cpu_threads=len(os.sched_getaffinity(0)),
     )
-    check_visible_devices(budget)
     log("  compute budget: " + budget.describe())
     return budget

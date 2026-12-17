@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.cohort import (
+from all_of_us.cohort import (
     DUPLICATE_KINSHIP,
     SECOND_DEGREE_KINSHIP,
     AncestryPcs,
@@ -18,8 +18,8 @@ from sv_pgs.cohort import (
     kinship_folds,
     resolve_cohort_rows,
 )
+from all_of_us.sample_crosswalk import SampleCrosswalk
 from sv_pgs.dosage_store import HalfSamples
-from sv_pgs.sample_crosswalk import SampleCrosswalk
 from sv_pgs.sample_ids import ResearchId, SequencingId
 
 
@@ -232,7 +232,6 @@ def test_a_participant_in_both_halves_keeps_only_the_truth_row() -> None:
     assert rows.research_ids == tuple(_research("R3", "R1", "R2"))
     assert rows.genotype_source == ("imputed", "long_read", "long_read")
     assert (rows.store_half, rows.store_column) == ((0, 1, 1), (1, 0, 1))
-    assert rows.imputed_rows_sharing_a_research_id == 1
 
 
 def test_names_that_collide_across_the_halves_are_different_people() -> None:
@@ -245,7 +244,6 @@ def test_names_that_collide_across_the_halves_are_different_people() -> None:
     )
 
     assert rows.research_ids == tuple(_research("2002", "1001", "3003"))
-    assert rows.imputed_rows_sharing_a_research_id == 0
     assert rows.kinship_pairs == ((ResearchId("2002"), ResearchId("3003"), 0.25),)
 
 
@@ -281,8 +279,6 @@ def test_a_duplicate_genome_across_halves_keeps_the_truth_row_but_twins_within_a
 
     assert rows.research_ids == tuple(_research("R5", "R6", "R7", "R1", "R2"))
     assert rows.store_half == (0, 1, 1, 2, 2)
-    assert rows.imputed_rows_duplicating_a_truth_genome == 1
-    assert rows.imputed_rows_sharing_a_research_id == 0
 
 
 @pytest.mark.parametrize(
@@ -305,7 +301,7 @@ def test_replaced_row_counts_of_one_to_twenty_are_suppressed_in_the_log(caplog: 
         crosswalk = _crosswalk({f"D{index}": f"R{index}" for index in range(overlap)})
         resolve_cohort_rows([_imputed(*crosswalk.sequencing_ids), _long_read(*crosswalk.research_ids)], crosswalk, [])
 
-    with caplog.at_level("INFO", logger="sv_pgs.cohort"):
+    with caplog.at_level("INFO", logger="all_of_us.cohort"):
         resolve(3)
         resolve(25)
 
