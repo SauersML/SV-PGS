@@ -1080,7 +1080,7 @@ def test_a_fit_whose_effects_have_one_variance_is_certified_at_the_narrowest_den
             ))
         return points
 
-    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters([prior], [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     variances, precision, shift = np.exp(prior.log_variance_grid), cavity.precision[:, None], cavity.shift
     logs = -0.5 * np.log1p(variances * precision) + 0.5 * shift[:, None] ** 2 * variances / (1.0 + variances * precision)
     best = max(
