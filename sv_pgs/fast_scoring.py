@@ -68,7 +68,9 @@ class CodeStore(Protocol):
 class ScoringModel:
     """One fitted model in store rows and signed-code units: ``coefficients`` are the posterior-mean effects of the standardized
     columns at ``store_rows``, tied variants each with their own, ``posterior_draws`` the law of K draws of them, ``alpha`` the
-    covariates' coefficients, the intercept first, and ``predictive_intercept_shift`` calibrates a binary model's predictive."""
+    covariates' coefficients, the intercept first, and ``predictive_intercept_shift`` calibrates a binary model's predictive. Given the effects the covariates'
+    coefficients have the covariance S S', S = ``covariate_spread``: a covariate that hardly varies has a coefficient so uncertain that the rounding of S S' would
+    be more than a person's whole variance."""
 
     store_rows: I64Array
     signed_means: F64Array
@@ -79,7 +81,7 @@ class ScoringModel:
     trait_type: TraitType
     predictive_intercept_shift: float
     covariate_draws: F64Array
-    covariate_covariance: F64Array
+    covariate_spread: F64Array
 
     def __post_init__(self) -> None:
         rows = np.asarray(self.store_rows)
@@ -105,8 +107,8 @@ class ScoringModel:
             raise ValueError("alpha must be a finite float64 vector with the intercept first.")
         if self.covariate_draws.shape != (alpha.size, draw_count) or not np.all(np.isfinite(self.covariate_draws)):
             raise ValueError("covariate_draws must be finite [covariates, draws] conditional means paired with posterior_draws.")
-        if self.covariate_covariance.shape != (alpha.size, alpha.size) or not np.all(np.isfinite(self.covariate_covariance)):
-            raise ValueError("covariate_covariance must be finite [covariates, covariates].")
+        if self.covariate_spread.ndim != 2 or self.covariate_spread.shape[0] != alpha.size or not np.all(np.isfinite(self.covariate_spread)):
+            raise ValueError("covariate_spread must be finite [covariates, directions].")
 
     @property
     def draw_count(self) -> int:

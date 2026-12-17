@@ -153,6 +153,10 @@ class _PeerTile:
         with _cupy_device_context(self._cupy, self._device_id):
             return self._home(method(*arguments))
 
+    @property
+    def means(self) -> Any:
+        return self._home(self._tile.means)
+
     def sample_operand(self, left: Any, relative_error: float) -> _PeerOperand:
         return _PeerOperand(left, relative_error)
 
@@ -257,11 +261,6 @@ class ShardedDualSource(DualTileSource):
         bounds = [(int(indices[0]), int(indices[-1]) + 1) for indices in block_indices]
         return cls(shards, plan, bounds, shards[0].sample_count, cupy)
 
-    def holds_codes(self) -> bool:
-        """Whether every shard's codes are held on its device, or would be at its next read
-        (``store_block_source.StoreGenotypeBlockSource.holds_codes``)."""
-        return all(shard.holds_codes() for shard in self._shards)
-
     def _on_every_device(self, name: str, work: Callable[[int], Any]) -> list[Any]:
         """``work(position)`` on all devices at once, each on a thread in its device's context, with its queued work run at the end; the
         results in device order. A thread runs in a copy of this one's context: a new one has no memory scope (``memory_broker``), and
@@ -279,9 +278,8 @@ class ShardedDualSource(DualTileSource):
         return [device.result() for device in running]
 
     def fill(self) -> bool:
-        """Every shard's resident codes filled now, all devices at once (``StoreGenotypeBlockSource.fill``: nothing is read
-        where the ledger would not hold a shard's set); whether every shard holds its set whole after it. A first read
-        through ``native_blocks`` would fill one device at a time."""
+        """Every shard's genotypes read now, all devices at once (``StoreGenotypeBlockSource.fill``); whether every device keeps its own. A
+        first read through ``native_blocks`` would fill one device at a time."""
         return all(self._on_every_device("stage2-fill", lambda position: self._shards[position].fill()))
 
     def blocks(self) -> Iterator[tuple[int, int, Any]]:

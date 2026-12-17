@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import os
 from collections.abc import Iterable
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
 from itertools import pairwise
 from pathlib import Path
@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
+from scipy.special import logsumexp
 
 from benchmarks.breaking_variants import QUANTITIES, expression, studied_genes
 from benchmarks.expression import measured_people
@@ -182,38 +183,50 @@ def baseline(table: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(known | {"contains the start": (table["distance"] == 0).astype(float)})
 
 
-def log_likelihood(level: np.ndarray, effect: np.ndarray, error: np.ndarray) -> np.ndarray:
-    """Of each effect, normal around 0 with the variance exp(level) and that of its error."""
-    total = np.exp(level) + error**2
-    return -0.5 * (np.log(2 * np.pi * total) + effect**2 / total)
+ONE, ANY = np.zeros(1), np.arange(-8.0, 9.0)
+"""The true effects' log variances around the line that the annotations give: ``ONE`` makes them normal, and with ``ANY`` how often each
+one occurs is learned too. The second is for the analysis that was made after the first had been seen."""
 
 
-def fitted(columns: np.ndarray, effect: np.ndarray, error: np.ndarray) -> np.ndarray:
-    """The level and the weights of the columns."""
+def terms(line: np.ndarray, density: np.ndarray, spread: np.ndarray, effect: np.ndarray, error: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Pairs x log variances: the log of each one's part of the likelihood, the true effect's variance there, and that with the error's."""
+    variance = np.exp(line[:, None] + spread)
+    total = variance + error[:, None] ** 2
+    return density - logsumexp(density) - 0.5 * (np.log(2 * np.pi * total) + effect[:, None] ** 2 / total), variance, total
+
+
+def fitted(columns: np.ndarray, effect: np.ndarray, error: np.ndarray, spread: np.ndarray = ONE) -> np.ndarray:
+    """The level and the weights of the columns, then the log density over ``spread``."""
     design = np.column_stack([np.ones(len(columns)), columns])
-    precision = np.append(0.0, np.full(columns.shape[1], WIDTH**-2))
+    precision = np.concatenate([[0.0], np.full(columns.shape[1], WIDTH**-2), np.full(spread.size, 1e-4)])
+    own = design.shape[1]
 
     def loss(at: np.ndarray) -> tuple[float, np.ndarray]:
-        level = design @ at
-        variance = np.exp(level)
-        total = variance + error**2
-        slope = 0.5 * variance * (1 / total - effect**2 / total**2)
-        return float(-log_likelihood(level, effect, error).sum() + precision @ at**2 / 2), design.T @ slope + precision * at
+        parts, variance, total = terms(design @ at[:own], at[own:], spread, effect, error)
+        whole = logsumexp(parts, axis=1)
+        part = np.exp(parts - whole[:, None])
+        slope = np.sum(part * 0.5 * variance * (1 / total - effect[:, None] ** 2 / total**2), axis=1)
+        of_density = len(effect) * np.exp(at[own:] - logsumexp(at[own:])) - part.sum(axis=0)
+        return float(-whole.sum() + precision @ at**2 / 2), np.append(design.T @ slope, of_density) + precision * at
 
-    start = np.append(np.log(max(np.mean(effect**2 - error**2), 1e-4)), np.zeros(columns.shape[1]))
-    found = minimize(loss, start, jac=True, method="L-BFGS-B", bounds=[(-20, 5)] + [(None, None)] * columns.shape[1], options={"maxiter": 5_000, "maxfun": 10_000})
+    start = np.concatenate([[np.log(max(np.mean(effect**2 - error**2), 1e-4))], np.zeros(columns.shape[1]), -(spread**2) / 8])
+    found = minimize(loss, start, jac=True, method="L-BFGS-B", bounds=[(-20, 5)] + [(None, None)] * (columns.shape[1] + spread.size), options={"maxiter": 5_000, "maxfun": 10_000})
     if not found.success:
         raise SystemExit(f"the weights of the annotations weren't found: {found.message}")
     return found.x
 
 
-def left_out(columns: np.ndarray, table: pd.DataFrame, effect: np.ndarray, error: np.ndarray, folds: np.ndarray) -> np.ndarray:
+def left_out(columns: np.ndarray, table: pd.DataFrame, effect: np.ndarray, error: np.ndarray, folds: np.ndarray, spread: np.ndarray = ONE) -> np.ndarray:
     """Each pair's log likelihood under the weights that the chromosomes of the other folds give."""
-    result = np.empty(len(table))
-    for fold in range(FOLDS):
+    result, last = np.empty(len(table)), 1 + columns.shape[1]
+
+    def judged(fold: int) -> None:
         held = folds == fold
-        weights = fitted(columns[~held], effect[~held], error[~held])
-        result[held] = log_likelihood(weights[0] + columns[held] @ weights[1:], effect[held], error[held])
+        at = fitted(columns[~held], effect[~held], error[~held], spread)
+        result[held] = logsumexp(terms(at[0] + columns[held] @ at[1:last], at[last:], spread, effect[held], error[held])[0], axis=1)
+
+    with ThreadPoolExecutor(FOLDS) as pool:
+        list(pool.map(judged, range(FOLDS)))
     return result
 
 
@@ -241,16 +254,49 @@ def mean_square(table: pd.DataFrame, effect: np.ndarray, error: np.ndarray, chos
     return float(square[chosen].sum() / expected)
 
 
-def judge(args: argparse.Namespace) -> None:
-    table = pd.concat([pd.read_csv(args.found / f"chr{number}.tsv.gz", sep="\t") for number in range(1, 23)], ignore_index=True)
+def pairs_and_folds(found: Path) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
+    """The pairs of all chromosomes, each one's chromosome, and its fold."""
+    table = pd.concat([pd.read_csv(found / f"chr{number}.tsv.gz", sep="\t") for number in range(1, 23)], ignore_index=True)
     table = table[np.isfinite(table[["effect", "error", "effect_beside", "error_beside"]]).all(axis=1)].reset_index(drop=True)
-    names, chromosomes = [*OF_THE_GENE, *OF_THE_SV], table["chrom"].to_numpy(str)
+    chromosomes = table["chrom"].to_numpy(str)
     # Whole chromosomes, the next one always to the fold with the fewest pairs.
     folds, sizes = np.empty(len(table), dtype=int), np.zeros(FOLDS)
     for chrom, count in table["chrom"].value_counts().items():
         folds[chromosomes == chrom] = sizes.argmin()
         sizes[sizes.argmin()] += count
-    lines = []
+    return table, chromosomes, folds
+
+
+def again(args: argparse.Namespace) -> None:
+    """The gain once more, where the effects may have any spread around the annotations' line; and how much of the gain with normal
+    effects comes from the few pairs that say most. Made after ``judge``'s answer had been seen."""
+    table, chromosomes, folds = pairs_and_folds(args.found)
+    names, known, lines = [*OF_THE_GENE, *OF_THE_SV], columns_of(baseline(table), baseline(table).columns), []
+    for beside in ("", "_beside"):
+        effect, error, words = table[f"effect{beside}"].to_numpy(), table[f"error{beside}"].to_numpy(), ", beside the best SNV" if beside else ""
+        for spread, form in ((ONE, "normal effects"), (ANY, "effects of any spread")):
+            base = left_out(known, table, effect, error, folds, spread)
+
+            def gain(chosen: pd.DataFrame, used: list[str]) -> np.ndarray:
+                return left_out(np.column_stack([known, columns_of(chosen, used)]), table, effect, error, folds, spread) - base
+
+            whole = gain(table, names)
+            most = np.argsort(-np.abs(whole))[:10]
+            found = {"annotations over baseline": jackknife(whole, chromosomes), "the ten pairs that say most": (whole[most].sum(), np.nan),
+                     "all pairs but these ten": jackknife(np.where(np.isin(np.arange(whole.size), most), 0.0, whole), chromosomes)}
+            if spread is ANY:
+                found |= {"shuffled annotations over baseline": jackknife(np.mean([gain(shuffled(table, names, seed), names) for seed in range(args.shuffles)], axis=0), chromosomes),
+                          "lost without the change of the gene and its coding share": jackknife(whole - gain(table, [one for one in names if one not in OF_THE_GENE[:5]]), chromosomes)}
+            for what, (value, error_of_it) in found.items():
+                lines.append({"effects": form + words, "gain in log likelihood on genes left out": what, "value": value, "low": value - 1.96 * error_of_it, "high": value + 1.96 * error_of_it, "standard_error": error_of_it})
+                print(form + words, "|", what, f"| {value:.4g} ({error_of_it:.3g})", flush=True)
+    args.out.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(lines).to_csv(args.out / "afterwards.tsv", sep="\t", index=False, float_format="%.4g")
+
+
+def judge(args: argparse.Namespace) -> None:
+    table, chromosomes, folds = pairs_and_folds(args.found)
+    names, lines = [*OF_THE_GENE, *OF_THE_SV], []
 
     def say(quantity: str, value: float, error: float = np.nan) -> None:
         lines.append({"quantity": quantity, "value": value, "low": value - 1.96 * error, "high": value + 1.96 * error, "standard_error": error})
@@ -300,15 +346,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     steps = parser.add_subparsers(dest="step", required=True)
     first, second = steps.add_parser("find"), steps.add_parser("judge")
+    third = steps.add_parser("again", help="the analysis made after the answer of judge had been seen")
     first.add_argument("--chrom", required=True)
     for name in ("vcf", "ped", "mage", "tables", "out"):
         first.add_argument(f"--{name}", type=Path, required=True)
     first.add_argument("--workers", type=int, default=len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 1)
-    second.add_argument("found", type=Path)
-    second.add_argument("--out", type=Path, default=RESULTS)
-    second.add_argument("--shuffles", type=int, default=5)
+    for step in (second, third):
+        step.add_argument("found", type=Path)
+        step.add_argument("--out", type=Path, default=RESULTS)
+        step.add_argument("--shuffles", type=int, default=5)
     args = parser.parse_args()
-    find(args) if args.step == "find" else judge(args)
+    {"find": find, "judge": judge, "again": again}[args.step](args)
 
 
 if __name__ == "__main__":
