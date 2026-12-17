@@ -21,7 +21,6 @@ from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.scale_mixture import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.warm_seeds import component_mean
 from tests.engine_support import patch_engine
 from tests.budgets import cpu_budget
 from tests.oracles import DenseDualSource, DenseMoves
@@ -47,24 +46,20 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
         assert np.isnan(certificate.remaining_gain[0]) and not certificate.outer_criterion_met[0]
     else:
         assert certificate.remaining_gain[0] <= 0.5 / DRAWS
-    assert certificate.budget_unresolved[0] == 0 and certificate.mixture_components[0] == fit.member_components[0][0].shape[0] >= 1
+    assert certificate.budget_unresolved[0] == 0
     assert certificate.mean_move[0] <= certificate.draw_tolerance[0]
     assert certificate.noise_gain[0] <= 0.5 / DRAWS
     from sv_pgs.full_data_fit import state_digest
 
     parts = [fit.member_mean[:, 0], fit.hyperparameters[0].coefficients, np.atleast_1d(fit.hyperparameters[0].log_smoothing),
              np.array([float(fit.noise_variance[0])])]
-    parts += [*fit.member_components[0], fit.component_weights[0].ravel(), fit.member_places[0], fit.covariate_coefficients[:, 0]]
+    parts += [*fit.member_components[0], fit.component_weights[0].ravel(), fit.member_places[0], fit.covariate_coefficients[:, 0], fit.posteriors[0].draws]
     np.testing.assert_array_equal(certificate.state_digest[0], state_digest(parts))
     assert not np.array_equal(certificate.state_digest[0], state_digest([fit.member_mean[:, 0] * 2.0, *parts[1:]]))
     scoring = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
-    # The draws are a law, drawn by tiles when scored; nothing members x draws is held by the scoring model.
-    from sv_pgs.draw_laws import ProductMixtureDraws
-
-    assert isinstance(scoring[0].posterior_draws, ProductMixtureDraws)
-    # The solutions' laws are held once: what is scored is what the search kept.
-    for scored, kept in zip((scoring[0].posterior_draws.shift, scoring[0].posterior_draws.omega), fit.member_components[0], strict=True):
-        assert np.shares_memory(scored, kept) and kept.dtype == np.float32
+    # The draws are held once: what is scored are the states that the chains left.
+    draws = fit.posteriors[0].draws
+    assert draws.shape == (problem.prior.variant_count, DRAWS) and draws.dtype == np.float32 and np.shares_memory(scoring[0].posterior_draws.effects, draws)
     scores = score_genetic(problem.store, ScoringPlan.from_models(scoring), cpu_budget())
     # The scorer's in-sample genetic score is q's own X m, read back from the store (the Gaussian mean at q's
     # sites is m only to its solve's bound, so it is not the reference here).
@@ -73,27 +68,20 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     assert np.all(scores.variances[TRAINING:, 0] > 0.0)
 
 
-def test_a_fit_returns_the_noise_of_its_mixture(tmp_path: Path) -> None:
-    """The residual variance beside the mixture's mean and draws is the whole mixture's, E ||y - X beta||^2 over the residual dimension with everything
-    projected off the covariates: a prediction's variance is that plus the draws'."""
+def test_a_measured_traits_noise_and_mean_are_those_of_its_draws(tmp_path: Path) -> None:
+    """Given the effects, the noise variance is ||y - X beta||^2 over a chi-square with the residual dimension's degrees, everything projected off the covariates; and the
+    draws scatter about the mean that is scored."""
     problem = trait_problem(tmp_path, 7)
     fit = problem.fit()
-    law = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)[0].posterior_draws
-    basis = np.linalg.qr(problem.covariates[:TRAINING])[0]
+    posterior, basis = fit.posteriors[0], np.linalg.qr(problem.covariates[:TRAINING])[0]
     project = lambda values: values - basis @ (basis.T @ values)
-    columns, targets = project(problem.standardized()[:TRAINING]), project(problem.targets[:TRAINING])
-    mean = fit.member_mean[:, 0]
-    # The law's variance of each member about the whole mean, less what its place's solutions differ by, and their differences together.
-    variance = law.marginal_summary(0, mean.size, mean)[0]
-    components = np.stack([component_mean(law, 1 << 22, component) for component in range(law.weights.shape[0])])
-    between = 0.0
-    for place, weights in enumerate(law.weights.T):
-        own = law.place == place
-        moves = components[:, own] - mean[own]
-        between += weights @ np.sum((moves @ columns[:, own].T) ** 2, axis=1) - weights @ moves**2 @ np.sum(columns[:, own] ** 2, axis=0)
-    expected = np.sum((targets - columns @ mean) ** 2) + variance @ np.sum(columns**2, axis=0) + between
-    assert components.shape[0] > 1
-    np.testing.assert_allclose(fit.noise_variance[0], expected / (TRAINING - basis.shape[1]), rtol=1e-9)
+    columns, targets = project(problem.standardized()[:TRAINING]), project(problem.targets[:TRAINING, None])
+    scores = columns @ posterior.draws
+    noises = np.sum(np.square(targets - scores), axis=0) / (TRAINING - basis.shape[1] - 2)
+    assert abs(fit.noise_variance[0] - noises.mean()) < 4.0 * noises.mean() * np.sqrt(2.0 / TRAINING)
+    centre, spread = columns @ fit.member_mean[:, 0], scores.std(axis=1, ddof=1)
+    away = (scores.mean(axis=1) - centre) / (spread / np.sqrt(DRAWS))
+    assert np.sqrt(np.mean(np.square(away))) < 2.5
 
 
 def test_a_fit_continued_from_its_own_fixed_point_is_the_same_fit_in_a_few_sweeps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

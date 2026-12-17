@@ -60,11 +60,11 @@ def test_the_sampler_inside_the_package_gives_the_posteriors_mean(name):
     from benchmarks.averages import problems
 
     setting = correctness.SETTINGS[name]
-    problem, rest = problems.of_correctness(setting, 2, sample=True)
+    problem, rest = problems.of_correctness(setting, 2)
     exact, chains, _last = solvers.sampler(problem, solvers.cuts(problem, 256), 8, 10, 60, 600, 1)
-    score, found, search = (mean @ rest["scored"] for mean in (exact, rest["inside"]["mean"], rest["package"]))
+    score, found, one = (mean @ rest["scored"] for mean in (exact, rest["package"], problem.first))
     assert np.std(found - score) < 0.05 * np.std(score)
-    assert np.std(found - score) < 0.5 * np.std(search - score)
+    assert np.std(found - score) < 0.5 * np.std(one - score)
 
 
 def test_slopes_integrate_to_the_evidence_of_normal_laws():

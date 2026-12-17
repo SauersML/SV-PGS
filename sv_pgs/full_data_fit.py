@@ -45,7 +45,7 @@ from sv_pgs.band_solve import RANK, InverseForm, inverse_form, mean_field_curvat
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, training_prevalence
-from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
+from sv_pgs.draw_laws import DrawLaw, ProductMixtureDraws, SampledDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares, whitened_regressions
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_journal import Apart, Gone, OtherCourse, arrived, branch, kept, named, once, pause, recorded, tell
@@ -57,6 +57,7 @@ from sv_pgs.phase_timer import TimedOracle, part, timing
 from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, resumed, swept_bytes
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
+from sv_pgs.posterior_chains import Posterior, sample_posterior
 from sv_pgs.prior_average import VALUE_SPACINGS, expected_heritability, heritability_prior, variance_walk
 from sv_pgs.progress import log
 from sv_pgs.shared_arrays import in_shared, shared
@@ -265,6 +266,9 @@ class FullDataFit:
     # Per model: the priors it is averaged over (``_average_priors``), None for the fitted one alone. Under each it has places of its own
     # (``member_places``: priors x members).
     component_priors: tuple[AveragedPriors | None, ...]
+    # Per model: a measured trait's sampled posterior (``posterior_chains``), None for a yes/no trait, whose posterior is its mixture. ``member_mean`` and
+    # ``noise_variance`` are its own then, and the draws are its states.
+    posteriors: tuple[Posterior | None, ...]
 
 
 @dataclass(frozen=True)
@@ -421,7 +425,7 @@ def _variance_sums(source: Any, wanted: list[tuple[F64Array, Any, Any, F64Array]
     )
 
 
-def _draw_tiles(law: ProductMixtureDraws, first: int, last: int, working_bytes: int) -> Iterator[tuple[slice, F64Array]]:
+def _draw_tiles(law: DrawLaw, first: int, last: int, working_bytes: int) -> Iterator[tuple[slice, F64Array]]:
     """The members from ``first`` to ``last`` a piece at a time, each with its effects in every draw (members x draws)."""
     broker, row_bytes = current_broker(), law.tile_row_bytes() + _FLOAT_BYTES * law.draw_count
     step = piece_rows(np, row_bytes, last - first, working_bytes)
@@ -437,7 +441,7 @@ def _block_runs(ties: TieGroups, starts: Sequence[int]) -> list[int]:
     return [*np.searchsorted(np.maximum.accumulate(ties.group), starts).tolist(), ties.member_count]
 
 
-def _draw_predictors(source: Any, wanted: list[tuple[ProductMixtureDraws, TieGroups, int]]) -> BlockWork:
+def _draw_predictors(source: Any, wanted: list[tuple[DrawLaw, TieGroups, int]]) -> BlockWork:
     """X b (n x draws) for the draws b of each (law, tie groups, working bytes), which are made where their block is read."""
     ends = np.cumsum([law.draw_count for law, _ties, _working_bytes in wanted]).tolist()
     starts = np.array([start for start, _stop in source.block_bounds])
@@ -456,7 +460,7 @@ def _draw_predictors(source: Any, wanted: list[tuple[ProductMixtureDraws, TieGro
     )
 
 
-def _draw_covariates(source: Any, wanted: list[tuple[ProductMixtureDraws, TieGroups, F64Array, Any, int]]) -> BlockWork:
+def _draw_covariates(source: Any, wanted: list[tuple[DrawLaw, TieGroups, F64Array, Any, int]]) -> BlockWork:
     """C'W X (b - m) (covariates x draws) for the draws b of each (law, tie groups, the members' means m, weighted covariates W C, working bytes). A block's draws and
     its records' products with the covariates are formed together and dropped again: over all records they would be a fit's largest arrays."""
     weighted, starts = [own for _law, _ties, _means, own, _working_bytes in wanted], [start for start, _stop in source.block_bounds]
@@ -2393,13 +2397,19 @@ def fit_empirical_bayes(
 
     def search(models: Sequence[int]) -> FullDataFit:
         started, read = time.perf_counter(), gaussian.count.passes
+        posteriors: list[Posterior | None] = [None] * gaussian.model_count
+        for model in models:
+            if not binary[model]:
+                posteriors[model] = once("posterior", lambda: sample_posterior(fixed_points, model, hyperparameters[model], draw_count, seed), keeps=True)
+        sampled, before, read = time.perf_counter(), read, gaussian.count.passes
+        timing("posterior_chains", sampled - started, models=len(models), reads=read - before, reads_before=before)
+        averaged, without = [model for model in models if binary[model]], []
         mixture = _mode_mixture(
             fixed_points, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
-            orders=MODE_ORDERS if mode_orders is None else mode_orders, models=models, beside=orders_beside, folder=folder,
+            orders=MODE_ORDERS if mode_orders is None else mode_orders, models=averaged, beside=orders_beside, folder=folder,
         )
         searched, before, read = time.perf_counter(), read, gaussian.count.passes
-        timing("mode_search", searched - started, models=len(models), reads=read - before, reads_before=before)
-        averaged, without = [model for model in models if binary[model]], []
+        timing("mode_search", searched - sampled, models=len(averaged), reads=read - before, reads_before=before)
         if averaged:
             # The place of one variance has the sweeps of a fit of its own.
             allowance[:], allowance_spent[:] = EB_PASSES, False
@@ -2418,7 +2428,7 @@ def fit_empirical_bayes(
             timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
         return _searched_fit(
             gaussian, fixed_points, fits, hyperparameters, courses, unresolved, (*refusals, *without, *mixture.refusals),
-            mixture, draw_count, working_bytes,
+            mixture, posteriors, draw_count, working_bytes,
         )
 
     return EmpiricalBayesFit(
@@ -2430,36 +2440,41 @@ def fit_empirical_bayes(
 
 def _searched_fit(
     gaussian: DualGaussian, fixed_points: Any, fits: Sequence[OuterFit], hyperparameters: tuple[MixtureHyperparameters, ...],
-    courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", draw_count: int, working_bytes: int,
+    courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", posteriors: Sequence[Posterior | None], draw_count: int, working_bytes: int,
 ) -> FullDataFit:
-    """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its mode ``mixture``."""
+    """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its sampled ``posteriors`` and, for the models without one, its mode ``mixture``."""
+    mean, noise = mixture.mean.copy(), mixture.noise.copy()
+    for model, posterior in enumerate(posteriors):
+        if posterior is not None:
+            mean[:, model], noise[model] = posterior.mean, posterior.noise
     blocks = fixed_points.prior.smoothing_blocks
     infinite = [{block.name for block, weight in zip(blocks, fitted.log_smoothing) if weight == np.inf} for fitted in hyperparameters]
     untried = [sorted(names - course.tried) for names, course in zip(infinite, courses)]
     model_count = gaussian.model_count
     unresolved = unresolved + mixture.unresolved
     settled = np.array([fit.certified for fit in fits], dtype=bool) & (unresolved == 0)
-    noise = mixture.noise
-    covariate_coefficients = np.column_stack([fixed_points.covariate_coefficients(model, mixture.mean[:, model]) for model in range(model_count)])
+    covariate_coefficients = np.column_stack([fixed_points.covariate_coefficients(model, mean[:, model]) for model in range(model_count)])
     withheld = np.where(fixed_points.restored, np.nan, 1.0)
     digests = np.stack([
         state_digest(
-            [mixture.mean[:, model], hyperparameters[model].coefficients, np.atleast_1d(hyperparameters[model].log_smoothing),
+            [mean[:, model], hyperparameters[model].coefficients, np.atleast_1d(hyperparameters[model].log_smoothing),
              np.array([float(noise[model])])]
             + list(mixture.components[model])
             + [mixture.weights[model].ravel(), mixture.places[model], covariate_coefficients[:, model]]
+            + ([] if (posterior := posteriors[model]) is None else [posterior.draws])
             + ([] if (several := mixture.priors[model]) is None else [several.shares, *(np.append(coefficients, factor) for coefficients, factor in several.laws)])
         )
         for model in range(model_count)
     ])
     return FullDataFit(
         gaussian=gaussian,
-        member_mean=mixture.mean,
+        member_mean=mean,
         member_components=mixture.components,
         binary_components=mixture.binaries,
         component_weights=mixture.weights,
         member_places=mixture.places,
         component_priors=mixture.priors,
+        posteriors=tuple(posteriors),
         covariate_coefficients=covariate_coefficients,
         working_bytes=int(working_bytes),
         hyperparameters=hyperparameters,
@@ -3062,7 +3077,7 @@ def scoring_models(
         model_alpha = alpha[:, model]
         shift_value = 0.0
         shift, omega = fit.member_components[model]
-        law = ProductMixtureDraws(
+        law = SampledDraws(effects=posterior.draws if whole else posterior.draws[records], key=seed_key(seed)) if (posterior := fit.posteriors[model]) is not None else ProductMixtureDraws(
             class_index=class_index, **_law_priors(prior, fit.hyperparameters[model].coefficients, fit.component_priors[model], records, folder),
             log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64), shift=at_records(shift), omega=at_records(omega),
             weights=fit.component_weights[model], place=at_records(fit.member_places[model]), key=seed_key(seed), draw_count=draw_count,

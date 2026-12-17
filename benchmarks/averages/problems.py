@@ -5,6 +5,7 @@ import copy
 import os
 import pickle
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,28 +15,33 @@ from benchmarks import correctness
 from benchmarks.averages.solvers import Problem
 
 
-def _watched(held: dict, sample: bool = False):
-    """The package's search and its scoring model, kept as they pass, and the search's seconds. ``sample``: and the sampler inside the package."""
+@contextmanager
+def _watched(held: dict):
+    """The package's one solution, its scoring model and the seconds of its average, kept as they pass, on a commit that searches orders or one that samples."""
     from sv_pgs import full_data_fit, stage2_wiring
 
-    search, scoring = full_data_fit._mode_mixture, stage2_wiring.scoring_models
+    search, scoring, sample = full_data_fit._mode_mixture, stage2_wiring.scoring_models, getattr(full_data_fit, "sample_posterior", None)
+    held["search"] = 0.0
 
     def searched(main, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, *rest, **options):
         held["first"] = {"mean": main.mean[:, 0].copy(), "shift": main.shift[:, 0].copy(), "noise": float(main.noise[0]), "elbo": float(main.elbo[0]), "residual": np.array(main.residual[0])}
-        if sample:
-            from benchmarks.averages import in_package
-
-            held["inside"] = in_package.sampled(main, hyperparameters[0], 8, 10, 2, 8, 1)
         began = time.perf_counter()
         result = search(main, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, *rest, **options)
-        held.update(main=main, prior=prior, hyperparameters=hyperparameters[0], mixture=result, search=time.perf_counter() - began)
+        held.update(main=main, prior=prior, hyperparameters=hyperparameters[0], mixture=result, search=held["search"] + time.perf_counter() - began)
+        return result
+
+    def sampled(*arguments, **options):
+        began = time.perf_counter()
+        result = sample(*arguments, **options)
+        held["search"] += time.perf_counter() - began
         return result
 
     def scored(*arguments, **options):
         held["scoring"] = scoring(*arguments, **options)
         return held["scoring"]
 
-    return patch.object(full_data_fit, "_mode_mixture", searched), patch.object(stage2_wiring, "scoring_models", scored)
+    with patch.object(full_data_fit, "_mode_mixture", searched), patch.object(stage2_wiring, "scoring_models", scored), patch.object(full_data_fit, "sample_posterior", sampled, create=sample is None):
+        yield
 
 
 def problem_of(held: dict, codes: np.ndarray, covariates: np.ndarray, dtype=np.float64) -> tuple[Problem, dict]:
@@ -65,16 +71,15 @@ def problem_of(held: dict, codes: np.ndarray, covariates: np.ndarray, dtype=np.f
     settled = float(np.abs(pulls - held["first"]["shift"]).max() / np.abs(held["first"]["shift"]).max())
     if max(checks.values()) > 1e-3:
         raise ValueError(f"not the package's problem: {checks}")
-    return problem, {"scored": columns[:, trained:], "package": np.asarray(held["mixture"].mean[:, 0]), "solutions": int(held["mixture"].counts[0]), "noise": noise, "rows": rows,
-                     "search": held["search"], "inside": held.get("inside"), "shifts": settled, **checks}
+    return problem, {"scored": columns[:, trained:], "package": np.asarray(scoring.coefficients), "solutions": int(held["mixture"].counts[0]), "noise": noise, "rows": rows,
+                     "search": held["search"], "shifts": settled, **checks}
 
 
-def of_correctness(setting: correctness.Setting, seed: int, sample: bool = False) -> tuple[Problem, dict]:
+def of_correctness(setting: correctness.Setting, seed: int) -> tuple[Problem, dict]:
     from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
     draw, held = correctness.drawn(setting, seed), {}
-    search, scoring = _watched(held, sample)
-    with search, scoring:
+    with _watched(held):
         row = correctness.by_the_package(draw, "full")
     if "scoring" not in held:
         raise ValueError(f"no score: {row}")
@@ -83,14 +88,13 @@ def of_correctness(setting: correctness.Setting, seed: int, sample: bool = False
     return problem, {**rest, "genetic": draw.effects @ centred, "svs": draw.is_sv[rest["rows"]], "genetic_svs": draw.effects[draw.is_sv] @ centred[draw.is_sv], "converged": bool(row["converged"]), "package_r2": row.get("r2")}
 
 
-def of_cohort(root: Path, name: str, people: int, arm: str = "full", sample: bool = False) -> tuple[Problem, dict]:
+def of_cohort(root: Path, name: str, people: int, arm: str = "full") -> tuple[Problem, dict]:
     """A trait of ``prior_study.traits`` on real haplotypes, fitted on ``people`` of the cohort's training people, with the prior
     learned (``full``) or the true one (``oracle``)."""
     from benchmarks.prior_study import arms
 
     cohort, held = arms.Cohort.open(root, "truth", people), {}
-    search, scoring = _watched(held, sample)
-    with search, scoring:
+    with _watched(held):
         (result,) = arms.fit_arm(cohort, [root / "study" / name], arm)
     if "scoring" not in held or result["scores"] is None:
         raise ValueError(f"no score: {result['meta']}")

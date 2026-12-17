@@ -33,7 +33,7 @@ from sv_pgs.content_identity import named_digest, tree_digest
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, map_archive, read_arrays, write_archive
 from sv_pgs.dosage_store import DosageStore, read_manifest
-from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.draw_laws import law_from_arrays
 from sv_pgs.effects_by_type import REPORT, effect_report
 from sv_pgs.feature_identity import layout_digest, portable
 from sv_pgs.fast_scoring import (
@@ -49,13 +49,12 @@ from sv_pgs.scale_mixture import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v8"
+MODEL_FORMAT = "svpgs-model v9"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
 _DRAW_LAW_PREFIX = "draw_law"
-"""Each scoring model's draw law is saved as its parameters (``ProductMixtureDraws.arrays``) under this name: O(components
-x rows) numbers, never its rows x K draws."""
+"""Each scoring model's draw law is saved as its arrays under this name: a mixture's parameters, or a sampled posterior's draws themselves."""
 
 
 @dataclass(frozen=True)
@@ -355,7 +354,7 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
     scoring = tuple(
         ScoringModel(
             **{field_name: arrays[f"scoring/{index}/{field_name}"] for field_name in _SCORING_FIELDS},
-            posterior_draws=ProductMixtureDraws.from_arrays({
+            posterior_draws=law_from_arrays({
                 name[len(f"scoring/{index}/{_DRAW_LAW_PREFIX}/"):]: values for name, values in arrays.items()
                 if name.startswith(f"scoring/{index}/{_DRAW_LAW_PREFIX}/")
             }),

@@ -283,9 +283,7 @@ class ProductMixtureDraws:
     def random_weights(self, start: int, stop: int) -> F64Array:
         """A weight for each of the rows start..stop-1 in every draw, exponential with mean 1 and independent of the effects: a Bayesian
         bootstrap over the rows (Rubin 1981)."""
-        rows = np.arange(int(start), int(stop), dtype=np.int64)
-        ids = (rows if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[rows]).astype(np.uint64)
-        return -np.log1p(-_uniforms(ids, np.arange(int(self.draw_count), dtype=np.uint64), WEIGHT_STREAM, self.key)[0])
+        return _bootstrap_weights(self, start, stop)
 
     def arrays(self) -> dict[str, np.ndarray]:
         """The law's parameters, by name (``artifact``)."""
@@ -299,12 +297,6 @@ class ProductMixtureDraws:
             "row_ids": np.arange(self.shape[0], dtype=np.int64) if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64),
         }
 
-    @classmethod
-    def from_arrays(cls, arrays: Mapping[str, np.ndarray]) -> "ProductMixtureDraws":
-        """The law whose ``arrays`` these are."""
-        first, second = arrays["key"]
-        return cls(**(dict(arrays) | {"key": (int(first), int(second)), "draw_count": int(arrays["draw_count"])}))
-
     def subset(self, rows: np.ndarray) -> "ProductMixtureDraws":
         """The law of ``rows`` (indices or a mask), drawing for each the numbers the whole law draws for it."""
         selected = np.arange(self.shape[0], dtype=np.int64)[rows]
@@ -317,7 +309,69 @@ class ProductMixtureDraws:
         )
 
 
-def tile_rows(law: ProductMixtureDraws, working_bytes: int) -> int:
+@dataclass(frozen=True)
+class SampledDraws:
+    """The draws of a posterior that was sampled, ``effects`` [members, K], whole states of its chains (``posterior_chains``), with ``ProductMixtureDraws``' calls."""
+
+    effects: F32Array
+    key: tuple[int, int]
+    row_ids: I64Array | None = None
+
+    def __post_init__(self) -> None:
+        if np.ndim(self.effects) != 2 or not np.all(np.isfinite(self.effects)):
+            raise ValueError("the sampled effects must be finite [members, draws].")
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        members, draws = np.shape(self.effects)
+        return int(members), int(draws)
+
+    @property
+    def draw_count(self) -> int:
+        return self.shape[1]
+
+    def tile_row_bytes(self) -> int:
+        """A tile row's working bytes: none, its draws are there."""
+        return 0
+
+    def tile(self, start: int, stop: int) -> F64Array:
+        """Rows start..stop-1 of every draw."""
+        return np.asarray(self.effects[int(start) : int(stop)], dtype=np.float64)
+
+    def random_weights(self, start: int, stop: int) -> F64Array:
+        """``ProductMixtureDraws.random_weights``."""
+        return _bootstrap_weights(self, start, stop)
+
+    def arrays(self) -> dict[str, np.ndarray]:
+        """The draws and their numbers, by name (``artifact``)."""
+        return {
+            "effects": np.asarray(self.effects), "key": np.asarray(self.key, dtype=np.uint64),
+            "row_ids": np.arange(self.shape[0], dtype=np.int64) if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64),
+        }
+
+    def subset(self, rows: np.ndarray) -> "SampledDraws":
+        """The draws of ``rows`` (indices or a mask), each with the weights it has among all."""
+        selected = np.arange(self.shape[0], dtype=np.int64)[rows]
+        return SampledDraws(effects=np.asarray(self.effects)[selected], key=self.key, row_ids=selected if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[selected])
+
+
+DrawLaw = ProductMixtureDraws | SampledDraws
+
+
+def _bootstrap_weights(law: DrawLaw, start: int, stop: int) -> F64Array:
+    rows = np.arange(int(start), int(stop), dtype=np.int64)
+    ids = (rows if law.row_ids is None else np.asarray(law.row_ids, dtype=np.int64)[rows]).astype(np.uint64)
+    return -np.log1p(-_uniforms(ids, np.arange(int(law.draw_count), dtype=np.uint64), WEIGHT_STREAM, law.key)[0])
+
+
+def law_from_arrays(arrays: Mapping[str, np.ndarray]) -> DrawLaw:
+    """The law whose ``arrays`` these are."""
+    first, second = arrays["key"]
+    given = dict(arrays) | {"key": (int(first), int(second))}
+    return SampledDraws(**given) if "effects" in given else ProductMixtureDraws(**(given | {"draw_count": int(arrays["draw_count"])}))
+
+
+def tile_rows(law: DrawLaw, working_bytes: int) -> int:
     """Rows per tile whose draws and working intermediates fit ``working_bytes`` (at least one)."""
     per_row = law.tile_row_bytes() + _FLOAT64_BYTES * law.shape[1]
     return max(1, int(working_bytes) // max(per_row, 1))

@@ -123,8 +123,6 @@ def one(task: tuple) -> list[dict]:
 
         judged("exact", exact, time.time() - began, {"halves": float(np.sqrt(np.mean((half[0] - half[1]) ** 2)) / 2.0) / unit})
         judged("package", rest["package"], fitted, {"solutions": rest["solutions"], "package_r2": rest["package_r2"], "squares": rest["squares"], "shifts": rest["shifts"], "search": rest["search"]})
-        if (inside := rest["inside"]) is not None:
-            judged("sampler in the package", inside["mean"], inside["seconds"], {"search": inside["seconds"], "correction": inside["correction"]})
         if cohort is None:
             began = time.time()
             variance = np.exp(problem.log_scale[:, None] + problem.nodes[None, :])

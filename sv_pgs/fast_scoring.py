@@ -36,7 +36,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget, _cupy_device_context, _try_import_cupy
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS
-from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.draw_laws import DrawLaw
 from sv_pgs.memory_broker import HOST, begin, broker_for, device_pool
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader, finish
@@ -77,7 +77,7 @@ class ScoringModel:
     signed_means: F64Array
     signed_scales: F64Array
     coefficients: F64Array
-    posterior_draws: ProductMixtureDraws
+    posterior_draws: DrawLaw
     alpha: F64Array
     trait_type: TraitType
     predictive_intercept_shift: float

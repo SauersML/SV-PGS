@@ -11,7 +11,7 @@ import pytest
 from scipy import stats
 from scipy.special import ndtr
 
-from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, _uniforms, tile_rows
+from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, SampledDraws, _uniforms, law_from_arrays, tile_rows
 from sv_pgs.tilted_laws import _components
 from sv_pgs.warm_seeds import component_shares
 
@@ -73,7 +73,7 @@ def test_a_tile_draws_the_same_numbers_however_the_rows_are_split_and_a_subset_d
     np.testing.assert_array_equal(whole, pieces)
     chosen = np.array([3, 40, 41, 96])
     np.testing.assert_array_equal(law.subset(chosen).tile(0, 4), whole[chosen])
-    np.testing.assert_array_equal(ProductMixtureDraws.from_arrays(law.arrays()).tile(0, 97), whole)
+    np.testing.assert_array_equal(law_from_arrays(law.arrays()).tile(0, 97), whole)
     assert tile_rows(law, 1) == 1 and tile_rows(law, 5 * (law.tile_row_bytes() + 8 * 13)) == 5
 
 
@@ -147,7 +147,7 @@ def test_a_law_over_several_priors_takes_one_for_all_members_of_a_draw():
     tile = both.tile(0, 60)
     np.testing.assert_array_equal(tile, np.where(chosen == 0, first.tile(0, 60), second.tile(0, 60)))
     np.testing.assert_array_equal(first.tile(0, 60), law.tile(0, 60))
-    np.testing.assert_array_equal(ProductMixtureDraws.from_arrays(both.arrays()).tile(0, 60), tile)
+    np.testing.assert_array_equal(law_from_arrays(both.arrays()).tile(0, 60), tile)
     np.testing.assert_array_equal(both.subset(np.array([5, 17])).tile(0, 2), tile[[5, 17]])
     center = np.linspace(-0.2, 0.2, 60)
     for mixed, one, other in zip(both.marginal_summary(0, 60, center), first.marginal_summary(0, 60, center), second.marginal_summary(0, 60, center)):
@@ -158,3 +158,15 @@ def test_a_law_over_several_priors_takes_one_for_all_members_of_a_draw():
     for wrong in ({"prior": np.array([0, 0, 2])}, {"prior": np.array([0])}, {"prior": np.array([0, 1, 1])}, {"log_scale": law.log_scale}, {"shares": np.array([0.6, 0.6])}, {"shares": None}):
         with pytest.raises(ValueError):
             replace(both, **wrong)
+
+
+def test_sampled_draws_keep_their_numbers_and_their_weights():
+    effects = np.random.default_rng(3).standard_normal((7, 5)).astype(np.float32)
+    law = SampledDraws(effects=effects, key=(3, 4))
+    part = law.subset(np.array([1, 4, 6]))
+    np.testing.assert_array_equal(part.tile(0, 3), effects[[1, 4, 6]].astype(np.float64))
+    np.testing.assert_array_equal(part.random_weights(0, 3), law.random_weights(0, 7)[[1, 4, 6]])
+    again = law_from_arrays(part.arrays())
+    np.testing.assert_array_equal(again.tile(1, 3), part.tile(1, 3))
+    np.testing.assert_array_equal(again.random_weights(0, 3), part.random_weights(0, 3))
+    assert law.shape == (7, 5) and tile_rows(law, 5 * 8 * 5) == 5
