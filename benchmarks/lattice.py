@@ -26,7 +26,7 @@ from benchmarks import correctness, drivers
 
 ARMS = {"package": None, "whole": 1, "half": 2, "quarter": 4}
 """How many nodes stand where the start lattice has one; None: the package's own way."""
-KEPT = ("r2", "slope", "converged", "seconds", "components", "never_tried", "found_nothing", "refusals")
+KEPT = ("r2", "slope", "converged", "components", "never_tried", "found_nothing", "refusals", "people_interval", "people_variance", "learned_variance", "noise")
 
 
 def divided(nodes: np.ndarray, parts: int) -> np.ndarray:
@@ -107,17 +107,20 @@ def compared(data: object, fit: Callable, first: int, limit: int) -> dict:
 
 
 def table(lines: list[dict]) -> str:
-    """Per version: traits, r2, converged, and against ``whole`` on the same traits the r2 and seconds, with the standard error over studies."""
-    out = ["| version | traits | r2 | converged | failed | r2 against whole (s.e.) | largest gain, loss | seconds against whole |", "|---|---|---|---|---|---|---|---|"]
+    """Per version: traits, r2 and converged, and against ``whole`` on the same traits the seconds and the mean changes, with standard errors over studies:
+    of the r2, and for the draws of the share of people whose 90% interval holds the truth and of the learned variance."""
+    changes = [name for name in ("r2", "people_interval", "learned_variance") if any(row.get(name) is not None for line in lines for row in line["arms"].get("whole", []))]
+    out = [f"| version | traits | r2 | converged | failed | seconds against whole | largest r2 gain, loss | {' | '.join(changes)} |", "|---" * (7 + len(changes)) + "|"]
     for name in ARMS:
         rows = [row for line in lines for row in line["arms"].get(name, [])]
-        both = [line for line in lines if name in line["arms"] and "whole" in line["arms"]]
-        gains = [[a["r2"] - b["r2"] for a, b in zip(line["arms"][name], line["arms"]["whole"])] for line in both]
-        flat, means = np.concatenate(gains), np.array([np.mean(gain) for gain in gains])
-        ratio = np.exp(np.mean([np.log(line["arms"][name][0]["seconds"] / line["arms"]["whole"][0]["seconds"]) for line in both]))
+        both = [line["arms"] for line in lines if name in line["arms"] and "whole" in line["arms"]]
+        gains = {change: [[a[change] - b[change] for a, b in zip(arms[name], arms["whole"]) if None not in (a.get(change), b.get(change))] for arms in both] for change in changes}
+        means = {change: np.array([np.mean(gain) for gain in found if gain]) for change, found in gains.items()}
+        flat, ratio = np.concatenate(gains["r2"]), np.exp(np.mean([np.log(arms[name][0]["seconds"] / arms["whole"][0]["seconds"]) for arms in both]))
+        cells = [f"{mean.mean():+.4f} ({mean.std(ddof=1) / np.sqrt(mean.size):.4f})" for mean in means.values()]
         out.append(
             f"| {name} | {len(rows)} | {np.mean([row['r2'] for row in rows]):.4f} | {sum(row['converged'] == 'yes' for row in rows)} | {sum(name in line['failed'] for line in lines)} "
-            f"| {means.mean():+.4f} ({means.std(ddof=1) / np.sqrt(means.size):.4f}) | {flat.max():+.4f}, {flat.min():+.4f} | {ratio:.2f} |"
+            f"| {ratio:.2f} | {flat.max():+.4f}, {flat.min():+.4f} | {' | '.join(cells)} |"
         )
     return "\n".join(out)
 
