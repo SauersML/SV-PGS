@@ -328,7 +328,7 @@ class BernoulliSites:
 
 class _Base(NamedTuple):
     """Where a step of the sites begins: the solver's own ``state``, the sites it solved with ``remaining`` still to gain, their objective's
-    ``value``, q's predictor moments, and the whole step's sites with L less the quadratic there (``BernoulliSites.updated``)."""
+    ``value``, q's predictor moments, and the whole step's sites with L less the quadratic there and their gain (``BernoulliSites.updated``)."""
 
     state: Any
     sites: BernoulliSites
@@ -338,6 +338,7 @@ class _Base(NamedTuple):
     variance: F64Array
     proposal: BernoulliSites
     correction: F64Array
+    gain: float
 
 
 @dataclass
@@ -346,23 +347,25 @@ class SiteAscent:
     the last accepted solution, ``pending`` an estimate of the gain left there, and ``start`` the objective of the sites last returned
     where their solve begins.
 
-    **Length.** q moves by a step of length t, along which L rises by D and the quadratic of the step's sites by P. Both slopes at its beginning
-    are known: L's is S = S' + u, S' the slope that the new sites add there and u what the old sites' own quadratic, not solved to its end,
-    still has along the move; the step's quadratic has t S' + u. So over the move the quadratic bends by t S' + u - P and L by S - D, and their
-    ratio c makes 1 / c the next length, at most one (a longer one could leave a weight negative). Where the solver is exact c is 2 / t - D / P.
+    **Length.** A step of length t takes q to q', the predictor's mean by d, L up by D and the quadratic of the step's sites by P. In the means and
+    second moments of the effects that quadratic is its linear part at q less |W^1/2 d|^2 / 2 + KL(q' || q), which is never negative: the size of
+    the move. The linear part is t S + u, S what the new sites add to the old ones' and u what the old ones' has left where the solver
+    stopped early; L's is S + u. So L falls short of its own by c = (S + u - D) / (t S + u - P) times that size, and the next length is 1 / c, at most
+    one (a longer one could leave a weight negative). For an exact solver c is how many times as much as the quadratic L bends.
 
     **A solve's end** (``enough``). The way still to go in the quadratic is at most half the way made where at most a quarter of its gain is
     left; more sweeps would perfect sites that move next. A solve also ends where the whole step is within the tolerance, and where
-    the quadratic is so far above any L that the step overshoots however its solve ends.
+    the quadratic is so far above any L that the step overshoots however its solve ends. And it ends where the quadratic rises by more than
+    the new sites' gain t^2 G and the old ones' rest r allow, (t G^1/2 + r^1/2)^2: q was at a saddle of the old one and is leaving, however short
+    the step. Near by L rises that way too, far off it need not, so the sites move along.
 
     **A step that lowers L** is taken again, shorter. From a base that has more left than a quarter of what the shorter step
     can gain, no length need raise L: the old sites' quadratic rises there, not L. That base is solved on first.
 
-    **The end.** A whole step gains G = (P + rest) / t^2 of the quadratic. L's own is 1 / c of that where c < 1, and a step takes only a
-    share of what is left: of two steps in a row, how much less the second could take, G l (2 - c l) at the length l = 1 / c or one, over what the
-    first took. ``rate`` is what one leaves of it. It goes on from a trait's finished solve to its next, whose few steps may not show it. c and
-    the share are measured along one direction, so ``pending`` can be below what is left. Where neither L nor
-    the quadratic moved by more than rounding, nothing more can be found."""
+    **The end.** A whole step gains (P + rest) / t^2 of the quadratic. L's own is 1 / c of that where c < 1, and each step takes only a share of
+    what is left: of two steps in a row, how much less the second still found, D + rest, over the D that the first took. ``rate`` is what one leaves
+    of it. It goes on from a trait's finished solve to its next, whose few steps may not show it. c and the share are measured along one
+    direction, so ``pending`` can be below what is left. Where neither L nor the quadratic moved by more than rounding, nothing more can be found."""
 
     tolerance: float
     rate: float = 0.0
@@ -384,6 +387,7 @@ class SiteAscent:
             remaining <= max(0.5**2 * gained, rounding)
             or (gained + remaining) / self._length**2 <= self.tolerance * min(1.0, self._curvature)
             or gained > 2.0 * max(ceiling - self.bound, self.tolerance)
+            or gained > (self._length * np.sqrt(self._base.gain) + np.sqrt(self._base.remaining)) ** 2 + rounding
         )
 
     def advance(
@@ -392,8 +396,9 @@ class SiteAscent:
     ) -> BernoulliSites | None:
         """The next sites to solve at, or None at the joint fixed point. The solver is at its solution for ``sites``: the
         quadratic objective ``value`` with its ``rounding``, ``remaining`` still to gain, and q's predictor ``moments``. Where the sites
-        returned begin at an earlier state, ``restore`` has put it back. ``resistance(state)`` is how fast KL(q || p) grew at ``state``, less
-        the part of the effects' variances, along the move since; None for an exact solver, where the sites' pull balances it."""
+        returned begin at an earlier state, ``restore`` has put it back. ``resistance(state)`` is, with the
+        shift h, the mean m and x'Wx = w that each effect had at ``state`` and its move e since, the sum of (h - w m) e - w e^2 / 2: what KL(q || p) and the
+        effects' variances take off u. None for an exact solver, which leaves no u."""
         proposal, correction, gain = sites.updated(*moments)
         bound = value + float(np.sum(correction))
         if not np.isfinite(bound):
@@ -408,11 +413,9 @@ class SiteAscent:
             whole = (max(gained, 0.0) + remaining) / self._length**2
             self._curvature = self._bend(base, moments, gained, rise, rounding, resistance)
             if rise > 0.0:
-                length = 1.0 / max(1.0, self._curvature)
-                taking = whole * length * (2.0 - self._curvature * length)
                 if self._found is not None:
-                    self.rate = 1.0 - min((self._found[0] - taking) / self._found[1], 1.0)
-                self._found = taking, rise
+                    self.rate = 1.0 - min((self._found[0] - rise - remaining) / self._found[1], 1.0)
+                self._found = rise + remaining, rise
         slowest = min(1.0, self._curvature) * (1.0 - self.rate)
         settled = max(gained, abs(rise)) + remaining <= rounding < np.inf
         self.pending = rounding if settled else whole / slowest if slowest > 0.0 else np.inf
@@ -426,7 +429,7 @@ class SiteAscent:
                 # The full step's objective has no digits left for the tolerance. Half of one leaves every weight at least half of what it was.
                 self._length = min(self._length, 0.5)
             self.bound = self.start = bound
-            self._base = _Base(snapshot(), sites, remaining, value, *moments, proposal, correction)
+            self._base = _Base(snapshot(), sites, remaining, value, *moments, proposal, correction, gain)
             return sites.toward(proposal, correction, self._length)
         self._length, self._found = min(1.0 / max(1.0, self._curvature), 0.5 * self._length), None
         if not self._length > _EPSILON:
@@ -446,10 +449,10 @@ class SiteAscent:
         moved, spread = moments[0] - base.mean, moments[1] - base.variance
         change = base.proposal.weights - base.sites.weights
         added = float((base.proposal.pull - base.sites.pull - change * base.mean) @ moved - 0.5 * change @ spread)
-        unsolved = 0.0 if resistance is None else float((base.sites.pull - base.sites.weights * base.mean) @ moved) - resistance(base.state)
-        bent = self._length * added + unsolved - gained
-        if bent > rounding:
-            return (added + unsolved - rise) / bent
+        left = 0.0 if resistance is None else float((base.sites.pull - base.sites.weights * base.mean) @ moved) - resistance(base.state)
+        size = self._length * added + left - gained
+        if size > rounding:
+            return (added + left - rise) / size
         return 1.0 if rise > 0.0 else 2.0 / self._length
 
 

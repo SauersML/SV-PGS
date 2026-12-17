@@ -1178,17 +1178,21 @@ class _FullDataMeanField:
             timing("mean_field_solve", seconds, model=model, outcome=outcome, sweeps=sweeps, **({"per_sweep": seconds / sweeps} if sweeps else {}))
 
         def base() -> tuple[_ModelState, Any, F64Array]:
-            # KL(q || p) grows with a record's mean, its variance held, by shift - omega m: the residuals' pull on it at its last visit.
-            pull = self.shift[:, model] - self.member_squares[:, model] * self.mean[:, model]
+            squares = self.member_squares[:, model].copy()
             if self._broker is not None:
-                self._broker.reserve(HOST, pull.nbytes, "the pull at a yes/no trait's step").release_with(pull)
-            return self._state(model), fitted, pull
+                self._broker.reserve(HOST, squares.nbytes, "the column squares at a yes/no trait's step").release_with(squares)
+            return self._state(model), fitted, squares
+
+        def resistance(earlier: tuple[_ModelState, Any, F64Array]) -> float:
+            state, _fitted, squares = earlier
+            moved = self.mean[:, model] - state.mean
+            return float((state.shift - squares * (state.mean + 0.5 * moved)) @ moved)
 
         def back(earlier: tuple[_ModelState, Any, F64Array]) -> None:
             # What a device's sweeps hold belongs to the state that is given up.
             nonlocal fitted
             self._fetch_moments()
-            state, fitted, _pull = earlier
+            state, fitted, _squares = earlier
             self._rewind(state, model)
 
         while True:
@@ -1238,8 +1242,7 @@ class _FullDataMeanField:
                 self._fetch_moments()
                 center, spread, fitted = self._predictor_moments(model)
                 following = ascent.advance(
-                    model_sites, value, rounding, (center, spread), remaining, base, back,
-                    lambda earlier: float(earlier[2] @ (self.mean[:, model] - earlier[0].mean)),
+                    model_sites, value, rounding, (center, spread), remaining, base, back, resistance,
                 )
                 if following is None:
                     self.site_rate[model] = ascent.rate

@@ -1,6 +1,13 @@
 # How long does a whole fit of 100,000 people take, and where does the time go?
 
-**Answer.** For the package as it runs by itself this isn't measured yet: no fit of 100,000 people has converged, and every finished fit of a quantitative trait of 30,000 or more people was told to
+**Answer.** Left to choose by itself, the package solved from the genotypes and took 37 minutes for 100,000 people and 100,000 records on 16 cores, with 53 GB (8367a624). If both grow with the
+records, that is six hours and 530 GB a million. Reading the data took 11 of the minutes, the rounds 6, and the search for other modes 18. Whether that fit converged wasn't
+recorded, and no other fit of 100,000 people has converged.
+
+**A curvature from few directions halves the rounds.** Prepared by a few directions of the people, made once in 51 seconds, the curvature of the evidence took 118 seconds in place of 440, and the
+rounds 349 in place of 698 (8367a624 against 4dad22be, one fit each, on the same machine). The scores agree to 1e-7 of their standard deviation.
+
+**The older fits.** Every other finished fit of a quantitative trait of 30,000 or more people was told to
 solve from the LD band, where the package would have taken the genotypes. Told so, with 30,000 people, 100,000 records and 16 cores, one simulated trait with 1,000 causal records took
 15 minutes to converge (f614e62c), and 28 on an older processor (8d4c36ac, with the same r2). Another draw of 1,000 causal records took 43 minutes on a third processor. With 10,000
 causal records the fit wasn't done after 55 minutes, and with 100 not after 52. Diseases are always solved from the genotypes: one that 10% of the people have took 21 minutes, and one that
@@ -8,7 +15,7 @@ causal records the fit wasn't done after 55 minutes, and with 100 not after 52. 
 
 **Why the band was the wrong choice.** At each fit's start the package times one sweep over the people's genotypes and one over the band, and takes the faster way. At 84a23460 and 16 cores a
 sweep took .5 seconds over the genotypes of 30,000 people and 10.2 over the band; with 100,000 people it was 1.1 against 4.4. The fits marked in the notes left out that choice. So their seconds
-say what the band costs, not what a user waits. Fits by the package's own choice come next.
+say what the band costs, not what a user waits.
 
 **The 3.8 hours were two fits.** The first was the one on the band. It lost the release of the only two annotations it tried, ended uncertified and was refused. The second began again from the start and
 went over the genotypes, as the package would have done at once. Reading the data (317 seconds, done once for both), its rounds (1,186) and its search for other modes (1,554) add up to
@@ -39,7 +46,7 @@ In c6063aeb all three searches converged too, but it had made only 25 of up to 6
 
 ## What this doesn't show
 
-- What a converged fit costs at 100,000 people, or any fit of a quantitative trait where the package chose its way itself.
+- What a fit costs at 100,000 people that is known to have converged. The two in which the package chose its way itself are one draw, and slower ones may exist.
 - Fits with real LD. Beside 122 unrelated people of European ancestry from 1000 Genomes, over 114 windows of 2 Mb and variants with a frequency of 5% or more, as many simulated ones have
   slightly too much LD within 50 kb (mean r2 .208 where the people have .190, 20 to 50 kb apart), as much at 50 to 100 kb (.108 and .114) and too little beyond (.043 and .062 at 100 to
   200 kb, .009 and .023 at 200 to 500 kb). They have 878 such variants a megabase where the people have 2,147.
