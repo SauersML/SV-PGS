@@ -182,7 +182,7 @@ def refuse_a_second_job(settings: dict, jobs: list) -> None:
         run, slot = spend.run_of(job)
         if run != settings["RUN_ID"] or slot in ("-", settings["BUDGET_SLOT"]) or job.get("status", {}).get("state") in budget_guard.ENDED:
             continue
-        script = Gcloud(settings["OPS_BUCKET"], False).read(f"{launcher_of({**settings, 'BUDGET_SLOT': slot})}/run_step.sh") or ""
+        script = Gcloud(settings["OPS_BUCKET"], False).read(f"{run}/launcher/{slot}/run_step.sh") or ""
         theirs = {name: "".join(shlex.split(value)) for name, value in re.findall(r"^([A-Z_]+)=(.*)$", script.split("\n#", 1)[0], re.M)}
         if set(TASK) <= set(theirs) and theirs["STAGED_SOURCE"] == settings["STAGED_SOURCE"]:
             own, other = part_of(settings), part_of(theirs)
