@@ -21,7 +21,8 @@ from sv_pgs.scale_mixture_ep import (
     Cavity,
     CurvatureCorrection,
     FixedPoint,
-    GaussianPosterior,
+    CavityCurvature,
+    CavityMoves,
     MixtureHyperparameters,
     ScaleMixturePrior,
     TiltedMoments,
@@ -29,7 +30,8 @@ from sv_pgs.scale_mixture_ep import (
     _lines,
     _log_sum_exp,
     _row_chunks,
-    _total_curvature_columns,
+    _data_objective,
+    curvature_correction,
     class_log_density,
     log_scale,
     scale_mixture_prior,
@@ -113,10 +115,10 @@ def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_c
     )
 
 
-def diagonal_posterior(variance: NDArray[np.float64]) -> GaussianPosterior:
-    """The posterior of independent effects (orthogonal design, normal means), whatever their ``variance``: the
-    cavities do not move with the prior, so B equals the fixed-cavity curvature."""
-    return GaussianPosterior(cavity_response=lambda mean, second, _relative_tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
+def independent_curvature(_moves: CavityMoves, count: int, _relative_tolerance: float) -> tuple[NDArray[np.float64], float]:
+    """Independent effects (orthogonal design, normal means): the cavities do not move with the prior, so B is the fixed-cavity
+    curvature."""
+    return np.zeros((count, count)), 0.0
 
 
 def normal_means_point(prior: ScaleMixturePrior, cavity: Cavity, hyperparameters: MixtureHyperparameters, working_bytes: int) -> FixedPoint:
@@ -124,7 +126,7 @@ def normal_means_point(prior: ScaleMixturePrior, cavity: Cavity, hyperparameters
     tilted law itself."""
     moments = tilted_moments(prior, hyperparameters, cavity, working_bytes)
     return FixedPoint(
-        cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+        cavity=cavity, curvature=independent_curvature, mean=moments.mean,
         precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
         effective_effects=float(np.sum(cavity.precision * moments.variance)),
     )
@@ -180,22 +182,28 @@ def dense_mean_field(
     raise AssertionError("the dense mean field did not converge")
 
 
-def dense_mean_field_posterior(likelihood_precision: NDArray[np.float64], moments: TiltedMoments) -> GaussianPosterior:
-    """Its response: a direction that changes the means by m at fixed cavities changes them by (I + diag(v) O)^-1 m in all."""
+def dense_mean_field_curvature(likelihood_precision: NDArray[np.float64], moments: TiltedMoments) -> CavityCurvature:
+    """What the cavities' response adds: a direction that changes the means by m at fixed cavities changes them by
+    (I + diag(v) O)^-1 m in all, and so the shifts by -O of that, of which the gradient takes m'."""
     apart = likelihood_precision - np.diag(np.diag(likelihood_precision))
     whole = np.eye(apart.shape[0]) + moments.variance[:, None] * apart
-    return GaussianPosterior(
-        cavity_response=lambda mean, second, _tolerance: (-apart @ np.linalg.solve(whole, mean), np.zeros_like(second)), exact=True,
-    )
+
+    def curvature(moves: CavityMoves, count: int, _tolerance: float) -> tuple[NDArray[np.float64], float]:
+        mean = np.empty((apart.shape[0], count))
+        for rows, means, _variances in moves(np.eye(count)):
+            mean[rows] = means
+        return mean.T @ apart @ np.linalg.solve(whole, mean), 0.0
+
+    return curvature
 
 
 def _total_curvature(
-    prior: ScaleMixturePrior, coefficients: NDArray[np.float64], cavity: Cavity, posterior: GaussianPosterior, working_bytes: int, relative_tolerance: float
+    prior: ScaleMixturePrior, coefficients: NDArray[np.float64], cavity: Cavity, curvature: CavityCurvature, working_bytes: int
 ) -> NDArray[np.float64]:
-    """B in x: M' B_z M (``_total_curvature_columns`` on every direction)."""
-    directions = prior.coefficient_map
-    total = directions.T @ _total_curvature_columns(prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions)[0]
-    return 0.5 * (total + total.T)
+    """B in x, on every direction."""
+    mapping = prior.coefficient_map
+    correction = curvature_correction(prior, coefficients, cavity, curvature, working_bytes, 0.0).on(mapping)
+    return correction - mapping.T @ _data_objective(prior, coefficients, cavity, working_bytes).hessian @ mapping
 
 
 def _line(
@@ -288,5 +296,5 @@ def mean_from_dual(source: DualTileSource, models: DualModels, prior_mean: Any, 
     mean = prior_mean.copy()
     for start, stop, tile in source.blocks():
         mean[start:stop] += models.variances[start:stop] * tile.rmatmat(left)
-    count.note(int(duals.shape[1]), 0.0, "mean")
+    count.note(int(duals.shape[1]), "mean")
     return mean

@@ -83,10 +83,10 @@ def jackknife(statistic: Callable[[np.ndarray], float], count: int) -> tuple[flo
     return float(statistic(everyone)), float(np.sqrt((count - 1) * left_out.var()))
 
 
-def judge_gain(difference: float, error: float) -> str:
-    if not 2.0 * error <= 0.15:
+def judge_gain(difference: float, error: float, within: float = 0.05, unclear: float = 0.15) -> str:
+    if not 2.0 * error <= unclear:
         return "not decided"
-    return "right" if abs(difference) <= max(0.05, 2.0 * error) else "wrong"
+    return "right" if abs(difference) <= max(within, 2.0 * error) else "wrong"
 
 
 def judge_range(low: float, high: float, ranges: dict[str, tuple[float, float]]) -> dict[str, str]:
