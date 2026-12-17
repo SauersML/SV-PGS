@@ -1,7 +1,7 @@
 """What a law of the effects is worth: one test for every way to learn the prior, on common traits whose true law is known.
 
-    python -m benchmarks.law_test cohort SOURCE COHORT [--people N --records M]    traits and true laws on a cohort of ``simulate.py``
-    python -m benchmarks.law_test products COHORT                                  what every test shares; once for a cohort
+    python -m benchmarks.law_test cohort SOURCE COHORT [--people N --records M]    traits and true laws on a cohort of ``simulate.py``; again: the new ones
+    python -m benchmarks.law_test products COHORT                                  what every test shares; once more after new traits
     python -m benchmarks.law_test learn COHORT STORE TRAIT LAW.npz LABEL           the installed package's own fit, and its law
     python -m benchmarks.law_test test COHORT TABLE.tsv TRAIT=LAW.npz...           a row for each law
     python -m benchmarks.law_test table TABLE.tsv...
@@ -31,13 +31,15 @@ one for each annotation of ``USEFUL``. The square root of a factor raises p_j an
 That is more than in real traits. ``published``, ``faint`` and ``disease`` have the numbers of acting records found for a measured trait (11,800 in a
 genome, 140 here) and a disease (5,300, so 65), a frequency power of -.5, and factors that raise p_j alone, because enrichment is mostly in how many
 records act (O'Connor et al. 2019). ``faint`` also has the heritability of such a stretch when a genome's is .5; the other two are eight times as strong.
+``sparse``, ``sparse5``, ``dense``, ``dense5`` and ``few`` are the realistic ones: that heritability, as many acting records as a measured trait, a
+disease, the measured trait and the disease with the most (51,000 and 30,400 in a genome, 620 and 370 here), and a disease studied with few cases
+(1,300, so 16), and factors that give the published enrichments against all records, 13 times the heritability in conserved places and 7.5 times in exons.
 ``quantitative`` is the source's own trait with the law of ``simulate.causal_effects``. Draws from ``FINAL`` on are for the last comparison: ``cohort``
 doesn't make them unless asked.
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
 import csv
 import json
 import os
@@ -68,11 +70,16 @@ CONSERVED, COMMON, RARE = 0.026, 0.2, 0.01
 """The share of records that have each of the drawn yes/no annotations."""
 REACH = 50_000
 """The distance in base pairs over which a smooth annotation's correlation falls to 1/e."""
-DENSE, PUBLISHED, DISEASE = (1 / 100, 0.5, -0.38), (140 / 100_000, 1.0, -0.5), (65 / 100_000, 1.0, -0.5)
-"""The mean chance to act, the share of a factor's logarithm that raises the chance (the rest is in the effect's variance), and the frequency power."""
+ENRICHED = {"in_exon": 9.0, "conserved": 20.0, "activity": 2.0}
+DENSE, PUBLISHED, DISEASE = (1 / 100, 0.5, -0.38, USEFUL), (140 / 100_000, 1.0, -0.5, USEFUL), (65 / 100_000, 1.0, -0.5, USEFUL)
+"""The mean chance to act, the share of a factor's logarithm that raises the chance (the rest is in the effect's variance), the frequency power, and
+the annotations' factors."""
 TRAITS = {
     "measured": (0.05, None, 4, DENSE), "weak": (0.01, None, 2, DENSE), "cases5": (0.05, 0.05, 2, DENSE), "cases1": (0.05, 0.01, 2, DENSE), "nothing": (0.0, None, 1, DENSE),
     "nothing5": (0.0, 0.05, 1, DENSE), "published": (0.05, None, 2, PUBLISHED), "faint": (0.006, None, 2, PUBLISHED), "disease": (0.05, 0.05, 2, DISEASE),
+    "sparse": (0.006, None, 2, (140 / 100_000, 1.0, -0.5, ENRICHED)), "sparse5": (0.006, 0.05, 2, (65 / 100_000, 1.0, -0.5, ENRICHED)),
+    "dense": (0.006, None, 2, (620 / 100_000, 1.0, -0.5, ENRICHED)), "dense5": (0.006, 0.05, 2, (370 / 100_000, 1.0, -0.5, ENRICHED)),
+    "few": (0.006, 0.01, 2, (16 / 100_000, 1.0, -0.5, ENRICHED)),
 }
 """Expected heritability beyond the covariates (on the liability scale for a disease), the share of cases, how many draws, and the law's form. New ones
 go to the end: a trait's draws depend on its place."""
@@ -126,13 +133,13 @@ def spreads(codes: np.ndarray, covariates: np.ndarray) -> tuple[np.ndarray, np.n
     return np.concatenate(plain), np.concatenate(left)
 
 
-def true_parts(records: dict[str, np.ndarray], spread: np.ndarray, form: tuple[float, float, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def true_parts(records: dict[str, np.ndarray], spread: np.ndarray, form: tuple[float, float, float, dict[str, float]]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Every record's chance to act, and its effect's variance if it does as a size times a function of frequency, before the trait's scale. Where the
     chance would pass 1, the size takes the rest of the factor."""
+    acting, share, power, strengths = form
     factor = np.where(records["kind"] >= STRUCTURAL, SV_FACTOR, 1.0)
-    for name, strength in USEFUL.items():
+    for name, strength in strengths.items():
         factor = factor * strength ** records[name].astype(np.float64)
-    acting, share, power = form
     chance = np.minimum(factor**share * (acting / np.mean(factor**share)), 1.0)
     return chance, factor / chance, np.maximum(spread, 1e-12) ** power
 
@@ -161,24 +168,27 @@ def acting_law(path: Path, chance: np.ndarray, variance: np.ndarray, unit: str, 
 
 
 def cohort(source: Path, out: Path, people: int | None, count: int | None, final: bool) -> None:
-    records, crowd, own = (dict(np.load(source / f"{name}.npz")) for name in ("records", "people", "traits"))
-    codes, total, everyone = np.load(source / "codes.npy", mmap_mode="r"), records["kind"].size, crowd["training"].size
-    out.mkdir(parents=True)
-    if people or count:
-        kept = np.sort(np.concatenate([np.flatnonzero(crowd["training"])[:people], np.flatnonzero(~crowd["training"])]))
-        codes = np.take(np.asarray(codes[:count]), kept, axis=1)
-        np.save(out / "codes.npy", codes)
-        records = {name: values[:count] if values.shape[:1] == (total,) else values for name, values in records.items()}
-        crowd = {name: values[kept] if values.shape[:1] == (everyone,) else values for name, values in crowd.items()}
+    own, traits = dict(np.load(source / "traits.npz")), {}
+    if (out / "traits.npz").exists():
+        records, crowd, given, traits = (dict(np.load(out / f"{name}.npz")) for name in ("records", "people", "spreads", "traits"))
+        codes, spread, left = np.load(out / "codes.npy", mmap_mode="r"), given["spread"], given["left"]
     else:
-        (out / "codes.npy").symlink_to((source / "codes.npy").resolve())
-        codes = np.asarray(codes)
-    records = annotated(records, np.random.default_rng([SEED, 0]))
-    spread, left = spreads(codes, crowd["covariates"])
-    np.savez(out / "records.npz", **records)
-    np.savez(out / "people.npz", **crowd)
-    np.savez(out / "spreads.npz", spread=spread, left=left)
-    traits = {}
+        records, crowd = (dict(np.load(source / f"{name}.npz")) for name in ("records", "people"))
+        codes, total, everyone = np.load(source / "codes.npy", mmap_mode="r"), records["kind"].size, crowd["training"].size
+        out.mkdir(parents=True)
+        if people or count:
+            kept = np.sort(np.concatenate([np.flatnonzero(crowd["training"])[:people], np.flatnonzero(~crowd["training"])]))
+            codes = np.take(np.asarray(codes[:count]), kept, axis=1)
+            np.save(out / "codes.npy", codes)
+            records = {name: values[:count] if values.shape[:1] == (total,) else values for name, values in records.items()}
+            crowd = {name: values[kept] if values.shape[:1] == (everyone,) else values for name, values in crowd.items()}
+        else:
+            (out / "codes.npy").symlink_to((source / "codes.npy").resolve())
+        records = annotated(records, np.random.default_rng([SEED, 0]))
+        spread, left = spreads(codes, crowd["covariates"])
+        np.savez(out / "records.npz", **records)
+        np.savez(out / "people.npz", **crowd)
+        np.savez(out / "spreads.npz", spread=spread, left=left)
 
     def genetic_of(effects: np.ndarray) -> np.ndarray:
         acting, value = np.flatnonzero(effects), np.zeros(codes.shape[1])
@@ -191,18 +201,22 @@ def cohort(source: Path, out: Path, people: int | None, count: int | None, final
         laws = {"true": parts, "no annotation": simplified(records, parts, "no annotation"), "one law": simplified(records, parts, "one law")}
         for seed in range(FINAL, FINAL + draws) if final else range(draws):
             rng, name = np.random.default_rng([SEED, 1, index, seed]), f"{kind}_{seed}"
+            if name in traits:
+                continue
             for label, (chance, size, by_frequency) in laws.items():
                 variance = size * by_frequency
                 variance = variance * (heritability / float(chance @ (variance * left)))
                 acting_law(out / "laws" / f"{name}.{label.replace(' ', '_')}.npz", chance, variance, "trait" if cases is None else "liability", label)
                 if label == "true":
+                    expected = chance * variance * left
+                    enriched = {mark: round(float(expected[records[mark] > 0].sum() / expected.sum() / np.mean(records[mark] > 0)), 2) if heritability else 0.0 for mark in ("in_exon", "conserved")}
                     effects = np.where(rng.random(chance.size) < chance, 1.0, 0.0) * rng.standard_normal(chance.size) * np.sqrt(variance)
             genetic = genetic_of(effects)
             values = genetic + 0.2 * crowd["covariates"][:, 0] + 0.2 * (crowd["covariates"][:, 1] - 0.5) + np.sqrt(1.0 - heritability) * rng.standard_normal(genetic.size)
             traits |= {name: values if cases is None else simulate.with_cases(values, cases), f"genetic_{name}": genetic,
                        f"slope_{name}": 1.0 if cases is None else norm.pdf(norm.isf(cases)) / values.std()}
-            print("TRAIT", name, json.dumps({"acting": int(np.count_nonzero(effects)), "variance beyond the covariates": float(beyond(crowd["covariates"], genetic).var())}), flush=True)
-    if not (people or count or final):
+            print("TRAIT", name, json.dumps({"acting": int(np.count_nonzero(effects)), "variance beyond the covariates": float(beyond(crowd["covariates"], genetic).var()), "enrichment": enriched}), flush=True)
+    if records["kind"].size == len(np.load(source / "codes.npy", mmap_mode="r")) and "quantitative" not in traits:
         # The source's own trait. Its genetic value is that of the genotypes, and has the slope ``scale`` on the calibrated dosages' one.
         weight, effects = simulate.causal_weight(records["kind"], records["in_exon"]), records["effect"]
         raw, frequency = genetic_of(effects), records["frequency"]
@@ -211,14 +225,15 @@ def cohort(source: Path, out: Path, people: int | None, count: int | None, final
         variance = scale**2 * np.square(simulate.EFFECT_SCALE[records["kind"]]) * (2.0 * frequency * (1.0 - frequency)) ** simulate.FREQUENCY_POWER
         acting_law(out / "laws" / "quantitative.true.npz", chance, variance, "trait", "true")
         traits |= {"quantitative": own["quantitative"], "genetic_quantitative": own["genetic"], "slope_quantitative": 1.0}
-    np.savez(out / "traits.npz", **traits)
+    np.savez(out / "unfinished.npz", **traits)
+    os.replace(out / "unfinished.npz", out / "traits.npz")
 
 
 # ---------------------------------------------------------------- the shared products
 
 
 def shared(folder: Path) -> None:
-    """``gram.npy`` [records, records] over the training people beyond the covariates, and each trait's products with the records."""
+    """``gram.npy`` [records, records] over the training people beyond the covariates, unless it is there, and each trait's products with the records."""
     people, traits, began = np.load(folder / "people.npz"), np.load(folder / "traits.npz"), time.perf_counter()
     training = np.flatnonzero(people["training"])
     names = [name for name in traits.files if not name.startswith(("genetic_", "slope_"))]
@@ -235,8 +250,9 @@ def shared(folder: Path) -> None:
         own.append(np.square(part).sum(axis=1))
     share, own = np.concatenate(share), np.concatenate(own)
     scores = np.concatenate(scores) - share @ (root.T @ values)
-    gram, large = np.empty((len(codes), len(codes)), dtype=np.float32), list(pieces(len(codes), 8192))
-    for index, rows in enumerate(large):
+    before = np.load(folder / "gram.npy", mmap_mode="r") if (folder / "gram.npy").exists() else None
+    gram, large = np.empty((len(codes), len(codes)), dtype=np.float32) if before is None else before, list(pieces(len(codes), 8192))
+    for index, rows in enumerate(large if before is None else ()):
         left = codes[rows].astype(np.float32) - shift[rows]
         for columns in large[index:]:
             block = left @ (codes[columns].astype(np.float32) - shift[columns]).T - share[rows] @ share[columns].T
@@ -244,10 +260,13 @@ def shared(folder: Path) -> None:
             gram[columns, rows] = block.T
         print(f"products of {rows.stop} records", flush=True)
     constant = np.diag(gram) <= ROUNDING * own
-    gram[constant] = gram[:, constant] = scores[constant] = 0.0
-    np.save(folder / "unfinished.npy", gram)
-    np.savez(folder / "scores.npz", **{name: scores[:, index] for index, name in enumerate(names)})
-    os.replace(folder / "unfinished.npy", folder / "gram.npy")
+    scores[constant] = 0.0
+    if before is None:
+        gram[constant] = gram[:, constant] = 0.0
+        np.save(folder / "unfinished.npy", gram)
+        os.replace(folder / "unfinished.npy", folder / "gram.npy")
+    np.savez(folder / "unfinished.npz", **{name: scores[:, index] for index, name in enumerate(names)})
+    os.replace(folder / "unfinished.npz", folder / "scores.npz")
     print(f"products of {len(gram)} records and {training.size} people in {time.perf_counter() - began:.0f} s; most memory {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.0f} GB", flush=True)
 
 
