@@ -62,6 +62,33 @@ traits as the first. Both are shown side by side. If the differences between the
 If not, the spread between the two sets is the uncertainty that is given, not the one over traits. This was written on 16 December 2026
 while the first fits were running, before anybody had read a gain.
 
+## What the best scores can reach, calculated before the first trait
+
+`predicted_law.tsv` holds the r2 that own effects only, genes only and both reach under the true prior, for the design above. `gene_prediction.py`
+calculates them without a fit: rare variants of different genes are unlinked, so each posterior mean is an integral over one gene. The numbers were known
+before a trait was drawn; ten times as many simulated traits have since made them more precise. `predicted.tsv` holds the same for the genes and traits that were drawn. Own / genes / both, in everybody:
+
+| Strength, people in training | rho 0 | rho 0.3 | rho 0.7 | rho 1 |
+|---|---|---|---|---|
+| 1, 10,000 of all groups | .093 / .039 / .093 | .084 / .077 / .100 | .081 / .163 / .167 | .085 / .241 / .241 |
+| 10, 10,000 of all groups | .323 / .096 / .323 | .294 / .245 / .368 | .283 / .466 / .506 | .291 / .691 / .691 |
+| 1, 10,000 Europeans, scored in Africans | 0 / .011 / 0 | 0 / .036 / .039 | 0 / .105 / .108 | 0 / .179 / .179 |
+
+- **At realistic strength nearly all of the gain is the gene's.** At rho 0.7 a variant's own part adds .004 to genes only. What it does is protect the score where
+  nothing is shared: at rho 0 genes only get .039 and own effects .093.
+- **Whom no one in training resembles gains most.** Every variant belongs to one ancestry group, so a score from Europeans has nothing to say
+  about the others' variants unless genes are in it.
+- **Own effects only don't notice sharing.** Their r2 is nearly the same at every rho.
+- **The first 32 traits at strength 1 are unlucky for sharing.** With 10,000 people of all groups and rho 0.7, `predicted.tsv` has .103 / .135 / .142 for them where new traits
+  would give .085 / .162 / .164 on average. So their gain over own effects only should come out near .04, not .08. It says so before the fits, and it is the traits' luck, not the method's.
+- **Learning two densities from 100 genes** costs about 0.01 of the genes' part at rho 0, which is why the limit was changed.
+
+**In closed form**, for unlinked variants with normal effects: let a gene have m equally frequent variants, l = people x variance one of them explains,
+L(x) = x / (1 + x) and k = rho + (1 - rho) / m. Own effects only reach the share L(l) of these variants' variance, genes only k L(k m l), and both reach
+k L(k m l) + (1 - 1/m) (1 - rho) L((1 - rho) l). So for weak genes, genes only beat own effects only once rho is above 1 / (1 + sqrt m), .17 for 23 variants.
+Both are never worse than either. The proof is the module `SharedGeneEffect` of [Descent](https://github.com/SauersML/Descent).
+That a sum over a gene and single variants are two ends of one model is known ([SKAT-O](https://doi.org/10.1093/biostatistics/kxs014)); this only says how much a score gains.
+
 ## The rule, fixed before the first trait
 
 Differences are paired by trait, in r2 with the true genetic value, or with the liability for yes/no traits, over 32 traits per case at the
