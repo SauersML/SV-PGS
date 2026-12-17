@@ -93,7 +93,7 @@ def test_the_told_variance_is_the_posteriors_and_the_kept_law_gives_it_again(hap
     )
     scoring = SimpleNamespace(store_rows=rows, signed_scales=scale, coefficients=np.full(count, 0.02), posterior_draws=law, draw_count=64, draw_spread=None)
     told = drivers.by_side(study, 0, scoring)
-    drivers.keep_posterior(tmp_path / "kept.npz", study, (scoring,))
+    drivers.keep_posterior(tmp_path / "kept.npz", study, (scoring,), (0.7,))
     with np.load(tmp_path / "kept.npz") as kept:
         again = law_from_arrays({name: kept[f"trait0_{name}"] for name in law.arrays()})
         np.testing.assert_allclose(again.tile(0, count), law.tile(0, count), rtol=1e-4, atol=1e-6)

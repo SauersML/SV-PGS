@@ -190,8 +190,9 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
             names = [name.removeprefix(f"trait{trait}_") for name in kept.files if name.startswith(f"trait{trait}_")]
             arrays = {name: kept[f"trait{trait}_{name}"] for name in names}
             fitted, scales, settled = arrays.pop("store_rows"), arrays.pop("signed_scales").astype(np.float64), ending["settled"] == "yes"
-            del arrays["coefficients"]
-            arrays["weights"] = arrays["weights"] / arrays["weights"].sum(axis=0, dtype=np.float64)
+            del arrays["coefficients"], arrays["noise"]
+            if "weights" in arrays:  # an average over solutions, not a sampled posterior
+                arrays["weights"] = arrays["weights"] / arrays["weights"].sum(axis=0, dtype=np.float64)
             law = law_from_arrays({name: values.astype(np.float64) if values.dtype == np.float32 else values for name, values in arrays.items()})
         frequency, length = records["frequency"][fitted], records["sv_length"][fitted].astype(np.float64)
         types = variant_types(classes[fitted], length)
