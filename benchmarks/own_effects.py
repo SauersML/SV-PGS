@@ -14,6 +14,7 @@ left each variant, which have the same fixed points as the bound. The methods:
   which acts is the one whose effects differ.
 - ``own_after_shared``: ``shared_effects`` first. Then the own effects of variant j on what is left, with a variance of (what the first fit expects of v_j) times a factor
   from a lattice with learned weights.
+- ``own_averaged``: ``shared_effects`` first, whose weights stay. From there the model above is solved at each of ``RATIOS``, and the solutions are averaged by exp(bound).
 """
 from __future__ import annotations
 
@@ -38,7 +39,9 @@ QUIET = 5
 SMALLEST_STEP = 1.05
 """The ratio moves by factors, from 2 down to this one."""
 SWEEPS = 1000
-METHODS = ("shared_effects", "own_effects", "unlinked_effects", "own_after_shared")
+METHODS = ("shared_effects", "own_effects", "unlinked_effects", "own_after_shared", "own_averaged")
+RATIOS = (0.0, 0.03, 0.1, 0.3, 1.0)
+"""Of an ancestry's own effect variance to the shared one, each as likely as the others before the data. 0 is the shared fit itself."""
 
 
 @numba.njit(nogil=True, fastmath={"reassoc", "contract"})
@@ -125,9 +128,10 @@ def best_prior(logs: np.ndarray, weights: np.ndarray, classes: np.ndarray) -> tu
 
 
 def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int, name: str, classes: np.ndarray | None = None, sizes: np.ndarray | None = None,
-        linked: bool = True) -> tuple[np.ndarray, np.ndarray, dict]:
+        linked: bool = True, start: tuple | None = None, ratio: float | None = None) -> tuple[np.ndarray, np.ndarray, dict, tuple]:
     """The effects' posterior means [variants, effects], the variance expected of each variant, and what was learned. ``linked``: a variant's
-    first effect is the shared one, and the others have the learned ``ratio`` to it. Else they are all alike."""
+    first effect is the shared one, and the others have the learned ``ratio`` to it. Else they are all alike.
+    ``start``: another fit's last returned value, whose weights then stay and from whose means and noise this one goes on, at the given ``ratio``."""
     (variants, effects, _people), grams = design.shape, np.ascontiguousarray(grams)
     classes = np.zeros(variants, dtype=np.int64) if classes is None else classes
     total, linked = float(outcome @ outcome) / degrees, linked and effects > 1
@@ -137,8 +141,13 @@ def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int
     else:
         variances = np.concatenate([[0.0], np.logspace(-4, 1, NODES - 1)])
     weights, scales, noise, step = np.full((classes.max() + 1, NODES), 1.0 / NODES), np.full(effects, 0.2 if linked else 1.0), total, 2.0
-    scales[0] = 1.0  # the first effect's stays 1, since the lattice carries the size
     residual, means, cavities = outcome.astype(np.float32), np.zeros((variants, effects)), np.empty((variants, effects))
+    if start is not None:
+        weights, variances, noise, before = start
+        scales[1:], linked = ratio, False
+        means[:, : before.shape[1]] = before
+        residual -= np.einsum("vep,ve->p", design[:, : before.shape[1]], before.astype(np.float32), optimize=True)
+    scales[0] = 1.0  # the first effect's stays 1, since the lattice carries the size
     started, bounds = time.perf_counter(), []
     for round_ in range(SWEEPS):
         spread, bound = sweep(design, grams, residual, means, noise, variances, weights, scales, classes, sizes, cavities)
@@ -146,6 +155,9 @@ def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int
         bounds.append(bound - 0.5 * degrees * np.log(2 * np.pi * noise) - (left + spread) / (2 * noise))
         if (not linked or step <= SMALLEST_STEP) and len(bounds) > QUIET and np.abs(np.diff(bounds[-QUIET - 1 :])).max() < SETTLED:
             break
+        noise = (left + spread) / degrees
+        if start is not None:
+            continue
         tried = []
         for factor in (1.0, step, 1.0 / step) if linked else (1.0,):
             other = np.concatenate([[1.0], scales[1:] * factor])
@@ -153,32 +165,43 @@ def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int
         weights, _, scales = max(tried, key=lambda one: one[1])
         if linked and scales is tried[0][2]:
             step = max(np.sqrt(step), SMALLEST_STEP)
-        noise = (left + spread) / degrees
     logs = likelihoods(grams, cavities, noise, variances, scales, sizes) + np.log(weights[classes])
     shares = np.exp(logs - logs.max(axis=1, keepdims=True))
     expected = sizes * (shares @ variances) / shares.sum(axis=1)
     learned = {"seconds": time.perf_counter() - started, "sweeps": round_ + 1, "converged": round_ + 1 < SWEEPS, "ratio": float(scales[-1]) if linked else None,
                "acting": (1 - weights[:, 0]).tolist(), "size": (weights @ variances).tolist(), "noise": float(noise), "bound": bounds[-1]}
     print(f"{name}: {json.dumps(learned)}", flush=True)
-    return means, expected, learned | {"bounds": bounds}
+    return means, expected, learned | {"bounds": bounds}, (weights, variances, noise, means)
 
 
 def fitted(method: str, design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int, name: str) -> tuple[np.ndarray, dict]:
     """The posterior means [variants, 1 + ancestries] by one of ``METHODS``."""
     variants, effects, people = design.shape
     if method == "own_effects":
-        means, _, learned = fit(design, grams, outcome, degrees, name)
+        means, _, learned, _ = fit(design, grams, outcome, degrees, name)
         return means, learned
     if method == "unlinked_effects":
         squares = np.einsum("vaa->va", grams).reshape(-1, 1, 1)
-        means, _, learned = fit(design.reshape(-1, 1, people), squares, outcome, degrees, name, classes=np.tile((np.arange(effects) > 0).astype(np.int64), variants))
+        means, _, learned, _ = fit(design.reshape(-1, 1, people), squares, outcome, degrees, name, classes=np.tile((np.arange(effects) > 0).astype(np.int64), variants))
         return means.reshape(variants, effects), learned
-    shared, expected, learned = fit(design[:, :1], grams[:, :1, :1], outcome, degrees, name)
+    shared, expected, learned, last = fit(design[:, :1], grams[:, :1, :1], outcome, degrees, name)
     means = np.concatenate([shared, np.zeros((variants, effects - 1))], axis=1)
     if method == "own_after_shared":
         left = outcome - np.einsum("vp,v->p", design[:, 0], shared[:, 0].astype(np.float32), optimize=True)
-        means[:, 1:], _, second = fit(design[:, 1:], grams[:, 1:, 1:], left, degrees, name, sizes=expected, linked=False)
+        means[:, 1:], _, second, _ = fit(design[:, 1:], grams[:, 1:, 1:], left, degrees, name, sizes=expected, linked=False)
         learned = second | {"seconds": learned["seconds"] + second["seconds"], "converged": learned["converged"] and second["converged"], "shared": learned}
+    if method == "own_averaged":
+        solutions, runs = [means], [learned]
+        for ratio in RATIOS[1:]:
+            solution, _, run, last = fit(design, grams, outcome, degrees, f"{name} {ratio}", start=last, ratio=ratio)
+            solutions.append(solution)
+            runs.append(run)
+        bounds = np.array([run["bound"] for run in runs])
+        shares = np.exp(bounds - bounds.max())
+        shares /= shares.sum()
+        means = np.einsum("r,rve->ve", shares, np.array(solutions))
+        learned = {"seconds": sum(run["seconds"] for run in runs), "converged": all(run["converged"] for run in runs), "ratio": float(shares @ RATIOS), "shares": shares.tolist(),
+                   "bound": float(bounds.max()), "bounds": bounds.tolist()}
     return means, learned
 
 

@@ -40,12 +40,15 @@ def test_the_best_prior_is_a_fixed_point_and_beats_a_fit_that_must_share_effects
 
 def test_effects_that_differ_are_found_and_equal_ones_are_not_invented():
     combined = np.array([[1.0, 1.0, 0.0], [1.0, 0.0, 1.0]])
-    ratios = []
+    ratios, averaged = [], []
     for size in (0.0, 0.2):
         design, grams, outcome, effects = study(np.random.default_rng(6), size)
-        for method in ("unlinked_effects", "own_after_shared", "own_effects"):
+        for method in ("unlinked_effects", "own_after_shared", "own_averaged", "own_effects"):
             means, learned = own_effects.fitted(method, design, grams, outcome, outcome.size - 1, "test")
             assert learned["converged"]
             np.testing.assert_allclose(means @ combined.T, effects @ combined.T, atol=0.15)
+            if method == "own_averaged":
+                averaged.append(learned["ratio"])
         ratios.append(learned["ratio"])
     assert ratios[0] < 0.2 < ratios[1]
+    assert averaged[0] < 0.2 < averaged[1]
