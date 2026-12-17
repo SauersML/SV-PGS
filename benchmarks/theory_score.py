@@ -18,7 +18,7 @@ Settled after the numbers were seen: the one it misses is wrong, the one it touc
 A prediction made trait by trait is compared with the fits of the same traits, so the error is that of the paired
 difference. It gets a verdict only if no fit of these traits had been seen.
 
-``predicted.tsv`` is put together from what the two calculations wrote:
+``predicted.tsv`` is put together from what the two calculations wrote. The first is at the tag ``experiment/theory``:
 
     python -m benchmarks.theory_score --trees <sv_study_prediction's --out> --traits <sv_study_by_trait's --out> ...
 """

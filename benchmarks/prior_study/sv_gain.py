@@ -8,8 +8,8 @@ for all records (``one_density``) and the true prior (``oracle``). Written is wh
 - ``fits.tsv``: a row per fit and group of held-out people that is scored, all of them or one ancestry group. ``variants`` is
   ``arms``' ``--measurement``: ``all`` for ``truth``, ``without SVs`` for ``without_svs``. ``r2`` and ``slope`` are against the true
   genetic value, of a yes/no trait in log odds, as its scores are. ``error`` is the variance of the score's error over that of
-  the genetic value: r2 forgives a wrong scale, the error doesn't. ``sv_share`` is the SVs' share of the genetic variance in the scored people, ``sv_share_beyond_snps`` the part of
-  it that the other records don't predict, ``strength_per_causal`` people x variance per causal record in the training group,
+  the genetic value: r2 forgives a wrong scale, the error doesn't. ``sv_share`` is the SVs' share of the genetic variance in the
+  scored people, ``sv_share_beyond_snps`` the part of it that the other records don't predict, ``strength_per_causal`` people x variance per causal record in the training group,
   the scale on which studies of different sizes compare. ``note`` names the penalty weights of the prior that the fit's search never tried.
 - ``svs.tsv``: a row per causal SV and scored group: its frequency and its share of the genetic variance there, and what
   the other records predict of it there, by weights learned in the training group (``r2_trained``) and in all groups

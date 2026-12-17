@@ -13,7 +13,7 @@
 - ``exact_evidence_one_density`` and ``exact_evidence_by_class``: under the densities with the highest exact evidence, one for all
   or one for the SVs and one for the others, there with the true fall of the variance with the frequency. The two chains start the search
   from the true densities and from a flat one, so where they agree the start doesn't matter.
-- ``exact_under_one_density_best_start``: under the prior of that fit among ``STARTS`` whose criterion ended highest.
+- ``exact_under_one_density_best_start``: under the prior of that fit among ``STARTS`` that ended with the most evidence.
 
 A yes/no trait takes only the scores under a fit's prior, which is in log odds as the fit is. The effects are sampled with
 the likelihood's quadratic at each person's log odds under the first method's posterior mean (``log_odds_products``).
@@ -60,7 +60,7 @@ ROUND = 10
 """Sweeps between two steps of ``highest_evidence``."""
 STARTS = ("one_density", "one_density_true_start", "one_density_sparse_start")
 BEST_START = "one_density_best_start"
-"""Not a fit of its own: the one of ``STARTS``, the same model begun at different places, that ended with the highest criterion."""
+"""Not a fit of its own: the one of ``STARTS``, the same model begun at different places, that ended with the most evidence."""
 START_STRENGTH = 10.0
 """``LEARNING`` starts from effects that explain so many times what the noise leaves of one, and holds this for as likely as two effects do."""
 PILOT = 300
@@ -160,14 +160,14 @@ def normal_mean(gram: np.ndarray, score: np.ndarray, noise: float, variance: np.
 
 def fit_folder(fits: Path, arm: str, people: int, name: str) -> Path | None:
     """Where a fit of this trait is, if it has kept its prior; for ``BEST_START`` only when all of ``STARTS`` have, and a fit
-    that ended without a finite criterion isn't chosen."""
+    that ended without a finite evidence isn't chosen."""
     folders = [fits / f"{one}_truth_all_n{people}" / name for one in (STARTS if arm == BEST_START else (arm,))]
     if not all((folder / "prior.npz").exists() for folder in folders):
         return None
     if len(folders) == 1:
         return folders[0]
-    ended = {folder: json.loads((folder / "result.json").read_text())["criterion"][-1:] for folder in folders}
-    finite = {folder: last[0] for folder, last in ended.items() if last and last[0] is not None}
+    ended = {folder: json.loads((folder / "result.json").read_text())["evidence"][-1:] for folder in folders}
+    finite = {folder: last[0] for folder, last in ended.items() if last and np.isfinite(last[0])}
     return max(finite, key=finite.__getitem__) if finite else None
 
 
