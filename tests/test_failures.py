@@ -13,8 +13,8 @@ from benchmarks import failures
 LIMIT = 90.0
 
 
-def _check(seeds: range, tmp_path: Path) -> None:
-    rows = [row for _seed, found in failures.run(list(seeds), 1, LIMIT, tmp_path, tmp_path) for row in found]
+def _check(seeds: range, workers: int, tmp_path: Path) -> None:
+    rows = [row for _seed, found in failures.run(list(seeds), workers, LIMIT, tmp_path, tmp_path) for row in found]
     assert {row["seed"] for row in rows} == set(seeds)
     broken = [
         row for row in rows if row["outcome"] not in ("score", "ridge", "failed", "refused") or row.get("again", "same") != "same"
@@ -28,10 +28,10 @@ def _check(seeds: range, tmp_path: Path) -> None:
 
 
 def test_a_few_strange_data_sets_end_well(tmp_path: Path) -> None:
-    _check(range(8), tmp_path)
+    _check(range(8), 1, tmp_path)
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("first", range(8, 408, 50))
 def test_fifty_strange_data_sets_end_well(tmp_path: Path, first: int) -> None:
-    _check(range(first, first + 50), tmp_path)
+    _check(range(first, first + 50), 4, tmp_path)
