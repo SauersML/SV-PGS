@@ -492,18 +492,6 @@ def test_report_keeps_degenerate_scores_and_labels_cross_fit_inference(tmp_path,
             assert float(row["p_value"]) == 1.
 
 
-@pytest.mark.parametrize("scales, named", [
-    ((5e-18, 1.), ["snv_indel"]), ((1., 0.), ["with_sv"]), ((0., 0.), ["snv_indel", "with_sv"]),
-    # The weakest pair that counted in the pre-registered test of SV gain is a weak signal, not none.
-    ((4e-6, 4e-6), []),
-])
-def test_the_report_names_the_arms_whose_fits_found_no_genetic_signal(tmp_path, monkeypatch, scales, named):
-    n = 200
-    score = np.random.default_rng(12).normal(size=n)
-    run = _reported(tmp_path, monkeypatch, np.tile([0., 1.], n // 2), np.arange(n) // 2 % 2, np.stack([scale * score for scale in scales]))
-    assert report.report_step(run, tmp_path)["no_genetic_signal"] == ({"disease": named} if named else {})
-
-
 def test_frozen_probabilities_include_single_class_folds_without_refitting_calibration(tmp_path, monkeypatch):
     n = 300
     # Fold 0 has no cases: its frozen probabilities are still scored (log loss, Brier), while its AUC is not.

@@ -186,3 +186,54 @@ def copied_band_store(
     index = {"widths": widths, "within_offsets": within_offsets, "cross_offsets": cross_offsets, "extents": extents, "stored_bytes": stored}
     (directory / _BAND_INDEX).write_text(json.dumps(index), encoding="utf-8")
     return BandStore(directory)
+
+
+def moment_starts_read_all(statistics: Any, prior: Any) -> list:
+    """``full_data_fit.moment_starts`` as the package ran it before Stage 0 kept its Grams' sums: every within-block
+    and adjacent Gram read again and squared on the fit's device (``scale_mixture_ep.device_scope``)."""
+    from sv_pgs.memory_broker import to_host
+    from sv_pgs.scale_mixture_ep import _DEVICE, moment_start
+    from sv_pgs.tie_members import TieGroups
+
+    xp = _DEVICE.get()
+    ld = statistics.ld
+    ties = TieGroups.from_tie_map(statistics.tie_map)
+    weights = np.zeros(ties.group_count)
+    np.add.at(weights, ties.group, np.exp(prior.log_variance_offset))
+    covariate_count = statistics.covariate_rank
+    fitted = statistics.covariate_target.T @ statistics.covariate_gram_pseudo_inverse @ statistics.covariate_target
+    target_square = np.diag(statistics.target_gram) - np.diag(fitted)
+    score_square = np.zeros(target_square.shape[0])
+    column_square = np.zeros(ties.group_count)
+    gram_trace = 0.0
+    gram_square = 0.0
+    weighted_diagonal = 0.0
+    previous_columns = None
+    for block_index in range(ld.block_count):
+        block = ld.block(block_index)
+        columns = np.asarray(block.reduced_columns, dtype=np.int64)
+        gram = xp.asarray(read_block(ld, "within", block_index)).astype(xp.float64)
+        score_square += np.sum(np.square(np.asarray(block.projected_score, dtype=np.float64)), axis=0)
+        diagonal = to_host(xp.diag(gram))
+        gram_trace += float(diagonal.sum())
+        weighted_diagonal += float(weights[columns] @ diagonal)
+        gram *= gram
+        column_square[columns] += to_host(gram.sum(axis=0))
+        gram_square += float(to_host(gram.sum()))
+        del gram
+        if ld.has_adjacent(block_index):
+            cross_squares = xp.asarray(read_block(ld, "cross", block_index - 1)).astype(xp.float64)
+            cross_squares *= cross_squares
+            column_square[previous_columns] += to_host(cross_squares.sum(axis=1))
+            column_square[columns] += to_host(cross_squares.sum(axis=0))
+            gram_square += 2.0 * float(to_host(cross_squares.sum()))
+            del cross_squares
+        previous_columns = columns
+    return [
+        moment_start(
+            target_square=float(target_square[target]), residual_dimension=float(statistics.sample_count - covariate_count),
+            score_square=float(score_square[target]), gram_trace=gram_trace, weighted_diagonal=weighted_diagonal,
+            weighted_square=float(weights @ column_square), gram_square=gram_square,
+        )
+        for target in range(target_square.shape[0])
+    ]

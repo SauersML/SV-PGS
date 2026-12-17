@@ -52,10 +52,9 @@ from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
 from all_of_us.direct_sv import final_measurement_model, final_store
 from all_of_us.fit import arm_log_reliability, fit_filtered
 from all_of_us.held_out import partial_r2, write_baseline_scores
-from all_of_us.mirror import mirrors
 from all_of_us.people import read_cohort
 from all_of_us.report import fold_weighted
-from all_of_us.run import Run, STEP_NAMES
+from all_of_us.run import COMPLETE_FILE, Run, STEP_NAMES
 from benchmarks import methods
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.compute_budget import detect_compute_budget
@@ -237,7 +236,7 @@ def run_identity(run: Run) -> dict[str, object]:
     """What every fold's fit reads beyond its own rows: the keys of the run's finished steps through the one whose store it
     reads (direct_sv's), the seed, and the code."""
     steps = STEP_NAMES[: STEP_NAMES.index("direct_sv") + 1]
-    keys = {step: record["key"] for step in steps if (record := run.record(step)) is not None}
+    keys = {step: json.loads((run.output(step) / COMPLETE_FILE).read_text(encoding="utf-8"))["key"] for step in steps if (run.output(step) / COMPLETE_FILE).is_file()}
     code = hashlib.sha256(b"".join(pathlib.Path(source).read_bytes() for source in (__file__, methods.__file__, methods.SCRIPT)))
     return {"format": "aou-rivals-fold-v1", "steps": keys, "seed": int(run.config.seed), "code": code.hexdigest()}
 
@@ -362,15 +361,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--arms", nargs="+", choices=ARMS, default=["snv_indel"], help="whose records to fit; with_sv's files have _with_sv in their names (default snv_indel)")
     parser.add_argument("--baselines", type=pathlib.Path, help="the baseline directory the report reads (default the run config's)")
     parser.add_argument("--units", type=pathlib.Path, help="where each fold's fit is kept as it ends, and found again after a restart")
-    parser.add_argument("--mirror", help="the run's mirror, gs://<bucket>/<prefix>, from which its finished steps come here where they are read")
     parser.add_argument("--from-scores", action="store_true", help="write the baselines from the held-out scores in --out, with no fit")
     args = parser.parse_args(argv)
     wanted = [method for method in BASELINES if method in args.methods]
     config = WorkspaceConfig.read(args.config)
     if "with_sv" in args.arms and getattr(config, "direct_sv", None) is not None:
         raise ValueError("the run adds direct SV calls to its store: with_sv would test them beside the imputed SVs.")
-    remote, bases = (None, []) if args.mirror is None else mirrors(args.mirror)
-    run = Run(config, workspace_bindings(), detect_compute_budget(), {}, mirror=remote, bases=tuple(bases))
+    run = Run(config, workspace_bindings(), detect_compute_budget(), {})
     units = None if args.units is None else FoldUnits(args.units, run_identity(run))
     cohort = read_cohort(run)
     if args.baselines is not None:

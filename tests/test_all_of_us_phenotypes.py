@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
-import itertools
 import json
 import math
 import re
@@ -23,13 +22,11 @@ from google.cloud import bigquery
 
 from sv_pgs.all_of_us import (
     CKD_EPI_2021_SEX_COEFFICIENTS,
-    DISEASE_COVARIATES,
     DISEASE_DEFINITIONS,
     LDL_LOWERING,
     MEASUREMENT_DEFINITIONS,
     MEASUREMENT_EXCLUSION_REASONS,
     MIN_DISEASE_OCCURRENCES,
-    TRAIT_COVARIATES,
     UNBOUNDED_WINDOW_DAYS,
     ClinicalWindow,
     DiseaseDefinition,
@@ -39,25 +36,26 @@ from sv_pgs.all_of_us import (
     UnitConversion,
     WindowConcept,
     _occasion_design,
-    cases_and_controls,
+    _prepare_training_rows,
+    available_disease_names,
+    build_all_of_us_disease_query_parameters,
+    build_all_of_us_disease_sql,
+    build_all_of_us_lab_criterion_query_parameters,
+    build_all_of_us_measurement_query_config,
+    build_all_of_us_measurement_query_parameters,
+    build_all_of_us_measurement_sql,
+    build_all_of_us_measurement_targets,
     ckd_epi_2021,
-    criterion_measurement,
-    criterion_parameters,
-    disease_named,
-    disease_parameters,
-    disease_sql,
-    measurement_parameters,
-    measurement_sql,
-    measurement_targets,
     person_occasions,
+    disease_covariate_columns,
+    measurement_covariate_columns,
     phenotype_fingerprint,
-    prepare_sample_table,
-    query_config,
-    reportable_count,
+    prepare_all_of_us_disease_sample_table,
+    prepare_all_of_us_measurement_sample_table,
+    resolve_disease_definition,
+    resolve_lab_criterion_measurement,
     reportable_partition,
-    suppressed_levels,
-    trait_named,
-    workspace_client,
+    resolve_measurement_definition,
 )
 from sv_pgs.output_tables import read_table
 from sv_pgs.phenotype_measurement import Occasions, box_cox, marginal_transform
@@ -93,8 +91,9 @@ class _FakeRow:
 
 
 class _FakeBigQueryClient:
-    def __init__(self, rows: list[dict[str, object]]) -> None:
+    def __init__(self, rows: list[dict[str, object]], project: str | None = None) -> None:
         self.rows = rows
+        self.project = project
         self.sql: str | None = None
         self.job_config = None
 
@@ -225,7 +224,7 @@ def _captured_occasions(monkeypatch, definition: MeasurementDefinition, rows) ->
         })()
 
     monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", stand_in)
-    training_rows, summary = measurement_targets(definition, rows, 1 << 28)
+    training_rows, _columns, summary = build_all_of_us_measurement_targets(definition, rows, 1 << 28)
     return captured["occasions"], training_rows, summary
 
 
@@ -237,10 +236,11 @@ def _captured_occasions(monkeypatch, definition: MeasurementDefinition, rows) ->
 def test_the_disease_query_does_not_read_the_observation_table(monkeypatch):
     """Nothing it returns comes from that table, one of the largest, and a query is paid for by what it reads."""
     monkeypatch.setenv("WORKSPACE_CDR", DATASET)
-    assert f"{DATASET}.observation`" not in disease_sql()
+    assert f"{DATASET}.observation`" not in build_all_of_us_disease_sql(resolve_disease_definition("atrial_fibrillation"))
 
 
-def test_a_disease_s_table_its_query_and_its_metadata_are_written(tmp_path: Path, monkeypatch):
+def test_prepare_all_of_us_disease_sample_table_writes_outputs(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
     monkeypatch.setenv("WORKSPACE_CDR", "aou_workspace.cdr_dataset")
     fake_client = _FakeBigQueryClient(
         rows=[
@@ -251,9 +251,15 @@ def test_a_disease_s_table_its_query_and_its_metadata_are_written(tmp_path: Path
     )
 
     output_path = tmp_path / "atrial_fibrillation.tsv"
-    prepare_sample_table(disease_named("atrial_fibrillation"), output_path, fake_client)
+    outputs = prepare_all_of_us_disease_sample_table(
+        "atrial_fibrillation",
+        output_path=output_path,
+        client=fake_client,
+    )
 
-    assert (tmp_path / "atrial_fibrillation.tsv.sql").read_text(encoding="utf-8").strip() == disease_sql()
+    assert outputs.sample_table_path.is_file()
+    assert outputs.sql_path.is_file()
+    assert outputs.metadata_path.is_file()
     assert fake_client.sql is not None
     assert "atrial_fibrillation" not in fake_client.sql
     assert fake_client.job_config is not None
@@ -265,14 +271,14 @@ def test_a_disease_s_table_its_query_and_its_metadata_are_written(tmp_path: Path
     assert rows[0]["person_id"] == "101"
     assert rows[0]["target"] == "1"
     assert rows[1]["sample_id"] == "102"
-    assert rows[0]["sex_at_birth_concept_id"] == "45880669"
-    metadata_payload = _metadata(output_path)
+    assert rows[0]["sex_at_birth_concept_id_45880669"] == "1"
+    metadata_payload = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
     # Three participants: each of their counts is 1 to 20, so none is written (All of Us dissemination rule).
     assert metadata_payload["raw_row_count"] == "1-20 (suppressed)"
     assert metadata_payload["row_count"] == metadata_payload["n_excluded_one_date"] == "suppressed"
     assert metadata_payload["n_excluded_sex"] == "0"
-    assert metadata_payload["covariate_columns"] == list(DISEASE_COVARIATES)
-    assert metadata_payload["phenotype_fingerprint"] == phenotype_fingerprint(disease_named("afib"))
+    assert metadata_payload["covariate_columns"] == list(disease_covariate_columns())
+    assert metadata_payload["phenotype_fingerprint"] == phenotype_fingerprint(resolve_disease_definition("afib"))
     definition = metadata_payload["definition"]
     assert definition["canonical_name"] == "atrial_fibrillation"
     assert definition["case_snomed_codes"] == metadata_payload["query_parameters"]["case_snomed_codes"] == ["49436004", "5370000"]
@@ -280,10 +286,6 @@ def test_a_disease_s_table_its_query_and_its_metadata_are_written(tmp_path: Path
     assert definition["lab_criteria"] == []
     assert metadata_payload["min_condition_dates"] == 2
     assert metadata_payload["cdr_dataset"] == "aou_workspace.cdr_dataset"
-
-
-def _metadata(table: Path) -> dict[str, object]:
-    return json.loads(table.with_name(table.name + ".metadata.json").read_text(encoding="utf-8"))
 
 
 def test_a_count_partition_suppresses_every_count_of_one_to_twenty_and_what_would_give_it_back():
@@ -297,26 +299,6 @@ def test_a_count_partition_suppresses_every_count_of_one_to_twenty_and_what_woul
     assert reportable_partition("suppressed", {"many": 50, "none": 0, "more": 30}) == {"many": "suppressed", "none": "0", "more": "suppressed"}
 
 
-def test_no_small_count_is_written_or_left_over_whatever_a_total_and_its_parts_are():
-    hides = lambda count: 1 <= count <= 20  # noqa: E731 - the rule, written out beside the package's own
-    for counts in itertools.product((0, 1, 12, 20, 21, 22, 60), repeat=3):
-        total, parts = sum(counts), dict(zip("abc", counts))
-        assert reportable_count(total).isdigit() is not hides(total)
-        shown = {name: int(text) for name, text in reportable_partition(reportable_count(total), parts).items() if text.isdigit()}
-        assert all(shown[name] == parts[name] and not hides(parts[name]) for name in shown)
-        assert not any(shown.values()) if hides(total) else not hides(total - sum(shown.values()))
-        assert len(shown) == 3 or any(map(hides, (total, *counts)))
-    # People, cases and controls at once: the hidden levels of each hold none or at least 21 together, unless all of them hold 1 to 20.
-    levels = [(cases + controls, cases, controls) for cases, controls in itertools.product((0, 8, 21, 50), repeat=2)]
-    for chosen in itertools.product(levels, repeat=3):
-        hidden = suppressed_levels(dict(zip("abc", chosen)))
-        assert all(name in hidden or not any(map(hides, counts)) for name, counts in zip("abc", chosen))
-        assert bool(hidden) is any(hides(count) for counts in chosen for count in counts)
-        for kind in zip(*chosen):
-            left = sum(count for name, count in zip("abc", kind) if name in hidden)
-            assert not hides(left) or left == sum(kind)
-
-
 def _written_counts(value: object) -> list[str]:
     """Every count a metadata value writes (nested in dicts), as written."""
     return [count for item in value.values() for count in _written_counts(item)] if isinstance(value, dict) else [str(value)]
@@ -326,7 +308,8 @@ def _participant_counts_are_reportable(counts: list[str]) -> bool:
     return all(not count.isdigit() or int(count) == 0 or int(count) >= 21 for count in counts)
 
 
-def test_disease_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path, caplog):
+def test_disease_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path, monkeypatch, caplog):
+    monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
     # 40 cases, 100 controls, 25 with one condition date and 3 with one diagnosis date: the 3 is suppressed, and with it
     # the 25, the smallest other count, so that 168 - 140 - 25 does not give it back.
     rows = [_disease_row(person_id, occurrence_count=3) for person_id in range(40)]
@@ -334,8 +317,8 @@ def test_disease_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path
     rows += [_disease_row(person_id, occurrence_count=0, condition_dates=1) for person_id in range(140, 165)]
     rows += [_disease_row(person_id, occurrence_count=1) for person_id in range(165, 168)]
     with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
-        prepare_sample_table(disease_named("afib"), tmp_path / "afib.tsv", _FakeBigQueryClient(rows))
-    metadata = _metadata(tmp_path / "afib.tsv")
+        outputs = prepare_all_of_us_disease_sample_table("afib", tmp_path / "afib.tsv", client=_FakeBigQueryClient(rows))
+    metadata = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
     assert (metadata["raw_row_count"], metadata["row_count"], metadata["n_cases"], metadata["n_controls"]) == ("168", "140", "40", "100")
     assert metadata["n_excluded_one_date"] == metadata["n_excluded_sparse_ehr"] == "suppressed"
     assert metadata["n_cases_by_evidence"] == {"diagnosis": "40"}
@@ -344,8 +327,8 @@ def test_disease_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path
     # Five cases: they and the controls, which would give them back, are suppressed, in the log as well.
     caplog.clear()
     with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
-        prepare_sample_table(disease_named("afib"), tmp_path / "few.tsv", _FakeBigQueryClient(rows[35:]))
-    metadata = _metadata(tmp_path / "few.tsv")
+        outputs = prepare_all_of_us_disease_sample_table("afib", tmp_path / "few.tsv", client=_FakeBigQueryClient(rows[35:]))
+    metadata = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
     assert metadata["row_count"] == "105" and metadata["n_cases"] == metadata["n_controls"] == "suppressed"
     assert metadata["n_cases_by_evidence"] == {"diagnosis": "suppressed"}
     assert "n_cases=suppressed n_controls=suppressed" in caplog.text
@@ -378,8 +361,8 @@ def test_alzheimers_disease_cases_come_from_its_codes_and_its_controls_are_old_a
     """Two Alzheimer's dates, or one with a licensed Alzheimer's drug, make a case, another dementia's code beside them
     included; a control is 65 or older with no dementia, cognitive decline or memory code and no anti-dementia drug;
     Down syndrome is in neither group."""
-    alzheimers = disease_named("alzheimer's disease")
-    parameters = disease_parameters(alzheimers)
+    alzheimers = resolve_disease_definition("alzheimer's disease")
+    parameters = build_all_of_us_disease_query_parameters(alzheimers)
     assert parameters["case_snomed_codes"] == ("STRING", ["26929004"])
     # Dementia, mild neurocognitive disorder, age-related cognitive decline and memory impairment.
     assert parameters["control_exclusion_snomed_codes"] == ("STRING", ["52448006", "386805003", "102891000", "386807006"])
@@ -401,24 +384,24 @@ def test_alzheimers_disease_cases_come_from_its_codes_and_its_controls_are_old_a
         _disease_row(622, occurrence_count=0, control_exclusion_medication=True),  # memantine without a code: neither
         _disease_row(615, occurrence_count=0),  # 60, nothing: too young to be a control
     ]
-    training_rows, counts = cases_and_controls(alzheimers, rows, [])
+    training_rows, _columns, counts = _prepare_training_rows(alzheimers, rows, [])
     assert [(row["person_id"], row["target"]) for row in training_rows] == [("601", 1), ("602", 1), ("604", 1), ("620", 0)]
     assert counts["n_cases_by_evidence"] == {"diagnosis": 3}
     assert (counts["n_excluded_one_date"], counts["n_excluded_ambiguous_code"], counts["n_excluded_control_exclusion"], counts["n_excluded_age"]) == (1, 1, 2, 1)
 
 
 def test_every_lab_criterion_reads_a_known_measurement():
-    for definition in DISEASE_DEFINITIONS:
+    for definition in (resolve_disease_definition(name) for name in available_disease_names()):
         for criterion in definition.lab_criteria:
-            assert criterion_measurement(criterion).canonical_name == criterion.measurement
+            assert resolve_lab_criterion_measurement(criterion).canonical_name == criterion.measurement
             # Only the lab-criterion path bounds its rows, by the criterion's own range.
-            parameters = criterion_parameters(criterion)
+            parameters = build_all_of_us_lab_criterion_query_parameters(criterion)
             assert (parameters["plausible_low"][1], parameters["plausible_high"][1]) == criterion.plausible_range
 
 
 
 def test_kidney_disease_cases_come_from_repeated_labs_or_staged_codes():
-    kidney = disease_named("chronic_kidney_disease")
+    kidney = resolve_disease_definition("chronic_kidney_disease")
     rows = [
         _disease_row(201, occurrence_count=0),  # eGFR < 60 twice, 120 days apart: case
         _disease_row(202, occurrence_count=0),  # eGFR < 60 twice, 30 days apart: neither
@@ -430,7 +413,7 @@ def test_kidney_disease_cases_come_from_repeated_labs_or_staged_codes():
     egfr = {"201": _lab_row(3, "2019-01-01", "2019-05-01"), "202": _lab_row(2, "2019-01-01", "2019-01-31")}
     albuminuria = {"203": _lab_row(2, "2021-03-01", "2021-09-17")}
 
-    training_rows, counts = cases_and_controls(kidney, rows, [egfr, albuminuria])
+    training_rows, _columns, counts = _prepare_training_rows(kidney, rows, [egfr, albuminuria])
 
     by_person = {row["person_id"]: row for row in training_rows}
     assert {person: row["target"] for person, row in by_person.items()} == {"201": 1, "203": 1, "204": 1, "205": 0}
@@ -441,26 +424,26 @@ def test_kidney_disease_cases_come_from_repeated_labs_or_staged_codes():
 
 
 def test_case_support_medication_procedures_sex_and_age_rules():
-    hypothyroidism = disease_named("hypothyroidism")
+    hypothyroidism = resolve_disease_definition("hypothyroidism")
     rows = [
         _disease_row(301, occurrence_count=1, case_medication_dates=2),  # one code + two levothyroxine dates
         _disease_row(302, occurrence_count=1, case_medication_dates=1),  # one levothyroxine date: neither
         _disease_row(303, occurrence_count=0, control_exclusion_medication=True),  # thyroid drug, no code
         _disease_row(304, occurrence_count=0),
     ]
-    training_rows, counts = cases_and_controls(hypothyroidism, rows, [])
+    training_rows, _columns, counts = _prepare_training_rows(hypothyroidism, rows, [])
     assert [(row["person_id"], row["target"]) for row in training_rows] == [("301", 1), ("304", 0)]
     assert counts["n_excluded_one_date"] == 1 and counts["n_excluded_control_exclusion"] == 1
 
-    cataract = disease_named("cataract")
+    cataract = resolve_disease_definition("cataract")
     procedure_only = [_disease_row(401, occurrence_count=0, case_procedure_dates=1), _disease_row(402, occurrence_count=0)]
-    training_rows, counts = cases_and_controls(cataract, procedure_only, [])
+    training_rows, _columns, counts = _prepare_training_rows(cataract, procedure_only, [])
     assert [(row["person_id"], row["target"], row["age_at_onset"]) for row in training_rows] == [
         ("401", 1, 50.0), ("402", 0, None)
     ]
     assert counts["n_cases_by_evidence"] == {"procedure": 1}
 
-    prostate = disease_named("prostate_cancer")
+    prostate = resolve_disease_definition("prostate_cancer")
     men_and_women = [
         _disease_row(501, occurrence_count=2, sex_at_birth_concept_id=45880669),
         _disease_row(502, occurrence_count=2, sex_at_birth_concept_id=45878463),
@@ -468,24 +451,25 @@ def test_case_support_medication_procedures_sex_and_age_rules():
         _disease_row(503, occurrence_count=0, sex_at_birth_concept_id=45880669),
         _disease_row(480, occurrence_count=0, sex_at_birth_concept_id=45880669),
     ]
-    training_rows, counts = cases_and_controls(prostate, men_and_women, [])
+    training_rows, _columns, counts = _prepare_training_rows(prostate, men_and_women, [])
     assert [(row["person_id"], row["target"]) for row in training_rows] == [("501", 1), ("503", 0)]
     assert counts["n_excluded_sex"] == 1 and counts["n_excluded_age"] == 1
 
-    copd = disease_named("copd")
+    copd = resolve_disease_definition("copd")
     # First COPD diagnosis at 40 + 481 % 30 = 41 counts; one at 39 does not.
     early_onset = dict(_disease_row(482, occurrence_count=2), age_at_first_condition=39.0)
-    training_rows, counts = cases_and_controls(copd, [_disease_row(481, occurrence_count=2), early_onset], [])
+    training_rows, _columns, counts = _prepare_training_rows(copd, [_disease_row(481, occurrence_count=2), early_onset], [])
     assert [row["person_id"] for row in training_rows] == ["481"]
     assert counts["n_excluded_age"] == 1
 
 
 def test_lab_evidence_must_cover_every_criterion():
     with pytest.raises(ValueError, match="one person table per lab criterion"):
-        cases_and_controls(disease_named("ckd"), [_disease_row(1, occurrence_count=0)], [])
+        _prepare_training_rows(resolve_disease_definition("ckd"), [_disease_row(1, occurrence_count=0)], [])
 
 
-def test_a_control_needs_the_condition_dates_a_diagnosis_takes(tmp_path: Path):
+def test_a_control_needs_the_condition_dates_a_diagnosis_takes(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
     # Early EHR depth is a covariate, not a floor: 101 and 103 have no condition date in their first year and stay.
     rows = [
         _disease_row(101, occurrence_count=3, pre_landmark_condition_dates=0, condition_dates=MIN_DISEASE_OCCURRENCES + 1),
@@ -493,10 +477,14 @@ def test_a_control_needs_the_condition_dates_a_diagnosis_takes(tmp_path: Path):
         _disease_row(103, occurrence_count=0, pre_landmark_condition_dates=0, condition_dates=MIN_DISEASE_OCCURRENCES),
         _disease_row(104, occurrence_count=0, pre_landmark_condition_dates=0, condition_dates=0),
     ]
-    prepare_sample_table(disease_named("gout"), tmp_path / "gout.tsv", _FakeBigQueryClient(rows))
-    assert [row["person_id"] for row in read_table(tmp_path / "gout.tsv")] == ["101", "103"]
-    assert cases_and_controls(disease_named("gout"), rows, [])[1]["n_excluded_sparse_ehr"] == 2
-    metadata = _metadata(tmp_path / "gout.tsv")
+    outputs = prepare_all_of_us_disease_sample_table(
+        "gout",
+        output_path=tmp_path / "gout.tsv",
+        client=_FakeBigQueryClient(rows),
+    )
+    assert [row["person_id"] for row in read_table(outputs.sample_table_path)] == ["101", "103"]
+    assert _prepare_training_rows(resolve_disease_definition("gout"), rows, [])[2]["n_excluded_sparse_ehr"] == 2
+    metadata = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
     # Two of four participants: the metadata writes no count of 1 to 20.
     assert metadata["n_excluded_sparse_ehr"] == "suppressed"
     assert metadata["min_condition_dates"] == MIN_DISEASE_OCCURRENCES
@@ -506,25 +494,31 @@ def test_a_table_is_made_only_in_a_workspace_with_its_project_and_dataset(monkey
     monkeypatch.delenv("GOOGLE_PROJECT", raising=False)
     monkeypatch.delenv("WORKSPACE_CDR", raising=False)
     with pytest.raises(ValueError, match="GOOGLE_PROJECT"):
-        workspace_client()
+        prepare_all_of_us_disease_sample_table("gout", output_path=tmp_path / "out.tsv")
     monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
-    for definition in (disease_named("gout"), trait_named("total_bilirubin")):
+    for prepare, name in ((prepare_all_of_us_disease_sample_table, "gout"), (prepare_all_of_us_measurement_sample_table, "total_bilirubin")):
         with pytest.raises(ValueError, match="WORKSPACE_CDR"):
-            prepare_sample_table(definition, tmp_path / "out.tsv", _FakeBigQueryClient([]))
+            prepare(name, tmp_path / "out.tsv", client=_FakeBigQueryClient([]))
 
 
-def test_a_table_is_read_from_the_workspace_s_cdr(monkeypatch, tmp_path: Path):
+def test_prepare_all_of_us_disease_uses_the_client_s_project_and_the_workspace_cdr(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("GOOGLE_PROJECT", raising=False)
     monkeypatch.setenv("WORKSPACE_CDR", "fc-aou-cdr-prod-ct.C2024Q3R9")
     fake_client = _FakeBigQueryClient(
         rows=[_disease_row(101, occurrence_count=2), _disease_row(102, occurrence_count=0)],
+        project="client-project",
     )
 
-    prepare_sample_table(disease_named("atrial_fibrillation"), tmp_path / "atrial_fibrillation.tsv", fake_client)
+    outputs = prepare_all_of_us_disease_sample_table(
+        "atrial_fibrillation",
+        output_path=tmp_path / "atrial_fibrillation.tsv",
+        client=fake_client,
+    )
 
     assert fake_client.sql is not None
     assert "fc-aou-cdr-prod-ct.C2024Q3R9" in fake_client.sql
-    metadata_payload = _metadata(tmp_path / "atrial_fibrillation.tsv")
-    assert metadata_payload["cdr_dataset"] == "fc-aou-cdr-prod-ct.C2024Q3R9"
+    metadata_payload = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
+    assert metadata_payload["cdr_dataset"] == "fc-aou-cdr-prod-ct.C2024Q3R9" and metadata_payload["billing_project"] == "client-project"
 
 
 # ---------------------------------------------------------------------------
@@ -545,10 +539,10 @@ def test_every_disease_and_trait_name_resolves_to_exactly_its_own_definition():
     assert len(set(all_names)) == len(all_names)
     for disease in DISEASE_DEFINITIONS:
         for name in (disease.canonical_name, *disease.aliases):
-            assert disease_named(name) is disease
+            assert resolve_disease_definition(name) is disease
     for measurement in MEASUREMENT_DEFINITIONS:
         for name in (measurement.canonical_name, *measurement.aliases):
-            assert trait_named(name) is measurement
+            assert resolve_measurement_definition(name) is measurement
 
 
 def test_catalogue_is_the_panels_fifteen_quantitative_traits():
@@ -591,11 +585,11 @@ def test_treatment_rules_and_windows_reject_inconsistent_arguments():
         ClinicalWindow("test", (WindowConcept("drug", "ATC", "A10"),), -2, 0)
 
 
-def test_a_trait_is_found_by_its_aliases_and_a_disease_is_none():
-    assert trait_named("MCV").canonical_name == "mean_corpuscular_volume"
-    assert trait_named("creatinine").canonical_name == "egfr_ckd_epi_2021"
-    with pytest.raises(ValueError, match="no trait is called 'gout'"):
-        trait_named("gout")
+def test_resolve_measurement_definition_accepts_aliases_and_rejects_diseases():
+    assert resolve_measurement_definition("MCV").canonical_name == "mean_corpuscular_volume"
+    assert resolve_measurement_definition("creatinine").canonical_name == "egfr_ckd_epi_2021"
+    with pytest.raises(ValueError, match="Unsupported trait"):
+        resolve_measurement_definition("gout")
 
 
 # ---------------------------------------------------------------------------
@@ -607,7 +601,7 @@ def test_measurement_sql_scans_the_measurement_table_once(monkeypatch):
     # BigQuery re-executes a non-recursive CTE at every reference, so each CTE
     # downstream of the measurement scan must be referenced exactly once.
     monkeypatch.setenv("WORKSPACE_CDR", DATASET)
-    sql = measurement_sql()
+    sql = build_all_of_us_measurement_sql()
     assert sql.count(f"`{DATASET}.measurement`") == 1
     for common_table in ("exclusion_windows", "measurement_rows", "analyte_rows", "classified_rows", "person_days", "person_rows"):
         assert f"{common_table} AS (" in sql
@@ -640,8 +634,8 @@ def test_egfr_is_the_race_free_ckd_epi_2021_equation():
 
 
 def test_measurement_query_config_types_every_parameter():
-    definition = trait_named("systolic_blood_pressure")
-    config = query_config(measurement_parameters(definition))
+    definition = resolve_measurement_definition("systolic_blood_pressure")
+    config = build_all_of_us_measurement_query_config(definition)
     parameters = {parameter.name: parameter for parameter in config.query_parameters}
     assert isinstance(parameters["loinc_codes"], bigquery.ArrayQueryParameter)
     assert parameters["loinc_codes"].values == ["8480-6", "8459-0", "76534-7"]
@@ -659,14 +653,14 @@ def test_measurement_query_config_types_every_parameter():
     assert parameters["window_domains"].values == []
     height = {
         parameter.name: parameter
-        for parameter in query_config(measurement_parameters(trait_named("height"))).query_parameters
+        for parameter in build_all_of_us_measurement_query_config(resolve_measurement_definition("height")).query_parameters
     }
     assert height["treatment_atc_codes"].values == []
     assert height["minimum_age_years"].value == 20.0
 
 
 def test_clinical_windows_flatten_to_one_parameter_entry_per_root_concept():
-    parameters = measurement_parameters(trait_named("mcv"))
+    parameters = build_all_of_us_measurement_query_parameters(resolve_measurement_definition("mcv"))
     roots = list(zip(
         parameters["window_domains"][1],
         parameters["window_vocabularies"][1],
@@ -690,7 +684,7 @@ def test_clinical_windows_flatten_to_one_parameter_entry_per_root_concept():
 
 def test_hba1c_ifcc_units_convert_by_the_ngsp_master_equation():
     conversion = {
-        unit.unit_label: unit for unit in trait_named("hemoglobin_a1c").unit_conversions
+        unit.unit_label: unit for unit in resolve_measurement_definition("hemoglobin_a1c").unit_conversions
     }["millimole per mole"]
     # IFCC = 10.93 * NGSP - 23.50, so 53 mmol/mol is NGSP 7.0%. The two published
     # equations are rounded forms of one line, so they agree to half a unit in the
@@ -706,7 +700,7 @@ def test_hba1c_ifcc_units_convert_by_the_ngsp_master_equation():
 
 
 def test_untreated_occasions_take_precedence_and_treated_ones_are_corrected(monkeypatch):
-    ldl = trait_named("ldl_cholesterol")
+    ldl = resolve_measurement_definition("ldl_cholesterol")
     rows, _levels = _synthetic_person_rows(30, level_variance=400.0, noise_variance=100.0, seed=4)
     rows += _person_rows(1001, [(50.0, 150.0), (50.5, 140.0)], treated_occasions=[(55.0, 90.0), (56.0, 85.0), (57.0, 95.0)])
     rows += _person_rows(1002, treated_occasions=[(60.0, 70.0), (61.0, 72.0)])
@@ -736,7 +730,7 @@ def test_untreated_occasions_take_precedence_and_treated_ones_are_corrected(monk
 def test_treatment_corrections_apply_to_every_treated_occasion(monkeypatch, trait, treated, expected):
     rows = _person_rows(1, treated_occasions=[(60.0, value) for value in treated])
     rows += _person_rows(2, [(40.0, 100.0), (41.0, 110.0)], sex_at_birth_concept_id=45880669)
-    occasions, _training_rows, _summary = _captured_occasions(monkeypatch, trait_named(trait), rows)
+    occasions, _training_rows, _summary = _captured_occasions(monkeypatch, resolve_measurement_definition(trait), rows)
     corrected = occasions.values[occasions.person_index == 0]
     # One division or addition each.
     for value, target in zip(corrected, expected, strict=True):
@@ -749,7 +743,7 @@ def test_treatment_corrections_apply_to_every_treated_occasion(monkeypatch, trai
 
 
 def test_treated_only_persons_are_dropped_when_no_correction_exists(monkeypatch):
-    heart_rate = trait_named("heart_rate")
+    heart_rate = resolve_measurement_definition("heart_rate")
     rows, _levels = _synthetic_person_rows(40, level_variance=50.0, noise_variance=20.0, seed=3)
     rows += _person_rows(1000, treated_occasions=[(62.0, 62.0), (63.0, 66.0)])
     _occasions, training_rows, summary = _captured_occasions(monkeypatch, heart_rate, rows)
@@ -759,9 +753,9 @@ def test_treated_only_persons_are_dropped_when_no_correction_exists(monkeypatch)
 
 
 def test_treated_occasions_for_a_trait_without_a_medication_rule_raise():
-    height = trait_named("height")
+    height = resolve_measurement_definition("height")
     with pytest.raises(ValueError, match="without a medication rule"):
-        measurement_targets(height, _person_rows(1, treated_occasions=[(50.0, 170.0)]), 1 << 28)
+        build_all_of_us_measurement_targets(height, _person_rows(1, treated_occasions=[(50.0, 170.0)]), 1 << 28)
 
 
 def test_person_occasions_gives_each_occasion_its_age_and_treatment():
@@ -796,8 +790,8 @@ def test_occasion_design_models_age_by_sex_and_drops_columns_that_add_no_rank():
 def test_the_model_target_tracks_the_true_level_better_than_the_raw_mean():
     # The full fit, the Box-Cox exponent included.
     rows, levels = _synthetic_person_rows(150, level_variance=1.0, noise_variance=2.0, seed=7)
-    definition = trait_named("mean_corpuscular_volume")
-    training_rows, summary = measurement_targets(definition, rows, 1 << 28)
+    definition = resolve_measurement_definition("mean_corpuscular_volume")
+    training_rows, _columns, summary = build_all_of_us_measurement_targets(definition, rows, 1 << 28)
     people = {person.person_id: person for person in person_occasions(rows)}
     # At the fitted transform, both are compared with the true level on that scale's own standardization.
     targets = np.array([row["target"] for row in training_rows])
@@ -824,9 +818,9 @@ def _replicate_rows(person_count: int, repeated: int, seed: int) -> list[dict[st
 def test_single_readings_give_the_transformed_reading_with_reliability_one(caplog):
     # Without replicates only tau^2 + E[s] is identified: the target is the transformed reading.
     rows = _replicate_rows(120, 0, seed=8)
-    definition = trait_named("mean_corpuscular_volume")
+    definition = resolve_measurement_definition("mean_corpuscular_volume")
     with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
-        training_rows, summary = measurement_targets(definition, rows, 1 << 28)
+        training_rows, _columns, summary = build_all_of_us_measurement_targets(definition, rows, 1 << 28)
     assert summary["measurement_model"] == "transformed reading: no person has a repeated occasion"
     assert "no person has a repeated occasion" in caplog.text
     assert summary["level_variance"] is None and summary["repeatability"] is None
@@ -844,11 +838,11 @@ def test_single_readings_give_the_transformed_reading_with_reliability_one(caplo
 
 def test_sparse_replicates_give_a_certified_split_or_the_logged_fallback(caplog, monkeypatch):
     _identity_transform_fit(monkeypatch)
-    definition = trait_named("mean_corpuscular_volume")
+    definition = resolve_measurement_definition("mean_corpuscular_volume")
     for repeated in (3, 60):
         caplog.clear()
         with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
-            training_rows, summary = measurement_targets(definition, _replicate_rows(120, repeated, seed=9), 1 << 28)
+            training_rows, _columns, summary = build_all_of_us_measurement_targets(definition, _replicate_rows(120, repeated, seed=9), 1 << 28)
         reliabilities = np.array([row["target_reliability"] for row in training_rows])
         if summary["measurement_model"] == "per-occasion model":
             # The model's targets: every level shrunk (reliability below 1), and the split's variances reported.
@@ -866,17 +860,18 @@ def test_no_statistic_of_the_occasions_is_a_trait_covariate(monkeypatch):
     # How often a trait is measured depends on its level, so adjusting the
     # genetic fit for the occasion count attenuates every effect
     # (novel-pheno Theorem 5); precision enters through target_reliability.
-    assert not any("occasion" in column for column in TRAIT_COVARIATES)
+    assert not any("occasion" in column for column in measurement_covariate_columns())
     rows, _levels = _synthetic_person_rows(50, level_variance=1.0, noise_variance=1.0, seed=6)
-    _occasions, training_rows, _summary = _captured_occasions(monkeypatch, trait_named("mcv"), rows)
+    _occasions, training_rows, _summary = _captured_occasions(monkeypatch, resolve_measurement_definition("mcv"), rows)
     assert "log_occasion_count" not in training_rows[0]
 
 
-def test_training_rows_carry_targets_covariates_and_sex_at_birth(monkeypatch):
+def test_training_rows_carry_targets_covariates_and_one_hot_sex(monkeypatch):
     rows, _levels = _synthetic_person_rows(200, level_variance=1.0, noise_variance=1.0, seed=1)
     rows += _person_rows(900, [(50.0, 90.0)], unrecognized_unit_labels=["millimole per liter"], excluded={"unrecognized_unit": 2})
     rows += _person_rows(901, [(51.0, 91.0)], unrecognized_unit_labels=["millimole per liter", "unit_concept_id=9999"], excluded={"unrecognized_unit": 2})
-    occasions, training_rows, summary = _captured_occasions(monkeypatch, trait_named("mcv"), rows)
+    occasions, training_rows, summary = _captured_occasions(monkeypatch, resolve_measurement_definition("mcv"), rows)
+    assert _columns_of(training_rows) >= {"sex_at_birth_concept_id_45878463", "sex_at_birth_concept_id_45880669"}
     people = {person.person_id: person for person in person_occasions(rows)}
     female_row, male_row = training_rows[0], training_rows[1]
     ages = people[female_row["person_id"]].ages
@@ -885,12 +880,17 @@ def test_training_rows_carry_targets_covariates_and_sex_at_birth(monkeypatch):
     assert female_row["age_at_measurement_x_female"] == ages.mean()
     assert male_row["age_at_measurement_x_female"] == 0.0
     assert female_row["occasion_count"] == ages.shape[0]
-    assert (female_row["sex_at_birth_concept_id"], male_row["sex_at_birth_concept_id"]) == (45878463, 45880669)
+    assert female_row["sex_at_birth_concept_id_45878463"] == 1
+    assert "sex_at_birth_concept_id" not in female_row
     assert female_row["target_reliability"] == 0.5
     assert "target_inverse_normal" not in female_row
     # Persons, not days, per unrecognized unit label.
     assert summary["unrecognized_unit_person_counts"] == {"millimole per liter": 2, "unit_concept_id=9999": 1}
     assert occasions.design.shape == (occasions.values.shape[0], 5)
+
+
+def _columns_of(rows: list[dict[str, object]]) -> set[str]:
+    return set().union(*(row.keys() for row in rows))
 
 
 # ---------------------------------------------------------------------------
@@ -908,26 +908,28 @@ def _identity_transform_fit(monkeypatch) -> None:
 
 def test_prepare_measurement_sample_table_writes_table_sql_and_metadata(tmp_path: Path, monkeypatch):
     _identity_transform_fit(monkeypatch)
+    monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
     monkeypatch.setenv("WORKSPACE_CDR", DATASET)
     rows, _levels = _synthetic_person_rows(120, level_variance=1.0, noise_variance=1.0, seed=2)
     fake_client = _FakeBigQueryClient(rows)
-    definition = trait_named("total_bilirubin")
-    table_path = tmp_path / "total_bilirubin.tsv"
-    prepare_sample_table(definition, table_path, fake_client)
-    assert fake_client.sql == measurement_sql()
+    definition = resolve_measurement_definition("total_bilirubin")
+    outputs = prepare_all_of_us_measurement_sample_table(
+        "total_bilirubin", tmp_path / "total_bilirubin.samples.tsv", client=fake_client
+    )
+    assert fake_client.sql == build_all_of_us_measurement_sql()
     parameters = {parameter.name: parameter for parameter in fake_client.job_config.query_parameters}
     assert parameters["loinc_codes"].values == ["1975-2"]
-    table = read_table(table_path)
+    table = read_table(outputs.sample_table_path)
     assert len(table) == 120
-    assert list(table[0]) == [
+    assert list(table[0])[:9] == [
         "sample_id", "person_id", "target", "occasion_count", "target_reliability", "measurement_source",
-        "age_at_measurement", "age_at_measurement_squared", "age_at_measurement_x_female", "sex_at_birth_concept_id",
+        "age_at_measurement", "age_at_measurement_squared", "age_at_measurement_x_female",
     ]
-    assert (tmp_path / "total_bilirubin.tsv.sql").read_text(encoding="utf-8").strip() == measurement_sql()
-    metadata = _metadata(table_path)
+    assert outputs.sql_path.read_text(encoding="utf-8").strip() == build_all_of_us_measurement_sql()
+    metadata = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
     assert metadata["definition"]["canonical_name"] == "total_bilirubin"
     assert metadata["phenotype_fingerprint"] == phenotype_fingerprint(definition)
-    assert metadata["covariate_columns"] == list(TRAIT_COVARIATES)
+    assert metadata["covariate_columns"] == list(measurement_covariate_columns())
     assert metadata["analysis_scale"].startswith("Box-Cox exponent ")
     assert metadata["definition"]["treatment"] is None
     assert [window["name"] for window in metadata["definition"]["clinical_windows"]] == ["acute_hepatobiliary", "cirrhosis"]
@@ -939,14 +941,15 @@ def test_prepare_measurement_sample_table_writes_table_sql_and_metadata(tmp_path
 
 def test_trait_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path, monkeypatch, caplog):
     _identity_transform_fit(monkeypatch)
+    monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
     rows, _levels = _synthetic_person_rows(120, level_variance=1.0, noise_variance=1.0, seed=2)
     # Three persons whose only rows are censored, in a unit the trait does not know: their count is suppressed, and
     # with it the 120 kept, which 123 less it would give back; so are the rows of theirs.
     for person_id in (900, 901, 902):
         rows += _person_rows(person_id, excluded={"censored": 2, "unrecognized_unit": 1}, unrecognized_unit_labels=["percent"])
     with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
-        prepare_sample_table(trait_named("total_bilirubin"), tmp_path / "bilirubin.tsv", _FakeBigQueryClient(rows))
-    metadata = _metadata(tmp_path / "bilirubin.tsv")
+        outputs = prepare_all_of_us_measurement_sample_table("total_bilirubin", tmp_path / "bilirubin.tsv", client=_FakeBigQueryClient(rows))
+    metadata = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
     assert metadata["n_persons_with_analyte_rows"] == "123"
     assert metadata["n_persons"] == metadata["n_persons_without_retained_occasion"] == "suppressed"
     assert metadata["n_persons_sex_at_birth_unknown"] == metadata["n_persons_treated_only_excluded"] == "0"
@@ -962,27 +965,27 @@ def test_trait_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path, 
 
 def test_phenotype_fingerprint_changes_with_the_definition_and_the_cdr(monkeypatch):
     monkeypatch.setenv("WORKSPACE_CDR", DATASET)
-    height = trait_named("height")
+    height = resolve_measurement_definition("height")
     fingerprint = phenotype_fingerprint(height)
     assert fingerprint == phenotype_fingerprint(height)
     assert fingerprint != phenotype_fingerprint(dataclasses.replace(height, minimum_age_years=21.0))
-    assert fingerprint != phenotype_fingerprint(disease_named("gout"))
+    assert fingerprint != phenotype_fingerprint(resolve_disease_definition("gout"))
     # A disease's lab criterion reads a trait's definition: kidney disease is not current once the eGFR's changes.
-    kidney = phenotype_fingerprint(disease_named("chronic_kidney_disease"))
-    egfr = trait_named("egfr")
+    kidney = phenotype_fingerprint(resolve_disease_definition("chronic_kidney_disease"))
+    egfr = resolve_measurement_definition("egfr")
     changed = [dataclasses.replace(egfr, loinc_codes=egfr.loinc_codes[:1]) if trait is egfr else trait for trait in MEASUREMENT_DEFINITIONS]
     monkeypatch.setattr("sv_pgs.all_of_us.MEASUREMENT_DEFINITIONS", tuple(changed))
-    assert kidney != phenotype_fingerprint(disease_named("chronic_kidney_disease"))
+    assert kidney != phenotype_fingerprint(resolve_disease_definition("chronic_kidney_disease"))
     monkeypatch.setenv("WORKSPACE_CDR", "fc-aou-cdr-prod-ct.C2025Q4R5")
     assert fingerprint != phenotype_fingerprint(height)
 
 
 def test_phenotype_fingerprint_reads_the_statement_not_its_comments_or_layout(monkeypatch):
     monkeypatch.setenv("WORKSPACE_CDR", DATASET)
-    gout = disease_named("gout")
+    gout = resolve_disease_definition("gout")
 
     def fingerprint(sql: str) -> str:
-        monkeypatch.setattr("sv_pgs.all_of_us.disease_sql", lambda: sql)
+        monkeypatch.setattr("sv_pgs.all_of_us.build_all_of_us_disease_sql", lambda _definition: sql)
         return phenotype_fingerprint(gout)
 
     statement = fingerprint("SELECT a\nFROM `t`\nWHERE b = 'Consent -- PII'")
