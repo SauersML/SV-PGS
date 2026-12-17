@@ -426,6 +426,23 @@ def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
     ridge, ours = dict(zip(header, ridge, strict=True)), dict(zip(header, ours, strict=True))
     assert (ours["note"], ours["seconds"], ours["seconds_whole"], ours["seconds_data"], ours["open_gain"]) == ("stopped at the time limit", "", "60.0", "40.0", "")
     assert {ridge[name] for name in profile_log.ROW} == {""}
+    assert (tmp_path / "c/sparse_h0.05_s0/svpgs.log").read_text().endswith("timing: stage0 40.0 s\n")
+
+
+def test_a_method_multiplies_on_the_cores_that_its_row_names(tmp_path, monkeypatch):
+    def measured(command, log, folder, environment, limit):
+        np.savez(command[-2], genetic_mean=np.array([float(environment[name]) for name in methods.THREADS]))
+        return {"seconds": 1.0, "peak_gb": 1.0}, ""
+
+    for name in methods.THREADS:
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setattr(compare_commits, "measured", measured)
+    assert methods.run_method("ridge", "trait", tmp_path, tmp_path, 6, None)[1]["genetic_mean"].tolist() == [6.0, 6.0, 6.0]
+    # A program of which many processes run side by side has one thread in each.
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "6")
+    shown = tmp_path / "shown"
+    rivals.finish(rivals.run(tmp_path, sys.executable, "-c", f"import os, pathlib; pathlib.Path({str(shown)!r}).write_text(' '.join(os.environ[name] for name in {methods.THREADS!r}))"))
+    assert shown.read_text() == "1 1 1"
 
 
 def test_a_result_file_is_put_in_place_whole(tmp_path):

@@ -94,8 +94,7 @@ def sweep_problem(
 
         projected.append(project(design))
         residuals.append(project(design @ np.where(rng.random(members) < 0.1, rng.normal(0.0, 0.3, members), 0.0) + rng.normal(size=samples)))
-    # Each model's own lattice.
-    grid = np.linspace(np.log(1e-5), np.log(0.5), nodes) + 0.1 * np.arange(models)[:, None, None] * np.ones((1, 2, 1))
+    grid = np.linspace(np.log(1e-5), np.log(0.5), nodes)
     log_density = rng.normal(size=(models, 2, nodes))
     log_density -= np.log(np.exp(log_density).sum(axis=2, keepdims=True))
     return dict(
@@ -123,8 +122,8 @@ def batched_sweeps(xp, kernels, problem, models, count, grams=None):
 
     def sweeps(mean, residuals):
         return PanelSweeps(
-            xp, kernels, layout, grams=[grams] * len(columns), keys=[(model, b"") for model in columns], masks=problem["masks"][columns], residuals=residuals,
-            log_density=problem["log_density"][columns], grid=problem["grid"][columns], log_scale=problem["log_scale"][:, columns],
+            xp, kernels, layout, grams=grams, keys=[(model, b"") for model in columns], masks=problem["masks"][columns], residuals=residuals,
+            log_density=problem["log_density"][columns], grid=problem["grid"], log_scale=problem["log_scale"][:, columns],
             squares=problem["squares"][:, columns], mean=mean, covariate_factors=[xp.asarray(problem["factors"][model]) for model in columns],
             gram_columns=lambda: _GRAM_COLUMNS, every_panel=True,
         )
@@ -179,7 +178,7 @@ def assert_host_sweeps(problem, outcomes) -> None:
 def host_reference(problem, model, order, state, residual):
     """The dense sweep on the model's projected design, the members in sweep ``order``; ``state`` and
     ``residual`` in place (members in sweep order)."""
-    log_node_variance = problem["log_scale"][order, model][:, None] + problem["grid"][model, problem["classes"][order]]
+    log_node_variance = problem["log_scale"][order, model][:, None] + problem["grid"][None, :]
     return sweep(
         np.asfortranarray(problem["projected"][model][:, order]), np.ascontiguousarray(problem["squares"][order, model]), np.arange(order.shape[0]),
         problem["classes"][order], problem["log_density"][model], np.exp(log_node_variance), log_node_variance, float(problem["noise"][model]),
@@ -244,7 +243,7 @@ def test_a_model_that_is_not_finite_leaves_the_others_their_sweeps(quantity: str
 
     def swept():
         sweeps = PanelSweeps(
-            np, kernels, layout, grams=[PanelGrams() for _model in columns], keys=[(model, b"") for model in columns], masks=problem["masks"], residuals=problem["residuals"],
+            np, kernels, layout, grams=PanelGrams(), keys=[(model, b"") for model in columns], masks=problem["masks"], residuals=problem["residuals"],
             log_density=problem["log_density"], grid=problem["grid"], log_scale=problem["log_scale"], squares=problem["squares"],
             mean=np.zeros_like(problem["squares"]), covariate_factors=problem["factors"], gram_columns=lambda: _GRAM_COLUMNS,
         )

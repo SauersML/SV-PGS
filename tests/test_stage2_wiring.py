@@ -1,7 +1,7 @@
 """The real engine behind fit_model.fit and the bench-real adapter, on synthetic data.
 
 Machinery checks only: the fit is certified at the draw count's tolerance, the artifact round-trips, and scoring the
-store reproduces the fitted model's in-sample predictor. Accuracy comes from bench-real and bench-sim.
+store reproduces the fitted model's in-sample predictor. Accuracy is measured in ``benchmarks``.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from sv_pgs.dosage_store import (
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-from sv_pgs.model_acceptance import acceptance, failed_models
+from sv_pgs.model_acceptance import acceptance, failures
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget, pin_route
 from tests.stores import trait_request, trait_store, write_store
@@ -309,7 +309,7 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     assert candidates.shape[0] < records
 
 
-def test_models_with_the_same_covariates_and_likelihood_form_one_group_and_quantitative_ones_need_the_same_rows() -> None:
+def test_models_with_the_same_rows_covariates_and_likelihood_form_one_group() -> None:
     generator = np.random.default_rng(3)
     rows = 30
     store_columns = generator.permutation(rows + 10)[:rows].astype(np.int64)
@@ -318,8 +318,8 @@ def test_models_with_the_same_covariates_and_likelihood_form_one_group_and_quant
     second[np.flatnonzero(first)[0]] = False
     covariates = np.array([True, False, True])
     # Models: two traits on the first rows, one on other rows, one on the first rows with other covariates, two binary
-    # models, the second on other rows, and a third trait on the first rows again.
-    training = np.column_stack([first, first, second, first, first, second, first])
+    # models on the first rows, and a third trait on the first rows again.
+    training = np.column_stack([first, first, second, first, first, first, first])
     covariate_columns = np.array([covariates, covariates, covariates, ~covariates, covariates, covariates, covariates])
     quantitative, binary = TraitType.QUANTITATIVE, TraitType.BINARY
     groups = stage2_wiring.model_groups(store_columns, covariate_columns, training, (quantitative, quantitative, quantitative, quantitative, binary, binary, quantitative))
@@ -330,31 +330,23 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point,
 ) -> None:
     """Five diseases of the same people. One has no case and one no certified start: both are failed, by name, and cost no other.
-    Fitted one at a time, the job stops in the last one's fit, and the next goes on there, on the same Stage 0. Side by side, each is
-    the model it is alone."""
+    The job stops in the last one's fit, and the next goes on there, on the same Stage 0."""
     store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
     noise = np.random.default_rng(3).standard_normal((store.n_samples, 2))
     liabilities = np.column_stack([trait, trait, genetic + noise[:, 0], trait, genetic + noise[:, 1]])
     labels = (liabilities > np.quantile(liabilities, [0.5, 0.5, 0.8, 0.7, 0.9], axis=0).diagonal()).astype(np.float64)
     labels[:, 1] = 0.0
     engine, stage0 = stage2_wiring.fit_empirical_bayes, stage2_wiring.compute_genotype_statistics
-    beside = stage2_wiring.side_by_side
-    fitted: list[int] = []
+    fitted: list[int] = []  # a disease once more for a fit on a moved lattice
     passes: list[int] = []
-    seated: list[int] = []
-    stopping, most = [True], [1]
-
-    def seats_of(source, jobs, seats, run):
-        seated.append(min(seats, most[0]))
-        beside(source, jobs, seated[-1], run)
+    stopping = [True]
 
     def watched(**arguments):
         response = np.asarray(arguments["gaussian"].targets)[:, 0]
         (disease,) = [column for column in range(5) if np.array_equal(response > 0.0, labels[:, column] == 1.0)]
-        if disease not in fitted[-1:]:  # a fit on a moved lattice is still that disease's
-            fitted.append(disease)
+        fitted.append(disease)
         if disease == 3:
-            raise (FloatingPointError if most[0] == 1 else MemoryError)("a starting point has no certified fixed point (stub)")
+            raise FloatingPointError("a starting point has no certified fixed point (stub)")
         if disease == 4 and stopping[0]:
             raise KeyboardInterrupt
         return engine(**arguments)
@@ -369,49 +361,19 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched)
     monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", counted)
-    monkeypatch.setattr(stage2_wiring, "side_by_side", seats_of)
     with pytest.raises(KeyboardInterrupt):
         fit([0, 1, 2, 3, 4], "together")
-    assert fitted == [0, 2, 3, 4] and len(passes) == 1
+    assert list(dict.fromkeys(fitted)) == [0, 2, 3, 4] and len(passes) == 1
+    fitted.clear()
     stopping[0] = False
-    in_turn = fit([0, 1, 2, 3, 4], "together")
-    assert fitted == [0, 2, 3, 4, 4] and len(passes) == 1
-    most[0] = 4
-    side_by_side = fit([0, 1, 2, 3, 4], "side by side")
-    assert sorted(set(fitted[5:])) == [0, 2, 3, 4] and len(passes) == 2 and seated == [1, 1, 4]
-    alone = {disease: fit([disease], f"alone{disease}").scoring[0] for disease in (0, 2, 4)}
-    for together in (in_turn, side_by_side):
-        assert failed_models(together.certificate.refusals) == [1, 3]
-        assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
-        for disease, expected in alone.items():
-            for name in ("coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
-                own = getattr(together.scoring[disease], name)
-                np.testing.assert_allclose(own, getattr(expected, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
-
-
-def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """Two diseases that leave out different people share Stage 0. What is noted for the people left out plays no part, and each
-    disease's scores are those of its fit on its own people alone, up to the records' means and scales, which are the group's."""
-    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
-    labels = np.column_stack([trait > np.median(trait), trait > np.quantile(trait, 0.7)]).astype(np.float64)
-    training = np.random.default_rng(4).random(labels.shape) < [0.9, 0.7]
-    passes: list[int] = []
-    stage0 = stage2_wiring.compute_genotype_statistics
-    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", lambda *arguments, **keywords: passes.append(1) or stage0(*arguments, **keywords))
-
-    def fit(name: str, noted: np.ndarray, models: list[int]):
-        fitted = _fit(store, covariate, noted[:, models], training[:, models], tmp_path / name, 5, trait_types=(TraitType.BINARY,) * len(models))
-        return fitted.scoring
-
-    together = fit("together", labels, [0, 1])
-    assert len(passes) == 1
-    otherwise = fit("otherwise", np.where(training, labels, np.nan), [0, 1])
-    for model in range(2):
-        for name in ("store_rows", "coefficients", "alpha", "covariate_covariance", "predictive_intercept_shift"):
-            np.testing.assert_array_equal(getattr(together[model], name), getattr(otherwise[model], name), err_msg=name)
-    alone = [fit(f"alone{model}", labels, [model])[0] for model in range(2)]
-    shared, own = (score_genetic(store, ScoringPlan.from_models(scorings), cpu_budget(), variances=False).means for scorings in (together, alone))
-    assert np.all(np.std(shared - own, axis=0) <= np.std(own, axis=0) / 8)
+    together = fit([0, 1, 2, 3, 4], "together")
+    assert set(fitted) == {4} and len(passes) == 1
+    assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, True, False]
+    assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
+    for disease in (0, 2, 4):
+        alone, own = fit([disease], f"alone{disease}").scoring[0], together.scoring[disease]
+        for name in ("coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
+            np.testing.assert_allclose(getattr(own, name), getattr(alone, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
 
 
 def _three_traits(root: Path):
@@ -635,10 +597,12 @@ def test_a_model_with_no_fit_on_any_route_costs_the_group_no_other(tmp_path: Pat
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
     fitted = _fit(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
     assert [scoring.store_rows.shape[0] > 0 for scoring in fitted.scoring] == [True, False]
-    assert not fitted.certificate.outer_criterion_met[1] and failed_models(fitted.certificate.refusals) == [1]
+    assert not fitted.certificate.outer_criterion_met[1]
     reasons = [reason for reason in fitted.certificate.refusals if reason.startswith("model 1: ")]
     assert any("joint fit of models 0, 1 had no certified start" in reason for reason in reasons)
     assert any("alone on the sample route it had no certified start" in reason for reason in reasons)
+    first, second = failures(fitted.certificate.refusals, 2)
+    assert not first and "a starting point has no certified fixed point (stub)" in second
 
 
 def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
@@ -835,17 +799,20 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
 @pytest.mark.parametrize("gives_up", [None, 0, 1])
 def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gives_up: int | None) -> None:
     """The prior without annotations, then with them, then that one on a finer lattice. Whichever stage gives up, the next
-    ones certify, none is run again and the model is converged; its certificate counts the stage and its reasons name it."""
+    ones certify and the model is converged; its certificate counts the stage and its reasons name it. The densities alone are
+    searched again, from a start of their own, and where that gives up too it is one stage that did."""
     store, covariate, targets, training = _one_trait(tmp_path / "store")
     stages: list[tuple[bool, int]] = []
     tried: list[int] = []
+    again = int(gives_up == 0)
 
     def stage(prior, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
-        met = len(stages) != gives_up
-        # Only the first stage tries a weight, and only it ends below a place it had.
-        fell = 0.0 if stages else 2.5
-        if not stages:
+        densities = not prior.annotation_groups
+        met = not densities if gives_up == 0 else len(stages) != gives_up
+        # Only the densities' searches try a weight, and only they end below a place they had.
+        fell = 2.5 if densities else 0.0
+        if densities:
             courses[0].tried.add(prior.smoothing_blocks[0].name)
         tried.append(len(courses[0].tried))
         stages.append((bool(prior.annotation_groups), prior.grid_size))
@@ -856,13 +823,13 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
 
     pin_route(monkeypatch, "samples")
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.5))
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3 + again), 0.0, 0.0, 0.5))
     fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
-    assert stages == [(False, stages[0][1]), (True, stages[0][1]), (True, 2 * stages[0][1])]
+    assert stages == [(False, stages[0][1])] * (1 + again) + [(True, stages[0][1]), (True, 2 * stages[0][1])]
     certificate = fitted.certificate
     assert certificate.outer_criterion_met[0] and certificate.open_stages[0] == (gives_up is not None)
-    # The stage with annotations keeps what the first one tried; on another lattice every weight is a new one.
-    assert tried == [1, 1, 0] and certificate.never_tried[0] == certificate.penalty_weights[0] > 0 and certificate.fell[0] == 2.5
+    # The stage with annotations keeps what the densities' search tried, once; on another lattice every weight is a new one.
+    assert tried == [1] * (1 + again) + [1, 0] and certificate.never_tried[0] == certificate.penalty_weights[0] > 0 and certificate.fell[0] == 2.5
     named = [reason for reason in fitted.certificate.refusals if "ended uncertified" in reason]
     if gives_up is None:
         assert not named

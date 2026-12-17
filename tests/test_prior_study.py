@@ -51,7 +51,7 @@ def test_the_sv_traits_of_a_seed_differ_only_in_what_svs_do():
 def test_the_yes_no_traits_have_the_effects_of_the_quantitative_one_behind_them():
     table = _table(5_000, np.random.default_rng(8))
     variance = 2.0 * table["frequency"] * (1.0 - table["frequency"])
-    for name, (behind, _share) in traits.FEW_CASES.items():
+    for name, (behind, _share) in traits.BEHIND.items():
         np.testing.assert_array_equal(traits.draw_effects(name, 3, table, variance, 0.05)["effects"], traits.draw_effects(behind, 3, table, variance, 0.05)["effects"])
 
 
@@ -214,6 +214,9 @@ def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
         np.save(tmp_path / "scores.npy", trait.genetic_value - (1.0 - share) * unseen[:, 0])
         recovered = trait.recovered(tmp_path)
         assert recovered.shape == (3,) and recovered[0] == pytest.approx(share, abs=1e-5)
+        # Of the SV's whole part it lacks (1 - share) times the regression of the unseen part on the whole.
+        lacks = (1.0 - share) * trait.carried["all"][:, 0] @ unseen[:, 0] / np.square(trait.carried["all"][:, 0]).sum()
+        assert trait.recovered(tmp_path, whole=True)[0] == pytest.approx(1.0 - lacks, abs=1e-5)
         rows = [dict(zip(sv_gain.FIT_COLUMNS, values, strict=True)) for values in trait.fit_rows(record, tmp_path)]
         # The score lacks (1 - share) of the unseen part and nothing else.
         assert rows[0]["error"] == pytest.approx((1.0 - share) ** 2 * beyond, abs=1e-9)
@@ -309,6 +312,21 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     assert not record.get("failed") and record["r2"] > 0.3
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
     assert arm == "exact_gaussian" or (names and record["stages"])
+
+
+def test_a_few_people_of_another_group_replace_as_many_at_home(small_cohort):
+    group = np.load(small_cohort / "samples.npz")["group"]
+    alone, few, more = (arms.Cohort.open(small_cohort, "truth", 200, name).training for name in ("first", "first+second:30", "first+second:60"))
+    assert np.all(group[alone] == 0) and [few.size, more.size] == [200, 200]
+    assert [int(np.sum(group[people] == 1)) for people in (few, more)] == [30, 60]
+    assert set(more[group[more] == 0]) < set(few[group[few] == 0]) < set(alone) and set(few[group[few] == 1]) < set(more[group[more] == 1])
+
+
+def test_changed_svs_are_changed_in_memory_only(small_cohort):
+    before = (small_cohort / "observed_truth.npy").read_bytes()
+    true, misread = (np.array(arms.Cohort.open(small_cohort, name, 200, "first").codes) for name in ("truth", "misread_0.5"))
+    np.testing.assert_array_equal(np.flatnonzero((true != misread).any(axis=1)), np.flatnonzero(np.load(small_cohort / "study_table.npz")["is_sv"]))
+    assert (small_cohort / "observed_truth.npy").read_bytes() == before
 
 
 def test_a_line_past_a_held_density_is_the_objective_itself():
@@ -468,8 +486,9 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 
-def test_the_sparse_start_has_the_mean_variance_asked_for():
-    from benchmarks.prior_study.arms import SPARSE_SHARE, sparse_start
+def test_the_sparse_start_has_the_mean_variance_asked_for_and_replaces_the_first_stage():
+    from benchmarks.prior_study.arms import SPARSE_SHARE, arm_prior, sparse_start
+    from sv_pgs import full_data_fit
     from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
 
     table, nodes = _table(200, np.random.default_rng(5)), np.arange(-30.0, 5.0, 0.5)
@@ -480,6 +499,12 @@ def test_the_sparse_start_has_the_mean_variance_asked_for():
     density = np.exp(class_log_density(prior, sparse_start(prior, 1e-6).coefficients))
     np.testing.assert_allclose(density @ np.exp(nodes), 1e-6, rtol=0.01)
     assert np.all(density[:, nodes > np.log(1e-6 / SPARSE_SHARE) - 5.0].sum(axis=1) < 1.1 * SPARSE_SHARE)
+    first_stage = full_data_fit.fit_place
+    with arm_prior("full_sparse_start", None, np.zeros(0), 1):
+        begun = full_data_fit.fit_place(prior, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
+    assert full_data_fit.fit_place is first_stage
+    for start, mean_variance in zip(begun, (1e-6, 1e-4), strict=True):
+        np.testing.assert_array_equal(start.coefficients, sparse_start(prior, mean_variance).coefficients)
 
 
 @pytest.mark.parametrize(("chosen", "refused"), [

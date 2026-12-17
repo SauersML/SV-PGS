@@ -45,11 +45,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import numba
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.column_space import column_space
+from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import promoted_product, row_kernel
 from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host, transient_device_arrays
@@ -61,7 +61,7 @@ _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
 
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+@compiled(fastmath={"reassoc", "contract"})
 def _proximal_shift(h, kappa, target, base, conditional, weights):
     """The shift of a member's coordinate update under the proximal term -(kappa / 2) (m_j - target)^2 on its mean m_j = E_q b_j
     (``GramBand.sweep``'s), ``base`` and ``conditional`` its nodes' terms (``mean_field.node_terms``): q_j is then its law at shift
@@ -88,7 +88,7 @@ def _proximal_shift(h, kappa, target, base, conditional, weights):
     return h - kappa * (mean - target)
 
 
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+@compiled(fastmath={"reassoc", "contract"})
 def _gram_sweep(
     gram, field, groups, signs, squares, base, conditional, noise, mean, variance, shift, third, fourth, moved, proximal, anchor,
 ):
@@ -374,7 +374,7 @@ class GramBand:
             field = self._block_field(block, grouped, np, within)
             base, conditional = np.empty((2, members.shape[0], grid.shape[0]))
             row_kernel(
-                node_terms, base.size, np.ascontiguousarray(scales[members]), np.ascontiguousarray(np.broadcast_to(grid, log_density.shape)), self.squares[group[members]] / noise,
+                node_terms, base.size, np.ascontiguousarray(scales[members]), np.ascontiguousarray(grid), self.squares[group[members]] / noise,
                 np.ascontiguousarray(class_index[members]), log_density, base, conditional,
             )
             state = [np.ascontiguousarray(values[members]) for values in (mean, variance, shift, third, fourth)]
@@ -403,9 +403,7 @@ class GramBand:
 
         node_count = int(grid.shape[0])
         kernels = CudaPanelKernels(cupy, node_count)
-        log_density_device, grid_device = (
-            cupy.asarray(np.ascontiguousarray(values)) for values in (log_density, np.broadcast_to(grid, log_density.shape))
-        )
+        log_density_device, grid_device = cupy.asarray(np.ascontiguousarray(log_density)), cupy.asarray(grid)
         noise_device = cupy.full(1, float(noise))
         device_grouped = cupy.asarray(grouped)
         squares = cupy.asarray(self.squares)

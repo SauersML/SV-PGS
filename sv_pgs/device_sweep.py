@@ -29,7 +29,6 @@ the ELBO needs.
 from __future__ import annotations
 
 import functools
-import itertools
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Sequence
 
@@ -71,11 +70,10 @@ extern "C" __global__ void node_terms(
         const long long member = first + rest / models;
         const long long at = member * models + model;
         const double omega = squares[at] / noise[model];
-        const long long of_density = ((long long)model * class_count + class_index[member]) * node_count + node;
-        const double log_variance_node = log_scale[at] + grid[of_density];
+        const double log_variance_node = log_scale[at] + grid[node];
         const double variance_node = exp(log_variance_node);
         const double ratio = variance_node * omega;
-        const double density = log_density[of_density];
+        const double density = log_density[((long long)model * class_count + class_index[member]) * node_count + node];
         if (isinf(ratio)) {
             conditional[index] = 1.0 / omega;
             base[index] = density - 0.5 * (log_variance_node + log(omega));
@@ -434,7 +432,7 @@ class CudaPanelKernels:
         kernel = self._kernels["node_terms"]
         threads, device = _block_threads(kernel), self.cupy.cuda.Device()
         resident = _multiprocessors(self.cupy, device.id) * (int(device.attributes["MaxThreadsPerMultiProcessor"]) // threads)
-        models, nodes = noise.shape[0], grid.shape[-1]
+        models, nodes = noise.shape[0], grid.shape[0]
         kernel((min(-(-width * models * nodes // threads), resident),), (threads,), (
             log_scale, squares, classes, log_density, grid, noise, np.int64(first), np.int32(width), np.int32(models), np.int32(nodes),
             np.int32(log_density.shape[-2]), conditional, base,
@@ -456,7 +454,7 @@ class CudaPanelKernels:
             values, np.int64(values.shape[1]), means, scales, device.rows, device.signs, np.int64(applied[0]), np.int32(applied[1]),
             np.int64(projected[0]), np.int32(projected[1]), device.covariates_t, np.int32(device.covariates_t.shape[0]), state.masks, residuals,
             np.int32(models), np.int32(samples), state.steps, state.covariate_steps, state.partials, state.partial_totals, state.counter,
-            np.uint32(state.arrived), state.conditional, state.base, np.int64(panel_first), np.int32(state.grid.shape[-1]), state.squares, state.noise,
+            np.uint32(state.arrived), state.conditional, state.base, np.int64(panel_first), np.int32(state.grid.shape[0]), state.squares, state.noise,
             grams, couplings, np.int64(panel_first // PANEL), state.mean, state.shift,
             np.int32(_multiprocessors(self.cupy, _current_device(self.cupy))),
         ), shared_mem=_panel_step_shared_bytes(state.threads))
@@ -673,17 +671,17 @@ class PanelSweeps:
     """Sweeps of M models over every member, side by side, their moments on the devices from one sweep to the next: a solve
     reads only a sweep's sums, so its host reads the moments (``moments``) once, at its end.
 
-    ``layout`` places the members. Per model: ``grams`` its panel Grams' cache, ``keys`` their name there (model, metric), ``masks`` M (n),
-    ``residuals`` r (n, in the projected space), ``log_density`` its classes' log pi (C x K) and ``grid`` their nodes (C x K),
+    ``layout`` places the members. Per model: ``keys`` its panel Grams' name (model, metric), ``masks`` M (n),
+    ``residuals`` r (n, in the projected space), ``log_density`` its classes' log pi (C x K) on the lattice ``grid``,
     ``log_scale`` log u_j, ``squares`` ||xp_j||^2 and ``mean`` per member (members x M), ``covariate_factors`` F (k x k),
     F F' = (C'M^2 C)^+, on the caller's device. ``gram_columns()`` members of a piece (whole panels) are decoded at once to build its panel
     Grams, on its block's device and named by that device's pool.
 
-    Every sum is a model's own, so whichever models share a sweep, each one's is the same but for rounding, and to the bit where the
-    kernels run its sums in one order (a device's, and the host's for few models)."""
+    Every sum is a model's own, in an order set by the samples, the members and the devices alone, so a model's sweep is
+    the same to the bit whichever models share it."""
 
     def __init__(
-        self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: Sequence[PanelGrams], keys: Sequence[tuple], masks: np.ndarray, residuals: np.ndarray,
+        self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: PanelGrams, keys: Sequence[tuple], masks: np.ndarray, residuals: np.ndarray,
         log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, squares: np.ndarray, mean: np.ndarray, covariate_factors: Sequence[Any],
         gram_columns: Callable[[], int], every_panel: bool = False,
     ) -> None:
@@ -693,7 +691,7 @@ class PanelSweeps:
         # How many of each block's first members the next sweep checks (``_shift_errors``): all (None), a panel's, or 0.
         self._checking: int | None = None if every_panel else kernels.checking
         models, samples = masks.shape
-        nodes, covariates = int(grid.shape[-1]), int(layout.devices[0].covariates.shape[1])
+        nodes, covariates = int(grid.shape[0]), int(layout.devices[0].covariates.shape[1])
 
         def put(values: np.ndarray) -> Any:
             return xp.asarray(np.ascontiguousarray(values))
@@ -713,10 +711,6 @@ class PanelSweeps:
                     counter=xp.zeros(1, dtype=xp.uint32), conditional=xp.empty((layout.widest_piece, models, nodes)),
                     base=xp.empty((layout.widest_piece, models, nodes)),
                 ))
-
-    @property
-    def model_count(self) -> int:
-        return len(self._keys)
 
     @traced
     def sweep(self, tiles: Iterator[tuple[int, int, Any, int]], noise: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -816,7 +810,7 @@ class PanelSweeps:
                 *found, shifts, squares, log_scale, classes = (to_host(values[at]) for values in of_members)
                 log_density, grid, noise = (to_host(values) for values in (state.log_density, state.grid, state.noise))
             for model in range(worst.shape[0]):
-                shift, square, log_variance = shifts[:, model], squares[:, model], log_scale[:, model, None] + grid[model, classes]
+                shift, square, log_variance = shifts[:, model], squares[:, model], log_scale[:, model, None] + grid
                 omega = square / noise[model]
                 with np.errstate(over="ignore"):
                     node_variance = np.exp(log_variance)
@@ -867,28 +861,26 @@ class PanelSweeps:
         xp, device = self._xp, self._layout.devices[block.device]
         positions = slice(block.offset + first, block.offset + last)
         members = np.ascontiguousarray(block.members[first:last], dtype=np.int64).tobytes()
-        kept: list[tuple[Any, Any]] = []
-        for cache, models in itertools.groupby(range(len(self._keys)), key=lambda model: self._grams[model]):
-            keys = [((*self._keys[model], members), model) for model in models]
+        models = {(*key, members): model for model, key in enumerate(self._keys)}
 
-            def build(missing: list[tuple], of_key: dict[tuple, int] = dict(keys)) -> list[tuple[Any, Any]]:
-                metrics = [self._metric(block.device, of_key[key]) for key in missing]
-                return self._kernels.piece_grams(tile, device.rows[positions], device.signs[positions], metrics, self._gram_columns())
+        def build(missing: list[tuple]) -> list[tuple[Any, Any]]:
+            metrics = [self._metric(block.device, models[key]) for key in missing]
+            return self._kernels.piece_grams(tile, device.rows[positions], device.signs[positions], metrics, self._gram_columns())
 
-            kept += cache.get([key for key, _model in keys], build, pool=self._kernels.pool(device.device_id))
+        kept = self._grams.get([(*key, members) for key in self._keys], build, pool=self._kernels.pool(device.device_id))
         grams, couplings = (xp.ascontiguousarray(xp.stack(part, axis=1)) for part in zip(*kept))
         return grams, couplings
 
-    def residuals(self, models: slice = slice(None)) -> np.ndarray:
-        """Each of ``models``' residual after the last sweep, (M, n) on the host."""
-        return np.array(to_host(self._residual[models]))  # a host sweep goes on writing to its own
+    def residuals(self) -> np.ndarray:
+        """Each model's residual after the last sweep, (M, n) on the host."""
+        return np.array(to_host(self._residual))  # a host sweep goes on writing to its own
 
-    def moments(self, models: slice = slice(None)) -> dict[str, np.ndarray]:
-        """Each of ``MOMENTS`` of ``models`` after the last sweep, (members, M) on the host."""
+    def moments(self) -> dict[str, np.ndarray]:
+        """Each of ``MOMENTS`` after the last sweep, (members, M) on the host."""
         layout = self._layout
         count = sum(device.members.shape[0] for device in layout.devices)
-        moments = {name: np.empty((count, self._residual[models].shape[0])) for name in MOMENTS}
+        moments = {name: np.empty((count, self._residual.shape[0])) for name in MOMENTS}
         for device, state in zip(layout.devices, self._states):
             for name, values in moments.items():
-                values[device.members] = to_host(getattr(state, name)[:, models])
+                values[device.members] = to_host(getattr(state, name))
         return moments
