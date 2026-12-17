@@ -84,11 +84,6 @@ class CardCodes:
         genotypes, on_card = self._held(source).genotypes, self.on_card(weights)
         return genotypes, People(self.cupy, covariates, on_card, on_card[:0], np.arange(0))
 
-    def tables(self, source: Any) -> Callable[[int], np.ndarray]:
-        """What brings a piece's correlations to the host, in its members' own order: those that the sweeps go by, times the members' ``signs`` on both sides."""
-        tables, place, widths = self._held(source).tables, np.argsort(self._order), np.diff(self._pieces.bounds)
-        return lambda piece: _on_host(tables[place[piece]], widths[piece])
-
     def _held(self, source: Any) -> CardSweeps:
         if self._sweeps is None:
             self._sweeps = self._loaded(source)
@@ -154,11 +149,6 @@ def card_codes(source: Any, pieces: Pieces, group: np.ndarray, sign: np.ndarray)
         if codes is None:
             codes = held[pieces.key] = CardCodes(cupy, pieces, group, sign, source.sample_count)
         return codes
-
-
-def card_tables(source: Any, wanted: Sequence[CardCodes]) -> BlockWork:
-    """``CardCodes.tables`` of each of ``wanted``."""
-    return BlockWork(answers=lambda: [codes.tables(source) for codes in wanted])
 
 
 class _Images:
