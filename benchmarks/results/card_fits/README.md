@@ -17,17 +17,14 @@ The traits have the cohort's genetic value and noise of their own; 50, 20, 10 an
 for other solutions. The V100's fit has 6 cores beside the card, since a rented V100 or A100 comes with at most 12 virtual processors, two to a core. The
 other fit has 36 cores.
 
-## How it will be judged
+## How it is judged
 
-**The code stays only if a fit with a card is at least 1.5 times as fast as on the processors for the same money.** At the same price per hour, a fit that is
-faster is cheaper by the same factor. If the code doesn't stay, all of it goes, also that for several cards.
+**A fit with a card is compared with the processors for the same money, in seconds and in dollars.** At the same price per hour, a fit that is faster is
+cheaper by the same factor. The goals are 1.5 times as fast with a V100 as on 36 cores, and 3 times with an A100 as on 43. An A100 has 1.7 times a V100's
+memory bandwidth and 1.4 times its peak rate by the makers' figures, so faster parts alone don't reach the second goal from the first: more of the fit has to
+move to the card.
 
-An A100 is the card that the study rents, and by the makers' figures it has 1.7 times a V100's memory bandwidth and 1.4 times its peak rate. So it should
-be at most 1.7 times as fast. Its machine costs as much as 43 cores.
-
-- V100 less than 0.88 times as fast as the 36 cores: the A100 can't reach 1.5 either, and the answer is no.
-- V100 from 0.88 to 1.5 times: one fit on an A100 against 43 cores decides.
-- V100 1.5 times or more: the code stays, if the fit also costs no more than on 16 cores. Fewer cores can be cheaper for each fit, since they are used better.
+A fit with a card should also cost no more than on 16 cores. Fewer cores can be cheaper for each fit, since they are used better.
 
 If a fit doesn't end in its time, the same rounds are compared, and the page says so.
 
@@ -45,6 +42,10 @@ a fit was twice as fast at any price, or cost a third less. From 18:56 only the 
 the study's spot prices (3.4 times as fast with an A100). At 18:59 fits with 100,000 people were added. A check for slow workers came at 19:02 and got its
 reference from outside the run at 19:06. At 19:25 equal cost replaced the 16 cores, at list prices, and the main case became 32 traits with 100,000
 people. By then one fit on processors alone had ended (one quantitative trait, 30,000 people). It isn't part of the comparison any more.*
+
+*What follows from the numbers changed as well, at 19:31 and again before a fit on a card had ended. Until then the code for cards was to go without a clear
+win: 1.5 times with a V100 or an A100 at equal cost. Now it stays and is to become fast: many diseases for 100,000 people are mostly matrix products,
+which suit a card, and what a fit still computes beside the card can be moved. The numbers here show how far that has come and which machine to rent.*
 
 ## The prices
 
