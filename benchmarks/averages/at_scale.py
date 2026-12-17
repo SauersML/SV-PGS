@@ -78,7 +78,7 @@ def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: P
     """Each read's conditional means, of each half of the chains [reads, 2, members]."""
     source, noise = main.gaussian.source, np.repeat(np.asarray(main.noise[:1], dtype=np.float64), given.chains)
     began = time.perf_counter()
-    moving = chains_from(main, main._part({0: hyperparameters}), given.chains, 2, given.inner, 1, Timed)
+    moving = chains_from(main, main._part({0: hyperparameters}), given.chains, 2, given.inner, 1, kind=Timed)
     kept: list[np.ndarray] = []
     if state.exists():
         with np.load(state) as saved:

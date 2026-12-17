@@ -13,13 +13,14 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable
+from zlib import crc32
 
 import numpy as np
 
 from sv_pgs._typing import F32Array, F64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.dual_solve import BlockWork
-from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.piece_chains import SUMS, PieceChains, chain_bytes, chains_of
 from sv_pgs.piece_sweeps import Part, PieceSweeps
 from sv_pgs.prior_average import size_prior
@@ -38,11 +39,18 @@ def sampling_bytes(members: int, samples: int, nodes: int) -> int:
     return CHAINS * chain_bytes(members, samples, nodes) + np.dtype(np.float64).itemsize * (_HALVES * len(SUMS) + 1) * members
 
 
-def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, seed: int, kind: type[PieceChains] = PieceChains) -> PieceChains:
-    """``chains`` chains of ``part``'s only model on ``main``'s genotypes, with their sums in ``groups`` groups, one after the other."""
+def own_number(main: Any, model: int) -> int:
+    """The number that a trait's chains draw by, from its people's outcomes: the same whichever traits are fitted beside it."""
+    sites = main.sites[model]
+    outcomes = to_host(main.gaussian.targets)[:, model] if sites is None else sites.labels
+    return crc32(np.asarray(outcomes, dtype=np.float64)[main.root[:, model] > 0.0].tobytes()) >> 1
+
+
+def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, seed: int, number: int = 0, kind: type[PieceChains] = PieceChains) -> PieceChains:
+    """``chains`` chains of ``part``'s only model on ``main``'s genotypes, with their sums in ``groups`` groups, one after the other. ``number``: the trait's (``own_number``)."""
     every = np.arange(chains)
     return kind(
-        main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], names=np.column_stack([0 * every, every]),
+        main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], names=np.column_stack([np.full(chains, number), every]),
         sets=every * groups // chains, passes=passes, seed=seed,
     )
 
@@ -112,13 +120,14 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
 
 
 def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float], draws: F32Array, seed: int) -> Posterior:
-    source, moving = main.gaussian.source, chains_from(main, part, CHAINS, _HALVES, PASSES, seed)
-    random, noise, degrees = np.random.default_rng([seed, model]), np.full(CHAINS, float(main.noise[model])), float(main.residual_dimension[model])
+    number = own_number(main, model)
+    source, moving = main.gaussian.source, chains_from(main, part, CHAINS, _HALVES, PASSES, seed, number)
+    random, noise, degrees = np.random.default_rng([seed, number]), np.full(CHAINS, float(main.noise[model])), float(main.residual_dimension[model])
     draw_count, noises, sizes, above = draws.shape[1], [], [], np.zeros(len(draws), dtype=np.int64)
     target, measured = np.asarray(main.projected_targets[model], dtype=np.float64), main.sites[model] is None
     states = -(-draw_count // CHAINS)
     # The states kept lie evenly over the reads that count, the last one among them.
-    keeping = {BURN + READS * (number + 1) // states - 1: number for number in range(states)}
+    keeping = {BURN + READS * (state + 1) // states - 1: state for state in range(states)}
     for read in range(BURN + READS):
         if read == BURN:
             moving.restart()
@@ -133,8 +142,8 @@ def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float],
             noises.append(noise)
             sizes.append(moving.sizes.copy())
             above += np.count_nonzero(moving.effect > 0.0, axis=0)
-        if (number := keeping.get(read)) is not None:
-            first = number * CHAINS
+        if (state := keeping.get(read)) is not None:
+            first = state * CHAINS
             draws[:, first : first + CHAINS] = moving.effect[: draw_count - first].T
     averages = moving.averages()
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
