@@ -20,13 +20,15 @@ PEOPLE, PADDED, TRAITS, PASSES = 3_900, 4_096, 2, 2
 NOISE, SIZE = np.array([1.0, 1.3]), 0.7
 
 
-def _problem(records: int, seed: int):
-    """Records in runs of eight that share nineteen twentieths of their alleles with the one before, and none across a border of either layout; every third counts the
+def _problem(members: int, seed: int):
+    """Records in runs of eight that share nineteen twentieths of their alleles with the one before; every third counts the
     other allele, every fifth has codes between whole genotypes. In every other run the alleles are commoner among people of one ancestry, which a covariate follows, so
     these records are correlated everywhere until the covariates are out. The first trait is measured, the second has people of unequal weight that follow the same
-    covariate. Codes, means, scales, covariates [.][person], weights, residuals, and for each trait its own rows [record][person] in the metric of its weights, free of
-    the covariates."""
-    rng = np.random.default_rng(seed)
+    covariate. The last two members are a copy of the second record and a negated one of another, in pieces of 256 one that a border parts from its record. Codes, the
+    members' ``group`` and ``sign``, means, scales, covariates [.][person], weights, residuals, and for each trait its own rows [member][person] in the metric of its
+    weights, free of the covariates."""
+    rng, records = np.random.default_rng(seed), members - 2
+    group, sign = np.append(np.arange(records), [1, 254 if records > 254 else records // 2]), np.append(np.ones(members - 1), -1.0)
     ancestry = rng.random(PEOPLE) < 0.4
     alleles, of_allele = np.zeros((records, 2 * PEOPLE), dtype=np.int8), np.repeat(ancestry, 2)
     for record in range(records):
@@ -39,29 +41,29 @@ def _problem(records: int, seed: int):
     covariates = np.stack([np.ones(PEOPLE), ancestry + 0.2 * rng.standard_normal(PEOPLE), rng.standard_normal(PEOPLE)])
     weights = np.stack([np.ones(PEOPLE), 0.25 / np.cosh(0.6 * covariates[1]) ** 2])
     means, scales = codes.mean(axis=1), codes.std(axis=1)
-    design, rows, residuals = (codes - means[:, None]) / scales[:, None], [], []
+    design, rows, residuals = (sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]), [], []
     for weight in weights:
         root = np.sqrt(weight)
         basis = np.linalg.qr((covariates * root).T)[0]
         own = design * root
         rows.append(own - (own @ basis) @ basis.T)
-        effects = np.where(rng.random(records) < min(1.0, 8.0 / records), rng.normal(0.0, 5.0 / np.sqrt(PEOPLE), records), 0.0)
+        effects = np.where(rng.random(members) < min(1.0, 8.0 / members), rng.normal(0.0, 5.0 / np.sqrt(PEOPLE), members), 0.0)
         residual = effects @ rows[-1] + rng.standard_normal(PEOPLE)
         residuals.append(residual - basis @ (basis.T @ residual))
-    return codes, means, scales, covariates, weights, np.stack(residuals), rows
+    return codes, group, sign, means, scales, covariates, weights, np.stack(residuals), rows
 
 
 def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, chains: int, shared: int = 1, beside: int = 1, before: int = 0, **more: np.ndarray):
     """``chains`` of each trait, ``shared`` of them to a set of sums, and the residuals without any effect. ``density`` [class][node], ``log_scale`` [record], the
     classes in turn; a part of every variance is the chains' own size. ``more``: what else a ``Prior`` has, without the axis of the traits."""
-    codes, means, scales, covariates, weights, residuals, rows = problem
+    codes, group, sign, means, scales, covariates, weights, residuals, rows = problem
 
     def padded(values: np.ndarray) -> object:
         return cupy.asarray(np.pad(values, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32)
 
-    records, owner = codes.shape[0], np.repeat(np.arange(TRAITS), chains)
+    records, owner = group.size, np.repeat(np.arange(TRAITS), chains)
     packed, adjusting, targets = packed_genotypes(cupy, codes), Covariates(cupy, padded(covariates)), padded(np.sqrt(weights) * residuals)
-    layouts = [Layout(cupy, PEOPLE, packed, means, scales, adjusting, owner.size, first, beside) for first in (card_sampler.PIECE, card_sampler.PIECE // 2)]
+    layouts = [Layout(cupy, PEOPLE, packed, means, scales, group, sign, adjusting, owner.size, first, beside) for first in (card_sampler.PIECE, card_sampler.PIECE // 2)]
     state = People(cupy, [adjusting] * TRAITS, padded(weights), targets[owner], owner)
     prior = Prior(
         squares(cupy, layouts[1], state), cupy.asarray(np.tile(log_scale[:, None], TRAITS), dtype=np.float32), cupy.arange(records, dtype=np.int32) % len(density),
@@ -112,14 +114,15 @@ def _off(each: np.ndarray, exact: np.ndarray) -> np.ndarray:
 
 def test_the_tables_are_the_records_correlations_without_the_covariates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(card_sampler, "PIECE", 256)
-    codes, means, scales, covariates, _weights, _residuals, (own, _other) = _problem(600, 4)
+    codes, group, sign, means, scales, covariates, _weights, _residuals, (own, _other) = _problem(600, 4)
     adjusting = Covariates(cupy, cupy.asarray(np.pad(covariates, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32))
-    layout = Layout(cupy, PEOPLE, packed_genotypes(cupy, codes), means, scales, adjusting, 1, 128, 2)
+    layout = Layout(cupy, PEOPLE, packed_genotypes(cupy, codes), means, scales, group, sign, adjusting, 1, 128, 2)
     unit = own / np.linalg.norm(own, axis=1)[:, None]
-    raw = np.corrcoef(codes)
+    raw = np.corrcoef(sign[:, None] * codes[group])
+    assert np.array_equal(np.sort(np.concatenate(layout.numbers)), np.arange(600))
     farthest = 0.0
-    for group, members, tables in zip(layout.genotypes.groups, layout.members, layout.correlations, strict=True):
-        for table, start, stop in zip(tables, group.starts[:-1], group.starts[1:], strict=True):
+    for blocks, members, tables in zip(layout.genotypes.groups, layout.members, layout.correlations, strict=True):
+        for table, start, stop in zip(tables, blocks.starts[:-1], blocks.starts[1:], strict=True):
             here = members[start:stop].get()
             np.testing.assert_allclose(table[: here.size, : here.size].get() / 32767.0, unit[here] @ unit[here].T, atol=1e-4)
             farthest = max(farthest, np.abs(raw[np.ix_(here, here)] - unit[here] @ unit[here].T).max())
@@ -152,7 +155,7 @@ def test_normal_effects_have_the_closed_form_s_means_and_variances(monkeypatch: 
 
 @pytest.mark.parametrize("acts", (False, True))
 def test_draws_of_nodes_and_trades_give_a_few_linked_records_the_exact_moments(acts: bool) -> None:
-    """Six records of one run in two classes and six nodes: all 46,656 combinations, each with its own Gaussian. With chances to act that differ, also the slopes of the log
+    """Four records of one run and copies of two of them, one negated, in two classes and six nodes: all 46,656 combinations, each with its own Gaussian. With chances to act that differ, also the slopes of the log
     evidence in three numbers of the law, and a pass in each read that doesn't count."""
     chains, grid = 256, np.linspace(-14.0, -4.0, 6)
     density, log_scale = np.array([[0.5, 0.2, 0.1, 0.1, 0.06, 0.04], [0.8, 0.1, 0.05, 0.02, 0.02, 0.01]]), np.array([0.4, -0.3, 0.0, 0.6, -0.5, 0.2])
@@ -187,8 +190,8 @@ def test_draws_of_nodes_and_trades_give_a_few_linked_records_the_exact_moments(a
 def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_part(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two chains add to each set, and pieces are drawn side by side: the order in which a card is done with them must not show."""
     monkeypatch.setattr(card_sampler, "PIECE", 256)
-    problem, noise, factors = _problem(600, 6), np.array([1.0, 0.9, 1.1, 1.0, 1.3, 1.2, 1.4, 1.3]), np.linspace(0.7, 1.4, 8)
-    density, grid, log_scale = np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), np.zeros(600)
+    problem, noise, factors = _problem(1_100, 6), np.array([1.0, 0.9, 1.1, 1.0, 1.3, 1.2, 1.4, 1.3]), np.linspace(0.7, 1.4, 8)
+    density, grid, log_scale = np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), np.zeros(1_100)
     sampler, targets = _chains(problem, density, grid, log_scale, 4, 2, 2)
     sampler.read(noise)
     before = sampler.effect.get()
@@ -204,8 +207,9 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     sampler.restart()
     before, moving = sampler.effect.get(), sampler.rounds(2)[1]
     sampler.read(noise, moving)
-    moved = np.isin(np.arange(600), np.concatenate([sampler.layouts[0].members[group].get() for group in moving]))
-    assert 0 < moved.sum() < 600
+    moved = np.isin(np.arange(1_100), np.concatenate([sampler.layouts[0].members[group].get() for group in moving]))
+    assert 0 < moved.sum() < 1_100
+    assert all(len(blocks.blocks) == 2 for blocks in sampler.layouts[0].genotypes.groups[:-1])  # else nothing is drawn side by side here
     np.testing.assert_array_equal(np.any(sampler.effect.get() != before, axis=1), moved)
     np.testing.assert_array_equal(np.isfinite(sampler.averages()).all(axis=(0, 1)), moved)
     assert _drift(problem, sampler) <= 1e-5
