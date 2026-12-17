@@ -22,9 +22,11 @@ from all_of_us.held_out import evaluation_cells, write_baseline_scores
 from all_of_us.mirror import push
 from all_of_us.output_tables import check_exportable, read_table
 from all_of_us.people import Cohort, development_calibration, read_cohort
+from all_of_us.phenotypes import disease_named, phenotype_fingerprint
 from all_of_us.pipeline import _STEPS, _stop_before_repeating, run_pipeline
 from all_of_us.run import COMPLETE_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
+from all_of_us.traits import phenotype_inputs, phenotypes_step
 from benchmarks.bench_real import aou_compare, aou_rivals
 from sv_pgs import artifact, fit_model
 from sv_pgs.config import TraitType, VariantClass
@@ -38,6 +40,7 @@ from tests.workspace import (  # noqa: F401 (fixtures)
     CHROMOSOMES,
     RECORDS,
     TRUTH,
+    UNKNOWN_CODE,
     _Fitted,
     _Recorder,
     _artifact_bindings,
@@ -448,6 +451,61 @@ def test_the_config_names_every_key_and_canonical_phenotypes(workspace) -> None:
         WorkspaceConfig.from_mapping({**synthetic.raw, "no_such_key": None})
     with pytest.raises(ValueError, match="canonical name"):
         WorkspaceConfig.from_mapping({**synthetic.raw, "diseases": ["afib"]})
+
+
+OWN = {"name": "tension_headache", "snomed_codes": ["398057008"]}
+"""A disease the package does not define, as a run config defines it."""
+
+
+def test_a_run_config_defines_a_disease_the_package_has_not(workspace, tmp_path) -> None:
+    """It is a disease of the wide screen under its own name everywhere; those the config only names keep their part of the step's key."""
+    synthetic, client = workspace
+
+    def inputs(*diseases) -> list:
+        return phenotype_inputs(WorkspaceConfig.from_mapping({**synthetic.raw, "run_directory": str(tmp_path / "run"), "diseases": list(diseases)}))["diseases"]
+
+    named = ("atrial_fibrillation", phenotype_fingerprint(disease_named("atrial_fibrillation")))
+    assert inputs("atrial_fibrillation") == [named]
+    first, own = inputs("atrial_fibrillation", OWN)
+    assert first == named and own[0] == "tension_headache"
+    others = [inputs({**OWN, **change})[0][1] for change in ({"snomed_codes": ["398057008", "37796009"]}, {"sex": "female"})]
+    assert len({own[1], *others}) == 3 and inputs({**OWN, "sex": None}) == [own]
+
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, "run_directory": str(tmp_path / "run"), "diseases": ["atrial_fibrillation", OWN]})
+    assert config.diseases == ("atrial_fibrillation", "tension_headache")
+    made = tmp_path / "phenotypes"
+    run = SimpleNamespace(config=config, bindings=SimpleNamespace(bigquery_client=lambda: client))
+    assert phenotypes_step(run, made)["diseases"] == ["atrial_fibrillation", "tension_headache"]
+    assert (made / "tension_headache.tsv").read_bytes() == (made / "atrial_fibrillation.tsv").read_bytes()
+    assert json.loads((made / "tension_headache.tsv.metadata.json").read_text())["definition"]["case_snomed_codes"] == OWN["snomed_codes"]
+
+    unknown = WorkspaceConfig.from_mapping({**synthetic.raw, "diseases": [{**OWN, "snomed_codes": [UNKNOWN_CODE, "398057008"]}, "atrial_fibrillation"]})
+    again = tmp_path / "again"
+    with pytest.raises(ValueError, match=f"^1 of the run config's .*tension_headache: .* with the code {UNKNOWN_CODE}$"):
+        phenotypes_step(SimpleNamespace(config=unknown, bindings=run.bindings), again)
+    assert (again / "atrial_fibrillation.tsv").exists() and not (again / "tension_headache.tsv").exists()
+
+
+@pytest.mark.parametrize("entry, said", [
+    ({**OWN, "name": "asthma"}, "is asthma already"),
+    ({**OWN, "name": "afib"}, "is atrial_fibrillation already"),
+    ({**OWN, "name": "ldl_cholesterol"}, "is ldl_cholesterol already"),
+    ({**OWN, "name": "Tension headache"}, "a name of a-z"),
+    ({**OWN, "name": "../headache"}, "a name of a-z"),
+    ({**OWN, "snomed_codes": []}, "a list of codes"),
+    ({**OWN, "snomed_codes": "398057008"}, "a list of codes"),
+    ({**OWN, "snomed_codes": [398057008]}, "as text"),
+    ({**OWN, "snomed_codes": ["G44.2"]}, "as text"),
+    ({**OWN, "sex": "women"}, "'female' or 'male'"),
+    ({**OWN, "icd_codes": ["G44.2"]}, "{name, snomed_codes, sex}"),
+    ({"name": "tension_headache"}, "{name, snomed_codes, sex}"),
+])
+def test_a_disease_the_config_defines_wrongly_is_refused_before_any_step(workspace, entry, said) -> None:
+    synthetic, _client = workspace
+    with pytest.raises(ValueError, match=re.escape(said)):
+        WorkspaceConfig.from_mapping({**synthetic.raw, "diseases": [entry]})
+    with pytest.raises(ValueError, match="each once"):
+        WorkspaceConfig.from_mapping({**synthetic.raw, "diseases": [OWN, OWN]})
 
 
 def test_scoring_holds_at_most_a_quarter_of_the_host_in_saved_models_per_store_read() -> None:
