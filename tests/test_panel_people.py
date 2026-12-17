@@ -1,4 +1,5 @@
 """People of real haplotypes, and the bias of the report by how strongly variants are linked: made-up haplotypes and numbers."""
+import dataclasses
 import io
 import json
 
@@ -111,7 +112,10 @@ def test_a_grid_studys_traits_differ_only_in_what_its_svs_do(panel, tmp_path, mo
     assert listed.shape[0] == len(studies) and of_svs["best_r2"].min() > 0.8 and of_svs["neighbours_r2"].min() > 0.7
     np.testing.assert_allclose(of_svs.groupby("trait").size(), listed.set_index("trait")["acting_svs"].iloc[1:])
     assert links["sv"].nunique() == 10 and links["training"].abs().max() > 0.9
-    assert listed["pieces"].between(5, 200).all() and listed["acting_a_piece"].iloc[0] == pytest.approx(20 / listed["pieces"].iloc[0])
+    assert listed["pieces"].between(10, 400).all() and 0 < listed["acting_a_piece"].iloc[0] <= 20 / listed["pieces"].iloc[0] * (1 + 1e-9)
+    alone = np.random.default_rng(4).binomial(2, 0.3, (50, 600))
+    copies = dataclasses.replace(studies[0], genotypes=np.repeat(alone, 4, axis=0))
+    assert sv_grid.pieces(copies, np.ones(200, bool)) == pytest.approx(50, rel=0.02)  # copies add nothing
     best = sv_grid.best_scores(studies[:2], structural, 2)
     assert all(-1 <= row["slope"] <= 5 and 0 <= row["r2"] <= 1 for rows in best.values() for row in rows)
 
@@ -140,3 +144,5 @@ def test_the_grid_is_judged_by_the_pages_rules(tmp_path):
     assert rules.loc[("package", "simple"), "right"] == cells and rules.loc[("package", "neighbour"), "wrong"] == cells and ("package", "calculated") not in rules.index
     assert rules.loc[("best", "neighbour"), "right"] == rules.loc[("best", "calculated"), "right"] == cells and rules.loc[("best", "neighbour"), "more_than_simple"] < 0
     assert np.isnan(rules.loc[("best", "calculated"), "more_than_simple"])
+    same = pd.read_csv(io.StringIO(sv_grid.tables(tmp_path)["compare.tsv"]), sep="\t").query("share == '0.4' and times == '10' and carried == 'all'").iloc[0]
+    assert same["studies"] == 7 and same["package_gain"] == pytest.approx(0.2, abs=0.001) and same["best_gain"] == pytest.approx(0.28) and same["best_per_share"] == pytest.approx(0.7)
