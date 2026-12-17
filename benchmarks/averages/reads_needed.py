@@ -56,7 +56,7 @@ class Piece(NamedTuple):
     first: int
     stop: int
     table: np.ndarray
-    links: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+    links: tuple[np.ndarray, np.ndarray, np.ndarray]
 
 
 def pieces_of(gram: np.ndarray, borders: np.ndarray) -> list[Piece]:

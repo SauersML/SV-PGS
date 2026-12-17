@@ -32,6 +32,9 @@ SUMS = ("mean", "square of the mean", "variance", "shift")
 LINKED = 0.3
 """Members with a correlation above this, beside the covariates, may trade places."""
 
+_WORD = np.iinfo(np.uint64).bits
+"""A member's partners are bits, so many to a word (``links``)."""
+
 _LANES = 8
 """The single-precision numbers that a processor takes at once: a member's nodes are filled up to whole ones."""
 
@@ -222,14 +225,45 @@ def _worth(log_density, acts, acting, resting, node):
     return log_density[node] + (acting if acts[node] else resting)
 
 
+@compiled(nogil=True)
+def _ones(word):
+    """How many bits of a ``word`` are set: of every two, of every four and of every byte side by side; the product adds up the bytes (Warren, Hacker's Delight, section 5-1)."""
+    word = word - ((word >> np.uint64(1)) & np.uint64(0x5555555555555555))
+    word = (word & np.uint64(0x3333333333333333)) + ((word >> np.uint64(2)) & np.uint64(0x3333333333333333))
+    word = (word + (word >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
+    return np.int64((word * np.uint64(0x0101010101010101)) >> np.uint64(56))
+
+
+@compiled(nogil=True)
+def _partner_count(own):
+    """How many partners a member has whose row of ``links`` is ``own``."""
+    found = 0
+    for at in range(own.shape[0]):
+        found += _ones(own[at])
+    return found
+
+
+@compiled(nogil=True)
+def _partner(own, number):
+    """The place of its partner ``number``, counted from 0 in rising order."""
+    at, here = 0, _ones(own[0])
+    while number >= here:
+        number, at = number - here, at + 1
+        here = _ones(own[at])
+    word = own[at]
+    for _before in range(number):
+        word &= word - np.uint64(1)  # takes the lowest one away
+    return at * _WORD + _ones((word & (~word + np.uint64(1))) - np.uint64(1))
+
+
 @compiled(nogil=True, error_model="numpy")
 def _trade(
-    products, k, record, signs, table, load, linked, bounds, partners, classes, squares, log_scale, log_density, grid, acts, acting, resting, noise, root, effect, node, moved, way,
+    products, k, record, signs, table, load, linked, partners, classes, squares, log_scale, log_density, grid, acts, acting, resting, noise, root, effect, node, moved, way,
 ):
     """As many proposals as members have a partner: two linked ones trade their effects and nodes."""
     for _proposal in range(linked.shape[0]):
         j = linked[np.random.randint(linked.shape[0])]
-        i = partners[bounds[j] + np.random.randint(bounds[j + 1] - bounds[j])]
+        i = _partner(partners[j], np.random.randint(_partner_count(partners[j])))
         link = root[i] * root[j] * (table[j, i] * _UNIT - _along(load[j], load[i, : way.shape[0]]))
         sign = 1.0 if link > 0.0 else -1.0
         held_j, held_i, a, b = np.float64(effect[j]), np.float64(effect[i]), node[j], node[i]
@@ -269,7 +303,7 @@ def _slope(rates, stretches, least, loss, share, seen):
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _draw(products, record, signs, table, loads, lanes, left, linked, ends, bounds, partners, laws, owner, covered, sizes, squares, noise, before, passes, keys, effect, steps, found):
+def _draw(products, record, signs, table, loads, lanes, left, linked, ends, partners, laws, owner, covered, sizes, squares, noise, before, passes, keys, effect, steps, found):
     """``before`` and ``passes`` Gibbs passes of every chain over a piece, trades after each, under the law of the chain's ``owner`` with its ``sizes`` added to all log
     variances: ``effect`` [chains, members] in place, the ``steps`` from what stands there, and in ``found`` [chains, ``SUMS`` and then the law's numbers, members]
     the sums of the ``passes``. ``loads`` with their ``lanes``, what is ``left`` (``_loads``) and who may trade (``links``) are by set of covariates, and ``covered`` [traits] says which is a trait's."""
@@ -286,7 +320,7 @@ def _draw(products, record, signs, table, loads, lanes, left, linked, ends, boun
         moved, way, seen = np.zeros(members, dtype=np.float32), np.zeros(lanes[covered[t]], dtype=np.float32), np.zeros((members if numbers else 0, 2, nodes), dtype=np.float32)
         classes, log_density, grid, acts, log_scale = laws.classes[t], laws.log_density[t], laws.grid[t], laws.acts[t], laws.log_scale[t] + sizes[k]
         acting, resting = np.log(laws.acting[t]), np.log1p(-laws.acting[t])
-        able, begins = linked[ends[covered[t]] : ends[covered[t] + 1]], bounds[covered[t]]
+        able, among = linked[ends[covered[t]] : ends[covered[t] + 1]], partners[covered[t]]
         _lay_out(squares[k], log_scale, classes, log_density, grid, acts, acting, resting, count, s, terms, least)
         sums[:] = 0.0
         for turn in range(before + passes):
@@ -309,7 +343,7 @@ def _draw(products, record, signs, table, loads, lanes, left, linked, ends, boun
                 mine[j], node[j] = h * variance + np.sqrt(variance) * np.random.standard_normal(), chosen
                 _step(j, np.float64(mine[j]) - held, root, table, load, moved, way)
             _trade(
-                products, k, record, signs, table, load, able, begins, partners, classes, squares[k], log_scale, log_density, grid, acts, acting, resting, s, root, mine, node, moved,
+                products, k, record, signs, table, load, able, among, classes, squares[k], log_scale, log_density, grid, acts, acting, resting, s, root, mine, node, moved,
                 way,
             )
         for number in range(numbers):
@@ -320,33 +354,24 @@ def _draw(products, record, signs, table, loads, lanes, left, linked, ends, boun
 
 
 @compiled(nogil=True)
-def _partners(table, least, bounds, partners):
-    """Fills ``partners`` with the members linked to each one, one list after the other, and ``bounds`` with the lists' ends; how many there are, or would be."""
-    found = 0
+def _mark(table, least, partners):
+    """Sets bit i of row j of ``partners`` [members, words] where the ``table`` links the two."""
     for j in range(table.shape[0]):
-        bounds[j] = found
         for i in range(table.shape[0]):
             if i != j and abs(np.int64(table[j, i])) > least:
-                if found < partners.shape[0]:
-                    partners[found] = i
-                found += 1
-    bounds[table.shape[0]] = found
-    return found
+                partners[j, i // _WORD] |= np.uint64(1) << np.uint64(i % _WORD)
 
 
-def links(tables: Iterable[np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Who may trade places in a piece, by each of its ``tables`` of correlations, one table's after the other's: the members that have a partner, where each table's begin,
-    where each member's partners begin [tables, members + 1], and all partners."""
-    linked, bounds, partners = list[np.ndarray](), list[np.ndarray](), list[np.ndarray]()
-    least, found = int(LINKED / _UNIT), 0
+def links(tables: Iterable[np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Who may trade places in a piece, by each of its ``tables`` of correlations: the members that have a partner, one table's after the other's, where each table's begin,
+    and each member's partners [tables, members, words], bit i for member i. A row takes the same whoever is linked, so a fit knows it before it has a table; one for a longer
+    stretch than the piece would only have more words."""
+    linked, partners = list[np.ndarray](), list[np.ndarray]()
     for table in tables:
-        own = np.empty(table.shape[0] + 1, dtype=np.int64)
-        partners.append(np.empty(_partners(table, least, own, np.empty(0, dtype=np.int64)), dtype=np.int64))
-        _partners(table, least, own, partners[-1])
-        linked.append(np.flatnonzero(np.diff(own)))
-        bounds.append(own + found)
-        found += partners[-1].size
-    return np.concatenate(linked), np.cumsum([0, *map(len, linked)]), np.stack(bounds), np.concatenate(partners)
+        partners.append(np.zeros((table.shape[0], -(-table.shape[0] // _WORD)), dtype=np.uint64))
+        _mark(table, int(LINKED / _UNIT), partners[-1])
+        linked.append(np.flatnonzero(partners[-1].any(axis=1)))
+    return np.concatenate(linked), np.cumsum([0, *map(len, linked)]), np.stack(partners)
 
 
 def _beside(table: np.ndarray, load: np.ndarray, left: np.ndarray) -> np.ndarray:
@@ -386,8 +411,9 @@ def chain_bytes(members: int, samples: int, nodes: int) -> int:
 
 
 def explained_bytes(members: int, covariates: int) -> int:
-    """The host's bytes of what one set of ``covariates`` explains of each member (``_loads``), the loads filled up to whole lanes."""
-    return members * (np.dtype(np.float32).itemsize * -(-covariates // _LANES) * _LANES + np.dtype(np.float64).itemsize)
+    """The host's bytes of what one set of ``covariates`` explains of each member (``_loads``), the loads filled up to whole lanes, and of who may trade places beside it (``links``)."""
+    row = np.dtype(np.int64).itemsize + np.dtype(np.uint64).itemsize * -(-min(PIECE, members) // _WORD)
+    return members * (np.dtype(np.float32).itemsize * -(-covariates // _LANES) * _LANES + np.dtype(np.float64).itemsize + row)
 
 
 _HELD = ("effect", "sums", "sizes", "visits")
@@ -434,7 +460,7 @@ class PieceChains(PieceSweeps):
         self.sums = np.zeros((int(self._sets.max()) + 1, len(SUMS) + numbers, self.effect.shape[1]))
         self.visits = np.zeros((self.sums.shape[0], len(self._pieces.bounds) - 1), dtype=np.int64)
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
-        self._links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         self._weights, self._image = self._weights.astype(np.float32), self._image.astype(np.float32)
         # The same covariates are one array there (``shared_covariates``), whoever has the trait.
         everybody = [id(own.everybody) for own in adjusted]
@@ -445,7 +471,7 @@ class PieceChains(PieceSweeps):
         self._lanes, broker = np.array([-(-own.shape[1] // _LANES) * _LANES for own in self._directions], dtype=np.int64), current_broker()
         lanes = int(self._lanes.max())
         if broker is not None:
-            broker.reserve(HOST, shape[0] * explained_bytes(shape[1], lanes), "what covariates explain of each record").release_with(self)
+            broker.reserve(HOST, shape[0] * explained_bytes(shape[1], lanes), "what covariates explain of each record, and its partners beside them").release_with(self)
         self._load, self._left = np.zeros((*shape, lanes), dtype=np.float32), np.empty(shape)
 
     def restart(self) -> None:

@@ -10,7 +10,7 @@ import pytest
 from sv_pgs import piece_chains, piece_sweeps
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.dual_solve import covariate_whitener
-from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
+from sv_pgs.piece_chains import SUMS, PieceChains, chains_of, explained_bytes, links
 from sv_pgs.piece_sweeps import Part, Pieces
 from sv_pgs.posterior_chains import rescaled
 from sv_pgs.shared_covariates import Adjusted, shared_covariates
@@ -149,6 +149,27 @@ def test_the_overall_size_is_drawn_with_the_effects() -> None:
         assert np.max(error) < 0.1 * np.max(np.abs(wanted[name])), (name, error)
 
 
+def named(row: np.ndarray) -> np.ndarray:
+    """The partners in a row of ``links``."""
+    return np.flatnonzero(np.unpackbits(row.view(np.uint8), bitorder="little"))
+
+
+@pytest.mark.parametrize("members", [1, 63, 64, 65, 300])
+def test_a_partner_is_drawn_by_its_number_among_a_record_s_own(members: int) -> None:
+    rng, tables = np.random.default_rng(members), []
+    for shift in (0.0, 1.0):  # few partners, and nearly all
+        values = np.tril(rng.normal(shift, 0.2, (members, members)).clip(-1.0, 1.0), -1)
+        tables.append(np.rint((values + values.T + np.eye(members)) / piece_sweeps._UNIT).astype(np.int16))
+    linked, ends, partners = links(tables)
+    for own, table in enumerate(tables):
+        near = np.abs(table.astype(np.int64)) > int(piece_chains.LINKED / piece_sweeps._UNIT)
+        np.fill_diagonal(near, False)
+        np.testing.assert_array_equal(linked[ends[own] : ends[own + 1]], np.flatnonzero(near.any(axis=1)))
+        for row, wanted in zip(partners[own], near, strict=True):
+            np.testing.assert_array_equal(named(row), np.flatnonzero(wanted))
+            assert [piece_chains._partner(row, number) for number in range(piece_chains._partner_count(row))] == np.flatnonzero(wanted).tolist()
+
+
 def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -> None:
     """The first two records follow the same ancestry and are else apart. The last two are alike within each ancestry and follow it in opposite ways, which hides that from the
     table. A trait without ancestry among its covariates keeps the table's pairs, and each has its own whatever stands beside it. The third trait has people of one ancestry
@@ -176,9 +197,10 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
         assert len(chains._left) == len({trait % 2 for trait in traits})
         for trait, own in zip(sorted(traits), chains._covered, strict=True):
             np.testing.assert_allclose(chains._left[own], np.ones(4) if trait == 1 else beside_ancestry, rtol=1e-9)
-        (linked, ends, bounds, partners), = chains._links.values()
+        (linked, ends, partners), = chains._links.values()
+        assert linked.nbytes + partners.nbytes + chains._load.nbytes + chains._left.nbytes <= len(chains._left) * explained_bytes(4, chains._load.shape[2])
         for trait, own in zip(sorted(traits), chains._covered, strict=True):
-            pairs = {(int(j), int(i)) for j in linked[ends[own] : ends[own + 1]] for i in partners[bounds[own, j] : bounds[own, j + 1]]}
+            pairs = {(int(j), int(i)) for j in linked[ends[own] : ends[own + 1]] for i in named(partners[own, j])}
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
 
 

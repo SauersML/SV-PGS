@@ -185,6 +185,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('fit_memory.py', 'NODES'): ('derived', frozenset({8}), 'the bits of the byte that names an effect\'s node; a longer lattice would add a byte a record and chain to the count, and nothing to a fit'),
     ('piece_chains.py', 'LINKED'): ('derived', frozenset({0.3}), 'which trades are proposed. The chains have the same posterior with any value; it changes how soon they cross between linked records'),
     ('piece_chains.py', '_LANES'): ('derived', frozenset({8}), 'the single-precision numbers in the 256-bit registers of AVX2; it changes the time, and which of equal nodes a random number picks'),
+    ('piece_chains.py', '_ones'): ('definitional', frozenset({0x5555555555555555, 0x3333333333333333, 0x0F0F0F0F0F0F0F0F, 0x0101010101010101, 4, 56}), 'the masks and shifts that count the ones of a word of 64 bits (Warren, Hacker\'s Delight, section 5-1)'),
     ('piece_chains.py', '_ROUNDS'): ('definitional', frozenset({1.5, 23}), 'the bits of a single-precision number after its first (IEEE 754): from 2^23 on they are whole numbers'),
     ('piece_chains.py', '(_PER_LN2, _LN2_HIGH, _LN2_LOW)'): ('math', frozenset({0.693359375}), '355/512, log 2 to 9 bits (Cephes, expf.c)'),
     ('piece_chains.py', '_SERIES'): ('math', frozenset({6, 24, 120, 720, 5040}), 'the factorials 3! to 7! of the exponential series'),
