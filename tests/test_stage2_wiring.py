@@ -504,6 +504,10 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
         for model, expected in enumerate(alone):
             for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
                 np.testing.assert_array_equal(getattr(found[model], name), getattr(expected, name), err_msg=f"{model}: {name}")
+            drawn, own = found[model].posterior_draws.arrays(), expected.posterior_draws.arrays()
+            assert drawn.keys() == own.keys()
+            for name, values in own.items():
+                np.testing.assert_array_equal(drawn[name], values, err_msg=f"{model}: its draws' {name}")
             np.testing.assert_array_equal(expected.alpha != 0.0, chosen[model])
 
 
