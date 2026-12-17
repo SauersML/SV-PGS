@@ -132,11 +132,9 @@ def _block(rng, variants, samples, form=HostCodes):
     held = rng.integers(-127, 128, (variants + 3, samples + 5), dtype=np.int8)
     held[place, :samples] = codes
     means, scales = codes.mean(axis=1), np.where(scales > 0, scales, 1.0)
-    if form is SharedRows:
-        return SharedRows(SharedCodes.of(codes), np.arange(variants), means, scales), codes
-    packed = PackedCodes(variants + 3, samples)
+    packed = (SharedCodes if form is SharedRows else PackedCodes)(variants + 3, samples)
     packed.put(0, held.view(np.uint8) + np.uint8(127), np.arange(samples))
-    return HostCodes(packed, place, means, scales), codes
+    return form(packed, place, means, scales), codes
 
 
 def _operand(rng, rows, columns):
