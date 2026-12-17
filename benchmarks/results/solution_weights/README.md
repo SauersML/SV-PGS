@@ -88,6 +88,20 @@ If one fails, `fitted_term` is dropped, and there is no further wording of this 
 
 A data set whose fit doesn't end within 50 minutes, or gives no solution at all, is left out of every method and counted.
 
+### Added: weaker traits, and ridge regression beside them
+
+*Written after the ten `runaway` traits had been read and before any of the other settings.*
+
+In another comparison, with real haplotypes, the package lay .020 below ridge regression in a measured trait where every record acts and h2 is .05. So three settings are added in which every record is causal, with seeds 200 to
+399: strong LD with h2 .02 and .008, and no LD with h2 .02. They count for points 1 and 3 of the rule and not for the average in point 2, which stays that of the eight settings.
+
+In these three and in the four settings above where every record is causal, two ridge regressions are fitted to the same traits: one variance for all standardized genotypes, and one per allele, each with the variance and the
+noise that maximize the evidence.
+
+**The target:** in none of these seven settings does the form that is taken lie surely below the first ridge regression, that is, with the whole 95 % interval of the paired difference below 0.
+
+**Expected:** `fitted` misses the target in strong LD at h2 .05, .02 and .008, by .003 to .01. `places_term` meets it at h2 .2 and .05 and not at .008, where the fitted prior itself puts almost no variance on any record.
+
 ## What is expected
 
 | | `fitted_term` less `fitted` |

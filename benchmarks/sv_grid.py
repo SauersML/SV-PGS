@@ -309,7 +309,7 @@ def tables(folder: Path) -> dict[str, str]:
     was right, and the second rule's squared error less the first one's over all traits, with an error over the studies, each a set of people."""
     if not (folder / "fits.tsv").exists():
         return {}
-    fits = pd.read_csv(folder / "fits.tsv", sep="\t")
+    fits = pd.read_csv(folder / "fits.tsv", sep="\t").query("acting_svs <= svs")  # one that wants more SVs than its cell has got another prior than its effects
     predicted = pd.read_csv(folder / "predicted.tsv", sep="\t").pivot(index=["score", "study", "trait"], columns="rule", values="gain")
     r2 = fits.pivot(index=[*CELL, "study", "trait"], columns="variants", values="r2").rename(columns={"all": "r2_with", "without SVs": "r2_without"})
     both = r2.dropna().assign(gain=lambda rows: rows["r2_with"] - rows["r2_without"]).reset_index().join(predicted, on=["score", "study", "trait"])

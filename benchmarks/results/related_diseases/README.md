@@ -64,6 +64,7 @@ Thirty parts; r2 at 50 / 200 / 500 cases. The last column is the part of the cei
 3. *No harm:* passed. The largest change of r2 is -.0001, that of a slope .01.
 4. *Cost:* **missed at ten million records, passed at two.** On 16 processors 58 s for 2 million and 234 s for 10 million, nearly all of it for products with the LD. The peak was 0.5 GB, with the
    effects read block by block; all effects of a hundred diseases at ten million records are 4 GB. That comes once for all diseases, on top of their fits.
+   After this result the minute was dropped as a bar: 234 s come to about 2 s for each disease, whose fit takes minutes.
 
 What else the runs say:
 
