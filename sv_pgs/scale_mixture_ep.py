@@ -1631,7 +1631,7 @@ def _data_value(
         zero = np.zeros(1)
         return float(sum(
             _moving_line_sum(log_density[class_position][None, :], scales[rows], np.zeros(rows.shape[0]), zero, prior.log_variance_grid,
-                             cavity.precision[rows], cavity.shift[rows], working_bytes, np)[0]
+                             cavity.precision[rows], cavity.shift[rows], working_bytes, array_module=np)[0][0]
             for class_position, rows in enumerate(prior.class_rows) if rows.shape[0]
         ))
     records, few_cavity, weights = _condensed(prior, coefficients, cavity)
@@ -2625,7 +2625,7 @@ def _moving_node_sum(terms, powers, power_bits):
 def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precision, shift, lost_below, out, means):
     """log Z_j at every step for rows whose log scale moves along the line: out[j, s] = LSE_k(log_density[s, k] +
     L(log u_j + slope_j t_s, k)), fused over (row, step, node) so no rows x steps x K array is formed; and in means[j, s] the
-    tilted mean there. Returns whether some 1 + v P <= 0.
+    tilted mean there, unless ``means`` is empty. Returns whether some 1 + v P <= 0.
 
     Each (row, step) is summed in linear terms, pi_k (1 + v_k P)^-1/2 exp(h^2 c_k / 2 - m) with pi_k the step's
     density over its largest node (shared by every row), v_k = u e^(g_k) from one exponential per (row, step), and m
@@ -2646,7 +2646,7 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
         for k in range(nodes):
             weights[step, k] = np.exp(log_density[step, k] - density_peak[step])
     exp_grid = np.exp(grid)
-    bad = np.zeros(rows, dtype=np.bool_)
+    bad, with_means = np.zeros(rows, dtype=np.bool_), means.size > 0
     for row in numba.prange(rows):
         terms, powers = np.empty(nodes), np.empty(nodes)
         power_bits = powers.view(np.int64)
@@ -2661,15 +2661,18 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
                 _moving_node_terms(weights[step], exp_grid, base, P, h2, m, terms, powers)
                 total = _moving_node_sum(terms, powers, power_bits)
                 if total >= lost_below and np.isfinite(total):
-                    first = 0.0
-                    for k in range(nodes):
-                        variance = base * exp_grid[k]
-                        first += terms[k] * powers[k] * (variance / (1.0 + variance * P))
                     out[row, step] = np.log(total) + m + density_peak[step]
-                    means[row, step] = shift[row] * (first / total)
+                    if with_means:
+                        first = 0.0
+                        for k in range(nodes):
+                            variance = base * exp_grid[k]
+                            first += terms[k] * powers[k] * (variance / (1.0 + variance * P))
+                        means[row, step] = shift[row] * (first / total)
                     continue
             value, first, improper = _moving_exact(log_density, step, eta, grid, P, h2, terms)
-            out[row, step], means[row, step] = value, shift[row] * first
+            out[row, step] = value
+            if with_means:
+                means[row, step] = shift[row] * first
             if improper:
                 bad[row] = True
     improper = False
@@ -2681,9 +2684,9 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
 
 def _moving_line_sum(
     class_density: F64Array, log_scale_rows: F64Array, slopes: F64Array, steps: F64Array, grid: F64Array, precision: F64Array, shift: F64Array,
-    pulls: F64Array, working_bytes: int, array_module: ModuleType | None = None,
+    working_bytes: int, pulls: F64Array | None = None, array_module: ModuleType | None = None,
 ) -> tuple[F64Array, F64Array]:
-    """sum_j log Z_j(t_s) and sum_j ``pulls``_j m_j(t_s) over rows whose log scale moves along the line, per step (``_lines``): on the fit's device
+    """sum_j log Z_j(t_s) and sum_j ``pulls``_j m_j(t_s) (0 without them) over rows whose log scale moves along the line, per step (``_lines``): on the fit's device
     the fused tilted kernel (``engine_kernels.tilted_moments``) over (row, step) pairs, each step its own class
     density row; on the host ``_moving_line_rows``. Rows go in chunks whose rows x steps outputs are one piece
     (``memory_broker.piece_rows``)."""
@@ -2706,14 +2709,16 @@ def _moving_line_sum(
                 xp.repeat(xp.asarray(precision[start:stop]), count), xp.repeat(xp.asarray(shift[start:stop]), count), budget,
             )
             total += to_host(log_normalizer.reshape(size, count).sum(axis=0))
-            moved += to_host(xp.asarray(pulls[start:stop]) @ mean.reshape(size, count))
+            if pulls is not None:
+                moved += to_host(xp.asarray(pulls[start:stop]) @ mean.reshape(size, count))
             continue
-        out, means = np.empty((stop - start, count)), np.empty((stop - start, count))
+        out, means = np.empty((stop - start, count)), np.empty((stop - start if pulls is not None else 0, count))
         if row_kernel(_moving_line_rows, (stop - start) * count * grid.size, np.ascontiguousarray(class_density), log_scale_rows[start:stop], slopes[start:stop], steps, grid, precision[start:stop],
                              shift[start:stop], _LOST_BELOW, out, means):
             raise FloatingPointError("a cavity is improper on the lattice: 1 + v P <= 0")
         total += out.sum(axis=0)
-        moved += pulls[start:stop] @ means
+        if pulls is not None:
+            moved += pulls[start:stop] @ means
     return total, moved
 
 
@@ -2874,7 +2879,7 @@ def _moving_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Arr
             parts = [
                 _moving_line_sum(
                     log_density[:, class_position], scales[rows], scale_slopes[column][rows], steps, prior.log_variance_grid,
-                    cavity.precision[rows], cavity.shift[rows], pulls[column][rows], working_bytes,
+                    cavity.precision[rows], cavity.shift[rows], working_bytes, pulls[column][rows],
                 )
                 for class_position, rows in enumerate(prior.class_rows)
             ]

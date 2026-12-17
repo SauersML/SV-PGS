@@ -2150,7 +2150,9 @@ def test_the_moving_rows_kernel_is_the_log_sum_exp_of_the_kernel_terms():
             expected = float(engine._log_sum_exp(terms, axis=1)[0])
             assert abs(out[row, position] - expected) <= 1e-13 * max(1.0, abs(expected)), (row, position, out[row, position], expected)
             mean = shift[row] * float(np.exp(terms[0] - expected) @ conditional[0])
-            assert abs(means[row, position] - mean) <= 1e-11 * abs(mean), (row, position, means[row, position], mean)
+            # The shares' own exponents are known to eps times the largest term, 1e8 at the largest shift.
+            rounding = 1e-13 + 4.0 * np.finfo(np.float64).eps * abs(expected)
+            assert abs(means[row, position] - mean) <= rounding * abs(mean), (row, position, means[row, position], mean)
     improper = precision.copy()
     improper[5] = -2.0 * np.exp(-(log_scales[5] + grid[0]))
     assert _moving_line_rows(log_density, log_scales, np.zeros(rows), steps, grid, improper, shift, engine._LOST_BELOW, out, means)
@@ -3319,12 +3321,14 @@ def test_along_a_line_the_response_is_taken_at_the_moves_the_variants_make(annot
     direction = np.random.default_rng(7).normal(size=x.shape[0])
     direction /= np.sqrt(direction @ penalty @ direction)
     steps = np.array([-3000.0, -40.0, -1.5, -0.2, 0.0, 0.3, 2.0, 60.0, 1000.0])
+    # A response lives on z = M x: two x with one z are one prior.
+    reading = mapping.T @ (mapping @ direction) / np.sum(np.square(mapping @ direction))
     for share in (1.0 - 1e-6, 1.5):
-        center = mapping @ (x - 0.3 * direction)
-        correction = CurvatureCorrection(coefficient_map=mapping, matrix=-share * penalty)
+        center, matrix = mapping @ (x - 0.3 * direction), -share * np.outer(reading, reading)
+        correction = CurvatureCorrection(coefficient_map=mapping, matrix=matrix)
         anchored = engine._anchored(prior, correction, center)
         found = _lines(anchored, weights, x, direction[:, None], cavity, _WORKING_BYTES)({0: steps})[0]
-        by_hand = _along_by_hand(prior, weights, center, -share * penalty, x, direction, cavity, steps)
+        by_hand = _along_by_hand(prior, weights, center, matrix, x, direction, cavity, steps)
         np.testing.assert_allclose(found, by_hand, rtol=1e-6, atol=1e-5)
         far = _lines(anchored, weights, x, direction[:, None], cavity, _WORKING_BYTES)({0: np.array([-1e5, -1e4, 1e4, 1e5])})[0]
         assert np.all(far < found[4] - 1e3)
@@ -3335,7 +3339,7 @@ def test_at_the_fixed_point_a_line_keeps_the_local_model_s_curvature(annotated):
     prior, hyperparameters, cavity = _line_problem(annotated)
     x, weights, mapping = hyperparameters.coefficients, hyperparameters.log_smoothing, prior.coefficient_map
     generator = np.random.default_rng(5)
-    root = generator.normal(size=(mapping.shape[1], mapping.shape[1]))
+    root = mapping.T @ generator.normal(size=(mapping.shape[0], 5))
     matrix = 0.1 * (root @ root.T)
     direction = generator.normal(size=mapping.shape[1])
     direction /= np.linalg.norm(direction)
