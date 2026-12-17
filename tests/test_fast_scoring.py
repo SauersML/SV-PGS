@@ -132,6 +132,7 @@ def two_fold_models(codes: np.ndarray, random_generator: np.random.Generator, dr
                 alpha=np.array([0.3 * fold - 0.1, 0.5, -0.25]),
                 trait_type=TraitType.QUANTITATIVE,
                 predictive_intercept_shift=0.0,
+                genetic_variance=0.0,
                 covariate_draws=np.repeat(np.array([0.3 * fold - 0.1, 0.5, -0.25])[:, None], draw_count, axis=1),
                 covariate_spread=np.zeros((3, 3)),
             )
@@ -225,19 +226,21 @@ def test_linear_predictor_adds_the_intercept_and_covariates_per_model():
         assert_within(linear_predictor[:, model_index], expected, 2.0 * gamma(model.alpha.shape[0] + 1) * magnitude)
 
 
-def test_a_binary_model_without_posterior_draws_is_rejected():
-    with pytest.raises(ValueError, match="posterior draws"):
+@pytest.mark.parametrize("variance", (-0.1, np.nan, np.inf))
+def test_a_model_whose_genetic_variance_is_none_is_rejected(variance: float):
+    with pytest.raises(ValueError, match="genetic_variance"):
         ScoringModel(
             store_rows=np.array([0, 1], dtype=np.int64),
             signed_means=np.zeros(2),
             signed_scales=np.ones(2),
             coefficients=np.zeros(2),
-            posterior_draws=normal_law(np.zeros(2), np.ones(2), 0),
-            covariate_draws=np.zeros((1, 0)),
+            posterior_draws=normal_law(np.zeros(2), np.ones(2), 3),
+            covariate_draws=np.zeros((1, 3)),
             covariate_spread=np.zeros((1, 1)),
-                alpha=np.array([0.0]),
+            alpha=np.array([0.0]),
             trait_type=TraitType.BINARY,
             predictive_intercept_shift=0.0,
+            genetic_variance=variance,
         )
 
 

@@ -44,7 +44,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.band_solve import RANK, InverseForm, inverse_form, mean_field_curvature, strong_records
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, training_prevalence
+from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, shared_genetic_variance, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares, whitened_regressions
 from sv_pgs.fast_scoring import ScoringModel
@@ -2074,7 +2074,8 @@ class _FullDataMeanField:
         anchor = covariance @ (covariates.T @ model_sites.pull)
         return BinaryComponent(
             alpha=anchor - covariance @ (covariates.T @ (weights * to_host(fitted))), anchor=anchor, weights=weights, covariance=covariance,
-            predictor_mean=mean[rows], predictor_variance=variance[rows] + spread[rows] / weights[rows], labels=model_sites.labels[rows],
+            predictor_mean=mean[rows], predictor_variance=variance[rows] + spread[rows] / weights[rows],
+            covariate_variance=np.square(covariates[rows] @ factor).sum(axis=1), labels=model_sites.labels[rows],
             everyone=mean,
         )
 
@@ -3060,7 +3061,7 @@ def scoring_models(
 
     for model, trait_type in enumerate(trait_types):
         model_alpha = alpha[:, model]
-        shift_value = 0.0
+        shift_value = genetic_variance = 0.0
         shift, omega = fit.member_components[model]
         law = ProductMixtureDraws(
             class_index=class_index, **_law_priors(prior, fit.hyperparameters[model].coefficients, fit.component_priors[model], records, folder),
@@ -3073,7 +3074,8 @@ def scoring_models(
             fit.gaussian.count.note(draw_count, "draws")
             model_alpha, covariate_spread = binary.alpha, covariance_root(binary.covariance)
             covariate_draws = binary.anchor[:, None] - binary.covariance @ ((binary.weights[:, None] * covariates).T @ predictors)
-            shift_value = predictive_intercept_shift(binary.predictor_mean, binary.predictor_variance, binary.labels)
+            genetic_variance = shared_genetic_variance(binary.predictor_variance, binary.covariate_variance)
+            shift_value = predictive_intercept_shift(binary.predictor_mean, binary.covariate_variance + genetic_variance, binary.labels)
         else:
             factor = np.asarray(to_host(fit.gaussian.unit_factor[model]), dtype=np.float64)
             weighted = fit.gaussian.training[:, model : model + 1] * fit.gaussian.covariates
@@ -3089,6 +3091,7 @@ def scoring_models(
             alpha=model_alpha,
             trait_type=trait_type,
             predictive_intercept_shift=shift_value,
+            genetic_variance=genetic_variance,
             covariate_draws=covariate_draws,
             covariate_spread=covariate_spread,
         ))

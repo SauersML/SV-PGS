@@ -420,7 +420,7 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
         assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, True, False]
         assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
         for disease, expected in alone.items():
-            for name in ("coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
+            for name in ("coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift", "genetic_variance"):
                 own = getattr(together.scoring[disease], name)
                 np.testing.assert_allclose(own, getattr(expected, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
 

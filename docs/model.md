@@ -112,4 +112,6 @@ $c'\hat\alpha+x'E\beta$ with $\hat\alpha=(C'C)^+C'(y-XE\beta)$. Over draws $b_d$
 $$\mathrm{Var}(\eta)=\tfrac1K\sum_d\big(c'(\alpha_d-\hat\alpha)+x'(b_d-E\beta)\big)^2+\sigma^2c'(C'C)^+c .$$
 
 A quantitative trait's predictive variance adds $\sigma^2$. A binary trait's risk is
-$E\,\mathrm{logit}^{-1}(\eta+a)$, $\eta$ Gaussian with those moments; $a$ matches the training prevalence (`fast_scoring`, `artifact`).
+$E\,\mathrm{logit}^{-1}(\eta+a)$, $\eta$ Gaussian around the linear predictor with variance $c'(C'WC)^+c+g$: the covariates' own for each
+person, and for everyone the same $g$, the training people's mean of the rest of $\mathrm{Var}(\eta)$. With few cases a person's own
+genetic variance is as uncertain as the effects it comes from. $a$ matches the training prevalence (`fast_scoring`, `artifact`).
