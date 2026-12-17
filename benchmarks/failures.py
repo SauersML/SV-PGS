@@ -357,6 +357,13 @@ def fit(seed: int, folder: Path, kind: str, plans: list[dict[str, int]]) -> list
     return [described(data, seed, index) | row | counts for index, row in enumerate(rows)]
 
 
+def told(error: BaseException) -> str:
+    """An error in a line, behind the last place in the package that it passed."""
+    frames = [frame for frame in traceback.extract_tb(error.__traceback__) if "sv_pgs" in frame.filename]
+    place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} {frames[-1].name}: " if frames else ""
+    return f"{place}{type(error).__name__}: {' '.join(str(error).split())}"[:300]
+
+
 def attempt(data: Data, store, budget, work_dir: Path) -> list[dict[str, object]]:
     """What the package makes of each trait of ``data``: ``fitted_rows``, or the error that ended the call."""
     from sv_pgs import fit_model
@@ -376,9 +383,7 @@ def attempt(data: Data, store, budget, work_dir: Path) -> list[dict[str, object]
         seconds = time.perf_counter() - started
         rows = fitted_rows(data, model, store, budget)
     except Exception as error:  # a crash is what this script looks for
-        frames = [frame for frame in traceback.extract_tb(error.__traceback__) if "sv_pgs" in frame.filename]
-        place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} {frames[-1].name}: " if frames else ""
-        note = f"{place}{type(error).__name__}: {' '.join(str(error).split())}"[:300]
+        note = told(error)
         rows = [{"outcome": "refused" if isinstance(error, InputError) else "crash", "note": note} for _kind in data.kinds]
     return [row | {"seconds": time.perf_counter() - started if seconds is None else seconds} for row in rows]
 

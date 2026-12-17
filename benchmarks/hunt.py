@@ -45,7 +45,7 @@ from scipy.linalg import cho_solve, cholesky, solve_triangular
 from scipy.optimize import minimize
 from scipy.special import ndtr
 
-from benchmarks import drivers, gibbs, profile_log
+from benchmarks import drivers, failures, gibbs, profile_log
 from benchmarks.summarize import read_table, table_text
 
 KNOBS = drivers.KNOBS | {
@@ -253,7 +253,9 @@ def fitted(study: drivers.Study, keep: Path, limit: int, ladder: bool) -> dict[s
         log = gzip.decompress(keep.with_suffix(".log.gz").read_bytes()).decode()
         found = {"r2": 0.0, "slope": math.nan, "seconds": time.perf_counter() - started, "log": profile_log.row(log), "last": log.splitlines()[-30:]}
         reason = " ".join(f"{type(error).__name__}: {error}".split())[:300]
-        return found | ({"converged": "failed", "refusals": [reason]} if isinstance(error, InputError) else {"why": reason})
+        if isinstance(error, InputError):
+            return found | {"converged": "failed", "refusals": [reason]}
+        return found | {"why": reason if isinstance(error, drivers.Stopped) else failures.told(error)}
     if ladder and study.risk is None:
         with np.load(keep) as kept:
             found["exact_under_learned"] = exact_under_learned(study, kept, 0)
