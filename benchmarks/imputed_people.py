@@ -2,8 +2,9 @@
 
     python -m benchmarks.imputed_people OUT --beagle <jar> --maps <zip> [--panel 1000] [--people 4000] [--megabases 1]
 
-msprime draws panel and people from one out-of-Africa history (``benchmarks.simulate``), at the pace and with the recombination of a
-random stretch of the genome that give them the LD of real people (``benchmarks.ld_reach``), and every site that at least
+msprime draws panel and people from one out-of-Africa history (``benchmarks.simulate``), at the pace, with the recombination of a
+random stretch of the genome and with the mutations that give them the LD and as many common variants as real people have
+(``benchmarks.ld_reach``), and every site that at least
 MINIMUM_COUNT panel haplotypes carry is a record. The people are typed at some sites, with errors and phase switches,
 and Beagle imputes from the panel. "dense" types every second site, as sequencing does; "sparse" one common site in
 SPARSE_STEP bases, as an array does. A typed record is no use here: Beagle returns its call, not a dosage.
@@ -30,6 +31,8 @@ SPARSE_STEP = 5_000
 MISSED_ALLELES = 2e-3
 """The share of alternate alleles read as reference; as many reference alleles are read as alternate."""
 SWITCHES_PER_MEGABASE = 1.0
+MUTATIONS = 1.3 * SPAN * 1.25e-8
+"""A base and generation of the history. The 1.3 was chosen for the common variants a megabase and changes no variant's frequency or LD."""
 WIDEST_GAP = 100_000
 """A stretch with a wider gap between two places of the map is drawn again: it lies at a centromere or beyond the map's end."""
 PAIRS = np.frombuffer(b"0|0\t0|1\t1|0\t1|1\t", dtype=np.uint8).reshape(4, 4)
@@ -57,7 +60,7 @@ def simulate(out: Path, maps: Path, panel: int, people: int, megabases: float, s
     rates = stretch(maps, length, rng)
     paced = msprime.RateMap(position=rates.position, rate=SPAN * rates.rate)
     trees = msprime.sim_ancestry(counts, demography=demography(), recombination_rate=paced, random_seed=int(rng.integers(1, 2**31)))
-    trees = msprime.sim_mutations(trees, rate=SPAN * 1.25e-8, model=msprime.BinaryMutationModel(), random_seed=int(rng.integers(1, 2**31)))
+    trees = msprime.sim_mutations(trees, rate=MUTATIONS, model=msprime.BinaryMutationModel(), random_seed=int(rng.integers(1, 2**31)))
     order = rng.permutation(total)
     columns = np.column_stack([2 * order, 2 * order + 1]).ravel()
     carried = trees.sample_count_stat([columns[: 2 * panel]], lambda count: count, 1, windows="sites", polarised=True, span_normalise=False, strict=False)[:, 0]
