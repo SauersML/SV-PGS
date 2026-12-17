@@ -9,7 +9,7 @@ draws. What is about these people comes from the effects that were drawn; the ra
 effects come from, from the law they were drawn from.
 
 FOLDER gets ``summary.tsv``, a row for each type, quantity and group of studies; ``traits.tsv``, rows for each trait with its
-genetic variance and the SVs' share and ratio; ``knobs.tsv``, the same three over the studies in each third of each knob, which
+genetic variance and the SVs' share and ratio; ``knobs.tsv``, the same three over the studies in each third of each knob and of ``TAGGED``, which
 shows what fools the report; and ``counts.tsv``, how many fits stopped, gave a trait no model, found nothing they can measure or did
 not converge. Only the last have effects to report on, but no intervals: they are in ``traits.tsv`` alone. ``benchmarks/results/variant_effects`` says what is judged and how."""
 from __future__ import annotations
@@ -29,13 +29,15 @@ from scipy.stats import norm
 from benchmarks import drivers
 from benchmarks.simulate import CLASSES, CODES_PER_ALLELE
 from sv_pgs.draw_laws import ProductMixtureDraws
-from sv_pgs.effects_by_type import ALL_STRUCTURAL, UNKNOWN, Layout, Tally, drawn, finding, quantities, variant_types
+from sv_pgs.effects_by_type import ALL_STRUCTURAL, SMALL, UNKNOWN, Layout, Tally, drawn, finding, quantities, variant_types
 
 WORKING_BYTES = 500_000_000
 SOURCE = ("ratio_to_small", "slope_with_frequency", "slope_with_length")
 """The quantities that are about where effects come from."""
 OVER_PEOPLE = ("genetic_variance", "share")
 """How the names of the quantities begin that are variances over people."""
+TAGGED = "best_r2_with_a_small_variant"
+"""How well small variants tell a trait's SVs: the mean over them of each one's largest r2 with an SNV or short indel, weighted by its true variance."""
 THIRDS = ("weakest third", "middle third", "strongest third")
 COVARIATES = 0.2**2 + 0.2**2 / 4
 """The variance age and sex give a trait in ``drivers.simulate``."""
@@ -43,7 +45,7 @@ JUDGED = ("traits", "coverage", "coverage_se", "mean_estimate", "mean_truth", "m
 SUMMARY = ("fit", "people", "studies", "strength", "type", "quantity", *JUDGED)
 BY_KNOB = ("knob", "from", "to", "fit", "people", "type", "quantity", *JUDGED)
 COUNTS = ("fit", "studies", "stopped", "traits", "without_a_model", "found_nothing", "not_converged")
-TRAITS = ("point", "seed", "moved", "fit", "people", "trait", "settled", "alike", "strength", "cases", "quantity", "estimate", "low", "high", "says", "truth")
+TRAITS = ("point", "seed", "moved", "fit", "people", "trait", "settled", "alike", "strength", "cases", "tagged", "quantity", "estimate", "low", "high", "says", "truth")
 
 
 class Row(NamedTuple):
@@ -59,6 +61,7 @@ class Row(NamedTuple):
     alike: bool
     strength: float
     cases: float
+    tagged: float
     kind: str
     quantity: str
     estimate: float
@@ -80,6 +83,15 @@ def known(layout: Layout, variance: np.ndarray, square: np.ndarray, values: np.n
     tally.add(0, variance[:, None], square[:, None], np.ones((variance.size, 1)))
     with np.errstate(divide="ignore", invalid="ignore"):
         return {key: float(found[0]) for key, found in quantities(tally, values[:, :, None]).items()}
+
+
+def best_r2(codes: np.ndarray, asked: np.ndarray, small: np.ndarray) -> np.ndarray:
+    """The largest r2 of each ``asked`` record with a ``small`` one; 0 for a record that doesn't vary."""
+    centred = codes.astype(np.float32)
+    centred -= centred.mean(axis=1, keepdims=True)
+    lengths = np.linalg.norm(centred, axis=1, keepdims=True)
+    centred /= np.where(lengths > 0, lengths, np.inf)
+    return np.square(centred[asked] @ centred[small].T).max(axis=1, initial=0.0)
 
 
 def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
@@ -120,8 +132,11 @@ def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
         tally, everybody = drawn(law, CODES_PER_ALLELE / scales, layout, genotypes, study.codes.shape[1], WORKING_BYTES, 1)
         effects = study.effects[trait][fitted] / liability
         expected = (study.causal * study.variance)[fitted] / liability**2
+        structural = np.isin(layout.index, layout.groups().get(ALL_STRUCTURAL, []))
+        weight = (effects**2 * study.spread[fitted])[structural]
+        tagged = float(weight @ best_r2(study.codes[fitted, :training], structural, np.isin(np.array(layout.types)[layout.index], SMALL)) / weight.sum()) if weight.any() else np.nan
         strength = training * knobs["heritability"] / max(int(np.count_nonzero(study.effects[trait])), 1)
-        about = (trait, ending["converged"] == "yes", knobs["sv_variance"] is None, strength, knobs["cases"])
+        about = (trait, ending["converged"] == "yes", knobs["sv_variance"] is None, strength, knobs["cases"], tagged)
         for people, chosen in (("in training", slice(0, training)), ("new", slice(training, None))):
             values = np.array([effects[layout.index == kind] @ study.genotypes[fitted[layout.index == kind], chosen] for kind in range(len(layout.types))])
             here = known(layout, effects**2 * study.spread[fitted], effects**2, values)
@@ -149,18 +164,19 @@ def judged(members: Sequence[Row]) -> tuple[object, ...]:
 
 
 def by_knob(rows: Iterable[Row], knobs: Mapping[tuple[int, int, str], Mapping[str, float | None]]) -> list[dict[str, object]]:
-    """``BY_KNOB`` for the studies in each third of each of their ``knobs``. Those with measured traits (``cases`` 0) and those whose SVs act like
-    the others (``sv_variance`` None) are a group of their own there."""
+    """``BY_KNOB`` for the studies in each third of each of their ``knobs``, and for the traits in each third of ``TAGGED``. Those with measured
+    traits (``cases`` 0), those whose SVs act like the others (``sv_variance`` None) and traits without an SV that matters are a group of their
+    own there."""
     rows, made = list(rows), []
-    for knob in drivers.KNOBS:
-        values = {study: knobs[study][knob] for study in {row[:3] for row in rows}}
-        edges = np.quantile([value for value in values.values() if value] or [0.0], (1 / 3, 2 / 3))
-        groups: dict[tuple[Any, ...], list[Row]] = defaultdict(list)
-        for row in rows:
-            value = values[row[:3]]
-            groups[1 + int(np.searchsorted(edges, value)) if value else 0, row.fit, row.people, row.kind, row.quantity].append(row)
-        for (third, *key), members in sorted(groups.items()):
-            here = [values[row[:3]] for row in members] if third or knob == "cases" else [np.nan]
+    for knob in (*drivers.KNOBS, TAGGED):
+        values = [(0.0 if np.isnan(row.tagged) else row.tagged) if knob == TAGGED else knobs[row[:3]][knob] for row in rows]
+        edges = np.quantile([value for _study, value in {(row[:3], value) for row, value in zip(rows, values)} if value] or [0.0], (1 / 3, 2 / 3))
+        groups: dict[tuple[Any, ...], list[tuple[Row, float | None]]] = defaultdict(list)
+        for row, value in zip(rows, values):
+            groups[1 + int(np.searchsorted(edges, value)) if value else 0, row.fit, row.people, row.kind, row.quantity].append((row, value))
+        for (third, *key), pairs in sorted(groups.items()):
+            members = [row for row, _value in pairs]
+            here = [value for _row, value in pairs] if third or knob == "cases" else [np.nan]
             made.append(dict(zip(BY_KNOB, (knob, float(min(here)), float(max(here)), *key, *judged(members)))))
     return made
 
