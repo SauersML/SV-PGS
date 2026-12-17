@@ -2308,9 +2308,10 @@ def _mode_mixture(
 
     The components are fixed points at the fitted hyperparameters: the main one, the one from the Gaussian member's
     posterior mean (``_ridge_mean``, when ``moments`` are given), and one from zero in each of K random within-block
-    member orders. Each is weighted by its evidence, exp(ELBO), and a repeat of a held mode, one within the draws'
-    resolution ||Xp d||^2 / sigma^2 <= 1/K of it, is merged into it. No more than K orders are tried, since the scorer's K
-    draws (``draw_laws.ProductMixtureDraws``) represent no more components, and no fewer: a search that ended at the first
+    member orders. Each is weighted by its evidence, exp(ELBO), and a repeat of a held mode, one with
+    ||Xp d||^2 / sigma^2 <= 4/K to it, is merged into it: the one that stays has at least half their weight, so their average
+    moves by at most the draws' resolution, 1/K, and two solves that each stop 1/(2K) nats short of one mode can be that far
+    apart. No more than K orders are tried, since the scorer's K draws (``draw_laws.ProductMixtureDraws``) represent no more components, and no fewer: a search that ended at the first
     order that moved nothing left which mode a fit scores to the chance of its first orders. After them the search is
     settled where its last admitted order moved the model's weighted fitted values within the resolution, and else ends
     unresolved, as it does with no admitted order. A refused order spends its attempt.
@@ -2380,7 +2381,7 @@ def _mode_mixture(
         oracle._panel_grams.clear()
         for model in models:
             for index, (kept, kept_residual) in enumerate(zip(means[model], residuals[model])):
-                if moved(oracle, model, kept, kept_residual) <= 1.0 / draw_count:
+                if moved(oracle, model, kept, kept_residual) <= 4.0 / draw_count:
                     if float(oracle.elbo[model]) > float(elbos[model][index][0]):
                         for values, piece in zip(columns, pieces(oracle, model)):
                             values[model][index] = piece
