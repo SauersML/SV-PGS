@@ -371,7 +371,7 @@ def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: i
             "records": int(seen["rows"].size), "structural": int(np.count_nonzero(problem.kind[seen["rows"]] >= STRUCTURAL)), "noise_learning": float(fit.noise_variance[0]),
             "seconds_learning": time.perf_counter() - begun, "seconds_search": loop, "seconds_solves": solves, "seconds_curvature": curvature,
             "seconds_prior": loop - solves - curvature, "phases": {name: [len(values), round(sum(values), 1)] for name, values in seconds.items()},
-            "converged": bool(certificate.outer_criterion_met[0]), "never_tried": int(certificate.never_tried[0]), "remaining_gain": float(certificate.remaining_gain[0]),
+            "converged": bool(certificate.outer_criterion_met[0]), "never_tried": int(certificate.never_tried[0]), "untried": str(certificate.untried_weights[0]), "remaining_gain": float(certificate.remaining_gain[0]),
             "stages": [stage.outcomes[0][:160] for stage in stages], "bounds": [stage.bounds[0] for stage in stages],
             "weights": {
                 block.name: float(weight) for block, weight in zip(whole.prior.smoothing_blocks, fit.hyperparameters[0].log_smoothing) if np.isfinite(weight)
