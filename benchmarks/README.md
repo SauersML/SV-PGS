@@ -64,5 +64,5 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 
 **In `bench_real/`**, `SV_GAIN_PRESPEC.txt` and `FASTPGS_SCREEN_PRESPEC.txt` are the analysis plans. Each says when it was
 written, what had been seen by then, and every later amendment. `sv_gain_meta.py` and `fastpgs_meta.py` carry them out. A
-replication in newer people was planned and dropped on 16 December 2026; no result of it is reported. The `aou_*` files fit the
-other methods on the same people as a run. Only aggregates leave the workspace.
+replication in newer people was planned and dropped on 16 December 2026; no result of it is reported. `aou_rivals.py`
+fits other methods on the same people as a run. Only aggregates leave the workspace.
