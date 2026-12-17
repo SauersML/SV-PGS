@@ -1,0 +1,415 @@
+"""Small, strange data sets by the thousand: does every fit end, and is its score never clearly worse than ridge regression's?
+
+    uv run python -m benchmarks.failures --seeds 0 400 --out fits.tsv
+
+A data set is a function of its seed: 20 to 500 people in training and 500 more to score, 1 to 3,000 records in linkage
+disequilibrium, one to three traits, and up to two of the oddities in ``ODDITIES``. Each is fitted by the package in a process
+of its own that can be killed, so a crash, a hang and a dead process are results like any other. One row per trait:
+
+- ``outcome``: ``score``; ``refused``, one sentence before the work starts; ``failed``, the package gave the covariates alone
+  because the trait's fit failed; ``crash``, an exception that ended the call and with it every trait; ``limit``, over the
+  seconds allowed; ``died``, the process ended by itself.
+- ``r2``: of the score with the true genetic value in the 500, and ``ridge_r2`` that of ridge regression with its variance by
+  restricted likelihood, worked out here from the same data. ``collapse`` is ``yes`` where the first is lower by more than
+  ``CLEARLY`` and by more than a fifth.
+- ``left_out``, ``left_out_error``: the log density of each training person given the others, the fit's less ridge's, summed,
+  and its standard error. It is what a fit can know about itself without the truth.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import multiprocessing
+import os
+import sys
+import tempfile
+import time
+import traceback
+from collections import Counter
+from dataclasses import dataclass, field
+from multiprocessing.connection import wait
+from pathlib import Path
+
+for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS"):
+    os.environ.setdefault(name, "1")
+
+import numpy as np
+from scipy.optimize import minimize_scalar
+from scipy.special import expit
+from scipy.stats import norm
+
+SCORED = 500
+CLEARLY = 0.02
+COLUMNS = ("seed", "trait", "oddities", "people", "records", "kind", "cases", "heritability", "causal", "outcome", "converged", "collapse", "r2", "ridge_r2",
+           "left_out", "left_out_error", "seconds", "sweeps", "commit", "note")
+
+
+@dataclass
+class Data:
+    """One data set: dosages [people, records] in thousandths of an allele, the first ``people`` rows in training."""
+
+    rng: np.random.Generator
+    people: int
+    dosage: np.ndarray
+    covariates: np.ndarray
+    genetic: np.ndarray
+    targets: np.ndarray
+    kinds: list[str]
+    training: np.ndarray
+    heritability: float
+    causal: int
+    memory: int = 1 << 31
+    oddities: list[str] = field(default_factory=list)
+
+
+def linked_dosages(rng: np.random.Generator, people: int, records: int) -> np.ndarray:
+    """Two haplotypes a person, neighbouring records correlated, frequencies from .005 to .5."""
+    closeness, frequency = rng.choice([0.0, 0.7, 0.95, 0.995]), np.exp(rng.uniform(np.log(0.005), np.log(0.5), records))
+    values = rng.normal(size=(2 * people, records))
+    for record in range(1, records):
+        values[:, record] = closeness * values[:, record - 1] + np.sqrt(1 - closeness**2) * values[:, record]
+    alleles = values < norm.ppf(frequency)
+    return 1000 * (alleles[:people].astype(np.int64) + alleles[people:])
+
+
+def trait(data: Data, kind: str) -> tuple[np.ndarray, np.ndarray]:
+    """(genetic value, outcome) of one more trait on ``data``'s dosages and first covariate."""
+    rng, spread = data.rng, data.dosage.std(axis=0)
+    effects = np.zeros(spread.size)
+    chosen = rng.choice(spread.size, size=min(data.causal, spread.size), replace=False)
+    effects[chosen] = rng.normal(size=chosen.size) / np.maximum(spread[chosen], 1.0)
+    genetic = (data.dosage - data.dosage.mean(axis=0)) @ effects
+    genetic *= np.sqrt(data.heritability) / max(genetic.std(), 1e-300)
+    value = genetic + 0.3 * (data.covariates[:, 0] if data.covariates.size else 0.0) + np.sqrt(1 - data.heritability) * rng.normal(size=genetic.size)
+    if kind == "binary":
+        value = with_cases(data, value, int(rng.choice([5, 10, 25, 50, data.people // 2])))
+    return genetic, value
+
+
+def with_cases(data: Data, liability: np.ndarray, cases: int) -> np.ndarray:
+    """The outcome with this many cases in training, the people of the highest liability."""
+    ranked = np.sort(liability[: data.people])[::-1]
+    count = min(max(cases, 0), data.people)
+    level = np.inf if count == 0 else -np.inf if count == data.people else ranked[count - 1]
+    return (liability >= level).astype(float)
+
+
+def _cases(count: int):
+    def change(data: Data) -> None:
+        data.kinds[0], (data.genetic[:, 0], liability) = "binary", trait(data, "quantitative")
+        data.targets[:, 0] = with_cases(data, liability, count if count >= 0 else data.people + count)
+    return change
+
+
+def _covariates(columns):
+    def change(data: Data) -> None:
+        data.covariates = np.column_stack([data.covariates, columns(data)])
+    return change
+
+
+def _outcome(value):
+    def change(data: Data) -> None:
+        data.kinds[0], (data.genetic[:, 0], outcome) = "quantitative", trait(data, "quantitative")
+        data.targets[:, 0] = value(data, outcome)
+    return change
+
+
+def _records(columns):
+    """Replace the dosages of a third of the records, before any trait is drawn from them."""
+    def change(data: Data) -> None:
+        third = data.rng.choice(data.dosage.shape[1], size=max(1, data.dosage.shape[1] // 3), replace=False)
+        data.dosage[:, third] = columns(data, third)
+    return change
+
+
+def _one_carrier(data: Data, third: np.ndarray) -> np.ndarray:
+    values = np.zeros((data.dosage.shape[0], third.size), dtype=np.int64)
+    values[data.rng.integers(data.people, size=third.size), np.arange(third.size)] = 1000
+    return values
+
+
+def _near_copies(data: Data, third: np.ndarray) -> np.ndarray:
+    values = np.repeat(data.dosage[:, third[:1]], third.size, axis=1)
+    moved = data.rng.random(values.shape) < 1.0 / data.people
+    return np.where(moved, 1000, values)
+
+
+def _more_traits(data: Data) -> None:
+    """Two more traits beside the first, one of them for half of the people."""
+    for kind in ("quantitative", "binary"):
+        genetic, value = trait(data, kind)
+        data.genetic, data.targets = np.column_stack([data.genetic, genetic]), np.column_stack([data.targets, value])
+        data.training = np.column_stack([data.training, data.training[:, 0]])
+        data.kinds.append(kind)
+    data.training[: data.people // 2, 1] = False
+
+
+def _little_memory(data: Data) -> None:
+    data.memory = 1 << 27
+
+
+# What is done to the records comes before the traits are drawn, everything else after.
+ON_RECORDS = {
+    "records without variation": _records(lambda data, third: np.full((data.dosage.shape[0], third.size), 2000)),
+    "exact copies": _records(lambda data, third: np.repeat(data.dosage[:, third[:1]], third.size, axis=1)),
+    "near copies": _records(_near_copies),
+    "mirrored copies": _records(lambda data, third: np.repeat(2000 - data.dosage[:, third[:1]], third.size, axis=1)),
+    "one carrier": _records(_one_carrier),
+    "no record varies": lambda data: data.dosage.fill(1000),
+    "one record": lambda data: setattr(data, "dosage", data.dosage[:, :1]),
+    "many records": lambda data: setattr(data, "dosage", linked_dosages(data.rng, data.dosage.shape[0], 12_000)),
+}
+ODDITIES = ON_RECORDS | {
+    "no case": _cases(0), "one case": _cases(1), "two cases": _cases(2), "five cases": _cases(5), "all but three cases": _cases(-3), "all cases": _cases(10**9),
+    "constant covariate": _covariates(lambda data: np.full(data.targets.shape[0], 7.0)),
+    "repeated covariate": _covariates(lambda data: data.covariates[:, [0, 0]] * [1.0, -3.0]),
+    "nearly repeated covariate": _covariates(lambda data: data.covariates[:, 0] + 1e-7 * data.rng.normal(size=data.targets.shape[0])),
+    "covariates for half the people": _covariates(lambda data: data.rng.normal(size=(data.targets.shape[0], data.people // 2))),
+    "one person more than covariates": _covariates(lambda data: data.rng.normal(size=(data.targets.shape[0], data.people - 3))),
+    "more covariates than people": _covariates(lambda data: data.rng.normal(size=(data.targets.shape[0], data.people + 3))),
+    "the outcome as a covariate": _covariates(lambda data: data.targets[:, 0]),
+    "covariate in units of 1e-9": _covariates(lambda data: 1e9 * data.rng.normal(size=data.targets.shape[0])),
+    "covariate in units of 1e9": _covariates(lambda data: 1e-9 * data.rng.normal(size=data.targets.shape[0])),
+    "outcome in units of 1e-9": _outcome(lambda data, value: 1e9 * value), "outcome in units of 1e9": _outcome(lambda data, value: 1e-9 * value),
+    "outcome far from zero": _outcome(lambda data, value: 1e6 + value),
+    "constant outcome": _outcome(lambda data, value: np.full(value.size, 3.0)),
+    "nearly constant outcome": _outcome(lambda data, value: np.where(value > np.quantile(value, 0.97), value, 0.0)),
+    "heavy tails": _outcome(lambda data, value: np.sinh(2.0 * value)),
+    "one outlier": _outcome(lambda data, value: np.where(np.arange(value.size) == 3, 1e5, value)),
+    "whole numbers": _outcome(lambda data, value: np.rint(value)),
+    "three traits": _more_traits, "little memory": _little_memory,
+}
+
+
+def data_set(seed: int) -> Data:
+    rng = np.random.default_rng([20_261_216, seed])
+    people, records = int(np.exp(rng.uniform(np.log(20), np.log(500)))), int(np.exp(rng.uniform(np.log(5), np.log(3_000))))
+    data = Data(
+        rng=rng, people=people, dosage=linked_dosages(rng, people + SCORED, records), covariates=rng.normal(size=(people + SCORED, 1)), genetic=np.empty(0),
+        targets=np.empty(0), kinds=[str(rng.choice(["quantitative", "binary"]))], training=(np.arange(people + SCORED) < people)[:, None],
+        heritability=float(rng.choice([0.0, 0.05, 0.2, 0.5, 0.9])), causal=int(rng.choice([1, 5, 50, 10**6])),
+    )
+    data.oddities = [str(name) for name in rng.choice(list(ODDITIES), size=rng.choice([0, 1, 2], p=[0.1, 0.6, 0.3]), replace=False)]
+    for name in data.oddities:
+        if name in ON_RECORDS:
+            ODDITIES[name](data)
+    genetic, value = trait(data, data.kinds[0])
+    data.genetic, data.targets = genetic[:, None], value[:, None]
+    for name in data.oddities:
+        if name not in ON_RECORDS:
+            ODDITIES[name](data)
+    return data
+
+
+def left_out(outcome: np.ndarray, fitted: np.ndarray, leverage: np.ndarray, noise: float) -> np.ndarray:
+    """Each person's log density given the others: a linear fit's left-out residual is r / (1 - h), of variance noise / (1 - h)."""
+    rest = np.clip(1.0 - leverage, 1e-6, 1.0)
+    return norm.logpdf((outcome - fitted) / rest, scale=np.sqrt(noise / rest))
+
+
+def ridge(data: Data, index: int) -> tuple[np.ndarray, np.ndarray]:
+    """(score of the people scored, each training person's left-out log density) of ridge regression on standardized dosages, the
+    share of the genetic variance where the restricted likelihood is highest."""
+    rows = np.flatnonzero(data.training[:, index])
+    scored = np.arange(data.people, data.people + SCORED)
+    spread = data.dosage[rows].std(axis=0)
+    varying = spread > 0
+    standard = (data.dosage[:, varying] - data.dosage[rows][:, varying].mean(axis=0)) / spread[varying] / np.sqrt(max(varying.sum(), 1))
+    design = np.column_stack([np.ones(rows.size), data.covariates[rows]])
+    left, singular, _ = np.linalg.svd(design / np.maximum(np.linalg.norm(design, axis=0), 1e-300), full_matrices=False)
+    basis = left[:, singular > 1e-10 * singular[0]]
+    outcome = data.targets[rows, index]
+    residual = outcome - basis @ (basis.T @ outcome)
+    freedom = rows.size - basis.shape[1]
+    if freedom <= 1 or residual @ residual <= 1e-20 * (outcome @ outcome) or not varying.any():
+        return np.zeros(SCORED), np.full(rows.size, np.nan)
+    train = standard[rows] - basis @ (basis.T @ standard[rows])
+    values, vectors = np.linalg.eigh(train @ train.T)
+    values, turned = np.maximum(values, 0.0), vectors.T @ residual
+
+    def misfit(share: float) -> float:
+        total = share * values + 1.0 - share
+        return freedom * np.log(np.sum(turned**2 / total)) + np.sum(np.log(total)) - (rows.size - freedom) * np.log(1.0 - share)
+
+    grid = np.linspace(1e-4, 0.999, 60)
+    lowest = int(np.argmin([misfit(share) for share in grid]))
+    share = float(minimize_scalar(misfit, bounds=(grid[max(lowest - 1, 0)], grid[min(lowest + 1, 59)]), method="bounded").x)
+    total = share * values + 1.0 - share
+    effects = share * train.T @ (vectors @ (turned / total))
+    leverage = np.sum(vectors**2 * (share * values / total), axis=1) + np.sum(basis**2, axis=1)
+    noise = (1.0 - share) * float(np.sum(turned**2 / total)) / freedom
+    return standard[scored] @ effects, left_out(outcome, outcome - residual + train @ effects, leverage, noise)
+
+
+def squared_correlation(score: np.ndarray, truth: np.ndarray) -> float:
+    return float(np.corrcoef(score, truth)[0, 1] ** 2) if np.ptp(score) > 0 and np.ptp(truth) > 0 else 0.0
+
+
+def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
+    """What ``model`` gives for each trait, beside ridge regression."""
+    from sv_pgs.artifact import _scores, model_subset
+    from sv_pgs.fit_model import DRAW_COUNT
+    from sv_pgs.model_acceptance import acceptance, unscorable_codes
+
+    rows: list[dict[str, object]] = []
+    scored = np.arange(data.people, data.people + SCORED)
+    for index, trait_name in enumerate(model.model_names):
+        own = model_subset(model, [trait_name])
+        reference, left_out_reference = ridge(data, index)
+        row: dict[str, object] = {"ridge_r2": squared_correlation(reference, data.genetic[scored, index]), "converged": "yes" if own.converged[0] else "no"}
+        failed = bool(unscorable_codes(acceptance(own.certificate, own.refusals)))
+        row |= {"outcome": "failed" if failed else "score", "note": " | ".join(own.refusals)[:300]}
+        people = np.concatenate([np.flatnonzero(data.training[:, index]), scored])
+        design, scoring, variances = np.column_stack([np.ones(people.size), data.covariates[people]]), own.scoring[0], np.zeros(people.size)
+
+        def spread(_index: int, deviations: np.ndarray) -> None:
+            deviations += (scoring.covariate_draws - scoring.alpha[:, None]).T @ design.T
+            variances[:] = np.sum(deviations**2, axis=0) / DRAW_COUNT + np.einsum("ij,jk,ik->i", design, scoring.covariate_covariance, design)
+
+        genetic, linear = _scores([own], store, people, design[:, 1:], budget, spread)
+        row["r2"] = squared_correlation(genetic.means[-SCORED:, 0], data.genetic[scored, index])
+        if data.kinds[index] == "quantitative" and np.isfinite(left_out_reference).all():
+            noise = float(own.noise_variance[0])
+            gain = left_out(data.targets[people[:-SCORED], index], linear[:-SCORED, 0], variances[:-SCORED] / noise, noise) - left_out_reference
+            row |= {"left_out": float(gain.sum()), "left_out_error": float(gain.std() * np.sqrt(gain.size))}
+        row["collapse"] = "yes" if row["ridge_r2"] - row["r2"] > max(CLEARLY, 0.2 * row["ridge_r2"]) else "no"
+        rows.append(row)
+    return rows
+
+
+def fit(seed: int, scratch: Path) -> list[dict[str, object]]:
+    """The rows of one data set."""
+    from sv_pgs import fit_model
+    from sv_pgs.config import TraitType
+    from sv_pgs.data import InputError
+    from sv_pgs.dosage_store import DosageStore
+    from tests.budgets import cpu_budget
+    from tests.stores import write_store
+
+    data = data_set(seed)
+    write_store(scratch / "store", [{"chr22": data.dosage.T}])
+    store, budget = DosageStore.open(scratch / "store"), cpu_budget(data.memory, 1)
+    (scratch / "work").mkdir()
+    everyone, traits, width = np.arange(data.targets.shape[0]), len(data.kinds), data.covariates.shape[1]
+    started = time.perf_counter()
+    try:
+        model = fit_model.fit(fit_model.FitRequest(
+            store=store, store_columns=everyone, covariates=data.covariates, covariate_names=tuple(f"c{index}" for index in range(width)),
+            covariate_columns=np.ones((traits, width), dtype=bool), targets=np.where(data.training, data.targets, np.nan), training=data.training,
+            model_names=tuple(f"trait{index}" for index in range(traits)), trait_types=tuple(TraitType(kind) for kind in data.kinds),
+            research_ids=tuple(f"p{person}" for person in everyone), log_variance_offset=None, budget=budget, work_dir=scratch / "work", seed=3,
+        ))
+        seconds = time.perf_counter() - started
+        rows = fitted_rows(data, model, store, budget)
+    except Exception as error:  # a crash is what this script looks for
+        seconds = time.perf_counter() - started
+        frames = [frame for frame in traceback.extract_tb(error.__traceback__) if "sv_pgs" in frame.filename]
+        place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} {frames[-1].name}: " if frames else ""
+        note = f"{place}{type(error).__name__}: {' '.join(str(error).split())}"[:300]
+        rows = [{"outcome": "refused" if isinstance(error, InputError) else "crash", "note": note} for _kind in data.kinds]
+    return [described(data, seed, index) | row | {"seconds": seconds} for index, row in enumerate(rows)]
+
+
+def described(data: Data, seed: int, index: int) -> dict[str, object]:
+    rows = data.training[:, index]
+    return {
+        "seed": seed, "trait": index, "oddities": " + ".join(data.oddities), "people": int(rows.sum()), "records": data.dosage.shape[1], "kind": data.kinds[index],
+        "cases": int(data.targets[rows, index].sum()) if data.kinds[index] == "binary" else "", "heritability": data.heritability, "causal": min(data.causal, data.dosage.shape[1]),
+    }
+
+
+def work(connection, logs: Path) -> None:
+    """A process that fits the data sets it is sent, each with its log in a file, so that the log outlives it."""
+    while (seed := connection.recv()) is not None:
+        with (logs / f"{seed}.log").open("w", buffering=1) as handle, contextlib.redirect_stderr(handle), contextlib.redirect_stdout(io.StringIO()):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
+                rows = fit(seed, Path(scratch))
+        connection.send(rows)
+
+
+def run(seeds: list[int], workers: int, limit: float, logs: Path):
+    """Each data set's rows as they come; a process over ``limit`` seconds is killed, and one that died is replaced."""
+    context, waiting = multiprocessing.get_context("spawn"), list(reversed(seeds))
+    running: dict = {}
+
+    def start(process=None, connection=None) -> None:
+        if not waiting:
+            if process is not None:
+                connection.send(None)
+            return
+        if process is None:
+            connection, other = context.Pipe()
+            process = context.Process(target=work, args=(other, logs))
+            process.start()
+            other.close()
+        seed = waiting.pop()
+        connection.send(seed)
+        running[connection] = process, seed, time.perf_counter()
+
+    for _worker in range(workers):
+        start()
+    while running:
+        ready = wait(list(running), timeout=1.0)
+        for connection in list(running):
+            process, seed, started = running[connection]
+            seconds = time.perf_counter() - started
+            if connection in ready:
+                del running[connection]
+                try:
+                    rows = connection.recv()
+                except EOFError:
+                    process.join()
+                    yield seed, [described(data := data_set(seed), seed, index) | {"outcome": "died", "seconds": seconds, "note": f"exit {process.exitcode}"} for index in range(len(data.kinds))]
+                    start()
+                    continue
+                yield seed, rows
+                start(process, connection)
+            elif seconds > limit:
+                process.kill()
+                process.join()
+                del running[connection]
+                last = (logs / f"{seed}.log").read_text().splitlines()[-1:] or [""]
+                yield seed, [described(data := data_set(seed), seed, index) | {"outcome": "limit", "seconds": seconds, "note": last[0][:300]} for index in range(len(data.kinds))]
+                start()
+
+
+def main() -> None:
+    from benchmarks.compare_commits import git
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--seeds", type=int, nargs=2, required=True, metavar=("FIRST", "END"))
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--limit", type=float, default=120.0, help="seconds after which a data set's fit is killed")
+    parser.add_argument("--minutes", type=float, default=np.inf, help="no data set is started after this many minutes")
+    parser.add_argument("--logs", type=Path, help="keep each data set's log here")
+    arguments = parser.parse_args()
+    commit, counts, started = git("rev-parse", "HEAD")[:8], Counter(), time.perf_counter()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch, arguments.out.open("w") as table:
+        logs = arguments.logs or Path(scratch)
+        logs.mkdir(parents=True, exist_ok=True)
+        table.write("\t".join(COLUMNS) + "\n")
+        seeds = list(range(*arguments.seeds))
+        while seeds and time.perf_counter() - started < 60 * arguments.minutes:
+            batch, seeds = seeds[: 16 * arguments.workers], seeds[16 * arguments.workers:]
+            for seed, rows in run(batch, arguments.workers, arguments.limit, logs):
+                sweeps = (logs / f"{seed}.log").read_text().count("mean-field solve") if (logs / f"{seed}.log").exists() else ""
+                for row in rows:
+                    row |= {"commit": commit, "sweeps": sweeps}
+                    line = "\t".join(f"{value:.4g}" if isinstance(value := row.get(column, ""), float) else str(value).replace("\t", " ") for column in COLUMNS)
+                    table.write(line + "\n")
+                    counts["traits"] += 1
+                    counts[str(row["outcome"])] += 1
+                    counts["collapse"] += row.get("collapse") == "yes"
+                    counts["not converged"] += row.get("converged") == "no"
+                    if row["outcome"] not in ("score", "refused") or row.get("collapse") == "yes":
+                        print(line, flush=True)
+                table.flush()
+    print(dict(counts), flush=True)
+    if not counts["traits"]:
+        sys.exit("no data set was fitted")
+
+
+if __name__ == "__main__":
+    main()
