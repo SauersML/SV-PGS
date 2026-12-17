@@ -1,0 +1,232 @@
+// The prior's value, gradient and curvature, summed over the records, for a list of tasks (a disease and a point x of its prior).
+//
+// Record j of class c has log Z_j = log sum_k pi_ck r_jk^1/2 exp(a_jk / 2) at the log scale o_j + d_j' theta. With responsibilities w_j,
+// D_j = w_j - pi_c, f_j the nodes' first derivatives, m_j = w_j' f_j, G_j = w_j (f_j - m_j) and c_j = Var_w(f_j) + E_w[second], ``rows``
+// gives, each summed with the records' weights (which may be negative),
+//     log Z_j, |log Z_j|, D_j, m_j d_j, D_j D_j', G_j d_j', c_j d_j d_j'.
+//
+// A block takes one piece: at most PIECE records of one task and class, ROWS at a time. Their D, G and d lie in shared memory and every
+// product is added up in registers, so nothing of size records x nodes ever reaches the card's memory. The sums over a piece go out once,
+// and ``fold`` adds a class's pieces in order: a task has the same bits whatever runs beside it.
+//
+// Shapes: records [disease][record] in the order of their classes, design [record][SCALES], density [task][class][NODES].
+// Per record and task: 24 bytes in, 8 more with weights and 8 SCALES for the design; about 95 NODES + NODES^2 + 2 NODES SCALES
+// operations in double. At 135 nodes and 20 columns that is 180 bytes for 37,000 operations: the arithmetic is the limit.
+//
+// Constants from the caller: NODES, SCALES (0: no design), ROWS, THREADS, SIDE (odd, 4 SIDE >= NODES), STEPS (the pairs of node groups a
+// thread adds up), COLUMNS (its design columns), SQUARES (its pairs of design columns).
+
+#define GROUPS (THREADS / SIDE)
+#define LANES (THREADS / ROWS)
+#define DESIGN_SIDE (SCALES | 1)
+#define TILE (16 * STEPS)
+#define OUT (TILE + 1 + (SCALES ? 1 + 4 * COLUMNS + SQUARES : 0) + 1)
+#define NOTHING __longlong_as_double(0xfff0000000000000ULL)
+#define LOST_BELOW 1e-292  // below this subnormal terms could matter, and the sum is taken from its logarithms
+
+struct Piece { int task, disease, class_position, start, count; };
+
+// One record's weights W and first derivatives F from their logarithms, by one thread; returns the largest exponent.
+__device__ __noinline__ double rows_from_logs(
+    const double log_scale, const double precision, const double shift_square, const double* log_density, const double* nodes,
+    double* W, double* F, double* total, double* first, double* second, int* improper)
+{
+    double peak = NOTHING, log_root;
+    Node node;
+    for (int k = 0; k < NODES; ++k) {
+        if (!node_terms_anywhere(log_scale + nodes[k], precision, shift_square, &node, &log_root)) *improper = 1;
+        W[k] = log_density[k] + 0.5 * node.signal + log_root;
+        F[k] = node.first;
+        if (isfinite(W[k]) && W[k] > peak) peak = W[k];
+    }
+    *total = *first = *second = 0.0;
+    for (int k = 0; k < NODES; ++k) {
+        W[k] = isfinite(W[k]) ? exp(W[k] - peak) : 0.0;
+        node_terms_anywhere(log_scale + nodes[k], precision, shift_square, &node, &log_root);
+        if (W[k] > 0.0) { *total += W[k]; *first += W[k] * F[k]; *second += W[k] * node.second; }
+        else F[k] = 0.0;
+    }
+    return peak;
+}
+
+extern "C" __global__ void rows(
+    const Piece* __restrict__ pieces, const int records,
+    const double* __restrict__ log_scale, const double* __restrict__ precision, const double* __restrict__ shift_square,
+    const double* __restrict__ record_weight, const double* __restrict__ design,
+    const int classes, const double* __restrict__ density, const double* __restrict__ log_density, const double* __restrict__ theta,
+    const double* __restrict__ nodes, const double* __restrict__ node_exp, double* __restrict__ out)
+{
+    __shared__ double W[ROWS][4 * SIDE];                  // weights, then D
+    __shared__ double part[3][ROWS][LANES];               // a record's sums, by lane
+    __shared__ double sum[4][ROWS];                       // total, first, second, then log Z, m, c
+    __shared__ double scale[ROWS], share[ROWS], peak[ROWS];
+    __shared__ int improper;
+#if SCALES
+    __shared__ double F[ROWS][4 * SIDE];                  // first derivatives, then G
+    __shared__ double S[ROWS][DESIGN_SIDE];
+#endif
+    const Piece piece = pieces[blockIdx.x];
+    const int me = threadIdx.x, row = me % ROWS, lane = me / ROWS, group = me / SIDE, own = me % SIDE;
+    const long long base = (long long)piece.disease * records;
+    const double* pi = density + ((long long)piece.task * classes + piece.class_position) * NODES;
+    const double* log_pi = log_density + ((long long)piece.task * classes + piece.class_position) * NODES;
+
+    double tile[TILE], value = 0.0, slope = 0.0;
+    for (int i = 0; i < TILE; ++i) tile[i] = 0.0;
+#if SCALES
+    const double* coefficients = theta + (long long)piece.task * SCALES;
+    double cross[4 * COLUMNS], squares[SQUARES], scale_slope = 0.0;
+    for (int i = 0; i < 4 * COLUMNS; ++i) cross[i] = 0.0;
+    for (int i = 0; i < SQUARES; ++i) squares[i] = 0.0;
+#endif
+    if (me < ROWS) for (int k = NODES; k < 4 * SIDE; ++k) {  // the padding of the last node group adds nothing
+        W[me][k] = 0.0;
+#if SCALES
+        F[me][k] = 0.0;
+#endif
+    }
+#if SCALES && !(SCALES & 1)
+    if (me < ROWS) S[me][SCALES] = 0.0;
+#endif
+    if (me == 0) improper = 0;
+
+    for (int start = 0; start < piece.count; start += ROWS) {
+        const bool present = start + row < piece.count;
+        const long long shared_record = piece.start + start + row, record = base + shared_record;
+#if SCALES
+        if (present) for (int l = lane; l < SCALES; l += LANES) S[row][l] = design[shared_record * SCALES + l];
+        __syncthreads();
+#endif
+        if (lane == 0) {
+            double at = present ? log_scale[record] : 0.0;
+#if SCALES
+            if (present) for (int l = 0; l < SCALES; ++l) at += S[row][l] * coefficients[l];
+            else for (int l = 0; l < SCALES; ++l) S[row][l] = 0.0;
+#endif
+            scale[row] = at;
+            share[row] = present ? (record_weight ? record_weight[record] : 1.0) : 0.0;
+        }
+        __syncthreads();
+
+        // the weights in linear terms over their largest signal, which is the top node's: v r grows with v
+        const double P = present ? precision[record] : 1.0, h2 = present ? shift_square[record] : 0.0;
+        const double u = exp(scale[row]), low = u * node_exp[0], top = u * node_exp[NODES - 1];
+        const bool normal = lattice_is_normal(low, top, P);
+        double total = 0.0, first = 0.0, second = 0.0;
+        if (normal) {
+            const double most = 0.5 * h2 * (top / (1.0 + top * P));
+            for (int k = lane; k < NODES; k += LANES) {
+                const Node node = node_terms(u * node_exp[k], P, h2);
+                const double weight = pi[k] * node.root * exp(0.5 * node.signal - most);
+                W[row][k] = weight;
+#if SCALES
+                F[row][k] = node.first;
+#endif
+                total += weight; first += weight * node.first; second += weight * node.second;
+            }
+            if (lane == 0) peak[row] = most;
+        }
+        part[0][row][lane] = total; part[1][row][lane] = first; part[2][row][lane] = second;
+        __syncthreads();
+        if (lane < 3) {
+            double added = 0.0;
+            for (int i = 0; i < LANES; ++i) added += part[lane][row][i];
+            sum[lane][row] = added;
+        }
+        __syncthreads();
+        if (lane == 0 && !(normal && sum[0][row] >= LOST_BELOW && isfinite(sum[0][row]))) {
+            double unused[SCALES ? 1 : NODES];
+            peak[row] = rows_from_logs(scale[row], P, h2, log_pi, nodes, W[row],
+#if SCALES
+                                       F[row],
+#else
+                                       unused,
+#endif
+                                       &sum[0][row], &sum[1][row], &sum[2][row], &improper);
+        }
+        __syncthreads();
+
+        const double inverse = 1.0 / sum[0][row], mean = sum[1][row] * inverse;
+        double spread = 0.0;
+        for (int k = lane; k < NODES; k += LANES) {
+            const double w = W[row][k] * inverse;
+            W[row][k] = w - pi[k];
+#if SCALES
+            const double away = F[row][k] - mean;
+            F[row][k] = w * away;
+            spread += w * away * away;
+#endif
+        }
+        part[0][row][lane] = spread;
+        __syncthreads();
+        if (lane == 0) {
+            double added = 0.0;
+            for (int i = 0; i < LANES; ++i) added += part[0][row][i];
+            sum[3][row] = added + sum[2][row] * inverse;
+            sum[1][row] = mean;
+            sum[0][row] = log(sum[0][row]) + peak[row];
+        }
+        __syncthreads();
+
+        for (int j = 0; j < ROWS; ++j) {
+            const double weight = share[j];
+            if (me == 0) value += weight * sum[0][j];
+            if (me == 1) value += fabs(weight * sum[0][j]);
+            if (me < NODES) slope += weight * W[j][me];
+            if (group < GROUPS) {
+                double left[4];
+                for (int a = 0; a < 4; ++a) left[a] = weight * W[j][own + a * SIDE];
+                for (int s = 0; s < STEPS; ++s) {
+                    int other = own + group * STEPS + s;
+                    if (other >= SIDE) other -= SIDE;
+                    for (int b = 0; b < 4; ++b) {
+                        const double right = W[j][other + b * SIDE];
+                        for (int a = 0; a < 4; ++a) tile[16 * s + 4 * a + b] += left[a] * right;
+                    }
+                }
+#if SCALES
+                for (int a = 0; a < 4; ++a) left[a] = weight * F[j][own + a * SIDE];
+                for (int b = 0; b < COLUMNS; ++b) {
+                    const int column = group + b * GROUPS;
+                    const double right = column < SCALES ? S[j][column] : 0.0;
+                    for (int a = 0; a < 4; ++a) cross[4 * b + a] += left[a] * right;
+                }
+#endif
+            }
+#if SCALES
+            if (me < SCALES) scale_slope += weight * sum[1][j] * S[j][me];
+            for (int i = 0; i < SQUARES; ++i) {
+                const int pair = me + i * THREADS, one = pair % DESIGN_SIDE, step = pair / DESIGN_SIDE;
+                if (step <= DESIGN_SIDE / 2) squares[i] += weight * sum[3][j] * S[j][one] * S[j][(one + step) % DESIGN_SIDE];
+            }
+#endif
+        }
+        __syncthreads();
+    }
+
+    // [OUT][THREADS] a piece, so that a warp's stores lie side by side
+    double* mine = out + (long long)blockIdx.x * OUT * THREADS + me;
+    int at = 0;
+    for (int i = 0; i < TILE; ++i) mine[THREADS * at++] = tile[i];
+    mine[THREADS * at++] = slope;
+#if SCALES
+    mine[THREADS * at++] = scale_slope;
+    for (int i = 0; i < 4 * COLUMNS; ++i) mine[THREADS * at++] = cross[i];
+    for (int i = 0; i < SQUARES; ++i) mine[THREADS * at++] = squares[i];
+#endif
+    mine[THREADS * at] = me < 2 ? value : (me == 2 ? (double)improper : 0.0);
+}
+
+// Adds a run of pieces, each class's in their order, to the sums of their (task, class): ``whole`` is [task][class][OUT][THREADS].
+extern "C" __global__ void fold(
+    const int runs, const int* __restrict__ target, const int* __restrict__ first, const int* __restrict__ end,
+    const double* __restrict__ parts, double* __restrict__ whole)
+{
+    const long long me = (long long)blockIdx.x * blockDim.x + threadIdx.x, width = (long long)OUT * THREADS;
+    if (me >= runs * width) return;
+    const int run = me / width;
+    const long long entry = me % width;
+    double added = whole[target[run] * width + entry];
+    for (int piece = first[run]; piece < end[run]; ++piece) added += parts[piece * width + entry];
+    whole[target[run] * width + entry] = added;
+}
