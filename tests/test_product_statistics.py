@@ -80,6 +80,7 @@ def test_where_the_blocks_are_cut_changes_only_which_copies_are_found(tmp_path: 
     monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", 32)
     cut = compute_product_statistics(store, rows, training, covariates, targets, tmp_path / "cut", 1)
     assert cut.ld.block_count == 1 + 10 + 6 and max(cut.ld.block_width(index) for index in range(17)) <= 32
+    assert [index for index in range(17) if cut.ld.starts_chromosome(index)] == [0, 1, 11]
     for name in ("active_rows", "means", "scales"):
         np.testing.assert_array_equal(getattr(cut, name), getattr(whole, name))
     # a record and its far copy lie in two blocks now, so the cut pass keeps both

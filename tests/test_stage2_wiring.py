@@ -547,12 +547,17 @@ def test_a_group_with_no_joint_start_is_fitted_model_by_model(tmp_path: Path, mo
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
     engine = stage2_wiring.fit_empirical_bayes
     calls: list[int] = []
+    shared: list[object] = []
 
     def refusing(**arguments):
-        if "starts" not in arguments:  # not continued on a lattice moved for it
-            calls.append(arguments["gaussian"].model_count)
-            if calls[-1] > 1:
-                raise FloatingPointError("a starting point has no certified fixed point (stub)")
+        if "starts" in arguments:  # continued on a lattice moved for it
+            assert arguments["directions"] is shared[0]
+            return engine(**arguments)
+        shared.append(arguments["directions"])
+        assert arguments["directions"] is shared[0]  # the cohort's, one for every fit
+        calls.append(arguments["gaussian"].model_count)
+        if calls[-1] > 1:
+            raise FloatingPointError("a starting point has no certified fixed point (stub)")
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)

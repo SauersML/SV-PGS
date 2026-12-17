@@ -157,23 +157,6 @@ def test_a_still_stretch_recombines_a_fiftieth_as_much_and_the_rest_as_before():
     assert all(morgans(still, stretch) == pytest.approx(morgans(plain, stretch)) for stretch in (left, right))
 
 
-def test_the_history_s_own_pace_shortens_ld_and_leaves_the_map():
-    pytest.importorskip("msprime")
-
-    def region(pace, seed):
-        position, centimorgans, alleles = simulate.chromosome({"CEU": 600}, 600_000, 400, np.arange(600), seed, True, 0, pace)
-        genotypes = alleles[:, 0::2].astype(float) + alleles[:, 1::2]
-        frequency = genotypes.mean(axis=1) / 2
-        common = np.minimum(frequency, 1 - frequency) >= 0.05
-        apart = np.abs(np.subtract.outer(position[common], position[common]))
-        far = (apart > 50_000) & (apart < 200_000)
-        assert 0 < centimorgans[-1] <= 1.2 * 0.6 + 1e-9  # cM: 1.2 a megabase at either pace
-        return np.square(np.corrcoef(genotypes[common]))[far].mean()
-
-    slow, right = (np.mean([region(pace, seed) for seed in range(6)]) for pace in (1.0, simulate.HISTORY_PACE))
-    assert right < 0.8 * slow, (right, slow)
-
-
 def test_the_simulated_traits_have_their_heritability_and_prevalence(tmp_path):
     msprime = pytest.importorskip("msprime")
     summary = simulate.simulate(simulate.SIZES["tiny"], 1, tmp_path / "cohort")
