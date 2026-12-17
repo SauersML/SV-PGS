@@ -443,12 +443,17 @@ def _draw_tiles(law: ProductMixtureDraws, first: int, last: int, working_bytes: 
             yield slice(start, stop), law.tile(start, stop)
 
 
+def _block_runs(ties: TieGroups, starts: Sequence[int]) -> list[int]:
+    """Where the members of each block begin, whose groups begin at ``starts``, and after them their count. A block's members are one run, since ties lie within
+    blocks: from its groups' first member to the next block's."""
+    return [*np.searchsorted(np.maximum.accumulate(ties.group), starts).tolist(), ties.member_count]
+
+
 def _draw_predictors(source: Any, wanted: list[tuple[ProductMixtureDraws, TieGroups, int]]) -> BlockWork:
     """X b (n x draws) for the draws b of each (law, tie groups, working bytes), which are made where their block is read."""
     ends = np.cumsum([law.draw_count for law, _ties, _working_bytes in wanted]).tolist()
     starts = np.array([start for start, _stop in source.block_bounds])
-    # A block's members are one run, since ties lie within blocks: from its groups' first member to the next block's.
-    runs = [[*np.searchsorted(np.maximum.accumulate(ties.group), starts).tolist(), ties.member_count] for _law, ties, _working_bytes in wanted]
+    runs = [_block_runs(ties, starts) for _law, ties, _working_bytes in wanted]
 
     def block(start: int, stop: int, tile: Any, _shared: dict, _rows: dict, image: Any) -> None:
         effects, index = np.zeros((stop - start, ends[-1])), int(np.searchsorted(starts, start))
@@ -494,9 +499,9 @@ class _ModelState:
 
 _MODEL_STATE_ARRAYS = ("mean", "variance", "shift", "residual")
 # The oracle's own live arrays per model beyond a model state's: over the members, the metric's column squares (per
-# member, per group, and the training mask's); over the samples, the metric's weights, root weights and targets, the
+# member and per group); over the samples, the metric's weights, root weights and targets, the
 # training targets, the projected target and the cold start's residual.
-_ORACLE_MEMBER_ARRAYS = ("member_squares", "group_squares", "training_squares")
+_ORACLE_MEMBER_ARRAYS = ("member_squares", "group_squares")
 _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
 _KEPT_STATES = ("the best", "the best with a curvature", "the first", "the accepted fixed point's", "the trial's")
 _COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
@@ -705,7 +710,6 @@ class _FullDataMeanField:
         if len(self.sites) != model_count:
             raise ValueError("sites needs one entry (None for a quantitative model) per model")
         self._training_targets = np.asarray(to_host(gaussian.targets), dtype=np.float64).copy()
-        self._training_squares = np.asarray(to_host(gaussian.unit_squares), dtype=np.float64).copy()
         # A binary model's column squares and regressions per sites key: (its sites, weakly, those, their cache lease or None
         # outside a ledger's scope); ``_group_columns``. Their leases go with the oracle.
         self._square_cache: dict[bytes, tuple] = {}
@@ -806,7 +810,7 @@ class _FullDataMeanField:
         repository's public binary fit read them 68 times, 48 with them held."""
         if model_sites is None:
             held = self.gaussian.unit_regressions
-            return self._training_squares[:, model], None if held is None else held[:, model], self.gaussian.unit_factor[model]
+            return np.asarray(to_host(self.gaussian.unit_squares[:, model]), dtype=np.float64), None if held is None else held[:, model], self.gaussian.unit_factor[model]
         key = model_sites.key
         entry = self._square_cache.get(key)
         if entry is not None:
@@ -2285,11 +2289,13 @@ def scoring_models(
                 loaded[:, columns] = component.covariance @ ((component.weights[:, None] * covariates).T @ predictors[:, columns])
             model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
         else:
-            crosses = [statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)]
-            conditional_loading = statistics.covariate_gram_pseudo_inverse @ np.concatenate(crosses, axis=0).T
-            for piece, drawn in _draw_tiles(law, 0, ties.member_count, fit.working_bytes):
-                loaded += (conditional_loading[:, ties.group[piece]] * ties.sign[None, piece]) @ (drawn - mean[piece, model, None])
-            covariate_draws = alpha[:, model, None] - loaded
+            blocks = [statistics.ld.block(index) for index in range(statistics.ld.block_count)]
+            starts = [int(block.reduced_columns[0]) for block in blocks]
+            runs = _block_runs(ties, starts)
+            for block, begin, first, last in zip(blocks, starts, runs[:-1], runs[1:], strict=True):
+                for piece, drawn in _draw_tiles(law, first, last, fit.working_bytes):
+                    loaded += (block.covariate_cross[ties.group[piece] - begin] * ties.sign[piece, None]).T @ (drawn - mean[piece, model, None])
+            covariate_draws = alpha[:, model, None] - statistics.covariate_gram_pseudo_inverse @ loaded
         models.append(ScoringModel(
             store_rows=np.asarray(statistics.active_rows, dtype=np.int64),
             signed_means=np.asarray(statistics.means, dtype=np.float64),
