@@ -616,6 +616,7 @@ def test_a_run_reads_the_bases_its_mirror_names_and_those_each_base_names(tmp_pa
     opened = {remote.url: remote for remote in (_Mirror(tmp_path / name) for name in ("s", "a", "r"))}
     s, a, r = opened.values()
     store = _stores(tmp_path / "store-run", ("store",))
+    _write(store / "samples" / "samples.json", "{}")
     _complete(store / "samples", "samples")
     push(store, s)
     first = tmp_path / "first-run"
@@ -876,12 +877,14 @@ def test_a_push_from_a_disk_that_holds_a_finished_step_only_in_part_takes_nothin
 
 
 @pytest.mark.parametrize("finished_there", [True, False])
-def test_a_disk_that_holds_only_a_step_s_record_changes_nothing_on_the_mirror(tmp_path: Path, finished_there: bool) -> None:
+@pytest.mark.parametrize("left", [(COMPLETE_FILE,), (COMPLETE_FILE, KEY_FILE)])
+def test_a_disk_that_holds_only_a_step_s_record_changes_nothing_on_the_mirror(tmp_path: Path, left: tuple[str, ...], finished_there: bool) -> None:
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     push(run, DirectoryRemote(mirror))
-    record = (run / "store" / COMPLETE_FILE).read_text()
+    kept = {name: (run / "store" / name).read_text() for name in left}
     shutil.rmtree(run / "store")
-    _write(run / "store" / COMPLETE_FILE, record)
+    for name, content in kept.items():
+        _write(run / "store" / name, content)
     if not finished_there:
         (mirror / "store" / COMPLETE_FILE).unlink()
     held = _tree(mirror)
@@ -899,6 +902,7 @@ def test_a_finished_step_of_another_key_is_replaced_only_where_the_driver_set_it
     _write(other / "store" / KEY_FILE, "newstore")
     for finished in (False, True):
         if finished:
+            _write(other / "store" / "store" / "chunk" / "0", b"new")
             _complete(other / "store", "newstore")
         with pytest.raises(PushIncomplete, match="the mirror holds store under the key b, not this job's newstore"):
             push(other, remote)
@@ -925,6 +929,7 @@ def test_a_finished_step_s_key_on_the_mirror_is_its_record_s(tmp_path: Path) -> 
 
 def test_a_step_that_is_set_aside_in_the_mirror_is_whole_under_one_of_its_names_wherever_that_is_cut_off(tmp_path: Path) -> None:
     run = tmp_path / "run"
+    _write(run / "cohort" / "rows.npy", b"rows")
     _complete(run / "cohort", "old")
     (run / "cohort" / "empty").mkdir()
     push(run, DirectoryRemote(tmp_path / "whole"))
