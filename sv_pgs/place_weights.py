@@ -134,7 +134,9 @@ class _Place:
 @dataclass
 class _Reading:
     """One model's places, up to where the genotypes have been read. ``averages`` (samples x averages) are the moves of the average of all
-    solutions and of those without each order, which ``held`` (averages x solutions) names; ``whole`` are the weights they begin with."""
+    solutions and of those without each order, which ``held`` (averages x solutions) names; ``whole`` are the weights they begin with.
+    They begin from the solutions' own fitted values, which the laws give back only to their single precision. So the first average's ``move``
+    is summed from the places' moves by themselves, and is Xp times its ``step`` to double precision."""
 
     asked: Solutions
     array_module: Any
@@ -146,7 +148,7 @@ class _Reading:
         self.order = np.argsort(asked.ties.group, kind="stable")
         self.groups = asked.ties.group[self.order]
         self.place, self.step, self.variance = np.zeros(members, dtype=np.int64), np.zeros(members), np.zeros(members)
-        self.spread = np.zeros(asked.residual.shape[0])
+        self.move, self.spread = np.zeros((2, asked.residual.shape[0]))
         self.held = np.vstack([np.ones(asked.only.shape[0], dtype=np.bool_), ~asked.only.T])
         self.whole = self._weighed(np.tile(asked.bounds, (self.held.shape[0], 1)), asked.moves.T @ asked.moves / asked.noise)
         self.averages = asked.moves @ self.whole.T
@@ -216,6 +218,7 @@ class _Reading:
         weights = self._weighed(place.evidence - elsewhere.T @ place.moves / self.asked.noise, place.squares)
         moves = place.moves @ weights.T
         self.averages = elsewhere + moves
+        self.move += moves[:, 0]
         self.spread += np.maximum(place.moves**2 @ weights[0] - moves[:, 0] ** 2, 0.0)
         self.place[members] = len(self.weights)
         self.step[members], self.variance[members] = (weights[0] @ np.concatenate(parts, axis=1) for parts in (place.steps, place.variances))
@@ -223,10 +226,10 @@ class _Reading:
 
     def ended(self) -> PlaceWeights:
         self._close()
-        move, without = self.averages[:, 0], self.averages[:, 1:]
+        without = self.averages[:, 1:]
         orders = without.shape[1]
         error = float(np.sum((without - without.mean(axis=1, keepdims=True)) ** 2)) * (orders - 1) / orders if orders > 1 else np.nan
-        return PlaceWeights(np.stack(self.weights, axis=1), self.place, self.step, self.variance, move, self.spread, error)
+        return PlaceWeights(np.stack(self.weights, axis=1), self.place, self.step, self.variance, self.move, self.spread, error)
 
 
 def weigh_places(source: Any, wanted: list[Solutions]) -> BlockWork:
