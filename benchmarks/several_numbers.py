@@ -13,11 +13,17 @@ likely beforehand, so that the data on twenty annotations say together how much 
 numbers is found by Fisher scoring and averaged by importance sampling around its peak; a yes/no trait has its logistic likelihood by Laplace's
 method. ``at its mean`` and ``at its peak`` use one set of numbers in place of averaging the scores.
 
-The rule, fixed before the first run (seeds 1300 to 1459): a way of setting the width passes if with no annotation that matters the mean r2 of the
-four settings falls by at most .001 in all five kinds of trait. Of those that pass, the one with the largest mean gain over one and three that
-matter is used. If its mean set of numbers is within .001 of averaging in every row, a fit needs only that set.
+All records act, or 5 % or 1 % of them with effects as much stronger. The one variance that this model gives every record is then wrong: with a share
+s acting, the derivative by a number g varies more between data sets than the model believes, by 1 + r^2 (3 / s - 3) / 2, with r = u p / (1 + u p)
+for a prior variance u and a record's precision p. So with few strong effects an annotation that says nothing can look certain.
+
+The rule, fixed before the first run (seeds 1300 to 1427): a way of setting the width passes if with no annotation that matters the mean r2 of the
+six settings falls by at most .001 in all five kinds of trait, and that of the two settings with 1 % acting too. Of those that pass, the one with the
+largest mean gain over one and three that matter is used. If its mean set of numbers is within .001 of averaging in every row, a fit needs only
+that set. If none passes only because of the 1 % settings, the width has to come from a model that lets few records act.
 Expected: given widths of .8 and more miss badly (-.005 to -.03), .1 passes and gains next to nothing; the learned width passes narrowly or misses
-by less than .001 at h2 .02 and with 50 cases, and gains most: .02 to .05 at h2 .2, a few thousandths with weak data.
+by less than .001 at h2 .02 and with 50 cases, and gains most: .02 to .05 at h2 .2, a few thousandths with weak data. With 1 % acting at h2 .2 the
+useless numbers come out two to four times as large as where all act.
 """
 
 from __future__ import annotations
@@ -180,6 +186,8 @@ def fit(task: tuple) -> list[dict]:
     genotypes, scale = correctness.standardized(draw)
     kept, count = scale > 0.0, correctness.TRAINED
     raw, scored = genotypes[kept, :count], genotypes[kept, count:]
+    if not np.any(draw.effects[kept]):
+        return []  # with 1 % acting, one trait in 400 has no effect at all, and so nothing to predict
     training, freedom = correctness.beyond_covariates(draw, raw), count - draw.covariates.shape[1]
     true_score, log_variance = draw.effects[kept] * scale[kept] @ scored, 2.0 * np.log(scale[kept])
     model = Measured(training, correctness.beyond_covariates(draw, draw.trait[:count]), freedom) if cases is None else YesNo(raw, draw.covariates[:count], draw.trait[:count])
@@ -253,8 +261,10 @@ def table(paths: list[str]) -> None:
             changes = [np.array([float(row["r2"]) - float(base[setting][seed]["r2"]) for seed, row in rows.items()]) for setting, rows in settings.items()]
             means, errors = [change.mean() for change in changes], [change.std(ddof=1) / np.sqrt(change.size) for change in changes]
             every = [row for rows in settings.values() for row in rows.values()]
-            print(f"  {method:26s} {np.mean(means):+.4f} ({np.sqrt(np.sum(np.square(errors))) / len(errors):.4f}) | " + "  ".join(f"{m:+.4f} ({e:.4f})" for m, e in zip(means, errors, strict=True))
-                  + " | " + ", ".join(mean_of(every, name) for name in ("useful", "useless", "share_effective")) + f", {np.median([float(row['slope']) for row in every]):.2f}")
+            few = [k for k, (_ld, causal) in enumerate(settings) if float(causal) == 0.01]
+            print(f"  {method:26s} {np.mean(means):+.4f} ({np.sqrt(np.sum(np.square(errors))) / len(errors):.4f}), 1 % acting {np.mean([means[k] for k in few]):+.4f} ({np.sqrt(np.sum(np.square([errors[k] for k in few]))) / len(few):.4f}) | " + "  ".join(f"{m:+.4f} ({e:.4f})" for m, e in zip(means, errors, strict=True))
+                  + " | " + ", ".join(mean_of(every, name) for name in ("useful", "useless", "share_effective"))
+                  + f", useless with 1 % acting {mean_of([row for (_ld, causal), rows in settings.items() if float(causal) == 0.01 for row in rows.values()], 'useless')}" + f", {np.median([float(row['slope']) for row in every]):.2f}")
 
 
 if __name__ == "__main__":
@@ -262,7 +272,7 @@ if __name__ == "__main__":
         table(sys.argv[2:])
     else:
         out, first, last, workers = Path(sys.argv[2]), *map(int, sys.argv[3:6])
-        settings = list(itertools.product(("none", "strong"), (1.0, 0.05)))
+        settings = list(itertools.product(("none", "strong"), (1.0, 0.05, 0.01)))
         tasks = [(name, ld, causal, matter, seed) for seed in range(first, last) for name in TRAITS for ld, causal in settings for matter in MATTER]
         with open(out, "w", newline="") as handle, multiprocessing.Pool(workers) as pool:
             writer = csv.DictWriter(handle, FIELDS, delimiter="\t")
