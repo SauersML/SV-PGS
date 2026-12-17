@@ -39,9 +39,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import _launch_blas, launch, row_sums
-from sv_pgs.dual_solve import BlockWork
-from sv_pgs.memory_broker import HOST, current_broker, to_host
-from sv_pgs.shared_codes import SharedCodes
+from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.shared_crosses import WHOLE, covariances
 from sv_pgs.shared_rows import SharedRows, column_sums
 
@@ -146,7 +144,7 @@ class _Genotypes(NamedTuple):
 
 
 class _Tables:
-    """The genotypes of each of ``pieces``, made when a sweep first comes to it, and of those ``alone`` that a card sweeps only the tables. Their memory is one mandatory lease, taken whole before the first.
+    """The genotypes of each of ``pieces``, made when a sweep first comes to it. Their memory is one mandatory lease, taken whole before the first.
     People count in the tables by their ``shares`` (``correlations``), or all alike."""
 
     def __init__(self, pieces: Pieces, shares: np.ndarray | None = None) -> None:
@@ -156,7 +154,7 @@ class _Tables:
         count, broker = int(self._starts[-1]), current_broker()
         if broker is not None:
             broker.reserve(HOST, np.dtype(np.int16).itemsize * count, "the correlations within pieces of records").release_with(self)
-        self._entries, self.made, self.alone = np.empty(count, dtype=np.int16), dict[int, _Genotypes](), set[int]()
+        self._entries, self.made = np.empty(count, dtype=np.int16), dict[int, _Genotypes]()
 
     def of(self, piece: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
         """``piece``, whose members have the ``rows`` of ``codes``."""
@@ -165,16 +163,6 @@ class _Tables:
             part = SharedRows(codes.packed, codes.place[own], codes.means[own], codes.scales[own])
             self.made[piece] = _Genotypes(part, record, self._filled(piece, part, record))
         return self.made[piece]
-
-    def beside_card(self, piece: int, tile: Any, rows: np.ndarray, array_module: Any) -> None:
-        """The correlations of ``piece``, whose members have the ``rows`` of a ``tile`` on one of several cards: its codes come to the host for them and don't stay."""
-        if piece not in self.alone:
-            own, record = np.unique(rows, return_inverse=True)
-            chosen = array_module.asarray(own)
-            signed = np.ascontiguousarray(to_host(tile.codes_of(chosen)))
-            part = SharedRows(SharedCodes.of(signed), np.arange(own.shape[0]), to_host(tile.means[chosen]), to_host(tile.scales[chosen]))
-            self._filled(piece, part, record)
-            self.alone.add(piece)
 
     def _table(self, piece: int) -> np.ndarray:
         return self._entries[self._starts[piece] : self._starts[piece + 1]].reshape(self._widths[piece], self._widths[piece])
@@ -185,10 +173,6 @@ class _Tables:
         table[:] = made if np.array_equal(record, np.arange(part.place.size)) else made[np.ix_(record, record)]
         return table
 
-    def whole(self) -> tuple[np.ndarray, ...]:
-        """Every piece's table, once all are made."""
-        return tuple(self._table(piece) for piece in range(self._widths.shape[0]))
-
 
 def _tables(source: Any, pieces: Pieces) -> _Tables:
     """The tables of ``pieces``, one set for as long as ``source`` lives."""
@@ -196,28 +180,6 @@ def _tables(source: Any, pieces: Pieces) -> _Tables:
     if name not in kept:
         kept[name] = _Tables(pieces)
     return kept[name]
-
-
-def _made_tables(source: Any, wanted: list[tuple[Pieces, np.ndarray]]) -> BlockWork:
-    """``held_tables`` of each of ``wanted``, in one read of the genotypes."""
-    held, begins = [_tables(source, pieces) for pieces, _group in wanted], [np.cumsum([0, *pieces.of_block]) for pieces, _group in wanted]
-    block_of = {start: number for number, (start, _stop) in enumerate(source.block_bounds)}
-
-    def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
-        for tables, (pieces, group), begin in zip(held, wanted, begins):
-            for number in range(*begin[block_of[start] : block_of[start] + 2]):
-                rows = group[pieces.members[slice(*pieces.bounds[number : number + 2])]] - start
-                if tile.host_codes is None:
-                    tables.beside_card(number, tile, rows, source.array_module)
-                else:
-                    tables.of(number, tile.host_codes, rows)
-
-    return BlockWork(block=block, answers=lambda: [tables.whole() for tables in held])
-
-
-def held_tables(source: Any, pieces: Pieces, group: np.ndarray) -> tuple[np.ndarray, ...]:
-    """The correlations of each piece's members, on the columns ``group``, in ``_UNIT``: those that sweeps over ``pieces`` go by, made here where none has come yet."""
-    return source.together(_made_tables, (pieces, group))
 
 
 @compiled(nogil=True, fastmath={"contract"})
