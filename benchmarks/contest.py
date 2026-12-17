@@ -1,6 +1,6 @@
 """The contest: SV-PGS and other methods on the people and traits of ``benchmarks/prior_study``, over seeds.
 
-    python -m benchmarks.contest prepare --source <prior_study cohort/chr22> --training 10000 --out COHORT
+    python -m benchmarks.contest prepare --source <prior_study cohort> --training 10000 --out COHORT
     python -m benchmarks.contest fit --cohort COHORT --out RESULTS --methods gmrm megaprs --traits 'sparse_h0.05_s*' --workers 8
     python -m benchmarks.contest table --cohort COHORT --out RESULTS --traits '*_s[0-4]'
     python -m benchmarks.contest rows --cohort COHORT COHORT.no_svs --out RESULTS --traits '*_s[0-4]' > fits.tsv
