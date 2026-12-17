@@ -148,6 +148,30 @@ def test_as_many_have_their_turn_at_once_as_the_memory_has_room_for() -> None:
     assert max(most) == 3 and sorted(refused) == list(range(6))
 
 
+def test_who_is_refused_the_turn_it_stood_in_line_for_stands_there_no_longer() -> None:
+    """The second fit waits while the first has its turn, and once it is alone there is still no such room. Its next request is one that the others wait for."""
+    began, stood, left = threading.Event(), [], []
+
+    def fit(job: int, seat) -> None:
+        line = seat.meeting._in_line
+        if job == 0:
+            with seat.turn(300):
+                began.set()
+                until = time.monotonic() + 60.0
+                while not line and time.monotonic() < until:
+                    time.sleep(0.001)
+                stood.append(len(line))
+            return
+        assert began.wait(60.0)
+        with pytest.raises(MemoryError), seat.turn(1_001):
+            raise AssertionError("there is no such room")
+        left.append(len(line))
+
+    with memory_scope(cpu_budget(1_000)):
+        side_by_side(_Counted(), range(2), 2, fit)
+    assert stood == [1] and left == [0]
+
+
 def test_as_many_have_their_turn_on_the_card_as_were_counted_and_share_their_reads() -> None:
     """Four fits and two turns. Who stands in line for one asks for nothing, so no read waits for it."""
     source, inside, most, began = _Counted(), set(), [], time.monotonic()

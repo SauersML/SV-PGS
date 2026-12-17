@@ -71,8 +71,10 @@ class _Meeting:
         room = self._begun(nbytes, on_card, waits=False)
         if room is None:
             self._stands(seat, True)
-            room = self._begun(nbytes, on_card, waits=True)
-            self._stands(seat, False)
+            try:
+                room = self._begun(nbytes, on_card, waits=True)
+            finally:
+                self._stands(seat, False)
         try:
             with room:
                 yield
