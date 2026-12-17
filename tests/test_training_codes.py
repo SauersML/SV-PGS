@@ -234,8 +234,8 @@ def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path:
 
 def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A fit with the codes kept is bit for bit the fit on a machine without room for them, every number of its saved
-    model. And with them kept, nothing after Stage 0 reads the store in the group's fit, where without them the
-    block source does."""
+    model. And with them kept, nothing after Stage 0 reads the store in the group's fit, where without them
+    the block source reads it."""
     from sv_pgs import dosage_store, fit_model, stage2_wiring
     from sv_pgs.artifact import save_model
 

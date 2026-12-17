@@ -1,7 +1,7 @@
 """One step of SV-PGS on a simulated cohort (``benchmarks/simulate.py``), by the package that is first on the path.
 
     python run_commit.py store COHORT WORK                 write the dosage store
-    python run_commit.py fit   COHORT WORK TRAIT [ROUTE]   sv-pgs fit; a quantitative one over the samples or the band
+    python run_commit.py fit   COHORT WORK TRAIT [ROUTE]   sv-pgs fit; older commits also had the route "band"
     python run_commit.py whole COHORT WORK PEOPLE CAP ORDERS TRAIT...   sv-pgs fit of the first PEOPLE training people alone
     python run_commit.py score COHORT WORK TRAIT           sv-pgs score on the test people
 
@@ -51,20 +51,11 @@ def store(cohort: Path, work: Path) -> None:
     write_dosage_store(work / "store", people, table, (np.asarray(codes[block]) for block in blocks), codec="zstd")
 
 
-PASS_COSTS = {"samples": (0.0, float("inf")), "band": (float("inf"), 0.0)}
-"""An older commit's fit takes the route whose pass costs less: these costs, over the samples and over the band, settle it. Later ones have
-only the samples, and cut their blocks at a fixed width."""
-
-
 def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
-    from sv_pgs import stage2_wiring
     from sv_pgs.cli import main
 
-    if route != "free" and hasattr(stage2_wiring, "pass_costs"):
-        costs = PASS_COSTS[route]
-        inspect.signature(stage2_wiring.pass_costs).bind(None, None, None)  # an error where the engine asks otherwise
-        stage2_wiring.pass_costs = lambda band, source, array_module: costs
-
+    if route == "band":
+        raise ValueError("every fit of this commit goes over the samples")
     people, traits = np.load(cohort / "people.npz"), np.load(cohort / "traits.npz")
     count, covariates = people["training"].size, people["covariates"]
     np.savez(
@@ -77,15 +68,14 @@ def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
 
 
 def whole(cohort: Path, work: Path, count: str, cap: str, orders: str, *names: str) -> None:
-    """``benchmarks/speed.py``: the traits ``names`` in one fit. An older commit takes quantitative ones over the band, with LD blocks at
-    most ``cap`` records wide where memory and disk allow wider. The search for other solutions tries ``orders`` orders; "all" leaves it as it is."""
+    """``benchmarks/speed.py``: the traits ``names`` in one fit. ``cap`` is for older commits, whose LD blocks are as wide as memory and
+    disk allow: at most so many records. The search for other solutions tries ``orders`` orders; "all" leaves it as it is."""
     from sv_pgs import fit_model, stage2_wiring
     from sv_pgs.cli import main
 
-    if hasattr(stage2_wiring, "pass_costs"):
+    if hasattr(stage2_wiring, "_block_cap"):  # an older commit
         widest = stage2_wiring._block_cap
         stage2_wiring._block_cap = lambda *given: min(int(cap), widest(*given))
-        stage2_wiring.pass_costs = lambda *given: PASS_COSTS["band"]
     if orders != "all":
         models = fit_model.fit_models
         fit_model.fit_models = lambda *given, **named: models(*given, **(named | {"mode_orders": int(orders)}))

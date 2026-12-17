@@ -784,6 +784,7 @@ def _fit_group(
     elif count == 1:
         alone(0, ())
     else:
+        # Quantitative models are fitted together, where their fit has a start.
         try:
             fitted(everyone, ())
         except _NO_FIT as error:
@@ -927,7 +928,7 @@ def fit_models(
                         log_reliability,
                         budget,
                         group_dir,
-                        # The same for every group: a model's fit depends on its own data, not on who is fitted beside it.
+                        # The same for every group: no model's random numbers depend on who is fitted beside it.
                         seed,
                         draw_count,
                         group,

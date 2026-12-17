@@ -164,7 +164,7 @@ def best_gaussian(moments, prior, starts, oracle, working_bytes, tolerance, _cou
     """Each model's one Gaussian variance at the ELBO's maximum over the lattice, by golden sections, all models at once.
     The search begins below ``moments``, the log variances of the engine's moment estimates, and goes above only where the
     ELBO still rises: at a variance far too large one mean-field solve takes hundreds of sweeps.
-    A start that is a density already (the band fit's, continued on the samples) is kept."""
+    A start that is a density already is kept."""
     if any(np.any(start.coefficients) for start in starts):
         return given_prior(prior, starts, oracle, working_bytes, tolerance, _courses)
     nodes = np.asarray(prior.log_variance_grid)
@@ -547,7 +547,7 @@ class Stage:
 def learning_watched() -> Iterator[list[Stage]]:
     """Every stage, as it ends. The outer loop holds the weights at infinity, where every annotation starts, until x is at
     its maximum, and it certifies a fit whose first plan has nothing left to gain: an annotation can stay out unseen.
-    Traits whose joint fit has no start are fitted again one by one: only the last fit's stages are kept."""
+    Where a fit begins again from the prior, only the last one's stages are kept."""
     stages: list[Stage] = []
     tried: dict[int, set[str]] = {}
     learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_empirical_bayes

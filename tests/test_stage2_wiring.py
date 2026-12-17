@@ -94,8 +94,7 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
     # A plan that does not certify from a state whose x is not polished takes its joint trial only where the model
     # predicts more than the state's error; otherwise x polishes first (``fit_hyperparameters``' plan). Here the
     # second plan predicted 0.007 nats against the state's error 0.011: its trial was refused, and the inner step that followed
-    # was that trial's own move in x. Both choices count:
-    # from the learned single variance a fit can certify by polishing alone.
+    # was that trial's own move in x. Both choices count: from the learned single variance a fit can certify by polishing alone.
     planned: dict[str, tuple[float, float]] = {}
     start = None
     trials = polished_first = 0
@@ -585,22 +584,20 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
 
 
 def test_a_group_with_no_joint_start_is_fitted_model_by_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """A group whose joint fit has no certified start is fitted model by model on the same Stage 0, each once, and
-    its refusals say why. A stub refuses the joint start."""
+    """A group whose joint fit has no certified start is fitted model by model on the same Stage 0, each once, and its refusals say
+    why. A stub refuses the joint start."""
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
     engine = stage2_wiring.fit_empirical_bayes
     calls: list[int] = []
     shared: list[object] = []
 
     def refusing(**arguments):
-        if "starts" in arguments:  # continued on a lattice moved for it
-            assert arguments["directions"] is shared[0]
-            return engine(**arguments)
         shared.append(arguments["directions"])
         assert arguments["directions"] is shared[0]  # the cohort's, one for every fit
-        calls.append(arguments["gaussian"].model_count)
-        if calls[-1] > 1:
-            raise FloatingPointError("a starting point has no certified fixed point (stub)")
+        if "starts" not in arguments:  # not continued on a lattice moved for it
+            calls.append(arguments["gaussian"].model_count)
+            if calls[-1] > 1:
+                raise FloatingPointError("a starting point has no certified fixed point (stub)")
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
