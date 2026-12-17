@@ -1,8 +1,8 @@
 """The public entry point: a dosage store and a cohort in, a fitted model out.
 
 A model is one trait on one training set (a fold's training rows, or all of a trait's observed rows): one column of
-``targets`` and ``training``. A request may hold several. Each learns its own prior; those with the same training rows,
-covariates and likelihood are fitted as one group (``stage2_wiring.fit_models``).
+``targets`` and ``training``. A request may hold several. Each learns its own prior; those with the same
+likelihood are fitted as one group, which reads the genotypes once for all of them (``stage2_wiring.model_groups``).
 
 ``FitRequest`` is a fit's whole input and checks itself, ``fit`` takes nothing else, and ``write_model`` is ``sv-pgs fit``."""
 
@@ -38,7 +38,7 @@ from sv_pgs.phase_timer import GB
 from sv_pgs.related_traits import with_relatives
 from sv_pgs.progress import log
 from sv_pgs import stage2_wiring
-from sv_pgs.stage2_wiring import fit_models, model_groups, request_size, store_log_reliability
+from sv_pgs.stage2_wiring import fit_models, held_out, model_groups, request_size, store_log_reliability
 from sv_pgs.units import remove_tree
 from sv_pgs.warm_seeds import Seed
 
@@ -245,10 +245,10 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
 
 def _memory(request: FitRequest) -> tuple[FitSize | None, int, int]:
     """What decides the memory of ``request``'s fits, the orders of each one's mode search, and the most whose solutions one of them has to have room for."""
-    groups = model_groups(request.covariate_columns, request.targets, request.training, request.trait_types)
+    groups = model_groups(request.targets, request.training, request.trait_types)
     adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
-    size = request_size(request.store, request.store_columns, adjusted, request.training, groups, reliability, request.budget)
+    size = request_size(request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, reliability, request.budget)
     orders = MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)
     return size, orders, stage2_wiring.kept_orders(orders, TraitType.BINARY in request.trait_types)
 

@@ -1,0 +1,53 @@
+"""The covariates of models that are fitted side by side (``sv_pgs.shared_covariates``)."""
+from __future__ import annotations
+
+import numpy as np
+
+from sv_pgs.shared_covariates import Adjusted, shared_covariates
+
+
+def _three_traits() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per trait a constant, the age and a column of its own, all 0 where the trait has no target. The third has the second's people."""
+    generator = np.random.default_rng(1)
+    training = generator.random((60, 3)) < 0.8
+    training[:, 2] = training[:, 1]
+    age, dates = 50.0 + 1e-3 * generator.standard_normal(60), generator.standard_normal((60, 3))
+    covariates = np.column_stack([np.where(training[:, [trait]], np.column_stack([np.ones(60), age, dates[:, trait]]), 0.0) for trait in range(3)])
+    return covariates, np.kron(np.eye(3, dtype=bool), np.ones(3, dtype=bool)), training
+
+
+def test_each_model_has_a_basis_of_its_own_covariates_over_its_own_people() -> None:
+    covariates, chosen, training = _three_traits()
+    found = shared_covariates(covariates, chosen, training)
+    assert all(own.values is found[0][0].values for own, _coefficients in found)
+    for (own, coefficients), row, counts in zip(found, chosen, training.T):
+        np.testing.assert_allclose(own.own[counts], covariates[counts][:, row] @ coefficients, atol=1e-7)
+        np.testing.assert_allclose(own.own[counts].T @ own.own[counts], np.count_nonzero(counts) * np.eye(3), atol=1e-9)
+        assert not own.own[~counts].any()
+
+
+def test_a_model_s_covariates_have_the_same_bits_alone_and_models_that_agree_have_the_same_columns() -> None:
+    covariates, chosen, training = _three_traits()
+    found = shared_covariates(covariates, chosen, training)
+    for model, (own, coefficients) in enumerate(found):
+        (alone, its_coefficients), = shared_covariates(covariates, chosen[[model]], training[:, [model]])
+        np.testing.assert_array_equal(own.own, alone.own)
+        np.testing.assert_array_equal(coefficients, its_coefficients)
+    twice = shared_covariates(covariates, chosen[[0, 0]], training[:, [0, 0]])
+    assert twice[0][0].values.shape == (60, 3) and np.array_equal(twice[0][0].columns, twice[1][0].columns)
+
+
+def test_a_model_without_people_leaves_the_others_theirs() -> None:
+    covariates, chosen, training = _three_traits()
+    expected = shared_covariates(covariates, chosen[[1]], training[:, [1]])[0][0].own
+    training[:, 0] = False
+    (nobody, _coefficients), (other, _its_coefficients) = shared_covariates(covariates, chosen[:2], training[:, :2])
+    assert not nobody.own[training[:, 0]].size
+    np.testing.assert_array_equal(other.own, expected)
+
+
+def test_a_model_that_shares_with_nobody_has_its_covariates_as_they_are() -> None:
+    covariates = np.random.default_rng(2).standard_normal((20, 4))
+    alone = Adjusted.alone(covariates)
+    np.testing.assert_array_equal(alone.own, covariates)
+    np.testing.assert_array_equal(alone.columns, np.arange(4))

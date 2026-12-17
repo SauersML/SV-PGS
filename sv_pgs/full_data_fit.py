@@ -65,7 +65,7 @@ from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyp
 from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, MomentStart, ScaleMixturePrior, _log_sum_exp, _penalty_value,
     class_log_density, derived_lattice, embed_hyperparameters, initial_hyperparameters, log_scale, moment_start,
-    scale_mixture_prior, without_annotations,
+    on_records, records_of, scale_mixture_prior, without_annotations,
 )
 from sv_pgs.tilted_laws import Cavity, device_scope, noise_gain, tilted_moments
 
@@ -656,7 +656,8 @@ def _begun_in_pieces(source: Any, asked: list[tuple["_FullDataMeanField", dict[i
     goes_on = all(swept is not None and swept.sweeps is held[0].sweeps and swept.goes_on(requests) for swept, (_oracle, requests) in zip(held, asked))
     if not goes_on or held[0].sweeps.model_count != ends[-1]:
         parts = [oracle._part(requests) for oracle, requests in asked]
-        sweeps = PieceSweeps(source, oracles[0].ties.group, oracles[0].sign, oracles[0].class_index, oracles[0].gaussian.covariates, parts)
+        # The covariates of every fit on these genotypes, of which each part names its own.
+        sweeps = PieceSweeps(source, oracles[0].ties.group, oracles[0].sign, oracles[0].gaussian.adjusted.values, parts)
         held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
     # As in ``_begun_together``: a sweep that fails leaves the oracles as they were.
     for oracle in oracles:
@@ -1240,9 +1241,9 @@ class _FullDataMeanField:
         place = slice(models[0], models[-1] + 1) if len(models) == models[-1] + 1 - models[0] else models
         return entering(
             self.pieces, masks=self.root[:, models].T, residuals=np.stack([self.residual[model] for model in models]),
-            factors=[self.regressions[model][1] for model in models], log_density=densities, grid=np.broadcast_to(self.prior.log_variance_grid, densities.shape),
-            log_scale=np.column_stack([log_scale(self.prior, own) for own in coefficients]), squares=self.member_squares[:, place], mean=self.mean[:, place],
-            shift=self.shift[:, place],
+            columns=self.gaussian.adjusted.columns, factors=[self.regressions[model][1] for model in models], classes=self.class_index, log_density=densities,
+            grid=np.broadcast_to(self.prior.log_variance_grid, densities.shape), log_scale=np.column_stack([log_scale(self.prior, own) for own in coefficients]),
+            squares=self.member_squares[:, place], mean=self.mean[:, place], shift=self.shift[:, place],
         )
 
     def card_codes(self, source: Any) -> Any:
@@ -1965,13 +1966,17 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
 def learned_shift(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, column: F64Array, spread: float, start_noise: float,
     highest: float, draw_count: int, working_bytes: int, seed: int, sites: BernoulliSites | None,
+    group: tuple[GenotypeSufficientStatistics, Callable[[ScaleMixturePrior], ScaleMixturePrior]] | None = None,
 ) -> float:
     """One trait's coefficient of an effect's log prior variance on ``column``, over what ``offsets`` say of it: the most probable one with one
     variance for every effect and the coefficient's own prior N(0, ``spread``^2) (``prior_search.fit_shift``).
 
     The full search can give effects another variance by ``column`` only by releasing a penalty weight, a step it often has no certified evidence
     for, and in strong LD the densities learned first then hold effects of the wrong records. A number of the start needs no weight released: the
-    empirical Bayes starts from it, and what the annotations and classes learn is over it. With one variance for every effect the classes are one."""
+    empirical Bayes starts from it, and what the annotations and classes learn is over it. With one variance for every effect the classes are one.
+
+    ``statistics``, ``offsets`` and ``column`` are of the trait's own people and records. ``group``: the statistics of the group whose reads it shares, and
+    what carries a prior over to that group's records and scale; without it the trait's are the group's."""
     tolerance = 0.5 / draw_count
     offsets = offsets - offsets.max()
     with gaussian.source.apart():
@@ -1983,6 +1988,8 @@ def learned_shift(
     moment, = moment_starts(statistics, prior, gaussian.training_counts)
     if sites is not None:
         moment = moments_on_log_odds(moment, sites)
+    if group is not None:
+        statistics, prior = group[0], group[1](prior)
     oracle = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moment.noise]), sites=[sites])
     oracle.pass_allowance = np.array([EB_PASSES])
     timed = TimedOracle(oracle)
@@ -2011,6 +2018,7 @@ def fit_empirical_bayes(
     mode_orders: int | None = None,
     orders_beside: int = 1,
     courses: Sequence[Course] = (),
+    own: tuple[GenotypeSufficientStatistics, ScaleMixturePrior] | None = None,
 ) -> EmpiricalBayesFit:
     """The prior of each model of ``gaussian``, learned from ``prior`` on (see the module docstring). ``seed`` draws the
     orders of the mode search.
@@ -2021,6 +2029,8 @@ def fit_empirical_bayes(
       hyperparameters carried to this prior, in place of the nested search.
     - ``mixture_start``, ``mode_orders``, ``orders_beside``: where the mode search starts, how many orders it tries and how many of them at a time
       (``_mode_mixture``).
+    - ``own``: the statistics of the models' own people and covariates and the prior over their records, where ``statistics`` and ``prior`` are over the
+      records of a group they share their reads with. The moments (``moment_starts``) come from these.
 
     Every search ends at the best place it knows (``restore_best``), and what follows starts there. The certificate describes the returned
     state: where that isn't the one the outer loop ended at, the loop's terms are withheld (NaN) and its outer criterion is unmet. A fit from the prior whose outer
@@ -2031,9 +2041,10 @@ def fit_empirical_bayes(
     device = gaussian.array_module
     # EB starts where each trait's genetic variance fits inside its phenotypic variance: the first mean
     # solve's iterations grow with the prior signal per sample, which a start at the lattice centre puts far past it.
-    if statistics.score.shape[1] != gaussian.model_count:
+    own_statistics, own_prior = (statistics, prior) if own is None else own
+    if own_statistics.score.shape[1] != gaussian.model_count:
         raise ValueError("Stage 0's targets must be the models, in order")
-    moments = moment_starts(statistics, prior, gaussian.training_counts)
+    moments = moment_starts(own_statistics, own_prior, gaussian.training_counts)
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
     binary = np.array([entry is not None for entry in model_sites])
     moments = [moment if entry is None else moments_on_log_odds(moment, entry) for moment, entry in zip(moments, model_sites)]
@@ -2197,7 +2208,7 @@ def fit_empirical_bayes(
                 without = [f"model {model}: the average over its priors is without one variance for every effect: {error}" for model in averaged]
             else:
                 peaks.append(_Peak("one variance", places, [_Held(_Component.of(place, fixed_points, model), 1) for model in range(gaussian.model_count)], place.sites))
-            mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks)
+            mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks, own_prior)
             timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
         return _searched_fit(
             gaussian, fixed_points, fits, hyperparameters, courses, unresolved, (*refusals, *without, *mixture.refusals),
@@ -2622,12 +2633,12 @@ def _average(main: "_FullDataMeanField", model: int, fitted: F64Array, priors: S
 
 def _over_variances(
     main: "_FullDataMeanField", statistics: GenotypeSufficientStatistics, seed: int, model: int, given: MixtureHyperparameters, held: _Held,
-    sites: Sequence[BernoulliSites | None],
+    sites: Sequence[BernoulliSites | None], own_prior: ScaleMixturePrior | None = None,
 ) -> tuple[list[_Prior], list[str]]:
     """One prior averaged over a factor on all its variances: the priors it becomes, each ``share`` its log mass, and what had no fixed point.
 
     ``held`` are its solutions at the fitted variance. ``variance_walk`` chooses the factors and weighs them by the evidence of the highest mode and by
-    ``heritability_prior`` at the heritability the prior expects there. At each that holds more than 1 / (2K) of the average every solution is solved
+    ``heritability_prior`` at the heritability the prior expects there, of the model's own records where ``main``'s are a group's (``own_prior``). At each that holds more than 1 / (2K) of the average every solution is solved
     again from where it stands at the fitted variance. All of these solves together have the sweeps of a fit's empirical
     Bayes (``EB_PASSES``): once they are used no other variance is tried, and the average is over those solved."""
     prior, tolerance, left = main.prior, 0.5 / main.draw_count, EB_PASSES
@@ -2635,7 +2646,9 @@ def _over_variances(
     step = VALUE_SPACINGS * float(lattice[1] - lattice[0])
     refused: list[str] = []
     ranked = sorted(held.components, key=lambda point: -point.elbo)
-    penalty, expected = -main._less_penalty(0.0, given.log_smoothing, given.coefficients), expected_heritability(prior, given.coefficients)
+    penalty = -main._less_penalty(0.0, given.log_smoothing, given.coefficients)
+    own = prior if own_prior is None else on_records(prior, records_of(own_prior), own_prior.log_variance_offset)
+    expected = expected_heritability(own, given.coefficients)
 
     def odds(at: float) -> float:
         return expected(at - float(np.log(LOGISTIC_VARIANCE)))
@@ -2712,6 +2725,7 @@ class _Peak(NamedTuple):
 
 def _average_priors(
     main: "_FullDataMeanField", statistics: GenotypeSufficientStatistics, seed: int, mixture: _Mixture, models: Sequence[int], peaks: Sequence[_Peak],
+    own_prior: ScaleMixturePrior | None = None,
 ) -> _Mixture:
     """``mixture`` with each of ``models`` averaged over the ``peaks`` of its evidence and, at each, over a factor on all its variances.
 
@@ -2731,7 +2745,7 @@ def _average_priors(
             best = max(point.elbo for point in peak.held[model].components)
             if parts and best - np.logaddexp.reduce([part.share for part in parts]) <= np.log(tolerance):
                 continue
-            averaged, refused = _over_variances(main, statistics, seed, model, peak.given[model], peak.held[model], peak.sites)
+            averaged, refused = _over_variances(main, statistics, seed, model, peak.given[model], peak.held[model], peak.sites, own_prior)
             unresolved[model] += len(refused)
             refusals.extend(refused)
             parts += averaged
@@ -2766,21 +2780,23 @@ def _average_priors(
     return _mixed(averages, unresolved, refusals)
 
 
-def _law_priors(prior: ScaleMixturePrior, fitted: F64Array, given: AveragedPriors | None) -> dict[str, Any]:
-    """A draw law's ``log_scale``, ``log_density``, ``prior`` and ``shares`` (``draw_laws.ProductMixtureDraws``): the ``fitted`` prior's, or those of the ``given``."""
+def _law_priors(prior: ScaleMixturePrior, fitted: F64Array, given: AveragedPriors | None, records: I64Array | slice = slice(None)) -> dict[str, Any]:
+    """A draw law's ``log_scale``, ``log_density``, ``prior`` and ``shares`` (``draw_laws.ProductMixtureDraws``) at ``records``: the ``fitted``
+    prior's, or those of the ``given``."""
     if given is None:
-        return {"log_scale": log_scale(prior, fitted), "log_density": class_log_density(prior, fitted)}
+        return {"log_scale": log_scale(prior, fitted)[records], "log_density": class_log_density(prior, fitted)}
     return {
-        "log_scale": np.stack([log_scale(prior, coefficients) + factor for coefficients, factor in given.laws]),
+        "log_scale": np.stack([log_scale(prior, coefficients)[records] + factor for coefficients, factor in given.laws]),
         "log_density": np.stack([class_log_density(prior, coefficients) for coefficients, _factor in given.laws]),
         "prior": given.owner, "shares": given.shares,
     }
 
 
 def scoring_models(
-    fit: FullDataFit, prior: ScaleMixturePrior, statistics: GenotypeSufficientStatistics, trait_types: Sequence[TraitType], draw_count: int, seed: int
+    fit: FullDataFit, prior: ScaleMixturePrior, statistics: GenotypeSufficientStatistics, trait_types: Sequence[TraitType], draw_count: int, seed: int,
+    records: I64Array | None = None,
 ) -> list[ScoringModel]:
-    """One ``fast_scoring.ScoringModel`` per model over every active store row: each tie member's own posterior mean
+    """One ``fast_scoring.ScoringModel`` per model over every active store row, or those at ``records`` among them, the ones that say something about it: each tie member's own posterior mean
     and the law of its K posterior draws, and the covariate coefficients. Tied members are equal on the training samples
     only, so each keeps its effect.
 
@@ -2790,8 +2806,10 @@ def scoring_models(
     conditional means per draw take one read of the store: a quantitative model's alpha - (C'WC)^+ C'W X (b_k - m), W its training mask and m its means; a
     binary model's anchor - (C'WC)^+ C'W X b_k in the metric W of its ``BinaryComponent``."""
     ties = statistics.ties
-    mean, alpha = fit.member_mean, fit.covariate_coefficients
-    class_index = np.asarray(prior.class_index, dtype=np.int64)
+    records = np.arange(ties.member_count) if records is None else records
+    ties = replace(ties, group=ties.group[records], sign=ties.sign[records])
+    mean, alpha = np.asarray(fit.member_mean)[records], fit.covariate_coefficients
+    class_index = np.asarray(prior.class_index, dtype=np.int64)[records]
     models = []
     covariates = np.asarray(to_host(fit.gaussian.covariates), dtype=np.float64)
     for model, trait_type in enumerate(trait_types):
@@ -2799,9 +2817,9 @@ def scoring_models(
         shift_value = 0.0
         shift, omega = fit.member_components[model]
         law = ProductMixtureDraws(
-            class_index=class_index, **_law_priors(prior, fit.hyperparameters[model].coefficients, fit.component_priors[model]),
-            log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64), shift=shift, omega=omega, weights=fit.component_weights[model],
-            place=fit.member_places[model], key=seed_key(seed), draw_count=draw_count,
+            class_index=class_index, **_law_priors(prior, fit.hyperparameters[model].coefficients, fit.component_priors[model], records),
+            log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64), shift=shift[:, records], omega=omega[:, records],
+            weights=fit.component_weights[model], place=fit.member_places[model][..., records], key=seed_key(seed), draw_count=draw_count,
         )
         binary = fit.binary_components[model]
         if binary is not None:
@@ -2817,9 +2835,9 @@ def scoring_models(
             fit.gaussian.count.note(weighted.shape[1], "draws")
             covariate_draws, covariate_spread = model_alpha[:, None] - factor @ (factor.T @ moved), np.sqrt(fit.noise_variance[model]) * factor
         models.append(ScoringModel(
-            store_rows=np.asarray(statistics.active_rows, dtype=np.int64),
-            signed_means=np.asarray(statistics.means, dtype=np.float64),
-            signed_scales=np.asarray(statistics.scales, dtype=np.float64),
+            store_rows=np.asarray(statistics.active_rows, dtype=np.int64)[records],
+            signed_means=np.asarray(statistics.means, dtype=np.float64)[records],
+            signed_scales=np.asarray(statistics.scales, dtype=np.float64)[records],
             coefficients=mean[:, model].copy(),
             posterior_draws=law,
             alpha=model_alpha,

@@ -284,6 +284,11 @@ class PriorRecords(NamedTuple):
     design: F64Array
 
 
+def records_of(prior: ScaleMixturePrior) -> PriorRecords:
+    """The records that ``prior``, which has no offset groups, is over."""
+    return PriorRecords(prior.class_index, prior.class_rows, prior.scale_design)
+
+
 def prior_records(class_index: I64Array, annotation_design: F64Array) -> PriorRecords:
     """Validated and centred; every class in 0..C-1 must have a member."""
     classes = np.asarray(class_index, dtype=np.int64)
@@ -588,6 +593,25 @@ def without_annotations(prior: ScaleMixturePrior) -> ScaleMixturePrior:
         log_variance_offset=prior.log_variance_offset, annotation_groups=(), nodes=prior.log_variance_grid,
         floor=prior.kernel_floor, top=prior.kernel_top, offset_groups=prior.offset_groups,
     )
+
+
+def over_more_records(records: PriorRecords, places: I64Array, kinds: I64Array) -> PriorRecords:
+    """A trait's ``records`` among those of a group of traits, at ``places`` of the group's, whose class labels are ``kinds``. The data say nothing about the
+    trait's effect of another record: its normalizer is 0 and its posterior the prior, whatever that is, so it has no part in what is learned. It has no
+    annotation, and the class its label has here, or the first where none of the trait's own records has that label."""
+    if places.shape[0] == kinds.shape[0]:
+        return records
+    class_of = np.zeros(int(kinds.max()) + 1, dtype=np.int64)
+    class_of[kinds[places]] = records.class_index
+    class_index, design = class_of[kinds], np.zeros((kinds.shape[0], records.design.shape[1]))
+    design[places] = records.design
+    ends = np.cumsum(np.bincount(class_index, minlength=len(records.class_rows)))[:-1]
+    return PriorRecords(class_index, tuple(np.split(np.argsort(class_index, kind="stable"), ends)), design)
+
+
+def on_records(prior: ScaleMixturePrior, records: PriorRecords, log_variance_offset: F64Array) -> ScaleMixturePrior:
+    """``prior``, whatever its lattice, over other ``records`` of the same classes and annotations."""
+    return replace(prior, class_index=records.class_index, class_rows=records.class_rows, scale_design=records.design, log_variance_offset=log_variance_offset)
 
 
 def embed_hyperparameters(base: ScaleMixturePrior, prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> MixtureHyperparameters:

@@ -23,12 +23,12 @@ def test_more_of_anything_never_takes_less(on_card: bool) -> None:
     least = peak_bytes(SIZE, 16, on_card=on_card)
     larger = [
         SIZE._replace(people=40_000), SIZE._replace(genotypes=6 * 10**9), SIZE._replace(table=2 * 10**9), SIZE._replace(annotations=30),
-        SIZE._replace(chromosomes=(300_000, 200_000, 100_000)), SIZE._replace(threads=32),
+        SIZE._replace(chromosomes=(300_000, 200_000, 100_000)), SIZE._replace(threads=32), SIZE._replace(traits=100),
         # The processors keep no regressions on the covariates, and a card has the curvature's solve.
         *([SIZE._replace(covariates=20)] if on_card else [SIZE._replace(columns=2 * SIZE.columns), SIZE._replace(products=2 * SIZE.products)]),
     ]
     assert all(peak_bytes(size, 16, on_card=on_card) > least for size in larger)
-    assert peak_bytes(SIZE, 16, 2, on_card=on_card) > least and peak_bytes(SIZE, 64, 1, 64, on_card) > peak_bytes(SIZE, 64, on_card=on_card)
+    assert peak_bytes(SIZE._replace(sets=5), 16, 2, on_card=on_card) > peak_bytes(SIZE, 16, 2, on_card=on_card) > least and peak_bytes(SIZE, 64, 1, 64, on_card) > peak_bytes(SIZE, 64, on_card=on_card)
 
 
 def test_the_places_are_as_many_as_fit() -> None:
