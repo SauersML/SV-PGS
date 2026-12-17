@@ -7,10 +7,10 @@ one. Does a card make a whole fit fast enough to pay for itself?
 
 **Answer.** Not known yet.
 
-**Compared.** The same fit on two machines that cost the same per hour, one with a V100 and one with processors only, at the same commit. The data are the
-cohort `100k` with 100,000 people and 100,000 records. **32 yes/no traits are fitted together.** They have the cohort's genetic value and noise of their own; 50, 20, 10 and 2% of the people are cases, in turn. Each fit includes the full search
-for other solutions. The V100's fit has 6 cores beside the card, since a rented V100 or A100 comes with at most 12 virtual processors, two to a core. The
-other fit has 36 cores.
+**Compared.** The same fit on two machines that cost the same per hour, one with a V100 and one with processors only, at the same commit. The data are
+the cohort `100k` with 100,000 people and 100,000 records. **Four yes/no traits are fitted together.** They have the cohort's genetic value and noise
+of their own; 50, 20, 10 and 2% of the people are cases. Each fit includes the full search for other solutions. The V100's fit has 6 cores beside the
+card, since a rented V100 or A100 comes with at most 12 virtual processors, two to a core. The other fit has 36 cores.
 
 ## How it is judged
 
@@ -27,8 +27,8 @@ If a fit doesn't end in its time, the same rounds are compared, and the page say
 
 - The two sides end with r2 that differ by more than the 1e-5 that the tests ask of a card.
 - Slow workers held it up. Every sweep is timed, and the run is made again in either of two cases:
-  - Its median sweep of all traits together on 36 cores takes longer than the 10.4 s it took 15 threads elsewhere. This limit is scaled up to the
-    100,000 records from sweeps of 4,096 on an EPYC 9534 (414 to 425 ms).
+  - Its median sweep of all traits together on 36 cores takes longer than the 1.6 s it took 15 threads elsewhere. This limit is scaled up to the
+    100,000 records from sweeps of 4,096 on an EPYC 9534 (64 to 66 ms).
   - The sweeps that take more than twice the fastest tenth of their kind cost, beyond that tenth, more than 5% of the whole fit. The first sweep of each
     kind is left out, since it also compiles.
 
@@ -42,8 +42,11 @@ people. By then one fit on processors alone had ended (one quantitative trait, 3
 win: 1.5 times with a V100 or an A100 at equal cost. Now it stays and is to become fast: many diseases for 100,000 people are mostly matrix products,
 which suit a card, and what a fit still computes beside the card can be moved. The numbers here show how far that has come and which machine to rent.*
 
-*At 19:45, still before a fit on a card had ended, a second pair of fits with four traits was dropped. It was only there in case the 32 couldn't be measured.
-The code for cards is being written anew for many diseases in one pass, so one timed fit of today's code is enough to compare it with.*
+*At 19:45 the pair of fits with four traits was dropped, because the code for cards is being written anew for many diseases in one pass and one timed
+fit of today's code is enough to compare it with. At 20:00 the pair with 32 traits went instead: today's code learns the prior of one trait after
+another on the processors. One took about 320 s on 16 cores, so 32 need nearly three hours there and more on 6 cores, and most likely wouldn't end in
+the four hours that a run on a card has. Of the 32 only the first 26 minutes on a card are measured, to see where they go. Both changes came before a
+fit on a card had ended.*
 
 ## The prices
 
