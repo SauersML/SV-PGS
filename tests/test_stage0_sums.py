@@ -84,7 +84,7 @@ def test_the_eb_start_s_moments_are_those_of_the_dense_design(tmp_path: Path, mo
     offset = np.random.default_rng(32).normal(scale=0.5, size=dosage.shape[1])
     weights = np.bincount(ties.original_to_reduced, np.exp(offset))
     monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
-    found = full_data_fit.moment_starts(statistics, SimpleNamespace(log_variance_offset=offset))
+    found = full_data_fit.moment_starts(statistics, [SimpleNamespace(log_variance_offset=offset)] * 2)
     assert len(found) == 2
     for moments, outcome in zip(found, target.T):
         assert moments == pytest.approx(dict(
