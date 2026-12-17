@@ -391,7 +391,7 @@ def test_a_fit_job_starts_only_with_all_the_cards_it_pays_for(tmp_path, cards, s
     python.write_text(f'#!/bin/bash\nPYTHONPATH={stubs} exec {sys.executable} "$@"\n')
     python.chmod(0o755)
     ran = subprocess.run(["bash", "-c", f'mark() {{ echo "$1"; }}\n{check}\nmark ready'], env={**os.environ, "RUN": str(tmp_path), "UV_EXTRAS": "--extra gpu", "GPU_COUNT": "2"},
-                         capture_output=True, text=True)
+                         cwd=stubs, capture_output=True, text=True)
     assert ran.stdout.split() == (["ready"] if starts else ["exit-no-gpu"]), ran.stderr
 
 
