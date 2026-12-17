@@ -414,6 +414,18 @@ def test_a_refused_trial_of_one_model_leaves_the_other_its_fixed_point(tmp_path:
     np.testing.assert_allclose(reached.mean, expected.mean, rtol=1e-9, atol=1e-12)
 
 
+def test_a_prior_past_double_precision_is_refused_without_a_sweep(tmp_path: Path) -> None:
+    oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
+    oracle = oracle_of([0])
+    assert None not in oracle(starts[:1])
+    held, passes = oracle.mean.copy(), oracle.model_passes.copy()
+    oracle.prior = replace(prior, log_variance_offset=prior.log_variance_offset + 1e3)
+    assert oracle([replace(starts[0], coefficients=0.5 * starts[0].coefficients)]) == [None]
+    assert any("no prior in double precision" in refusal for refusal in oracle.refusals)
+    np.testing.assert_array_equal(oracle.model_passes, passes)
+    np.testing.assert_array_equal(oracle.mean, held)
+
+
 def test_the_cavity_response_matches_finite_differences_of_the_fixed_point(tmp_path: Path) -> None:
     """The response (dh, domega) the fixed point hands the outer loop, against central differences of the fixed point
     solved again at moved hyperparameters by dense sweeps, its noise at the ELBO's stationary value between them."""
