@@ -53,7 +53,7 @@ There a record has its own chance of an effect and its own variance, from what i
 Nothing is said about SVs as such. Still, an SV has an effect with probability .068 on average, against .010 for the other records, and about 11 times the variance per allele if it has one.
 SVs differ from each other in both, which a class's one share and one variance can't say. All 176 are the class.
 
-Expected in r2: `own` - `together` .05 (.03 to .07), `either` - `together` the same, and `own` .03 (.01 to .06) below the best possible score.
+Expected in r2: `own` - `together` .05 (.03 to .07), `either` - `together` and `leaning` - `together` the same, and `own` .03 (.01 to .06) below the best possible score.
 If `own` - `together` is above .03 by more than two standard errors, the gain of a class doesn't hang on the form of the effects. Below .015 it does.
 
 ## Where the package is fitted too
