@@ -40,6 +40,7 @@ from scipy.special import expit, logit, ndtr
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.column_space import column_space
+from sv_pgs.fit_journal import Apart
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _INVERSE_ROOT_TWO_PI = 1.0 / math.sqrt(2.0 * math.pi)
@@ -200,7 +201,7 @@ def covariate_evidence(weights: F64Array, covariates: F64Array) -> float:
 
 
 @dataclass(frozen=True)
-class BernoulliSites:
+class BernoulliSites(Apart):
     """One binary model's quadratic sites a_i + b_i eta - omega_i eta^2 / 2 (module docstring): ``intercept`` a,
     ``pull`` b and ``weights`` omega (n,), all 0 off the ``training`` rows, where ``labels`` are read nowhere."""
 

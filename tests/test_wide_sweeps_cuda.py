@@ -130,6 +130,7 @@ def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_pat
 
 
 def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: Path) -> None:
+    """Of two traits, beside two requests without a solution: a record's negative precision undoes what the data say of it, or the columns aren't finite."""
     budget = _cuda_budget(1)
     with memory_scope(budget):
         oracle_of, starts = _store_oracles(tmp_path, budget)
@@ -139,29 +140,40 @@ def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: 
         assert device.card_codes(device.gaussian.source) is not None  # held before the fits share the source, as a fit's sweeps leave them
         for model in (0, 1):
             omega, tau, _live = host._sites(model)
-            split = MemberSplit(host.ties, tau)
             right = np.random.default_rng(model).standard_normal((omega.size, 6)) / np.sqrt(host.variance[:, [model]])
-            given.append((right, split, omega, float(host.noise[model]), model))
+            given.append((right, MemberSplit(host.ties, tau), omega, float(host.noise[model]), model))
+        right, split, omega, noise, _model = given[0]
+        tau, record = host._sites(0)[1].copy(), int(np.flatnonzero(~host.ties.tied & np.isfinite(host._sites(0)[1]))[0])
+        alone = host._inverse_form(np.eye(omega.size)[:, [record]], split, omega, noise, 0, (host.models, host.root), 1e-12)[0]
+        tau[record] -= 1.0 / float(alone[0, 0])
+        given += [(right, MemberSplit(host.ties, tau), omega, noise, 0), (np.where(np.arange(omega.size)[:, None] == record, np.nan, right), split, omega, noise, 0)]
 
-        def forms(oracle, tolerance: float) -> list[tuple[np.ndarray, float]]:
-            """Of both models side by side, each less what its members have by themselves."""
+        def forms(oracle, tolerance: float, requests: int) -> list[tuple[np.ndarray, float] | np.linalg.LinAlgError]:
+            """Of the first ``requests`` side by side, each less what its members have by themselves."""
             found = {}
 
-            def solve(model: int, seat) -> None:
-                right, split, *rest = given[model]
+            def solve(number: int, seat) -> None:
+                right, split, *rest = given[number]
                 beside, beside.gaussian = copy(oracle), copy(oracle.gaussian)
                 beside.gaussian.source = seat
-                form, error = beside._inverse_form(right.copy(), split, *rest, (oracle.models, oracle.root), tolerance)
-                found[model] = form - split.conditional_form(right.copy()), error
+                try:
+                    form, error = beside._inverse_form(right.copy(), split, *rest, (oracle.models, oracle.root), tolerance)
+                except np.linalg.LinAlgError as refused:
+                    found[number] = refused
+                else:
+                    found[number] = form - split.conditional_form(right.copy()), error
 
-            side_by_side(oracle.gaussian.source, (0, 1), 2, solve)
-            return [found[model] for model in (0, 1)]
+            side_by_side(oracle.gaussian.source, range(requests), requests, solve, requests)
+            return [found[number] for number in range(requests)]
 
-        for (form, claimed), (expected, _error) in zip(forms(device, 1e-4), forms(host, 1e-12), strict=True):
+        *solved, undone, wrong = forms(device, 1e-4, 4)
+        for (form, claimed), (expected, _error) in zip(solved, forms(host, 1e-12, 2), strict=True):
             size = np.linalg.cholesky(expected)
             off = np.linalg.norm(np.linalg.solve(size, np.linalg.solve(size, form - expected).T), 2)
             print("off", off, "claimed", claimed)
             assert 0.0 < claimed <= 1e-3 and off <= 1e-3, (off, claimed)
+        assert isinstance(undone, np.linalg.LinAlgError) and "singular" in str(undone), undone
+        assert isinstance(wrong, np.linalg.LinAlgError) and "not finite" in str(wrong), wrong
 
 
 def test_the_card_s_products_over_the_people_are_the_dense_ones(tmp_path: Path) -> None:

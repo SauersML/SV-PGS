@@ -3268,6 +3268,48 @@ def test_a_plan_is_solved_only_where_the_evidence_is_expected_to_rise(monkeypatc
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
 
 
+def test_a_place_is_made_exact_enough_for_the_trial_that_leaves_it(monkeypatch):
+    """E - P falls from its maximum with half the squared distance of x, and a place's error with the distance itself. x starts so close that it counts as
+    polished, but its place is known to ten tolerances only, and new weights promise five. The trial gains them, and could not be told from a
+    fall: the search ended there."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    tolerance = _EVIDENCE_TOLERANCE
+    start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.zeros(len(prior.smoothing_blocks)))
+    size, better = start.coefficients.size, start.log_smoothing + 1.0
+    tops = {start.log_smoothing.tobytes(): start.coefficients + np.sqrt(1.8 * tolerance / size), better.tobytes(): start.coefficients + 3.0}
+
+    def left(weights, coefficients):
+        return 0.5 * float(np.sum(np.square(tops[weights.tobytes()] - coefficients)))
+
+    def height(weights):
+        return 5.0 * tolerance * np.array_equal(weights, better)
+
+    def outer_state(_prior, hyperparameters, *arguments):
+        decrement = left(hyperparameters.log_smoothing, hyperparameters.coefficients)
+        return _stub_state(
+            size, value=height(hyperparameters.log_smoothing) - decrement, error=decrement + 9.1 * np.sqrt(tolerance * decrement / 0.9), decrement=decrement, offset=0.0,
+        )
+
+    def planned(_prior, _hyperparameters, *arguments, **options):
+        return _stub_step(MixtureHyperparameters(coefficients=tops[better.tobytes()], log_smoothing=better), 5.0 * tolerance)
+
+    def newton(view, weights, coefficients, *arguments):
+        return _stub_newton(view, weights, coefficients, tops[weights.tobytes()] - coefficients, left(weights, coefficients))
+
+    def fixed_points(hyperparameters):
+        return [_stub_point(prior, cavity, precision_norm=lambda direction: 0.0, evidence_offset=0.0) for _asked in hyperparameters]
+
+    first = outer_state(prior, start)
+    assert first.decrement <= tolerance and first.error > 9.9 * tolerance
+    _stub_engine(
+        monkeypatch, outer_state=outer_state, hyper_step=planned, newton=newton,
+        gradient=lambda _prior, weights, coefficients, *arguments: tops[weights.tobytes()] - coefficients,
+    )
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, tolerance)
+    np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, better)
+    assert fit.certified, fit.refusal
+
+
 def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
     """Each solve of one place gives a cavity whose V is a nat lower and whose offset is a nat higher, so the evidence stands
     still. The first plan only finds x at its maximum; the next has to compare V at the cavity the state was made at."""

@@ -18,6 +18,7 @@ once, and nothing that is fitted.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import gc
 import threading
@@ -35,8 +36,10 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs import THREADS_STARTED_TOO_EARLY
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.fit_journal import OtherCourse, keeping, once
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
-from sv_pgs.saved_fit import FittedPeople, ModelFit, load_fit, prior_schema_digest, save_fit
+from sv_pgs.saved_fit import FittedPeople, ModelFit, prior_schema_digest
+from sv_pgs.saved_values import read, write
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel
 from sv_pgs.compute_budget import LIBRARIES_BYTES, ComputeBudget
@@ -67,7 +70,7 @@ from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
-from sv_pgs.units import Unit, clean, discard, facts
+from sv_pgs.units import Unit, clean, discard, empty, facts
 from sv_pgs.warm_seeds import Seed, start_components
 from sv_pgs.wide_sweeps import codes_bytes
 
@@ -177,13 +180,14 @@ def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> Genot
 
 
 class Memory(NamedTuple):
-    """One that models fitted side by side share: the ``share`` that is theirs, a ``piece`` of their sums there, and what a ``model`` holds of
-    it and each further ``order`` of its mode search."""
+    """One that models fitted side by side share: the ``share`` that is theirs, a ``piece`` of their sums there, what a ``model`` holds of it and each
+    further ``order`` of its mode search, and what a curvature takes of it in its ``turn`` on a card."""
 
     share: int
     piece: int
     model: int
     order: int
+    turn: int = 0
 
 
 def host_memory(share: int, members: int, samples: int, covariates: int, orders: int) -> Memory:
@@ -192,37 +196,41 @@ def host_memory(share: int, members: int, samples: int, covariates: int, orders:
 
 
 def host_beside_card(size: FitSize, orders: int, free: int) -> Memory:
-    """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for and one curvature: it has the room for its turn whatever the
-    fits beside it hold."""
-    left = free - unasked_bytes(size) - curvature_bytes(size, on_card=True) - set_bytes(size)
+    """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for."""
+    left = free - unasked_bytes(size) - set_bytes(size)
     further = order_bytes(size.records, size.people, size.covariates, on_card=True)
     model = max(search_bytes(size, on_card=True), modes_bytes(size, orders, on_card=True))
-    return Memory(max(left, HOST_PIECE_BYTES), HOST_PIECE_BYTES, model, further)
+    return Memory(left, HOST_PIECE_BYTES, model, further, curvature_bytes(size, on_card=True))
 
 
 def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatistics, size: FitSize, budget: ComputeBudget) -> Memory:
-    """The card that ``source`` is on, less what the models share there and one curvature, which they take turns with. The genotypes give
-    way: what has no room is sent again for every read. TooLittleMemory where one model has none."""
+    """The card that ``source`` is on, less what the models share there. The genotypes give way: what has no room is sent again for every read.
+    TooLittleMemory where one model has none."""
     ties, people = statistics.ties, statistics.sample_count
     of_block = np.bincount(np.searchsorted(statistics.block_boundaries, ties.group, side="right") - 1)
-    shared = codes_bytes(people, ties.member_count, int(np.sum(-(-of_block // PIECE)))) + solve_bytes(people, size.columns + size.strong, size.products, on_card=True)
+    shared, turn = codes_bytes(people, ties.member_count, int(np.sum(-(-of_block // PIECE)))), solve_bytes(people, size.columns + size.strong, size.products, on_card=True)
     model, free = card_bytes(ties.member_count, people) + LIBRARIES_BYTES, grantable(source.array_module, budget.working_bytes)
-    if free < shared + model:
+    if free < shared + turn + model:
         raise TooLittleMemory(
-            f"{people:,} people and {ties.member_count:,} records need {(shared + model) / 1e9:.1f} GB of the graphics card's memory, and {free / 1e9:.1f} GB "
+            f"{people:,} people and {ties.member_count:,} records need {(shared + turn + model) / 1e9:.1f} GB of the graphics card's memory, and {free / 1e9:.1f} GB "
             "are free. With CUDA_VISIBLE_DEVICES= the work runs on the processors"
         )
-    return Memory(max(free - shared, DEVICE_PIECE_BYTES), DEVICE_PIECE_BYTES, model, model)
+    return Memory(free - shared, DEVICE_PIECE_BYTES, model, model, turn)
 
 
-def fit_places(memories: Sequence[Memory], fits: int, orders: int) -> tuple[int, int, int]:
-    """(the models fitted side by side, the bytes each works in, the orders of its mode search at a time) of ``fits`` models, as many as every one
-    of ``memories`` has room for. A model has its equal part of each for what it holds, its further orders and its work: the first two take
-    no more than half of it, and the work gets the rest, never less than a piece of its sums where the share has one."""
-    needs = [memory._replace(model=max(memory.piece, memory.model), order=max(memory.piece, memory.order)) for memory in memories]
+def fit_places(memories: Sequence[Memory], fits: int, orders: int) -> tuple[int, int, int, int]:
+    """(the models fitted side by side, the bytes each works in, the orders of its mode search at a time, the curvatures that share their products on
+    a card) of ``fits`` models, as many as every one of ``memories`` has room for. The curvatures have a quarter of each, or what one takes. Of the rest a model
+    has its equal part for what it holds, its further orders and its work: the first two take no more than half of it, and the work gets the rest, never less
+    than a piece of its sums where the share has one."""
+    turns = max(1, min(fits, min((memory.share // (4 * memory.turn) for memory in memories if memory.turn), default=1)))
+    needs = [
+        memory._replace(share=max(memory.share - turns * memory.turn, memory.piece) if memory.turn else memory.share, model=max(memory.piece, memory.model), order=max(memory.piece, memory.order))
+        for memory in memories
+    ]
     seats = max(1, min(fits, *(need.share // (2 * need.model) for need in needs)))
     beside = max(1, min(orders, *(1 + (need.share // seats // 2 - need.model) // need.order for need in needs)))
-    return seats, min(max(min(need.share, need.piece), need.share // seats - need.model - (beside - 1) * need.order) for need in needs), beside
+    return seats, min(max(min(need.share, need.piece), need.share // seats - need.model - (beside - 1) * need.order) for need in needs), beside, min(turns, seats)
 
 
 def stage2_source(
@@ -441,7 +449,7 @@ def _fit_group(
       the trait, the same for both arms of a comparison), then the ridge start and that many orders (``full_data_fit._mode_mixture``).
     - ``units``: the folder, by default one in ``work_dir``, of Stage 0
       (``sv_pgs.units``), read again where its facts are the same. A ``store_key`` of None makes it this call's alone. A fit
-      stopped while it learns its prior or searches its modes starts both again, so it is the fit it would have been.
+      that was stopped goes on from its journal there (``fit_journal``), so it is the fit it would have been.
 
     Everything up to the finished models takes each model's covariates in the basis that its own people give (``shared_covariates``): their products are then
     right to the last digits, whatever the covariates' units and however little one varies."""
@@ -555,17 +563,17 @@ def _fit_group(
     _fill_resident(source)
     # The models of a card's sweeps have the same covariates (``wide_sweeps.CardCodes``), so there one set comes after another.
     rounds = [missing] if source.array_module is np else [[column for column in missing if kind_of[column][0] == kind] for kind in own_stage0]
-    seats, room, orders_beside, most = 1, share, 1, max(map(len, rounds), default=0)
+    seats, room, orders_beside, turns, most = 1, share, 1, 1, max(map(len, rounds), default=0)
     orders = MODE_ORDERS if mode_orders is None else mode_orders
     kept_solutions = kept_orders(orders, binary)
     if budget.device_kind == "cpu":
         memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_solutions)]
-        seats, room, orders_beside = fit_places(memories, most, orders)
+        seats, room, orders_beside, _turns = fit_places(memories, most, orders)
         seats, orders_beside = places_within(size, budget.host_bytes, kept_solutions, seats, orders_beside)
         log(f"stage2 wiring: these fits take up to {peak_bytes(size, kept_solutions, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
     elif not isinstance(source, ShardedDualSource):  # on several cards one at a time: what a model holds there isn't counted
         memories = [host_beside_card(size, kept_solutions, current_broker().reclaimable(HOST)), card_memory(source, statistics, size, budget)]
-        seats, room, orders_beside = fit_places(memories, most, orders)
+        seats, room, orders_beside, turns = fit_places(memories, most, orders)
 
     def fitted(column: int, source: DualTileSource) -> ModelFit:
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
@@ -645,11 +653,11 @@ def _fit_group(
             if np.ptp(values) == 0.0:
                 continue
             measure = measure + centre * values
-            shift = learned_shift(
+            shift = once("learned shift", lambda: learned_shift(
                 gaussian=gaussian, statistics=view, offsets=measure, column=values, spread=spread, start_noise=float(start_noise[column]), highest=highest,
                 draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=own_sites,
                 group=(statistics, own.in_group),
-            )
+            ))
             measure = measure + shift * values
             log(f"stage2 wiring: {label}: an effect's log prior variance starts with {centre + shift:.3f} times {name}")
         measure = measure - measure.max()
@@ -696,14 +704,25 @@ def _fit_group(
             prior, fit = moved, refit
 
     for column in set(range(count)) - set(lacking):
-        results[genetic[column]] = load_fit(kept[genetic[column]].place)
+        results[genetic[column]] = read(kept[genetic[column]].place)
 
     def fit_one(column: int, seat: DualTileSource) -> None:
         model = genetic[column]
-        # What a fit that ran out of memory held can be in cycles.
-        gc.collect()
+        journal = units / "underway" / str(int(models[model]))
+
+        def journaled() -> ModelFit:
+            # What a fit that ran out of memory held can be in cycles.
+            gc.collect()
+            with keeping(journal, kept[model].facts) if kept else contextlib.nullcontext():
+                return fitted(column, seat)
+
         try:
-            results[model] = fitted(column, seat)
+            try:
+                results[model] = journaled()
+            except OtherCourse as error:
+                log(f"stage2 wiring: model {int(models[model])} begins again: {error}")
+                empty(journal)
+                results[model] = journaled()
         except TooLittleMemory:
             raise
         except _NO_FIT as error:
@@ -717,10 +736,11 @@ def _fit_group(
                 records.pop(kind, None)
         if kept:
             results[model] = _keep(kept[model], results[model])
+            empty(journal)
 
-    log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
+    log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
     for together in rounds:
-        side_by_side(source, together, seats, fit_one)
+        side_by_side(source, together, seats, fit_one, turns)
     log(f"stage2 wiring: {statistics.ties.group_count:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, "
         f"{count} models on {len(kinds)} sets of people and covariates")
     return results
@@ -729,8 +749,8 @@ def _fit_group(
 def _keep(unit: Unit, fit: ModelFit) -> ModelFit:
     """``fit``, kept in ``unit``: from then on its arrays are those of the file."""
     with unit.make() as folder:
-        save_fit(folder, fit)
-    return load_fit(unit.place)
+        write(folder, fit)
+    return read(unit.place)
 
 
 def held_out(targets: F64Array, training: BoolArray) -> BoolArray:
@@ -834,7 +854,7 @@ def fit_models(
         kept = [Unit(restart / "models" / str(int(model)), identity) for model in group]
         missing = [unit for unit in kept if unit.record() is None]
         if not missing:
-            group_fits = [load_fit(unit.place) for unit in kept]
+            group_fits = [read(unit.place) for unit in kept]
             log(f"stage2 wiring: resumed completed models {label}")
         elif all(unit.record() is not None for unit, wanted in zip(kept, now[group]) if wanted):
             log(f"stage2 wiring: the missing ones of models {label} are left to a later fit")
