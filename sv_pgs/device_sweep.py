@@ -17,8 +17,8 @@ in the same pass, and one of its blocks per model runs the panel's members, a la
 chain, each member's update reading the members before it, so its time is that chain's latency, not the codes' bandwidth:
 whatever does not feed the next member is formed outside it, over a whole piece at once (``node_terms`` before,
 ``node_moments`` after). The models of a round are independent problems, each with its own residual, mask, sites, noise
-and prior, so batching them changes no model's arithmetic: one model's sweep is the same to the bit whichever others share
-its launches.
+and prior, so batching them changes no model's arithmetic: one model's sweep is the same but for the rounding of its sums over
+the samples, whichever others share its launches.
 
 The panel Grams depend on neither the prior nor the noise, so each is formed once per fit, and for a binary model once for each move of
 its weights (``PanelGrams``). Every quantity is float64 and the arithmetic is the host kernel's: the node terms with their overflow limits
@@ -678,7 +678,7 @@ class PanelSweeps:
     Grams, on its block's device and named by that device's pool.
 
     Every sum is a model's own, so whichever models share a sweep, each one's is the same but for rounding, and to the bit where the
-    kernels run its sums in one order (a device's, and the host's for few models)."""
+    kernels run its sums in one order (the host's for few models)."""
 
     def __init__(
         self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: Sequence[PanelGrams], names: Sequence[int], masks: np.ndarray, residuals: np.ndarray,

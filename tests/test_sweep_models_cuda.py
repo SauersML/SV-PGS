@@ -1,6 +1,6 @@
 """The batched mean-field sweep (``device_sweep.PanelSweeps``) on CUDA devices: its kernels against the dense sweep
 (``dense_sweep.sweep``) and the CPU's kernels (``CpuPanelKernels``) on the same problem, a model's sweep the same
-to the bit whichever models share it, a layout over two devices (the residuals handed between them) the one-device
+but for rounding whichever models share it, a layout over two devices (the residuals handed between them) the one-device
 sweep's, and the oracle's batched sweeps and calls on a store's held codes against the host oracle's."""
 from __future__ import annotations
 
@@ -20,6 +20,11 @@ from tests.test_sweep_models import _NODES, assert_host_sweeps, assert_same_as_a
 cupy = _try_import_cupy()
 DEVICE_COUNT = 0 if cupy is None else int(cupy.cuda.runtime.getDeviceCount())
 pytestmark = pytest.mark.skipif(DEVICE_COUNT == 0, reason="needs a CUDA device")
+
+# A device's library adds up a product over the samples in an order that depends on how many models share it: residuals differed in
+# their last digit (3e-16 of a value, A100). No restart and no store compares a model's bits across groups; what reads the sums is a
+# solve's end, a gain of a fraction of a nat, and 1e-12 of the residuals of 100,000 samples moves that by about 1e-7 nats.
+SHARED = 1e-12
 
 
 def _assert_reference(outcomes, reference) -> None:
@@ -46,7 +51,7 @@ def test_the_cuda_sweep_is_the_dense_sweep_and_the_cpu_s(samples: int, nodes: in
 def test_a_model_s_cuda_sweep_is_the_same_whichever_models_share_it() -> None:
     with cupy.cuda.Device(0):
         problem, kernels = sweep_problem(cupy, 5, devices=(0, 0, 0)), CudaPanelKernels(cupy, _NODES)
-        assert_same_as_alone(batched_sweeps(cupy, kernels, problem, range(3), 3), lambda model: batched_sweeps(cupy, kernels, problem, (model,), 3))
+        assert_same_as_alone(batched_sweeps(cupy, kernels, problem, range(3), 3), lambda model: batched_sweeps(cupy, kernels, problem, (model,), 3), SHARED)
 
 
 def test_a_sweep_ends_with_a_model_for_every_block_the_device_holds() -> None:
@@ -57,7 +62,7 @@ def test_a_sweep_ends_with_a_model_for_every_block_the_device_holds() -> None:
         problem, kernels = sweep_problem(cupy, 7, devices=(0,), samples=samples, blocks=(PANEL,)), CudaPanelKernels(cupy, _NODES)
         models = -(-samples // kernels.threads(samples))
         alone = batched_sweeps(cupy, kernels, problem, (0,), 2)
-        assert_same_as_alone(batched_sweeps(cupy, kernels, problem, (0,) * models, 2), lambda _model: alone)
+        assert_same_as_alone(batched_sweeps(cupy, kernels, problem, (0,) * models, 2), lambda _model: alone, SHARED)
 
 
 @pytest.mark.skipif(DEVICE_COUNT < 2, reason="needs two CUDA devices")
