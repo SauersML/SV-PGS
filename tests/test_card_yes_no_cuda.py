@@ -57,14 +57,18 @@ def test_the_masses_of_points_are_those_of_the_processors(acting: bool) -> None:
 
 
 def test_the_terms_of_records_are_those_of_the_processors() -> None:
-    """Common alleles and one of twelve carriers, dosages, copies and negated records, for a disease of one person in 25 and one of three in ten, about effects that some records have."""
+    """Common alleles and one of twelve carriers, dosages, copies and negated records, for a disease of one person in 25 and one of three in ten that all twelve have, about effects that some
+    records have."""
     (codes, group, sign, means, scales, covariates, *_measured), rng = _problem(600, 3), np.random.default_rng(9)
     tile, design = CodeBlockTile(codes, means, scales, np, 1 << 24), sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]
     effects = np.where(rng.random((group.size, 2)) < 0.02, rng.normal(0.0, 0.2, (group.size, 2)), 0.0)
     references, curves, exact = [], [], []
     for cases, own in zip((0.04, 0.3), effects.T, strict=True):
         odds = np.log(cases / (1.0 - cases)) + 0.6 * covariates[1] + own @ design
-        references.append(about((rng.random(PEOPLE) < 1.0 / (1.0 + np.exp(-odds))).astype(np.float64), covariates.T, own @ design, np.ones(PEOPLE, dtype=bool)))
+        labels = (rng.random(PEOPLE) < 1.0 / (1.0 + np.exp(-odds))).astype(np.float64)
+        if cases == 0.3:
+            labels[codes[-1] != np.bincount(codes[-1] + 127).argmax() - 127] = 1.0
+        references.append(about(labels, covariates.T, own @ design, np.ones(PEOPLE, dtype=bool)))
         terms, curve = terms_of(tile.host_codes, Asked.about(references[-1], covariates.T)).of(group, sign), np.empty((len(CURVE), group.size))
         in_units(np.stack([terms.pull, terms.bend, terms.share]), curve)
         exact.append(terms.square)
