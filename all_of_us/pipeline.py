@@ -1,7 +1,7 @@
 """The pipeline that runs inside the All of Us workspace: imputed batches to held-out scores, one step after another (``_STEPS``).
 
 A step is made in ``<run>/<step>``, which holds the step's key from its start (KEY_FILE) and is complete once it holds COMPLETE_FILE,
-written last. The key is a digest of the config and files the step reads, the keys of the steps before it and its version
+written last, whose key counts from then on (``held_key``). The key is a digest of the config and files the step reads, the keys of the steps before it and its version
 (STEP_VERSIONS). A rerun skips every complete step whose key is unchanged, goes on with one that was begun under its key, and moves
 a step whose key changed aside as ``<step>.superseded-<key>``, but stops first where that would repeat a finished step that no run
 makes again unasked (``Step.if_finished``).
@@ -35,6 +35,7 @@ from all_of_us.run import (
     STEP_NAMES,
     Step,
     StepPart,
+    held_key,
     set_aside,
     step_key,
     step_versions,
@@ -123,7 +124,7 @@ def _run_step(run: Run, step: Step) -> dict[str, Any]:
     key = run.keys[step.name] = step_key(step, run.config, run.keys)
     timing(f"{step.name}_key", time.perf_counter() - started)
     place = run.output(step.name)
-    held = (place / KEY_FILE).read_text(encoding="utf-8") if (place / KEY_FILE).is_file() else None
+    held = held_key(place)
     finished = (place / COMPLETE_FILE).is_file()
     if finished and held == key:
         write_marker(run.config, step.name, "skipped")

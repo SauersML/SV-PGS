@@ -90,6 +90,13 @@ def write_marker(config: WorkspaceConfig, step: str, event: str) -> None:
         LOGGER.warning("workspace pipeline: marker %s_%s not written: %s", step, event, error)
 
 
+def held_key(place: Path) -> str | None:
+    """The key of the step at ``place``, or None: a finished step's is in its record, one only begun has it in KEY_FILE."""
+    if (place / COMPLETE_FILE).is_file():
+        return str(json.loads((place / COMPLETE_FILE).read_text(encoding="utf-8"))["key"])
+    return (place / KEY_FILE).read_text(encoding="utf-8") if (place / KEY_FILE).is_file() else None
+
+
 def set_aside(directory: Path, key: str) -> None:
     target = directory.with_name(f"{directory.name}.superseded-{key[:16]}")
     if target.exists():
