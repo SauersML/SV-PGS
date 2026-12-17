@@ -124,7 +124,7 @@ def batched_sweeps(xp, kernels, problem, models, count, grams=None):
 
     def sweeps(mean, residuals):
         return PanelSweeps(
-            xp, kernels, layout, grams=[grams] * len(columns), keys=[(model, b"") for model in columns], masks=problem["masks"][columns], residuals=residuals,
+            xp, kernels, layout, grams=[grams] * len(columns), names=columns, masks=problem["masks"][columns], residuals=residuals,
             log_density=problem["log_density"][columns], grid=problem["grid"][columns], log_scale=problem["log_scale"][:, columns],
             squares=problem["squares"][:, columns], mean=mean, covariate_factors=[xp.asarray(problem["factors"][model]) for model in columns],
             regressions=[problem["regressions"][model] for model in columns], gram_columns=lambda: _GRAM_COLUMNS, every_panel=True,
@@ -245,7 +245,7 @@ def test_a_model_that_is_not_finite_leaves_the_others_their_sweeps(quantity: str
 
     def swept():
         sweeps = PanelSweeps(
-            np, kernels, layout, grams=[PanelGrams() for _model in columns], keys=[(model, b"") for model in columns], masks=problem["masks"], residuals=problem["residuals"],
+            np, kernels, layout, grams=[PanelGrams() for _model in columns], names=columns, masks=problem["masks"], residuals=problem["residuals"],
             log_density=problem["log_density"], grid=problem["grid"], log_scale=problem["log_scale"], squares=problem["squares"],
             mean=np.zeros_like(problem["squares"]), covariate_factors=problem["factors"], regressions=problem["regressions"], gram_columns=lambda: _GRAM_COLUMNS,
         )
@@ -265,21 +265,22 @@ def test_a_model_that_is_not_finite_leaves_the_others_their_sweeps(quantity: str
             np.testing.assert_array_equal(broken_moments[name][:, model], moments[name][:, model], err_msg=name)
 
 
-def test_panels_formed_at_other_weights_lead_to_a_fixed_point_of_these() -> None:
-    """A binary model whose panels' correlations were formed at its people's mask alone: its weights' own sweep changes nothing
-    where theirs end, and no panel is formed anew."""
+@pytest.mark.parametrize("beyond", [False, True])
+def test_panels_lead_a_model_whose_weights_keep_their_proportions(beyond: bool) -> None:
+    """Panels formed at a binary model's weights are kept where no row's weight has moved against another's by more than 1 / PANEL, and formed
+    anew where one has. Kept ones are off by no more than ``PanelGrams.lead`` says, and end at the weights' own fixed point."""
     problem, kernels, held, model = sweep_problem(np, 4), CpuPanelKernels(), PanelGrams(), 2
     layout, own = _layout(np, problem), problem["masks"][model]
-    people = np.where(own > 0.0, 1.0, 0.0)
+    before = own * np.sqrt(np.random.default_rng(5).uniform(3.0, 3.0 * (1.0 + (2.0 if beyond else 0.9) / PANEL), own.shape[0]))
     columns = np.concatenate([(tile.codes_of(np.arange(stop - start)) - tile.means[:, None]) / tile.scales[:, None] for tile, (start, stop) in zip(problem["tiles"], problem["bounds"])])
 
-    def sweeps(grams, metric, mask, mean, residual):
+    def sweeps(grams, mask, mean, residual):
         factor = covariate_whitener(np, problem["covariates"] * mask[:, None])
         basis = problem["covariates"] * mask[:, None] @ factor
         regressions = columns * mask @ basis
         squares = np.sum(np.square(columns * mask - regressions @ basis.T), axis=1)[problem["group"]]
         return PanelSweeps(
-            np, kernels, layout, grams=[grams], keys=[(model, metric)], masks=mask[None], residuals=residual[None], log_density=problem["log_density"][[model]],
+            np, kernels, layout, grams=[grams], names=[model], masks=mask[None], residuals=residual[None], log_density=problem["log_density"][[model]],
             grid=problem["grid"][[model]], log_scale=problem["log_scale"][:, [model]], squares=squares[:, None], mean=mean, covariate_factors=[factor],
             regressions=[regressions], gram_columns=lambda: _GRAM_COLUMNS,
         )
@@ -288,32 +289,20 @@ def test_panels_formed_at_other_weights_lead_to_a_fixed_point_of_these() -> None
         return ((start, stop, tile, device) for (start, stop), tile, device in zip(problem["bounds"], problem["tiles"], problem["devices"]))
 
     nothing, noise = np.zeros((problem["group"].shape[0], 1)), problem["noise"][[model]]
-    sweeps(held, b"people", people, nothing, np.zeros(_SAMPLES)).sweep(tiles(), noise)
+    sweeps(held, before, nothing, np.zeros(_SAMPLES)).sweep(tiles(), noise)
     formed = dict(held._held)
-    scaled = sweeps(held, b"weights", own, nothing, problem["residuals"][model])
+    kept = sweeps(held, own, nothing, problem["residuals"][model])
     for _sweep in range(400):
-        residuals, _totals = scaled.sweep(tiles(), noise)
-    mean = scaled.moments()["mean"]
-    assert scaled._scaled == {0} and held._held == formed and np.max(np.abs(mean)) > 0.0
-    exact = sweeps(PanelGrams(), b"weights", own, mean, residuals[0])
+        residuals, _totals = kept.sweep(tiles(), noise)
+    mean = kept.moments()["mean"]
+    assert all((held._held[name] is values) != beyond for name, values in formed.items()) and np.max(np.abs(mean)) > 0.0
+    fresh = PanelGrams()
+    exact = sweeps(fresh, own, mean, residuals[0])
     exact.sweep(tiles(), noise)
     np.testing.assert_allclose(exact.moments()["mean"], mean, rtol=0.0, atol=1e-9 * np.max(np.abs(mean)))
-
-
-def test_a_solve_whose_panels_lead_it_downhill_forms_them_again(tmp_path: Path) -> None:
-    """Correlations of the wrong sign, held as if formed at other weights: the solve ends where it does with its own."""
-    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
-    own, misled = oracle_of([0]), oracle_of([0])
-    assert own._solve_models([0], starts, [None]) == [None]
-    misled._sweeps({0: starts[0]})
-    misled._cold_state(0)
-    misled._swept = None
-    held = misled._panel_grams._held
-    for name, (_metric, correlations) in list(held.items()):
-        held[name] = b"other weights", 2.0 * np.eye(PANEL) - correlations
-    assert misled._solve_models([0], starts, [None]) == [None]
-    assert {metric for metric, _correlations in held.values()} == {b""}
-    assert misled.elbo[0] == pytest.approx(own.elbo[0], abs=0.5 / misled.draw_count)
+    for name, values in held._held.items():
+        error, size = (np.linalg.norm(matrix, 2, axis=(1, 2)) for matrix in (values - fresh._held[name], values))
+        assert np.all(error <= size / PANEL)
 
 
 def _oracle(tmp_path: Path):

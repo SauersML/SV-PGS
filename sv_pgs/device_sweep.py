@@ -20,9 +20,10 @@ whatever does not feed the next member is formed outside it, over a whole piece 
 and prior, so batching them changes no model's arithmetic: one model's sweep is the same to the bit whichever others share
 its launches.
 
-A panel's correlation is formed once per fit (``PanelGrams``). It depends on neither the prior nor the noise, and where a
-binary model's weights move, the panel's Gram is that correlation scaled to the columns' new norms: it leads the steps within
-the panel only, while the residual moves by the columns themselves, so the fixed point is the weights' own. Every
+A panel's correlation depends on neither the prior nor the noise, so it is formed once per fit, and for a binary model again where
+its weights have left their proportions (``PanelGrams.lead``). The panel's Gram is that correlation scaled to the columns' present
+norms. It leads the steps within the panel only, while the residual moves by the columns themselves, so the fixed point is the
+weights' own. Every
 quantity is float64 and the arithmetic is the host kernel's: the node terms with their overflow limits
 (``scale_mixture_ep._kernel_terms``), Var = E_w[c] + Var_w(h c), the third and fourth central moments, and the KL pieces
 the ELBO needs.
@@ -484,8 +485,8 @@ class CudaPanelKernels:
 
 
 class PanelGrams:
-    """Each panel's correlation, its projected Gram Xp_P' Xp_P over the columns' norms (float64, PANEL x PANEL), with the metric it was
-    formed at, on the device and kept for later sweeps as a cache of the shared ledger (``memory_broker``). A panel is admitted only
+    """Each panel's correlation, its projected Gram Xp_P' Xp_P over the columns' norms (float64, PANEL x PANEL), formed on the device at
+    its model's ``metric`` and kept for later sweeps as a cache of the shared ledger (``memory_broker``). A panel is admitted only
     from what the device's pool has left once the fit's mandatory buffers are reserved, and a later mandatory lease evicts it (the
     panel is then rebuilt when met), so the cache never takes what a mandatory buffer needs. A panel is named by its device's pool,
     its model and its members' own indices in sweep order, so a panel of another order or of other members never reads it, and is
@@ -494,37 +495,51 @@ class PanelGrams:
     rebuilds the rest. With no ``broker`` every panel is kept."""
 
     def __init__(self, broker: Any = None) -> None:
-        self._held: dict[tuple, tuple[bytes, Any]] = {}
+        self.metric: dict[int, tuple[np.ndarray, Any]] = {}
+        self._held: dict[tuple, Any] = {}
         self._leases: dict[tuple, Any] = {}
         self._broker = broker
 
-    def find(self, pool: str, name: tuple) -> tuple[bytes, Any] | None:
-        """The piece ``name`` (its first entry its model) held in ``pool``: the metric it was formed at and its panels' correlations."""
+    def lead(self, model: int, mask: np.ndarray, factor: Any) -> bool:
+        """Where the ``model``'s panels are formed for sweeps in the metric of ``mask`` M and ``factor`` F, F F' = (C'M^2 C)^+. They stay at
+        the ``metric`` they have, of weights W, while lo W <= M^2 <= hi W with hi <= (1 + 1 / PANEL) lo. Else this one is theirs, and those held
+        are released. Whether it is this one exactly.
+
+        A projected Gram grows with its weights: as quadratic forms lo G_W <= G <= hi G_W. So a panel's correlations at the two differ by at
+        most 1 / PANEL of W's, whose largest eigenvalue is at most PANEL, and what the members' steps get wrong about each other is at most
+        half the sum of their squares, no more than a normal law's steps gain."""
+        if model in self.metric:
+            formed = self.metric[model][0]
+            rows = (mask > 0.0) | (formed > 0.0)
+            with np.errstate(divide="ignore"):
+                ratio = np.square(mask[rows] / formed[rows])
+            if ratio.max() <= (1.0 + 1.0 / PANEL) * ratio.min():
+                return np.array_equal(mask, formed)
+            for key in [key for key in self._held if key[1][0] == model]:
+                lease = self._leases.pop(key, None)
+                if lease is not None:
+                    lease.release()
+                self._held.pop(key, None)
+        self.metric[model] = mask.copy(), factor
+        return True
+
+    def find(self, pool: str, name: tuple) -> Any | None:
+        """The correlations of the piece ``name`` (its first entry its model) held in ``pool``."""
         return self._held.get((pool, name))
 
-    def keep(self, pool: str, name: tuple, metric: bytes, correlations: Any) -> None:
+    def keep(self, pool: str, name: tuple, correlations: Any) -> None:
         """Holds the piece ``name`` in ``pool`` where the ledger has the room."""
         key = pool, name
         if self._broker is None:
-            self._held[key] = metric, correlations
+            self._held[key] = correlations
         elif pool in self._broker.capacities:
             lease = self._broker.admit(pool, int(correlations.nbytes), "panels' correlations", lambda: self._evict(key), allocated=True)
             if lease is not None:
-                self._held[key], self._leases[key] = (metric, correlations), lease
+                self._held[key], self._leases[key] = correlations, lease
 
     def _evict(self, key: tuple) -> None:
         self._held.pop(key, None)
         self._leases.pop(key, None)
-
-    def drop_scaled(self, model: int, metric: bytes) -> bool:
-        """Releases the model's panels that were formed at another metric, and says whether there were any."""
-        scaled = [key for key, (formed_at, _correlations) in self._held.items() if key[1][0] == model and formed_at != metric]
-        for key in scaled:
-            lease = self._leases.pop(key, None)
-            if lease is not None:
-                lease.release()
-            self._held.pop(key, None)
-        return bool(scaled)
 
     def clear(self) -> None:
         for lease in self._leases.values():
@@ -674,7 +689,7 @@ class PanelSweeps:
     """Sweeps of M models over every member, side by side, their moments on the devices from one sweep to the next: a solve
     reads only a sweep's sums, so its host reads the moments (``moments``) once, at its end.
 
-    ``layout`` places the members. Per model: ``grams`` its panels' cache, ``keys`` its name there and its metric's, ``masks`` M (n),
+    ``layout`` places the members. Per model: ``grams`` its panels' cache, ``names`` its number there, ``masks`` M (n),
     ``residuals`` r (n, in the projected space), ``log_density`` its classes' log pi (C x K) and ``grid`` their nodes (C x K),
     ``log_scale`` log u_j, ``squares`` ||xp_j||^2 and ``mean`` per member (members x M), ``covariate_factors`` F (k x k),
     F F' = (C'M^2 C)^+, on the caller's device, and with it ``regressions`` X'M^2 C F of the groups' columns (groups x k, on the host). F F' is
@@ -686,14 +701,14 @@ class PanelSweeps:
     kernels run its sums in one order (a device's, and the host's for few models)."""
 
     def __init__(
-        self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: Sequence[PanelGrams], keys: Sequence[tuple], masks: np.ndarray, residuals: np.ndarray,
+        self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: Sequence[PanelGrams], names: Sequence[int], masks: np.ndarray, residuals: np.ndarray,
         log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, squares: np.ndarray, mean: np.ndarray, covariate_factors: Sequence[Any],
         regressions: Sequence[np.ndarray], gram_columns: Callable[[], int], every_panel: bool = False,
     ) -> None:
-        self._xp, self._kernels, self._layout, self._grams, self._keys = xp, kernels, layout, grams, keys
+        self._xp, self._kernels, self._layout, self._grams, self._names = xp, kernels, layout, grams, names
         self._gram_columns = gram_columns
-        # The models whose sweeps met a panel formed at another metric.
-        self._scaled: set[int] = set()
+        # Whether each model's panels are formed in its present metric, not at one of nearly its proportions.
+        self._exact = [cache.lead(name, mask, factor) for cache, name, mask, factor in zip(grams, names, masks, covariate_factors, strict=True)]
         self._residual: Any = np.array(residuals, dtype=np.float64)
         # How many of each block's first members the next sweep checks (``_shift_errors``): all (None), a panel's, or 0.
         self._checking: int | None = None if every_panel else kernels.checking
@@ -723,7 +738,7 @@ class PanelSweeps:
 
     @property
     def model_count(self) -> int:
-        return len(self._keys)
+        return len(self._names)
 
     @traced
     def sweep(self, tiles: Iterator[tuple[int, int, Any, int]], noise: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -758,11 +773,11 @@ class PanelSweeps:
         if most is None:
             checks.append(("moments are not those of its shifts", self._moment_errors()))
         for wrong, worst in checks:
-            for key, error in zip(self._keys, worst):
+            for name, error in zip(self._names, worst):
                 # False where means or residuals are not finite: the sweeps' own refusal.
                 if error > np.sqrt(np.finfo(np.float64).eps):
                     raise RuntimeError(
-                        f"model {key[0]}: the device sweep's {wrong} (off by {error:.3g} of their size). "
+                        f"model {name}: the device sweep's {wrong} (off by {error:.3g} of their size). "
                         "Its kernels or the card are at fault: run tests/test_sweep_models_cuda.py there"
                     )
         totals = np.zeros((noise.shape[0], PIECE_COLUMNS))
@@ -779,8 +794,8 @@ class PanelSweeps:
         of the members before j: here all from dense columns, on the same device and codes, in which no kernel and no Gram
         they read has a part. An error is relative to the norms of its terms' factors, as rounding is, so more passes in
         a variant the covariates nearly span: 1.5 % of its product at ||xp_j|| = 1e-6 ||M x_j||. The device's codes, means and
-        scales are taken as given. The moments as functions of their shifts are ``_moment_errors``'. A panel formed at another metric leads its
-        members by a Gram that is not quite their columns', so of a model with such panels only each panel's first member is
+        scales are taken as given. The moments as functions of their shifts are ``_moment_errors``'. Panels formed at another metric lead their
+        members by a Gram that is not quite the columns', so of a model with such panels only each panel's first member is
         checked, which no step within the panel precedes. Not seen is a fault beyond a block's first panel that begins after the
         model's first sweep in the fit."""
         xp, device, state = self._xp, self._layout.devices[block.device], self._states[block.device]
@@ -806,7 +821,7 @@ class PanelSweeps:
                 own = state.squares[members, model] * means[first:last, model]
                 size = norms[: last - first] * reach[model] + xp.abs(own) + np.finfo(np.float64).tiny
                 off = xp.abs(state.shift[members, model] * state.noise[model] - own - products) / size
-                worst[model] = xp.maximum(worst[model], xp.max(off[::PANEL] if model in self._scaled else off))
+                worst[model] = xp.maximum(worst[model], xp.max(off if self._exact[model] else off[::PANEL]))
                 residuals[model] = before[-1] - moves[-1]
         return worst
 
@@ -869,21 +884,18 @@ class PanelSweeps:
         xp, device, state = self._xp, self._layout.devices[block.device], self._states[block.device]
         positions, pool = slice(block.offset + first, block.offset + last), self._kernels.pool(device.device_id)
         members = np.ascontiguousarray(block.members[first:last], dtype=np.int64).tobytes()
-        norms = _by_panel(xp, xp.sqrt(state.squares[positions]))
-        norms = norms[:, :, :, None] * norms[:, :, None, :]
-        found = [cache.find(pool, (model, members)) for cache, (model, _metric) in zip(self._grams, self._keys, strict=True)]
-        self._scaled |= {row for row, (held, (_model, metric)) in enumerate(zip(found, self._keys)) if held is not None and held[0] != metric}
-        missing = [row for row, held in enumerate(found) if held is None]
+        found = [cache.find(pool, (name, members)) for cache, name in zip(self._grams, self._names)]
+        missing = [row for row, correlations in enumerate(found) if correlations is None]
         if missing:
-            metrics = [(state.masks[row], state.factors[row]) for row in missing]
+            metrics = [(xp.asarray(mask), moved(xp, factor, device.device_id)) for mask, factor in (self._grams[row].metric[self._names[row]] for row in missing)]
             built = self._kernels.piece_grams(tile, device.rows[positions], device.signs[positions], device.covariates, metrics, self._gram_columns())
             for row, grams in zip(missing, built, strict=True):
-                model, metric = self._keys[row]
-                spread = norms[:, row] > 0.0
-                correlations = xp.where(spread, grams / xp.where(spread, norms[:, row], 1.0), 0.0)
-                found[row] = metric, correlations
-                self._grams[row].keep(pool, (model, members), metric, correlations)
-        grams = xp.stack([correlations for _metric, correlations in found], axis=1) * norms
+                lengths = xp.sqrt(xp.maximum(xp.diagonal(grams, axis1=1, axis2=2), 0.0))
+                spread = lengths[:, :, None] * lengths[:, None, :]
+                found[row] = xp.where(spread > 0.0, grams / xp.where(spread > 0.0, spread, 1.0), 0.0)
+                self._grams[row].keep(pool, (self._names[row], members), found[row])
+        norms = _by_panel(xp, xp.sqrt(state.squares[positions]))
+        grams = xp.stack(found, axis=1) * (norms[:, :, :, None] * norms[:, :, None, :])
         return xp.ascontiguousarray(grams), xp.ascontiguousarray(xp.matmul(state.factors, _by_panel(xp, state.regressions[positions])))
 
     def residuals(self, models: slice = slice(None)) -> np.ndarray:

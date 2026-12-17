@@ -12,13 +12,12 @@ def _panel(members):
     return (0, np.ascontiguousarray(members, dtype=np.int64).tobytes())
 
 
-def _get(grams, name, build, pool="device0", metric=b""):
-    held = grams.find(pool, name)
-    if held is None:
+def _get(grams, name, build, pool="device0"):
+    correlations = grams.find(pool, name)
+    if correlations is None:
         correlations = build()
-        grams.keep(pool, name, metric, correlations)
-        return correlations
-    return held[1]
+        grams.keep(pool, name, correlations)
+    return correlations
 
 
 def test_panels_of_other_members_never_read_each_others_gram():
@@ -87,9 +86,9 @@ def test_a_mandatory_lease_evicts_panels_and_never_fails_for_them():
     lease.release()
 
 
-def test_a_device_s_panels_are_charged_to_its_own_pool_and_only_a_model_s_scaled_ones_are_dropped():
+def test_a_device_s_panels_are_charged_to_its_own_pool_and_new_proportions_release_only_their_model_s():
     # The batched sweep builds each block's Grams on the block's device (``device_sweep.PanelSweeps``): each panel is
-    # named by and charged to that device's pool, and a model drops its own panels alone, and of them those formed at another metric.
+    # named by and charged to that device's pool, and a model whose weights leave their proportions releases its own panels alone.
     size = _part().nbytes
     broker = MemoryBroker({"device0": 4 * size, "device1": 4 * size})
     grams, calls = PanelGrams(broker), []
@@ -98,16 +97,20 @@ def test_a_device_s_panels_are_charged_to_its_own_pool_and_only_a_model_s_scaled
         calls.append(1)
         return _part()
 
+    mask, factor = np.array([0.0, 1.0, 1.0]), np.eye(1)
     for model in (0, 1):
+        assert grams.lead(model, mask, factor)
         _get(grams, (model, b"a"), build, pool="device0")
         _get(grams, (model, b"b"), build, pool="device1")
     assert broker.held("device0") == broker.held("device1") == 2 * size
     # The same members on the other device are another panel.
-    assert _get(grams, (0, b"a"), build, pool="device0") is not _get(grams, (0, b"a"), build, pool="device1", metric=b"new")
+    assert _get(grams, (0, b"a"), build, pool="device0") is not _get(grams, (0, b"a"), build, pool="device1")
     assert len(calls) == 5 and broker.held("device1") == 3 * size
-    assert not grams.drop_scaled(1, b"")
-    assert grams.drop_scaled(0, b"new") and not grams.drop_scaled(0, b"new")
-    assert broker.held("device0") == size and broker.held("device1") == 2 * size
+    assert grams.lead(1, mask, factor)
+    assert not grams.lead(0, 0.5 * mask, factor)
+    assert broker.held("device0") == 2 * size and broker.held("device1") == 3 * size
+    assert grams.lead(0, mask * [1.0, 1.0, 1.1], factor)
+    assert broker.held("device0") == size and broker.held("device1") == size
     _get(grams, (1, b"a"), build, pool="device0")
     _get(grams, (1, b"b"), build, pool="device1")
     assert len(calls) == 5

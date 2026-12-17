@@ -601,7 +601,7 @@ _MODEL_STATE_ARRAYS = ("mean", "variance", "shift", "third", "fourth", "residual
 # and the metric's column squares (per member, per group, and the training mask's); over the samples, the metric's
 # weights, root weights and targets, the training targets, the projected target and the cold start's residual.
 _ORACLE_MEMBER_ARRAYS = ("site_precision", "member_squares", "group_squares", "training_squares")
-_ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
+_ORACLE_SAMPLE_ARRAYS = ("weights", "root", "panels_root", "targets", "training_targets", "projected_target", "cold_residual")
 _KEPT_STATES = ("the best", "the best with a factor", "the first", "the accepted fixed point's", "the trial's")
 _COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
 
@@ -657,7 +657,7 @@ def _sweep_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
         densities = [class_log_density(oracle.prior, hyperparameters.coefficients) for oracle, _model, hyperparameters in rows]
         sweeps = PanelSweeps(
             xp, kernels, oracles[0]._sweep_layout(source), grams=[oracle._panel_grams for oracle, _model, _hyperparameters in rows],
-            keys=[(model, oracle.metric_of(model)) for oracle, model, _hyperparameters in rows],
+            names=[model for _oracle, model, _hyperparameters in rows],
             masks=np.stack([oracle.root[:, model] for oracle, model, _hyperparameters in rows]),
             residuals=np.stack([oracle.residual[model] for oracle, model, _hyperparameters in rows]),
             log_density=np.stack([on_nodes(density, -np.inf) for density in densities]),
@@ -863,11 +863,6 @@ class _FullDataMeanField:
         if all(model_sites is None for model_sites in self.sites):
             return None
         return tuple(None if model_sites is None else model_sites.key for model_sites in self.sites)
-
-    def metric_of(self, model: int) -> bytes:
-        """The name of the model's metric now: its sites', or nothing for a quantitative model's one metric."""
-        model_sites = self.sites[model]
-        return b"" if model_sites is None else model_sites.key
 
     def _group_columns(self, model: int, model_sites: BernoulliSites | None) -> tuple[F64Array, F64Array, Any]:
         """||xt_g||^2 per group in the model's metric, the groups' regressions on the covariates X'W C F, and F, F F' = (C'WC)^+: the mask's from the dual solver's construction, or a binary model's
@@ -1432,10 +1427,6 @@ class _FullDataMeanField:
                 self.noise_gain[model] = 0.0
             gain = (value - elbo) if elbo is not None else None
             elbo = value
-            if gain is not None and gain < -rounding and self._panel_grams.drop_scaled(model, self.metric_of(model)):
-                # Within a panel the steps followed a correlation formed at other weights, and not uphill. From here on, one formed at these.
-                log(f"mean-field solve: model {model}: a sweep lowered the ELBO by {-gain:.3g} nats: its panels' correlations are formed again")
-                gain = previous_gain = None
             if gain is not None and gain < -rounding:
                 raise FloatingPointError(f"model {model}: a mean-field sweep lowered the ELBO by {-gain:.3g} nats: the bound's ascent is broken")
             self.elbo[model] = value
