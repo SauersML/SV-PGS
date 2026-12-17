@@ -169,13 +169,12 @@ _FIRST_LOG_MASSES += np.log1p(-np.exp(log_ndtr(-_FIRST_STEPS) - _FIRST_LOG_MASSE
 _FIRST_WIDTHS = -np.diff(_FIRST_STEPS, append=0.0)
 EB_STALL_TRIALS = 8
 """The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise
-of V (no step accepted into a certified state: ``fit_hyperparameters``), nor, where V has no value, a rise of the penalized
-evidence above the walk's highest by more than the tolerance, before it ends where it is, uncertified. The
+of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. The
 loop's own endings do not bound a walk outside every basin: the whole-genome arms reached plans 2-5 after 2-4 h of
 EB without one, at about 45 minutes a trial [real]. On the CPU fixtures the longest such run in a fit that certified
 was 4 trials and the walks that never certified ran 35-38 [sim]; twice the first. A start far outside every basin can
 take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials before its first certified rise [sim],
-and its test, whose fixed points don't say what the evidence is, raises the budget. It is also the number of polished places in a row that a search may plan from while V
+and its test raises the budget. It is also the number of polished places in a row that a search may plan from while V
 stays within their errors of the place it last rose to."""
 PLAN_PASSES = 50_000
 """The passes over the records, each the objective at one x, that a model may take between two fixed points. Every loop of a
@@ -4778,6 +4777,40 @@ def _penalized_evidence(view: ScaleMixturePrior, weights: F64Array, coefficients
     return value - _penalty_value(view, weights, coefficients)[0]
 
 
+def _entering_weights(start: MixtureHyperparameters, trial: MixtureHyperparameters) -> F64Array:
+    """The log weights at which a trial from a place without V is compared with that place: the trial's, the start's own where the trial's
+    is infinite (x has no roughness left there), and none where both are."""
+    own = np.where(start.log_smoothing < np.inf, start.log_smoothing, -np.inf)
+    return np.where(trial.log_smoothing < np.inf, trial.log_smoothing, own)
+
+
+def _entering_gain(
+    prior: ScaleMixturePrior, start: MixtureHyperparameters, trial: MixtureHyperparameters, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int,
+) -> tuple[float, float]:
+    """What the plan's model expects of such a trial, the start's cavities held: the rise of F - P, and -1/2 s'Cs for the cavities'
+    response. The second is a quadratic and grows with the distance, whether the response does or not."""
+    weights = _entering_weights(start, trial)
+    before, after = (
+        _data_value(prior, end.coefficients, cavity, working_bytes) - _penalty_value(prior, weights, end.coefficients)[0] for end in (start, trial)
+    )
+    along = (prior.coefficient_map @ (trial.coefficients - start.coefficients))[:, None]
+    return after - before, -0.5 * float(correction.on(along)[0, 0])
+
+
+def _enters_lower(
+    prior: ScaleMixturePrior, start: MixtureHyperparameters, start_point: FixedPoint, trial: MixtureHyperparameters, trial_point: FixedPoint,
+    working_bytes: int, tolerance: float,
+) -> bool:
+    """Whether the start stands above the trial in E - P with the same weights in P (``_entering_weights``). False where E has no value.
+    A trial at finite weights was placed as the maximum there, so its basin is then the worse one. A right step to infinity can be
+    refused too, since V's determinants are not compared: x then climbs from the start, and V judges the next one."""
+    weights = _entering_weights(start, trial)
+    before, after = (
+        _penalized_evidence(prior, weights, end.coefficients, point, working_bytes) for end, point in ((start, start_point), (trial, trial_point))
+    )
+    return after < before - tolerance
+
+
 def _inner_step_agreement(start_gradient: F64Array, end_gradient: F64Array, proposal: F64Array) -> tuple[float, float]:
     """Local trapezoid gain for the objective whose gradient defines the inner Newton step.
 
@@ -4961,6 +4994,9 @@ class _OuterTrial:
     proposal: F64Array | None = None
     radius: float = np.nan
     polishes: bool = False
+    # A joint trial from a state where V's formula has no certified value (x_k outside every basin of its integrand at
+    # rho_k): it enters one, accepted where the trial's state is certified and not below x_k (``_enters_lower``).
+    enters: bool = False
     # The tolerance the weights were searched to when this trial was planned (``weight_tolerances``).
     weights_tolerance: float = np.nan
     # A halving that moves the step's finite weights by its fraction as well, from rho_k, not at rho-hat: taken once
@@ -5097,10 +5133,10 @@ def fit_hyperparameters(
       (V* - V(rho_0)) / tolerance of them. A refused joint trial is halved along its segment at rho-hat (where that
       keeps the edges) while each halving raises the realized gain; once a halving at rho-hat has no certified value,
       the later halvings move the finite weights by the same fraction, so they tend to the certified state, not to
-      (x_k, rho-hat), and halve while a trial has no certified value or its gain is positive and rising. At a state
+      (x_k, rho-hat), and halve while a trial has no certified value or its gain is positive and rising. From a state
       where V's formula has no certified value (x_k outside every basin of its integrand at rho_k, as at an arbitrary
-      start) nothing is planned, and x takes inner steps until it has one. Every accepted joint step lands in a certified
-      state, so only an inner step can leave one (and one from a state
+      start) the joint trial enters one: it is accepted where the trial's own state is certified and not below x_k, and
+      every accepted joint step lands in a certified state, so only an inner step can leave one (and one from a state
       whose error is mostly x's decrement is refused where it would).
     - Otherwise x takes inner steps at rho_k. An inner step ascends L_rho, not V (a function of the weights alone),
       so L_rho's own values at the fixed points decide wherever they differ by more than ``tolerance``, which each is
@@ -5211,8 +5247,8 @@ def fit_hyperparameters(
     # Whether the oracle's last solve for the model was elsewhere than the point it returns.
     displaced = [False] * count
     histories: list[list[float]] = [[] for _model in range(count)]
-    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state), or of
-    # E - P where V has no value: its no-progress budget (``EB_STALL_TRIALS``).
+    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state): its
+    # no-progress budget (``EB_STALL_TRIALS``).
     stalled = [0] * count
     # V at the polished place it last rose to for certain, that value's error, and the polished places planned from since.
     # An accepted step only shows that x's objective rose: V can fall again on the way to the next polished place, or
@@ -5425,10 +5461,6 @@ def fit_hyperparameters(
 
     def plan(model: int) -> _OuterTrial | None:
         state = states[model]
-        if state is None:
-            # V has no value here, so no plan could say what it gains: x climbs E - P at the weights it has, until V has one. Plans made here
-            # promised up to 1,565 nats on a disease with 289 cases, and three such trials took 2,300 of the fit's 3,000 sweeps, all refused.
-            return inner(model, None, np.inf, False)
         planned = weight_tolerances[model]
         # Keep the polish's contraction history when planning again at the same state. A new
         # accepted joint state or a provisional release starts a new history below.
@@ -5438,7 +5470,7 @@ def fit_hyperparameters(
         # basin): on ENSG00000254709.8 [real] three such plans spent 60 of the fit's 206 s on trials whose one
         # release was undone two states later.
         held = frozenset().union(*refused_releases[model])
-        if not state.polished:
+        if state is None or not state.polished:
             held = held | frozenset(int(position) for position in np.flatnonzero(hyperparameters[model].log_smoothing == np.inf))
         try:
             step = hyper_step(
@@ -5457,6 +5489,15 @@ def fit_hyperparameters(
             return inner(model, step, np.inf, False)
         last_steps[model] = step
         courses[model].tried.update(name for position, name in enumerate(names) if position not in held)
+        if state is None:
+            histories[model].append(np.inf)
+            start, trial = hyperparameters[model], step.hyperparameters
+            rise, response = _entering_gain(prior, start, trial, points[model].cavity, corrections[model], working_bytes)
+            log(
+                f"eb outer: model {model} trial from a place without V: |x| {np.linalg.norm(start.coefficients):.4g} to {np.linalg.norm(trial.coefficients):.4g}, "
+                f"largest log scale {np.max(log_scale(prior, trial.coefficients)):.4g}, expected of F - P {rise:+.4g} and of the cavities' response {response:+.4g}"
+            )
+            return _OuterTrial(trial, step, np.inf, False, enters=True)
         current = hyperparameters[model]
         if not np.isfinite(remainders[model]) and _same_point(step.hyperparameters, current):
             # A zero-length step: its joint trial would be the state itself, whose realized gain is 0 by definition, so
@@ -5679,6 +5720,27 @@ def fit_hyperparameters(
             trial, trial_point = trials[model], trial_points[model]
             displaced[model] = True
             stalled[model] += 1
+            if entry.newton is None and entry.enters:
+                # The joint trial from a state outside every basin: accepted where the trial's state is certified and no lower.
+                assert entry.step is not None
+                trial_state = None
+                if trial_point is not None and _enters_lower(
+                    prior, hyperparameters[model], points[model], trial, trial_point, working_bytes, tolerance,
+                ):
+                    log(f"eb outer: model {model} first step refused: the start stands higher at the trial's weights")
+                else:
+                    trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
+                if trial_state is not None:
+                    # A new state: its polish starts from its own Cauchy radius, not one grown at the state it left.
+                    hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
+                    displaced[model], pending[model], radii[model] = False, None, None
+                    inner_gains[model] = []
+                    iterations[model] += 1
+                    progressed(model)
+                    continue
+                halvings[model] += 1
+                pending[model] = inner(model, entry.step, entry.remaining, False)
+                continue
             if entry.newton is None and anchors[model] is not None:
                 # A release in flight: the trial stands provisionally at its own fixed point, and x polishes there.
                 assert entry.step is not None
@@ -5953,8 +6015,6 @@ def fit_hyperparameters(
                 # precision's range) is refused and shortened.
                 accepted = rise > tolerance or (not falls and _ratio_defined(mode_gain, _predicted_gain(newton, proposal)))
             left = False
-            # A step as long as the trust radius was cut short by it: where the fixed point stands, a longer one may still move it.
-            cut = length >= entry.radius * (1.0 - _HALF_PRECISION)
             # A walk from a state with no certified value and none to return to (no release in flight, no departed
             # state): the model has never held a certified state, and the walk is the search for a first one.
             searching = states[model] is None and anchors[model] is None and departures[model] is None
@@ -5989,10 +6049,10 @@ def fit_hyperparameters(
                 left = not departs and previous_state is not None and (trial_state is None or not np.isfinite(inner_gain))
                 accepted = not left
             if accepted:
-                if previous_state is None and trial_state is None:
+                if previous_state is None and trial_state is None and last_steps[model] is not None:
                     current = points[model]
                     moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
-                    if bool(np.all(moves <= 2.0 * tolerance)) and not cut:
+                    if bool(np.all(moves <= 2.0 * tolerance)):
                         # Outside every basin at both ends (no certified V at x or at the trial) with the fixed point
                         # unmoved at the certificate's own resolution: the data do not see this move of x, and nothing
                         # the fit could certify changes along the walk. On ENSG00000135100.19 snv_sv [real] 782 such
@@ -6006,11 +6066,13 @@ def fit_hyperparameters(
                             settle_release(model)
                             pending[model] = None
                             continue
-                        if departures[model] is None:
-                            hyperparameters[model], points[model] = trial, trial_point
-                            displaced[model] = False
-                            iterations[model] += 1
-                        end_walk(model, entry.step, newton.decrement, "fixed point unmoved outside every basin")
+                        if departures[model] is not None:
+                            end_walk(model, entry.step, newton.decrement, "fixed point unmoved outside every basin")
+                            continue
+                        hyperparameters[model], points[model] = trial, trial_point
+                        displaced[model] = False
+                        iterations[model] += 1
+                        uncertified(model, replace(entry, remaining=np.inf), last_steps[model], newton.decrement, "fixed point unmoved outside every basin")
                         continue
                 if previous_state is None and trial_state is None and anchors[model] is not None:
                     # A release's polish judges the release by x's certified V at the freed weights (``settle_release``),
@@ -6045,9 +6107,6 @@ def fit_hyperparameters(
                 if trial_state is not None:
                     # An ascent of x into a certified state: a certified rise of V's integrand at these weights.
                     progressed(model)
-                elif there > peak + tolerance:
-                    # Outside every basin, a new height of E - P: bounded above at these weights, so such a walk ends.
-                    stalled[model] = 0
                 # The radius grows only after a step whose ratio is finite and good, and that measured a finite gain of
                 # V (a certified value at both ends) or searched for a first certified state (where the mode objective's
                 # is the only gain to measure: held there, the walk from weights 2.0 on the mean-field test problem
