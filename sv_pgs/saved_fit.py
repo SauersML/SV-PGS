@@ -1,5 +1,5 @@
-"""Results as files: JSON and arrays, never a pickle. ``stage2_wiring.fit_models`` keeps each finished model as one, its draw law included, and
-``fit_journal`` what a model under way goes on from."""
+"""Results as two files: the form as JSON, and all arrays one behind the other, never a pickle. ``stage2_wiring.fit_models`` keeps each finished model as a
+unit (``units``) that holds them, its draw law included, and ``fit_journal`` what a model under way goes on from."""
 from __future__ import annotations
 
 import dataclasses
@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 
+FORM, ARRAYS = "form.json", "arrays.bin"
 _PACKAGE = "sv_pgs."
 _COLLECTIONS = {kind.__name__: kind for kind in (tuple, list, set, frozenset)}
 
@@ -81,19 +82,26 @@ def decode(value: Any, array: Callable[[Any], np.ndarray], other: Callable[[Any]
     return decoded(value)
 
 
-def write(path: Path, value: Any) -> None:
-    arrays: dict[str, np.ndarray] = {}
+def write(folder: Path, value: Any) -> None:
+    with open(folder / ARRAYS, "wb") as arrays:
 
-    def keep(array: np.ndarray) -> str:
-        name = f"array{len(arrays)}"
-        arrays[name] = array
-        return name
+        def keep(array: np.ndarray) -> list[Any]:
+            arrays.write(bytes(-arrays.tell() % max(array.itemsize, 1)))  # a number begins at a multiple of its size
+            start, order = arrays.tell(), "F" if array.flags.f_contiguous and not array.flags.c_contiguous else "C"
+            (array.T if order == "F" else array).tofile(arrays)
+            return [start, array.dtype.str, order, *array.shape]
 
-    encoded = json.dumps(encode(value, keep)).encode()
-    np.savez(path, value=np.frombuffer(encoded, dtype=np.uint8), **arrays)
+        (folder / FORM).write_text(json.dumps(encode(value, keep)), encoding="utf-8")
 
 
-def read(path: Path) -> Any:
-    """The value that ``write`` put at ``path``."""
-    with np.load(path, allow_pickle=False) as archive:
-        return decode(json.loads(archive["value"].tobytes()), archive.__getitem__)
+def read(folder: Path, in_memory: bool = False) -> Any:
+    """The value that ``write`` put in ``folder``. Unless they shall be ``in_memory``, its arrays stay in their file and are read where they are looked at, so
+    it takes no memory that another fit couldn't have. It is one map, since every map keeps a file open."""
+    arrays = np.memmap(folder / ARRAYS, mode="r") if (folder / ARRAYS).stat().st_size else np.empty(0, dtype=np.uint8)
+
+    def array(place: list[Any]) -> np.ndarray:
+        start, kind, order, *shape = place
+        found = np.ndarray(shape, dtype=kind, buffer=arrays, offset=start, order=order)
+        return found.copy(order="K") if in_memory else found
+
+    return decode(json.loads((folder / FORM).read_text(encoding="utf-8")), array)

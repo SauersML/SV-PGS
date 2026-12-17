@@ -56,7 +56,7 @@ from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, card_forms, card_spreads, card_squares, entering as entering_card, model_bytes
+from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, card_forms, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
 from sv_pgs.scale_mixture_ep import (
     CavityMoves,
     Cavity,
@@ -478,16 +478,17 @@ _COMPONENT_MEMBER_ARRAYS = ("shift", "precision")
 _COMPONENT_SAMPLE_ARRAYS = ("image", "its move", "the place's moves", "the next stretch's moves")
 
 
-def fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
+def fit_bytes(members: int, samples: int, covariates: int, components: int, on_card: bool = False) -> int:
     """The host's bytes that a model's fit holds beside its ``working_bytes``: the main fixed point's oracle and a mode's,
     each with its column squares, present and where a yes/no trait's step began, and regressions; the main one's kept states; the sweeps of one of them; and
     ``components`` modes with what weighing them takes (``place_weights``: their moves over the samples, whole and at two
-    places)."""
+    places). ``on_card`` its sweeps are there, and here only what passes to them and back."""
     state = len(_MODEL_STATE_ARRAYS) - 1
     laws = len(_COMPONENT_MEMBER_ARRAYS) * components * np.dtype(np.float32).itemsize
     per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 2 + covariates) + len(_KEPT_STATES) * state + covariates
     per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + len(_COMPONENT_SAMPLE_ARRAYS) * components
-    return swept_bytes(members, samples) + _FLOAT_BYTES * (per_member * members + per_sample * samples) + laws * members
+    sweeps = passing_bytes(members) if on_card else swept_bytes(members, samples)
+    return sweeps + _FLOAT_BYTES * (per_member * members + per_sample * samples) + laws * members
 
 
 def _beside(omega: F64Array, variance: F64Array) -> F64Array:
@@ -661,11 +662,13 @@ _SOLVING_BLOCKS = ("the right side", "by groups", "the image", "the remainder", 
 _ORDER_STATES = ("where it began", "where it ended")
 
 
-def order_bytes(members: int, samples: int, covariates: int) -> int:
+def order_bytes(members: int, samples: int, covariates: int, on_card: bool = False) -> int:
     """The host's bytes that each further order of a mode search takes, beside its ``working_bytes``, while it is solved beside others: its oracle, the
-    column squares where its step began and at the sites it moves to, the regressions there, its model's state as often as ``_ORDER_STATES`` says, and its sweeps."""
+    column squares where its step began and at the sites it moves to, the regressions there, its model's state as often as ``_ORDER_STATES`` says, and its sweeps, or
+    ``on_card`` what passes to them."""
     state = len(_MODEL_STATE_ARRAYS) - 1
-    return state_bytes(samples, members, covariates) + swept_bytes(members, samples) + _FLOAT_BYTES * ((2 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
+    sweeps = passing_bytes(members) if on_card else swept_bytes(members, samples)
+    return state_bytes(samples, members, covariates) + sweeps + _FLOAT_BYTES * ((2 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
 
 
 def state_bytes(sample_count: int, member_count: int, covariate_count: int) -> int:
@@ -1821,7 +1824,7 @@ class _FullDataMeanField:
                 answer = once("curvature", solved)
             except MemoryError as error:
                 # The memory that is free never chooses between two results, so this refuses no trial.
-                raise TooLittleMemory(f"{error}. What would fit: fewer traits in one run, or a machine with more memory; finished traits are kept") from error
+                raise TooLittleMemory(f"{error}. What would fit: a machine with more memory; finished traits are kept") from error
             except np.linalg.LinAlgError as error:
                 reason = f"the curvature has no solution at q's sites: {error}"
                 tell(self, "_unanswered", model, state.version, reason)
@@ -1829,7 +1832,8 @@ class _FullDataMeanField:
             tell(self, "_responds", model, state.version)
             return answer
 
-        cavity = Cavity(precision=omega, shift=state.moments.shift)
+        home = (self.prior.coefficient_map @ hyperparameters.coefficients)[self.prior.density_size :]
+        cavity = Cavity(precision=omega, shift=state.moments.shift, home=home)
         offset = float(self.elbo[model]) - _data_value(self.prior, hyperparameters.coefficients, cavity, self.working_bytes)
 
         @recorded

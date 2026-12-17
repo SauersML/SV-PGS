@@ -56,6 +56,10 @@ def stopped_at_every_save(folder: Path, run: Callable[[], Any], monkeypatch: pyt
                 gc.collect()
 
 
+def _large(values: np.ndarray) -> _Component:
+    return _Component(shift=values, omega=values, image=values, elbo=0.0, mean_move=0.0, noise_gain=0.0)
+
+
 class _Counter:
     """What a calculation changes besides its answer."""
 
@@ -109,10 +113,10 @@ def test_a_stopped_calculation_goes_on_with_the_answers_it_had(tmp_path: Path, m
                 totals.append(once("step", lambda: step(number), owner=counter))
             except FloatingPointError as error:
                 totals.append(str(error))
-            large = kept(lambda: _Component((np.full(3, float(counter.count)),)))
+            large = kept(lambda: _large(np.full(3, float(counter.count))))
             pause()
         last = once("last", lambda: (large, np.float32(0.1), {"found": (True, None)}), keeps=True)
-        return totals, last[0].pieces, last[1:], counter.count, counter.noted
+        return totals, last[0].image, last[1:], counter.count, counter.noted
 
     expected, calculated = course(), sorted(made)
     made.clear()
@@ -124,10 +128,10 @@ def test_a_stopped_calculation_goes_on_with_the_answers_it_had(tmp_path: Path, m
 def test_a_course_that_asks_for_something_else_says_so(tmp_path: Path) -> None:
     def course(name: str) -> Any:
         with keeping(tmp_path, FACTS):
-            return once(name, lambda: _Component((np.ones(2),)), keeps=True)
+            return once(name, lambda: _large(np.ones(2)), keeps=True)
 
     course("first")
-    np.testing.assert_array_equal(course("first").pieces[0], np.ones(2))
+    np.testing.assert_array_equal(course("first").image, np.ones(2))
     with pytest.raises(OtherCourse, match="second in place of first"):
         course("second")
     with keeping(tmp_path, {"inputs": "others"}):
@@ -137,8 +141,8 @@ def test_a_course_that_asks_for_something_else_says_so(tmp_path: Path) -> None:
 def test_what_nothing_held_is_gone(tmp_path: Path) -> None:
     def course() -> Any:
         with keeping(tmp_path, FACTS):
-            kept(lambda: _Component((np.ones(2),)))
-            large = kept(lambda: _Component((np.zeros(2),)))
+            kept(lambda: _large(np.ones(2)))
+            large = kept(lambda: _large(np.zeros(2)))
             once("answer", lambda: 1)
             if stopping:
                 fit_journal._CURRENT.get().save()
@@ -149,8 +153,8 @@ def test_what_nothing_held_is_gone(tmp_path: Path) -> None:
     stopping = False
     with keeping(tmp_path, FACTS):
         first, second = kept(lambda: None), kept(lambda: None)
-        assert isinstance(first, Gone) and first.pieces.size == 0
-        np.testing.assert_array_equal(second.pieces[0], np.zeros(2))
+        assert isinstance(first, Gone) and first.image.size == 0
+        np.testing.assert_array_equal(second.image, np.zeros(2))
 
 
 def _measured(tmp_path: Path) -> Callable[[], Any]:

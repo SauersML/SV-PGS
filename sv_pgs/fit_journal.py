@@ -13,7 +13,6 @@ from __future__ import annotations
 import contextlib
 import functools
 import gc
-import json
 import time
 import weakref
 from collections.abc import Callable, Iterator, Mapping
@@ -33,8 +32,6 @@ from sv_pgs.units import Unit, discard, empty
 
 SHARE = 0.01
 """The most of a fit's time that writing its journals may take."""
-
-_COURSE, _ARRAYS, _RUNNING, _HELD = "course.json", "arrays.bin", "running.npz", "held.npz"
 
 
 class OtherCourse(RuntimeError):
@@ -200,7 +197,7 @@ class Journal:
             return value
         if number not in self._written:
             return Gone()
-        value = read(self._unit(f"held{number}").place / _HELD)
+        value = read(self._unit(f"held{number}").place, in_memory=True)
         self._name(value, number)
         return value
 
@@ -218,17 +215,8 @@ class Journal:
             record = self._unit(place.name).record()
             if record is None or any(self._unit(f"held{number}").record() is None for number in record["values"]["held"]):
                 continue
-            course, arrays = json.loads((place / _COURSE).read_text()), np.fromfile(place / _ARRAYS, dtype=np.uint8)
-
-            def answer(value: list[Any]) -> _Answer:
-                name, found, shapes, told, within = value
-                return _Answer(name, found, [
-                    np.frombuffer(arrays, dtype, int(np.prod(shape)), start).reshape(shape, order=order) for dtype, shape, order, start in shapes
-                ], told, [answer(own) for own in within])
-
-            self._here[:] = [answer(own) for own in course["answers"]]
-            self._written, self._lasting, self._saves = set(record["values"]["held"]), set(course["lasting"]), int(place.name.removeprefix("course"))
-            self._running = read(place / _RUNNING) if (place / _RUNNING).exists() else None
+            self._here[:], self._lasting, self._running = read(place, in_memory=True)
+            self._written, self._saves = set(record["values"]["held"]), int(place.name.removeprefix("course"))
             break
         else:
             empty(self._folder)
@@ -246,24 +234,11 @@ class Journal:
         self._values = {number: reference for number, reference in self._values.items() if reference() is not None}
         for number in sorted(needed - self._written):
             with self._unit(f"held{number}").make() as folder:
-                write(folder / _HELD, held[number])
+                write(folder, held[number])
         running = next((found for owner in reversed(self._owners) if owner is not None and (found := owner.journal_running()) is not None), None)
         self._saves += 1
         with self._unit(f"course{self._saves}").make(held=sorted(needed)) as folder:
-            with open(folder / _ARRAYS, "wb") as arrays:
-
-                def shown(array: np.ndarray) -> list[Any]:
-                    order, start = "C" if array.flags.c_contiguous else "F", arrays.tell()
-                    arrays.write(array.tobytes(order))
-                    return [array.dtype.str, array.shape, order, start]
-
-                def lines(answer: _Answer) -> list[Any]:
-                    return [answer.name, answer.found, [shown(array) for array in answer.arrays], answer.told, [lines(own) for own in answer.within]]
-
-                course = json.dumps({"answers": [lines(answer) for answer in self._answers], "lasting": sorted(self._lasting)})
-            (folder / _COURSE).write_text(course)
-            if running is not None:
-                write(folder / _RUNNING, running)
+            write(folder, (self._answers, self._lasting, running))
         for place in self._courses()[1:]:
             discard(place)
         for number in self._written - needed:
