@@ -133,8 +133,8 @@ def _place_blas(places: list[Collection[int]]) -> None:
 def blas_on_every_worker() -> Iterator[None]:
     """BLAS on as many threads as Numba has, for a factor of thousands of rows. Where that leaves at most one of the process's
     processors free, each thread of an OpenBLAS stays on one of its own until the end. They wait for each other many times a call
-    and compute while they wait, so two that the system puts on one processor hold up all the others. With more processors than
-    that it finds them room, and two fits that share the processors do not choose the same ones.
+    and compute while they wait, so two that the system puts on one processor hold up all the others. With more processors free
+    they stay the system's to place: there is room, and fits that share the processors would all choose the same ones.
 
     BLAS divides its work by the number of threads, wherever they run, so the numbers are the same."""
     workers, processors = numba.get_num_threads(), sorted(os.sched_getaffinity(0))
