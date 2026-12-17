@@ -97,10 +97,9 @@ def stage0_lattice(
     X~_j' y / sigma^2, which bound every cavity's; one per tie member (its group's column, signed), with
     ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: the log variance past which one effect is as good as another.
     ``rows``: how many of Stage 0's count for the trait, all where None."""
-    ld = statistics.ld
     ties = TieGroups.from_tie_map(statistics.tie_map)
-    single_precision = (statistics.sample_count if rows is None else rows) * ld.ld_diagonal() / noise
-    single_shift = np.concatenate([ld.block(block_index).projected_score[:, target_index] for block_index in range(ld.block_count)]) / noise
+    single_precision = (statistics.sample_count if rows is None else rows) * statistics.diagonal / noise
+    single_shift = statistics.score[:, target_index] / noise
     return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance, highest)
 
 
@@ -114,18 +113,11 @@ def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64A
 
 def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, rows: I64Array | None = None) -> list[MomentStart]:
     """Each target's EB start (``scale_mixture_ep.moment_start``) from Stage 0's statistics, with u_j = e^(o_j) the
-    start's relative prior variances. y'y after the covariates comes from the target and covariate Grams; ||X'y||^2
-    from the projected scores; tr G, sum_j u_j G_jj, sum_j u_j ||G e_j||^2 and ||G||_F^2 from the projected Grams,
-    within each block and with its neighbours (the LD Stage 0 keeps; farther pairs enter as zero, which only moves
-    the start). A Stage 0 made from products keeps no Gram: its column sums are estimates over all pairs, near and far
-    (``product_statistics``). The Gram sums are Stage 0's (``LdGramStore.square_columns`` and its kin): each block's float32 Gram
-    squared in float64 on Stage 0's device and summed by column, by row and in all while Stage 0 held it, so no Gram
-    is read here (reading them all again took about 4 minutes of a whole-genome arm's disk at every fit: 150-169 GB of
-    LD store [real] at 700 MiB/s), and G_jj is the stored float32 diagonal, which n R_jj rounds back to exactly.
+    start's relative prior variances. With G = X'PX: y'Py, ||X'Py||^2, tr G and sum_j u_j G_jj are exact, sum_j u_j ||G e_j||^2 and
+    ||G||_F^2 come from Stage 0's estimates of the columns' sizes.
 
     ``rows``: how many of Stage 0's rows count for each target, all where None. Of a share s of the rows, taken at random, a Gram
     entry G_jk is s G_jk on average, and its square s^2 G_jk^2 + s (1 - s) G_jj G_kk / n."""
-    ld = statistics.ld
     # A group's prior variance is its members' sum (tie_members): u_g = sum_j u_j.
     ties = TieGroups.from_tie_map(statistics.tie_map)
     weights = np.zeros(ties.group_count)
@@ -134,32 +126,20 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     fitted = statistics.covariate_target.T @ statistics.covariate_gram_pseudo_inverse @ statistics.covariate_target
     target_square = np.diag(statistics.target_gram) - np.diag(fitted)
     score_square = np.zeros(target_square.shape[0])
-    # Over the reduced columns (the groups), which the Grams index and the weights are summed to; ``near`` sums G_kk over a column's kept k.
-    column_square, near = np.zeros(ties.group_count), np.zeros(ties.group_count)
+    near = np.zeros(ties.group_count)  # the sum of G_kk over the block's columns k
     gram_trace = 0.0
     gram_square = 0.0
     weighted_diagonal = 0.0
-    stored_diagonal = (np.asarray(ld.ld_diagonal(), dtype=np.float64) * statistics.sample_count).astype(np.float32).astype(np.float64)
-    previous_columns, previous_trace = None, 0.0
-    for block_index in range(ld.block_count):
-        block = ld.block(block_index)
-        columns = np.asarray(block.reduced_columns, dtype=np.int64)
-        score_square += np.sum(np.square(np.asarray(block.projected_score, dtype=np.float64)), axis=0)
-        diagonal = stored_diagonal[columns]
+    stored_diagonal = (statistics.diagonal * statistics.sample_count).astype(np.float32).astype(np.float64)
+    for block in statistics.blocks():
+        score_square += np.sum(np.square(statistics.score[block]), axis=0)
+        diagonal = stored_diagonal[block]
         block_trace = float(diagonal.sum())
         gram_trace += block_trace
-        near[columns] += block_trace
-        weighted_diagonal += float(weights[columns] @ diagonal)
-        column_square[columns] += ld.square_columns(block_index)
-        gram_square += ld.square_sum(block_index)
-        if ld.has_adjacent(block_index):
-            column_square[previous_columns] += ld.adjacent_square_rows(block_index)
-            column_square[columns] += ld.adjacent_square_columns(block_index)
-            gram_square += 2.0 * ld.adjacent_square_sum(block_index)
-            near[previous_columns] += block_trace
-            near[columns] += previous_trace
-        previous_columns, previous_trace = columns, block_trace
-    weighted_square = float(weights @ column_square)
+        near[block] += block_trace
+        weighted_diagonal += float(weights[block] @ diagonal)
+        gram_square += float(statistics.square_columns[block].sum())
+    weighted_square = float(weights @ statistics.square_columns)
     spread = stored_diagonal * near / statistics.sample_count
 
     def start(target: int, count: int) -> MomentStart:
@@ -668,8 +648,8 @@ class _FullDataMeanField:
         self.ties = TieGroups.from_tie_map(statistics.tie_map)
         if prior.variant_count != self.ties.member_count:
             raise ValueError("the prior must be over Stage 0's active rows (the tie members), in their order")
-        self._ld = statistics.ld
-        self.member_blocks = _members_by_block(self.ties, [self._ld.block(index).reduced_columns for index in range(self._ld.block_count)])
+        self.statistics = statistics
+        self.member_blocks = _members_by_block(self.ties, [np.arange(block.start, block.stop) for block in statistics.blocks()])
         if order_seed is not None:
             # A mixture component's sweep order (``_mode_mixture``): the members of each piece of neighbours in a random order, so coordinate
             # ascent can end in another mode between near-duplicate columns. All orders have the same pieces and so share their sweeps' products.
@@ -1622,9 +1602,8 @@ class _FullDataMeanField:
         grouped = self._group_values(self.mean[:, model] if mean is None else np.asarray(mean, dtype=np.float64))
         right = covariates.T @ self.targets[:, model]
         if self.sites[model] is None:
-            for index in range(self._ld.block_count):
-                block = self._ld.block(index)
-                right -= block.covariate_cross.T @ grouped[block.reduced_columns]
+            for block in self.statistics.blocks():
+                right -= self.statistics.covariate_cross[block].T @ grouped[block]
         else:
             right -= covariates.T @ np.asarray(to_host(_times(self.gaussian.source, grouped[:, None])), dtype=np.float64)[:, 0]
         return np.asarray(to_host(self.models.covariate_solve(xp.asarray(right[:, None]), xp.asarray([model]))), dtype=np.float64)[:, 0]
@@ -1682,9 +1661,7 @@ def fit_full_data(**problem: Any) -> FullDataFit:
 
 def fitted_directions(source: Any, covariates: Any, statistics: GenotypeSufficientStatistics, seed: int) -> CohortDirections:
     """The cohort's directions (``thin_factors``) for every fit on ``source``, charged to the ledger while they live."""
-    ld = statistics.ld
-    boundaries = np.asarray(ld.block_boundaries, dtype=np.int64)
-    directions = cohort_directions(source, covariates, [int(boundaries[block]) for block in range(ld.block_count) if ld.starts_chromosome(block)], seed)
+    directions = cohort_directions(source, covariates, statistics.chromosome_starts.tolist(), seed)
     broker = current_broker()
     if broker is not None:
         broker.reserve(HOST, directions.nbytes, "the cohort's directions").release_with(directions)
@@ -2265,8 +2242,7 @@ def scoring_models(
                 loaded[:, columns] = component.covariance @ ((component.weights[:, None] * covariates).T @ predictors[:, columns])
             model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
         else:
-            crosses = [statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)]
-            conditional_loading = statistics.covariate_gram_pseudo_inverse @ np.concatenate(crosses, axis=0).T
+            conditional_loading = statistics.covariate_gram_pseudo_inverse @ statistics.covariate_cross.T
             for piece, drawn in _draw_tiles(law, 0, ties.member_count, fit.working_bytes):
                 loaded += (conditional_loading[:, ties.group[piece]] * ties.sign[None, piece]) @ (drawn - mean[piece, model, None])
             covariate_draws = alpha[:, model, None] - loaded

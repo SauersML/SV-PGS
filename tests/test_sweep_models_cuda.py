@@ -100,7 +100,7 @@ def _store_oracles(tmp_path: Path, budget):
     training = np.arange(TRAINING)
     traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(SAMPLES)])
     covariates = np.column_stack([np.ones(TRAINING), covariate[training]])
-    statistics = training_statistics(store, covariate, traits, tmp_path / "ld")
+    statistics = training_statistics(store, covariate, traits)
     traits = traits[training]
     members = statistics.active_rows.shape[0]
     mask = np.ones((TRAINING, 2))

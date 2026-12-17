@@ -16,26 +16,18 @@ from tests.stores import trait_request, trait_store, training_statistics
 
 def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> None:
     store, covariate, target, genetic = trait_store(tmp_path / "store", 21, tied=True)
-    expected = training_statistics(store, covariate, np.column_stack([target, genetic]), tmp_path / "ld")
-    assert expected.ld.block_count > 4 and expected.tie_map.kept_indices.shape[0] < expected.active_rows.shape[0]
+    expected = training_statistics(store, covariate, np.column_stack([target, genetic]))
+    assert len(expected.blocks()) > 4 and expected.tie_map.kept_indices.shape[0] < expected.active_rows.shape[0]
     save_statistics(tmp_path, expected)
     with np.load(tmp_path / STATISTICS, allow_pickle=False) as archive:
         assert all(not archive[name].dtype.hasobject for name in archive.files)
     found = load_statistics(tmp_path)
     for field in dataclasses.fields(expected):
-        if field.name not in {"tie_map", "boundaries", "ld"}:
+        if field.name != "tie_map":
             np.testing.assert_array_equal(getattr(expected, field.name), getattr(found, field.name))
-            assert type(getattr(expected, field.name)) is type(getattr(found, field.name)) or isinstance(getattr(found, field.name), np.ndarray)
+            assert type(getattr(expected, field.name)) is type(getattr(found, field.name))
     for name in ("kept_indices", "original_to_reduced", "signs"):
         np.testing.assert_array_equal(getattr(expected.tie_map, name), getattr(found.tie_map, name))
-    assert found.boundaries.chromosomes == expected.boundaries.chromosomes and found.boundaries.block_cap == expected.boundaries.block_cap
-    for chromosome in expected.boundaries.chromosomes:
-        np.testing.assert_array_equal(expected.boundaries.cut_costs[chromosome], found.boundaries.cut_costs[chromosome])
-    for block in range(found.ld.block_count):
-        np.testing.assert_array_equal(expected.ld.block(block).projected_score, found.ld.block(block).projected_score)
-        np.testing.assert_array_equal(expected.ld.block(block).covariate_cross, found.ld.block(block).covariate_cross)
-        np.testing.assert_array_equal(expected.ld.square_columns(block), found.ld.square_columns(block))
-    np.testing.assert_array_equal(expected.ld.ld_diagonal(), found.ld.ld_diagonal())
 
 
 # ---------------------------------------------------------------------------

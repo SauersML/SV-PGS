@@ -47,7 +47,7 @@ from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
 from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
+from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, record_bytes, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
@@ -325,29 +325,12 @@ def _with_refusal(certificate: FitCertificate, reason: str) -> FitCertificate:
     )
 
 
-class _TargetLd:
-    """Stage 0's LD store (``genotype_statistics.LdGramStore``) seen with one of its targets: each block's
-    projected scores are that target's column, and everything else is the store's own."""
-
-    def __init__(self, ld: LdGramStore, target: int) -> None:
-        self._ld = ld
-        self._target = target
-        self.target_count = 1
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._ld, name)
-
-    def block(self, block_index: int) -> ProjectedLdBlock:
-        block = self._ld.block(block_index)
-        return dataclasses.replace(block, projected_score=block.projected_score[:, [self._target]])
-
-
 def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> GenotypeSufficientStatistics:
-    """Stage 0's statistics of a group (``_fit_group``) as those of its ``target`` alone: the target's own parts (C'y, y'y and each
-    block's projected scores) selected, every other part, which no target enters, shared."""
+    """Stage 0's statistics of a group (``_fit_group``) as those of its ``target`` alone: the target's own parts selected, every other part, which
+    no target enters, shared."""
     return dataclasses.replace(
-        statistics, covariate_target=statistics.covariate_target[:, [target]], target_gram=statistics.target_gram[[target]][:, [target]],
-        ld=_TargetLd(statistics.ld, target),
+        statistics, score=statistics.score[:, [target]], covariate_target=statistics.covariate_target[:, [target]],
+        target_gram=statistics.target_gram[[target]][:, [target]],
     )
 
 
@@ -383,21 +366,21 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 5}
+UNIT_VERSIONS = {"stage0": 6}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 
-def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array, covariates: int, binary: bool, on_host: bool) -> None:
+def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array, covariates: int, targets: int, binary: bool, on_host: bool) -> None:
     """MemoryError, before the fit begins, where the host can't hold what one model's fit of all the candidates takes at the least: the
-    genotypes, the fit's state and, ``on_host``, the likelihood's arrays and the correlations within pieces of records, else the two pieces on their way to a card."""
+    genotypes, Stage 0's record with the group's ``targets``, the fit's state and, ``on_host``, the likelihood's arrays and the correlations within pieces of records, else the two pieces on their way to a card."""
     broker = current_broker()
     if broker is None:
         return
     people, records, free = columns.shape[0], candidates.shape[0], broker.reclaimable(HOST)
     working = likelihood_bytes(people, records, 0 if binary else covariates) + table_bytes(records) if on_host else 2 * 2 * people * min(records, PIECE)
-    beside = state_bytes(people, records, covariates) + working  # a person of a piece takes less than 2 bytes
+    beside = record_bytes(records, covariates + targets) + state_bytes(people, records, covariates) + working  # a person of a piece takes less than 2 bytes
     # Some records at a time are read as bytes, also those that say how small all become.
     needed = beside + read_together(store, records) * store.n_samples
     if needed <= free:
@@ -406,10 +389,12 @@ def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array,
         raise MemoryError(f"{people:,} people and {records:,} records need {needed / 1e9:.3f} GB of memory, and {free / 1e9:.3f} GB are free")
 
 
-def _share(budget: ComputeBudget, codes: TrainingCodes, records: int) -> int:
+def _share(budget: ComputeBudget, codes: TrainingCodes, records: int, products: int) -> int:
     """The bytes for the block source's workspace, and for the fit's dense per-block jobs, which are live together: half each of what the
-    genotypes and the correlations within pieces of ``records`` of them leave. Those are in the host's memory; a card's own copies give way to what a fit needs there."""
-    return (budget.working_bytes - (codes.nbytes + table_bytes(records) if budget.device_kind == "cpu" else 0)) // 2
+    genotypes, the correlations within pieces of ``records`` of them and Stage 0's record of their ``products`` (``record_bytes``) leave.
+    Those are in the host's memory; a card's own copies give way to what a fit needs there."""
+    held = codes.nbytes + table_bytes(records) + record_bytes(records, products)
+    return (budget.working_bytes - (held if budget.device_kind == "cpu" else 0)) // 2
 
 
 def _stage0(
@@ -428,7 +413,7 @@ def _stage0(
         return unit
     log(f"stage2 wiring: making Stage 0: {unit.changed()}")
     with unit.make() as folder:
-        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, folder / "ld", seed, budget, workspace_bytes))
+        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, seed, budget, workspace_bytes))
     return unit
 
 
@@ -520,13 +505,15 @@ def _fit_group(
     candidates = stage0_candidates(store, training_columns, log_reliability)
     if candidates.shape[0] == 0:
         return without_genetic_column("no store record carries signal on these training rows")
-    _require_memory(store, candidates, training_columns, covariates.shape[1], binary, budget.device_kind == "cpu")
-    count = len(genetic)
+    count, products = len(genetic), covariates.shape[1] + len(genetic)
+    _require_memory(store, candidates, training_columns, covariates.shape[1], count, binary, budget.device_kind == "cpu")
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]
     codes = TrainingCodes(store, candidates, training_columns)
-    stage0 = _stage0(store, codes, covariates, store_targets, units, store_key, _seed(seed, _STAGE0_KEY), budget, _share(budget, codes, codes.records))
+    stage0 = _stage0(store, codes, covariates, store_targets, units, store_key, _seed(seed, _STAGE0_KEY), budget, _share(budget, codes, codes.records, products))
     statistics = load_statistics(stage0.place)
+    if (broker := current_broker()) is not None:
+        broker.reserve(HOST, record_bytes(statistics.active_rows.shape[0], products), "Stage 0's record").release_with(codes)
     if np.asarray(statistics.active_rows).shape[0] == 0:
         return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
     kept_rows = np.asarray(statistics.active_rows, dtype=np.int64)[np.asarray(statistics.tie_map.kept_indices, dtype=np.int64)]
@@ -557,7 +544,7 @@ def _fit_group(
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
-    share = _share(budget, codes, member_rows.shape[0])
+    share = _share(budget, codes, member_rows.shape[0], products)
     source = stage2_source(codes, statistics, budget, share)
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
@@ -690,7 +677,7 @@ def _fit_group(
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
     side_by_side(source, missing, seats, fit_one)
-    log(f"stage2 wiring: {kept_rows.shape[0]:,} reduced columns in {statistics.ld.block_count} blocks, {training_columns.shape[0]:,} training samples, {count} models")
+    log(f"stage2 wiring: {kept_rows.shape[0]:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, {count} models")
     return [result for result in results if result is not None]
 
 

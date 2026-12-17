@@ -42,7 +42,7 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None, tied: bool =
         covariate = (rarest - rarest.mean()) / rarest.std() + apart * covariate
     mask = np.arange(SAMPLES) < TRAINING
     sites = BernoulliSites.start(labels, mask)
-    statistics = training_statistics(store, covariate, sites.response, tmp_path / "ld")
+    statistics = training_statistics(store, covariate, sites.response)
     member_count = statistics.active_rows.shape[0]
     start_noise = 1.0 / sites.weights[0]
     nodes, floor, top = stage0_lattice(statistics, 0, start_noise, np.zeros(member_count), 0.5 / DRAWS)
