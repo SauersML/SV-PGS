@@ -56,7 +56,7 @@ def main() -> None:
         packed, classes = source.source.packed, cupy.asarray(made.host.integers(0, CLASSES, records), dtype=np.int32)
         for beside in given.beside:
             began = time.perf_counter()
-            layouts = [Layout(cupy, people, packed, source.source.means, source.source.scales, 1, first, beside) for first in (PIECE, PIECE // 2)]
+            layouts = [Layout(cupy, people, packed, source.source.means, source.source.scales, adjusting, 1, first, beside) for first in (PIECE, PIECE // 2)]
             stream.synchronize()
             laid = time.perf_counter() - began
             for traits, passes in itertools.product(given.traits, given.passes):
@@ -76,17 +76,17 @@ def main() -> None:
                 )
                 sampler = CardSampler(cupy, layouts, state, prior, cupy.zeros((records, columns)), names=np.column_stack([owner, np.tile(np.arange(given.chains), traits)]), sets=owner, passes=passes, seed=1)
 
-                def read() -> float:
+                def read(sampler: CardSampler) -> float:
                     started = time.perf_counter()
                     sampler.read()
                     stream.synchronize()
                     return time.perf_counter() - started
 
                 for number in range(given.reads):
-                    row("read", number + 1, read())
+                    row("read", number + 1, read(sampler))
                 spent: dict[str, float] = defaultdict(float)
                 before = clocked(cupy, spent, card_sampler)
-                seconds = read()
+                seconds = read(sampler)
                 for place, attribute, value in before:
                     setattr(place, attribute, value)
                 row("read, waited for", 1, seconds)

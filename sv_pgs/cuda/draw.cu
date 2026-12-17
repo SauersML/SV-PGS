@@ -2,7 +2,8 @@
 // piece_chains.py on a card.
 //
 // A column is a chain of the trait that ``owner`` names. ``draw`` walks through a piece's records in order, one at a time: the products x'r are exact when it
-// begins, and each step is passed on to the later records by the genotypes' own correlation, one table for all traits, times the trait's exact x'Wx. Records
+// begins, and each step is passed on to the later records by the records' correlation without what the covariates explain, one table for all traits that have the
+// same ones, times the trait's exact x'Wx. The weights are not in the table: what they change in a correlation is made good by the next read only. Records
 // that are linked must never step together, or the draws are no longer the posterior's. So only what isn't linked goes side by side: columns, and pieces from far
 // apart in the genome, which have in common what unrelated records have by chance. ``take`` then rounds the steps to what r can move by, and the caller moves r
 // by the true genotypes.
@@ -121,18 +122,24 @@ extern "C" __global__ void draw(
                 const float ratio = odds[place], held = m[place], z = t[place] + held, a = z * z;
                 if (ratio > 0.0f) {
                     const float* const own_density = densities + (long long)classes[own_members[place]] * NODES;
-                    const float peak = peak_at(a, ratio, lattice, NODES);
-                    float share[LANE_NODES], upto[LANE_NODES], whole = 0.0f, one = 0.0f, two = 0.0f;
+                    float share[LANE_NODES], root[LANE_NODES], upto[LANE_NODES], whole = 0.0f, one = 0.0f, two = 0.0f;
+                    float peak = 0.0f;  // the largest exponent of a node that has a weight, for one without could take all others below what a float holds
                     #pragma unroll
                     for (int own = 0; own < LANE_NODES; ++own) {
                         const int node = own * 32 + lane;
-                        float weight = 0.0f;
-                        share[own] = 0.0f;
+                        share[own] = root[own] = 0.0f;
                         if (node < NODES) {
-                            const float by = ratio * lattice[node], root = rsqrtf(1.0f + by);
-                            share[own] = by * root * root;
-                            weight = own_density[node] * root * expf(0.5f * a * share[own] - peak);
+                            const float by = ratio * lattice[node], loss = rsqrtf(1.0f + by);
+                            share[own] = by * loss * loss;
+                            root[own] = own_density[node] * loss;
+                            if (root[own] > 0.0f) peak = fmaxf(peak, 0.5f * a * share[own]);
                         }
+                    }
+                    #pragma unroll
+                    for (int apart = 16; apart > 0; apart /= 2) peak = fmaxf(peak, __shfl_xor_sync(0xFFFFFFFFu, peak, apart));
+                    #pragma unroll
+                    for (int own = 0; own < LANE_NODES; ++own) {
+                        const float weight = root[own] > 0.0f ? root[own] * expf(0.5f * a * share[own] - peak) : 0.0f;
                         whole += weight;
                         one += weight * share[own];
                         two += weight * share[own] * share[own];
@@ -154,7 +161,7 @@ extern "C" __global__ void draw(
                     const int chosen = __ffs(__ballot_sync(0xFFFFFFFFu, reached >= target)) - 1;
                     __syncwarp();  // every lane has read what one of them now writes
                     if (lane == chosen) {
-                        int pick = LANE_NODES - 1;
+                        int pick = (NODES - 1 - lane) / 32;  // the lane's last
                         #pragma unroll
                         for (int own = LANE_NODES - 1; own >= 0; --own)
                             if (before + upto[own] >= target) pick = own;

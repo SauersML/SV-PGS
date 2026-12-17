@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from sv_pgs.card_genotypes import CardGenotypes, People, far_apart
+from sv_pgs.card_genotypes import CardGenotypes, Covariates, People, far_apart
 from sv_pgs.card_sweep import CardSweeps
 from sv_pgs.cuda import kernel
 from sv_pgs.packed_genotypes import PackedGenotypes
@@ -21,12 +21,14 @@ _THREADS = 256
 
 
 class Layout:
-    """The records in pieces of ``PIECE``, the first one of ``first`` records, and the pieces' correlations. ``beside`` pieces, as far apart as they can be, are drawn at
-    once from the same residuals: what they have in common isn't foreseen, so linked records must not be among them. Two records that are nearly the same mix
+    """The records in pieces of ``PIECE``, the first one of ``first`` records, and the pieces' correlations without what the ``covariates`` explain: traits with other
+    covariates need a layout of their own. ``beside`` pieces, as far apart as they can be, are drawn at once from the same residuals: what they have in common isn't
+    foreseen, so linked records must not be among them. Two records that are nearly the same mix
     well only inside one piece, so reads should take turns between layouts whose pieces end at other records."""
 
     def __init__(
-        self, cupy: Any, people: int, packed: PackedGenotypes, means: np.ndarray, scales: np.ndarray, columns: int, first: int, beside: int,
+        self, cupy: Any, people: int, packed: PackedGenotypes, means: np.ndarray, scales: np.ndarray, covariates: Covariates, columns: int,
+        first: int, beside: int,
     ) -> None:
         records = int(packed.starts[-1])
         bounds = np.array([0, *range(first, records, PIECE), records])
@@ -35,8 +37,27 @@ class Layout:
         self.genotypes = CardGenotypes(cupy, people, packed, means, scales, PIECE * max(map(len, groups)), columns)
         self.genotypes.arrange([np.diff(bounds)[list(numbers)] for numbers in groups], order, np.ones(records))
         self.correlations = CardSweeps(cupy, self.genotypes, PIECE, 1).correlations
+        padded = covariates.among(covariates.count).shape[1]
+        everyone = cupy.zeros((1, padded), dtype=np.float32)
+        everyone[:, :people] = 1.0
+        alike = People(cupy, [covariates], everyone, cupy.zeros((1, padded), dtype=np.float32), np.zeros(1, dtype=np.int64))
+        for group, tables, (_here, found, regressions) in zip(self.genotypes.groups, self.correlations, self.genotypes.squares(alike), strict=True):
+            _take_covariates_out(cupy, group.starts, tables, found[:, 0], regressions[:, 0], alike.grams[0])
         self.members = [cupy.asarray(order[group.first : group.last], dtype=np.int32) for group in self.genotypes.groups]
         self.partners = [_partners(cupy, group.starts, tables) for group, tables in zip(self.genotypes.groups, self.correlations, strict=True)]
+
+
+def _take_covariates_out(cupy: Any, starts: Sequence[int], tables: Any, squares: Any, regressions: Any, gram: np.ndarray) -> None:
+    """The raw correlations in ``tables`` become those of what the covariates leave of the records: their ``squares``, their ``regressions`` on the covariates and
+    the covariates' own products ``gram`` say what goes. A record of which nothing is left has none."""
+    values, vectors = np.linalg.eigh(gram)
+    explained = regressions.astype(np.float64) @ cupy.asarray(vectors * np.sqrt(np.maximum(values, 0.0)))
+    whole = cupy.sqrt(squares + cupy.sum(explained**2, axis=1))
+    per_left = cupy.where(squares > 0.0, 1.0 / cupy.sqrt(cupy.where(squares > 0.0, squares, 1.0)), 0.0)
+    for table, start, stop in zip(tables, starts[:-1], starts[1:], strict=True):
+        here, own = slice(start, stop), table[: stop - start, : stop - start]
+        left = own * whole[here, None] * whole[here] * _UNIT - explained[here] @ explained[here].T
+        own[...] = cupy.rint(cupy.clip(left * per_left[here, None] * per_left[here], -1.0, 1.0) / _UNIT).astype(np.int16)
 
 
 def _partners(cupy: Any, starts: Sequence[int], tables: Any) -> tuple[Any, Any]:
