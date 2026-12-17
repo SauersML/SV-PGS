@@ -66,14 +66,21 @@ rest. The truth of a genome quantity comes from the effects that were drawn, tha
 
 1. **Coverage:** of the 90% intervals, 87 to 93% hold the truth, for each type and each third of the studies by strength (people x heritability / causal variants). A true share of exactly 0 is
    counted apart: there the upper end is what matters.
-2. **Bias:** the mean estimate is within 10% of the mean truth, in the same groups, for the whole genetic variance too.
+2. **Bias:** the mean estimate is within 10% of the mean truth, in the same groups, for the whole genetic variance too. A mean over all can hide that SVs always come out too low
+   and small variants too high. So the rule has to hold for each type on its own, and for its variants in each of four bins by their largest $r^2$ with a variant of the other
+   kind: below .2, .2 to .5, .5 to .8, and above. The $r^2$ says nothing about which variants have an effect, so a fit whose posterior is right has no bias in any bin. "Within" and
+   "beyond" 10% are said only where the whole 95% interval lies there; everything else is "not clear".
 3. **SVs just like small variants:** the ratio is 1 on average, and at most 5% of the traits have an interval wholly above 1.
 4. **What fools it,** each read from its knob: errors in SV genotypes, near copies, ancestry and few cases; and hidden SVs, from the fits that didn't get them. Each is
    corrected or named as a limit.
 5. **Beside other tools** on the same studies: GREML with one component per type, stratified LD score regression, and SBayesS or SBayesRC.
 
+**Real links between variants.** In the coalescent's people an SV is any site that was given that name. Real SVs are rarer, and small variants tell them less well. So the first 128
+settings are fitted once more with people made of the real haplotypes of chromosome 22 (`panel_people`), whose SVs are the real ones among their real neighbours. **Rule 2 has to hold
+there.** If it holds only where the links are weak, the command says so for the variants where it doesn't.
+
 Until 1 to 3 hold, every row of the report says "experimental, interval not calibrated", it draws no conclusions, and this page names the coverage reached so far.
-The command that writes the report comes into the package together with draws that don't take the prior as known.
+The command that writes the report comes into the package with estimates alone once rule 2 holds, and its intervals follow with draws that hold what they say.
 
 **Known before the first fit here:** for traits that few variants carry, the intervals are too narrow. In blocks of 10 variants in LD, where the exact answer can be worked out,
 the posterior that the draws come from states .39 to .81 of the real squared error of single effects. Averaging over the fit's solutions doesn't repair it.
@@ -85,15 +92,17 @@ effects moved too (means of five traits; on traits whose effects follow the anno
 shares, one overall variance is hardly enough either: it moves all types together, and a share is about the difference between them.
 
 **The prior doesn't know these types.** Its class of deletions holds those of one base and those of 5,000, and only a smooth curve over the length tells them apart. In the
-fits that tried the weights of its classes, the classes stayed alike (`prior_sv_class`). So draws are planned in which each type here has a variance of its own that moves
-along. A type with few variants says little about its own variance, so its share will be shown under three widths of the prior on that variance: a
-standard deviation of .5, 1 and 2 for its logarithm. Where they differ clearly, the share depends on the prior and not on the data. One variance of its own for each type
-seems to be enough: in the same simulations it held the truth in 83 to 93% of the cases with one shape of the effects for all types, although that shape had five times too many effects.
-With a shape learned for each type it was 66 to 91%. This holds without strong LD only. From a correlation of .8 on, the draws also have to respect LD: averaged over the prior they
-then held the truth in 84 to 99% of the cases, and in 37 to 97% if they took the variants as independent.
+fits that tried the weights of its classes, the classes stayed alike (`prior_sv_class`). So draws were tried in which SVs have a variance of
+their own that moves along ([`posterior_draws`](../posterior_draws), 144 fits). Their 90% intervals for the SVs' genetic variance held the truth in 75% of the fits with a certificate and
+in 71% of the others. With the fit's own law it was 31 and 29%, and with one variance for all types 49 and 33%. **So a variance of its own helps most and isn't enough, and the report
+has no intervals for now.** A type with few variants says little about its own variance, so its share will be shown under three widths of the prior on that variance: a
+standard deviation of .5, 1 and 2 for its logarithm. Where they differ clearly, the share depends on the prior and not on the data. In smaller
+simulations without strong LD, such a variance for each type had held the truth in 83 to 93% of the cases. From a correlation of .8 on, the draws also have to respect LD: averaged over
+the prior they then held it in 84 to 99%, and in 37 to 97% if they took the variants as independent.
 
-These draws will count the data a little twice: the learned prior they start from has seen them already, through its curve over the length. How much that matters is to be
-tested.
+The variance of each type starts from a fixed value that neither the fit nor the truth sets. Only the shape of the prior counts the data a little twice: it is the learned one, and has
+seen them through its curve over the length. With the true shape in its place
+the same intervals held in 91% of the fits with a certificate (standard error 4) and in 81% of the others (4). So the shape may be all that is missing in the first, and isn't in the second.
 
 The genetic variance and the shares are also worked out over the 3,000 people of each study who weren't in training. Among the people in training, chance correlations between
 distant variants count as well.
@@ -120,6 +129,10 @@ distant variants count as well.
   the largest effects.
 - **For more than half of the traits** the answer to "do SVs do more?" is that the data can't tell.
 
+- **The more strongly SVs are linked to small variants, the more of their variance goes to those.** For the share of all SVs I expect a bias of about -10% below an $r^2$ of .2, -15% from .2 to
+  .5, -25% from .5 to .8 and -40% above, and small variants too high by about as much variance. So the rule should fail for strong links, and may just hold for weak ones. This was
+  written before any of the 1,024 studies or the 128 with real haplotypes had been fitted for this page.
+
 ## What it can't show
 
 - Near copies can't be told apart. A count of variants is a count of signals as far as the people resolve them.
@@ -133,5 +146,11 @@ uv run --with msprime python -m benchmarks.drivers --points 0 1024 --workers 8 -
 uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl --out benchmarks/results/variant_effects --workers 8
 ```
 
+```
+uv run python -m benchmarks.panel_people FOLDER --workers 8
+uv run --with msprime python -m benchmarks.drivers --points 0 128 --methods package without_svs --panel FOLDER/panel --workers 8 --keep KEPT --out real.jsonl
+uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl real.jsonl --panel FOLDER/panel --out benchmarks/results/variant_effects --workers 8
+```
+
 The first makes the fits of [`drivers`](../drivers) and keeps each fit's posterior. The second fits nothing: it simulates each study's people again from its seed and
-writes `summary.tsv`, `traits.tsv`, `knobs.tsv` and `counts.tsv`.
+writes `summary.tsv`, `traits.tsv`, `knobs.tsv`, `links.tsv` and `counts.tsv`. The other three do the same with the 128 studies on real haplotypes beside them.

@@ -126,14 +126,6 @@ def _problem(*, variant_count: int, seed: int, node_count: int = 0, offset_group
     return prior, cavity
 
 
-_FLAT_REASON = (
-    "not solved yet: at these weights the search ends with a block's weight far down its range "
-    "(rho = -3.9 on the normal-means problem) where -H is near-flat along a penalized direction, so V's inner-maximizer "
-    "sensitivity bound is O(nats) at a decrement of 1e-26 and the weights' stationarity bound is infinite; the fit "
-    "returns honestly uncertified. The certificate's composition (per-decision tightening) is not what stops it here."
-)
-
-
 def _hyperparameters(prior, seed: int, log_smoothing: float | None = None) -> MixtureHyperparameters:
     """The start density with a random perturbation of every coefficient, and random or given penalty weights."""
     generator = np.random.default_rng(seed)
@@ -3153,13 +3145,12 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
     """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its
     maximum, and here the fit certifies before that: its certificate is right about the place it reached and says nothing
     about the annotations, which ``Course.tried`` tells apart from annotations that were tried and stayed out.
-    Rounding decides which of these eight problems end so, so one is enough."""
+    Rounding decides which of these eight problems end so, so the first that does is enough."""
 
     def fixed_points(prior, cavity, hyperparameters):
         return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
 
-    ended_so = []
-    for seed in range(19, 27):
+    def ended_so(seed):
         prior, cavity = _problem(variant_count=150, seed=seed)
         course = engine.Course()
         (fit,) = fit_hyperparameters(
@@ -3167,6 +3158,6 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
         )
         infinite = {block.name for block, weight in zip(prior.smoothing_blocks, fit.hyperparameters.log_smoothing) if weight == np.inf}
         annotations = {block.name for block in prior.smoothing_blocks if block.name.startswith("annotation")}
-        print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
-        ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
-    assert any(ended_so)
+        return fit.certified and annotations and annotations <= infinite - course.tried
+
+    assert any(ended_so(seed) for seed in range(19, 27))

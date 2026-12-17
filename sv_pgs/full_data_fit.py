@@ -123,8 +123,7 @@ def moment_starts(statistics: GenotypeSufficientStatistics, priors: Sequence[Sca
     squared in float64 on Stage 0's device and summed by column, by row and in all while Stage 0 held it, so no Gram
     is read here (reading them all again took about 4 minutes of a whole-genome arm's disk at every fit: 150-169 GB of
     LD store [real] at 700 MiB/s), and G_jj is the stored float32 diagonal, which n R_jj rounds back to exactly
-    (``GramBand``). Each sum is taken as and in the order the start took it when it read the Grams (that version is
-    ``tests/stage0_support.py``'s, and ``tests/test_stage0_sums.py`` checks the two agree)."""
+    (``GramBand``)."""
     ld = statistics.ld
     # A group's prior variance is its members' sum (tie_members): u_g = sum_j u_j.
     ties = TieGroups.from_tie_map(statistics.tie_map)
@@ -1684,7 +1683,7 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
 
 def frequency_slopes(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, log_genotype_variance: F64Array, start_noise: F64Array,
-    highest: float, draw_count: int, working_bytes: int, seed: int, sites: Sequence[BernoulliSites | None], band: GramBand | None = None,
+    highest: float, draw_count: int, working_bytes: int, seed: int, sites: Sequence[BernoulliSites | None],
 ) -> F64Array:
     """Each model's slope of an effect's log prior variance per allele over log Var(genotype), learned with one variance for every effect
     (``scale_mixture_ep.fit_slope``): the measure its empirical Bayes starts from. ``offsets`` are one variance per allele's.
@@ -1706,9 +1705,7 @@ def frequency_slopes(
     priors = [on_lattice(shared, *lattice) for lattice in lattices]
     moments = _starts(statistics, priors, sites)
     noise = np.array([1.0 if entry is not None else moment.noise for entry, moment in zip(sites, moments)])
-    oracle = _FullDataMeanField(gaussian, statistics, priors, draw_count, working_bytes, seed, noise, sites=list(sites)) if band is None else (
-        _GramMeanField(gaussian, statistics, priors, draw_count, working_bytes, seed, noise, sites=list(sites), band=band)
-    )
+    oracle = _FullDataMeanField(gaussian, statistics, priors, draw_count, working_bytes, seed, noise, sites=list(sites))
     oracle.pass_allowance = np.full(count, EB_PASSES, dtype=np.int64)
     timed = TimedOracle(oracle)
     try:

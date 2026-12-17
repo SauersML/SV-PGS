@@ -7,8 +7,11 @@ seed. Every trait gets four scores: the package's, the package's with the SVs hi
 the exact posterior mean under the prior the effects came from. The same seed with one knob moved keeps the rest as it was: the
 people in training are the first of one list, and causal records, effects and noise come from random numbers of their own.
 
-One JSON line per point is added to ``--out``. A fit that fails or reaches ``--limit`` is a result, with its reason. Each fit also
-says how much of the variance the SVs and the other records carry, beside the truth (``by_side``).
+``--panel`` gives the same settings to people made of real haplotypes (``panel_people``), whose SVs are real ones with their real
+neighbours. The knob ``density`` then sets the length of the stretch of chromosome 22, and thereby how many of its records are taken.
+
+One JSON line per point is added to ``--out``, or printed. A fit that fails or reaches ``--limit`` is a result, with its reason.
+Each fit also says how much of the variance the SVs and the other records carry, beside the truth (``by_side``).
 """
 from __future__ import annotations
 
@@ -37,11 +40,10 @@ import numpy as np
 from scipy.special import ndtr, ndtri
 from scipy.stats import qmc
 
-from benchmarks import profile_log
+from benchmarks import panel_people, profile_log
 from benchmarks.drivers_map import APART
-from benchmarks.polygenic_binary import Stopped
 from benchmarks.prior_study.arms import accuracy, provenance
-from benchmarks.prior_study.ceiling import ALL_GIVEN, conditional_terms, linked, posterior_mean, sweep_once
+from benchmarks.prior_study.ceiling import conditional_terms, linked, sweep_once
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
 from benchmarks.simulate import CLASS_SHARE, CODES_PER_ALLELE, CLASSES, chromosome, imputed, principal_components, records_of
@@ -77,6 +79,8 @@ COMPONENTS = 5
 BURN, SWEEPS, CHAINS = 400, 1_600, 2
 LONGER = 1, 4, 16
 """The sampler runs again with so many times the sweeps where the r2 of its chains still differ by more than ``APART``."""
+EVERY = 8
+"""Every so many sweeps (times ``LONGER``) the state of a chain is one draw of the truth."""
 RIDGE_DRAWS = 20
 MEMORY = 3_000_000_000
 TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
@@ -130,19 +134,28 @@ class Study:
     """The variance of what the observed genotypes and the prior leave unexplained."""
     effects: np.ndarray
     """[traits, records]"""
+    likely: dict[int, np.ndarray] = dataclasses.field(default_factory=dict)
+    """For each trait that ``references`` has been through: draws of the held-out people's genetic values from the exact posterior,
+    beyond the covariates [people, draws]."""
 
 
-def simulate(knobs: Mapping[str, float | None], seed: int) -> Study:
-    """The people and traits of one setting of ``KNOBS`` (a measured trait has ``cases`` 0). A function of both arguments alone."""
+def simulate(knobs: Mapping[str, float | None], seed: int, panel: panel_people.Panel | None = None) -> Study:
+    """The people and traits of one setting of ``KNOBS`` (a measured trait has ``cases`` 0), the people from the coalescent or of the
+    haplotypes of ``panel``. A function of the arguments alone."""
     draws = [np.random.default_rng([SEED, seed, stream]) for stream in range(6)]
     most = int(KNOBS["people"][1]) + TEST
     small = round(knobs["minority"] * most / 2)
-    counts = {"YRI": small, "CEU": most - 2 * small, "CHB": small}
+    counts = {name: count for name, count in (("YRI", small), ("CEU", most - 2 * small), ("CHB", small)) if count}
     length = int(1e6 * knobs["records"] / knobs["density"])
-    position, centimorgans, alleles = chromosome({name: count for name, count in counts.items() if count}, length, int(knobs["records"]), draws[0].permutation(most), int(draws[0].integers(2**31)), True)
+    order, own = draws[0].permutation(most), int(draws[0].integers(2**31))
+    if panel is None:
+        position, centimorgans, alleles = chromosome(counts, length, int(knobs["records"]), order, own, True)
+    else:
+        position, centimorgans, alleles, records = panel.people(counts, length, int(knobs["records"]), SV_SHARE, order, own)
     training, frequency = int(knobs["people"]), alleles.mean(axis=1)
     share = np.where(np.arange(CLASS_SHARE.size) >= SVS, SV_SHARE / CLASS_SHARE[SVS:].sum(), (1 - SV_SHARE) / CLASS_SHARE[:SVS].sum()) * CLASS_SHARE
-    records = records_of(position, frequency, draws[1], share)
+    if panel is None:
+        records = records_of(position, frequency, draws[1], share)
     structural = records["kind"] >= SVS
     lost = np.clip(knobs["sv_error"] * np.where(structural, 1.0, 0.125), 1e-3, None)
     records["quality"] = draws[2].beta(20 * (1 - lost), 20 * lost)
@@ -177,7 +190,7 @@ def simulate(knobs: Mapping[str, float | None], seed: int) -> Study:
     table = {
         **records, "chromosome": np.ones(position.size, dtype=np.int64), "position": position, "centimorgans": centimorgans, "frequency": frequency,
         "annotation_noise": draws[1].normal(size=position.size), "annotation_names": np.array(["log_tss_distance", "in_exon", "annotation_noise"]),
-        "class_names": np.array(CLASSES),
+        "class_names": np.array(CLASSES if panel is None else panel_people.CLASSES),
     }
     return Study(codes[:, kept], genotypes[:, kept].astype(np.uint8), table, np.column_stack([age, sex, components])[kept], training, traits[kept], genetic[kept], risk, causal, variance, spread,
                  1 - knobs["heritability"] + float(np.sum(causal * variance * spread * (1 - records["quality"]))), effects)
@@ -189,29 +202,55 @@ def _next(seed: int, *state) -> None:
     sweep_once(*state)
 
 
-def probit_mean(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.ndarray, causal: np.ndarray, variance: np.ndarray, near: tuple, burn: int, sweeps: int, seed: int) -> np.ndarray:
-    """Each effect's posterior mean where ``outcome`` says whether covariates + ``design``' effects + N(0, 1) is above zero
-    (Albert and Chib 1993). ``design`` [records, people] is free of the covariates, whose orthonormal ``basis`` has flat effects.
-    ``variance`` and the result are on the scale where the noise has variance 1."""
+def walk(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.ndarray, noise: float | None, causal: np.ndarray, variance: np.ndarray, near: tuple, burn: int, sweeps: int, seed: int,
+         total: np.ndarray) -> Iterator[np.ndarray]:
+    """The effects after each of the ``sweeps`` (one array, changed in place), whose exact conditional means are added to ``total``.
+    Without ``noise``, ``outcome`` says whether covariates + ``design``' effects + N(0, 1) is above zero (Albert and Chib 1993).
+    ``design`` [records, people] is free of the covariates, whose orthonormal ``basis`` has flat effects."""
     rng = np.random.default_rng(seed)
-    records, starts = gram.shape[0], near[0]
-    beta, total, present, linear = np.zeros(records), np.zeros(records), np.zeros(records), np.zeros(outcome.size)
-    conditional, offset, room = np.zeros(records), np.full(records, -np.inf), int(np.diff(starts).max())
-    conditional_terms(gram, 1.0, causal, variance, conditional, offset)
+    records, yes_no = gram.shape[0], noise is None
+    beta, present, linear = np.zeros(records), np.zeros(records), np.zeros(outcome.size)
+    conditional, offset, room = np.zeros(records), np.full(records, -np.inf), int(np.diff(near[0]).max())
+    conditional_terms(gram, 1.0 if yes_no else noise, causal, variance, conditional, offset)
     here, there = np.empty(room), np.empty(room)
+    field = (design @ outcome.astype(np.float32)).astype(np.float64)
     for sweep in range(burn + sweeps):
-        chance = rng.random(outcome.size)
-        liability = linear + np.where(outcome > 0.5, -ndtri(chance * ndtr(linear)), ndtri(chance * ndtr(-linear)))
-        field = (design @ (liability - linear).astype(np.float32)).astype(np.float64)  # the design is free of the covariates' part
-        _next(int(rng.integers(2**31)), field, gram, 1.0, offset, conditional, beta, *near, here, there, total, present, sweep >= burn)
-        linear = basis @ (basis.T @ liability + rng.standard_normal(basis.shape[1])) + beta.astype(np.float32) @ design
+        if yes_no:
+            chance = rng.random(outcome.size)
+            liability = linear + np.where(outcome > 0.5, -ndtri(chance * ndtr(linear)), ndtri(chance * ndtr(-linear)))
+            field = (design @ (liability - linear).astype(np.float32)).astype(np.float64)  # the design is free of the covariates' part
+        _next(int(rng.integers(2**31)), field, gram, 1.0 if yes_no else noise, offset, conditional, beta, *near, here, there, total, present, sweep >= burn)
+        if yes_no:
+            linear = basis @ (basis.T @ liability + rng.standard_normal(basis.shape[1])) + beta.astype(np.float32) @ design
+        if sweep >= burn:
+            yield beta
+
+
+def probit_mean(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.ndarray, causal: np.ndarray, variance: np.ndarray, near: tuple, burn: int, sweeps: int, seed: int) -> np.ndarray:
+    """Each effect's posterior mean for a yes/no ``outcome`` (``walk``). ``variance`` and the result are on the scale where the noise
+    has variance 1."""
+    total = np.zeros(gram.shape[0])
+    for _effects in walk(design, basis, outcome, gram, None, causal, variance, near, burn, sweeps, seed, total):
+        pass
     return total / sweeps
 
 
+def beyond_covariates(study: Study, values: np.ndarray) -> np.ndarray:
+    """What the covariates leave of the held-out people's ``values`` [people, ...]."""
+    covariates = np.column_stack([np.ones(TEST), study.covariates[-TEST:]])
+    return values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0]
+
+
 def judged(study: Study, trait: int, score: np.ndarray) -> dict[str, float]:
-    """The held-out people's ``score`` against their true genetic value, both beyond the covariates."""
+    """The held-out people's ``score`` against their true genetic value, both beyond the covariates. ``expected_r2`` is the mean over
+    all truths that the data leave possible (``Study.likely``): the same on average as ``r2``, with less luck in it."""
     r2, slope = accuracy(study.genetic[-TEST:, trait], score, np.column_stack([np.ones(TEST), study.covariates[-TEST:]]))
-    return {"r2": r2, "slope": slope}
+    found = {"r2": r2, "slope": slope}
+    if trait in study.likely:
+        score, truths = beyond_covariates(study, np.asarray(score, dtype=np.float64)), study.likely[trait]
+        size = (score @ score) * np.einsum("ij,ij->j", truths, truths)
+        found["expected_r2"] = float(np.mean(np.divide((score @ truths) ** 2, size, out=np.zeros_like(size), where=size > 0)))
+    return found
 
 
 def risks(study: Study, trait: int, score: np.ndarray, predicted: np.ndarray) -> dict[str, float]:
@@ -236,27 +275,32 @@ def references(study: Study) -> dict[str, list[dict[str, float]]]:
     covariates = np.column_stack([np.ones(training), study.covariates[:training]])
     basis = np.linalg.qr(covariates)[0].astype(np.float32)
     ridge = fit_exact_gaussian(dosages[:, :training], covariates, study.traits[:training], RIDGE_DRAWS, SEED)
-    found = {"ridge": [judged(study, trait, ridge.effects[:, trait, 0] @ dosages[:, -TEST:]) for trait in range(study.traits.shape[1])], "best": []}
-    ridged = time.perf_counter()
+    ridged, best = time.perf_counter(), []
     design = dosages[:, :training] - (dosages[:, :training] @ basis) @ basis.T
     gram = design @ design.T
     near = linked(gram)
 
-    def chain(trait: int, times: int, seed: int) -> np.ndarray:
-        outcome = study.traits[:training, trait]
-        if np.unique(outcome).size == 2:
-            return np.sqrt(study.noise) * probit_mean(design, basis, outcome, gram, study.causal, study.variance / study.noise, near, times * BURN, times * SWEEPS, seed)
-        return posterior_mean(gram, (design @ outcome.astype(np.float32)).astype(np.float64), study.noise, study.causal, study.variance, *near, times * BURN, times * SWEEPS, seed, ALL_GIVEN)[0]
+    def chain(trait: int, times: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+        """The effects' posterior mean, and draws of them [draws, records] whose scale means nothing."""
+        outcome, total = study.traits[:training, trait], np.zeros(gram.shape[0])
+        noise, scale = (None, study.noise) if np.unique(outcome).size == 2 else (study.noise, 1.0)
+        visited = walk(design, basis, outcome, gram, noise, study.causal, study.variance / scale, near, times * BURN, times * SWEEPS, seed, total)
+        draws = np.array([effects.astype(np.float32) for sweep, effects in enumerate(visited) if sweep % (times * EVERY) == 0])
+        return np.sqrt(scale) * total / (times * SWEEPS), draws
 
     traits = range(study.traits.shape[1])
     with ThreadPoolExecutor(CHAINS) as pool:
         for trait in traits:
             for times in LONGER:
-                means = np.array(list(pool.map(partial(chain, trait, times), range(CHAINS)))).astype(np.float32)
+                chains = list(pool.map(partial(chain, trait, times), range(CHAINS)))
+                means = np.array([mean for mean, _draws in chains], dtype=np.float32)
                 apart = float(np.ptp([judged(study, trait, mean @ dosages[:, -TEST:])["r2"] for mean in means]))
                 if apart <= APART:
                     break
-            found["best"].append(judged(study, trait, means.mean(axis=0) @ dosages[:, -TEST:]) | {"apart": apart, "sweeps": times * SWEEPS})
+            draws = np.concatenate([draws for _mean, draws in chains]) @ study.genotypes[:, -TEST:].astype(np.float32)
+            study.likely[trait] = beyond_covariates(study, draws.T.astype(np.float64))
+            best.append(judged(study, trait, means.mean(axis=0) @ dosages[:, -TEST:]) | {"apart": apart, "sweeps": times * SWEEPS})
+    found = {"ridge": [judged(study, trait, ridge.effects[:, trait, 0] @ dosages[:, -TEST:]) for trait in traits], "best": best}
     seconds = {"ridge": ridged - started, "best": time.perf_counter() - ridged}
     return {method: [row | {"seconds": seconds[method] / len(traits)} for row in rows] for method, rows in found.items()}
 
@@ -359,6 +403,10 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
     } for trait in range(count)]
 
 
+class Stopped(BaseException):
+    """A fit reached its limit. Not an ``Exception``, so nothing in the package takes it for a failed step."""
+
+
 @contextlib.contextmanager
 def at_most(seconds: int) -> Iterator[None]:
     def stop(*_: object) -> None:
@@ -379,13 +427,13 @@ METHODS = {
 }
 
 
-def point(number: int, seed: int, moved: Mapping[str, float | None], methods: Sequence[str], limit: int, keep: Path | None) -> dict[str, object]:
+def point(number: int, seed: int, moved: Mapping[str, float | None], methods: Sequence[str], limit: int, keep: Path | None, panel: panel_people.Panel | None) -> dict[str, object]:
     """One point's line: its knobs, some of them ``moved`` to other values, what its traits came out as, and every score."""
     knobs, started = setting(number) | moved, time.perf_counter()
-    study = simulate(knobs, seed)
+    study = simulate(knobs, seed, panel)
     structural, expected = study.records["kind"] >= SVS, study.causal * study.variance * study.spread
     row: dict[str, object] = {
-        "point": number, "seed": seed, "knobs": knobs, "moved": sorted(moved), "seconds_to_simulate": time.perf_counter() - started,
+        "point": number, "seed": seed, "haplotypes": "simulated" if panel is None else "real", "knobs": knobs, "moved": sorted(moved), "seconds_to_simulate": time.perf_counter() - started,
         "sv_share": float(expected[structural].sum() / expected.sum()), "genetic_variance": study.genetic.var(axis=0).tolist(),
         "causal_records": np.count_nonzero(study.effects, axis=1).tolist(), "causal_svs": np.count_nonzero(study.effects[:, structural], axis=1).tolist(), "failed": {},
     }
@@ -393,7 +441,7 @@ def point(number: int, seed: int, moved: Mapping[str, float | None], methods: Se
         began = time.perf_counter()
         try:
             with at_most(limit):
-                row |= METHODS[name](study, keep and keep / f"{number}_{seed}_{'_'.join([name, *sorted(moved)])}.npz")
+                row |= METHODS[name](study, keep and keep / f"{number}_{seed}_{'_'.join([name, *(['real'] if panel else []), *sorted(moved)])}.npz")
         except (Exception, Stopped) as error:  # a fit that fails is a result
             row["failed"][name] = {"why": f"{type(error).__name__}: {error}"[:300], "where": traceback.format_exc().splitlines()[-3:-1], "log": getattr(error, "__notes__", []), "seconds": time.perf_counter() - began}
     return row
@@ -418,35 +466,42 @@ def main() -> None:
     parser.add_argument("--points", type=int, nargs=2, required=True, metavar=("FIRST", "END"))
     parser.add_argument("--seed-from", type=int, default=0, help="a point's seed is its number plus this")
     parser.add_argument("--move", type=moved_knob, action="append", default=[], metavar="KNOB=VALUE", help="the same studies with this knob at a number, or at the lower or upper quartile of its range; sv_variance=none draws the SVs' effects like the others'")
+    parser.add_argument("--panel", type=Path, help="the folder that panel_people prepared: people made of its real haplotypes instead of the coalescent's")
     parser.add_argument("--methods", choices=METHODS, nargs="+", default=list(METHODS))
     parser.add_argument("--workers", type=int, default=1, help="points at a time, each in a process and on processors of its own")
     parser.add_argument("--threads", type=int, default=2, help="processors for each")
     parser.add_argument("--limit", type=int, default=2_400, help="seconds after which a fit is stopped")
     parser.add_argument("--keep", type=Path, help="an existing folder that gets each fit's posterior, the truth and the log, two files for each")
-    parser.add_argument("--out", type=Path, help="the file that gets the lines; without it the points are fitted in this process and printed")
+    parser.add_argument("--out", type=Path, help="the file that gets the lines; without it they are printed")
+    parser.add_argument("--here", action="store_true", help=argparse.SUPPRESS)  # a point's own process, on the processors it was given
     arguments = parser.parse_args()
     numbers = range(*arguments.points)
-    if arguments.out is None:
+    if arguments.here:
+        panel = panel_people.Panel(arguments.panel) if arguments.panel else None
         for number in numbers:
-            print(json.dumps(point(number, number + arguments.seed_from, dict(arguments.move), arguments.methods, arguments.limit, arguments.keep)), flush=True)
+            print(json.dumps(point(number, number + arguments.seed_from, dict(arguments.move), arguments.methods, arguments.limit, arguments.keep, panel)), flush=True)
         return
     processors, free = sorted(os.sched_getaffinity(0)), Queue()
     for worker in range(arguments.workers):
         free.put(processors[worker * arguments.threads : (worker + 1) * arguments.threads])
     about = provenance()
     environment = os.environ | {name: str(arguments.threads) for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")}
-    once = ["--seed-from", str(arguments.seed_from), "--limit", str(arguments.limit), "--methods", *arguments.methods, *(["--keep", str(arguments.keep)] if arguments.keep else []),
+    once = ["--seed-from", str(arguments.seed_from), "--limit", str(arguments.limit), "--methods", *arguments.methods, *(["--keep", str(arguments.keep)] if arguments.keep else []), *(["--panel", str(arguments.panel)] if arguments.panel else []),
             *[f"--move={name}={'none' if value is None else value}" for name, value in arguments.move]]
 
     def one(number: int) -> None:
         mine = free.get()
-        command = [sys.executable, "-m", "benchmarks.drivers", *once, "--points", str(number), str(number + 1)]
+        command = [sys.executable, "-m", "benchmarks.drivers", "--here", *once, "--points", str(number), str(number + 1)]
         ended = subprocess.run(command, capture_output=True, text=True, env=environment, preexec_fn=lambda: os.sched_setaffinity(0, mine))
         free.put(mine)
         lines = ended.stdout.splitlines()
-        row = json.loads(lines[-1]) if ended.returncode == 0 and lines else {"point": number, "seed": number + arguments.seed_from, "knobs": setting(number) | dict(arguments.move), "moved": sorted(dict(arguments.move)), "failed": {"point": {"why": f"status {ended.returncode}", "where": ended.stderr.splitlines()[-4:]}}}
+        row = json.loads(lines[-1]) if ended.returncode == 0 and lines else {"point": number, "seed": number + arguments.seed_from, "haplotypes": "real" if arguments.panel else "simulated", "knobs": setting(number) | dict(arguments.move), "moved": sorted(dict(arguments.move)), "failed": {"point": {"why": f"status {ended.returncode}", "where": ended.stderr.splitlines()[-4:]}}}
+        line = json.dumps(row | {"cores": arguments.threads} | about) + "\n"
+        if arguments.out is None:
+            print(line, end="", flush=True)
+            return
         with arguments.out.open("a") as handle:
-            handle.write(json.dumps(row | {"cores": arguments.threads} | about) + "\n")
+            handle.write(line)
         print(number, "failed:", row["failed"], *[f"{name} {[round(entry['r2'], 3) for entry in row[name]]}" for name in ("best", "ridge", "package", "without_svs") if name in row], flush=True)
 
     with ThreadPoolExecutor(arguments.workers) as pool:

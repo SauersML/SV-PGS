@@ -37,7 +37,7 @@ LOGGER = logging.getLogger(__name__)
 
 RESTART_DIRECTORY = "restart"
 """What a stopped fit goes on from, restart/<arm>/ (``units``), beside the run's steps and in none of them: a fit step
-set aside keeps its Stage 0, band, codes and finished models (``fit_step``)."""
+set aside keeps its Stage 0, codes and finished models (``fit_step``)."""
 
 
 def structural_lengths(lengths: F64Array) -> BoolArray:
