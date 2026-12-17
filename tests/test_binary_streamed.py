@@ -122,7 +122,7 @@ def test_new_sites_give_the_residual_of_the_means_without_a_read(tmp_path: Path,
     oracle.mean[:, 0] = generator.normal(scale=0.1, size=oracle.mean.shape[0])
     far = BernoulliSites.at(sites.labels, rows, generator.normal(scale=size, size=SAMPLES), generator.random(SAMPLES))
     oracle._move_sites(0, far)
-    oracle.residual[0] = oracle._sample_residuals([0])[0]
+    oracle.residual[0] = oracle._residual_of(0)
     mean, _variance, fitted = oracle._predictor_moments(0)
     plain, own = standardized[rows] @ oracle.mean[:, 0], covariates[rows]
     alpha = np.linalg.solve(own.T @ (far.weights[rows, None] * own), own.T @ (far.pull[rows] - far.weights[rows] * plain))
@@ -130,7 +130,7 @@ def test_new_sites_give_the_residual_of_the_means_without_a_read(tmp_path: Path,
     before = [label for label, _columns in gaussian.count.records].count("residual")
     oracle._reweight(0, sites, fitted)
     assert [label for label, _columns in gaussian.count.records].count("residual") == before
-    residual = oracle._sample_residuals([0])[0]
+    residual = oracle._residual_of(0)
     np.testing.assert_allclose(oracle.residual[0], residual, rtol=0.0, atol=1e-13 * np.linalg.norm(residual))
 
 
