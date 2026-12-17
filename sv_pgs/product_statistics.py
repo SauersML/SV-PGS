@@ -35,9 +35,9 @@ from sv_pgs.genotype_statistics import (
     ChromosomeSummary, DosageStoreTileSource, GenotypePassSummary, GenotypeSufficientStatistics, _assemble_statistics, _BlockSummary, _LdGramWriter,
 )
 from sv_pgs.ld_partition import cut_allowed_from_groups
-from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.memory_broker import HOST, begin, current_broker
 from sv_pgs.phase_timer import timing
-from sv_pgs.store_rows import StoreRowReader, begin, finish
+from sv_pgs.store_rows import StoreRowReader, finish
 from sv_pgs.training_codes import TrainingCodes
 
 BLOCK_RECORDS = 8192

@@ -18,6 +18,7 @@ import platform
 import sys
 import threading
 import weakref
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -488,6 +489,17 @@ def current_broker() -> MemoryBroker | None:
     """The current scope's broker, None outside every scope (for code that is handed no budget: it charges the scope's
     ledger where there is one)."""
     return _CURRENT.get()
+
+
+def begin(pool: ThreadPoolExecutor, work: Callable[..., Any], *arguments: Any) -> Future[Any]:
+    """``pool.submit``, a MemoryError where the machine has no room for the stack of the thread it needs: that costs a trait its fit, as
+    an array without room does, and not the call."""
+    try:
+        return pool.submit(work, *arguments)
+    except RuntimeError as error:
+        if "start new thread" not in str(error):  # Python gives this failure no class of its own
+            raise
+        raise MemoryError(f"no room for another thread: {error}") from error
 
 
 HOST_PIECE_BYTES = 1 << 25

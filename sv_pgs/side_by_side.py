@@ -16,6 +16,7 @@ from typing import Any
 
 from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.host_kernels import one_processor_free
+from sv_pgs.memory_broker import begin
 from sv_pgs.phase_timer import timing
 
 Work = Callable[[Any, list[Any]], Sequence[Any]]
@@ -149,7 +150,7 @@ def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[An
 
     with ThreadPoolExecutor(seats, thread_name_prefix="fit") as pool:
         try:
-            ended, _running = wait([pool.submit(contextvars.copy_context().run, sit, seat) for seat in range(seats)], return_when=FIRST_EXCEPTION)
+            ended, _running = wait([begin(pool, contextvars.copy_context().run, sit, seat) for seat in range(seats)], return_when=FIRST_EXCEPTION)
             for fit in ended:
                 fit.result()
         except BaseException:

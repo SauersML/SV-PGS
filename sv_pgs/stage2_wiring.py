@@ -766,8 +766,9 @@ def _fit_group(
         try:
             fitted([column], notes, source)
         except _NO_FIT as error:
-            log(f"stage2 wiring: model {int(models[model])}: its fit has no certified start ({error})")
-            results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, "; ".join((*notes, f"its fit had no certified start: {error}")))
+            reason = f"its fit {'ran out of memory' if isinstance(error, MemoryError) else 'had no certified start'}: {error}"
+            log(f"stage2 wiring: model {int(models[model])}: {reason}")
+            results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, "; ".join((*notes, reason)))
 
     if binary:
         for column in set(everyone) - set(missing):

@@ -10,7 +10,6 @@ that adds, charged to the current ledger for the reader's lifetime.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import Any
 
@@ -18,7 +17,7 @@ import numpy as np
 
 from sv_pgs._typing import I64Array, U8Array
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS
-from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.memory_broker import HOST, begin, current_broker
 
 
 def row_chunks(chromosome_starts: I64Array, rows: I64Array) -> I64Array:
@@ -33,17 +32,6 @@ def finish(reads: list[Future[None]]) -> None:
     wait(reads)
     for read in reads:
         read.result()
-
-
-def begin(pool: ThreadPoolExecutor, work: Callable[..., Any], *arguments: Any) -> Future[Any]:
-    """``pool.submit``, a MemoryError where the machine has no room for the stack of the thread it needs: that costs a trait its fit, as
-    an array without room does, and not the call."""
-    try:
-        return pool.submit(work, *arguments)
-    except RuntimeError as error:
-        if "start new thread" not in str(error):  # Python gives this failure no class of its own
-            raise
-        raise MemoryError(f"no room for another thread: {error}") from error
 
 
 class StoreRowReader:

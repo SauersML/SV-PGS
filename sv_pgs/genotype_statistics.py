@@ -56,6 +56,7 @@ from sv_pgs.genotype_buffers import (
 )
 from sv_pgs.ld_partition import LdBlockBoundaries, OnlineBlockPartitioner, cut_allowed_from_groups
 from sv_pgs.lag_profiles import LAG_PROFILE_ROWS, lag_excess_rows, lag_pairs, lag_profile
+from sv_pgs.memory_broker import begin
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader, finish
@@ -746,7 +747,7 @@ class _LdGramWriter:
         with self._lock:
             if self._writing is not None:
                 self._writing.result()
-            self._writing = self._writer.submit(self._write, chromosome, start, arrays, sums)
+            self._writing = begin(self._writer, self._write, chromosome, start, arrays, sums)
 
     def _write(self, chromosome: str, start: int, arrays: dict[str, NDArray], sums: dict[str, float]) -> None:
         entry: dict[str, Any] = {"chromosome": chromosome, **sums}

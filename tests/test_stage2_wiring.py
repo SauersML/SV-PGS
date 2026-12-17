@@ -401,8 +401,8 @@ def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Pat
     training[:, 1] &= ~carried[rare]
     labels[~training] = np.nan
     passes: list[int] = []
-    stage0 = stage2_wiring.compute_genotype_statistics
-    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", lambda *arguments, **keywords: passes.append(1) or stage0(*arguments, **keywords))
+    stage0 = stage2_wiring.compute_product_statistics
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *arguments, **keywords: passes.append(1) or stage0(*arguments, **keywords))
 
     def fit(name: str, models: list[int]):
         return _fit(store, covariate, labels[:, models], training[:, models], tmp_path / name, 5, trait_types=(TraitType.BINARY,) * len(models)).scoring
