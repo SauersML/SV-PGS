@@ -7,10 +7,15 @@ one strong record	0.2	all	140	all	all	r2	pieces, three starts	144	0.68557	0.0356
 one strong record	0.2	all	140	all	all	seconds	pieces, three starts	144	24.501	6.98		11.818	0.013889	0		e00102c6
 one strong record	0.2	all	140	all	all	r2	pieces, one start	144	0.44868	0.03906		9.5682	0	0		9d87c1e6
 one strong record	0.2	all	140	all	all	seconds	pieces, one start	144	13.665	1.8953		9.5682	0	0		9d87c1e6
+one strong record	0.2	all	140	all	all	r2	pieces, three starts, V repaired	144	0.72676	0.033541		19.467	0.0069444	0		156b8488
+one strong record	0.2	all	140	all	all	seconds	pieces, three starts, V repaired	144	33.099	3.7148		19.467	0.0069444	0		156b8488
+one strong record	0.2	all	140	all	all	r2	pieces, densities' own start, V repaired	144	0.81544	0.027185		12.277	0	0		7b633120
+one strong record	0.2	all	140	all	all	seconds	pieces, densities' own start, V repaired	144	23.007	3.5212		12.277	0	0		7b633120
 one strong record	0.2	all	140	all	all	r2	panels, one start - panels, three starts	144	-0.22475	0.037671				0		2b6e0da2 0cd3b9c4
 one strong record	0.2	all	140	all	all	r2	pieces, one start - pieces, three starts	144	-0.2369	0.038317				0		9d87c1e6 e00102c6
 one strong record	0.2	all	140	all	all	r2	pieces, three starts - panels, three starts	144	0.013761	0.012096				0		e00102c6 0cd3b9c4
 one strong record	0.2	all	140	all	all	r2	pieces, one start - panels, one start	144	0.001615	0.018224				0		9d87c1e6 2b6e0da2
+one strong record	0.2	all	140	all	all	r2	pieces, densities' own start, V repaired - pieces, three starts, V repaired	144	0.08868	0.023079				0		7b633120 156b8488
 one strong record	0.2	all	140	all	converged	r2	panels, three starts	2	0.77837	0.22073		35.336	1	142	142 not converged	0cd3b9c4
 one strong record	0.2	all	140	all	converged	seconds	panels, three starts	2	35.336	16.614		35.336	1	142	142 not converged	0cd3b9c4
 one strong record	0.2	all	140	all	converged	r2	panels, one start	0						144	144 not converged	
@@ -19,7 +24,12 @@ one strong record	0.2	all	140	all	converged	r2	pieces, three starts	2	0.77837	0.
 one strong record	0.2	all	140	all	converged	seconds	pieces, three starts	2	42.32	10.726		42.32	1	142	142 not converged	e00102c6
 one strong record	0.2	all	140	all	converged	r2	pieces, one start	0						144	144 not converged	
 one strong record	0.2	all	140	all	converged	seconds	pieces, one start	0						144	144 not converged	
+one strong record	0.2	all	140	all	converged	r2	pieces, three starts, V repaired	1	0.99437			40.819	1	143	143 not converged	156b8488
+one strong record	0.2	all	140	all	converged	seconds	pieces, three starts, V repaired	1	40.819			40.819	1	143	143 not converged	156b8488
+one strong record	0.2	all	140	all	converged	r2	pieces, densities' own start, V repaired	0						144	144 not converged	
+one strong record	0.2	all	140	all	converged	seconds	pieces, densities' own start, V repaired	0						144	144 not converged	
 one strong record	0.2	all	140	all	converged	r2	panels, one start - panels, three starts	0						144	142 panels, one start: not converged and panels, three starts: not converged; 2 panels, one start: not converged	
 one strong record	0.2	all	140	all	converged	r2	pieces, one start - pieces, three starts	0						144	142 pieces, one start: not converged and pieces, three starts: not converged; 2 pieces, one start: not converged	
 one strong record	0.2	all	140	all	converged	r2	pieces, three starts - panels, three starts	2	0	0				142	142 pieces, three starts: not converged and panels, three starts: not converged	e00102c6 0cd3b9c4
 one strong record	0.2	all	140	all	converged	r2	pieces, one start - panels, one start	0						144	144 pieces, one start: not converged and panels, one start: not converged	
+one strong record	0.2	all	140	all	converged	r2	pieces, densities' own start, V repaired - pieces, three starts, V repaired	0						144	143 pieces, densities' own start, V repaired: not converged and pieces, three starts, V repaired: not converged; 1 pieces, densities' own start, V repaired: not converged	
