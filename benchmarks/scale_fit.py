@@ -449,9 +449,9 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
         blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False, thin: int = 1, seed_model: Path | None = None, orders: int | None = None, cases: float | None = None, every_order: bool = False, plans_from: float = 0.0, place: Path | None = None) -> None:
     from threadpoolctl import ThreadpoolController
 
-    from sv_pgs import fit_model, full_data_fit, scale_mixture_ep, stage2_wiring, warm_seeds
+    from sv_pgs import band_solve, fit_model, full_data_fit, scale_mixture_ep, stage2_wiring, warm_seeds
     from sv_pgs.artifact import load_model
-    from sv_pgs.band_solve import BandFactor
+    BandFactor = getattr(band_solve, "BandFactor", None)  # a package from 8367a624 on has no factor of the band
     from sv_pgs.cli import main
     from sv_pgs.progress import sample_quiet_stacks
 
@@ -508,7 +508,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     if cap is not None:
         widest = stage2_wiring._block_cap
         stage2_wiring._block_cap = lambda *given: min(cap, widest(*given))
-    if blas_threads is not None:
+    if blas_threads is not None and BandFactor is not None:
         libraries = ThreadpoolController()
 
         def threaded(work):
@@ -540,7 +540,8 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
 
         scale_mixture_ep.hyper_step = kept
     count_passes()
-    explain_factors()
+    if BandFactor is not None:
+        explain_factors()
     if rounds is not None:
         keep_rounds(rounds)
     if place is not None:
@@ -578,7 +579,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
                 spent.setdefault(name, []).append(round(time.perf_counter() - begun, 3))
         return run
 
-    for name, label in (("__init__", "factor"), ("solve", "solve")):
+    for name, label in () if BandFactor is None else (("__init__", "factor"), ("solve", "solve")):
         setattr(BandFactor, name, clocked(label, getattr(BandFactor, name)))
     # A stretch without a line says where it is, once a minute.
     sample_quiet_stacks(60.0)
