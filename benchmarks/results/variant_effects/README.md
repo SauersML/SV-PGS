@@ -89,7 +89,8 @@ fits that tried the weights of its classes, the classes stayed alike (`prior_sv_
 along. A type with few variants says little about its own variance, so its share will be shown under three widths of the prior on that variance: a
 standard deviation of .5, 1 and 2 for its logarithm. Where they differ clearly, the share depends on the prior and not on the data. One variance of its own for each type
 seems to be enough: in the same simulations it held the truth in 83 to 93% of the cases with one shape of the effects for all types, although that shape had five times too many effects.
-With a shape learned for each type it was 66 to 91%.
+With a shape learned for each type it was 66 to 91%. This holds without strong LD only. From a correlation of .8 on, the draws also have to respect LD: averaged over the prior they
+then held the truth in 84 to 99% of the cases, and in 37 to 97% if they took the variants as independent.
 
 These draws will count the data a little twice: the learned prior they start from has seen them already, through its curve over the length. How much that matters is to be
 tested.
@@ -109,7 +110,10 @@ distant variants count as well.
 - **Weak types fare worst.** Theory says that with many small effects an interval which takes the prior as known is too narrow by the factor $L=l/(1+l)$, with $l$ = people x the
   type's variance / its number of variants. Such 90% intervals hold the truth in 12, 30, 59, 78 and 87% of the cases at $l$ = .1, .3, 1, 3 and 10. With few larger effects this forecast
   is too dark. There $l$ has to count per variant *with* an effect, as the thirds by strength here do. In simulations without LD such intervals then held the truth in 31 to 69% of the
-  cases at $l$ = 3, in 50 to 84% at 10, 67 to 89% at 30 and 74 to 90% at 100. Both were added before any fit had been read. Few effects together with LD haven't been tried.
+  cases at $l$ = 3, in 50 to 84% at 10, 67 to 89% at 30 and 74 to 90% at 100.
+  With few effects in LD it gets much worse. For pairs of an SV and a small variant such intervals held the truth in 56 to 93% of the cases at a correlation of .5, in 26 to 86% at .8
+  and in 0 to 69% at .95: the fit gives the effect to one of the two and is sure of it. So how well small variants tell the SVs that matter, their best $r^2$ with one of them, should
+  separate good from bad coverage better than the strength does. Both are shown. All of this was added before any of the 1,024 studies had been fitted.
 - **SVs just like small variants** come out near 1, but too often "certainly" above it.
 - **Half of the variance can be counted, 80% hardly.** The last part sits in effects too small to see, where the fit repeats its prior. The variants that hold 95% are
   worked out as well, to show this; I don't expect the package to report them. The effective number of variants should do better for strong types, because it rests on

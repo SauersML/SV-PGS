@@ -16,10 +16,14 @@ the genotypes, where one pass is 36 to 125 times as fast as over the band. So th
 | 100,000 | over its limit of 2,400 s | 420 s | 129 GB |
 | 400,000 | 4,395 s | 2,366 s | 178 GB |
 
-**Compared.** `63e4bf27`, with the tables for quantitative traits, and `4f1055a8`, which gives every trait the statistics made from products of the genotypes
+**Compared.** `b28a991e`, with the tables for quantitative traits, and `a7bd5467`, which gives every trait the statistics made from products of the genotypes
 (`product_statistics`) and has no band. The same simulated people and trait (sparse, heritability 0.05, seed 0), 12,000 people in training and 20,000, 78,984
 and 400,000 records, on the same 32 processors one after the other: with, without, without, with at the two smaller sizes, once each at 400,000. 30,000 and
 100,000 people are compared separately; there the band may be the faster way for some traits.
+
+The two versions first named here, `63e4bf27` and `4f1055a8`, were replaced before any of their fits ran. They came from a main in which a quantitative trait's fit could stay
+at its first stage, one variance for all records, with nothing else tried. Such fits compare nothing. The new pair is the same two versions on a main where that is
+repaired (`ab7ae9c6`), and every fit reports whether its first step was refused and how many parts of the prior were never tried.
 
 **Answer.** Not known yet.
 
