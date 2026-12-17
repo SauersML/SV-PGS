@@ -24,7 +24,7 @@ from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.pipeline import _STEPS
 from all_of_us.run import STEP_NAMES, STEP_VERSIONS
 from launcher.workspace import budget_guard, round as planner
-from launcher.workspace.cloud import COMPLETE, STEPS, UPSTREAM, step_versions
+from launcher.workspace.cloud import COMPLETE, STEPS, UPSTREAM, step_versions, Unavailable
 from launcher.workspace.submit import JOB, WORKSPACE
 from tests.fake_gcloud import install
 from tests.test_study_budget import _UV, _fake_cloud, _refused, _staged, _submitted, _task_run
@@ -397,5 +397,5 @@ def test_all_steps_records_are_read_by_one_call_and_one_that_is_gone_is_not_take
     assert {step: record["key"] for step, record in planner.records(gcloud, held).items()} == {step: f"{step}-key" for step in planner.PREPARED}
     assert len(_calls(fake)) == before + 1
     (fake / "gcs" / BUCKET / "svpgs/aou-wl5/run/store" / COMPLETE).unlink()
-    with pytest.raises(planner.Unavailable, match="0 of the .* store"):
+    with pytest.raises(Unavailable, match="0 of the .* store"):
         planner.records(gcloud, held)

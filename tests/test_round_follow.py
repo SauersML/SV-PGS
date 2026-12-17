@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from launcher.workspace import budget_guard
-from launcher.workspace.cloud import Contended
+from launcher.workspace.cloud import Contended, Unavailable
 from launcher.workspace import round as planner
 from tests.test_round import BUCKET, LAUNCHER, _bucket, _ledger, _repository, _spec, cloud  # noqa: F401 - cloud is a fixture
 
@@ -267,7 +267,7 @@ def test_a_failed_read_decides_nothing_and_a_failed_pass_is_tried_again(tmp_path
     # The cloud does not answer: neither chain is ended or resubmitted.
     monkeypatch.setenv("FAKE_NO_LOGIN", " ")
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
-    with pytest.raises(planner.Unavailable, match="auth tokens"):
+    with pytest.raises(Unavailable, match="auth tokens"):
         follower.resubmit()
     assert not follower.ended and not _submitted(fake)
     monkeypatch.delenv("FAKE_NO_LOGIN")
@@ -287,7 +287,7 @@ def test_a_failed_read_decides_nothing_and_a_failed_pass_is_tried_again(tmp_path
     def flaky(self):
         calls.append(1)
         if len(calls) == 1:
-            raise planner.Unavailable("gcloud storage ls failed: connection reset")
+            raise Unavailable("gcloud storage ls failed: connection reset")
         return resubmit(self)
 
     monkeypatch.setattr(planner.Follower, "resubmit", flaky)
@@ -354,7 +354,7 @@ def test_a_submission_that_failed_is_tried_again_only_where_the_ledger_never_hel
     held.clear()
 
     def unreadable(self):
-        raise planner.Unavailable("the study's ledger was not read")
+        raise Unavailable("the study's ledger was not read")
 
     with monkeypatch.context() as patched:
         def failed_with_the_ledger(entry, launcher):
@@ -362,7 +362,7 @@ def test_a_submission_that_failed_is_tried_again_only_where_the_ledger_never_hel
             failed(entry, launcher)
 
         patched.setattr(planner, "submit", failed_with_the_ledger)
-        with pytest.raises(planner.Unavailable):
+        with pytest.raises(Unavailable):
             passes()
     passes()
     assert follower.state(plan.jobs[0]) == "SUBMITTED"
