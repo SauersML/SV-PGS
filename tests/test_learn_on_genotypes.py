@@ -17,6 +17,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.law_learning import Starts, Trait, averaged, learn, learned, one_read
 from sv_pgs.piece_chains import SUMS
 from tests.stores import SAMPLES, TRAINING, trait_store
+from tests.test_fit_journal import _bits, stopped_at_every_save
 
 ACTING = 15
 """How many records act in ``trait_store``'s trait."""
@@ -129,6 +130,31 @@ def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_is_read_o
     for first, second in zip(*found, strict=True):
         assert np.isfinite(first).all()
         np.testing.assert_array_equal(first, second)
+
+
+@pytest.mark.parametrize("trait", ["made_up", "ill"])
+def test_a_learner_that_is_stopped_after_every_round_ends_as_one_that_never_was(cohort: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait: str) -> None:
+    """To the bit, and so do its chains where they go on with the last laws."""
+    done, rounds = [], 6
+
+    def work(engine: learn_on_genotypes.Engine) -> None:
+        _names, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+        labels = engine.values[0] if trait == "ill" else None
+
+        def found() -> tuple:
+            learnt = learn(engine.main, engine.moments[0], columns, base, labels=labels, seed=3, rounds=rounds, share=2)
+            laws = [{name: value for name, value in law.items() if name != "seconds"} for law in learnt.laws]
+            learnt.chains.read(keep=True)
+            return laws, learnt.means, learnt.noise, tuple(learnt.verdict), learnt.chains.means(), learnt.chains.noise
+
+        expected = found()
+        ended, stops = stopped_at_every_save(tmp_path, found, monkeypatch)
+        assert _bits(ended) == _bits(expected) and stops == rounds + 1  # and once more with all that they left
+        done.append(True)
+
+    with learn_on_genotypes.opened(cohort, cohort / "store", trait) as problem:
+        learn_on_genotypes.on_genotypes(problem, 1, work)
+    assert done
 
 
 @pytest.mark.cuda
