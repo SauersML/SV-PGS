@@ -203,13 +203,19 @@ def _push_step(remote: Remote, place: Path, bases: Sequence[Remote]) -> None:
     _refuse_other(remote, name, key)
 
     held = remote.objects(f"{name}/")
+    batches = [file for file in sorted(held) if file.startswith(f"{name}/{BATCHES}/")]
     if f"{name}/{COMPLETE_FILE}" in held and all(f"{name}/{file}" in held for file in sizes):
-        remote.delete([file for file in sorted(held) if file.startswith(f"{name}/{BATCHES}/")])
+        remote.delete(batches)
         return
     _take(remote, name, key)
     remote.write(f"{name}{DIRECTORIES}", json.dumps(_relative((path for path in entries if path.is_dir()), place)).encode())
-    sent = _send(remote, held, name, place, [file for file in sizes if file != KEY_FILE], COMPLETE_FILE, content, key=key)
-    remote.delete(sorted(held.keys() - {f"{name}/{file}" for file in (*sizes, KEY_FILE, COMPLETE_FILE)}))
+    # What is no file of the step goes before its record comes, so that nothing changes under a standing record; but the batches, from
+    # which the step could be made again, only after it. Who fetches a finished step leaves them (``run.fetch_step``).
+    others = held.keys() - {f"{name}/{file}" for file in sizes} - set(batches) - {f"{name}/{KEY_FILE}"}
+    remote.delete(sorted(others, key=lambda other: other != f"{name}/{COMPLETE_FILE}"))
+    kept = {other: listed for other, listed in held.items() if other not in others}
+    sent = _send(remote, kept, name, place, [file for file in sizes if file != KEY_FILE], COMPLETE_FILE, content, key=key)
+    remote.delete(batches)
     LOGGER.info("run mirror: pushed %s, %d files of %s", name, sent, _gigabytes(sizes.values()))
 
 

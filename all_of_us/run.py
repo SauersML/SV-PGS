@@ -183,10 +183,11 @@ def fetch_step(remote: Remote, step: str, record: bytes, run_directory: Path) ->
     aside.mkdir()
     for directory in json.loads(remote.read(f"{step}{DIRECTORIES}") or "[]"):
         (aside / directory).mkdir(parents=True, exist_ok=True)
-    held = remote.objects(f"{step}/")
+    held = {name: listed for name, listed in remote.objects(f"{step}/").items() if not name.startswith(f"{step}/{BATCHES}/")}
     paths = [aside / name.removeprefix(f"{step}/") for name in held]
     digests = download([(remote, name, path, listed) for (name, listed), path in zip(held.items(), paths)])
-    # The record goes first where a step is taken away or written again, so where it came as it was listed, all that was listed is one step.
+    # No two makings have the same record, and it goes first where a step is taken away. ``record`` was read before the listing, so where
+    # it still came as it was listed, it stood the whole time, and all that was listed is one step.
     if None in digests or f"{step}/{COMPLETE_FILE}" not in held or (aside / COMPLETE_FILE).read_bytes() != record:
         raise DownloadFailed(f"{step} changed at {remote.url} after this run found it there; start the run again.")
     # Each file's digest as its bytes were written, so a digest of this step's store reads none of them again.

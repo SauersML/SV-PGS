@@ -15,7 +15,7 @@ from all_of_us.bucket import DownloadFailed
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.mirror import PushIncomplete, fetch_restart, fetch_units, push
 from all_of_us.pipeline import run_pipeline
-from all_of_us.run import BASES, CARRIED, COMPLETE_FILE, KEY_FILE, STEP_NAMES, Finished, Run, fetch_step
+from all_of_us.run import BASES, BATCHES, CARRIED, COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, STEP_NAMES, Finished, Run, fetch_step
 from sv_pgs.units import RECORD, Unit, facts
 from tests.directory_remote import DirectoryRemote
 from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, make_workspace
@@ -82,7 +82,7 @@ def test_a_finished_step_is_found_wherever_it_lies(finished, first_made, tmp_pat
     assert first_made(**places) == ("fit" if where == "base" else None)
     disk = {path.name for path in (tmp_path / "run").iterdir()}
     if where.startswith("disk"):
-        assert disk == set(STEP_NAMES)
+        assert disk == {*STEP_NAMES, RESTART_DIRECTORY}
         return
     # Only what was read came here: the samples step's files, which the store's key reads.
     assert disk == ({"samples", "fit"} if where == "base" else {"samples"})
@@ -176,8 +176,9 @@ def test_nothing_changes_beside_a_finished_store_of_another_version(finished, fi
         shutil.copytree(finished.mirror / "store", tmp_path / "third" / "store")
         assert first_made(**{**places, "bases": [*places["bases"], DirectoryRemote(tmp_path / "third")]}) == "samples"
         return
+    # Of this version it stays while the samples are made again. The fit was made from the others, so a person has to say so.
     store.write_bytes(record)
-    assert first_made(**places) == "samples"
+    assert first_made(**places, refit=True) == "samples" and store.read_bytes() == record
 
 
 @pytest.mark.parametrize("where", ["disk", "mirror", "base"])
@@ -215,7 +216,7 @@ def test_what_a_step_reads_comes_here_and_the_run_ends_as_on_one_disk(finished, 
     config = dataclasses.replace(finished.config, run_directory=tmp_path / "run")
     bindings = _bindings(_Recorder(fits_before_failing=0), finished.client)
     assert json.loads(json.dumps(run_pipeline(config, bindings, BUDGET, mirror=DirectoryRemote(mirror)))) == finished.summaries
-    assert {step for step in STEP_NAMES if not (config.run_directory / step).exists()} == {"phenotypes", "measurement"}
+    assert {step for step in STEP_NAMES if not (config.run_directory / step).exists()} == {"phenotypes", "measurement", "direct_sv"}
     for table in sorted((finished.disk / "export").iterdir()):
         assert table.name == COMPLETE_FILE or (config.run_directory / "export" / table.name).read_bytes() == table.read_bytes()
 
@@ -244,6 +245,22 @@ def test_a_step_that_changes_while_it_is_brought_here_is_not_taken(tmp_path: Pat
     assert run.find("cohort", "a") is None and isinstance(run.find("cohort", "b"), Finished)
     assert run.summary("cohort") == {} and not (tmp_path / "run" / "cohort").exists()
     assert (run.file("cohort/table.tsv")).read_text() == "rows" and run.elsewhere == {}
+
+
+def test_a_finished_step_comes_without_the_batches_it_was_made_from(tmp_path: Path) -> None:
+    """The push that sends its record removes them only after that."""
+    mirror, record = DirectoryRemote(tmp_path / "mirror"), b'{"key": "a", "summary": {}}'
+    for name, content in (("table.tsv", b"rows"), (COMPLETE_FILE, record), (f"{BATCHES}/one/rows.npy", b"part")):
+        mirror.write(f"cohort/{name}", content)
+
+    class Removing(DirectoryRemote):
+        def download_range(self, name: str, *place) -> bool:
+            self.delete([f"cohort/{BATCHES}/one/rows.npy"])
+            return super().download_range(name, *place)
+
+    (tmp_path / "run").mkdir()
+    fetch_step(Removing(tmp_path / "mirror"), "cohort", record, tmp_path / "run")
+    assert {path.name for path in (tmp_path / "run" / "cohort").iterdir()} == {"table.tsv", COMPLETE_FILE}
 
 
 def _model(fit: Path, arm: str, content: str) -> None:
