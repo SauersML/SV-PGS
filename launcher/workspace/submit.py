@@ -20,11 +20,11 @@ import tempfile
 
 try:
     from launcher.workspace import budget_guard, spend
-    from launcher.workspace.cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, steps_of
+    from launcher.workspace.cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, begun_with, left_in, steps_of
 except ImportError:  # run as a script, from its own directory
     import budget_guard
     import spend
-    from cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, steps_of
+    from cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, begun_with, left_in, steps_of
 
 HERE = Path(__file__).resolve().parent
 LOCAL_SSD_GB = 375
@@ -193,11 +193,12 @@ def refuse_a_second_job(settings: dict, jobs: list) -> None:
 
 
 def agreed(settings: dict, most_usd: float) -> bool:
-    """Say what the job will keep and what it will run, and whether a person says yes to a finished fit being run again, where it would
-    be. A changed config or input also makes a step again, which only the job can see: it stops before a finished store or fit, and
-    submitted again with REFIT=1 the question is asked whatever this list says."""
-    run, steps = settings["RUN_ID"], STEPS[: STEPS.index(settings["THROUGH"]) + 1]
-    held, why = steps_of(Gcloud(settings["OPS_BUCKET"], False), run, settings["BASE_RUN"], settings["STAGED_SOURCE"] or run)
+    """Say what the job will keep and what it will run, and whether a person says yes to a fit being run again, where a finished or a
+    begun one would be. A changed config or input also makes a step again, which only the job can see: it stops before a finished
+    store or a fit, and submitted again with REFIT=1 the question is asked whatever this list says."""
+    run, base, steps = settings["RUN_ID"], settings["BASE_RUN"], STEPS[: STEPS.index(settings["THROUGH"]) + 1]
+    cloud = Gcloud(settings["OPS_BUCKET"], False)
+    held, why, lost = steps_of(cloud, run, base, settings["STAGED_SOURCE"] or run)
     shown = [name for name in why if name.rpartition("/")[2] in steps]
     for name in shown:
         print(f"  {name:<{max(map(len, shown))}}  " + (f"runs: {why[name]}" if why[name] else f"kept, finished in {held[name]}"))
@@ -205,12 +206,16 @@ def agreed(settings: dict, most_usd: float) -> bool:
     if "store" in again:
         raise RoundError(f"svpgs/{held['store']}/run/store is not kept ({why['store']}): the job would stop at it. Submit the source it was made by, or "
                          "a run without that store to convert it again.")
+    if base and (left := left_in(cloud, base)):
+        print(left)
     print(f"This job can cost at most ${most_usd:.2f}.")
-    # A step made again before the fit also ends the finished fit that read it, in a job that goes no further than that step.
-    fits = [name for name in again if name.rpartition("/")[2] == "fit"]
+    # A step made again before the fit also ends the fit that read it, in a job that goes no further than that step.
+    fits = [name for name in again if name.rpartition("/")[2] == "fit"] + lost
     if not settings["REFIT"] and not (fits and any(why[name] for name in shown if name in {*PREPARED, *fits})):
         return False
-    print(f"A finished fit of {run} would have to be run again, and every step after it.", flush=True)
+    if lost:
+        print(f"{run} has begun {', '.join(lost)} with {begun_with(cloud, run)}. Only that one can finish it.")
+    print(f"A fit of {run} would have to be run again from the start, and every step after it.", flush=True)
     if not sys.stdin.isatty():
         raise RoundError("Only a person at a terminal says yes to that; nothing is submitted.")
     if input("Type yes to go on: ").strip() != "yes":

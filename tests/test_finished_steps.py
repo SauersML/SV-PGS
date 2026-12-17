@@ -198,11 +198,15 @@ def test_the_key_of_a_finished_step_is_its_record_s(finished, first_made, tmp_pa
         assert first_made(mirror=copy) is None
 
 
-def test_an_unfinished_fit_of_another_key_in_the_mirror_stops_the_run_too(finished, first_made, tmp_path: Path) -> None:
+@pytest.mark.parametrize("saved", [0, len(ARMS) * 2])
+def test_a_begun_fit_of_another_key_in_the_mirror_stops_the_run_too(finished, first_made, tmp_path: Path, saved: int) -> None:
     held, places = _lying(finished, tmp_path, "mirror")
-    (held / "fit" / COMPLETE_FILE).unlink()
+    if saved:
+        (held / "fit" / COMPLETE_FILE).unlink()
+    else:
+        shutil.rmtree(held / "fit")
+        (held / "fit").mkdir()
     (held / "fit" / KEY_FILE).write_text("of other inputs")
-    saved = len(ARMS) * len(finished.config.diseases + finished.config.traits)
     with pytest.raises(RuntimeError, match=f"own/fit holds an unfinished fit with {saved} saved models"):
         first_made(**places)
     assert (held / "fit" / KEY_FILE).read_text() == "of other inputs"

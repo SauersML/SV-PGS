@@ -32,14 +32,14 @@ from pathlib import Path
 try:
     from launcher.workspace import budget_guard, spend
     from launcher.workspace.cloud import (
-        ARMS, COMMAND_SECONDS, COMPLETE, PREPARED, REGIONS, Gcloud, RoundError, holders, records, reusable, same_versions, step_versions,
+        ARMS, COMMAND_SECONDS, COMPLETE, PREPARED, REGIONS, Gcloud, RoundError, holders, left_in, records, reusable, same_versions, step_versions,
     )
     from launcher.workspace.submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE
 except ImportError:  # run as a script, from its own directory
     import budget_guard
     import spend
     from cloud import (
-        ARMS, COMMAND_SECONDS, COMPLETE, PREPARED, REGIONS, Gcloud, RoundError, holders, records, reusable, same_versions, step_versions,
+        ARMS, COMMAND_SECONDS, COMPLETE, PREPARED, REGIONS, Gcloud, RoundError, holders, left_in, records, reusable, same_versions, step_versions,
     )
     from submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE
 
@@ -323,6 +323,8 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
                 held, elsewhere = holders(cloud, base, PREPARED)
                 if elsewhere:
                     plan.notes.append(f"the base {base} names bases in other buckets, not followed: {', '.join(elsewhere)}")
+                if left := left_in(cloud, base):
+                    plan.notes.append(left)
                 found[base] = held, records(cloud, held)
             held, finished = found[base]
             taken, made = reusable(set(held), {step: same_versions(step, record, wanted, bases.get(base, {})) for step, record in finished.items()})

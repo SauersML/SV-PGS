@@ -99,7 +99,8 @@ def _refit_cost(config: WorkspaceConfig) -> str:
     traits, regions = len(config.diseases) + len(config.traits), config.fit_regions or ()
     others = ", and as many in each other region whose fit is not of this version, config and input" if config.run_directory.parent.name == REGIONS_DIRECTORY else ""
     return (
-        "It must not be compared with a fit of this run. --refit (launcher/workspace/submit.py: REFIT=1) sets it aside and fits "
+        "It must not be compared with a fit of this run. An unfinished one goes on only with the commit, config and input it was begun with. "
+        "--refit (launcher/workspace/submit.py: REFIT=1) sets it aside and fits "
         f"{len(ARMS)} arms of {traits} traits again{f' in each of {len(regions)} regions' if regions else ''}, "
         f"{len(ARMS) * traits * len(config.model_folds()) * max(len(regions), 1)} models, hours on a GPU{others}. Without it nothing here is changed."
     )
@@ -107,10 +108,10 @@ def _refit_cost(config: WorkspaceConfig) -> str:
 
 def _stop_before_repeating(run: Run, step: Step) -> None:
     """Called before ``step``, of which there is something under another key, is made: stops the run where a finished step with
-    ``Step.if_finished``, of the run or of one of its regions, is ``step`` or reads it, so that it would be made again. A fit is
-    finished from its first saved model. Of a step in its ``key_reads`` a finished one need not mind that it is made again, for
-    only what it reads there is in its key. Where none of this version is finished, all there are are lost all the same, and the run
-    stops before it changes that step too."""
+    ``Step.if_finished``, of the run or of one of its regions, is ``step`` or reads it, so that it would be made again. A fit counts
+    from its start: its hours are a person's to give up. Of a step in its ``key_reads`` a finished one need not mind that it is made
+    again, for only what it reads there is in its key. Where none of this version is finished, all there are are lost all the same, and
+    the run stops before it changes that step too."""
     for kept in _STEPS:
         reads, places = step.name in {kept.name, *_steps_read(kept.name)}, run.places(kept.name)
         if kept.if_finished is None or kept.name in run.repeats or not (reads or step.name in kept.key_reads):
@@ -122,11 +123,11 @@ def _stop_before_repeating(run: Run, step: Step) -> None:
             regions = sorted({name.split("/")[1] for name in place.objects(f"{REGIONS_DIRECTORY}/")})
             for held in (place, *(place.within(f"{REGIONS_DIRECTORY}/{region}/") for region in regions)):
                 here, record = f"{held.url.rstrip('/')}/{kept.name}", held.read(f"{kept.name}/{COMPLETE_FILE}")
-                models = [name for name in held.objects(f"{kept.name}/models/") if name.endswith(f"/{RECORD}")]
                 if record is not None:
                     found = f"{here} holds a finished {kept.name} ({_finished_as(json.loads(record).get('versions'))})"
-                elif models:
-                    found = f"{here} holds an unfinished {kept.name} with {len(models)} saved models (one an arm and trait)"
+                elif kept.name == "fit" and (begun := held.objects("fit/")):
+                    models = sum(name.endswith(f"/{RECORD}") for name in begun)
+                    found = f"{here} holds an unfinished fit with {models} saved models (one an arm and trait)"
                 else:
                     continue
                 raise RuntimeError(f"{found}, which this run would make again: {_why_again(run, step if reads else kept)}. {kept.if_finished(run.config)}")

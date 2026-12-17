@@ -281,7 +281,8 @@ class Step:
     key_reads: tuple[str, ...] = ()
     """The steps whose files ``inputs`` reads."""
     if_finished: Callable[[WorkspaceConfig], str] | None = None
-    """Set for a step no run makes again unasked once it is finished: what a person can do, and its cost (``_stop_before_repeating``)."""
+    """Set for a step no run makes again unasked once it is finished, or a fit once it has begun: what a person can do, and its cost
+    (``_stop_before_repeating``)."""
 
 
 def step_versions(step: Step, config: WorkspaceConfig) -> dict[str, int]:

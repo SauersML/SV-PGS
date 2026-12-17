@@ -53,6 +53,20 @@ checks its copy against them before it runs anything.
 and from the same inputs. Nothing is copied, so a base has to be kept as long as the runs that name it. A finished step that a run
 makes again, from other inputs or in a new version, stays in its mirror as `<step>.superseded-<key>` until a person deletes it.
 
+**What a newer commit does with a run that has begun.** `submit.py` shows it step by step before it starts a job, and `round.py` in its
+plan.
+
+| In the run or its base | What a job does |
+| --- | --- |
+| a finished step of the same version and from the same inputs; `samples` and `store` keep their version | keeps it |
+| a fit, finished or only begun, that would start again | **stops**: `submit.py` names the commit that can finish a begun one, and only a person's `yes` starts it again |
+| a finished store that would be converted again | **stops**, always |
+| any other step | makes it again |
+
+Where only the job can see that a step would be made again, because an input, the config or the fit's own version has changed, it stops
+on its machine before it changes anything; `REFIT=1` then asks the same question. The unfinished fit of a base stops nothing, since a
+run fits for itself, but it is named.
+
 **Two arms, one run.** A trait's run, `<run_prefix>-<code>`, has a job for each arm, and both work in the same mirror. A job makes its
 arm's models, scores and effects, sends them, and then looks: where the other arm's are there too, it finishes the run, and otherwise
 it ends and names the arm it leaves the rest to (the marker `fit_left-to-<arm>`). It never waits. If that arm's job has died, start

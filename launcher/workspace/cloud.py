@@ -235,9 +235,31 @@ def same_versions(step: str, record: dict, wanted: dict, config: dict) -> bool |
     return record["versions"] == {name: wanted[name] for name in names} if record.get("versions") else None
 
 
+def unfinished_fits(cloud: Gcloud, run: str, within: str = "") -> set:
+    """The fits that a run's mirror holds begun and not finished: "fit", or each one ``within`` its regions (REGIONS/*/). Before
+    16 December 2026 a fit was begun in fit.partial."""
+    begun = {path[len(f"{run}/run/"):-len("/_KEY")] for path in cloud.matching(f"{run}/run/{within}fit*/_KEY")}
+    return {name.replace("fit.partial", "fit") for name in begun if name.endswith(("fit", "fit.partial"))} - cloud.completed(run, within)
+
+
+def begun_with(cloud: Gcloud, run: str) -> str:
+    """The source that a run was begun with, in words: a round's record names its commit, and stage.sh records none."""
+    staging = (cloud.read(f"{run}/STAGED_SOURCE") or "").strip()
+    record = cloud.read(f"{staging}/round.json") if staging else None
+    return f"commit {json.loads(record)['spec']['source_commit']}" if record else "the commit that stage.sh staged then, which the bucket does not name"
+
+
+def left_in(cloud: Gcloud, base: str) -> str:
+    """What a person is told before a new run is started from ``base``, whose own fit is not finished."""
+    if not unfinished_fits(cloud, base):
+        return ""
+    return f"The fit begun in {base} is not finished there, and a run based on it fits anew. Only {begun_with(cloud, base)} can go on with that one."
+
+
 def steps_of(cloud, run: str, base: str, source: str) -> tuple:
-    """Each finished step's holder, and for each step in order why the job runs it, or None where it is kept. With fit_regions in
-    the run's config the fit and the steps after it are each region's own, as regions/<region>/<step>."""
+    """Each finished step's holder; for each step in order why the job runs it, or None where it is kept; and the begun fits that it
+    would start again, since a finished step they were made from is made again. With fit_regions in the run's config the fit and the
+    steps after it are each region's own, as regions/<region>/<step>."""
     text = cloud.read(f"{source}/source/all_of_us/run.py")
     if text is None:
         raise RoundError(f"svpgs/{source}/source is not staged")
@@ -250,13 +272,14 @@ def steps_of(cloud, run: str, base: str, source: str) -> tuple:
     held.update(dict.fromkeys(cloud.completed(run, within), run))
     finished_as = records(cloud, held)
     same = {name: same_versions(name.rpartition("/")[2], record, wanted, config) for name, record in finished_as.items()}
-    begun = {path[len(f"{run}/run/"):].rpartition("fit/models/")[0] for path in cloud.matching(f"{run}/run/{within}fit/models/*/*/model.json")}
-    why = {}
+    begun, lost, why = unfinished_fits(cloud, run, within), [], {}
     for region in regions or [""]:
         names = {step: step if step in PREPARED else region + step for step in STEPS}
         finished = {step: same[name] for step, name in names.items() if name in held}
         _kept, made = reusable(set(finished), finished, STEPS)
-        if "fit" not in finished and region in begun:
-            made["fit"] += "; goes on from the models saved so far, or stops if they are of another version, config or input"
+        if names["fit"] in begun:
+            again = any(step in made and step in held for step in PREPARED)
+            lost += [names["fit"]] if again else []
+            made["fit"] += "; begun, and would start again" if again else "; goes on from what it has saved, or stops if that is of another version, config or input"
         why.update({name: made.get(step) for step, name in names.items()})
-    return held, why
+    return held, why, lost
