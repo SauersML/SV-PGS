@@ -1595,13 +1595,38 @@ def _data_objective(
         )
         # The device kernel returns the terms' sizes, not their pieces: the bound is the summation lemma's on K-term
         # log-sum-exps and p terms, (K + 1 + p) eps of the sizes.
-        return _Objective(
+        found = _Objective(
             value=value, gradient=gradient, hessian=hessian, magnitude=magnitude,
             rounding=(prior.grid_size + 1 + prior.variant_count) * _EPSILON * magnitude,
         )
-    if prior.scale_size:
-        return _host_objective(prior, coefficients, cavity, working_bytes, hessian_too)
-    return _held_rows_objective(prior, coefficients, cavity, working_bytes, hessian_too)
+    elif prior.scale_size:
+        found = _host_objective(prior, coefficients, cavity, working_bytes, hessian_too)
+    else:
+        found = _held_rows_objective(prior, coefficients, cavity, working_bytes, hessian_too)
+    _balance(prior, coefficients, found)
+    return found
+
+
+def _balance(prior: ScaleMixturePrior, coefficients: F64Array, objective: _Objective) -> None:
+    """Take the entries of ``objective``'s gradient and Hessian that cancel from the ones that do not, in place.
+
+    A shift of a class's whole log density changes nothing, so the class's gradient sums to zero over its nodes, and so do each row of
+    its Hessian and each of its columns with the scales. Where nearly all of the mass sits on one node, that node's own entries are
+    differences of sums as large as the class: their rounding is eps times its variants, and what is left of the curvature is far
+    smaller. V took its determinant from that rounding, and at three states of one fit of 10,000 records it lay 17 to 30 nats above the
+    evidence it approximates [sim-only]. So the Hessian's diagonal is the negative sum of the row's other entries, and the heaviest
+    node's gradient and scale entries are the negative sums of the other nodes'."""
+    scales = slice(prior.density_size, prior.density_size + prior.scale_size)
+    for class_position, node in enumerate(np.argmax(class_log_density(prior, coefficients), axis=1)):
+        start = class_position * prior.grid_size
+        span, own = slice(start, start + prior.grid_size), start + int(node)
+        block = objective.hessian[span, span]
+        np.fill_diagonal(block, 0.0)
+        np.fill_diagonal(block, -np.sum(block, axis=1))
+        objective.gradient[own] = 0.0
+        objective.gradient[own] = -float(np.sum(objective.gradient[span]))
+        objective.hessian[own, scales] = 0.0
+        objective.hessian[own, scales] = objective.hessian[scales, own] = -np.sum(objective.hessian[span, scales], axis=0)
 
 
 def _held_rows_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, hessian_too: bool) -> _Objective:
