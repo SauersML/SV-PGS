@@ -77,11 +77,10 @@ rest. The truth of a genome quantity comes from the effects that were drawn, tha
 
 **Real links between variants.** In the coalescent's people an SV is any site that was given that name. Real SVs are rarer, and small variants tell them less well. So the first 128
 settings are fitted once more with people made of the real haplotypes of chromosome 22 (`panel_people`), whose SVs are the real ones among their real neighbours. **Rule 2 has to hold
-there.** If it holds only where the links are weak, the command says so for the variants where it doesn't. Until rule 1 holds the command gives estimates without
-intervals and draws no conclusions; until rule 2 holds it stays out of the package.
+there.** If it holds only where the links are weak, the command says so for the variants where it doesn't.
 
 Until 1 to 3 hold, every row of the report says "experimental, interval not calibrated", it draws no conclusions, and this page names the coverage reached so far.
-The command that writes the report comes into the package together with draws that don't take the prior as known.
+The command that writes the report comes into the package with estimates alone once rule 2 holds, and its intervals follow with draws that hold what they say.
 
 **Known before the first fit here:** for traits that few variants carry, the intervals are too narrow. In blocks of 10 variants in LD, where the exact answer can be worked out,
 the posterior that the draws come from states .39 to .81 of the real squared error of single effects. Averaging over the fit's solutions doesn't repair it.
@@ -100,8 +99,8 @@ seems to be enough: in the same simulations it held the truth in 83 to 93% of th
 With a shape learned for each type it was 66 to 91%. This holds without strong LD only. From a correlation of .8 on, the draws also have to respect LD: averaged over the prior they
 then held the truth in 84 to 99% of the cases, and in 37 to 97% if they took the variants as independent.
 
-These draws will count the data a little twice: the learned prior they start from has seen them already, through its curve over the length. How much that matters is to be
-tested.
+The variance of each type starts from a fixed value that neither the fit nor the truth sets. Only the shape of the prior counts the data a little twice: it is the learned one, and has
+seen them through its curve over the length. How much that matters is to be tested.
 
 The genetic variance and the shares are also worked out over the 3,000 people of each study who weren't in training. Among the people in training, chance correlations between
 distant variants count as well.
