@@ -165,7 +165,8 @@ def assert_tilted_moments_match_quadrature(prior, hyperparameters, cavity, momen
 def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
     """2,000 values with that mean square, each N(0, 1 + e^t): their log evidence in t is largest at e^t = mean square - 1, in closed form,
     and without signal at the range's lower end. From starts all over a range as wide as a fit's, also far below where it is flat, the
-    best place asked for is within the tolerance of it."""
+    best place asked for is within the tolerance of it. The middle of what is left between a rise and a fall is never asked for twice in a row:
+    it leaves half, and the last digit of that half would decide."""
     lowest, highest, tolerance = -31.0, 14.0, _EVIDENCE_TOLERANCE
 
     def evidence(place):
@@ -176,10 +177,13 @@ def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
     best = evidence(np.log(mean_square - 1.0) if mean_square > 1.0 else lowest)[0]
     for start in np.linspace(lowest, highest, 181):
         search = engine._uphill(float(start), lowest, highest, 1.0, tolerance)
-        place, values = next(search), []
+        place, values, rising, falling, middles = next(search), [], [], [], [False]
         while place is not None:
             assert lowest <= place <= highest
+            middles.append(bool(rising and falling) and abs(place - 0.5 * (max(rising) + min(falling))) < 1e-12)
+            assert not (middles[-2] and middles[-1]), f"from {start}: two middles in a row at {place}"
             values.append(evidence(place))
+            (rising if values[-1][1] > 0.0 else falling).append(place)
             try:
                 place = search.send(values[-1])
             except StopIteration:
