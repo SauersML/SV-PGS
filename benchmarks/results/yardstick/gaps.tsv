@@ -1,0 +1,113 @@
+version	commit	note	rival	setting	compared	studies_lost	loss	se
+main	3103129bd3	before the repair of V	ridge	strong_ld_rare_large	12	11	0.036892	0.0093789
+main	3103129bd3	before the repair of V	ridge	strong_ld_rare_larger	12	12	0.071137	0.0093095
+main	3103129bd3	before the repair of V	ridge	strong_ld_usual	12	12	0.073908	0.012005
+main	3103129bd3	before the repair of V	ridge	strong_ld_flat	12	11	0.056628	0.014292
+main	3103129bd3	before the repair of V	ridge	all_causal	10	10	0.04548	0.0058369
+main	3103129bd3	before the repair of V	ridge	all_causal_weak	12	12	0.019518	0.012951
+main	3103129bd3	before the repair of V	ridge	one_size	12	12	0.04714	0.009407
+main	3103129bd3	before the repair of V	ridge	step_at_frequency	12	0	-0.33546	0.016244
+main	3103129bd3	before the repair of V	ridge	ancestries_apart	12	5	-0.016132	0.0091589
+main	3103129bd3	before the repair of V	ridge	middle	12	6	-0.0046092	0.0081553
+main	3103129bd3	before the repair of V	ridge	useless_annotations	12	10	0.014017	0.0052168
+main	3103129bd3	before the repair of V	ridge	sv_copies	12	0	-0.092255	0.015158
+main	3103129bd3	before the repair of V	ridge	all hard	142	101	-0.0069777	0.0062287
+main	3103129bd3	before the repair of V	ridge	unlike real traits	142	101	-0.0069777	0.0062287
+main	3103129bd3	before the repair of V	ridge_per_sd	strong_ld_rare_large	12	12	0.14978	0.011506
+main	3103129bd3	before the repair of V	ridge_per_sd	strong_ld_rare_larger	12	12	0.07572	0.013109
+main	3103129bd3	before the repair of V	ridge_per_sd	strong_ld_usual	12	5	0.00035417	0.013512
+main	3103129bd3	before the repair of V	ridge_per_sd	strong_ld_flat	12	1	-0.064712	0.015537
+main	3103129bd3	before the repair of V	ridge_per_sd	all_causal	10	1	-0.029493	0.006387
+main	3103129bd3	before the repair of V	ridge_per_sd	all_causal_weak	12	1	-0.042286	0.0078162
+main	3103129bd3	before the repair of V	ridge_per_sd	one_size	12	1	-0.038744	0.01183
+main	3103129bd3	before the repair of V	ridge_per_sd	step_at_frequency	12	0	-0.13111	0.013748
+main	3103129bd3	before the repair of V	ridge_per_sd	ancestries_apart	12	2	-0.053379	0.013945
+main	3103129bd3	before the repair of V	ridge_per_sd	middle	12	1	-0.084119	0.013848
+main	3103129bd3	before the repair of V	ridge_per_sd	useless_annotations	12	0	-0.07312	0.0071647
+main	3103129bd3	before the repair of V	ridge_per_sd	sv_copies	12	0	-0.19308	0.018087
+main	3103129bd3	before the repair of V	ridge_per_sd	all hard	142	36	-0.040349	0.0066952
+main	3103129bd3	before the repair of V	ridge_per_sd	unlike real traits	142	36	-0.040349	0.0066952
+main	3103129bd3	before the repair of V	ldpred2	strong_ld_rare_large	12	11	0.038073	0.0082096
+main	3103129bd3	before the repair of V	ldpred2	strong_ld_rare_larger	12	12	0.07424	0.0089181
+main	3103129bd3	before the repair of V	ldpred2	strong_ld_usual	12	12	0.07492	0.011121
+main	3103129bd3	before the repair of V	ldpred2	strong_ld_flat	12	11	0.047929	0.012656
+main	3103129bd3	before the repair of V	ldpred2	all_causal	10	8	0.016077	0.0087193
+main	3103129bd3	before the repair of V	ldpred2	all_causal_weak	12	3	0.0041744	0.015539
+main	3103129bd3	before the repair of V	ldpred2	one_size	12	11	0.042184	0.0098799
+main	3103129bd3	before the repair of V	ldpred2	step_at_frequency	12	0	-0.13845	0.014994
+main	3103129bd3	before the repair of V	ldpred2	ancestries_apart	12	11	0.04168	0.0067759
+main	3103129bd3	before the repair of V	ldpred2	middle	12	10	0.032775	0.0080275
+main	3103129bd3	before the repair of V	ldpred2	useless_annotations	12	12	0.034599	0.0075398
+main	3103129bd3	before the repair of V	ldpred2	sv_copies	12	3	-0.018161	0.012958
+main	3103129bd3	before the repair of V	ldpred2	all hard	142	104	0.020836	0.0055608
+main	3103129bd3	before the repair of V	ldpred2	unlike real traits	142	104	0.020836	0.0055608
+main	3103129bd3	before the repair of V	elastic	strong_ld_rare_large	12	12	0.11885	0.013722
+main	3103129bd3	before the repair of V	elastic	strong_ld_rare_larger	12	11	0.071134	0.01613
+main	3103129bd3	before the repair of V	elastic	strong_ld_usual	12	12	0.061007	0.011375
+main	3103129bd3	before the repair of V	elastic	strong_ld_flat	12	8	0.025235	0.014754
+main	3103129bd3	before the repair of V	elastic	all_causal	10	10	0.040865	0.007202
+main	3103129bd3	before the repair of V	elastic	all_causal_weak	12	4	-0.0060705	0.011588
+main	3103129bd3	before the repair of V	elastic	one_size	12	12	0.045362	0.0081704
+main	3103129bd3	before the repair of V	elastic	step_at_frequency	12	12	0.042683	0.0081546
+main	3103129bd3	before the repair of V	elastic	ancestries_apart	12	9	0.027036	0.0082987
+main	3103129bd3	before the repair of V	elastic	middle	12	9	0.015386	0.0084306
+main	3103129bd3	before the repair of V	elastic	useless_annotations	12	10	0.0084767	0.012064
+main	3103129bd3	before the repair of V	elastic	sv_copies	12	2	-0.059962	0.021334
+main	3103129bd3	before the repair of V	elastic	all hard	142	111	0.0325	0.0061481
+main	3103129bd3	before the repair of V	elastic	unlike real traits	142	111	0.0325	0.0061481
+slope	b94947e44d	before the repair of V	ridge	strong_ld_rare_large	10	0	-0.088265	0.0093818
+slope	b94947e44d	before the repair of V	ridge	strong_ld_rare_larger	9	3	-0.0050633	0.0042396
+slope	b94947e44d	before the repair of V	ridge	strong_ld_usual	10	8	0.039782	0.010344
+slope	b94947e44d	before the repair of V	ridge	strong_ld_flat	7	7	0.050847	0.015167
+slope	b94947e44d	before the repair of V	ridge	all_causal	8	8	0.027506	0.0051311
+slope	b94947e44d	before the repair of V	ridge	all_causal_weak	9	5	0.00075011	0.0014874
+slope	b94947e44d	before the repair of V	ridge	one_size	6	5	0.035525	0.012801
+slope	b94947e44d	before the repair of V	ridge	step_at_frequency	7	0	-0.41031	0.015593
+slope	b94947e44d	before the repair of V	ridge	ancestries_apart	7	1	-0.027066	0.013723
+slope	b94947e44d	before the repair of V	ridge	middle	7	2	-0.0097893	0.0089496
+slope	b94947e44d	before the repair of V	ridge	useless_annotations	6	4	0.0045058	0.0062933
+slope	b94947e44d	before the repair of V	ridge	sv_copies	7	0	-0.12195	0.022025
+slope	b94947e44d	before the repair of V	ridge	all hard	93	43	-0.041961	0.0046415
+slope	b94947e44d	before the repair of V	ridge	unlike real traits	93	43	-0.041961	0.0046415
+slope	b94947e44d	before the repair of V	ridge_per_sd	strong_ld_rare_large	10	9	0.021516	0.0054954
+slope	b94947e44d	before the repair of V	ridge_per_sd	strong_ld_rare_larger	9	4	-0.0054683	0.010028
+slope	b94947e44d	before the repair of V	ridge_per_sd	strong_ld_usual	10	2	-0.033812	0.012297
+slope	b94947e44d	before the repair of V	ridge_per_sd	strong_ld_flat	7	0	-0.071919	0.013215
+slope	b94947e44d	before the repair of V	ridge_per_sd	all_causal	8	0	-0.051494	0.0058225
+slope	b94947e44d	before the repair of V	ridge_per_sd	all_causal_weak	9	0	-0.053225	0.00576
+slope	b94947e44d	before the repair of V	ridge_per_sd	one_size	6	0	-0.050762	0.017548
+slope	b94947e44d	before the repair of V	ridge_per_sd	step_at_frequency	7	0	-0.1984	0.0088456
+slope	b94947e44d	before the repair of V	ridge_per_sd	ancestries_apart	7	1	-0.077506	0.019566
+slope	b94947e44d	before the repair of V	ridge_per_sd	middle	7	0	-0.092621	0.016084
+slope	b94947e44d	before the repair of V	ridge_per_sd	useless_annotations	6	0	-0.083321	0.010826
+slope	b94947e44d	before the repair of V	ridge_per_sd	sv_copies	7	0	-0.2145	0.013972
+slope	b94947e44d	before the repair of V	ridge_per_sd	all hard	93	16	-0.075959	0.0040508
+slope	b94947e44d	before the repair of V	ridge_per_sd	unlike real traits	93	16	-0.075959	0.0040508
+slope	b94947e44d	before the repair of V	ldpred2	strong_ld_rare_large	10	0	-0.086455	0.010077
+slope	b94947e44d	before the repair of V	ldpred2	strong_ld_rare_larger	9	4	-0.0012317	0.0056548
+slope	b94947e44d	before the repair of V	ldpred2	strong_ld_usual	10	10	0.038709	0.0080384
+slope	b94947e44d	before the repair of V	ldpred2	strong_ld_flat	7	7	0.045008	0.014719
+slope	b94947e44d	before the repair of V	ldpred2	all_causal	8	3	5.1875e-05	0.0056224
+slope	b94947e44d	before the repair of V	ldpred2	all_causal_weak	9	0	-0.015339	0.0018672
+slope	b94947e44d	before the repair of V	ldpred2	one_size	6	5	0.044428	0.016991
+slope	b94947e44d	before the repair of V	ldpred2	step_at_frequency	7	0	-0.21683	0.013847
+slope	b94947e44d	before the repair of V	ldpred2	ancestries_apart	7	6	0.022721	0.01065
+slope	b94947e44d	before the repair of V	ldpred2	middle	7	6	0.025276	0.0068604
+slope	b94947e44d	before the repair of V	ldpred2	useless_annotations	6	5	0.024792	0.0065572
+slope	b94947e44d	before the repair of V	ldpred2	sv_copies	7	1	-0.039136	0.015087
+slope	b94947e44d	before the repair of V	ldpred2	all hard	93	47	-0.013167	0.0035111
+slope	b94947e44d	before the repair of V	ldpred2	unlike real traits	93	47	-0.013167	0.0035111
+slope	b94947e44d	before the repair of V	elastic	strong_ld_rare_large	10	6	-0.00901	0.01191
+slope	b94947e44d	before the repair of V	elastic	strong_ld_rare_larger	9	4	-0.019135	0.018532
+slope	b94947e44d	before the repair of V	elastic	strong_ld_usual	10	8	0.027471	0.010607
+slope	b94947e44d	before the repair of V	elastic	strong_ld_flat	7	4	0.019159	0.024678
+slope	b94947e44d	before the repair of V	elastic	all_causal	8	7	0.019296	0.0062175
+slope	b94947e44d	before the repair of V	elastic	all_causal_weak	9	0	-0.024517	0.0060603
+slope	b94947e44d	before the repair of V	elastic	one_size	6	6	0.039757	0.011541
+slope	b94947e44d	before the repair of V	elastic	step_at_frequency	7	4	0.0038936	0.0073702
+slope	b94947e44d	before the repair of V	elastic	ancestries_apart	7	4	0.0092314	0.0096428
+slope	b94947e44d	before the repair of V	elastic	middle	7	5	0.0096279	0.011906
+slope	b94947e44d	before the repair of V	elastic	useless_annotations	6	3	-0.013967	0.018127
+slope	b94947e44d	before the repair of V	elastic	sv_copies	7	0	-0.094442	0.019154
+slope	b94947e44d	before the repair of V	elastic	all hard	93	51	-0.0027197	0.0045772
+slope	b94947e44d	before the repair of V	elastic	unlike real traits	93	51	-0.0027197	0.0045772

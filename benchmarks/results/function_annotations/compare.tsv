@@ -5,3 +5,7 @@ exact, true prior	exact, averages	r2_small
 exact, annotations	exact, averages	r2	r2_base
 exact, annotations	exact, averages	r2_svs	r2_svs_base
 exact, annotations	exact, averages	r2_small	
+exact, true size alone	exact, one for all	r2	
+exact, size alone from annotations	exact, one for all	r2	
+exact, true size in classes	exact, averages	r2	
+exact, size in classes from annotations	exact, averages	r2	
