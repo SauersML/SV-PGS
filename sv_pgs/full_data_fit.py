@@ -1822,36 +1822,7 @@ def fit_empirical_bayes(
         # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
         base = without_annotations(prior) if prior.annotation_groups else prior
         own = [initial_hyperparameters(base, moment.mean_variance) for moment in moments]
-        if binary.any():
-            # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
-            fixed_points, fits = solve(base, own, noise, None, model_sites)
-        else:
-            fixed_points, starts = one_variance(base)
-            before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
-            fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
-            if any(fixed_points.leaves_open(model, fit, 0.5 / draw_count) and not allowance_spent[model] for model, fit in enumerate(fits)):
-                # One variance is an edge of the densities, and their search can be refused its first step there, or end there at once where the
-                # best one variance is none. They are then learned from a start of their own as well, and such a model keeps the end with more evidence.
-                fixed_points._panel_grams.clear()
-                from_edge = list(courses), allowance.copy(), allowance_spent.copy()
-                # Each search has the sweeps and the notes of its own.
-                courses[:], allowance[:], allowance_spent[:] = before
-                failed = ""
-                try:
-                    others, other_fits = solve(base, own, noise, None, model_sites)
-                except (FloatingPointError, np.linalg.LinAlgError) as error:
-                    taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
-                    log(f"eb starts: the one from one variance stands alone{failed}")
-                    # What it held can be in cycles, and the annotated stage needs the room.
-                    gc.collect()
-                else:
-                    fits, taken = fixed_points.take_better(others, fits, other_fits, 0.5 / draw_count)
-                    others._panel_grams.clear()
-                courses[:] = [second if one else edge for second, edge, one in zip(courses, from_edge[0], taken)]
-                allowance[:], allowance_spent[:] = np.where(taken, allowance, from_edge[1]), np.where(taken, allowance_spent, from_edge[2])
-                for course, fit in zip(courses, fits):
-                    if failed and not fit.certified:
-                        course.open[-1] += failed
+        fixed_points, fits = solve(base, own, noise, None, model_sites)
         if prior.annotation_groups:
             # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
             # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
