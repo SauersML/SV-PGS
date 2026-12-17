@@ -197,7 +197,8 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
     def effect_node(nodes: np.ndarray, offset: np.ndarray, svs: np.ndarray) -> int:
         return int(np.argmin(np.abs(nodes - np.median(log_effect()[svs] - offset[svs]))))
 
-    def prior_with_svs(*, class_index, log_variance_offset, nodes, **design) -> ScaleMixturePrior:
+    def prior_with_svs(*, class_index, log_variance_offset, nodes, log_length=None, **design) -> ScaleMixturePrior:
+        # Neither class's density changes with length: the held one is given, and the other is learned as before.
         svs, nodes = class_index == 1, np.asarray(nodes)
         node = nodes[effect_node(nodes, log_variance_offset, svs)]
         return built(class_index=class_index, log_variance_offset=np.where(svs, log_effect() - node, log_variance_offset), nodes=nodes, **design)
