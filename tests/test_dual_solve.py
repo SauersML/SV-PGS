@@ -690,10 +690,10 @@ def test_only_the_few_sites_far_above_the_rest_are_resolved() -> None:
         _check_solve(genotypes.T @ genotypes + np.diag(precision[:, 0]), right, *gaussian.posterior_solve(right, 0, np.full(2, 1e-9))[:2])
 
 
-def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
-    """Three sites far above 37 strong ones and memory for three more columns: the three strongest go and the solve is still the dense one.
-    A solve as wide as the equal sites are many eliminates them all, unless the ledger is full."""
-    assert [dual_solve.resolved_spikes(np.full(100, 5.0), columns, room, 400, np).size for columns, room in ((1, 100), (129, 100), (129, 0))] == [0, 100, 0]
+def test_the_resolved_sites_do_not_depend_on_the_free_memory(monkeypatch) -> None:
+    """40 strong sites are eliminated wherever there is room for them, and where there is none the solver says so and eliminates no
+    fewer. A solve as wide as the equal sites are many eliminates them all."""
+    assert [dual_solve.resolved_spikes(np.full(100, 5.0), columns, 400, np).size for columns in (1, 129)] == [0, 100]
     rng = np.random.default_rng(68)
     sample_count, variant_count = 300, 90
     raw = rng.standard_normal((sample_count, variant_count))
@@ -714,18 +714,18 @@ def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
     gaussian.set_sites(site_precision=precision, noise_variance=np.ones(1))
     assert gaussian.resolved_count == 40
     pass_bytes, column_bytes = dual_solve.solve_bytes(gaussian.source)
-    ledger.append(MemoryBroker({HOST: pass_bytes + 3 * column_bytes}))
+    ledger.append(MemoryBroker({HOST: pass_bytes + 43 * column_bytes}))
     monkeypatch.setattr(dual_solve, "current_broker", lambda: ledger[-1])
     gaussian.set_sites(site_precision=precision, noise_variance=np.ones(1))
-    np.testing.assert_array_equal(gaussian._resolved[0], [37, 38, 39])
+    np.testing.assert_array_equal(gaussian._resolved[0], np.arange(40))
     right = rng.standard_normal((variant_count, 2))
     _check_solve(genotypes.T @ genotypes + np.diag(precision[:, 0]), right, *gaussian.posterior_solve(right, 0, np.full(2, 1e-6))[:2])
-    with pytest.raises(MemoryError):  # every site must go, and there is room for three
+    with pytest.raises(MemoryError, match="eliminates 90 sites"):  # every site must go, and there is room for 43
         gaussian.set_sites(site_precision=-precision, noise_variance=np.ones(1))
-    # Room for the 40 columns that one model alone would take: two models get their three far sites each, not one all and one none.
+    # Room for the 40 columns that one model alone would take: not for two.
     ledger.append(MemoryBroker({HOST: pass_bytes + 40 * column_bytes}))
-    twins.set_sites(site_precision=np.repeat(precision, 2, axis=1), noise_variance=np.ones(2))
-    assert [twins._resolved[model].tolist() for model in range(2)] == [[37, 38, 39], [37, 38, 39]]
+    with pytest.raises(MemoryError, match="eliminates 80 sites"):
+        twins.set_sites(site_precision=np.repeat(precision, 2, axis=1), noise_variance=np.ones(2))
 
 
 @pytest.mark.parametrize("model_count", [1, 2])

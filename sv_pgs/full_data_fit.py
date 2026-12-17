@@ -1015,14 +1015,9 @@ class _FullDataMeanField:
             except (np.linalg.LinAlgError, MemoryError) as error:
                 # What the solver holds now is no state's factor.
                 self._solver_version[:] = -1
-                # The resolved sites are the dual solve's columns (``DualGaussian``): a trial far from the held point can resolve
-                # more of them than the device holds, and is refused as one with no factor, so the outer loop halves. The
-                # oracle's first points have nothing to fall back to.
-                if isinstance(error, MemoryError):
-                    if self.refreshes == 1:
-                        raise
-                    log(f"mean-field oracle: the trial's dual solve does not fit ({str(error).split(' | ')[0]}); the trial is refused")
-                raise self._unanswered(state, model, f"the dual solver has no {'room' if isinstance(error, MemoryError) else 'factor'} at q's sites: {error}") from error
+                if isinstance(error, MemoryError):  # says nothing about the trial: with more memory the search would go another way
+                    raise
+                raise self._unanswered(state, model, f"the dual solver has no factor at q's sites: {error}") from error
             self._responds(model, state.version)
             return solution
 
