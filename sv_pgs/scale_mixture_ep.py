@@ -99,6 +99,7 @@ covariates' flat prior removing k.
 from __future__ import annotations
 
 import contextlib
+import copy
 import contextvars
 import functools
 import hashlib
@@ -2002,11 +2003,23 @@ class CurvatureCorrection:
         self._relative_tolerance = relative_tolerance
         # The directions Q it was formed on (x coordinates, orthonormal), Q'M'B_z M Q and the relative error that reached.
         self._solved: tuple[F64Array, F64Array, float] | None = None
+        # What fixed points some way off showed beyond that (``with_measured``): C has |W'M s|^2 more along s, W in z, one column each.
+        self._measured: F64Array | None = None
 
     @property
     def resolution(self) -> float:
         """The relative error of B's response: none for a correction given whole."""
         return 0.0 if self._solved is None else self._solved[2]
+
+    def with_measured(self, coefficient_map: F64Array, direction: F64Array, excess: float) -> CurvatureCorrection:
+        """C with ``excess`` more curvature along the unit ``direction`` in ``coefficient_map``'s x coordinates, for this x alone. The response is a
+        derivative at one point. Where neighbouring places have different fixed points, E bends over any distance that counts in V's integral as
+        the point itself doesn't show: on a trait with 29 nats to gain from one weight, B + S had an eigenvalue of -.007 at x's maximum, and E - P
+        fell from there by .08 and .02 nats at 2 units to either side."""
+        bent = copy.copy(self)
+        row = np.sqrt(excess) * np.linalg.lstsq(coefficient_map.T, direction, rcond=None)[0][:, None]
+        bent._measured = row if self._measured is None else np.hstack([self._measured, row])
+        return bent
 
     def tightened(self, relative_tolerance: float) -> CurvatureCorrection:
         """C with B's response to ``relative_tolerance``, on the directions this one has. This correction itself where it is that
@@ -2016,6 +2029,7 @@ class CurvatureCorrection:
         if self._solved is None or self.resolution <= relative_tolerance or self.resolution > self._relative_tolerance:
             return self
         tightened = CurvatureCorrection(mapping=self._mapping, form=self._form, fixed_curvature=self._fixed, relative_tolerance=relative_tolerance)
+        tightened._measured = self._measured
         try:
             tightened._solve(self._solved[0])
         except NoResponse:
@@ -2027,6 +2041,13 @@ class CurvatureCorrection:
         self._solved = directions, *self._form(self._mapping @ directions, self._relative_tolerance)
 
     def on(self, coefficient_map: F64Array) -> F64Array:
+        response = self._response_on(coefficient_map)
+        if self._measured is None:
+            return response
+        along = coefficient_map.T @ self._measured
+        return response + along @ along.T
+
+    def _response_on(self, coefficient_map: F64Array) -> F64Array:
         size = int(coefficient_map.shape[1])
         if self._form is not None:
             return self._lazy(coefficient_map)
@@ -6389,6 +6410,27 @@ def fit_hyperparameters(
                     + ("(B + S is indefinite there)" if not newton.definite else "(the weights have no evaluated step)"),
                 )
                 continue
+            if states[model] is None and np.isfinite(rise):
+                # V has no value at x, whose model promised more than this step's own fixed point shows: C takes what was measured, and the next
+                # step and V use it.
+                held = _data_value(newton.view, newton.origin + proposal, points[model].cavity, working_bytes) - _penalty_value(
+                    newton.view, newton.log_smoothing[np.isfinite(newton.log_smoothing)], newton.origin + proposal,
+                )[0] - newton.value
+                short = held - (0.0 if newton.response is None else 0.5 * float(proposal @ newton.response @ proposal)) - rise
+                if short > tolerance:
+                    was, quadratic = newton.eigenvalues[0], _predicted_gain(newton, proposal)
+                    corrections[model] = corrections[model].with_measured(prior.coefficient_map, newton.allowed @ (proposal / length), 2.0 * short / (length * length))
+                    newton = _newton_b(prior, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
+                    log(
+                        f"eb outer: model {model} curvature measured over {length:.3g}: evidence rose by {rise:.3g} where the model at x says {rise + short:.3g} "
+                        f"(its quadratic {quadratic:.3g}); lowest eigenvalue of B + S {was:.3g} -> {newton.eigenvalues[0]:.3g}, decrement {newton.decrement:.3g}"
+                    )
+                    if newton.definite and newton.decrement <= polish_tolerances[model]:
+                        states[model] = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, tolerance)
+                        if states[model] is not None:
+                            # x is at its maximum and V has a value there.
+                            pending[model] = inner(model, entry.step, entry.remaining, True)
+                            continue
             radius, shorter = _inner_step(newton, 0.5 * length, points[model].cavity, working_bytes)
             radii[model] = radius
-            pending[model] = replace(entry, hyperparameters=_trial(newton, shorter), proposal=shorter, radius=radius, fraction=0.5 * entry.fraction)
+            pending[model] = replace(entry, hyperparameters=_trial(newton, shorter), newton=newton, proposal=shorter, radius=radius, fraction=0.5 * entry.fraction)
