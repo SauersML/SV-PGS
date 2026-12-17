@@ -1116,7 +1116,7 @@ class _FullDataMeanField:
         found, shares = {}, []
         for column, model in enumerate(models):
             before, after = self._products[model][1], np.ascontiguousarray(back[:, column])
-            share, laws = shortened(problems[model], self._members, begin[model], ends[model][0], before, after, self.residual[model], image[:, column])
+            share, laws = shortened(problems[model], self._members, begin[model], ends[model][0], before, after, self.residual[model], image[:, column], 0.5 / self.draw_count)
             residual = self.residual[model] - share * image[:, column]
             self.residual[model], shares = residual, [*shares, share]
             self._products[model] = residual, (1.0 - share) * before + share * after
