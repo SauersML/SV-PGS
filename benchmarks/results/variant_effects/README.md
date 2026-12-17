@@ -92,15 +92,17 @@ effects moved too (means of five traits; on traits whose effects follow the anno
 shares, one overall variance is hardly enough either: it moves all types together, and a share is about the difference between them.
 
 **The prior doesn't know these types.** Its class of deletions holds those of one base and those of 5,000, and only a smooth curve over the length tells them apart. In the
-fits that tried the weights of its classes, the classes stayed alike (`prior_sv_class`). So draws are planned in which each type here has a variance of its own that moves
-along. A type with few variants says little about its own variance, so its share will be shown under three widths of the prior on that variance: a
-standard deviation of .5, 1 and 2 for its logarithm. Where they differ clearly, the share depends on the prior and not on the data. One variance of its own for each type
-seems to be enough: in the same simulations it held the truth in 83 to 93% of the cases with one shape of the effects for all types, although that shape had five times too many effects.
-With a shape learned for each type it was 66 to 91%. This holds without strong LD only. From a correlation of .8 on, the draws also have to respect LD: averaged over the prior they
-then held the truth in 84 to 99% of the cases, and in 37 to 97% if they took the variants as independent.
+fits that tried the weights of its classes, the classes stayed alike (`prior_sv_class`). So draws were tried in which SVs have a variance of
+their own that moves along ([`posterior_draws`](../posterior_draws), 144 fits). Their 90% intervals for the SVs' genetic variance held the truth in 75% of the fits with a certificate and
+in 71% of the others. With the fit's own law it was 31 and 29%, and with one variance for all types 49 and 33%. **So a variance of its own helps most and isn't enough, and the report
+has no intervals for now.** A type with few variants says little about its own variance, so its share will be shown under three widths of the prior on that variance: a
+standard deviation of .5, 1 and 2 for its logarithm. Where they differ clearly, the share depends on the prior and not on the data. In smaller
+simulations without strong LD, such a variance for each type had held the truth in 83 to 93% of the cases. From a correlation of .8 on, the draws also have to respect LD: averaged over
+the prior they then held it in 84 to 99%, and in 37 to 97% if they took the variants as independent.
 
 The variance of each type starts from a fixed value that neither the fit nor the truth sets. Only the shape of the prior counts the data a little twice: it is the learned one, and has
-seen them through its curve over the length. How much that matters is to be tested.
+seen them through its curve over the length. With the true shape in its place
+the same intervals held in 91 and 81% of the fits, so it is a part of the gap and not all of it.
 
 The genetic variance and the shares are also worked out over the 3,000 people of each study who weren't in training. Among the people in training, chance correlations between
 distant variants count as well.
