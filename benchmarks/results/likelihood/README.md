@@ -37,6 +37,16 @@ A likelihood is *surely worse* at a share if the interval of 1 or 2 lies wholly 
 
 The decision is made on the second run. The first is marked "before the repair of V".
 
+## What the table can't show
+
+- **The seconds are those of one disease alone.** With many diseases, yes/no fits can share the preparation of the genotypes also where their people differ; fits of zeros and ones as measurements only where the people
+  are exactly the same.
+- **The coefficients mean different things:** a log odds ratio with the yes/no likelihood, a change in the share of cases otherwise. Each row of the effects table names its scale (`effect_scale`).
+
+## Why the template has its present setting
+
+It was chosen for cost in October, against an older form of the yes/no likelihood that no longer exists. The commit says itself that its scores still had to be checked.
+
 ## The expectation
 
 - **r2:** level at 10 and 20 % in all settings. At 1 and 2 % with covariates that say nothing the linear model is ahead by a little, as in small traits before. With covariates that predict, the yes/no likelihood is ahead there,
