@@ -10,9 +10,10 @@ import numpy as np
 import pytest
 
 from sv_pgs import host_kernels
-from sv_pgs.host_kernels import HostCodes, row_kernel
-from sv_pgs.packed_codes import PackedCodes
+from sv_pgs.host_kernels import row_kernel
 from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_sums
+from sv_pgs.shared_codes import SharedCodes
+from sv_pgs.shared_rows import SharedRows
 
 
 def test_kernel_schedule_is_measured_cached_and_restores_worker_mask(monkeypatch):
@@ -85,7 +86,7 @@ def test_parallel_launches_from_several_threads_take_turns():
     """Several threads multiply code blocks at once. Under Numba's workqueue threading layer (macOS, or a Linux host
     without libgomp such as the Batch VM image) two overlapping launches abort the process."""
     rng = np.random.default_rng(0)
-    block, left = _block(rng, 64, 500), rng.standard_normal((500, 3))
+    block, left = _block(rng, 64, 500)[0], rng.standard_normal((500, 3))
     expected = block.back(left)
     failures = []
 
@@ -129,62 +130,22 @@ def _block(rng, variants, samples):
     scales, place = codes.std(axis=1), rng.permutation(variants + 3)[:variants]
     held = rng.integers(-127, 128, (variants + 3, samples + 5), dtype=np.int8)
     held[place, :samples] = codes
-    packed = PackedCodes(variants + 3, samples)
-    packed.put(0, held.view(np.uint8) + np.uint8(127), np.arange(samples))
-    return HostCodes(packed, place, codes.mean(axis=1), np.where(scales > 0, scales, 1.0))
+    means, scales = codes.mean(axis=1), np.where(scales > 0, scales, 1.0)
+    shared = SharedCodes(variants + 3, samples)
+    shared.put(0, held.view(np.uint8) + np.uint8(127), np.arange(samples))
+    return SharedRows(shared, place, means, scales), codes
 
 
 def _operand(rng, rows, columns):
     return rng.standard_normal((rows, columns)) * 2.0 ** rng.integers(-60, 61, columns)
 
 
-@pytest.mark.parametrize("side", [8, None])
-@pytest.mark.parametrize("columns", [0, 1, 2, 3, 4, 5, 8, 9, 40])
-@pytest.mark.parametrize("shape", [(1, 1), (3, 31), (5, 32), (37, 1001)])
-def test_code_products_equal_exact_integer_arithmetic(monkeypatch, shape, columns, side):
-    _assert_products_are_exact(monkeypatch, shape, columns, side)
-
-
-@pytest.mark.parametrize("side", [256, 512])
-def test_code_products_are_exact_one_row_past_a_block(monkeypatch, side):
-    # The sides of 512 KiB and 2 MiB second-level caches, whichever this machine has.
-    _assert_products_are_exact(monkeypatch, (side + 1, 2 * side + 1), 5, side)
-
-
-@pytest.mark.parametrize("side", [8, None])
-@pytest.mark.parametrize("columns", [0, 1, 3, 5, 8])
-def test_products_of_shared_codes_are_exact(monkeypatch, columns, side):
-    monkeypatch.setattr(HostCodes, "share", True)
-    _assert_products_are_exact(monkeypatch, (37, 1001), columns, side)
-
-
-@pytest.mark.parametrize("shape", [(5, 32), (70, 4097), (600, 1500)])
-def test_a_column_of_shared_codes_products_is_the_same_whichever_stand_beside_it(shape):
-    rng = np.random.default_rng(shape)
-    variants, samples = shape
-    block = _block(rng, variants, samples)
-    block.share = True
-    left, right = _operand(rng, samples, 40), _operand(rng, variants, 40)
-
-    def products(chosen):
-        image = np.zeros((samples, len(chosen)))
-        block.accumulate(right[:, chosen], image)
-        return block.back(left[:, chosen]), block.back_squared(np.abs(left[:, chosen])), image
-
-    whole = products(range(40))
-    for first, count in ((0, 1), (7, 1), (1, 2), (5, 3), (2, 4), (9, 5), (3, 7), (0, 9), (11, 18), (1, 39)):
-        chosen = list(range(first, first + count))
-        for own, together in zip(products(chosen), whole):
-            np.testing.assert_array_equal(own, together[:, chosen])
-
-
-def _assert_products_are_exact(monkeypatch, shape, columns, side):
-    if side is not None:
-        monkeypatch.setattr(host_kernels, "_block_side", lambda: side)
+@pytest.mark.parametrize("columns", [0, 1, 2, 3, 4, 5, 21, 70])
+@pytest.mark.parametrize("shape", [(1, 1), (3, 31), (5, 32), (37, 1025)])
+def test_code_products_equal_exact_integer_arithmetic(shape, columns):
     rng = np.random.default_rng([columns, *shape])
     variants, samples = shape
-    block = _block(rng, variants, samples)
-    held = block.packed.signed(block.place)
+    block, held = _block(rng, variants, samples)
     codes, means, scales = held.astype(object), _exact(block.means), block.scales
     unit = np.finfo(np.float64).eps / 2
     # u and |mean| are at most 254 and 127 a sample; each sum rounds once a term, and a few operations surround it
@@ -215,10 +176,29 @@ def _assert_products_are_exact(monkeypatch, shape, columns, side):
     assert np.all(np.abs(image - exact) <= (variants + 8) * unit * (size.T @ np.abs(right)))
 
 
+@pytest.mark.parametrize("shape", [(5, 32), (70, 4097), (600, 1500)])
+def test_a_column_of_the_products_is_the_same_whichever_stand_beside_it(shape):
+    rng = np.random.default_rng(shape)
+    variants, samples = shape
+    block, _ = _block(rng, variants, samples)
+    left, right = _operand(rng, samples, 40), _operand(rng, variants, 40)
+
+    def products(chosen):
+        image = np.zeros((samples, len(chosen)))
+        block.accumulate(right[:, chosen], image)
+        return block.back(left[:, chosen]), block.back_squared(np.abs(left[:, chosen])), image
+
+    whole = products(range(40))
+    for first, count in ((0, 1), (7, 1), (1, 2), (5, 3), (2, 4), (9, 5), (3, 7), (0, 9), (11, 18), (1, 39)):
+        chosen = list(range(first, first + count))
+        for own, together in zip(products(chosen), whole):
+            np.testing.assert_array_equal(own, together[:, chosen])
+
+
 @pytest.mark.parametrize("columns", [3, 40])
 def test_code_products_scale_exactly_and_agree_with_one_workers(columns):
     rng = np.random.default_rng(columns)
-    block = _block(rng, 70, 4097)
+    block, _ = _block(rng, 70, 4097)
     left, right = rng.standard_normal((4097, columns)), rng.standard_normal((70, columns))
 
     def products(scale):
@@ -231,18 +211,17 @@ def test_code_products_scale_exactly_and_agree_with_one_workers(columns):
     for scale in (2.0**960, 2.0**-900):
         for actual, value in zip(products(scale), expected):
             np.testing.assert_array_equal(actual, scale * value)
-    # BLAS may add a block's edge rows in another order, and the workers' number sets where the edges are
     try:
         numba.set_num_threads(1)
         for actual, value in zip(products(1.0), expected):
-            np.testing.assert_allclose(actual, value, rtol=0, atol=1e-13 * np.abs(value).max())
+            np.testing.assert_array_equal(actual, value)
     finally:
         numba.set_num_threads(workers)
 
 
 def test_operands_of_the_wrong_length_are_refused():
     rng = np.random.default_rng(3)
-    block = _block(rng, 6, 40)
+    block, _ = _block(rng, 6, 40)
     for columns in (2, 9):
         with pytest.raises(ValueError, match="operand"):
             block.back(np.zeros((39, columns)))
@@ -331,6 +310,29 @@ def test_a_stored_matrix_multiplies_in_double_precision(monkeypatch, side, trans
     bound = wide.shape[1] * np.finfo(float).eps * (np.abs(wide) @ np.abs(values))
     assert product.shape == size.shape == bound.shape
     assert np.all(np.abs(product - wide @ values) <= bound) and np.all(np.abs(size - np.abs(wide) @ np.abs(values)) <= bound)
+
+
+def test_no_dense_product_goes_by_the_number_of_threads():
+    """A restarted fit, or one beside others, may have another number: the last digits too stay what they were."""
+    rng, workers = np.random.default_rng(21), numba.get_num_threads()
+    left, right, thin = rng.standard_normal((5_003, 23)), rng.standard_normal((5_003, 9)), rng.standard_normal((23, 9))
+    root, factors, stored = rng.random((5_003, 2)), rng.standard_normal((2, 23, 23)), rng.standard_normal((5_003, 301)).astype(np.float32)
+    place, models = rng.integers(0, 700, 5_003), np.arange(9) % 2
+
+    def products():
+        return (
+            host_kernels.cross(left, right), host_kernels.product(left, thin), host_kernels.complement(right, root, models, left, factors, True, True),
+            host_kernels.promoted_product(stored, right, transposed=True), host_kernels.promoted_product(stored.T, right), host_kernels.row_sums(place, root[:, 0], right, 700),
+        )
+
+    found = products()
+    try:
+        for threads in range(1, workers):
+            numba.set_num_threads(threads)
+            for own, expected in zip(products(), found, strict=True):
+                np.testing.assert_array_equal(own, expected)
+    finally:
+        numba.set_num_threads(workers)
 
 
 def test_dense_products_without_columns_are_zero_or_empty():

@@ -126,7 +126,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.condensed_records import condense
 from sv_pgs.host_kernels import _block_side, product as dense_product, row_kernel
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, HOST_PIECE_BYTES, current_broker, device_pool, grantable, piece_rows, to_host
-from sv_pgs.phase_timer import timing
+from sv_pgs.phase_timer import part, timing
 from sv_pgs.progress import log
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -2316,6 +2316,7 @@ def _response(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, 
     )
 
 
+@part("correction")
 def curvature_correction(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, curvature: CavityCurvature, working_bytes: int, tolerance: float, coupling: CavityCoupling | None = None,
 ) -> CurvatureCorrection:
@@ -4397,6 +4398,7 @@ def _stationarity(
     return _Stationarity(gradient, error, curvature, steps, folds, gain, None, floor=alpha, decrement=decrement, fold=fold)
 
 
+@part("weights")
 @_step_scoped
 def _searched_step(
     prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float,
@@ -4820,6 +4822,7 @@ def _penalized_gradient(prior: ScaleMixturePrior, weights: F64Array, coefficient
     return _penalized(prior, objective, weights, _penalty_matrix(prior, weights), cavity, working_bytes, coefficients)[1]
 
 
+@part("inner")
 def _newton_b(
     prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, point: FixedPoint, correction: CurvatureCorrection, working_bytes: int
 ) -> _NewtonB:
@@ -4886,6 +4889,7 @@ def _proposal(newton: _NewtonB, radius: float) -> F64Array:
     return _trust_region_step(newton.total, newton.gradient, radius, spectrum=(newton.eigenvalues, newton.eigenvectors))
 
 
+@part("inner")
 def _inner_step(newton: _NewtonB, radius: float, cavity: Cavity, working_bytes: int) -> tuple[float, F64Array]:
     """The step inside ``radius``, halved until the search's own model does not fall along it, and its radius. The quadratic reaches too far where
     the data barely curve, and a fixed point at an absurd prior takes minutes. ``hyper_step``'s model (cavities held, less s'Cs / 2 for their
@@ -5053,6 +5057,7 @@ class _State:
     at_resolution: bool = False
 
 
+@part("evidence")
 def _outer_state(
     prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, point: FixedPoint, correction: CurvatureCorrection, working_bytes: int, tolerance: float
 ) -> _State | None:
@@ -5093,6 +5098,7 @@ def _outer_state(
     )
 
 
+@part("gain")
 def _path_gain(prior: ScaleMixturePrior, start: _State, end: _State, move: F64Array) -> tuple[float, float]:
     """(G, eps): V's realized gain from ``start`` to ``end`` over the step ``move`` = x_end - x_start, and its
     resolution. Where a fixed point carries no value of E, E's change is estimated by the trapezoid rule of its path
