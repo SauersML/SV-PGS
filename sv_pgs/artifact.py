@@ -43,7 +43,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import acceptance, ending_notes, failures, found_nothing, require_scorable, subset_refusals
+from sv_pgs.model_acceptance import acceptance, ending_notes, failures, found_nothing, require_scorable, subset_refusals, what_was_left
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
@@ -210,6 +210,7 @@ class FittedModel:
                 continue
             own, notes = f"model {index}: ", ending_notes(self.certificate, index)
             if not converged:
+                notes = [what_was_left(self.certificate, index), *notes]
                 notes += [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
             elif not notes:
                 continue

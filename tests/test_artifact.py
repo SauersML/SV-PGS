@@ -36,7 +36,7 @@ from sv_pgs.data import InputError
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5, write_column
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
-from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
+from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS, what_was_left
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
@@ -451,6 +451,7 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
             assert np.all(scores[name][:, 0] > 0.0) and np.all(np.isnan(scores[name][:, 1])), name
     (warning,) = [record.getMessage() for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
     assert warning.startswith(model.model_names[1]) and warning.endswith("; stopped at a limit")
+    assert f"its prior still promised a gain of 0.02 nats, and {0.5 / _DRAWS:.2g} is where a fit has converged" in warning
     # "Converged" never stands alone where the fit left something untried.
     assert (
         f"{model.model_names[0]} converged at the place it reached; stages of its fit that ended without meeting their criterion: 1; "
@@ -458,6 +459,16 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
     ) in caplog.messages
     with pytest.raises(FileExistsError):
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget())
+
+
+def test_an_unconverged_fit_says_what_was_left_or_that_nobody_knows() -> None:
+    nan, inf = np.nan, np.inf
+    terms = {
+        "remaining_gain": np.array([3.0, inf, nan]), "draw_tolerance": np.full(3, 1.0 / 64.0),
+        "outer_history": np.array([[inf, 3.0], [12.5, inf], [nan, nan]]), "outer_history_count": np.array([2, 2, 0]),
+    }
+    known, before, never = (what_was_left(terms, index) for index in range(3))
+    assert "a gain of 3 nats" in known and "not known" in before and before.endswith("promised 12.5 nats") and never.endswith("not known at the state it returned")
 
 
 def test_the_score_command_leaves_out_the_models_whose_fit_failed(tmp_path: Path, store_root: Path, caplog, capsys) -> None:
