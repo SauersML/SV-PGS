@@ -11,7 +11,7 @@ from typing import Any, Mapping, Sequence
 from cyvcf2 import VCF
 import numpy as np
 
-from all_of_us.cohort import kinship_components, kinship_folds, read_kinship_pairs, read_predicted_ancestry, resolve_cohort_rows
+from all_of_us.cohort import CALLED_SOURCE, LONG_READ_SOURCE, kinship_components, kinship_folds, read_kinship_pairs, read_predicted_ancestry, resolve_cohort_rows
 from all_of_us.config import WorkspaceConfig
 from all_of_us.phenotypes import reportable_count
 from all_of_us.run import Run, each, genotype_file_fingerprint, write_json
@@ -37,14 +37,14 @@ def _same_samples(paths: Sequence[Path]) -> tuple[str, ...]:
 
 
 def store_half_samples(config: WorkspaceConfig) -> tuple[HalfSamples, ...]:
-    """Each store half's sample manifest: an imputed half's batches' header names in batch order, named by DRAGEN
-    sample, then the long-read half's, named by research ID."""
+    """Each store half's sample manifest: its batches' header names in batch order, an imputed half's by DRAGEN sample and
+    called genotypes' by research ID, then the long-read half's, named by research ID."""
     halves = []
-    for half in config.imputed_halves:
+    for half in config.batched_halves():
         names: list[str] = []
         for batch in half.batches:
             names.extend(_same_samples([half.path(chromosome, batch) for chromosome in config.chromosomes]))
-        halves.append(HalfSamples("dragen_sample", tuple(names)))
+        halves.append(HalfSamples("dragen_sample" if config.called_genotypes is None else "research_id", tuple(names)))
     if config.truth_calls is not None:
         halves.append(HalfSamples("research_id", _same_samples([config.truth_path(chromosome) for chromosome in config.chromosomes])))
     return tuple(halves)
@@ -62,8 +62,9 @@ def samples_inputs(config: WorkspaceConfig) -> Any:
         "chromosomes": config.chromosomes,
         "halves": [
             (half.label, half.batches, each(genotype_file_fingerprint, [half.path(chromosome, batch) for chromosome in config.chromosomes for batch in half.batches]))
-            for half in config.imputed_halves
+            for half in config.batched_halves()
         ],
+        **({} if config.called_genotypes is None else {"input": config.input_kind()}),
         "truth": None if config.truth_calls is None else each(genotype_file_fingerprint, [config.truth_path(chromosome) for chromosome in config.chromosomes]),
         "crosswalk": (crosswalk, config.crosswalk_columns),
         "ancestry": ancestry,
@@ -91,7 +92,9 @@ def samples_step(run: Run, directory: Path) -> dict[str, Any]:
     halves = store_half_samples(config)
     labels = config.half_labels()
     crosswalk = SampleCrosswalk.read(config.crosswalk, *config.crosswalk_columns)
-    rows = resolve_cohort_rows(halves, crosswalk, read_kinship_pairs(config.relatedness, *config.relatedness_columns))
+    rows = resolve_cohort_rows(
+        halves, crosswalk, read_kinship_pairs(config.relatedness, *config.relatedness_columns), LONG_READ_SOURCE if config.called_genotypes is None else CALLED_SOURCE
+    )
     ancestry = read_predicted_ancestry(config.ancestry)
     legend = _save_groups(directory, halves, crosswalk, ancestry)
     half_starts = np.concatenate([[0], np.cumsum([len(half.names) for half in halves])]).astype(np.int64)

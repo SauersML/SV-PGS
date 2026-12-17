@@ -91,6 +91,8 @@ def test_a_run_reads_the_bases_it_is_given_and_those_its_mirror_names_and_says_w
     # A job whose run is not finished has made its part.
     assert study_cli.main(["workspace-run", *arguments, "--base", base, "--fit-arm", "with_sv"]) == study_cli.PART == 4
     assert asked[-1]["mirror"] is opened[own] and asked[-1]["bases"] == [opened[base]] and asked[-1]["fit_arms"] == ["with_sv"]
+    assert asked[-1]["fit_first"] == ()
+    assert study_cli.main(["workspace-run", *arguments, "--fit-first", "gout", "--fit-first", "asthma"]) == study_cli.PART and asked[-1]["fit_first"] == ["gout", "asthma"]
     # A later job given no base reads the one its mirror names.
     (tmp_path / "ops/svpgs/run/run/.bases/ops/svpgs/base").mkdir(parents=True)
     (tmp_path / "ops/svpgs/run/run/.bases/ops/svpgs/base/run").write_text("")

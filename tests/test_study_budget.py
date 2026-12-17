@@ -330,6 +330,20 @@ def test_a_fit_job_s_arms_are_two_that_there_are(tmp_path):
     _refused(environment, "FIT_ARMS", job="store", FIT_ARMS="with_sv", THROUGH="store")
 
 
+def test_the_job_after_the_first_disease_says_what_the_others_would_cost(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "THROUGH": "export"}
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout", {"name": "gallstones"}], "traits": ["ldl_cholesterol"]}))
+    first = _submit(environment, BUDGET_SLOT="first", FIT_FIRST="gout")
+    assert first.returncode == 0 and "so far in this run" not in first.stdout, first.stderr
+    record = tmp_path / "jobs/svpgs-study-first"
+    record.write_text(json.dumps({**json.loads(record.read_text()), "status": {"state": "SUCCEEDED", "runDuration": "7200s"}}))
+    for arms, others in (("with_sv", 1), ("", 2)):
+        said = _submit(environment, BUDGET_SLOT=f"rest-{others}", FIT_ARMS=arms).stdout
+        assert f"gout: 2.0 h and ${2 * HOURLY:.2f} so far in this run" in said
+        assert f"2 others take {2.0 * others:.1f} h and ${2 * others * HOURLY:.2f} on such a machine" in said
+        _end(tmp_path, f"svpgs-study-rest-{others}", "SUCCEEDED")
+
+
 def test_the_study_s_cap_covers_both_jobs_of_a_run(tmp_path):
     """Each arm's job is reserved in full while the other runs, so the second is refused where the two together are too much."""
     most = 9 * HOURLY
@@ -393,6 +407,20 @@ def test_a_fit_job_starts_only_with_all_the_cards_it_pays_for(tmp_path, cards, s
     ran = subprocess.run(["bash", "-c", f'mark() {{ echo "$1"; }}\n{check}\nmark ready'], env={**os.environ, "RUN": str(tmp_path), "UV_EXTRAS": "--extra gpu", "GPU_COUNT": "2"},
                          cwd=stubs, capture_output=True, text=True)
     assert ran.stdout.split() == (["ready"] if starts else ["exit-no-gpu"]), ran.stderr
+
+
+def test_a_fit_on_a_machine_without_gpus_asks_for_none_and_one_with_gpus_names_them(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "MACHINE_TYPE": "c3d-highmem-60", "GPU_TYPE": ""}
+    spec, script = _submitted(environment)
+    (instance,) = spec["allocationPolicy"]["instances"]
+    assert instance["policy"]["machineType"] == "c3d-highmem-60" and "accelerators" not in instance["policy"] and "installGpuDrivers" not in instance
+    assert "\nUV_EXTRAS=''\n" in script
+    a100 = {"MACHINE_TYPE": "a2-highgpu-1g", "GPU_TYPE": "nvidia-tesla-a100"}
+    for changes in ({"GPU_TYPE": "nvidia-tesla-a100"}, {"MACHINE_TYPE": "a2-highgpu-1g"}, {**a100, "GPU_COUNT": "0"}):
+        _refused(environment, "GPU_TYPE is the type of a fit job's GPUs", BUDGET_SLOT="next", **changes)
+    _refused(environment, "c3d-highmem-60 takes no local-ssd", BUDGET_SLOT="next", RUN_DISK_TYPE="local-ssd", RUN_DISK_GB="1500")
+    (instance,) = _submitted(environment, BUDGET_SLOT="next", **a100)[0]["allocationPolicy"]["instances"]
+    assert instance["policy"]["accelerators"] == [{"type": "nvidia-tesla-a100", "count": 1}] and instance["installGpuDrivers"] is True
 
 
 def test_an_after_script_is_one_of_the_source_tree(tmp_path):
@@ -615,8 +643,16 @@ def test_an_arm_s_job_sends_its_part_and_then_looks_once_whether_the_run_is_its_
         # The run's two jobs mark apart.
         assert [path.name for path in (ops / "markers").iterdir()] == ["with_sv"]
     assert "SVPGS_GPU_GUARD=sync" in (tmp_path / "edited/run-launcher/run_step.sh").read_text()
+    # A job of the first disease ends with it, and leaves the look at the other arm to the job of the rest.
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout", {"name": "gallstones"}], "traits": []}))
+    _refused(environment, "FIT_FIRST names asthma, none of the diseases", FIT_ARMS="with_sv", BUDGET_SLOT="first", FIT_FIRST="gout asthma")
+    _refused(environment, "FIT_FIRST are a fit job's", job="store", BUDGET_SLOT="first", THROUGH="store", FIT_FIRST="gout")
+    script = _submitted(environment, FIT_ARMS="with_sv", BUDGET_SLOT="first", FIT_FIRST="gout gallstones")[1]
+    calls, markers, code = _ran_task(tmp_path, script, "first", "4")
+    assert [call.split()[0] for call in calls] == ["workspace-run", "push"] and calls[0].endswith("--through report --fit-first gout --fit-first gallstones")
+    assert code == 0 and {"after-deferred", "exit-0"} <= markers
     # A store shard's job ends with its part.
-    script = _submitted(environment, job="store", BUDGET_SLOT="store-1", THROUGH="store", STORE_SHARDS="3", AFTER_SCRIPT="", TASK_COUNT="1")[1]
+    script =_submitted(environment, job="store", BUDGET_SLOT="store-1", THROUGH="store", STORE_SHARDS="3", AFTER_SCRIPT="", TASK_COUNT="1")[1]
     calls, markers, code = _ran_task(tmp_path, script, "shard", "4")
     assert [call.split()[0] for call in calls] == ["workspace-run", "push"] and calls[0].endswith("--store-shard 3") and code == 0 and "3-exit-0" in markers
 
