@@ -26,7 +26,7 @@ def study() -> dict[str, np.ndarray]:
     codes -= codes.mean(axis=1, keepdims=True)
     law = ProductMixtureDraws(
         class_index=rng.integers(0, 2, RECORDS), log_scale=rng.normal(size=RECORDS), log_density=np.log(np.array([[0.7, 0.2, 0.1], [0.3, 0.3, 0.4]])),
-        log_variance_grid=np.array([-8.0, -5.0, -2.0]), shift=rng.normal(scale=20, size=(2, RECORDS)), omega=np.full((2, RECORDS), 300.0), weights=np.array([0.7, 0.3]),
+        log_variance_grid=np.array([-8.0, -5.0, -2.0]), shift=rng.normal(scale=20, size=(2, RECORDS)), omega=np.full((2, RECORDS), 300.0), weights=np.array([[0.7, 0.2], [0.3, 0.8]]), place=np.arange(RECORDS) * 2 // RECORDS,
         key=seed_key(5), draw_count=DRAWS,
     )
     return {
