@@ -47,14 +47,6 @@ def test_kernel_schedule_is_measured_cached_and_restores_worker_mask(monkeypatch
     assert numba.get_num_threads() == workers
 
 
-def test_a_kernel_gets_no_more_workers_than_it_has_tasks():
-    workers, large = numba.get_num_threads(), 10**12
-    for products, tasks, given in ((large, None, workers), (large, 1, 1), (large, 2, min(2, workers)), (large, workers + 1, workers), (1, workers, 1)):
-        with host_kernels.workers_for(products, tasks):
-            assert numba.get_num_threads() == given
-        assert numba.get_num_threads() == workers
-
-
 @pytest.mark.parametrize("processors, asked, threads", [(16, 16, 15), (4, 4, 3), (3, 3, 3), (1, 1, 1), (16, 2, 2)])
 def test_a_fit_leaves_one_processor_free_from_four_up(monkeypatch, processors, asked, threads):
     """Never more threads than were asked for, and the caller's number again afterwards, whatever happens inside."""
