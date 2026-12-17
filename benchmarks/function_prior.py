@@ -346,9 +346,8 @@ def fit(args: argparse.Namespace) -> None:
             "class_index": structural.astype(np.int64), "class_labels": np.array(["others", "SVs"]),
         }
         seen = replace(cohort, table=table, annotations=chosen, legends=legends)
-        # A quantitative trait's route is pinned: chosen by a stopwatch, it could differ between two fits that are compared.
         with criterion_kept() as criterion:
-            result, = fit_arm(seen, [folder], "full", "_quantitative_" in folder.name)
+            result, = fit_arm(seen, [folder], "full")
         out.parent.mkdir(parents=True, exist_ok=True)
         record = {**assess(seen, result), "columns": args.columns, "trained_on": group, "criterion": criterion, **provenance()}
         out.write_text(json.dumps(record, indent=1))
