@@ -85,7 +85,8 @@ def test_heights_in_single_precision_are_those_in_double() -> None:
         for share in (1e-6, 0.01, 0.5):
             yes_no_terms._heights(far, np.float32(0.7), np.float32(3.0), np.float32(bend), np.float32(share), np.float32(square), heights, lines, powers, exponents)
             exact = [3.0 * at - yes_no_terms._lost(at + 0.7, float(np.float32(bend)), float(np.float32(share)), square) for at in far.astype(np.float64)]
-            np.testing.assert_allclose(heights, exact, rtol=2e-5, atol=2e-3, err_msg=str((bend, share)))
+            # Of a nearly straight curve the difference of two terms counts, 4e6 times over at the least bend: a rounding of 1e-9 is .004 nats there.
+            np.testing.assert_allclose(heights, exact, rtol=2e-5, atol=0.02, err_msg=str((bend, share)))
             slope, curvature = yes_no_terms._leaning(2.0, bend, share, square)
             assert abs(yes_no_terms._peak(slope, bend, share, square) - 2.0) < 1e-6
             above, here, below = (yes_no_terms._lost(2.0 + step, bend, share, square) for step in (1e-3, 0.0, -1e-3))
