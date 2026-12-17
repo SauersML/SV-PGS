@@ -7,7 +7,6 @@ INFO/CM, SV records carrying SVTYPE/SVLEN/END) and Minimac4 (R2, which can excee
 from __future__ import annotations
 
 import dataclasses
-import errno
 import os
 import struct
 import zlib
@@ -424,26 +423,6 @@ def test_what_a_stopped_run_left_behind_is_not_kept_in_the_finished_step(workspa
     assert list((config.run_directory / step / left / "chr21").iterdir())
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through=step)
     assert not list((config.run_directory / step).glob(f"{left}/*"))
-
-
-def test_a_folder_the_disk_does_not_give_up_stops_no_finished_chromosome_but_a_new_start(workspace, monkeypatch, capsys) -> None:
-    """On a network disk a removed file stays, under a hidden name, for as long as something has it open, and its folder with it."""
-    synthetic, client = workspace
-    config, rmdir, kept = _with_direct_calls(synthetic), os.rmdir, "batches"
-
-    def network_rmdir(path, **keywords) -> None:
-        if Path(path).name == "chr21" and Path(path).parent.name == kept:
-            raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY))
-        rmdir(path, **keywords)
-
-    monkeypatch.setattr(os, "rmdir", network_rmdir)
-    run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="store")
-    directory = config.run_directory / "store"
-    assert (directory / COMPLETE_FILE).exists()
-    assert f"still there: {directory / 'batches' / 'chr21'}" in capsys.readouterr().err
-    kept = "variants"
-    with pytest.raises(OSError, match="chr21 can't be written again"):
-        store.clear_chromosome(directory / "store", "chr21", 2, directory)
 
 
 def test_a_chromosome_that_misses_one_of_its_files_is_not_recorded(tmp_path: Path) -> None:

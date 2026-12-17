@@ -19,7 +19,7 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import file_digest, record_restored, require_whole_vcf
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.phase_timer import GB, timing
-from sv_pgs.units import remove_tree, sync
+from sv_pgs.units import sync
 
 LOGGER = logging.getLogger(__name__)
 
@@ -122,12 +122,11 @@ def set_aside(directory: Path, key: str) -> None:
 
 
 def remove_own(path: Path, owner: Path) -> None:
-    """Remove a file or directory this driver wrote inside ``owner``, refusing any path outside it. Of a directory, what the disk
-    doesn't give up is named and left (``units.remove_tree``)."""
+    """Remove a file or directory this driver wrote inside ``owner``, refusing any path outside it."""
     if not path.resolve().is_relative_to(owner.resolve()):
         raise ValueError(f"refusing to remove {path}, which is outside {owner}.")
     if path.is_dir():
-        remove_tree(path)
+        shutil.rmtree(path)
     elif path.exists():
         path.unlink()
 

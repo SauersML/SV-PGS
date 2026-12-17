@@ -165,8 +165,6 @@ def clear_chromosome(root: Path, chromosome: str, half_count: int, owner: Path) 
     """Remove a chromosome's store arrays left by an interrupted attempt, so it is written again from the start."""
     for directory in _chromosome_arrays(root, chromosome, half_count):
         remove_own(directory, owner)
-        if directory.exists():
-            raise OSError(f"{directory} is from an interrupted attempt and can't be removed, so {chromosome} can't be written again")
 
 
 def record_chromosome(directory: Path, chromosome: str, half_count: int, fact: Mapping[str, Any], beside: Sequence[str]) -> None:
