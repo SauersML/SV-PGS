@@ -1,16 +1,11 @@
 """Store -> fitted models: Stage 0, the prior and the fit, once per group of models.
 
-Models that train on the same rows with the same covariates and likelihood are one group (``model_groups``). Stage 0's
-Grams, the LD blocks and the prior's schema depend on rows, covariates and records, never on a target, so a group shares
-them and every pass over the genotypes; each model keeps its own hyperparameters, noise, lattice check and certificate.
-A group's models also share the seed of their draws and the start lattice, which covers them all.
+Models that train on the same rows with the same covariates and likelihood are one group (``model_groups``): they share Stage
+0's Grams, the LD blocks, the prior's schema, the start lattice and every pass over the genotypes. Each keeps its own
+hyperparameters, noise, lattice check and certificate. A binary model is a group of its own, whose reported noise is its
+sites' known unit noise.
 
-Stage 0's pass keeps the training codes it reads (``training_codes``), so no later step reads the store while they are
-held. A binary model is a group of its own, fitted on its quadratic sites (``binary_likelihood``); its reported noise
-variance is that problem's known unit noise, which its predictive never reads.
-
-A timed pass chooses between the band and the samples (``pass_costs``); a fit begun on the band ends on the samples.
-"""
+A timed pass chooses between the band and the samples (``pass_costs``); a fit begun on the band ends on the samples."""
 
 from __future__ import annotations
 
@@ -118,12 +113,8 @@ def store_log_reliability(store: DosageStore, log_variance_offset: F64Array | No
 
 
 def stage0_candidates(store: DosageStore, training_columns: I64Array, log_reliability: F64Array) -> I64Array:
-    """The store rows Stage 0 reads: every record with signal, less those Stage 0 would find inactive.
-
-    When the training samples are all of the store's, the sidecar's code sums are their sums, so a monomorphic record is
-    known before the pass and dropped here rather than after its Grams are formed. Otherwise every record is a candidate.
-    No record is left out for being rare.
-    """
+    """The store rows Stage 0 reads: every record with signal, none left out for being rare. Where the training samples are all
+    of the store's, its own code sums already tell which records are monomorphic."""
     rows = np.flatnonzero(np.isfinite(log_reliability)).astype(np.int64)
     count = training_columns.shape[0]
     if count != store.n_samples:
@@ -149,10 +140,9 @@ def _cap_limits(store: DosageStore, candidates: I64Array, training_columns: I64A
 def _block_cap(
     store: DosageStore, candidates: I64Array, training_columns: I64Array, covariate_count: int, budget: ComputeBudget, work_dir: Path,
 ) -> int:
-    """The largest cap the memory and the disk allow, no larger than a chromosome's candidate count (in cap steps). Stage
-    0's buffers grow with the cap, and the LD store under ``work_dir`` is about candidates x cap x
-    LD_STORE_BYTES_PER_VARIANT_AND_CAP bytes. The band is cut from that store and never larger, so the store may take half
-    the disk's free space."""
+    """The largest block cap the memory and the disk allow, at most a chromosome's candidate count: Stage 0's buffers grow with
+    it, and the LD store takes about candidates x cap x LD_STORE_BYTES_PER_VARIANT_AND_CAP bytes, at most half the free disk,
+    as the band is cut from it."""
     memory_cap, chromosome_cap = _cap_limits(store, candidates, training_columns, covariate_count, budget)
     free_bytes = shutil.disk_usage(work_dir).free
     try:
@@ -197,11 +187,9 @@ def _prior_schema_digest(
     *, nodes: F64Array, floor: F64Array, top: F64Array, class_index: I64Array, offsets: F64Array, rows: I64Array,
     annotations: F64Array | None = None, annotation_names: Sequence[str] = (), codes_per_unit: NDArray | None = None, log_reliability: F64Array | None = None,
 ) -> str:
-    """The prior's schema, which its fitted coefficients do not carry: the lattice its density is written on, the
-    variant class of each row the prior covers, those rows in the store, the offset each one was given, and the
-    annotation design theta multiplies (its columns by name), and the covered rows' encoding scales and log
-    reliabilities. Without it the saved hyperparameters name no density
-    (``artifact.Provenance.prior_digest``). Empty arrays for a model with no prior at all (the null genetic model)."""
+    """The prior's schema, without which saved coefficients name no density (``artifact.Provenance``): its lattice, its rows in
+    the store with their classes, offsets, encoding scales and log reliabilities, and the annotation design. Empty arrays for
+    a model without a prior."""
     return named_digest({
         "nodes": nodes, "floor": floor, "top": top, "class_index": class_index, "offsets": offsets, "rows": rows,
         "annotations": np.zeros((0, 0)) if annotations is None else annotations,
@@ -213,13 +201,9 @@ def _prior_schema_digest(
 
 @dataclass(frozen=True)
 class _CovariateFit:
-    """The covariates' own least squares on one model's training rows.
-
-    ``degrees`` is n - rank(C), by the rank of the covariates themselves rather than their column count, and
-    ``noise`` the residual sum of squares over it. ``explained`` is whether the residual is zero to the covariates'
-    own numerical rank tolerance, max(n, k) eps ||y||, the rule Stage 0 uses for the covariate span: the targets then lie in the covariates' span to working precision, so the data
-    say nothing about a residual for a genetic model to explain.
-    """
+    """The covariates' own least squares on one model's training rows: ``degrees`` is n - rank(C), ``noise`` the residual sum of
+    squares over it, and ``explained`` whether the residual is zero to max(n, k) eps ||y||, which leaves nothing for a
+    genetic model."""
 
     alpha: F64Array
     noise: float
@@ -246,13 +230,9 @@ def _covariate_least_squares(covariates: F64Array, targets: F64Array) -> _Covari
 
 
 def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: str) -> _ModelFit:
-    """The model of a training set with no genetic column to fit: the covariates alone, and no variant.
-
-    It is the fit's answer, not a failure: every record's reliability can be zero, every candidate monomorphic on these
-    rows, or the targets explained by the covariates to working precision. Nothing is searched, so every certificate term is
-    0, and ``reason`` says which case it was. The noise variance is the covariates' residual variance as computed, 0 where
-    they span the targets.
-    """
+    """The covariates alone, for a training set without a genetic column to fit: every reliability zero, every candidate
+    monomorphic, or the targets explained by the covariates (``reason``). Nothing is searched, so every certificate term is
+    0."""
     log(f"stage2 wiring: null genetic model ({reason}); the covariates alone, noise {covariate_fit.noise:.6g}")
     scoring = ScoringModel(
         store_rows=np.zeros(0, dtype=np.int64),
@@ -317,10 +297,8 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
 
 
 def _null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, reason: str) -> _ModelFit:
-    """A binary training set with no genetic column to fit: the covariates alone
-    (``binary_likelihood.fit_binary_covariates``: q(alpha) Gaussian at its fixed point), its predictive's
-    intercept shift calibrated to the training prevalence. The certificate is the null genetic model's, with the sites'
-    remaining gain as the likelihood's pending one."""
+    """The covariates alone for a binary training set (``binary_likelihood.fit_binary_covariates``), its intercept shift
+    calibrated to the training prevalence. The certificate is the null genetic model's, with the sites' remaining gain."""
     state, ascent = fit_binary_covariates(covariates, labels, 0.5 / draw_count)
     alpha, covariance = state.detail
     log(f"stage2 wiring: null binary genetic model ({reason}); the covariates alone, objective {ascent.bound:.6g}")
@@ -380,11 +358,8 @@ def _model_certificate(certificate: FitCertificate, model: int, joint: str) -> F
 
 
 def _covering_lattice(lattices: Sequence[tuple[F64Array, float, float]]) -> tuple[F64Array, float, float]:
-    """One start lattice for a group's models from each one's (``stage0_lattice``): every one has the spacing
-    ``derived_lattice`` sets from the member count and the tolerance, which the group's models share, so the
-    lowest-starting one continued at that spacing past the highest end covers each one's nodes. Its floor is the lowest
-    (below a model's floor every kernel is flat, so below a lower one too) and its top the highest; the lattice check
-    then tests it at each model's fitted state. A single model's lattice is its own."""
+    """One start lattice that covers each of a group's models' (``stage0_lattice``): they share the spacing, so it runs from the
+    lowest start past the highest end, with the lowest floor and the highest top."""
     nodes = min((entry[0] for entry in lattices), key=lambda values: float(values[0]))
     spacing = float(nodes[1] - nodes[0])
     beyond = int(np.ceil((max(float(entry[0][-1]) for entry in lattices) - float(nodes[-1])) / spacing))
@@ -436,12 +411,9 @@ def stage2_source(
     store: DosageStore, statistics: GenotypeSufficientStatistics, budget: ComputeBudget, workspace_bytes: int, training_columns: I64Array,
     code_cache: CodeCache | None = None, codes: TrainingCodes | None = None,
 ) -> StreamedDualSource | ShardedDualSource:
-    """Stage 2's reads of the store on a model's training samples: sharded by LD block over every CUDA device of the
-    budget where it has several (``device_plan.ShardedDualSource``: each block's products on its own device, a read's
-    images summed on the first), else streamed on the one device or the host; on a device each block's codes are kept
-    as a restart unit where ``code_cache`` names the store (``StoreGenotypeBlockSource._iter_prepared``). A read takes
-    its blocks from their restart units where every block has one, else from ``codes``, the training codes Stage 0's
-    pass kept (``training_codes``), while they are held, else from the store."""
+    """Stage 2's reads of the store on a group's training samples: sharded by LD block over the budget's CUDA devices where it
+    has several (``device_plan.ShardedDualSource``), else streamed on one device or the host. A block comes from its restart
+    unit where all have one (``code_cache``), else from Stage 0's kept training codes (``codes``), else from the store."""
     if budget.device_kind == "cuda" and len(budget.device_ids) > 1:
         return ShardedDualSource.from_statistics(
             store, statistics, budget, workspace_bytes, sample_indices=training_columns, code_cache=code_cache, codes=codes,
@@ -471,13 +443,10 @@ def _stage0(
     budget: ComputeBudget, work_dir: Path, units: Path, store_key: str,
     tiles: Callable[[], DosageStoreTileSource] | None = None,
 ) -> Unit:
-    """The group's Stage 0 unit in ``units`` (``_fit_group``), made where there is none of these inputs that this machine can
-    use. Its facts are the store's content, the candidate records, the training rows, covariates and targets in their order,
-    the devices it ran on (their kind, count and compute capabilities; the host's threads on the CPU) and Stage 0's version.
-    The block cap it was cut at is recorded and is no fact: a resource choice (``_block_cap``: the memory's, the disk's and the
-    largest chromosome's), which a disk that already holds the unit would make smaller at every restart. The unit serves
-    wherever this machine's memory and chromosomes allow its cap. ``tiles`` gives the pass's tile source (``_fit_group``'s,
-    which keeps their codes), which reads the same tiles."""
+    """The group's Stage 0 unit in ``units``, made where this machine can use none of these inputs. Its facts are the store's
+    content, the candidates, the training rows, covariates and targets, the devices and Stage 0's version. The block cap is
+    recorded but no fact: it is a resource choice, which a disk that already holds the unit would make smaller at every
+    restart."""
     unit = Unit(units / "stage0", facts({
         "store": store_key, "candidates": candidates, "training": training_columns, "covariates": covariates, "targets": targets,
         "devices": repr((budget.device_kind, len(budget.device_ids), budget.device_compute_capabilities,
@@ -506,12 +475,8 @@ def _stage0(
 
 
 def _band(ld: LdGramStore, sample_count: int, level: float, kappa: float, units: Path, stage0: str, make: bool) -> BandStore | None:
-    """The summary band's unit in ``units`` (``gram_space.summary_band``, written whole), made where there is none and
-    ``make`` asks (else None): its facts are the build of the Stage 0 unit it is cut from (whose lag profiles set its extents),
-    the samples, the test's level, kappa and the band's version. Only the band route makes one (``_fit_group``). The sample route
-    prices a pass over the band laid out in the group's scratch, with only what ``pass_costs`` reads written, and releases it,
-    so it neither writes nor mirrors a whole band; a restart lays it out again in seconds from
-    the Stage 0 unit."""
+    """The summary band's unit in ``units`` (``gram_space.summary_band``), made where there is none and ``make`` asks, else
+    None. Only the band route writes one; the sample route prices a pass over a band that is only laid out, in seconds."""
     unit = Unit(units / "band", facts({
         "stage0": stage0, "samples": int(sample_count), "level": float(level), "kappa": float(kappa), "version": UNIT_VERSIONS["band"],
     }))
@@ -557,23 +522,17 @@ def _fit_group(
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
 ) -> list[_ModelFit]:
-    """One group (``model_groups``) of the request's ``models``, on the sorted store columns ``training_columns``, which its
-    covariates (intercept first) and targets [n, models] follow. A model with no genetic column to fit is the null genetic
-    model.
+    """One group (``model_groups``) of the request's ``models`` on the store columns ``training_columns``, which its covariates
+    (intercept first) and targets [n, models] follow.
 
-    On the band route, taken where a pass over the band is the cheaper (``pass_costs``), the band's fit is where the
-    samples' starts. A group whose joint fit has no certified start is fitted model by model, and a model whose band
-    fit has none, or would be quarantined (``model_acceptance``), again alone from the prior on the samples. A model with
-    no fit on any route is quarantined alone. Its refusals say why.
+    Where a pass over the band is the cheaper (``pass_costs``), the band's fit is where the samples' starts. A group whose
+    joint fit has no certified start is fitted model by model, and a model whose band fit has none, or would be quarantined
+    (``model_acceptance``), again from the prior on the samples. Without a fit on any route it is quarantined alone. A binary
+    model's Stage 0 runs on the sites at the training prevalence.
 
-    A binary model passes the separation check first. Stage 0 then runs on the sites at the training prevalence
-    p (every weight p (1 - p)), where the lattice and the start of the empirical Bayes are exact.
-
-    - ``mode_orders``: every mode search is the seeded one, from the modes of ``mode_seeds`` (a sequence per model: saved fits of
-      the trait, the same for both arms of a comparison), then the ridge start and that many orders (``full_data_fit._mode_mixture``).
-    - ``units``: the folder, by default one in ``work_dir``, of Stage 0, the far-field scale, the band and the codes
-      (``sv_pgs.units``), each read again where its facts are the same. A ``store_key`` of None makes them this call's alone. A fit
-      stopped while it learns its prior or searches its modes starts both again, so it is the fit it would have been."""
+    ``mode_orders`` and ``mode_seeds`` make every mode search the seeded one (``full_data_fit._mode_mixture``). ``units`` is
+    the folder of Stage 0, the far-field scale, the band and the codes, each read again where its facts are the same; without
+    a ``store_key`` they are this call's alone."""
     units = units if units is not None else work_dir / "units"
     store_key = store_key if store_key is not None else uuid.uuid4().hex
     binary = trait_type == TraitType.BINARY
@@ -644,10 +603,8 @@ def _fit_group(
     classes, class_index = np.unique(store.variant_table.variant_class[member_rows], return_inverse=True)
     class_labels = [VARIANT_CLASSES[int(code)].value for code in classes]
     table = store.variant_table
-    # The store's annotations per member and the frequency function; ``fit_empirical_bayes`` nests them on the prior without
-    # annotations, so each enters where the evidence rises.
-    # The simpler prior (``annotated_prior`` False, the 2 x 2 comparison's) keeps the frequency function and drops the
-    # store's annotations.
+    # The store's annotations per member and the frequency function, nested on the prior without annotations.
+    # ``annotated_prior`` False keeps the frequency function alone.
     member_annotations = {name: np.asarray(values)[member_rows] for name, values in table.annotations.items()} if annotated_prior else {}
     member_annotations.update(frequency_annotation(log_genotype_variance))
     annotations = annotation_design(
@@ -657,9 +614,7 @@ def _fit_group(
         exclude=RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS,
     )
     log(f"stage2 wiring: {annotations.design.shape[1]} annotation columns in {len(annotations.groups)} groups: {', '.join(annotations.names) or 'none'}")
-    # These are the group's models: rows outside its training set have zero likelihood
-    # weight. Keep only training rows in every iterative genotype product and
-    # sample-space buffer. Scoring still reads the original full store.
+    # Only training rows are in the iterative products and sample buffers; scoring reads the whole store.
     fitted_samples = training_columns.size
     mask = np.ones((fitted_samples, count))
     # A binary model's start is the equal-weight problem, whose noise is 1 / (p (1 - p)) at training prevalence p.
@@ -808,9 +763,8 @@ def _fit_group(
                 sites=fit_sites, band=None, solver_band=fit_band, mode_orders=mode_orders,
             )
             if on_band:
-                # The band's far-field stopping estimate can miss a slowly converging direction (a grouped fixture's band
-                # fit reported convergence with held-out scores that correlated 0.951 with the sample route's), so its fit
-                # is only where the sample route's starts.
+                # The band's far-field stopping estimate can miss a slowly converging direction, so its fit is only where the
+                # samples' starts.
                 fit = fit_empirical_bayes(**(problem | {"band": fit_band} | start))
                 if not np.any(fit.certified):
                     # Nothing to go on from: the gate has each model fitted again alone, from the prior on the samples.
@@ -821,10 +775,8 @@ def _fit_group(
                 gc.collect()
             return fit_empirical_bayes(**(problem | start))
 
-        # The quadrature at the fitted state (``scale_mixture_ep.lattice_check``): the start lattice is
-        # derived from the start's single-variant likelihoods only. Each model whose check passes has its modes searched
-        # there and is finished; where any model's fitted normalizers or moments move on the refined or the extended lattice, the
-        # models are fitted again on the lattice moved for them, and those are checked there.
+        # The lattice was derived from the start's likelihoods, so it is checked at the fitted state. A model that passes has
+        # its modes searched and is finished; the others are fitted again on the lattice moved for them.
         fit_prior = prior
         try:
             fit = solve(fit_prior, on_band, **modes)
@@ -855,9 +807,8 @@ def _fit_group(
                     courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
                     refit = solve(moved, False, **(modes | fit.continuation() | {"starts": moved_hyperparameters, "courses": courses}))
                 except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
-                    # No fit on the moved lattice, or no room for one beside the fit it continues: these models keep the
-                    # fit they have, and each certificate says the quadrature check that fit failed was never resolved, so
-                    # the artifact never reads as a passed check.
+                    # No fit on the moved lattice: these models keep the fit they have, and each certificate says that its check
+                    # failed.
                     finish(fit.search(moving), fit_prior, moving, {
                         model: f"lattice check unresolved ({checks[model].record()}): the fit on {fit_prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}"
                         for model in moving
@@ -985,13 +936,10 @@ def fit_models(
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
 ) -> FittedModels:
-    """Every model of ``fit_model.fit``, a group at a time (``_fit_group``, which says what the options do).
-
-    Each finished model is a unit (``sv_pgs.units``) of its own, models/<model>/ in the folder ``restart`` (by default one in
-    ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them); without
-    an ``identity`` none is kept. A group is fitted again unless every one of its models is there, with the request's ``seed``
-    as every group is, so a rerun fits it the same way and a model's start and search orders are those it has alone. A group's
-    other units (Stage 0, the band and its codes) are in ``restart``/model<first> and go once its models are kept."""
+    """Every model of ``fit_model.fit``, a group at a time (``_fit_group``, which says what the options do). Each finished model
+    is a unit in ``restart`` whose facts are ``identity`` (``fit_model.fit_identity``); without one none is kept. A group is
+    fitted again unless every one of its models is there, so a rerun fits it the same way. Its other units go once its models
+    are kept."""
     if any(trait_type not in (TraitType.QUANTITATIVE, TraitType.BINARY) for trait_type in trait_types):
         raise ValueError(f"unknown trait types in {list(trait_types)}")
     # Stage 0 runs a buffer on every device, and Stage 2's reads are sharded over them by LD block (``stage2_source``).
@@ -1052,18 +1000,14 @@ def fit_models(
                         }),
                     )
             except FloatingPointError as error:
-                # A fit with no certified fixed point on any route is the same failure on every rerun (its seeds are
-                # its own), so it costs its models, not the request: each is quarantined (``_failed_group``) and
-                # kept like any finished one, and every other group is fitted.
+                # Such a failure is the same on every rerun, so it costs its models, not the request.
                 group_fits = _failed_group(group_covariates, group_targets, trait_types[first], draw_count, f"models {label}: the fit failed: {error}")
             elapsed = time.perf_counter() - started
             for unit, fit in zip(kept, group_fits):
                 with unit.make() as folder:
                     save_fit(folder, fit)
             log(f"stage2 wiring: completed models {label} in {elapsed:.3f} seconds")
-        # The group's Stage 0 LD blocks and band (its projected Grams, O(p x block cap) bytes on disk) are read by no
-        # restart now that its models are kept, by no later group and not by scoring, which the fit already ran: each is
-        # removed as its group ends, so the disk never holds more than one group's.
+        # Nothing reads the group's Stage 0 blocks and band again, so the disk never holds more than one group's.
         for folder in (units, group_dir):
             if folder.exists():
                 discard(folder)
