@@ -27,7 +27,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, shares_of
+from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, shares_of, tables_of
 from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.single_precision import _exponentials
 from sv_pgs.yes_no_terms import (
@@ -615,7 +615,6 @@ class PieceChains(PieceSweeps):
         before: int = 0, numbers: int = 0, yes_no: Mapping[int, Reference] | None = None,
     ) -> None:
         super().__init__(source, group, sign, adjusted[0].values, parts)
-        self._source = source
         self._names, self._sets = np.asarray(names, dtype=np.int64), np.asarray(sets, dtype=np.int64)
         if self._names.shape != (self.model_count, 2) or self._sets.shape != (self.model_count,) or np.unique(self._names, axis=0).shape[0] != self.model_count:
             raise ValueError(f"{self.model_count} chains need a name of their own and a set of sums each")
@@ -642,7 +641,7 @@ class PieceChains(PieceSweeps):
         self._directions = [adjusted[named.index(name)].directions_among(own) for name, own in zip(different, self._weighed)]
         self._among = np.array([groups.index(own) for own, _covariates in different], dtype=np.int64)
         shares = [shares_of(self._weighed[int(np.flatnonzero(self._among == group)[0])]) for group in range(len(groups))]
-        self._by_weights = [self._tables if own is None else _Tables(self._pieces, own) for own in shares]
+        self._by_weights = [tables_of(source, self._pieces, own) for own in shares]
         shape = len(different), self.effect.shape[1]
         self._lanes, broker = np.array([-(-own.shape[1] // _LANES) * _LANES for own in self._directions], dtype=np.int64), current_broker()
         lanes = int(self._lanes.max())
@@ -760,6 +759,9 @@ class PieceChains(PieceSweeps):
         if not gathered:
             self.visits[:, list(self._moving)] += self._passes * np.bincount(self._sets)[:, None]
         return self.residuals()
+
+    def _genotypes(self, number: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
+        return self._by_weights[0].of(number, codes, rows)
 
     def _sweep_piece(self, number: int, here: slice, genotypes: _Genotypes) -> None:
         products = genotypes.codes.back(self._carried, self._sums, np.float32)

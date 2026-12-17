@@ -1,7 +1,9 @@
 """The chains over pieces (``piece_chains``) against a posterior that is small enough to be summed over all its nodes."""
 from __future__ import annotations
 
+import gc
 import tracemalloc
+import weakref
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -67,11 +69,11 @@ def exact(problem: dict) -> tuple[float, dict[str, np.ndarray]]:
     }
 
 
-def chains_over(problem: dict, parts: list, traits: list[int], adjusted: list[Adjusted] | None = None, **options) -> PieceChains:
+def chains_over(problem: dict, parts: list, traits: list[int], adjusted: list[Adjusted] | None = None, source: Source | None = None, **options) -> PieceChains:
     """The chains of each of ``parts``, all of one trait. Each trait number's covariates are its of ``adjusted``, or the problem's."""
     names = [(trait, chain) for trait, part in zip(traits, parts, strict=True) for chain in range(len(part.pieces))]
     covariates = [Adjusted.alone(problem["covariates"])] * len(traits) if adjusted is None else [adjusted[trait] for trait in sorted(traits)]
-    return PieceChains(Source(), problem["group"], problem["sign"], covariates, parts, names=np.array(names), **options)
+    return PieceChains(source or Source(), problem["group"], problem["sign"], covariates, parts, names=np.array(names), **options)
 
 
 def adjusting(problem: dict, own: Adjusted, pieces: Pieces, count: int) -> Part:
@@ -258,6 +260,20 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
         for trait, own in zip(sorted(traits), chains._covered, strict=True):
             pairs = {(int(j), int(i)) for j in linked[ends[own] : ends[own + 1]] for i in named(partners[own, j])}
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
+
+
+def test_a_table_is_made_once_and_goes_with_the_last_chains_that_use_it() -> None:
+    """Chains that go on from others with the same weights take theirs. The table of all people alike isn't made for either."""
+    problem, source = ancestry_problem(3), Source()
+    part = part_of(problem, 1, Pieces(problem["member_blocks"]))
+    first, second = (chains_over(problem, [chains_of(part, 2)], [0], source=source, sets=range(2), passes=1, seed=seed) for seed in (1, 2))
+    read(first, problem, np.ones(2))
+    (tables,), (others,) = first._by_weights, second._by_weights
+    assert others is tables and len(tables.made) == 4 and list(source.kept()) == [type(tables)]
+    gone = weakref.ref(tables)
+    del first, second, tables, others
+    gc.collect()
+    assert gone() is None
 
 
 def in_part(codes: np.ndarray, outcome: np.ndarray, weights: np.ndarray, count: int) -> tuple[list[Adjusted], list[dict], list[Part]]:
