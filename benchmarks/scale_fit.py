@@ -24,6 +24,7 @@ import os
 import pickle
 import resource
 import time
+import traceback
 from dataclasses import replace
 from pathlib import Path
 
@@ -38,7 +39,7 @@ def cohort(folder: Path, arguments) -> None:
         causal=arguments.causal, heritability=arguments.heritability,
     )
     started = time.time()
-    print(json.dumps(simulate.simulate(size, arguments.seed, folder / "cohort")), f"simulated in {time.time() - started:.0f} s", flush=True)
+    print(said(simulate.simulate(size, arguments.seed, folder / "cohort")), f"simulated in {time.time() - started:.0f} s", flush=True)
     started = time.time()
     run_commit.store(folder / "cohort", folder)
     print(f"store written in {time.time() - started:.0f} s", flush=True)
@@ -46,6 +47,23 @@ def cohort(folder: Path, arguments) -> None:
 
 STRETCH = 2000
 """The neighbouring records ``--thin`` keeps or leaves out together: 2 Mb of this cohort's 100."""
+
+
+def said(values) -> str:
+    """``values`` as JSON; a number, truth value or array of NumPy's as Python's own."""
+    return json.dumps(values, default=lambda value: value.tolist() if hasattr(value, "tolist") else str(value))
+
+
+def watching(work):
+    """``work``, which only watches a fit: what goes wrong in it is printed as a WATCHER line, and the fit goes on."""
+    @functools.wraps(work)
+    def run(*given, **named):
+        try:
+            return work(*given, **named)
+        except Exception:
+            print("WATCHER", work.__name__, said(traceback.format_exc()[-1500:]), flush=True)
+            return None
+    return run
 
 
 SEARCH = {"now": "before the searches"}
@@ -58,49 +76,38 @@ def count_passes() -> None:
     the band are not passes), "X X'u" the dual solver's."""
     import atexit
 
-    from sv_pgs import device_plan, dual_solve, full_data_fit
+    from sv_pgs import dual_solve
 
     totals: dict[tuple, list] = {}
-    said = [time.time()]
-    kind_now = [""]
+    said_at = [time.time()]
 
     def say() -> None:
-        said[0] = time.time()
-        print("PASSES", json.dumps([[*key, count, round(seconds, 1)] for key, (count, seconds) in totals.items()]), flush=True)
+        said_at[0] = time.time()
+        print("PASSES", said([[*key, count, round(seconds, 1)] for key, (count, seconds) in totals.items()]), flush=True)
 
-    def counted(work, kind, columns_of):
-        @functools.wraps(work)
-        def run(*given, **named):
-            key = (SEARCH["now"], kind_now[0] or kind, columns_of(*given, **named))
-            begun = time.perf_counter()
-            try:
-                return work(*given, **named)
-            finally:
-                entry = totals.setdefault(key, [0, 0.0])
-                entry[0] += 1
-                entry[1] += time.perf_counter() - begun
-                if time.time() - said[0] > 60.0:
-                    say()
-        return run
+    kinds = {"_products": "X v", "_transposed_products": "X'u", "_sweep_each": "sweep", "_operator_images": "X X'u"}
 
-    def called(name, kind):
-        work = getattr(full_data_fit, name)
+    @watching
+    def note(work, request, seconds: float) -> None:
+        name = work.__name__
+        first = request[0] if isinstance(request, tuple) else request
+        columns = len(request[1]) if name == "_sweep_each" else int(first.shape[1]) if getattr(first, "ndim", 0) > 1 else 1
+        entry = totals.setdefault((SEARCH["now"], kinds.get(name, name.strip("_")), columns), [0, 0.0])
+        entry[0] += 1
+        entry[1] += seconds
+        if time.time() - said_at[0] > 60.0:
+            say()
 
-        @functools.wraps(work)
-        def run(*given, **named):
-            kind_now[0] = kind
-            try:
-                return work(*given, **named)
-            finally:
-                kind_now[0] = ""
-        setattr(full_data_fit, name, run)
+    alone = dual_solve.DualTileSource.together
 
-    called("_times", "X v")
-    called("_transposed_times", "X'u")
-    for source in (dual_solve.StreamedDualSource, device_plan.ShardedDualSource):
-        source.map_reduce = counted(source.map_reduce, "X X'u", lambda source, work, shared, rows, shape: int(shape[1] if len(shape) > 1 else shared["samples"].shape[1]))
-    oracle = full_data_fit._FullDataMeanField
-    oracle._sweeps = counted(oracle._sweeps, "sweep", lambda oracle, requests: len(requests))
+    def together(source, work, request):
+        begun = time.perf_counter()
+        try:
+            return alone(source, work, request)
+        finally:
+            note(work, request, time.perf_counter() - begun)
+
+    dual_solve.DualTileSource.together = together
     atexit.register(say)
 
 
@@ -140,7 +147,7 @@ def explain_factors() -> None:
             return begin(self, *given, **named)
         finally:
             seconds, after = time.perf_counter() - begun, resource.getrusage(resource.RUSAGE_SELF)
-            print("FACTOR", json.dumps({
+            print("FACTOR", said({
                 "seconds": round(seconds, 2), "user": round(after.ru_utime - before.ru_utime, 1), "system": round(after.ru_stime - before.ru_stime, 1),
                 "calls": {name: [len(spent), round(sum(spent), 2), round(max(spent), 2)] for name, spent in calls.items()},
                 "lost_processor": after.ru_nivcsw - before.ru_nivcsw, "waited": after.ru_nvcsw - before.ru_nvcsw, "new_pages": after.ru_minflt - before.ru_minflt,
@@ -196,7 +203,7 @@ def in_basis(prior, place: dict):
         if not same:
             found = replace(found, coefficients=_with_densities(prior, np.asarray(found.log_smoothing), kept))
     share = forbidden_share(prior, found)
-    print("PLACE", json.dumps({"kept_with_densities": "densities" in place, "same_basis": same, "forbidden_share": share}), flush=True)
+    print("PLACE", said({"kept_with_densities": "densities" in place, "same_basis": same, "forbidden_share": share}), flush=True)
     if share > 1e-6:
         raise SystemExit("the kept place was written in another basis: it isn't the same prior here")
     return found
@@ -218,8 +225,13 @@ def keep_rounds(folder: Path) -> None:
 
     def read(prior, hyperparameters, point, *given):
         state = state_of(prior, hyperparameters, point, *given)
+        keep(state, prior, hyperparameters, point)
+        return state
+
+    @watching
+    def keep(state, prior, hyperparameters, point) -> None:
         if state is None or "oracle" not in current or not np.isfinite(state.value + state.offset - state.error):
-            return state
+            return
         value = state.value + state.offset
         current["last"] = {"V": value, "elbo": value - state.rest, "error": state.error, "decrement": state.decrement, "log_smoothing": np.round(hyperparameters.log_smoothing, 3).tolist()}
         if value - state.error > current["height"]:
@@ -228,16 +240,16 @@ def keep_rounds(folder: Path) -> None:
             partial = folder / f"{current['name']}.partial"
             partial.write_bytes(pickle.dumps({"hyperparameters": hyperparameters, "densities": prior.coefficient_map @ hyperparameters.coefficients, "mean": np.array(point.mean), "noise": noise}))
             partial.replace(folder / f"{current['name']}.pickle")
-        return state
 
+    @watching
     def write(timed) -> None:
         if not current:
             # The stage that learns one variance, before the searches: it reads no V by ``_outer_state``.
             SEARCH["now"] = "one variance"
-            print("ROUND", json.dumps({"search": "one variance", "round": timed.rounds, "seconds": round(time.time() - begun)}), flush=True)
+            print("ROUND", said({"search": "one variance", "round": timed.rounds, "seconds": round(time.time() - begun)}), flush=True)
             return
         pages = int(Path("/proc/self/statm").read_text().split()[1])
-        print("ROUND", json.dumps({
+        print("ROUND", said({
             "search": current["name"], "round": timed.rounds, "seconds": round(time.time() - begun), "sweeps": int(current["oracle"].model_passes[0]),
             "highest": current["height"], **current.get("last", {}),
             "peak_gib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20, 1), "now_gib": round(pages * os.sysconf("SC_PAGE_SIZE") / 2**30, 1),
@@ -269,7 +281,7 @@ def keep_rounds(folder: Path) -> None:
             oracle.mean[:, 0] = place["mean"]
             oracle.residual[0] = oracle._residual_of(0)
             oracle._cold_noise, oracle._cold_mean, oracle._cold_residual = oracle.noise.copy(), oracle.mean.copy(), [oracle.residual[0].copy()]
-            print("RESUMED", current["name"], json.dumps({"noise": place["noise"]}), flush=True)
+            print("RESUMED", current["name"], said({"noise": place["noise"]}), flush=True)
         try:
             return loop(prior, starts, oracle, *given)
         finally:
@@ -292,7 +304,7 @@ def search_from(file: Path) -> None:
         own = problem["prior"] if "prior" in problem else problem["priors"][0]
         found = whole(**(problem | {"starts": [in_basis(own, place)], "start_noise": np.array([place["noise"]]), "start_mean": np.asarray(place["mean"])[:, None]}))
         weights = np.asarray(found.hyperparameters[0].log_smoothing)
-        print("SEARCHED", json.dumps({
+        print("SEARCHED", said({
             "certified": bool(found.certified[0]), "finite_weights": {int(at): round(float(weights[at]), 4) for at in np.flatnonzero(np.isfinite(weights))},
             "noise": float(found.noise[0]), "notes": [str(note) for note in found.courses[0].open],
         }), flush=True)
@@ -369,16 +381,17 @@ def orders_on(found: dict, model, codes, test: np.ndarray, clean, score: np.ndar
         "covariance": digits((scores @ scores.T / test.size)[upper]), "covariance_beyond": digits((beyond @ beyond.T / test.size)[upper]),
         "truth_beyond": digits(beyond @ truth / test.size), "truth_variance_beyond": float(np.mean(truth**2)), "trait_beyond": digits(beyond @ clean(outcome) / test.size), "trait_variance_beyond": float(np.mean(clean(outcome) ** 2)),
     }
-    (out / "orders.json").write_text(json.dumps(line))
+    (out / "orders.json").write_text(said(line))
     np.savez(out / "orders.npz", scores=scores, means=found["means"].astype(np.float32), store_rows=rows, elbo=found["elbo"], noise=found["noise"], variance=found["variance"])
-    print("ORDERS", json.dumps(line), flush=True)
+    print("ORDERS", said(line), flush=True)
 
 
-def watch_halves() -> dict:
+def watch_halves(folder: Path) -> dict:
     """The searches for other solutions of the fits that follow say where a search would end that stops once two halves of its orders agree
     (1319b76f), and go on as they are. After a quarter, half and all of the K orders, with one early look at a sixteenth, a HALVES line has
     how far the averages over the even and the odd orders are apart, as a share of the posterior's spread, and the seconds until then. The
-    average the search held there is kept for ``stopped_on``."""
+    average the search held there is kept for ``stopped_on``, and with the main solution alone (0 orders) written to ``folder`` at once, one
+    file a look, with all that a score needs: a fit that ends early leaves them."""
     from sv_pgs import full_data_fit
 
     search, kept, started = full_data_fit._mode_mixture, {}, time.time()
@@ -394,7 +407,7 @@ def watch_halves() -> dict:
             return main._move_square(mean, residual, 0) / noise
 
         def admit(oracle, found: set[int]) -> None:
-            state = [oracle.mean[:, 0].copy(), oracle.residual[0].copy(), float(oracle.elbo[0]), float(oracle.effective[0])]
+            state = [oracle.mean[:, 0].copy(), np.array(oracle._predictor(oracle.residual[0], 0)), float(oracle.elbo[0]), float(oracle.effective[0])]
             for other in held:
                 if square(state[0] - other[0], state[1] - other[1]) <= 4.0 / draws:
                     if state[2] > other[2]:
@@ -425,29 +438,46 @@ def watch_halves() -> dict:
                 "highest_elbo_over_the_first": max(state[2] for state in held) - held[0][2],
             }
             kept[tried] = {"mean": mean, **line}
-            print("HALVES", json.dumps(line), flush=True)
+            print("HALVES", said(line), flush=True)
+            write(mean, line)
+
+        def write(mean: np.ndarray, line: dict) -> None:
+            statistics = named.get("statistics", given[1] if len(given) > 1 else None)
+            partial = folder / f"look{line['orders']}.partial.npz"
+            np.savez(partial, mean=mean, rows=statistics.active_rows, means=statistics.means, scales=statistics.scales, line=said(line))
+            partial.replace(folder / f"look{line['orders']}.npz")
+
+        @watching
+        def first() -> None:
+            admit(main, {0, 1})
+            write(held[0][0], {"orders": 0, "solutions": 1, "search_seconds": 0.0, "fit_seconds": round(time.time() - started, 1)})
 
         def started_with(oracle, *arguments, order_seed=None, **keywords):
             begin(oracle, *arguments, order_seed=order_seed, **keywords)
             oracle.order_watched = order_seed
 
         def solved(oracle, hyperparameters, solving):
-            nonlocal tried, admitted
             done = solve(oracle, hyperparameters, solving)
+            follow(oracle, done)
+            return done
+
+        @watching
+        def follow(oracle, done) -> None:
+            nonlocal tried, admitted
             if oracle.order_watched is None:
                 if 0 in done:
                     admit(oracle, {0, 1})
-                return done
+                return
             tried += 1
             if 0 in done:
                 admit(oracle, {admitted % 2})
                 admitted += 1
             if tried in (draws // 16, draws // 4, draws // 2, draws) and admitted:
                 look()
-            return done
 
-        admit(main, {0, 1})
         kept.clear()
+        folder.mkdir(parents=True, exist_ok=True)
+        first()
         kind.__init__, kind._solved = started_with, solved
         try:
             return search(main, *given, **named)
@@ -458,6 +488,7 @@ def watch_halves() -> dict:
     return kept
 
 
+@watching
 def stopped_on(kept: dict, model, codes, test: np.ndarray, clean, score: np.ndarray, variance: np.ndarray, genetic: np.ndarray, outcome: np.ndarray) -> None:
     """A STOPPED line for each look of ``watch_halves``: the r2 of the average the search held there, and how far it is from the fit's own
     scores in posterior standard deviations. After the last order both are the same model, which checks the scores made here."""
@@ -472,7 +503,7 @@ def stopped_on(kept: dict, model, codes, test: np.ndarray, clean, score: np.ndar
     correlation = lambda left, right: float(np.corrcoef(clean(left), clean(right))[0, 1])
     for at, values in zip(looks, scores):
         moves = np.abs((values - values.mean()) - (score - score.mean())) / np.sqrt(variance)
-        print("STOPPED", json.dumps({
+        print("STOPPED", said({
             **{name: kept[at][name] for name in ("orders", "rule_would_stop_here", "fit_seconds", "search_seconds")},
             "r2_trait": correlation(values, outcome) ** 2, "r2_genetic": correlation(values, genetic) ** 2, "correlation_with_the_fit": float(np.corrcoef(values, score)[0, 1]),
             "largest_move_in_posterior_sd": float(moves.max()), "mean_move_in_posterior_sd": float(moves.mean()), "people_over_an_eighth": int(np.sum(moves > 0.125)), "people": int(test.size),
@@ -513,7 +544,7 @@ def watch_saddles() -> None:
         line = {"asked": dict(asked), "least_ritz": float(values[0]), "columns": right.shape[1]}
         held, at = oracle._held[model], oracle._at[model]
         if held is None or not np.array_equal(oracle._sites(model)[0], omega):
-            print("SADDLE", json.dumps(line | {"restarts": "none: the oracle stands elsewhere"}), flush=True)
+            print("SADDLE", said(line | {"restarts": "none: the oracle stands elsewhere"}), flush=True)
             return answer
         entry = oracle._state(model)
         deviation = np.sqrt(entry.variance)
@@ -540,7 +571,7 @@ def watch_saddles() -> None:
             oracle.draw_count = draws
             oracle.model_passes[:] = passes
             oracle._at[model] = at
-        print("SADDLE", json.dumps(line | {
+        print("SADDLE", said(line | {
             "curvature_along_u": curvature, "elbo": entry.elbo, "variance_times_omega": (entry.variance * omega)[carriers].round(4).tolist(),
             "share_in_sd": (unit / np.where(deviation > 0.0, deviation, 1.0))[carriers].round(3).tolist(), "variants": carriers.tolist(), "reached": reached,
         }), flush=True)
@@ -596,7 +627,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
             hyperparameters = begin(prior, mean_variance)
             coefficients = np.zeros_like(hyperparameters.coefficients)
             coefficients[: prior.pooled_size] = prior.coefficient_map[: prior.grid_size, : prior.pooled_size].T @ (quadratic - quadratic.mean())
-            print("START", json.dumps({"mean_variance": float(mean_variance), "width": width}), flush=True)
+            print("START", said({"mean_variance": float(mean_variance), "width": width}), flush=True)
             return replace(hyperparameters, coefficients=coefficients)
 
         full_data_fit.initial_hyperparameters = narrower
@@ -605,7 +636,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
 
     def forced(*given) -> tuple[float, float]:
         samples, band = measured(*given)
-        print("ROUTE", json.dumps({"forced": route, "samples_seconds": samples, "band_seconds": band}), flush=True)
+        print("ROUTE", said({"forced": route, "samples_seconds": samples, "band_seconds": band}), flush=True)
         return (0.0, 1.0) if route == "samples" else (1.0, 0.0)
 
     if measured is not None:
@@ -641,7 +672,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
                     whole = scale_mixture_ep.CurvatureCorrection(coefficient_map=prior.coefficient_map, matrix=correction.on(prior.coefficient_map))
                     file = plans / f"plan{len(list(plans.iterdir()))}.pickle"
                     file.write_bytes(pickle.dumps(((prior, hyperparameters, cavity, whole, working_bytes, tolerance), named)))
-                    print("PLAN", json.dumps({"file": file.name, "seconds": round(seconds, 1), "mib": round(file.stat().st_size / 2**20, 1)}), flush=True)
+                    print("PLAN", said({"file": file.name, "seconds": round(seconds, 1), "mib": round(file.stat().st_size / 2**20, 1)}), flush=True)
 
         scale_mixture_ep.hyper_step = kept
     count_passes()
@@ -660,7 +691,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
             # Stretches of neighbours, so that each keeps its own LD.
             rows = candidates(*given)
             rows = rows[np.arange(rows.size) // STRETCH % thin == 0]
-            print("THIN", json.dumps({"records": int(rows.size), "stretch": STRETCH, "every": thin}), flush=True)
+            print("THIN", said({"records": int(rows.size), "stretch": STRETCH, "every": thin}), flush=True)
             return rows
 
         stage2_wiring.stage0_candidates = thinned
@@ -672,7 +703,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
         whole = fit_model.fit_models
         fit_model.fit_models = lambda *given, **named: whole(*given, **(named | {"mode_orders": orders}))
     reached = keep_orders() if every_order else None
-    looks = watch_halves() if halves else None
+    looks = watch_halves(out / "looks") if halves else None
     spent: dict[str, list] = {}
 
     def clocked(name, work):
@@ -692,7 +723,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     started = time.time()
     failed = main(["fit", str(folder / "store"), str(out / "cohort.npz"), str(out / "model")])
     seconds = time.time() - started
-    print("BAND", json.dumps({name: {"calls": len(values), "seconds": round(sum(values), 1), "median": float(np.median(values)), "largest": max(values)} for name, values in spent.items()}), flush=True)
+    print("BAND", said({name: {"calls": len(values), "seconds": round(sum(values), 1), "median": float(np.median(values)), "largest": max(values)} for name, values in spent.items()}), flush=True)
     if failed:
         raise SystemExit(failed)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
@@ -704,8 +735,8 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
         "log_smoothing": np.asarray(model.hyperparameters[0].log_smoothing).tolist(),
     }
     # Before the scores: a model may be refused by the scorer where its fit did not converge.
-    print("FIT", json.dumps(report), flush=True)
-    (out / "report.json").write_text(json.dumps(report))
+    print("FIT", said(report), flush=True)
+    (out / "report.json").write_text(said(report))
     if main(["score", str(out / "model"), str(folder / "store"), str(out / "test.npz"), str(out / "scores.npz")]):
         raise SystemExit("the model was not scored")
     scores = np.load(out / "scores.npz")
@@ -715,8 +746,8 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     correlation = lambda left, right: float(np.corrcoef(clean(left), clean(right))[0, 1])
     report |= {"r2_trait": correlation(score, targets[test]) ** 2, "r2_genetic": correlation(score, traits["genetic"][test]) ** 2}
     np.savez(out / "result.npz", score=score, genetic_variance=scores["genetic_variance"][:, 0], coefficients=model.hyperparameters[0].coefficients, log_smoothing=model.hyperparameters[0].log_smoothing)
-    (out / "report.json").write_text(json.dumps(report))
-    print("REPORT", json.dumps(report), flush=True)
+    (out / "report.json").write_text(said(report))
+    print("REPORT", said(report), flush=True)
     if looks:
         stopped_on(looks, model, np.load(folder / "cohort" / "codes.npy", mmap_mode="r"), test, clean, score, scores["genetic_variance"][:, 0], traits["genetic"][test], targets[test])
     if reached is not None:
@@ -734,7 +765,7 @@ def planned(file: Path):
 def compare(left: Path, right: Path) -> None:
     a, b = np.load(left / "result.npz"), np.load(right / "result.npz")
     same = a["coefficients"].shape == b["coefficients"].shape
-    print("COMPARE", json.dumps({
+    print("COMPARE", said({
         "score_correlation": float(np.corrcoef(a["score"], b["score"])[0, 1]),
         "score_distance": float(np.linalg.norm(a["score"] - b["score"]) / np.linalg.norm(a["score"] - a["score"].mean())),
         "log_smoothing": [a["log_smoothing"].tolist(), b["log_smoothing"].tolist()],
