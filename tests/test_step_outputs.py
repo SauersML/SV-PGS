@@ -4,7 +4,7 @@ A key holds a version and no source (``all_of_us.run.STEP_VERSIONS``, ``stage2_w
 unit that came out otherwise under the same version would have an earlier run's read as its own. ``python -m
 tests.test_step_outputs`` records them again; its difference then shows which arrays the raised versions changed. The
 measurement model is the real one; the fit step's is the tests' stand-in, whose models the later steps read. The run is of
-popped batches, and the store of plain ones is held beside it. The units are a fit's up to its engine on the band route, on
+popped batches, and the store of plain ones is held beside it. The units are those of a fit with a band up to its engine, on
 the CPU: a block's prepared codes, which only a device's fit keeps, are not among them."""
 
 from __future__ import annotations
