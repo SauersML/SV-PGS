@@ -338,10 +338,7 @@ def _with_refusal(certificate: FitCertificate, reason: str) -> FitCertificate:
 def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> GenotypeSufficientStatistics:
     """Stage 0's statistics of a group (``_fit_group``) as those of its ``target`` alone: the target's own parts selected, every other part, which
     no target enters, shared."""
-    return dataclasses.replace(
-        statistics, score=statistics.score[:, [target]], covariate_target=statistics.covariate_target[:, [target]],
-        target_gram=statistics.target_gram[[target]][:, [target]],
-    )
+    return dataclasses.replace(statistics, score=statistics.score[:, [target]], target_square=statistics.target_square[[target]])
 
 
 class Memory(NamedTuple):
@@ -411,7 +408,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 10}
+UNIT_VERSIONS = {"stage0": 11}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""

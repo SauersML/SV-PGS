@@ -139,8 +139,7 @@ def compute_product_statistics(
     if not covariates.shape[0] == targets.shape[0] == codes.people:
         raise ValueError("covariates and targets must have one row per training sample")
     count = codes.people
-    covariate_target = _by_target(covariates.T, targets)
-    basis, singular, directions = column_space(covariates)
+    basis, singular, _directions = column_space(covariates)
     rank, basis_target = singular.shape[0], _by_target(basis.T, targets)
     rng = np.random.default_rng(seed)
     probe = rng.standard_normal(count)
@@ -180,7 +179,7 @@ def compute_product_statistics(
         loading, score = products[own, :rank], products[own, rank:-1]
         for name, values in dict(
             representatives=count_before + representative, signs=sign, score=score - _by_target(loading, basis_target),
-            covariate_cross=loading @ (singular[:, None] * directions.T), diagonal=1.0 - np.square(loading).sum(axis=1) / count,
+            diagonal=1.0 - np.square(loading).sum(axis=1) / count,
         ).items():
             found[name].append(values)
         count_before += rows.shape[0]
@@ -205,8 +204,7 @@ def compute_product_statistics(
         sample_count=count, active_rows=codes.candidates[records], means=means[records], scales=scales[records],
         ties=TieGroups.of_representatives(whole.pop("representatives"), whole.pop("signs")), block_boundaries=boundaries,
         chromosome_starts=boundaries[np.cumsum([0, *(cuts.shape[0] - 1 for cuts in borders)])[:-1]],
-        covariate_gram_pseudo_inverse=(directions / singular**2) @ directions.T, covariate_rank=rank, covariate_target=covariate_target,
-        target_gram=np.array([_by_target(target[None], targets)[0] for target in np.ascontiguousarray(targets.T)]), **whole,
+        covariate_rank=rank, target_square=np.array([np.square(target).sum() - np.square(own).sum() for target, own in zip(targets.T, basis_target.T)]), **whole,
     )
     seconds = time.perf_counter() - started
     log(f"stage0: {records.shape[0]:,} active variants, {int(boundaries[-1]):,} reduced columns in {len(chosen):,} blocks in {seconds:.1f}s")

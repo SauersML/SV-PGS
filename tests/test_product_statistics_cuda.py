@@ -32,7 +32,6 @@ def test_a_card_finds_the_processors_records_scores_and_sizes(tmp_path: Path, mo
         np.testing.assert_array_equal(getattr(card.ties, name), getattr(host.ties, name))
     assert card.ties.kept.shape[0] < card.active_rows.shape[0] < store.n_variants
     np.testing.assert_allclose(card.score, host.score, rtol=0.0, atol=1e-10)
-    np.testing.assert_allclose(card.covariate_cross, host.covariate_cross, rtol=0.0, atol=1e-10)
     np.testing.assert_allclose(card.square_columns, host.square_columns, rtol=1e-5)
     np.testing.assert_allclose(card.diagonal, host.diagonal, rtol=1e-12)
     store.close()

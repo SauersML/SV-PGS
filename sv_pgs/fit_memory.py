@@ -38,10 +38,10 @@ _NODES_BESIDE = 2
 
 _RECORD_ARRAYS = (
     "candidates", "active rows", "scales", "means", "member of its group", "its sign", "class", "offset", "genotype variance", "reliability", "codes per unit",
-    "the packed row", "its base", "its exceptions", "its sum", "its square sum", "order of the classes", "product with the covariates",
+    "the packed row", "its base", "its exceptions", "its sum", "its square sum", "order of the classes",
     "first of its group", "what the covariates leave of it", "the size of its Gram column",
 )
-"""What a group's fit holds once a record, in 8 bytes or less each, beside the store's own table."""
+"""What a group's fit holds once a record, in 8 bytes or less each, beside the store's own table and a score for each trait."""
 
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
@@ -72,8 +72,7 @@ def table_size(table: VariantTable) -> int:
 
 def unasked_bytes(size: FitSize) -> int:
     """What all fits of the group share and no part of the package asks the ledger for."""
-    products = size.covariates + size.traits  # Stage 0's with every record
-    return PROCESS_BYTES + size.threads * HOST_PIECE_BYTES + size.table + _FLOAT_BYTES * (len(_RECORD_ARRAYS) + size.annotations + products) * size.records
+    return PROCESS_BYTES + size.threads * HOST_PIECE_BYTES + size.table + _FLOAT_BYTES * (len(_RECORD_ARRAYS) + size.annotations + size.traits) * size.records
 
 
 def once_bytes(size: FitSize) -> int:
