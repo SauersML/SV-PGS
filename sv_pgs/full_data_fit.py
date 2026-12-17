@@ -788,6 +788,7 @@ class _FullDataMeanField:
         # their moments and residuals are with the sweeps' kernels until ``_fetch_moments``.
         self._layout: SweepLayout | None = None
         self._swept: _Swept | None = None
+        self._ended: _Swept | None = None  # the last sweeps, their state on the host already: until the next one its models can look beyond them (``_onward``)
         # What rounding beyond float64's moves the models' objectives by from sweep to sweep (``wide_sweeps``), and by how much they were off where a solve last ended.
         self.single_rounding, self.single_offset = np.zeros(model_count), np.zeros(model_count)
         # Each model's last sweep on a card, with its laws in double and its exact residual.
@@ -1244,6 +1245,7 @@ class _FullDataMeanField:
         for model in models:
             self._exact.pop(model, None)
         squares, totals, self.single_rounding[models] = self.gaussian.source.together(_sweep_each, (self, requests))
+        self._ended = None
         # A model whose sweep is not finite is refused, and its check says nothing.
         if self._checks_sweeps and not isinstance(self._swept.sweeps, WideSweeps):
             self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(squares)
@@ -1268,16 +1270,20 @@ class _FullDataMeanField:
         """The moments and residuals of the models swept on the devices, on the host: before anything there reads or moves
         them (a solve's end, a binary model's site update)."""
         if self._swept is not None:
-            swept, self._swept = self._swept, None
-            models = sorted(swept.requests)
-            wide = isinstance(swept.sweeps, WideSweeps)
-            moments, totals = swept.sweeps.moments(self._kernels, swept.rows) if wide else (swept.sweeps.moments(swept.rows), None)
-            for name, values in moments.items():
-                getattr(self, name)[:, models] = values
-            for model, values in zip(models, swept.sweeps.residuals(swept.rows)):
-                self.residual[model] = values
-            if wide:
-                self._renew({model: total for model, total in zip(models, totals) if all(np.isfinite(values).all() for values in (self.mean[:, model], self.residual[model]))})
+            self._ended, self._swept = self._swept, None
+            self._fetch(self._ended, sorted(self._ended.requests))
+
+    def _fetch(self, swept: _Swept, models: list[int]) -> None:
+        """Of ``models``, which stand side by side in ``swept``."""
+        first = swept.rows.start + sorted(swept.requests).index(models[0])
+        rows, wide = slice(first, first + len(models)), isinstance(swept.sweeps, WideSweeps)
+        moments, totals = swept.sweeps.moments(self._kernels, rows) if wide else (swept.sweeps.moments(rows), None)
+        for name, values in moments.items():
+            getattr(self, name)[:, models] = values
+        for model, values in zip(models, swept.sweeps.residuals(rows)):
+            self.residual[model] = values
+        if wide:
+            self._renew({model: total for model, total in zip(models, totals) if all(np.isfinite(values).all() for values in (self.mean[:, model], self.residual[model]))})
 
     def _renew(self, totals: dict[int, F64Array]) -> None:
         """The exact residuals at the means that sweeps in single precision left, in place of those they carried, and each model's ``_exact`` sweep with
@@ -1385,17 +1391,23 @@ class _FullDataMeanField:
                         sweeps[model] += 1
         finally:
             self._fetch_moments()
+            self._ended = None
         self._check_residuals(models)
         return [outcomes[model] for model in models]
 
     @part("onward")
     def _onward(self, model: int, tolerance: float) -> float:
         """How much further the ELBO rises from where ``model``'s last sweep left it, its state moved there if that may be more than the ``tolerance``
-        (``PieceSweeps.onward``). A card's sweeps don't look."""
-        swept = self._swept  # None where sweeps in single precision have brought their state here already (``_exact_sweep``)
-        if swept is None or not isinstance(swept.sweeps, PieceSweeps):
+        (``PieceSweeps.onward``). Panels, on several cards, don't look."""
+        swept = self._swept or self._ended
+        if swept is None:
+            raise RuntimeError("a look beyond a sweep needs the sweep")
+        if not isinstance(swept.sweeps, (PieceSweeps, WideSweeps)):
             return 0.0
-        return swept.sweeps.onward(swept.rows.start + sorted(swept.requests).index(model), tolerance)
+        onward = swept.sweeps.onward(swept.rows.start + sorted(swept.requests).index(model), tolerance)
+        if onward > 0.0 and swept is self._ended:
+            self._fetch(swept, [model])
+        return onward
 
     def _solve_steps(
         self, model: int, hyperparameters: MixtureHyperparameters, pass_budget: int | None,
@@ -1513,6 +1525,8 @@ class _FullDataMeanField:
             if onward > tolerance:
                 # The noise that waits is the best one of the state before.
                 previous_gain, pending_noise = None, None
+                if single:  # nor is the next sweep's ELBO compared with this one, which is exact
+                    settled, elbo = value, None
                 continue
             model_sites = self.sites[model]
             if model_sites is None:
