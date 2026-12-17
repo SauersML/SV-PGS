@@ -403,7 +403,9 @@ class GramBand:
 
         node_count = int(grid.shape[0])
         kernels = CudaPanelKernels(cupy, node_count)
-        log_density_device, grid_device = cupy.asarray(np.ascontiguousarray(log_density)), cupy.asarray(grid)
+        log_density_device, grid_device = (
+            cupy.asarray(np.ascontiguousarray(values)) for values in (log_density, np.broadcast_to(grid, log_density.shape))
+        )
         noise_device = cupy.full(1, float(noise))
         device_grouped = cupy.asarray(grouped)
         squares = cupy.asarray(self.squares)

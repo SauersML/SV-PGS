@@ -5,10 +5,11 @@
     uv run python -m benchmarks.many_traits sweeps [--people 30000] [--records 32768] [--traits 1 2 4 8 16 32]
 
 ``cohort`` simulates the people and TRAITS yes/no traits, whose shares of cases are ``CASES`` in turn. ``fits`` fits COUNT of them
-from number FIRST on as one job and prints a row for each: the job's seconds and peak memory, how well the trait's score follows
-its genetic value in new people, and how far the scores are from those of the trait's fit alone (FIRST, 1), if that was run
-before, as a share of their spread. ``sweeps`` times one mean-field sweep of so many models over made-up codes on the host, all
-cores: a row for each number of models, with the median seconds of five sweeps after the one that forms the panels' Grams.
+from number FIRST on as one job and prints a row for each, for ``results/many_traits/fits.tsv``: the trait is its seed, the
+job's size its method, and its seconds and memory are the whole job's. ``apart`` is how far the trait's scores in new people are
+from those of its fit alone (FIRST, 1), if that was run before, as a share of their spread. ``sweeps`` times one mean-field sweep of
+so many models over made-up codes on the host, all cores: a row for each number of models, with the median seconds of five
+sweeps after the one that forms the panels' Grams.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
+from benchmarks import profile_log
 from benchmarks.compare_commits import REPOSITORY, Unfinished, git, measured
 from benchmarks.contest import processor
 from benchmarks.simulate import CODES_PER_ALLELE, FREQUENCY_POWER, Size, simulate
@@ -38,7 +40,7 @@ CAUSAL = 0.01
 TEST = 5_000
 ORDERS = 4
 """The random orders in each fit's search for other solutions. The package's own number is 64."""
-OWN = ("together", "trait", "cases", "seconds_stage0", "core_hours_a_trait", "apart", "issues")
+OWN = ("core_hours_a_trait", "apart", "issues", *profile_log.ROW)
 BLOCK = 8_192
 """The records of an LD block."""
 COVARIATES, CLASSES, NODES = 8, 7, 138
@@ -95,8 +97,9 @@ def fits(work: Path, first: int, count: int, minutes: float) -> None:
     folder.mkdir()
     table, training, cores = np.load(work / "many.npz"), np.load(work / "people.npz")["training"], len(os.sched_getaffinity(0))
     job: dict[str, object] = {
-        "scenario": "many yes/no traits", "heritability": HERITABILITY, "seed": 1, "trained": "all", "people": int(training.sum()), "records": np.load(work / "codes.npy", mmap_mode="r").shape[0],
-        "variants": "all", "method": "SV-PGS", "scored": "all", "cores": cores, "commit": commit, "python": platform.python_version(), "processor": processor(), "together": count,
+        "heritability": HERITABILITY, "trained": "all", "people": int(training.sum()), "records": np.load(work / "codes.npy", mmap_mode="r").shape[0],
+        "variants": "all", "method": "alone" if count == 1 else f"{count} at once", "scored": "all", "cores": cores, "commit": commit, "python": platform.python_version(),
+        "processor": processor(),
     }
     try:
         spent, text = measured([sys.executable, "-m", "benchmarks.many_traits", "one", str(work), str(folder), str(first), str(count)], folder / "fit.log", REPOSITORY, dict(os.environ), 60.0 * minutes)
@@ -105,13 +108,14 @@ def fits(work: Path, first: int, count: int, minutes: float) -> None:
         text, job["note"] = (folder / "fit.log").read_text(), f"stopped after {minutes:.0f} minutes"
     except RuntimeError as error:
         text, job["note"] = (folder / "fit.log").read_text(), "failed: " + re.sub(r"\s+", " ", str(error).splitlines()[-1])[:120]
-    job["seconds_stage0"] = sum(float(seconds) for seconds in re.findall(r"timing: stage0 ([0-9.]+) s", text))
+    if count == 1:
+        job |= profile_log.row(text)
     shutil.rmtree(folder / "work", ignore_errors=True)
     done, rows = (folder / "found.json").exists(), []
     found, scores = (json.loads((folder / "found.json").read_text()), np.load(folder / "scores.npy")) if done else ({}, None)
     for number in range(count):
         trait, truth = first + number, table["genetic"][~training, first + number]
-        row = job | {"trait": trait, "cases": float(table["cases"][trait])}
+        row = job | {"scenario": f"yes/no, {table['cases'][trait]:.0%} cases", "seed": trait}
         if done:
             score, truth, alone = scores[:, number] - scores[:, number].mean(), truth - truth.mean(), work / f"fits_{trait}_1" / "scores.npy"
             along, square = float(score @ truth), float(score @ score)

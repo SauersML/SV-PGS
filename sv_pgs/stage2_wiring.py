@@ -910,12 +910,12 @@ def _fit_group(
 
     def alone(column: int, routes: Sequence[bool], notes: tuple[str, ...], source: DualTileSource = source) -> None:
         """Model ``column`` fitted by itself, on the band's route (True) or the samples', whichever of ``routes`` first has a
-        certified start. With none its fit failed, and the group's other models keep theirs."""
+        certified start. With none, or no room for it, its fit failed, and the group's other models keep theirs."""
         model = genetic[column]
         for on_band in routes:
             try:
                 return fitted([column], on_band, notes, source)
-            except (ArithmeticError, np.linalg.LinAlgError) as error:
+            except (ArithmeticError, np.linalg.LinAlgError, MemoryError) as error:
                 log(f"stage2 wiring: model {int(models[model])}: its fit alone on the {'band' if on_band else 'sample'} route has no certified start ({error})")
                 notes = (*notes, (
                     f"alone on the band route it had no certified start either, so it was fitted on the sample route: {error}" if on_band

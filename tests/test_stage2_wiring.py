@@ -354,7 +354,7 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
         if disease not in fitted[-1:]:  # a fit on a moved lattice is still that disease's
             fitted.append(disease)
         if disease == 3:
-            raise FloatingPointError("a starting point has no certified fixed point (stub)")
+            raise (FloatingPointError if most[0] == 1 else MemoryError)("a starting point has no certified fixed point (stub)")
         if disease == 4 and stopping[0]:
             raise KeyboardInterrupt
         return engine(**arguments)
