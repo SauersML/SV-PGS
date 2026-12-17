@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import gc
 import hashlib
+import threading
 import weakref
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -48,6 +49,7 @@ from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grant
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, timing
 from sv_pgs.progress import log
+from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
 from sv_pgs.scale_mixture_ep import (
@@ -575,6 +577,16 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
         oracle._swept = None
     held[0].sweeps.begin(np.array([oracle.noise[model] for oracle, model, _hyperparameters in rows]))
     return held
+
+
+_ORDER_STATES = ("where it began", "where it ended", "the sweep's", "the common read's")
+
+
+def order_bytes(members: int, samples: int, covariates: int) -> int:
+    """The host's bytes that each further order of a mode search takes, beside its ``working_bytes``, while it is solved beside others: its oracle, the
+    column squares and regressions at the sites it moves to, and its model's state as often as ``_ORDER_STATES`` says."""
+    state = len(_MODEL_STATE_ARRAYS) - 1
+    return state_bytes(samples, members, covariates) + _FLOAT_BYTES * ((1 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
 
 
 def state_bytes(sample_count: int, member_count: int, covariate_count: int) -> int:
@@ -1626,6 +1638,7 @@ def fit_empirical_bayes(
     directions: CohortDirections | None = None,
     mixture_start: MixtureStart | None = None,
     mode_orders: int | None = None,
+    orders_beside: int = 1,
     courses: Sequence[Course] = (),
 ) -> EmpiricalBayesFit:
     """The prior of each model of ``gaussian``, learned from ``prior`` on (see the module docstring). ``seed`` draws the
@@ -1636,7 +1649,8 @@ def fit_empirical_bayes(
     - ``starts``, ``start_noise``, ``start_mean``: continue an earlier fit (``EmpiricalBayesFit.continuation``) from its
       hyperparameters carried to this prior, in place of the nested search.
     - ``directions``: the cohort's (``fitted_directions``), made here where the caller has none to share between fits.
-    - ``mixture_start``, ``mode_orders``: where the mode search starts and how many orders it tries (``_mode_mixture``).
+    - ``mixture_start``, ``mode_orders``, ``orders_beside``: where the mode search starts, how many orders it tries and how many of them at a time
+      (``_mode_mixture``).
 
     Every search ends at the best place it knows (``restore_best``), and what follows starts there. The certificate describes the returned
     state: where that isn't the one the outer loop ended at, the loop's terms are withheld (NaN) and its outer criterion is unmet. A fit from the prior whose outer
@@ -1800,7 +1814,7 @@ def fit_empirical_bayes(
         started = time.perf_counter()
         mixture = _mode_mixture(
             fixed_points, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
-            orders=mode_orders, models=models,
+            orders=mode_orders, models=models, beside=orders_beside,
         )
         timing("mode_search", time.perf_counter() - started, models=len(models))
         return _searched_fit(
@@ -1935,7 +1949,7 @@ class _Mixture:
 def _mode_mixture(
     main: "_FullDataMeanField", gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int,
     working_bytes: int, seed: int, hyperparameters: tuple[MixtureHyperparameters, ...], moments: Sequence[MomentStart] = (),
-    start: MixtureStart | None = None, orders: int | None = None, models: Sequence[int] | None = None,
+    start: MixtureStart | None = None, orders: int | None = None, models: Sequence[int] | None = None, beside: int = 1,
 ) -> _Mixture:
     """The mean-field fit's mixture over coordinate ascent's modes: between near-duplicate
     columns the posterior is multimodal and the product family holds one mode, the column visited first taking the
@@ -1959,6 +1973,9 @@ def _mode_mixture(
     modes, the same for both arms, mapped onto the members: ``stage2_wiring``), whichever solve is refused, the ridge start, then
     ``orders`` orders. Two arms given the same starts and orders search alike. It is never settled, and a note among the refusals
     says so; nothing is counted unresolved for its shorter budget.
+
+    The orders are solved ``beside`` each other, as many at a time, and admitted in their sequence: none starts from another's result, so
+    the mixture is the same for any number, and that many share a read of the genotypes.
 
     Nothing here or after it asks for a curvature. The repeat and settling tests read no store: each component carries its part of the predictor, which its residual gives (``_FullDataMeanField._predictor``)."""
     count = main.model_count
@@ -1984,12 +2001,18 @@ def _mode_mixture(
             float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]),
         )
 
-    def held(oracle: "_FullDataMeanField", model: int) -> None:
-        for values, piece in zip(columns, pieces(oracle, model)):
+    def solved(oracle: "_FullDataMeanField", models: Sequence[int]) -> tuple[dict[int, tuple], I64Array]:
+        """What stays of the oracle once it has solved ``models``: the pieces of those with a fixed point, and each model's unresolved solves."""
+        found = {model: pieces(oracle, model) for model in oracle._solved(list(hyperparameters), models)}
+        oracle._panel_grams.clear()
+        return found, oracle.unresolved
+
+    def held(model: int, component: tuple) -> None:
+        for values, piece in zip(columns, component):
             values[model].append(piece)
 
     for model in range(count):
-        held(main, model)
+        held(model, pieces(main, model))
 
     def weighted(model: int) -> tuple[F64Array, F64Array, F64Array]:
         """The model's average over its components: the mean, its predictor, and the weights."""
@@ -1998,23 +2021,21 @@ def _mode_mixture(
         weights /= weights.sum()
         return weights @ np.array(means[model]), weights @ np.array(predictors[model]), weights
 
-    def moved(oracle: "_FullDataMeanField", model: int, mean: F64Array, predictor: F64Array) -> float:
-        """How far the oracle's fixed point is from a state, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
-        return main._move_square(oracle.mean[:, model] - mean, oracle._predictor(oracle.residual[model], model) - predictor, model) / float(main.noise[model])
+    def moved(component: tuple, model: int, mean: F64Array, predictor: F64Array) -> float:
+        """How far a component is from a state, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
+        return main._move_square(component[0] - mean, component[1] - predictor, model) / float(main.noise[model])
 
-    def admit(oracle: "_FullDataMeanField", models: Sequence[int]) -> None:
-        """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept. The
-        component's panel Grams are released: its order's panels are no other component's."""
-        oracle._panel_grams.clear()
-        for model in models:
+    def admit(found: dict[int, tuple]) -> None:
+        """Each model's component as a new mode, or as a repeat of a held one merged into it (the mixture is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept."""
+        for model, component in found.items():
             for index, (kept, kept_predictor) in enumerate(zip(means[model], predictors[model])):
-                if moved(oracle, model, kept, kept_predictor) <= 4.0 / draw_count:
-                    if float(oracle.elbo[model]) > float(elbos[model][index][0]):
-                        for values, piece in zip(columns, pieces(oracle, model)):
+                if moved(component, model, kept, kept_predictor) <= 4.0 / draw_count:
+                    if float(component[3][0]) > float(elbos[model][index][0]):
+                        for values, piece in zip(columns, component):
                             values[model][index] = piece
                     break
             else:
-                held(oracle, model)
+                held(model, component)
 
     settled = np.zeros(count, dtype=bool)
     unresolved = np.zeros(count, dtype=np.int64)
@@ -2035,16 +2056,16 @@ def _mode_mixture(
                 np.where(index < np.asarray(start.counts), np.asarray(start_noises, dtype=np.float64), main.noise),
                 start_mean=np.asarray(start_means, dtype=np.float64).copy(), sites=list(main.sites),
             )
-            solved = oracle._solved(list(hyperparameters), solving)
-            unresolved += oracle.unresolved
-            for model in solved:
+            found, missed = solved(oracle, solving)
+            unresolved += missed
+            for model, component in found.items():
                 log(
-                    f"mode mixture: model {model}: start component {index}: ELBO {float(oracle.elbo[model]):.6f}, "
-                    f"{float(oracle.elbo[model]) - float(elbos[model][0][0]):+.4f} nats from the main fixed point; it moved "
-                    f"{moved(oracle, model, start_means[:, model], oracle._predictor(oracle._cold_residual[model], model)) * draw_count:.3g} resolutions from its start"
+                    f"mode mixture: model {model}: start component {index}: ELBO {float(component[3][0]):.6f}, "
+                    f"{float(component[3][0]) - float(elbos[model][0][0]):+.4f} nats from the main fixed point; it moved "
+                    f"{moved(component, model, start_means[:, model], oracle._predictor(oracle._cold_residual[model], model)) * draw_count:.3g} resolutions from its start"
                 )
-            admit(oracle, solved)
-            del oracle, solved
+            admit(found)
+            del oracle, found
     average = [weighted(model) for model in range(count)]
     searching = np.flatnonzero(chosen).tolist()
     if moments and searching:
@@ -2060,24 +2081,36 @@ def _mode_mixture(
             ),
             sites=list(main.sites),
         )
-        admit(ridge, ridge._solved(list(hyperparameters), searching))
+        admit(solved(ridge, searching)[0])
         average = [weighted(model) for model in range(count)]
         del ridge
-    for component in range(1, (draw_count if orders is None else orders) + 1):
-        if not searching:
-            break
+    tried = range(1, (draw_count if orders is None else orders) + 1) if searching else range(0)
+    ended: dict[int, tuple[dict[int, tuple], I64Array]] = {}
+    sequence, admitting = iter(tried), threading.Lock()
+    following = next(sequence, None)
+
+    def in_order(order: int, source: Any) -> None:
+        nonlocal following, unresolved
         oracle = type(main)(
-            gaussian, statistics, prior, draw_count, working_bytes, seed, main.noise.copy(), order_seed=component,
+            gaussian.on(source), statistics, prior, draw_count, working_bytes // beside, seed, main.noise.copy(), order_seed=order,
             sites=list(main.sites),
         )
-        solved = oracle._solved(list(hyperparameters), searching)
-        unresolved += oracle.unresolved
-        admit(oracle, solved)
-        for model in solved:
-            updated = weighted(model)
-            last_move[model] = main._move_square(updated[0] - average[model][0], updated[1] - average[model][1], model) / float(main.noise[model])
-            average[model] = updated
-        del oracle, solved
+        outcome = solved(oracle, searching)
+        del oracle
+        with admitting:
+            ended[order] = outcome
+            del outcome
+            while following in ended:
+                found, missed = ended.pop(following)
+                unresolved = unresolved + missed
+                admit(found)
+                for model in found:
+                    updated = weighted(model)
+                    last_move[model] = main._move_square(updated[0] - average[model][0], updated[1] - average[model][1], model) / float(main.noise[model])
+                    average[model] = updated
+                following = next(sequence, None)
+
+    side_by_side(gaussian.source, tried, beside, in_order)
     if seeded:
         for model in np.flatnonzero(chosen):
             note = (
