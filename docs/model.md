@@ -68,7 +68,7 @@ curvature $B$ is not: it includes the response of $(P,h,\sigma^2)$ to $x$. $x_\r
 $$V(\rho)=F(x_\rho)-\tfrac12x_\rho'S_\rho x_\rho+\tfrac12\log|S_\rho|_+-\tfrac12\log|B+S_\rho|+\tfrac12\log|N'(B+S_\rho)N|,$$
 
 $N$ being the directions no penalty reaches (the common density's location and width), which are profiled. $\lambda=\infty$ is an exact edge;
-$\lambda=0$ is not in the model (`scale_mixture_ep`). To this Laplace value V adds, for each eigendirection $b$ of the profiled $B+S_\rho$,
+$\lambda=0$ is not in the model (`prior_evidence`). To this Laplace value V adds, for each eigendirection $b$ of the profiled $B+S_\rho$,
 scaled to $b'(B+S_\rho)b=1$, its line's exact integral over its Laplace term,
 
 $$\log\frac1{\sqrt{2\pi}}\int e^{G(x_\rho+tb)-G(x_\rho)}\,dt,\qquad G(x)=F(x)-\tfrac12(x-x_\rho)'(B-A)(x-x_\rho)-\tfrac12x'S_\rho x,$$
@@ -76,12 +76,33 @@ $$\log\frac1{\sqrt{2\pi}}\int e^{G(x_\rho+tb)-G(x_\rho)}\,dt,\qquad G(x)=F(x)-\t
 with $F$ at fixed $(P_j,h_j)$ and $A$ its curvature there, so that $(P,h,\sigma^2)$ respond to second order. It is zero where $G$ is quadratic.
 Mixed terms between directions are left out.
 
+**A yes/no trait is averaged over priors** (`prior_average`, `full_data_fit`). With few cases $V$ is nearly flat: the learned densities and one
+variance for every effect are often within a nat of each other, while one of them gives a score several times as large as the other's, or none.
+Both are peaks of the evidence for the same prior: one variance is its edge, a log-normal one lattice step wide with every penalty weight at infinity.
+So both are kept, with equal shares beforehand, and each is solved again with every $u_j$ multiplied by a factor $a$. With its solutions $c$
+there, prior $k$ at factor $a$ weighs
+
+$$w_{ka}\propto\Pi_k(a)\sum_c e^{\mathrm{ELBO}_{kac}-\frac12x_k'S_\rho x_k},$$
+
+$\Pi_k(a)$ being the share of the prior on the trait's heritability that lies nearest to what prior $k$ expects at $a$, the mean of $W/(W+\pi^2/3)$ over its draws of
+$W=\sum_j\beta_j^2$. That prior is log-normal in $h^2/(1-h^2)$ with median 0.1 and standard deviation 2 in the log, a choice made on simulated traits.
+Under each prior its solutions have weights of their own at every place of the genome, and a posterior draw takes one prior for all of it.
+A saved model holds every solution with its own prior. Where the priors' scores lie further from their average than the average lies from zero, the
+fit says that the data leave its scores open. Two approximations: the ELBO is a lower bound, which can miss more under one prior than under another, and only two shapes are averaged.
+
 **The learned variance is no estimate of heritability.** The data fix where a class's density of log variance lies and how wide it
 is. Its mean variance hangs on the far upper tail, which they hardly fix. Simulated: 2,000 variants of four classes in pairs at
 correlation 0 or 0.8, a fifth of them with an effect, noise known, four data sets per setting. The summed prior variance came out 1.2
 to 1.9 times the true one when learned on the exact evidence and 1.2 to 2.8 times on the ELBO, in one class up to 3.4 times; the
 summed posterior $E\beta_j^2$ came out 0.97 to 1.04 times. In a real study the factor is not known. So a class's share and its
 enrichment are read from the posterior.
+
+## Related traits
+
+Yes/no traits of the same people learn from each other once each has its fit (`related_traits`). With $b_e$ the finished effects of trait $e$ on the liability scale and $G=X'X$, trait $d$'s become
+$a_{dd}b_d+\sum_ea_{de}b_e$. Its likelihood's score $s_d$ measures $b_e'G\beta_d$ for every $e$: $b_e's_d$ less the chance error that $b_e$ took from people who count for both traits, which
+$b_e's_e$ and the correlation of the residuals give. The weights of $m=\sum_ea_{de}b_e$ are 0 or $N(\mu,\tau^2)$; how many are 0, $\mu$ and $\tau^2$ are learned over all pairs. $b_d$ and $m$ are added by their
+normal equations, with $E\,b_d'G\beta_d=b_d'Gb_d$ and the same for $m$. The covariates follow at the fit's weights $W$, and the draws' variance falls by what the scores' variance gained.
 
 ## Score and its uncertainty
 

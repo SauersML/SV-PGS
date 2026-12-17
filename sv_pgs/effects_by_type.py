@@ -321,6 +321,7 @@ REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "note")
 STATUS = "experimental, no interval"
 """What every row says of itself until intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives neither
 an interval nor a ``verdict``."""
+LOW = "usually too small in simulated traits, and the part of SVs the most (docs/formats.md)"
 TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the row {ALL_SMALL}"
 
 
@@ -365,6 +366,6 @@ def effect_report(
         for (group, quantity), draws in quantities(tally, values, size).items():
             if quantity.startswith(("above_", "genetic_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
                 continue
-            notes = [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the search for the prior did not settle"] * (not settled[place])
+            notes = [LOW] * (quantity == "genetic_variance") + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) +["the search for the prior did not settle"] * (not settled[place])
             lines.append((name, STATUS, group, counts[group], quantity, finding(quantity, draws).estimate, "; ".join(notes)))
     return lines

@@ -67,8 +67,8 @@ the gene's MANE Select transcript; a variant can spare it and break another one.
 
 ## The cohort: `sv-pgs fit`
 
-`sv-pgs memory store cohort.npz` says how much memory the fit of such a file takes, for one trait and for all of them, and fits nothing. `fit` counts
-the same before it begins, and ends at once where the machine is too small.
+`sv-pgs memory store cohort.npz` says how much memory the fit of such a file takes, and fits nothing. It doesn't grow with the number of traits: a finished one
+waits on the disk. `fit` counts the same before it begins, and ends at once where the machine is too small.
 
 An NPZ file for `people` rows and one or more models. A model is one trait on one set of training people, so the folds of
 a trait are several models.
@@ -103,8 +103,13 @@ its store and an NPZ file with `sample_indices`, the people the variance is take
 
 It writes one row per model, type of variant and quantity, with an estimate: the share of the genetic variance, the
 size of the effects beside those of small variants, how few variants hold most of the variance, and how effects change with frequency and
-length. A note says so if the search for the prior did not settle, and a model that found no genetic variance it can measure gets a single row. The table draws no
-conclusions, such as that one type matters more than another, and its numbers don't support any yet.
+length. All of it comes from the effects after the data, none from what the learned prior expects. A note says so if the search for the prior did not settle, and a
+model that found no genetic variance it can measure gets a single row. The table draws no conclusions, such as that one type matters more than another, and its
+numbers don't support any yet.
+
+**The variances usually come out too small.** Over 285 simulated traits whose effects evolved ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the
+variants' own variances added up to 70% of the truth for single letters, 66% for indels and 57% for deletions. So the share of deletions comes out too low as well, by about a sixth in
+these sums. With the true prior given it was 92, 85 and 67%: for small variants most of the gap comes from the learned prior, for deletions most of it doesn't.
 
 ## The people to score: `sv-pgs score`
 

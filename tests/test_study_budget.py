@@ -330,18 +330,44 @@ def test_a_fit_job_s_arms_are_two_that_there_are(tmp_path):
     _refused(environment, "FIT_ARMS", job="store", FIT_ARMS="with_sv", THROUGH="store")
 
 
+def test_jobs_of_different_diseases_run_side_by_side(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "THROUGH": "export"}
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout", "gallstones", "asthma"], "traits": [], "disease_likelihood": "bernoulli"}))
+    for slot, first, arms in (("one", "gout", ""), ("two", "gallstones asthma", "with_sv"), ("three", "asthma", "snv_indel")):
+        submitted = _submit(environment, BUDGET_SLOT=slot, FIT_FIRST=first, FIT_ARMS=arms)
+        assert submitted.returncode == 0, submitted.stderr
+    for changes in ({"FIT_FIRST": "gallstones", "FIT_ARMS": "with_sv"}, {"FIT_FIRST": "gout"}, {"FIT_ARMS": "with_sv"}, {}):
+        _refused(environment, "has not ended", BUDGET_SLOT="more", **changes)
+
+
 def test_the_job_after_the_first_disease_says_what_the_others_would_cost(tmp_path):
     environment = {**_fake_cloud(tmp_path), "THROUGH": "export"}
-    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout", {"name": "gallstones"}], "traits": ["ldl_cholesterol"]}))
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({
+        "diseases": ["gout", {"name": "gallstones"}], "traits": ["ldl_cholesterol"], "disease_likelihood": "bernoulli",
+    }))
     first = _submit(environment, BUDGET_SLOT="first", FIT_FIRST="gout")
-    assert first.returncode == 0 and "so far in this run" not in first.stdout, first.stderr
+    assert first.returncode == 0 and "no hours measured at this size yet with disease_likelihood bernoulli. This job measures them." in first.stdout, first.stderr
     record = tmp_path / "jobs/svpgs-study-first"
     record.write_text(json.dumps({**json.loads(record.read_text()), "status": {"state": "SUCCEEDED", "runDuration": "7200s"}}))
     for arms, others in (("with_sv", 1), ("", 2)):
         said = _submit(environment, BUDGET_SLOT=f"rest-{others}", FIT_ARMS=arms).stdout
-        assert f"gout: 2.0 h and ${2 * HOURLY:.2f} so far in this run" in said
+        assert f"gout: 2.0 h and ${2 * HOURLY:.2f} so far in this run, with disease_likelihood bernoulli." in said
         assert f"2 others take {2.0 * others:.1f} h and ${2 * others * HOURLY:.2f} on such a machine" in said
         _end(tmp_path, f"svpgs-study-rest-{others}", "SUCCEEDED")
+    # What the first disease took with one likelihood is no price for the other.
+    config = stored(tmp_path, "gs://workspace/svpgs/study/run_config.json")
+    config.write_text(json.dumps({**json.loads(config.read_text()), "disease_likelihood": "gaussian_working"}))
+    said = _submit(environment, BUDGET_SLOT="other").stdout
+    assert "no hours measured at this size yet with disease_likelihood gaussian_working. A job with FIT_FIRST" in said and "so far in this run" not in said
+
+
+def test_a_job_needs_a_named_likelihood_unless_its_run_was_begun_without_one(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "THROUGH": "export"}
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout"], "traits": []}))
+    _refused(environment, "has to name disease_likelihood")
+    put(tmp_path, "gs://workspace/svpgs/study/run/samples/_KEY", "a-key")
+    submitted = _submit(environment)
+    assert submitted.returncode == 0 and "It fits diseases with disease_likelihood gaussian_working." in submitted.stdout, submitted.stderr
 
 
 def test_the_study_s_cap_covers_both_jobs_of_a_run(tmp_path):
@@ -644,7 +670,7 @@ def test_an_arm_s_job_sends_its_part_and_then_looks_once_whether_the_run_is_its_
         assert [path.name for path in (ops / "markers").iterdir()] == ["with_sv"]
     assert "SVPGS_GPU_GUARD=sync" in (tmp_path / "edited/run-launcher/run_step.sh").read_text()
     # A job of the first disease ends with it, and leaves the look at the other arm to the job of the rest.
-    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout", {"name": "gallstones"}], "traits": []}))
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout", {"name": "gallstones"}], "traits": [], "disease_likelihood": "bernoulli"}))
     _refused(environment, "FIT_FIRST names asthma, none of the diseases", FIT_ARMS="with_sv", BUDGET_SLOT="first", FIT_FIRST="gout asthma")
     _refused(environment, "FIT_FIRST are a fit job's", job="store", BUDGET_SLOT="first", THROUGH="store", FIT_FIRST="gout")
     script = _submitted(environment, FIT_ARMS="with_sv", BUDGET_SLOT="first", FIT_FIRST="gout gallstones")[1]

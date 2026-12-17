@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS, DosageStore
-from sv_pgs.memory_broker import HOST, memory_scope
+from sv_pgs.memory_broker import HOST, MemoryBroker, memory_scope
 from sv_pgs.store_rows import StoreRowReader, finish, row_chunks
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
@@ -109,16 +109,16 @@ def test_a_charge_does_not_keep_the_cache_of_its_holder(store_and_codes, charged
     store, _codes = store_and_codes
 
     class Holder:
-        def __init__(self) -> None:
+        def __init__(self, ledger: MemoryBroker) -> None:
             self.charged = charged(store)
-            assert broker.admit(HOST, 1, "a cache", self.drop) is not None
+            assert ledger.admit(HOST, 1, "a cache", self.drop) is not None
 
         def drop(self) -> None:
             pass
 
     budget = cpu_budget(1 << 30)
     with memory_scope(budget) as broker:
-        holder = weakref.ref(Holder())
+        holder = weakref.ref(Holder(broker))
     del broker
     gc.collect()
     assert holder() is None

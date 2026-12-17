@@ -848,14 +848,13 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
 # ---- The store
 
 
-def _ensure_open_file_capacity(required_descriptors: int) -> None:
-    """Raise the soft open-file limit to the hard one where it is below ``required_descriptors``: exactly the store's count would
-    leave none for what the process opens later."""
-    soft_limit, hard_limit = resource.getrlimit(resource.RLIMIT_NOFILE)
-    if soft_limit != resource.RLIM_INFINITY and soft_limit < required_descriptors:
-        if hard_limit != resource.RLIM_INFINITY and hard_limit < required_descriptors:
-            raise RuntimeError(f"the store needs {required_descriptors} open files but the hard limit is {hard_limit}.")
-        resource.setrlimit(resource.RLIMIT_NOFILE, (hard_limit, hard_limit))
+def _allow_open_files(required: int) -> None:
+    """Raise the soft open-file limit to the hard one, which has to reach the store's ``required``. It is always raised, because more files are opened
+    later: every finished model of a fit keeps its own open (``saved_values.read``), and a usual soft limit is 1,024."""
+    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    if hard != resource.RLIM_INFINITY and hard < required:
+        raise RuntimeError(f"the store needs {required} open files but the hard limit is {hard}.")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
 
 
 @dataclass(frozen=True, slots=True)
@@ -904,7 +903,7 @@ class DosageStore:
                     raise ValueError(f"{array.directory} does not match the manifest's {record_count} x {sample_count}.")
             self._arrays.append(arrays)
         # One descriptor and one mapping per shard, on top of the descriptors already open.
-        _ensure_open_file_capacity(
+        _allow_open_files(
             2 * sum(array.shard_count for arrays in self._arrays for array in arrays) + len(os.listdir("/proc/self/fd"))
         )
         self.variant_table = _read_variant_table(self.root, manifest, selected)

@@ -31,7 +31,7 @@ from all_of_us.effects import (
 from all_of_us.fit import structural_lengths
 from all_of_us.output_tables import check_exportable
 from all_of_us.pipeline import run_pipeline
-from sv_pgs import stage2_wiring
+from sv_pgs import null_fit
 from sv_pgs.dosage_store import chromosome_number
 from tests.workspace import BUDGET, _Recorder, _bindings, _two_counts_and_three_copy_numbers, before_the_fit, fitting  # noqa: F401 (fixtures)
 
@@ -215,7 +215,7 @@ def test_effect_summaries_give_the_posterior_by_class_and_length_and_hide_what_w
     unit = generator.uniform(0.5, 2.0, count)
     effects = VariantEffects(np.arange(count, dtype=np.int64), mean, np.full(count, 0.01), np.full(count, 0.6), np.full(count, 0.4), unit)
     frequency = generator.uniform(0.01, 0.99, count)
-    lines = effect_summaries("ldl", "with_sv", classes, bins, lengths, effects, 0.3 * np.log(lengths), frequency)
+    lines = effect_summaries("ldl", "with_sv", classes, bins, lengths, effects, frequency)
 
     by_class = {(line[2], line[3]): line for line in lines["effects_by_class.tsv"]}
     # The 8 long deletions are hidden, and the next smallest of the deletions' bins with them; the duplications are
@@ -262,10 +262,10 @@ def test_effect_summaries_give_the_posterior_by_class_and_length_and_hide_what_w
 
 
 def test_a_model_with_no_genetic_column_has_no_line_in_any_table() -> None:
-    fit = stage2_wiring._null_genetic_model(stage2_wiring._covariate_least_squares(np.ones((9, 1)), np.arange(9.0)), 64, "nothing varies")
+    fit = null_fit.null_genetic_model(null_fit.covariate_least_squares(np.ones((9, 1)), np.arange(9.0)), 64, "nothing varies")
     effects = variant_effects(fit.scoring, np.zeros(0), 1 << 20)
     no_names, none = np.zeros(0, dtype=object), np.zeros(0)
-    tables = effect_summaries("ldl", "with_sv", no_names, length_bins(none), none, effects, fit.scoring.posterior_draws.log_scale, none)
+    tables = effect_summaries("ldl", "with_sv", no_names, length_bins(none), none, effects, none)
     assert len(tables) == 5 and not any(tables.values())
 
 
@@ -285,8 +285,7 @@ def test_frequency_dependence_gives_alpha_from_shown_cells_only_and_passes_the_e
     # per-allele effect variance (2p(1 - p))^alpha: alpha -0.4 for SNVs, -0.7 for deletions
     true_alpha = np.where(classes == "snv", -0.4, -0.7)
     second = heterozygosity**true_alpha * np.exp(generator.normal(0.0, 0.05, frequency.shape[0]))
-    scale = heterozygosity**-0.5
-    lines = frequency_dependence("ldl", "with_sv", classes, lengths, frequency, second, scale)
+    lines = frequency_dependence("ldl", "with_sv", classes, lengths, frequency, second)
 
     by_bin = {(line[2], line[3]): dict(zip(output_tables.EFFECT_BY_FREQUENCY.columns, line)) for line in lines["effect_by_frequency.tsv"]}
     # The 12 rare deletions are hidden, and the deletions' next smallest bin with them, so the hidden cells hold 21 or more.
@@ -303,7 +302,7 @@ def test_frequency_dependence_gives_alpha_from_shown_cells_only_and_passes_the_e
     # Bin means of a power law recover its exponent up to the spread within each bin.
     assert float(alpha["snv"]["posterior_alpha"]) == pytest.approx(-0.4, abs=0.05)
     assert float(alpha["deletion"]["posterior_alpha"]) == pytest.approx(-0.7, abs=0.05)
-    assert float(alpha["snv"]["prior_alpha"]) == pytest.approx(-0.5, abs=0.05) and alpha["deletion"]["frequency_bins"] == 3
+    assert alpha["deletion"]["frequency_bins"] == 3
     difference = alpha["deletion"]
     assert float(difference["alpha_minus_snv_ci_high"]) < 0.0 and alpha["snv"]["alpha_minus_snv"] == ""
     assert float(difference["alpha_minus_snv"]) == pytest.approx(float(difference["posterior_alpha"]) - float(alpha["snv"]["posterior_alpha"]), abs=1e-5)
@@ -318,7 +317,7 @@ def test_frequency_dependence_gives_alpha_from_shown_cells_only_and_passes_the_e
     assert float(difference["posterior_alpha"]) == pytest.approx(float(expected), rel=1e-5)
     # No alpha reads a hidden cell: the hidden deletions' effects change nothing.
     hidden = deletion & (np.minimum(frequency, 1.0 - frequency) <= 0.05)
-    changed = frequency_dependence("ldl", "with_sv", classes, lengths, frequency, np.where(hidden, second * 100.0, second), scale)
+    changed = frequency_dependence("ldl", "with_sv", classes, lengths, frequency, np.where(hidden, second * 100.0, second))
     assert changed["frequency_alpha.tsv"] == lines["frequency_alpha.tsv"]
     # A hidden class shows no alpha; every structural record together leaves out the 15 copy numbers, which its count
     # would give back, so it is hidden too.
@@ -335,7 +334,7 @@ def _summaries(names: list[str], lengths: np.ndarray) -> dict[str, list[tuple]]:
     unit = np.ones(count)
     effects = VariantEffects(np.arange(count, dtype=np.int64), np.full(count, 0.01), np.full(count, 0.01), np.full(count, 0.5), np.full(count, 0.5), unit)
     frequency = np.linspace(0.01, 0.5, count)
-    return effect_summaries("ldl", "with_sv", classes, length_bins(lengths), lengths, effects, np.zeros(count), frequency)
+    return effect_summaries("ldl", "with_sv", classes, length_bins(lengths), lengths, effects, frequency)
 
 
 def test_effect_summary_counts_are_one_tree_whose_shown_parts_never_isolate_one_to_twenty_records() -> None:

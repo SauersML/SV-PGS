@@ -911,9 +911,11 @@ def test_every_trait_without_a_table_is_named_at_once(tmp_path: Path, monkeypatc
             raise ValueError("no readings")
         made.append(path.name)
 
+    monkeypatch.setenv("WORKSPACE_CDR", DATASET)
     monkeypatch.setattr("all_of_us.traits.prepare_sample_table", prepare)
     run = SimpleNamespace(
-        config=SimpleNamespace(disease_definitions=(disease_named("asthma"),), traits=("mean_corpuscular_volume", "total_bilirubin")), bindings=SimpleNamespace(bigquery_client=lambda: None)
+        config=SimpleNamespace(run_directory=tmp_path, disease_definitions=(disease_named("asthma"),), traits=("mean_corpuscular_volume", "total_bilirubin")),
+        bindings=SimpleNamespace(bigquery_client=lambda: None), mirror=None,
     )
     with pytest.raises(ValueError, match="2 of the run config's.*asthma: no readings; mean_corpuscular_volume: no readings"):
         phenotypes_step(run, tmp_path)

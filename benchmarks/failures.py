@@ -312,7 +312,8 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
 
 def counted() -> list[dict[str, int]]:
     """How often each plan of the prior's search from now on calls the functions of ``COUNTED``, one record a plan."""
-    from sv_pgs import scale_mixture_ep
+    from benchmarks.engine_modules import ENGINE
+    from sv_pgs import prior_search
 
     plans: list[dict[str, int]] = []
 
@@ -326,14 +327,16 @@ def counted() -> list[dict[str, int]]:
 
     for column, names in COUNTED.items():
         for name in names:
-            setattr(scale_mixture_ep, name, counting(getattr(scale_mixture_ep, name), column))
-    plan = scale_mixture_ep.hyper_step
+            for module in ENGINE:
+                if hasattr(module, name):
+                    setattr(module, name, counting(getattr(module, name), column))
+    plan = prior_search.hyper_step
 
     def planned(*arguments, **options):
         plans.append(dict.fromkeys(COUNTED, 0))
         return plan(*arguments, **options)
 
-    scale_mixture_ep.hyper_step = planned
+    prior_search.hyper_step = planned
     return plans
 
 

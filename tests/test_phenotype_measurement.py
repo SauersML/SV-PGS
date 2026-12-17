@@ -24,10 +24,9 @@ from all_of_us.phenotype_measurement import (
     LevelPosterior,
     Occasions,
     PastMemoryBudget,
-    _Model,
     _density_prior,
     _interpolate,
-    _log_moduli,
+    _Model,
     _noise_tables,
     _separated,
     box_cox,
@@ -37,9 +36,19 @@ from all_of_us.phenotype_measurement import (
     level_posterior,
     person_tolerance,
 )
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, ScaleMixturePrior, class_log_density, halved_lattice, spacing_bound
+from sv_pgs.scale_mixture import (
+    MixtureHyperparameters,
+    ScaleMixturePrior,
+    class_log_density,
+    halved_lattice,
+    spacing_bound,
+)
 from tests.oracles import fit_at_exponent, level_posterior_at
-from tests.phenotype_bounds import rounding_gamma, sampling_bound, variance_component_standard_errors
+from tests.phenotype_bounds import (
+    rounding_gamma,
+    sampling_bound,
+    variance_component_standard_errors,
+)
 
 # Below every node's own share: exp of this is eps^2, so an absent node moves no moment at double precision.
 _ABSENT = -2.0 * np.log(1.0 / np.finfo(np.float64).eps)
@@ -162,28 +171,27 @@ def test_the_tables_give_the_components_sums_of_any_residual(masses, variances):
     terms = np.log(masses) + norm.logpdf(residuals[:, None], scale=np.sqrt(variances))
     log_density = logsumexp(terms, axis=1)
     shares = np.exp(terms - log_density[:, None])
-    halves = 0.5 * np.square(residuals)[:, None] / variances
     np.testing.assert_allclose(looked_up(tables.log_density), log_density, rtol=1e-14, atol=2.0 * tolerance)
     for component in range(masses.size):
         np.testing.assert_allclose(looked_up(tables.probabilities[..., component]), shares[:, component], rtol=0.0, atol=2.0 * tolerance)
     np.testing.assert_allclose(looked_up(tables.precision), shares @ (1.0 / variances), rtol=0.0, atol=3.0 * tolerance / variances[0])
-    score = np.sum(shares * halves, axis=1)
-    # Var(e^2 / (2 s)) sums terms as large as the square of the largest, which bounds its rounding and the shares' error.
-    scale = 1.0 + np.square(np.max(np.where(shares > 1e-12, halves, 0.0), axis=1))
-    assert np.max(np.abs(looked_up(tables.features[..., -2]) - (score - 0.5)) / scale) <= 1e-9
-    assert np.max(np.abs(looked_up(tables.features[..., -1]) - np.sum(shares * np.square(halves - score[:, None]), axis=1)) / scale) <= 1e-9
+    for direction, rotated in zip(tables.directions, np.moveaxis(tables.features, 2, 0), strict=True):
+        np.testing.assert_allclose(looked_up(rotated), shares @ direction, rtol=0.0, atol=3.0 * tolerance)
 
 
 def test_a_speculative_point_with_no_level_variance_or_an_immense_one_is_rejected():
-    """A step can take log tau^2 so low that its exponential is 0, or so high that the tables overflow."""
+    """A step can take log tau^2 so low that its exponential is 0, or so high that it overflows. One a hundred and fifty orders of
+    magnitude too high is a point like any other, and a bad one."""
     person_index, values, _gross_values, design, _gross = _simulated(60, 4.0, 1.0, seed=15)
     model = _Model(_as_recorded(person_index, values, design), 1.0)
     start = model.start()
-    grid = model.expectation(start, False, None).grid
+    expectation = model.expectation(start, False, None)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        for log_ratio in (-1e4, 360.0, 1e4):
-            assert model.trial(dataclasses.replace(start, log_ratio=log_ratio), grid) is None
+        for log_ratio in (-1e4, 1e4):
+            assert model.trial(dataclasses.replace(start, log_ratio=log_ratio), expectation.grid) is None
+        immense = model.trial(dataclasses.replace(start, log_ratio=360.0), expectation.grid)
+    assert model.log_likelihood(immense) < model.log_likelihood(expectation) - 60.0 * 150.0
 
 
 def test_the_lower_end_of_the_weights_range_keeps_its_own_evidence(monkeypatch):
@@ -209,7 +217,7 @@ def test_the_sufficient_statistics_match_a_dense_grid_on_any_number_of_workers()
     posterior = level_posterior(*arguments)
 
     levels = np.linspace(-20.0, 20.0, 4001)  # steps of 0.01, a twenty-ninth of the narrowest component's width
-    counts, missing = np.zeros(prior.grid_size), np.zeros((prior.grid_size, prior.grid_size))
+    counts, missing, scores = np.zeros(prior.grid_size), np.zeros((prior.grid_size, prior.grid_size)), []
     for person in range(50):
         own = slice(first[person], first[person + 1])
         joint = np.exp(log_masses) * norm.pdf(residuals[own][:, None, None] - levels[:, None], scale=np.sqrt(variances))
@@ -222,9 +230,11 @@ def test_the_sufficient_statistics_match_a_dense_grid_on_any_number_of_workers()
         np.testing.assert_allclose(posterior.occasion_shift[own], (shares @ (1.0 / variances)) @ (weights * levels), rtol=1e-8, atol=1e-8)
         sums = shares.sum(axis=0)
         counts += weights @ sums
+        scores.append(np.append(weights @ sums, [own.stop - own.start, weights @ (np.square(levels) / 8.0 - 0.5)]))
         missing += np.diag(weights @ sums) - np.einsum("n,jnk,jnl->kl", weights, shares, shares) + (sums.T * weights) @ sums - np.outer(weights @ sums, weights @ sums)
     np.testing.assert_allclose(posterior.counts, counts, rtol=0.0, atol=1e-7)
     np.testing.assert_allclose(posterior.missing_information, missing, rtol=0.0, atol=1e-6)
+    np.testing.assert_allclose(posterior.score_products, np.transpose(scores) @ scores, rtol=0.0, atol=1e-6)
 
     workers = numba.get_num_threads()
     numba.set_num_threads(1)
@@ -232,32 +242,38 @@ def test_the_sufficient_statistics_match_a_dense_grid_on_any_number_of_workers()
         alone = level_posterior(*arguments)
     finally:
         numba.set_num_threads(workers)
-    for name in ("log_likelihood", "level_mean", "counts", "occasion_precision", "missing_information", "split_information", "level_covariance"):
+    for name in ("log_likelihood", "level_mean", "counts", "occasion_precision", "missing_information", "level_information", "level_covariance", "score_products"):
         np.testing.assert_array_equal(getattr(alone, name), getattr(posterior, name))
 
 
 @pytest.mark.parametrize("residuals", [[0.7], [1.3, 48.0], [3.0, 3.0], [0.4, -1.1, 2.0, 3.0, 3.0, 55.0]])
-def test_the_modulus_bound_covers_the_mass_weighted_modulus(residuals):
-    prior = _lattice(1.0 / 12.0, 5000.0, 12, 2)
-    hyperparameters = _density(prior, {_node(prior, 1.0): 0.9, _node(prior, 1.0 / 12.0): 0.05, _node(prior, 2500.0): 0.05})
-    masses = np.exp(class_log_density(prior, hyperparameters.coefficients)[0])
-    variances = np.exp(prior.log_variance_grid)
-    level_variance, residual_array = 4.0, np.array([residuals])
-    for step, half_width in ((0.05, 0.3), (0.4, 0.05), (1.0, 1.0)):
-        # Nodes over part of the line only, so the two tail bounds carry the rest.
-        tables = _noise_tables(np.log(masses), variances, 100.0, np.array([0.0, half_width]), 1e-12, False)
-        bound = np.empty(3)
-        _log_moduli(residual_array[0], -3.0, step, int(np.ceil(9.0 / step)) + 1, level_variance, 1, tables, np.empty(3), bound)
-        widened = masses * np.exp(0.5 * half_width**2 / variances)
+def test_every_start_of_the_rule_ends_within_the_tolerance(residuals):
+    """The start sets only the cost: a step far too long, one far too short, nodes that close up too early or too late, reaches that miss
+    the mass and a centre away from it."""
+    prior = _lattice(1e-6, 5000.0, 30, 2)
+    hyperparameters = _density(prior, {_node(prior, 1.0): 0.899, _node(prior, 1.0 / 12.0): 0.05, _node(prior, 2500.0): 0.05, _node(prior, 1e-6): 1e-3})
+    arguments = 4.0, class_log_density(prior, hyperparameters.coefficients)[0], np.exp(prior.log_variance_grid)
+    exact = _posterior(np.array([residuals]), *arguments, 1e-10, None, False)
+    for step, centre, reach, near in ((1.0, 0.0, 1.0, 1e-3), (0.02, 0.0, 1.0, 1e-3), (0.3, 0.0, 1.0, 100.0), (0.3, 0.0, 1.0, 1e-6), (0.3, 2.0, 1e-3, 0.1)):
+        grid = LevelGrid(*np.array([[step], [centre], [reach], [reach], [near], [1.0]]))
+        posterior = _posterior(np.array([residuals]), *arguments, 1e-5, grid, False)
+        first_error, second_error, _variance_error = _moment_errors(1.1e-5, exact.level_mean, exact.level_second_moment)
+        assert abs(posterior.log_likelihood[0] - exact.log_likelihood[0]) <= 1.1e-5
+        assert np.all(np.abs(posterior.level_mean - exact.level_mean) <= first_error)
+        assert np.all(np.abs(posterior.level_second_moment - exact.level_second_moment) <= second_error)
 
-        def integrand(level: float, power: int) -> float:
-            occasions = np.prod([widened @ norm.pdf(residual - level, scale=np.sqrt(variances)) for residual in residuals])
-            prior_factor = norm.pdf(level, scale=np.sqrt(level_variance)) * np.exp(0.5 * half_width**2 / level_variance)
-            return (abs(level) + half_width) ** power * prior_factor * occasions
 
-        for power in (0, 1, 2):
-            value, error = _integral(integrand, power, residual_array[0])
-            assert bound[power] >= np.log(value - error)
+@pytest.mark.parametrize("readings", [1, 2, 5])
+def test_a_persons_nodes_grow_with_the_log_of_how_narrow_the_noise_can_be(readings):
+    """Noise as wide as the levels' spread, or a hundred to a hundred million times narrower. Equal steps, as the narrow part needs them,
+    took a hundred million nodes, and a fit whose readings asked for them had none."""
+    residuals = np.random.default_rng(4).normal(0.0, 1.0, (200, readings))
+    nodes = []
+    for narrow in (1e-4, 1e-8, 1e-16):
+        prior = _lattice(narrow, 100.0, 40, readings)
+        log_masses = class_log_density(prior, _density(prior, {0: 0.5, _node(prior, 1.0): 0.5}).coefficients)[0]
+        nodes.append(_posterior(residuals, 1.0, log_masses, np.exp(prior.log_variance_grid), 1e-6, None, True).node_count.mean())
+    assert np.all(np.diff(nodes) < 60.0 * readings) and nodes[-1] < 250.0 * readings
 
 
 def _integral(integrand, power: int, residuals: np.ndarray) -> tuple[float, float]:
@@ -313,11 +329,11 @@ def test_the_likelihood_is_a_density_over_the_transformed_reading():
 
 
 def _held_grid(first) -> LevelGrid:
-    """``first``'s grid with half its admissible steps and twice its reaches: certified, and grown by none of the nearby
-    densities a difference evaluates. Every likelihood on it is one trapezoid rule on the same centred nodes, a finite
-    mixture, for which Louis' identity is exact."""
+    """``first``'s grid with half its steps and twice its reaches: certified, and grown by none of the nearby densities a difference
+    evaluates. Every likelihood on it is one trapezoid rule on the same centred nodes, a finite mixture, for which Louis' identity is
+    exact."""
     grid = first.grid
-    return LevelGrid(0.5 * first.admissible_step, first.level_mean, 2.0 * grid.lower_reach, 2.0 * grid.upper_reach, grid.half_width)
+    return grid._replace(step=0.5 * grid.step, lower_reach=2.0 * grid.lower_reach, upper_reach=2.0 * grid.upper_reach)
 
 
 def _assert_curvature(information: np.ndarray, log_likelihood, base: np.ndarray, rounding: float) -> None:
@@ -371,26 +387,6 @@ def test_louis_information_is_the_curvature_of_the_exact_log_likelihood():
     np.testing.assert_allclose(posterior.level_covariance, (above - below) / (2.0 * step), rtol=0.0, atol=1e-6)
 
 
-def test_the_split_information_is_the_curvature_of_the_exact_log_likelihood():
-    # Louis' 2 x 2 information for (log tau^2, a), a scaling every noise variance by e^a.
-    generator = np.random.default_rng(12)
-    residuals = generator.normal(0.0, 2.0, (40, 1)) + generator.normal(0.0, 1.0, (40, 3))
-    prior = _lattice(0.05, 400.0, 12, 120)
-    hyperparameters = _density(prior, {_node(prior, 1.0): 0.8, _node(prior, 4.0): 0.15, _node(prior, 100.0): 0.05})
-    log_masses = class_log_density(prior, hyperparameters.coefficients)[0]
-    variances = np.exp(prior.log_variance_grid)
-    tolerance, level_variance = _DIFFERENCED_TOLERANCE, 4.0
-    first = _posterior(residuals, level_variance, log_masses, variances, tolerance, None, True)
-    fixed = _held_grid(first)
-    posterior = _posterior(residuals, level_variance, log_masses, variances, tolerance, fixed, True)
-
-    def log_likelihood(shift: np.ndarray) -> float:
-        moved = level_variance * np.exp(shift[0]), log_masses, variances * np.exp(shift[1])
-        return float(_posterior(residuals, *moved, tolerance, fixed, False).log_likelihood.sum())
-
-    _assert_curvature(posterior.split_information, log_likelihood, np.zeros(2), _likelihood_rounding(prior, residuals, posterior))
-
-
 def test_the_model_s_information_is_the_curvature_in_the_share_and_the_density():
     """The level's variance moves with the noise density at a fixed share, so u and the density's coefficients share curvature. Along u and
     two tilts of the log density, a linear and a quadratic one: ``information`` against differences of the exact log-likelihood."""
@@ -411,7 +407,7 @@ def test_the_model_s_information_is_the_curvature_in_the_share_and_the_density()
 
     by_density, curvature, by_level, across = model.information(state, posterior)
     along = mapping @ tilts
-    information = np.block([[posterior.split_information[:1, :1], (across @ along)[None]], [(across @ along)[:, None], along.T @ curvature @ along]])
+    information = np.block([[np.full((1, 1), posterior.level_information), (across @ along)[None]], [(across @ along)[:, None], along.T @ curvature @ along]])
     residuals = model.residuals(state)[:, None]
     _assert_curvature(information, log_likelihood, np.zeros(3), _likelihood_rounding(state.prior, residuals, posterior))
     step = float(np.finfo(np.float64).eps ** 0.25)
@@ -439,7 +435,7 @@ def test_the_average_over_the_share_is_that_of_a_far_finer_sum():
     averaged = phenotype_measurement._averaged(model, state, expectation, evidence)
     log_values, shares, levels = [], [], []
     for move in np.linspace(-1.2, 1.2, 25):
-        at, posterior, _certified = model.converge(dataclasses.replace(state, log_ratio=state.log_ratio + move), state.hyperparameters.log_smoothing, held=True)
+        at, posterior = model.converge(dataclasses.replace(state, log_ratio=state.log_ratio + move), state.hyperparameters.log_smoothing, held=True)
         errors = np.square(model.residuals(at) - posterior.level_mean[person_index]) + (posterior.level_second_moment - np.square(posterior.level_mean))[person_index]
         log_values.append(model.penalized(at, posterior))
         shares.append(at.level_variance / (at.level_variance + np.mean(errors)))
@@ -452,26 +448,22 @@ def test_the_average_over_the_share_is_that_of_a_far_finer_sum():
     np.testing.assert_allclose(averaged.level_mean, weights @ levels, rtol=0.0, atol=0.02)
 
 
-@pytest.mark.parametrize(
-    ("evaluable", "certified", "message"),
-    [(0, True, "the start weight's fit is not evaluable"), (10**9, False, "no penalty weight in the resolvable range")],
-)
-def test_a_fit_without_a_start_or_a_certified_weight_is_refused(monkeypatch, evaluable, certified, message):
-    model, start, _tried = _with_weights(monkeypatch, evaluable, certified)
-    with pytest.raises(FloatingPointError, match=message):
+def test_a_fit_without_a_start_is_refused(monkeypatch):
+    model, start, _tried = _with_weights(monkeypatch, 0)
+    with pytest.raises(FloatingPointError, match="the start weight's fit is not evaluable"):
         model.fit(start)
 
 
 def test_a_weight_that_cannot_be_evaluated_is_never_chosen_nor_tried_again(monkeypatch):
-    model, start, tried = _with_weights(monkeypatch, 1, True)
+    model, start, tried = _with_weights(monkeypatch, 1)
     state, _expectation, evidence = model.fit(start)
-    assert state.hyperparameters.log_smoothing[0] == tried[0] == 0.0 and np.isfinite(evidence)
+    assert state.hyperparameters.log_smoothing[0] == tried[0] == np.inf and np.isfinite(evidence)
     assert len(tried) > 2 and len(set(tried)) == len(tried)
 
 
-def _with_weights(monkeypatch, evaluable: int, certified: bool) -> tuple[_Model, phenotype_measurement._State, list[float]]:
-    """A model of which only the first ``evaluable`` penalty weights tried fit its size, none of them certified unless ``certified``; its
-    start, and the weights tried."""
+def _with_weights(monkeypatch, evaluable: int) -> tuple[_Model, phenotype_measurement._State, list[float]]:
+    """A model of which only the first ``evaluable`` penalty weights tried fit its size; its start, and the
+    weights tried."""
     person_index, values, _gross_values, design, _gross = _simulated(60, 4.0, 1.0, seed=15)
     model, converge, tried = _Model(_as_recorded(person_index, values, design), 1.0), _Model.converge, []
 
@@ -479,9 +471,7 @@ def _with_weights(monkeypatch, evaluable: int, certified: bool) -> tuple[_Model,
         tried.append(float(log_smoothing[0]))
         if len(tried) > evaluable:
             raise PastMemoryBudget("too large")
-        if certified:
-            return converge(model, state, log_smoothing, held)
-        return model._with_density(state, state.hyperparameters.coefficients, log_smoothing), model.expectation(state, True, None), False
+        return converge(model, state, log_smoothing, held)
 
     monkeypatch.setattr(_Model, "converge", limited)
     return model, model.start(), tried
@@ -565,19 +555,6 @@ def test_the_profile_fit_stays_within_its_limits():
     assert result.returncode == 0, result.stderr[-4000:]
 
 
-def test_a_certified_rule_past_its_limit_raises_before_allocating(monkeypatch):
-    # One reading, a narrow noise component and one 10^14 times wider, and a wide prior: the integrand is a sharp
-    # peak on a plateau as wide as the wide component, and a uniform certified rule needs the peak's step across
-    # all of it (the case that once asked for a 28 x 93.6M node grid). It must raise before building the grid.
-    prior = _lattice(1e-4, 1e10, 20, 1)
-    hyperparameters = _density(prior, {0: 0.5, prior.grid_size - 1: 0.5})
-    log_masses = class_log_density(prior, hyperparameters.coefficients)[0]
-    variances = np.exp(prior.log_variance_grid)
-    monkeypatch.setattr(phenotype_measurement, "NODE_BYTES", 1 << 24)
-    with pytest.raises(PastMemoryBudget):
-        _posterior(np.array([[0.0]]), 1e10, log_masses, variances, 1e-6, None, False)
-
-
 @pytest.mark.parametrize("vanishing", [1e-12, -1e-12])
 def test_the_evidence_takes_no_sign_from_a_null_direction_without_curvature(vanishing):
     """The null space is profiled out, so a curvature there that is rounding of either sign leaves the evidence at the
@@ -593,14 +570,14 @@ def test_the_evidence_takes_no_sign_from_a_null_direction_without_curvature(vani
     np.testing.assert_allclose(evidence, expected, rtol=1e-9)
 
 
-def test_a_trait_without_a_certified_fit_is_refused_by_name_of_what_failed(monkeypatch):
+def test_a_trait_that_cannot_be_evaluated_is_refused_by_name_of_what_failed(monkeypatch):
     person_index, values, _gross, design, _mask = _simulated(60, 4.0, 1.0, 15)
 
     def fit(model, start):
-        raise FloatingPointError("no certified maximum")
+        raise FloatingPointError("not evaluable")
 
     monkeypatch.setattr(_Model, "fit", fit)
-    with pytest.raises(ValueError, match="no Box-Cox exponent reaches a certified maximum"):
+    with pytest.raises(ValueError, match="can be evaluated at no Box-Cox exponent"):
         fit_occasion_model(_as_recorded(person_index, values, design))
 
 
@@ -630,29 +607,16 @@ def test_the_few_people_who_start_the_search_only_set_its_cost(monkeypatch):
     """They hold everyone's recording resolution and design, and the fit is the same to its tolerance from another start."""
     person_index, values, _gross, design, _mask = _simulated(400, 4.0, 1.0, 21)
     occasions = _as_recorded(person_index, values, design)
-    few = phenotype_measurement._few(occasions)
+    few = phenotype_measurement._some(occasions, 20)
     assert few.person_count < 40 and few.resolution == occasions.resolution
     # Of a hundred people two, whom the even spacing passes by, have readings a quarter apart, and one a column of the design alone.
     recorded, rare = np.arange(1.0, 101.0), np.zeros(100)
     recorded[57], rare[33] = 42.25, 1.0
-    unusual = phenotype_measurement._few(_as_recorded(np.arange(100), recorded, np.column_stack([np.ones(100), np.arange(100.0) - 49.5, rare])))
+    unusual = phenotype_measurement._some(_as_recorded(np.arange(100), recorded, np.column_stack([np.ones(100), np.arange(100.0) - 49.5, rare])), 10)
     assert unusual.person_count < 20 and unusual.resolution == 0.25 and np.linalg.matrix_rank(unusual.design) == 3
     fitted = fit_occasion_model(occasions)
-    monkeypatch.setattr(phenotype_measurement, "_few", lambda occasions: occasions)
+    monkeypatch.setattr(phenotype_measurement, "_some", lambda occasions, _count: occasions)
     assert abs(fit_occasion_model(occasions).log_evidence - fitted.log_evidence) < EVIDENCE_TOLERANCE
-
-
-def test_a_trial_step_far_past_the_present_nodes_is_refused_before_it_is_summed():
-    """The limit is each person's own, and an E-step that is no trial has none. The lattice's smallest variance sets the step of every rule,
-    so a reading with little noise needs few nodes, and one with much noise the same step over a far wider range."""
-    residuals = np.random.default_rng(22).normal(0.0, 2.0, (30, 1))
-    prior = _lattice(1e-6, 400.0, 24, 30)
-    variances = np.exp(prior.log_variance_grid)
-    little, much = (class_log_density(prior, _density(prior, {_node(prior, variance): 1.0}).coefficients)[0] for variance in (1e-5, 1.0))
-    grid = _posterior(residuals, 4.0, little, variances, 1e-6, None, False).grid
-    with pytest.raises(PastMemoryBudget):
-        _posterior(residuals, 4.0, much, variances, 1e-6, grid, False, float(phenotype_measurement.TRIAL_NODES))
-    assert np.all(np.isfinite(_posterior(residuals, 4.0, much, variances, 1e-6, grid, False).log_likelihood))
 
 
 def _simulated(persons: int, level_variance: float, noise: float, seed: int, gross_share: float = 0.0):
@@ -683,12 +647,20 @@ def test_the_start_scales_the_deviations_of_the_repeated_occasions_only():
 
 @pytest.mark.parametrize("scale", [1e2, 1e4, 1e7])
 def test_the_bracketed_search_ends_within_its_tolerance_of_the_maximum(scale):
-    # A curve that is no parabola, as sharp as a trait's evidence with that many occasions, and uncertified past 4.
+    # A curve that is no parabola, as sharp as a trait's evidence with that many occasions, and without a value past 4.
     def curve(point: float) -> float:
         return -scale * (np.cosh(point - 0.37) - 1.0) * np.exp(0.3 * np.tanh(point)) if point < 4.0 else -np.inf
 
     for start in (-3.0, 1.0, 3.5):
         assert -EVIDENCE_TOLERANCE < curve(bracketed_maximum(curve, start, -np.inf, np.inf)) <= 0.0
+    # Where a curve jumps by more than the tolerance however near, the search ends at once and not at the rounding limit.
+    tried = []
+
+    def jumping(point: float) -> float:
+        tried.append(point)
+        return curve(point) - 2.0 * (point > 0.36)
+
+    assert jumping(bracketed_maximum(jumping, 1.0, -np.inf, np.inf)) > -2.0 - EVIDENCE_TOLERANCE and len(tried) < 40
     # Rising to an end of the range, the search returns that end.
     assert bracketed_maximum(curve, -2.0, -3.0, -1.0) == -1.0 and bracketed_maximum(curve, 1.0, 0.5, 2.0) == 0.5
 
@@ -714,10 +686,10 @@ def test_a_density_the_penalty_leaves_free_pays_no_penalty_at_a_large_weight(mon
     # What is left beside the likelihood is the prior of the level's share, at one half here.
     assert start.log_ratio == 0.0
     assert model.penalized(weighted, expectation) == pytest.approx(model.log_likelihood(expectation) + np.log(0.25), abs=EVIDENCE_TOLERANCE)
-    state, expectation, certified = model.converge(start, np.array([upper]))
+    state, expectation = model.converge(start, np.array([upper]))
     # At this end of the range the evidence is at its limit, the likelihood with that prior.
     limit = model.log_likelihood(expectation) + phenotype_measurement._log_share_prior(state.log_ratio)
-    assert certified and model.evidence(state, expectation) == pytest.approx(limit, abs=EVIDENCE_TOLERANCE)
+    assert model.evidence(state, expectation) == pytest.approx(limit, abs=EVIDENCE_TOLERANCE)
 
 
 def test_the_fit_recovers_gaussian_data_within_sampling_error():
@@ -784,7 +756,7 @@ def test_equal_rounded_readings_do_not_choose_the_transform():
         log_masses = class_log_density(prior, start.hyperparameters.coefficients)[0]
         spiked = np.logaddexp(np.log(0.9) + log_masses, np.log(0.1) + bump - logsumexp(bump))
         coefficients = np.linalg.lstsq(prior.coefficient_map[: prior.grid_size], spiked - spiked.mean(), rcond=None)[0]
-        state, expectation, _certified = model.converge(model._with_density(start, coefficients, np.zeros(1)), np.zeros(1))
+        state, expectation = model.converge(model._with_density(start, coefficients, np.zeros(1)), np.zeros(1))
         evidence[exponent] = model.evidence(state, expectation)
     assert evidence[1.0] > evidence[0.0] + EVIDENCE_TOLERANCE
 

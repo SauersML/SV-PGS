@@ -88,7 +88,7 @@ class LinkedEffects(NamedTuple):
     negative: int = 0
 
 
-def cohort_links(source: Any, covariates: F64Array, pieces: Pieces, record: I64Array, squares: F64Array, free: int, directions: CohortDirections) -> CohortLinks:
+def cohort_links(source: Any, pieces: Pieces, record: I64Array, squares: F64Array, free: int, directions: CohortDirections) -> CohortLinks:
     """The links of members on the ``record`` each, whose |x_j|^2 over all people are ``squares``, by record. The tables are those of the sweeps over ``pieces``."""
     starts, block = [start for start, _stop in source.block_bounds], np.repeat(np.arange(len(pieces.of_block)), pieces.of_block)
     lengths = np.sqrt(squares)
@@ -106,7 +106,7 @@ def cohort_links(source: Any, covariates: F64Array, pieces: Pieces, record: I64A
         chromosomes.append((
             tuple((window, places[own]) for window, own in enumerate(block.tolist()) if own in places), np.linalg.inv(joint), float(np.linalg.slogdet(joint)[1]),
         ))
-    return CohortLinks(pieces.members, pieces.bounds, held_tables(source, pieces, record, covariates), tuple(loadings), tuple(chromosomes), free)
+    return CohortLinks(pieces.members, pieces.bounds, held_tables(source, pieces, record), tuple(loadings), tuple(chromosomes), free)
 
 
 def linked_effects(links: CohortLinks, shares: F64Array, weights: F64Array | None, tolerance: float) -> LinkedEffects:

@@ -1,0 +1,6 @@
+score	rule	right	wrong	not_decided	squared_error	more_than_simple	se
+best	calculated	49	47	8	0.01807		
+best	neighbour	42	54	8	0.0377	-0.01098	0.001681
+best	simple	37	59	8	0.04823		
+package	neighbour	46	24	34	0.04346	-0.00595	0.002087
+package	simple	49	21	34	0.04899		

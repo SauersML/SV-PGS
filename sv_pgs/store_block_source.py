@@ -32,11 +32,10 @@ def reduced_block_layout(
     """Per LD block of one Stage 0 pass: its store rows, its reduced columns, and their means and
     scales. Each reduced column is its tie group's representative, whose store row, mean and scale
     Stage 0 recorded."""
-    kept = np.asarray(statistics.tie_map.kept_indices, dtype=np.int64)
     block_rows, block_indices, means, scales = [], [], [], []
     for block in statistics.blocks():
         reduced = np.arange(block.start, block.stop, dtype=np.int64)
-        representatives = kept[reduced]
+        representatives = statistics.ties.kept[reduced]
         block_rows.append(statistics.active_rows[representatives])
         block_indices.append(reduced)
         means.append(statistics.means[representatives])
@@ -46,8 +45,7 @@ def reduced_block_layout(
 
 class StoreGenotypeBlockSource:
     """The LD blocks of a fit's ``codes`` as Stage 2 tiles. ``block_rows[b]`` holds block b's store rows, ascending, and
-    ``block_variant_indices[b]`` its columns in the model's order; ``means`` and ``scales`` are per block row, concatenated, taken over
-    the people of ``codes``: a device compares them with its codes' sums (``_uploaded``)."""
+    ``block_variant_indices[b]`` its columns in the model's order; ``means`` and ``scales`` are per block row, concatenated."""
 
     def __init__(
         self,
@@ -127,14 +125,14 @@ class StoreGenotypeBlockSource:
         return self._block_variant_indices
 
     def _check(self, block_index: int, tile: CodeBlockTile) -> None:
-        """Codes that have just come to the device: each variant's add up to Stage 0's mean of them times the samples, an integer. An
-        exchange of two samples within a variant leaves the sum as it is."""
+        """Codes that have just come to the device: each variant's add up to the sum that the host's do. An exchange of two samples within
+        a variant leaves the sum as it is."""
         sums = tile.aligned_codes[: tile.variant_count, : self._samples].sum(axis=1, dtype=np.int64)
-        wrong = self._cupy.flatnonzero(sums != self._cupy.rint(tile.means * self._samples))
+        wrong = self._cupy.flatnonzero(sums != self._cupy.asarray(self._codes.sums[self._positions[block_index]]))
         if wrong.size:
             raise RuntimeError(
                 f"block {block_index}: on {self._pool} the codes of {wrong.size} of its {tile.variant_count} variants do not add up to "
-                f"Stage 0's sums, the first of store row {int(self._block_rows[block_index][int(wrong[0])])}. The copy to the device, its "
+                f"the host's sums, the first of store row {int(self._block_rows[block_index][int(wrong[0])])}. The copy to the device, its "
                 "memory, or the codes it was given are at fault"
             )
 

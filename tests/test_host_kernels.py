@@ -11,7 +11,9 @@ import pytest
 
 from sv_pgs import host_kernels
 from sv_pgs.host_kernels import row_kernel
-from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_sums
+from sv_pgs.line_integrals import _moving_line_rows
+from sv_pgs.scale_mixture import _LOST_BELOW
+from sv_pgs.tilted_laws import _objective_sums
 from sv_pgs.shared_codes import SharedCodes
 from sv_pgs.shared_rows import SharedRows
 
@@ -304,12 +306,11 @@ def test_a_stored_matrix_multiplies_in_double_precision(monkeypatch, side, trans
     matrix = rng.standard_normal((rows, across)).astype(np.float32)
     wide = (matrix.T if transposed else matrix).astype(np.longdouble)
     values = rng.standard_normal((wide.shape[1], columns))
-    product, size = host_kernels.promoted_product(matrix, values, transposed, absolute=True)
-    np.testing.assert_array_equal(host_kernels.promoted_product(matrix, values, transposed), product)
+    product = host_kernels.promoted_product(matrix, values, transposed)
     # n eps |A| |B|: what any order of summing n rounded products stays within
     bound = wide.shape[1] * np.finfo(float).eps * (np.abs(wide) @ np.abs(values))
-    assert product.shape == size.shape == bound.shape
-    assert np.all(np.abs(product - wide @ values) <= bound) and np.all(np.abs(size - np.abs(wide) @ np.abs(values)) <= bound)
+    assert product.shape == bound.shape
+    assert np.all(np.abs(product - wide @ values) <= bound)
 
 
 def test_no_dense_product_goes_by_the_number_of_threads():

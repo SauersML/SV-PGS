@@ -18,7 +18,7 @@ from scipy import linalg
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.host_kernels import launch
-from sv_pgs.piece_sweeps import _KL, _MEAN, _SIZE, _UNIT, _VARIANCE, Part, PieceSweeps, _add_row, _law, _nodes
+from sv_pgs.piece_sweeps import _BY_MODEL, _KL, _MEAN, _SIZE, _UNIT, _VARIANCE, Part, PieceSweeps, _add_row, _law, _nodes
 
 SWAP_LINK = 0.3
 
@@ -56,7 +56,7 @@ def _draw(products, record, signs, table, partners, bounds, classes, squares, lo
                 own, held = squares[j], effect[k, j]
                 omega = own / noise
                 h = (signs[j] * products[record[j], k] - root[j] * np.float64(moved[j]) + own * held) / noise
-                _top, mean, variance, _third, _fourth = _law(h, omega, scratch[j])
+                _top, mean, variance = _law(h, omega, scratch[j])
                 sums[k, 0, j] += mean
                 sums[k, 1, j] += h
                 sums[k, 2, j] += variance
@@ -102,10 +102,12 @@ class Chains(PieceSweeps):
     """Chains of one model from its fixed point, all on ``part``'s prior."""
 
     def __init__(self, source: Any, oracle: Any, part: Part, chains: int, inner: int, seed: int) -> None:
-        many = {own.name: np.repeat(getattr(part, own.name), chains, axis=0) for own in fields(Part) if own.name != "pieces"}
-        many["held"][:, [_KL, _SIZE, _VARIANCE]] = 0.0
-        super().__init__(source, oracle.ties.group, oracle.sign, oracle.class_index, oracle.gaussian.covariates, [Part(pieces=part.pieces * chains, **many)])
-        self.effect = np.ascontiguousarray(self._models.held[:, _MEAN])
+        many = {own.name: getattr(part, own.name) * chains if own.name in _BY_MODEL else np.repeat(getattr(part, own.name), chains, axis=0) for own in fields(Part)}
+        many["held"] = tuple(held.copy() for held in many["held"])
+        for held in many["held"]:
+            held[[_KL, _SIZE, _VARIANCE]] = 0.0
+        super().__init__(source, oracle.ties.group, oracle.sign, oracle.gaussian.adjusted.values, [Part(**many)])
+        self.effect = np.stack([held[_MEAN] for held in self._models.held])
         self.node = np.zeros(self.effect.shape, dtype=np.int64)
         self.sums, self._inner, self._keys, self._partners = np.zeros((chains, 3, self.effect.shape[1])), inner, np.random.default_rng([seed, 3]), {}
         self.sweeps = 0
@@ -124,8 +126,8 @@ class Chains(PieceSweeps):
         effect, node, sums = (np.ascontiguousarray(values[..., here]) for values in (self.effect, self.node, self.sums))
         steps = np.empty(effect.shape)
         launch(
-            _draw, products, genotypes.record, self._signs[here], genotypes.table, *self._links(number, genotypes.table), self._classes[here], state.squares[0, here],
-            state.log_scale[0, here], state.log_density[0], state.grid[0], float(self._noise[0]), self._inner, self._keys.integers(2**31, size=models.size), effect, node, steps, sums,
+            _draw, products, genotypes.record, self._signs[here], genotypes.table, *self._links(number, genotypes.table), state.classes[0][here], state.squares[0][here],
+            state.log_scale[0][here], state.log_density[0], state.grid[0], float(self._noise[0]), self._inner, self._keys.integers(2**31, size=models.size), effect, node, steps, sums,
         )
         self.effect[..., here], self.node[..., here], self.sums[..., here] = effect, node, sums
         self._move_by(genotypes, here, models, steps)
@@ -139,10 +141,11 @@ class Corrected(PieceSweeps):
     found: np.ndarray
 
     def _sweep_piece(self, number: int, here: slice, genotypes: Any) -> None:
-        noise, signs, squares, mean = float(self._noise[0]), self._signs[here], self._models.squares[0, here], self._models.held[0, _MEAN, here]
+        state, noise, signs = self._models, float(self._noise[0]), self._signs[here]
+        squares, mean = state.squares[0][here], state.held[0][_MEAN, here]
         omega, root = squares / noise, signs * np.sqrt(squares)
         gap = signs * genotypes.codes.back(self._carried, self._sums)[genotypes.record, 0] / noise - self.shift[here] + omega * mean
-        widest = np.exp(-self._models.log_scale[0, here] - self._models.grid[0][self._classes[here]].max(axis=1))
+        widest = np.exp(-state.log_scale[0][here] - state.grid[0][state.classes[0][here]].max(axis=1))
         matrix = genotypes.table * (_UNIT / noise) * root[:, None] * root[None, :]
         matrix[np.diag_indices(mean.size)] = omega + np.maximum(1.0 / self.spread[here] - omega, widest)
         self.found[here] = mean + linalg.solve(matrix, gap, assume_a="pos", overwrite_a=True, check_finite=False)
@@ -172,10 +175,10 @@ def sampled(main: Any, hyperparameters: Any, chains: int, inner: int, burn: int,
     mean, shift, spread = moving.sums.mean(axis=0) / (kept * inner)
     members = np.empty(mean.size)
     members[main.pieces.members] = mean
-    held = part.held.copy()
-    held[0, _MEAN], held[0, [_KL, _SIZE, _VARIANCE]] = mean, 0.0
+    held = part.held[0].copy()
+    held[_MEAN], held[[_KL, _SIZE, _VARIANCE]] = mean, 0.0
     residual = main.projected_targets[0] - main._image(members[:, None], 0)[:, 0]
-    last = Corrected(source, main.ties.group, main.sign, main.class_index, main.gaussian.covariates, [replace(part, held=held, residuals=residual[None, :])])
+    last = Corrected(source, main.ties.group, main.sign, main.gaussian.adjusted.values, [replace(part, held=(held,), residuals=residual[None, :])])
     last.shift, last.spread, last.found = shift, spread, np.empty(mean.size)
     source.together(_one_read, (last, noise))
     corrected = np.empty(mean.size)

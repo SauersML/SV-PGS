@@ -33,7 +33,7 @@ from all_of_us import phenotypes
 from benchmarks import bcf, made_up_records
 from benchmarks.compare_commits import family, resident_gb
 from benchmarks.fetch import download, fetch
-from benchmarks.panel_cohort import Chromosome, agreement, chosen_records, genotypes
+from benchmarks.panel_cohort import Chromosome, agreement, chosen_records, dosages, genotypes
 from benchmarks.panel_people import CLASSES, SVS
 from benchmarks.prior_study.cohort import GROUPS, SUPERPOPS, draw_people
 
@@ -125,7 +125,7 @@ def write_batches(root: Path, chromosome: Chromosome, name: str, names: list[str
     for start in range(0, rows.size, WRITTEN_AT_ONCE):
         some = slice(start, start + WRITTEN_AT_ONCE)
         codes = chromosome_codes(chromosome, rows[some])
-        _starts, _lows, _highs, donors, found = chromosome.paths
+        *_paths, found = chromosome.paths
         truth = true_genotypes(chromosome, rows[some], min(4_096, found.size // 2))
         r2 = np.clip(agreement(codes, truth) * rng.uniform(0.95, 1.0, truth.shape[0]), 0.05, 1.0)
         sites = [
@@ -154,8 +154,6 @@ def write_batches(root: Path, chromosome: Chromosome, name: str, names: list[str
 
 def chromosome_codes(chromosome: Chromosome, rows: np.ndarray) -> np.ndarray:
     """The people's dosage codes at ``rows``."""
-    from benchmarks.panel_cohort import dosages
-
     starts, lows, highs, donors, found = chromosome.paths
     codes = np.empty((rows.size, found.size // 2), dtype=np.uint8)
     dosages(chromosome.place[rows], np.ascontiguousarray(chromosome.seen[rows].T), starts, lows, highs, donors, found, codes)

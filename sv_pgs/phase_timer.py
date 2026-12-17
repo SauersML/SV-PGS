@@ -58,8 +58,26 @@ def part(name: str) -> Iterator[None]:
         _PARTS.within = outside + seconds
 
 
+@contextmanager
+def parts_apart() -> Iterator[dict[str, float]]:
+    """The parts within, for the round of another process that waits for this one (``take_in``), and none of this thread's own round."""
+    seconds, within = _PARTS.seconds, _PARTS.within
+    _PARTS.seconds = own = dict[str, float]()
+    try:
+        yield own
+    finally:
+        _PARTS.seconds, _PARTS.within = seconds, within
+
+
+def take_in(parts: dict[str, float]) -> None:
+    """Counts what another process spent in ``parts`` while this thread waited for it as this thread's."""
+    for name, seconds in parts.items():
+        _PARTS.seconds[name] = _PARTS.seconds.get(name, 0.0) + seconds
+    _PARTS.within += sum(parts.values())
+
+
 class TimedOracle:
-    """The empirical Bayes oracle that ``scale_mixture_ep.fit_hyperparameters`` calls once per round, timed: a round lasts from one
+    """The empirical Bayes oracle that ``prior_search.fit_hyperparameters`` calls once per round, timed: a round lasts from one
     call's start to the next, its ``solve`` is the call itself, and ``other`` is the rest, its curvature and steps. Both are divided once more
     into every ``part`` that ran and what is ``unnamed``. A round's line is written at the next call; ``close`` writes the last one's and the whole
     loop's. The answers pass through unchanged."""

@@ -15,14 +15,9 @@ import pytest
 from scipy.optimize import minimize, minimize_scalar
 from scipy.special import betainc, expit, logsumexp
 
-from sv_pgs.scale_mixture_ep import (
-    Cavity,
-    class_log_density,
-    derived_lattice,
-    hyper_step,
-    initial_hyperparameters,
-    scale_mixture_prior,
-)
+from sv_pgs.prior_search import hyper_step
+from sv_pgs.scale_mixture import class_log_density, derived_lattice, initial_hyperparameters, scale_mixture_prior
+from sv_pgs.tilted_laws import Cavity
 from tests.oracles import INDEPENDENT_EFFECTS
 
 _WORKING_BYTES = 1 << 26

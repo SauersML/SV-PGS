@@ -1,5 +1,5 @@
 """The engine's loops over the mixing lattice as CUDA kernels: one thread holds one effect and walks its nodes, where the host
-(``scale_mixture_ep``) takes chunks of rows x nodes.
+(``tilted_laws``, ``prior_curvature``) takes chunks of rows x nodes.
 
 With v = u_j e^t_k, q = v P_j and r = 1 / (1 + q), effect j of class c has at node k the log weight
 
@@ -42,7 +42,7 @@ __device__ __forceinline__ void node_terms(
     }
     *signal = shift_square * *conditional;
     // log sqrt(r) = -1/2 log(1 + q); where q overflowed at a finite log v it is -1/2 (log v + log P), the host's
-    // limit (scale_mixture_ep._kernel_terms): a finite weight, never zero.
+    // limit (tilted_laws._kernel_terms): a finite weight, never zero.
     *log_root = (isinf(variance) && precision > 0.0) ? -0.5 * (log_scale_value + node + log(precision)) : -0.5 * log1p(ratio);
 }
 
@@ -166,7 +166,7 @@ extern "C" __global__ void objective_rows(
 """
 
 _SOURCE += r"""
-// One effect's tilted-moment derivatives (scale_mixture_ep._variant_derivatives), in three passes over its nodes: the
+// One effect's tilted-moment derivatives (prior_curvature._derivative_pieces), in three passes over its nodes: the
 // running log-sum-exp; the weighted means; the centred moments and the per-node outputs. Given node k the tilted law is
 // N(mu, c) with mu = h c, raw = c + mu^2, ell = -raw / 2 and f = d log Z_k / d log u. ``fields`` per row: m, s2, s2 - m^2,
 // v_h, m_P, s2_P - 2 m m_P, m_logu, s2_logu; ``by_mean`` and ``by_second`` (rows x K): w (mu - m) and w (raw - s2).
@@ -260,7 +260,7 @@ def variant_derivatives(
     *, node_variance: Any | None = None,
 ) -> tuple[Any, Any, Any, Any]:
     """(fields (rows x 8), w (mu - m) and w (raw - s2) (rows x K), improper flag) on the device for rows of one class
-    (``log_density`` its K log pi), as ``scale_mixture_ep._variant_derivatives`` defines them; the caller sizes the
+    (``log_density`` its K log pi), as ``prior_curvature._derivative_pieces`` defines them; the caller sizes the
     rows from its device budget (``derivative_row_bytes``). ``node_variance`` is exp(grid), shared by all chunks of
     a pass when supplied; the same device exponential is used when the kernel is called on its own."""
     rows = int(log_scale_rows.shape[0])
@@ -349,7 +349,7 @@ def tilted_moments(
     check: bool = True,
 ) -> tuple[Any, Any, Any, Any]:
     """log Z_j, the tilted mean and the tilted variance of every effect (device float64) and the improper flag, as
-    ``scale_mixture_ep.tilted_moments`` computes them. ``log_density`` is the (C x K) normalized log pi; inputs may
+    ``tilted_laws.tilted_moments`` computes them. ``log_density`` is the (C x K) normalized log pi; inputs may
     live on the host or the device, and rows go in chunks whose device copies fit ``working_bytes``. With ``check``
     the improper flag is read here (a sync) and raises; without it the caller reads it with its own values."""
     if working_bytes <= 0:
@@ -411,7 +411,7 @@ def objective_statistics(
     scale_design: np.ndarray,
 ) -> tuple[float, np.ndarray, np.ndarray, float]:
     """sum_j log Z_j, its gradient and Hessian in z = (eta_1, ..., eta_C, theta), and sum_j |log Z_j| (host float64),
-    as ``scale_mixture_ep._data_objective`` defines them, over pieces of rows (``memory_broker.DEVICE_PIECE_BYTES``)."""
+    as ``tilted_laws._data_objective`` defines them, over pieces of rows (``memory_broker.DEVICE_PIECE_BYTES``)."""
     class_count, node_count = log_density.shape
     scale_size = int(scale_design.shape[1])
     scale_span = slice(class_count * node_count, class_count * node_count + scale_size)

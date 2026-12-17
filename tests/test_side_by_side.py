@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -10,10 +11,12 @@ import pytest
 
 from sv_pgs import dual_solve, full_data_fit
 from sv_pgs.device_sweep import MOMENTS
+from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import BlockWork
-from sv_pgs.full_data_fit import _products, _times, _transposed_products, _transposed_times
+from sv_pgs.full_data_fit import _back_and_there, _products, _times, _transposed_products, _transposed_times, _weighed_columns
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.side_by_side import side_by_side
+from sv_pgs.tie_members import TieGroups
 from tests.budgets import cpu_budget
 from tests.oracles import DenseDualSource
 from tests.test_dual_solve import _coded_problem, _CodeTileSource
@@ -145,6 +148,91 @@ def test_as_many_have_their_turn_at_once_as_the_memory_has_room_for() -> None:
     assert max(most) == 3 and sorted(refused) == list(range(6))
 
 
+def test_who_is_refused_the_turn_it_stood_in_line_for_stands_there_no_longer() -> None:
+    """The second fit waits while the first has its turn, and once it is alone there is still no such room. Its next request is one that the others wait for."""
+    began, stood, left = threading.Event(), [], []
+
+    def fit(job: int, seat) -> None:
+        line = seat.meeting._in_line
+        if job == 0:
+            with seat.turn(300):
+                began.set()
+                until = time.monotonic() + 60.0
+                while not line and time.monotonic() < until:
+                    time.sleep(0.001)
+                stood.append(len(line))
+            return
+        assert began.wait(60.0)
+        with pytest.raises(MemoryError), seat.turn(1_001):
+            raise AssertionError("there is no such room")
+        left.append(len(line))
+
+    with memory_scope(cpu_budget(1_000)):
+        side_by_side(_Counted(), range(2), 2, fit)
+    assert stood == [1] and left == [0]
+
+
+def test_as_many_have_their_turn_on_the_card_as_were_counted_and_share_their_reads() -> None:
+    """Four fits and two turns. Who stands in line for one asks for nothing, so no read waits for it."""
+    source, inside, most, began = _Counted(), set(), [], time.monotonic()
+
+    def fit(job: int, seat) -> None:
+        with seat.turn(on_card=True), seat.in_step():
+            inside.add(job)
+            most.append(len(inside))
+            seat.meeting._read_seconds = 60.0
+            for _step in range(3):
+                _times(seat, np.ones((30, 1)))
+            inside.discard(job)
+
+    side_by_side(source, range(4), 4, fit, 2)
+    assert max(most) == 2 and source.reads[:3] == [2, 2, 2] and sum(source.reads) == 12
+    assert time.monotonic() - began < 30.0
+
+
+def _with_room_for(most: int, begun: list[int], beside: list[int], ended: dict[int, int]):
+    """A fit that finds no room where more than ``most`` are inside after its first read; ``beside``: how many are when one ends."""
+    lock, inside = threading.Lock(), set()
+
+    def run(job: int, seat) -> None:
+        with lock:
+            begun.append(job)
+            inside.add(job)
+        for step in range(3 + job):
+            _times(seat, np.ones((30, 1)))
+            with lock:
+                if len(inside) > most:
+                    inside.discard(job)
+                    raise MemoryError(f"no room for {most + 1}")
+        with lock:
+            beside.append(len(inside))
+            inside.discard(job)
+            ended[job] = step
+
+    return run
+
+
+def test_who_finds_no_room_beside_the_others_is_run_again_with_fewer_of_them() -> None:
+    """Four seats on a machine that holds two fits: two give theirs up, and all six fits end."""
+    begun, beside, ended = [], [], {}
+    side_by_side(_Counted(), range(6), 4, _with_room_for(2, begun, beside, ended))
+    assert ended == {job: 2 + job for job in range(6)} and len(begun) == 8 and max(beside) == 2
+
+
+def test_who_finds_no_room_alone_has_none() -> None:
+    begun = []
+    with pytest.raises(MemoryError, match="no room for 1"):
+        side_by_side(_Counted(), range(3), 2, _with_room_for(0, begun, [], {}))
+    assert 2 <= len(begun) <= 4 and begun[-1] in begun[:-1]
+
+
+def test_a_seat_takes_no_further_fit_where_not_all_have_room_any_more() -> None:
+    """Three begin, and from the first end on there is room for two."""
+    begun, beside, ended = [], [], {}
+    side_by_side(_Counted(), range(6), 3, _with_room_for(3, begun, beside, ended), room=lambda models: models <= 2)
+    assert sorted(ended) == sorted(begun) == list(range(6)) and beside[0] == 3 and max(beside[1:]) == 2
+
+
 def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:
     ended = []
 
@@ -222,6 +310,27 @@ def test_a_round_is_one_read_whatever_the_fits_ask_for_and_work_that_fails_leave
         np.testing.assert_allclose(answer, source.together(*asked[job]), rtol=1e-12, atol=1e-12)
 
 
+def test_the_curvatures_products_are_the_dense_ones_beside_others_as_alone() -> None:
+    """Two fits with weights of their own begin their solves in one read and make a step in the next."""
+    source, answers = _Counted(), {}
+    generator, dense = np.random.default_rng(5), _times(_Counted(), np.eye(30))
+    first = [
+        (generator.normal(size=(30, 3)), generator.uniform(size=30), generator.normal(size=(3, width)), np.array(strong, dtype=np.int64), np.full(len(strong), 0.5))
+        for width, strong in ((3, [0, 13, 29]), (2, []))
+    ]
+    steps = [(entry[1], generator.normal(size=(40, 4 - job))) for job, entry in enumerate(first)]
+
+    def run(job: int, seat) -> None:
+        answers[job] = seat.together(_weighed_columns, first[job]), seat.together(_back_and_there, steps[job])
+
+    side_by_side(source, range(2), 2, run)
+    assert len(source.reads) == 2
+    for job, (right, weights, turn, strong, sizes) in enumerate(first):
+        begun, stepped = answers[job]
+        np.testing.assert_allclose(begun, np.hstack([dense @ (weights[:, None] * right @ turn), dense[:, strong] * sizes]), rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(stepped, dense @ (weights[:, None] * (dense.T @ steps[job][1])), rtol=1e-12, atol=1e-12)
+
+
 def test_a_job_that_raises_stops_those_that_wait() -> None:
     begun = threading.Event()
 
@@ -247,12 +356,23 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
     generator = np.random.default_rng(6)
     lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3, 6)]
     rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1, 9)]
-    models = [dual_solve.DualModels(weights[:, own], variances[:, own], covariates) for own in ([0, 3], [1])]
-    held = generator.normal(size=(source.variant_count, covariates.shape[1]))
+    # The second fit has one covariate less than the first.
+    models = [dual_solve.DualModels(weights[:, own], variances[:, own], covariates[:, first:]) for first, own in enumerate(([0, 3], [1]))]
+    widths = [own.covariates.shape[1] for own in models]
+    weighted, factor = [generator.normal(size=(source.sample_count, width)) for width in widths], [generator.normal(size=(width, width)) for width in widths]
+    records = source.variant_count
+    ties, laws = TieGroups(np.arange(records), np.arange(records), generator.choice([-1.0, 1.0], records)), [
+        ProductMixtureDraws(
+            class_index=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), log_density=np.log([[0.5, 0.5]]), log_variance_grid=np.array([-2.0, 0.0]),
+            shift=generator.normal(size=(2, records)), omega=np.ones((2, records)), weights=np.array([[0.4], [0.6]]),
+            place=np.zeros(records, dtype=np.int64), key=(1, seed), draw_count=draws,
+        ) for seed, draws in enumerate((4, 7))
+    ]
     wanted = {
         full_data_fit._products: rights,
         full_data_fit._transposed_products: lefts,
-        full_data_fit._variance_sums: [(variances[:, 0], held, held[:, 0]), (variances[:, 1], 2.0 * held, held[:, 1])],
+        full_data_fit._variance_sums: [(variances[:, model], weighted[model], factor[model], rights[2][:, model]) for model in range(2)],
+        full_data_fit._draw_covariates: [(law, ties, rights[2][:, model], weighted[model], 1 << 20) for model, law in enumerate(laws)],
         dual_solve._operator_images: [(lefts[0], np.array([1]), models[0].variances), (lefts[1], np.zeros(3, dtype=np.int64), models[1].variances)],
         dual_solve._column_squares: [(own, None) for own in models],
     }
@@ -262,15 +382,31 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
             alone = source.together(work, request)
             for own, expected in zip(_parts(answer), _parts(alone), strict=True):
                 np.testing.assert_array_equal(own, expected, err_msg=work.__name__)
-    together, alone = ([np.empty((source.variant_count, own.model_count, covariates.shape[1])) for own in models] for _way in range(2))
+    together, alone = ([np.empty((source.variant_count, own.model_count, width)) for own, width in zip(models, widths)] for _way in range(2))
     dual_solve.one_read(source, [(dual_solve._column_squares, list(zip(models, together, strict=True)))])
     for own, regressions, expected in zip(models, together, alone, strict=True):
         source.together(dual_solve._column_squares, (own, expected))
         np.testing.assert_array_equal(regressions, expected)
 
 
+def test_a_predictors_variance_sums_are_those_of_regressions_held_for_all_records() -> None:
+    _standardized, codes, means, scales, bounds, covariates, weights, variances, _prior_mean, _response = _coded_problem(5)
+    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
+    models = dual_solve.DualModels(weights[:, :1], variances[:, :1], covariates)
+    held = np.empty((source.variant_count, 1, covariates.shape[1]))
+    source.together(dual_solve._column_squares, (models, held))
+    regressions, variance, mean = held[:, 0], variances[:, 0], np.random.default_rng(7).normal(size=source.variant_count)
+    request = variance, models.weights * models.covariates, models.covariate_factor[0], mean
+    _squares, image, moment, fitted = source.together(full_data_fit._variance_sums, request)
+    expected = np.eye(covariates.shape[1]) + (regressions.T * variance) @ regressions
+    np.testing.assert_allclose(moment, expected, rtol=0.0, atol=1e-12 * np.abs(expected).max())
+    for own, right in ((image, variance[:, None] * regressions), (fitted[:, None], mean[:, None])):
+        expected = _times(source, right)
+        np.testing.assert_allclose(own, expected, rtol=0.0, atol=1e-10 * np.abs(expected).max())
+
+
 def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sv_pgs.scale_mixture_ep import extended_lattice
+    from sv_pgs.scale_mixture import extended_lattice
     from tests.test_full_data_fit import _two_trait_oracle
 
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)

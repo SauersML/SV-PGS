@@ -8,8 +8,9 @@ import pytest
 from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.saved_fit import load_fit, save_fit
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from sv_pgs.saved_fit import ModelFit
+from sv_pgs.saved_values import read, write
+from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.test_draw_laws import _law
 from tests.test_fit_model import _certificate
@@ -21,7 +22,7 @@ def _fit(seed):
         np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), _law(rng, rows=3, draws=8),
         np.zeros(1), TraitType.BINARY, 0.3, np.zeros((1, 8)), np.zeros((1, 1)),
     )
-    return stage2_wiring._ModelFit(
+    return ModelFit(
         scoring, 1.0, MixtureHyperparameters(np.zeros(2), np.zeros(1)), _certificate(1, rng), "prior",
     )
 
@@ -44,20 +45,24 @@ def _equal(left, right):
 
 def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path):
     fit = _fit(42)
-    save_fit(tmp_path, fit)
-    loaded = load_fit(tmp_path)
+    write(tmp_path, fit)
+    loaded = read(tmp_path)
     _equal(fit, loaded)
+    # Held in its file, not in memory, and nobody can write there.
+    law = loaded.scoring.posterior_draws
+    assert not any(array.flags.owndata or array.flags.writeable for array in (law.shift, law.omega, loaded.scoring.coefficients))
 
 
 def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):
     monkeypatch.setattr(stage2_wiring, "store_log_reliability", lambda *args: None)
+    monkeypatch.setattr(stage2_wiring, "request_size", lambda *args: None)
     calls = []
     def engine(*args):
-        assert args[7] == 91
-        model = int(args[9][0])
+        assert args[8] == 91
+        model = int(args[10][0])
         calls.append(model)
         if len(calls) == 2:
-            (args[6] / "partial-scratch").write_text("incomplete")
+            (args[7] / "partial-scratch").write_text("incomplete")
             raise RuntimeError("preempted")
         return [_fit(model)]
     monkeypatch.setattr(stage2_wiring, "_fit_group", engine)
@@ -86,11 +91,12 @@ def test_a_group_whose_fit_raises_is_failed_and_the_other_groups_are_fitted(tmp_
     # fixed point; its model comes back empty, with the failure as its refusal and its outer criterion unmet, and the
     # request still returns every model.
     monkeypatch.setattr(stage2_wiring, "store_log_reliability", lambda *args: None)
+    monkeypatch.setattr(stage2_wiring, "request_size", lambda *args: None)
 
     def engine(*args):
-        if int(args[9][0]) == 1:
+        if int(args[10][0]) == 1:
             raise FloatingPointError("a starting point has no certified fixed point")
-        fit = _fit(args[7])
+        fit = _fit(args[8])
         # A fit's state digest is its 32 bytes per model, as the null model's (the stub certificate's is per model).
         certificate = dataclasses.replace(fit.certificate, state_digest=np.zeros((1, 32), dtype=np.uint8))
         return [dataclasses.replace(fit, scoring=dataclasses.replace(fit.scoring, trait_type=TraitType.QUANTITATIVE), certificate=certificate)]

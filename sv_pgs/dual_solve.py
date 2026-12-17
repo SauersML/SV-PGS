@@ -44,6 +44,7 @@ from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
 from sv_pgs.column_space import column_space
 from sv_pgs.memory_broker import HOST, current_broker, to_host
+from sv_pgs.shared_covariates import Adjusted
 
 _SAMPLE_ARRAYS = ("training", "targets", "sample weights")
 """``DualGaussian``'s samples x models arrays for its lifetime."""
@@ -126,6 +127,8 @@ class DualTileSource(Protocol):
     sample_count: int
     variant_count: int
     block_bounds: list[tuple[int, int]]
+    alone: bool = True
+    """Whether no other fit was beside this one when it began (``side_by_side``): then what it finds no room for has none here."""
 
     def kept(self) -> dict[Any, Any]:
         """What its readers keep for as long as it lives."""
@@ -139,9 +142,15 @@ class DualTileSource(Protocol):
         """The opposite within ``apart``: it reads again and again, with little between, so the others do wait for it."""
         return contextlib.nullcontext()
 
-    def turn(self, nbytes: int = 0) -> contextlib.AbstractContextManager[Any]:
+    def elsewhere(self, function: Callable[..., Any], *arguments: Any) -> Any:
+        """``function(*arguments)``, a fit's long work by itself, which uses this source only through what the ``arguments`` do when it calls
+        them. Beside others it has a process of its own (``side_by_side``). Here it runs as any call does."""
+        return function(*arguments)
+
+    def turn(self, nbytes: int = 0, on_card: bool = False) -> contextlib.AbstractContextManager[Any]:
         """Within it a fit does, ``apart``, what takes more memory than several can have at once: of fits side by side one at a time or, where
-        it says how many ``nbytes`` of the host's that are, as many as have room there. Here it is alone, and MemoryError says that it has none."""
+        it says how many ``nbytes`` of the host's that are, as many as have room there. ``on_card`` there are as many turns as ``side_by_side`` was told,
+        also within one on the host. Here it is alone, and MemoryError says that it has none."""
         broker = current_broker()
         return contextlib.nullcontext() if broker is None or not nbytes else broker.reserve(HOST, nbytes, "what a fit holds in its turn")
 
@@ -154,7 +163,10 @@ class DualTileSource(Protocol):
         return run_blocks(self.array_module, self.sample_count, works, self.blocks(), self.array_module.asarray)
 
     def together(self, work: Work, request: Any) -> Any:
-        """``work``'s answer to ``request``, which other fits' requests may share (``side_by_side``): here none does."""
+        """``work``'s answer to ``request``, which other fits' requests may share (``side_by_side``): here none does. MemoryError where the process has
+        taken more than the ledger has: not every array has a lease, and a fit is to end here and not in the kernel's hands."""
+        if (broker := current_broker()) is not None:
+            broker.make_room(HOST, 0, "the next read of the genotypes")
         outcome, = one_read(self, [(work, [request])])
         if isinstance(outcome, Exception):
             raise outcome
@@ -419,25 +431,34 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount,
     return squares
 
 
+def whitened_regressions(array_module: Any, tile: DualTile, weighted_covariates: Any, factors: Sequence[Any]) -> list[Any]:
+    """Each model's b_k = F'(C'W x_k) of a block's variants (variants, its covariates), from the models' W C side by side and their F."""
+    crosses = shares(tile.rmatmat(weighted_covariates), factors)
+    return [array_module.ascontiguousarray(own) @ factor for own, factor in zip(crosses, factors, strict=True)]
+
+
 def _column_squares(source: DualTileSource, wanted: list[tuple[DualModels, F64Array | None]]) -> BlockWork:
     xp = source.array_module
     own_weights = [models.weights for models, _regressions in wanted]
-    weights, factor = joined(xp, own_weights), joined(xp, [models.covariate_factor for models, _regressions in wanted], axis=0)
+    weights, factors = joined(xp, own_weights), [factor for models, _regressions in wanted for factor in models.covariate_factor]
     weighted_covariates = joined(xp, [models.weights[:, model : model + 1] * models.covariates for models, _regressions in wanted for model in range(models.model_count)])
     squares = np.empty((source.variant_count, int(weights.shape[1])))
-    rounding = (source.sample_count + int(factor.shape[1])) * np.finfo(np.float64).eps
+    rounding = [(source.sample_count + int(factor.shape[1])) * np.finfo(np.float64).eps for factor in factors]
 
     def block(start: int, stop: int, tile: DualTile, shared: dict, _rows: dict) -> None:
-        factor = shared["factor"]
-        cross = tile.rmatmat(shared["weighted_covariates"]).reshape(stop - start, *factor.shape[:2])
-        whitened = xp.einsum("vma,mab->vmb", cross, factor)
-        whole, spanned = tile.weighted_column_squares(shared["weights"]), xp.sum(whitened * whitened, axis=2)
-        squares[start:stop] = to_host(xp.where(whole - spanned > rounding * whole, whole - spanned, 0.0))
-        for (_models, regressions), own in zip(wanted, shares(whitened, own_weights), strict=True):
-            if regressions is not None:
-                regressions[start:stop] = to_host(own)
+        whitened = whitened_regressions(xp, tile, shared["weighted_covariates"], [shared["factor", model] for model in range(len(factors))])
+        lengths = tile.weighted_column_squares(shared["weights"])
+        for model, own in enumerate(whitened):
+            whole = lengths[:, model]
+            left = whole - xp.sum(own * own, axis=1)
+            squares[start:stop, model] = to_host(xp.where(left > rounding[model] * whole, left, 0.0))
+        following = iter(whitened)
+        for models, regressions in wanted:
+            for model, own in zip(range(models.model_count), following):
+                if regressions is not None:
+                    regressions[start:stop, model] = to_host(own)
 
-    shared = {"weights": weights, "factor": factor, "weighted_covariates": weighted_covariates}
+    shared = {"weights": weights, "weighted_covariates": weighted_covariates, **{("factor", model): factor for model, factor in enumerate(factors)}}
     return BlockWork(block=block, shared=shared, answers=lambda: shares(xp.asarray(squares), own_weights))
 
 
@@ -540,9 +561,9 @@ def certified_block_cg(
                 break
 
 
-def likelihood_bytes(sample_count: int, variant_count: int, regressed: int) -> int:
-    """What ``DualGaussian`` keeps for one model, with the records regressed on ``regressed`` covariates."""
-    return np.dtype(np.float64).itemsize * (len(_SAMPLE_ARRAYS) * sample_count + (1 + regressed) * variant_count)
+def likelihood_bytes(sample_count: int, variant_count: int) -> int:
+    """What ``DualGaussian`` keeps for one model on the host."""
+    return np.dtype(np.float64).itemsize * (len(_SAMPLE_ARRAYS) * sample_count + variant_count)
 
 
 class DualGaussian:
@@ -550,7 +571,8 @@ class DualGaussian:
 
     A model is a quantitative trait on a training set: `training` (n, M) is 1 on its training rows, `targets` is
     (n, M) (a target off its model's rows is never read, so it may be missing: NaN, as in cohort.Cohort.targets), and
-    the covariates are profiled out in its metric W = training / sigma^2.
+    the covariates are profiled out in its metric W = training / sigma^2. They are (n, k), or a model's own among those of others that
+    are fitted beside it (``shared_covariates.Adjusted``).
 
     ``sample_weights`` (n, M), zero off the training rows, are the likelihood's weights per unit noise, so that
     W = sample_weights / sigma^2: the training mask itself (the default) for a quantitative model, and a binary model's
@@ -560,13 +582,13 @@ class DualGaussian:
 
     def __init__(self, *, source: DualTileSource, training: Any, targets: Any, covariates: Any, sample_weights: Any = None) -> None:
         array_module = source.array_module
+        self.adjusted = covariates if isinstance(covariates, Adjusted) else Adjusted.alone(covariates)
         broker = current_broker()
         if broker is not None and array_module is np:
             # Its own host arrays for its lifetime, charged to the shared ledger before they are formed (on a device the
             # ledger's allocator meters them): over the samples (``_SAMPLE_ARRAYS``), and the column squares.
             sample_count, model_count = np.shape(training)
-            regressed = int(np.shape(covariates)[1]) if sample_weights is None else 0
-            broker.reserve(HOST, model_count * likelihood_bytes(sample_count, source.variant_count, regressed), "the likelihood's arrays").release_with(self)
+            broker.reserve(HOST, model_count * likelihood_bytes(sample_count, source.variant_count), "the likelihood's arrays").release_with(self)
         self.source = source
         self.array_module = array_module
         self.training = array_module.asarray(training, dtype=array_module.float64)
@@ -575,7 +597,7 @@ class DualGaussian:
             raise ValueError("every target on a model's training rows must be finite.")
         # Zero weight times a missing target is NaN, not zero: the rows off the mask take target 0.
         self.targets = array_module.where(self.training == 0.0, 0.0, targets)
-        self.covariates = array_module.asarray(covariates, dtype=array_module.float64)
+        self.covariates = array_module.asarray(self.adjusted.own, dtype=array_module.float64)
         self.model_count = int(self.training.shape[1])
         self.training_counts = to_host(self.training.sum(axis=0))
         self.count = PassCount()
@@ -583,9 +605,10 @@ class DualGaussian:
         if bool(array_module.any((self.sample_weights != 0.0) & (self.training == 0.0))) or bool(array_module.any(self.sample_weights < 0.0)):
             raise ValueError("sample weights must be non-negative and zero off a model's training rows.")
         unweighted = DualModels(self.sample_weights, array_module.zeros((source.variant_count, self.model_count)), self.covariates, array_module)
-        # A quantitative model's metric is this one for good, so its columns' regressions are held with it (variants x models x covariates,
-        # on the host), and their whitener.
-        self.unit_regressions = np.empty((source.variant_count, self.model_count, int(self.covariates.shape[1]))) if sample_weights is None else None
+        # A quantitative model's metric is this one for good, so its columns' regressions, which a card's sweeps read, are held with it (variants x
+        # models x covariates, on the host), and their whitener.
+        held = sample_weights is None and array_module is not np
+        self.unit_regressions = np.empty((source.variant_count, self.model_count, int(self.covariates.shape[1]))) if held else None
         self.unit_factor = unweighted.covariate_factor
         self.unit_squares = column_squares(source, unweighted, self.count, self.unit_regressions)
         self.metric_key: Any = None

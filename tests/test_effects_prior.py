@@ -13,7 +13,7 @@ from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.effects import variant_effects
 from all_of_us.pipeline import run_pipeline
 from sv_pgs import artifact, fit_model, stage2_wiring
-from sv_pgs.scale_mixture_ep import log_scale
+from sv_pgs.scale_mixture import log_scale
 from tests.oracles import normal_law
 from tests.workspace import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
 
@@ -29,9 +29,9 @@ def test_the_effects_step_reads_the_scales_a_full_data_fit_learned(fitting, monk
     learned: list[tuple[np.ndarray, np.ndarray]] = []
     scoring_models = stage2_wiring.scoring_models
 
-    def recorded(fit, prior, statistics, trait_types, draw_count, seed):
-        models = scoring_models(fit, prior, statistics, trait_types, draw_count, seed)
-        learned.extend((np.asarray(model.coefficients), log_scale(prior, fit.hyperparameters[index].coefficients)) for index, model in enumerate(models))
+    def recorded(fit, prior, statistics, trait_types, draw_count, seed, records):
+        models = scoring_models(fit, prior, statistics, trait_types, draw_count, seed, records)
+        learned.extend((np.asarray(model.coefficients), log_scale(prior, fit.hyperparameters[index].coefficients)[records]) for index, model in enumerate(models))
         return models
 
     monkeypatch.setattr(stage2_wiring, "scoring_models", recorded)

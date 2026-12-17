@@ -21,7 +21,8 @@ person decides whether to stage, submit or follow anything, never an agent.**
     RUN_ID=<run> BUDGET_SLOT=prepare THROUGH=direct_sv python3 launcher/workspace/submit.py store
 
 with a machine, its disk and its hours from the settings that `submit.py` lists, after `stage.sh` has staged the run. It needs no GPU.
-The log ends with the memory that the fits take on processors, for one disease and for all of them one after another.
+The log ends with the memory that the fits take on processors, however many diseases there are. For 100,000 people that count is still too
+low, by about a quarter in the one case measured (100,000 records), so don't choose the fits' machine by it alone yet.
 With `BASE_RUN` it takes the steps that another run has finished, such as its store. A later commit makes none of these steps again
 because its fit has changed, so they can be run before the commit for the fits is chosen. A round then names this run as its traits' `base_run`.
 
@@ -63,8 +64,22 @@ with the other settings of a fit job. It fits that disease's models in both arms
 then says `the with_sv fit of type2_diabetes took 5.20 h in this run; the others are left`, and the same for `snv_indel`. An attempt after a
 preemption counts only its own hours; `spend.py` counts all of them. The same command without `FIT_FIRST`, and with another
 `BUDGET_SLOT`, keeps these models and fits the other diseases. Before it starts it says what they would take if each cost as much as
-the first, a rough guess until more diseases have been measured. Don't stage another commit in between: a finished model is kept only by
+the first, a rough guess until more diseases have been measured, and with which `disease_likelihood` that was. Without a first
+disease of the same likelihood it says that no hours are measured at this size yet. Don't stage another commit in between: a finished model is kept only by
 the code that made it, and other code fits it again.
+
+## Many diseases on several machines
+
+Give each machine's job its own diseases, with `FIT_FIRST="asthma gout ..."` and its own `BUDGET_SLOT`. Such jobs can run at the same time as long as
+no two name the same disease in the same arm. Once all of them have ended, the same command without `FIT_FIRST` brings their models together, fits
+whatever is still missing, lets the diseases learn from each other and makes the scores and the tables.
+
+- Every job knows all of the run's diseases, so on machines of one type a disease gets the same model whichever job fits it.
+- Each job reads the genotypes itself. That is what dividing costs, so use no more jobs than you need.
+- Keep diseases with exactly the same people and covariates in one job, since they share their first statistics. Deal the others out one by one from the
+  rarest up, so that every job gets rare and common ones.
+- If a job dies, start it again with the same `FIT_FIRST`: it goes on from its own finished models, and the others notice nothing.
+- Start the last job only when the others have ended. It would fit again what they are still at.
 
 ## A round
 
@@ -131,8 +146,8 @@ the arms, since the difference of such a pair is no test of SVs. Each job's mark
 **Failures.** `--follow` submits a failed job again only where the next one can go on from the mirror: after preemptions, after an
 attempt's time cap if the attempt saved something new, and once each after a VM that stopped answering, a GPU that could not be
 reached, or a download from the mirror or a push that failed (`RESUBMITTED`). An error of the code itself, running out of memory among them, is never
-tried again. The mirror holds a fit's Stage 0 and its finished models, not a model under way, so a model that needs more than
-`max_run_hours` never finishes.
+tried again. The mirror holds a fit's Stage 0, its finished models and what the models under way go on from (`sv_pgs/fit_journal.py`), so a
+job that is stopped costs the minutes since that was last written, and a model may take longer than `max_run_hours`.
 
 **Stopping.** `follow.sh stop ROUND`, or an object `follow/STOP` under the round's staging. Every action is in `follow/follow.log`
 there. Two followers of one round never submit a job for the same failure.
