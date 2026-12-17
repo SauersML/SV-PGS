@@ -49,7 +49,7 @@ from sv_pgs.scale_mixture import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v10"
+MODEL_FORMAT = "svpgs-model v11"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
@@ -485,7 +485,8 @@ def predict_models(
 def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
     """Score ``model`` on the store columns ``sample_indices``, distinct and in any order, whose covariates are
     ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. A model whose
-    search did not settle (``prior_settled``) has no variances (NaN): its draws spread about the state it stopped at, not about a solution. One
+    search did not settle (``prior_settled``) has no variances (NaN) unless its posterior was ``sampled``: its draws spread about the state it stopped at, not about
+    a solution, where sampled ones spread as the posterior at the prior it returns. One
     that found nothing (``found_nothing``) has none of its genetic scores, near 0 and no measure of what it missed; its
     predictive variance stands, since what a fit does not explain is in its noise."""
     _checked_store([model], store)
@@ -516,9 +517,9 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
             predictive_mean[:, index], predictive_variance[:, index] = probability, probability * (1.0 - probability)
     if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
         raise ValueError("the predictive variance is not finite and non-negative.")
-    settled = np.asarray(model.certificate["prior_settled"], dtype=bool)
-    genetic.variances[:, ~settled | found_nothing(model.certificate)] = np.nan
-    predictive_variance[:, ~settled] = np.nan
+    known = np.asarray(model.certificate["prior_settled"], dtype=bool) | np.asarray(model.certificate["sampled"], dtype=bool)
+    genetic.variances[:, ~known | found_nothing(model.certificate)] = np.nan
+    predictive_variance[:, ~known] = np.nan
     given = np.argsort(order)
     return Prediction(
         genetic=GeneticScores(genetic.means[given], genetic.variances[given]), linear_predictor=linear_predictor[given],

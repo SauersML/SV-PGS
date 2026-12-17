@@ -49,12 +49,13 @@ TOOLS = {"svpgs": "SV-PGS", "ridge": "this repository", "logistic_ridge": "this 
 """The program behind each method, at the version that ``r_environment.sh`` or ``rivals_environment.sh`` installs."""
 COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
            "processor", "note", "tested", "trait_r2", "auc", "learned_variance", "true_variance", "cases", "log_loss", "expected_auc", "expected_log_loss", "expected_slope", "log_loss_saved", "score_size",
-           "in_interval", "open_gain", "best_other", *profile_log.ROW)
+           "true_slope", "in_interval", "open_gain", "best_other", *profile_log.ROW)
 """Of a file with one row for each fit. ``r2`` is that of the true genetic value, ``trait_r2`` that of the outcome. The
 variances are those of the genetic value in the test people: what a quantitative fit of SV-PGS expects, and the true one.
 ``cases`` are the training people's. The expected
 ones are against each person's true risk, and ``log_loss_saved`` is what the score takes off the log loss of the covariates
 alone. ``score_size`` is the score's standard deviation beyond the covariates over that of the true genetic value.
+``true_slope`` is a measured trait's slope of the true genetic value on the score, both beyond the covariates; ``slope`` is that of the outcome.
 ``in_interval`` is the share of the test people whose true genetic value, for a yes/no trait their true log odds, lies in the 90%
 interval of their score, both beyond the covariates; empty where a fit gives no variances. The columns
 after it are SV-PGS's own alone (``profile_log``); a fit stopped at the time limit has those that its log gives."""
@@ -170,11 +171,13 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
         if kind == "quantitative" and genetic is not None:
             score, true = compare_commits.score_beyond(covariates, scores["genetic_mean"]), compare_commits.beyond(covariates, genetic)
             found["score_size"] = float(score.std() / true.std())
+            if score.any():
+                found["true_slope"] = float(true @ score / (score @ score))
             if "genetic_variance" in scores:  # expected over the posterior: the scores' own variance and what each person's score leaves open
                 found |= {"learned_variance": float(scores["genetic_mean"].var() + scores["genetic_variance"].mean()), "true_variance": float(genetic.var()),
                           "in_interval": in_interval(true, score, scores["genetic_variance"])}
     if result.stem in methods.WITHOUT_SCALE:
-        for name in ("calibration_slope", "score_size"):
+        for name in ("calibration_slope", "score_size", "true_slope"):
             found.pop(name, None)
     return found
 

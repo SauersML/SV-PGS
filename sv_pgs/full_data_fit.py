@@ -66,7 +66,7 @@ from sv_pgs.progress import log
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, card_tables, entering as entering_card, model_bytes, passing_bytes
+from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, card_tables, entering as entering_card, model_bytes, passing_bytes
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
 from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyperparameters, fit_place, fit_shift
@@ -220,8 +220,11 @@ class FitCertificate:
     # error along them as zero (the oracles' perturbation probes are not wired yet); its docstring says a
     # caller must then treat the result as uncertified. The name says what the outer loop did establish, so no reader
     # has to know that rule to avoid overclaiming.
+    # ``sampled``: the model's posterior is sampled at the prior it returns (``posterior_chains``), so its draws spread as that posterior does wherever
+    # the search of the prior ended.
     prior_settled: BoolArray
     outer_criterion_met: BoolArray
+    sampled: BoolArray
     # The certificate's binding to the state the fit returns (``fit_empirical_bayes``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
     # decrement and prediction move are withheld (NaN) and its criterion is unmet; ``budget_unresolved``: the mode
@@ -1243,14 +1246,11 @@ class _FullDataMeanField:
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
     @part("curvature")
-    def _inverse_form(
-        self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float, answers: int = 0,
-    ) -> tuple[F64Array, float, F64Array]:
-        """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``), and R^-1 T by member for the
-        last ``answers`` columns: the members given their groups' sums, and the groups' form over the samples. ``right`` = T is written over."""
+    def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> tuple[F64Array, float]:
+        """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
+        their groups' sums, and the groups' form over the samples. ``right`` = T is written over."""
         started = time.perf_counter()
         conditional = split.conditional_form(right)
-        given_sums = split.conditional(right[:, right.shape[1] - answers :]) if answers else np.zeros((right.shape[0], 0))
         grouped = self.ties.gathered(split.weight, right)
         group_omega = np.zeros(self.ties.group_count)
         group_omega[self.ties.group] = omega
@@ -1264,14 +1264,12 @@ class _FullDataMeanField:
             spent[0] += time.perf_counter() - began
             return image
 
-        def said(solved: InverseForm) -> tuple[F64Array, float, F64Array]:
+        def said(solved: InverseForm) -> tuple[F64Array, float]:
             timing(
                 "curvature_form", time.perf_counter() - started, strong=strong, columns=right.shape[1], rank=solved.rank, products=solved.products,
                 error=solved.error, products_s=spent[0], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=solved.negative,
-                answers=answers, answers_error=solved.answers_error,
             )
-            by_member = given_sums + split.weight[:, None] * solved.answers[self.ties.group] if answers else given_sums
-            return conditional + solved.form, solved.error, by_member
+            return conditional + solved.form, solved.error
 
         codes = self.card_codes(source)
         if codes is not None:
@@ -1285,16 +1283,12 @@ class _FullDataMeanField:
                     return columns
 
                 return said(inverse_form(
-                    onto, lambda weights, people: asked(card_back_and_there, *own, weights, people), lambda people: asked(card_back, *own, people),
-                    grouped, split.group_precision, group_omega, tolerance, xp, WHOLE, answers,
+                    onto, lambda weights, people: asked(card_back_and_there, *own, weights, people), grouped, split.group_precision, group_omega, tolerance, xp, WHOLE,
                 ))
         weight, scale = xp.asarray(root[:, model])[:, None], 1.0 / np.sqrt(noise)
         block_bytes = _FLOAT_BYTES * self.sample_count * (right.shape[1] + strong)
         if self._broker is not None:
-            # The answers are held by group, given the groups' sums, and by member.
-            leases.append(self._broker.reserve(
-                HOST, right.nbytes + len(_SOLVING_BLOCKS) * block_bytes + 3 * given_sums.nbytes, "the curvature solve's right side, working blocks and answers",
-            ))
+            leases.append(self._broker.reserve(HOST, right.nbytes + len(_SOLVING_BLOCKS) * block_bytes, "the curvature solve's right side and working blocks"))
 
         def projected(values: Any) -> Any:
             return models.complement(values, xp.full(values.shape[1], model, dtype=xp.int64))
@@ -1311,8 +1305,7 @@ class _FullDataMeanField:
             return said(inverse_form(
                 lambda *parts: read(_weighed_columns, (grouped, *parts), right.shape[1] + strong),
                 lambda weights, people: read(_back_and_there, (weights, scale * weight * projected(xp.asarray(people))), people.shape[1]),
-                lambda people: _transposed_times(source, scale * weight * projected(xp.asarray(people))),
-                grouped, split.group_precision, group_omega, tolerance, answers=answers,
+                grouped, split.group_precision, group_omega, tolerance,
             ))
         finally:
             for lease in leases:
@@ -1973,7 +1966,7 @@ class _FullDataMeanField:
                     )
                     return mean_field_curvature(
                         moves, count, omega, (moments.mean, moments.variance, moments.shift), noise_response,
-                        lambda right: self._inverse_form(right, split(), omega, noise, model, metric, relative_tolerance)[:2], room,
+                        lambda right: self._inverse_form(right, split(), omega, noise, model, metric, relative_tolerance), room,
                     )
 
             try:
@@ -2391,7 +2384,7 @@ def fit_empirical_bayes(
                 )
         return _searched_fit(
             gaussian, fixed_points, fits, hyperparameters, courses, unresolved, (*refusals, *without, *mixture.refusals),
-            mixture, [posteriors[model] for model in range(gaussian.model_count)], draw_count, working_bytes,
+            mixture, [posteriors[model] for model in range(gaussian.model_count)], np.isin(np.arange(gaussian.model_count), measured), draw_count, working_bytes,
         )
 
     return EmpiricalBayesFit(
@@ -2403,9 +2396,10 @@ def fit_empirical_bayes(
 
 def _searched_fit(
     gaussian: DualGaussian, fixed_points: Any, fits: Sequence[OuterFit], hyperparameters: tuple[MixtureHyperparameters, ...],
-    courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", posteriors: Sequence[Posterior], draw_count: int, working_bytes: int,
+    courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", posteriors: Sequence[Posterior], sampled: BoolArray, draw_count: int,
+    working_bytes: int,
 ) -> FullDataFit:
-    """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its models' ``posteriors``; ``mixture`` is the average of those that no chains sampled."""
+    """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its models' ``posteriors``; ``mixture`` is the average of those not ``sampled`` by chains."""
     mean, noise = np.column_stack([posterior.mean for posterior in posteriors]), np.array([posterior.noise for posterior in posteriors])
     blocks = fixed_points.prior.smoothing_blocks
     infinite = [{block.name for block, weight in zip(blocks, fitted.log_smoothing) if weight == np.inf} for fitted in hyperparameters]
@@ -2453,6 +2447,7 @@ def _searched_fit(
             passes=fixed_points.passes,
             prior_settled=settled,
             outer_criterion_met=settled & np.array([not names for names in untried]),
+            sampled=sampled,
             restored_best=fixed_points.restored,
             budget_unresolved=unresolved,
             mixture_components=mixture.counts,

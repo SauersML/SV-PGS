@@ -20,7 +20,7 @@ STRONG = 0.05
 """The slope counts where SV-PGS's mean ``r2`` is at least this."""
 SLOPES = 0.9, 1.1
 LEVEL = 0.05
-MEANS = "slope", "expected_slope", "log_loss_saved", "score_size", "in_interval", "seconds", "peak_gb"
+MEANS = "slope", "expected_slope", "log_loss_saved", "score_size", "true_slope", "in_interval", "seconds", "peak_gb"
 NOTHING = 0.01
 """A score with less than this share of the true genetic values' spread counts as empty (CONTEST.md), and has no slope."""
 NAMED, AFTERWARDS = "named beforehand", "best run per trait, picked afterwards"
@@ -68,7 +68,8 @@ def text(header: str, rows: Iterable[list]) -> str:
 
 
 def tables(folder: Path) -> dict[str, str]:
-    """``summary.tsv``: every method on every kind of trait; ``in_interval`` is the mean over the ``intervals`` fits that give one (``contest.COLUMNS``). ``gaps.tsv``: each version of SV-PGS less each other tool, by kind and over
+    """``summary.tsv``: every method on every kind of trait; ``true_slope`` is against the true genetic value, for yes/no traits the true risk, and
+    ``slope``, the bar's, against a measured trait's outcome; ``in_interval`` is the mean over the ``intervals`` fits that give one (``contest.COLUMNS``). ``gaps.tsv``: each version of SV-PGS less each other tool, by kind and over
     all; ``low`` and ``high`` hold for all tools and kinds together, over all kinds for one tool, and for ``NAMED`` and ``AFTERWARDS`` one by one. ``bar.tsv``: the five conditions, one by one."""
     with (folder / "fits.tsv").open(newline="") as handle:
         fits = one_of_several(csv.DictReader(handle, delimiter="\t"))
@@ -90,11 +91,13 @@ def tables(folder: Path) -> dict[str, str]:
                 scored = [row for row in rows if row["r2"]]
                 r2 = np.array([value(row, "r2", 0.0) for row in rows])
                 steepness = slopes(rows, kind)
+                known = "expected_slope" if "_binary_" in kind else "true_slope"
+                true = [float(row[known]) for row in scored if not empty(row) and row.get(known)]
                 inside = [float(row["in_interval"]) for row in rows if row.get("in_interval")]
                 saved = [value(row, "log_loss_saved", 0.0) for row in rows] if any(row.get("log_loss_saved") for row in rows) else []
                 summary.append([people, heritability, kind, name, len(rows), len(rows) - len(scored), sum(map(empty, scored)),
                                 sum(row["converged"] == "yes" for row in scored) if name.startswith("svpgs") else "", f"{r2.mean():.4f}",
-                                f"{np.mean(steepness):.3f}" if steepness else "", f"{np.mean(inside):.3f}" if inside else "", len(inside), f"{np.mean(saved):.6f}" if saved else "",
+                                f"{np.mean(steepness):.3f}" if steepness else "", f"{np.mean(true):.3f}" if true else "", f"{np.mean(inside):.3f}" if inside else "", len(inside), f"{np.mean(saved):.6f}" if saved else "",
                                 *(f"{np.median([value(row, column, np.inf) for row in rows]):.{digits}f}" for column, digits in (("seconds", 0), ("peak_gb", 1)))])
         others = [name for name in names if not name.startswith("svpgs")]
         for ours in (name for name in names if name.startswith("svpgs")):
@@ -146,6 +149,6 @@ def tables(folder: Path) -> dict[str, str]:
                  " against ".join(f"{seconds:.0f} s and {gigabytes:.1f} GB" for seconds, gigabytes in spent.values())),
             )[: 5 if LIKE_OURS in names else 4]:
                 bar.append([people, heritability, ours, condition, ("met" if met else "missed") if complete else "not all fits are there", words])
-    return {"summary.tsv": text("people heritability scenario method fits lost empty converged r2 slope in_interval intervals log_loss_saved median_seconds median_peak_gb", summary),
+    return {"summary.tsv": text("people heritability scenario method fits lost empty converged r2 slope true_slope in_interval intervals log_loss_saved median_seconds median_peak_gb", summary),
             "gaps.tsv": text("people heritability scenario svpgs other pairs svpgs_less_other low high", gaps),
             "bar.tsv": text("people heritability svpgs condition verdict why", bar)}

@@ -9,7 +9,7 @@ import pytest
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
 from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
 from sv_pgs.effects_by_type import (
-    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn, finding,
+    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, covariances, drawn, finding,
     partners, quantities, record_lengths, variant_types, verdict,
 )
 from tests.oracles import draws_of
@@ -43,7 +43,8 @@ def layout(study: dict[str, np.ndarray]) -> Layout:
 
 
 def read(study: dict[str, np.ndarray], working_bytes: int = 10**9) -> dict[tuple[str, str], np.ndarray]:
-    return quantities(*drawn(study["law"], study["unit"], layout(study), lambda start, stop: study["codes"][start:stop], PEOPLE, working_bytes, 3))
+    tally, values = drawn(study["law"], study["unit"], layout(study), lambda start, stop: study["codes"][start:stop], PEOPLE, working_bytes, 3)
+    return quantities(tally, covariances(values))
 
 
 def near(study: dict[str, np.ndarray], record: int) -> np.ndarray:
@@ -153,7 +154,7 @@ def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
         square = np.repeat(rng.normal(size=(records, 1)) ** 2, 64, axis=1)
         tally = Tally(plan, 64)
         tally.add(0, square, square, law.random_weights(0, records))
-        found = finding("ratio_to_small", quantities(tally, np.ones((2, 3, 64)) * np.arange(3)[None, :, None])["deletion", "ratio_to_small"])
+        found = finding("ratio_to_small", quantities(tally, np.ones((2, 2, 64)))["deletion", "ratio_to_small"])
         held += found.low <= 1.0 <= found.high
     assert 0.82 <= held / 200 <= 0.96
 

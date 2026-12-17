@@ -7,8 +7,8 @@ solution under that law; there the chains begin (``piece_chains.PieceChains``), 
 
 After every read a file in WORK holds the chains, their residuals and what the reads have given so far. Started again with the same arguments, a run fits up to the solution and then goes on from
 there. ``r2`` is with the genetic value of the people outside the fit, beyond the covariates. ``spread between chains`` is the variance of a person's score from chain to chain after that
-read, the mean over the people in the fit: it starts at nothing, for all chains begin at the solution, and once it stands still the draws can carry intervals. ``--also``: seconds of one read with
-other numbers of chains, the second of two, so without what is only made once."""
+read, the mean over the people in the fit: it starts at nothing, for all chains begin at the solution, and once it stands still the draws can carry intervals. ``--also``: seconds of whole reads
+with other numbers of chains, in the order given. With ``--burn 0 --kept 0`` that is all, and the run ends there."""
 from __future__ import annotations
 
 import argparse
@@ -98,15 +98,20 @@ def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: P
         os.replace(state.with_suffix(".new.npz"), state)
         print("READ", json.dumps({"read": len(kept), "seconds": round(seconds, 1), **{part: round(value - before[part], 1) for part, value in moving.seconds.items()},
                                   "saving": round(time.perf_counter() - saving, 1), "spread between chains": round(spread, 6), "peak_gb": peak()}), flush=True)
-    del moving
-    for chains in given.also:
-        others = chains_from(main, main._part({0: hyperparameters}), chains, 1, given.inner, 1, Timed)
-        for _read in range(2):
-            before, began = dict(others.seconds), time.perf_counter()
-            others.read(np.repeat(noise[:1], chains))
-        print("ALSO", json.dumps({"chains": chains, "seconds": round(time.perf_counter() - began, 1), **{part: round(value - before[part], 1) for part, value in others.seconds.items()}, "peak_gb": peak()}), flush=True)
-        del others
     return np.stack(kept)
+
+
+def timed(main: Any, hyperparameters: Any, given: argparse.Namespace) -> None:
+    """Seconds of whole reads with each number of chains in ``--also``, one number after the other. The first of three reads isn't told: it makes what is only made once."""
+    for chains in given.also:
+        moving, noise = chains_from(main, main._part({0: hyperparameters}), chains, 1, given.inner, 1, Timed), np.repeat(np.asarray(main.noise[:1], dtype=np.float64), chains)
+        for read in range(3):
+            before, began = dict(moving.seconds), time.perf_counter()
+            moving.read(noise)
+            seconds = time.perf_counter() - began
+            if read:
+                print("ALSO", json.dumps({"chains": chains, "seconds": round(seconds, 1), **{part: round(value - before[part], 1) for part, value in moving.seconds.items()},
+                                          "load": round(os.getloadavg()[0]), "peak_gb": peak()}), flush=True)
 
 
 def main() -> None:
@@ -130,10 +135,15 @@ def main() -> None:
         if "means" in found:
             return search(fitted, gaussian, statistics, prior, draws, room, seed, hyperparameters, *rest, **options)
         print("SOLUTION", json.dumps({"at": clock(), "peak_gb": peak()}), flush=True)
+        if not given.burn + given.kept:
+            timed(fitted, hyperparameters[0], given)
+            raise SystemExit(0)
         here = time.perf_counter()
         found["means"] = chained(fitted, hyperparameters[0], given, given.work / f"{name}-chains.npz")
-        found["sampling"], here = time.perf_counter() - here, time.perf_counter()
+        found["sampling"] = time.perf_counter() - here
         print("SAMPLED", json.dumps({"seconds": round(found["sampling"], 1), "at": clock()}), flush=True)
+        timed(fitted, hyperparameters[0], given)
+        here = time.perf_counter()
         result = search(fitted, gaussian, statistics, prior, draws, room, seed, hyperparameters, *rest, **options)
         print("ORDERS", json.dumps({"orders": given.orders, "seconds": round(time.perf_counter() - here, 1), "solutions": int(result.counts[0]), "at": clock(), "peak_gb": peak()}), flush=True)
         return result
