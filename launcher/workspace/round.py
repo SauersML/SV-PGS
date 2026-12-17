@@ -48,11 +48,10 @@ SLOTS = {"snv_indel": "train-1", "with_sv": "train-2"}
 """The name of each arm's planned job in its run (submit.py's BUDGET_SLOT); --follow's take the next ones (``Follower.free_slot``)."""
 CONFIG_OVERRIDES = (
     "fit_minimum_minor_allele_frequency", "fit_minimum_r2", "fit_variant_sites", "disease_likelihood", "annotated_prior",
-    "fit_region", "fit_regions", "export", "mode_seed_models", "mode_orders", "fit_memory_gb",
+    "fit_region", "fit_regions", "export", "mode_orders", "fit_memory_gb",
 )
 """The run config's keys a round may set apart from its base runs' without moving a step before the fit's key: the
-fit's and the export's own, which no step before the fit reads (mode_seed_models and mode_orders: the seeded mode search
-alike in both arms, all_of_us.config.WorkspaceConfig). A key the commit's driver does not name fails the plan."""
+fit's and the export's own, which no step before the fit reads (all_of_us.config.WorkspaceConfig). A key the commit's driver does not name fails the plan."""
 ROUNDS = "_rounds"
 """The ops bucket's directory under svpgs/ of each round's one staging (STAGED_SOURCE) and its record (round.json)."""
 OPS_MOUNT = "/mnt/disks/ops/svpgs"
@@ -224,7 +223,7 @@ def config_keys(source: str) -> set:
 def run_config(base: dict, run_id: str, spec: dict) -> dict:
     """A run's config: its base run's, with its own marker directory and the round's fit-only keys."""
     config = dict(base, marker_directory=f"{OPS_MOUNT}/{run_id}/markers")
-    config.pop("mode_seed_models", None)  # a base's own seeds, not this run's
+    config.pop("mode_seed_models", None)  # an older base's key, which a config no longer has
     return {**config, **spec["config"]}
 
 

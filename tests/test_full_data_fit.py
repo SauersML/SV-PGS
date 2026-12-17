@@ -933,31 +933,6 @@ def test_the_mode_mixture_holds_each_mode_once(monkeypatch: pytest.MonkeyPatch) 
         assert shift.tolist() == [[mode] for mode in np.float32(modes)] and omega.tolist() == [[1.0]] * len(modes)
 
 
-def test_a_search_solves_every_start_before_its_orders(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each start is solved from its own mean, whatever became of the one before it, and held once per distinct mode at its highest
-    evidence; then the orders run. Model 1 has one start, so the others are model 0's alone."""
-    from sv_pgs.full_data_fit import MixtureStart
-
-    # Where each start of model 0 ends, and its evidence there: two at one new mode, one refused, one back at the main fixed point.
-    ends = {2.0: (4.0, -1.0), 4.0: (4.0, 1.0), 6.0: None, 8.0: (0.0, 0.0), 0.0: (0.0, 0.0)}
-
-    class Oracle(_TwoModels):
-        calls = []
-
-        def ends(self):
-            ended = ends[float(self.mean[0, 0])]
-            return None if ended is None else ((ended[0], 0.0), (ended[1], 0.0))
-
-    starts = [mean for mean in ends if mean]
-    start = MixtureStart(
-        means=tuple(np.array([[mean, 0.0]]) for mean in starts), noises=tuple(np.ones(2) for _mean in starts), counts=np.array([len(starts), 1]),
-    )
-    mixture, weighed = _searched(monkeypatch, Oracle(), draws=2, start=start, orders=1)
-    assert Oracle.calls == [(None, [0, 1]), (None, [0]), (None, [0]), (None, [0]), (1, [0, 1])]
-    assert weighed == [[(0.0, 0.0), (4.0, 1.0)], [(0.0, 0.0)]]
-    np.testing.assert_array_equal(mixture.unresolved, [1, 0])
-
-
 def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
     """The mode mixture of a group's oracle gives each model the mixture it gets alone: its own components, places and
     weights after all orders."""

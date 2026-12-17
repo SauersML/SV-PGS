@@ -295,27 +295,6 @@ class EmpiricalBayesFit:
         return {"starts": self.hyperparameters, "start_noise": self.noise, "start_mean": self.mean, "courses": self.courses}
 
 
-@dataclass(frozen=True)
-class MixtureStart:
-    """Where a mode search starts (``_mode_mixture``): saved fits' fixed points on this fit's members (``warm_seeds.start_components``),
-    each its members' means (members x models) at its own noise variance (one per model). A model's first ``counts`` are its own."""
-
-    means: tuple[F64Array, ...]
-    noises: tuple[F64Array, ...]
-    counts: I64Array
-
-    def __post_init__(self) -> None:
-        counts = np.asarray(self.counts)
-        if counts.ndim != 1 or counts.min(initial=1) < 1 or counts.max(initial=0) > len(self.means):
-            raise ValueError("a mixture start needs, per model, a count of at least one of its components")
-        if any(np.asarray(means).shape != np.asarray(self.means[0]).shape or np.asarray(means).shape[1:] != counts.shape for means in self.means):
-            raise ValueError("a mixture start's components are each members x models")
-        if len(self.noises) != len(self.means) or any(
-            np.asarray(noise).shape != counts.shape or not np.all(np.asarray(noise) > 0.0) for noise in self.noises
-        ):
-            raise ValueError("a mixture start's components each need a positive noise variance per model")
-
-
 def _collect_cycles() -> None:
     """Free the outer loop's unreachable reference cycles before the next fixed point, and log each device's ledger.
 
@@ -2210,7 +2189,6 @@ def fit_empirical_bayes(
     starts: Sequence[MixtureHyperparameters] | None = None,
     start_noise: F64Array | None = None,
     start_mean: F64Array | None = None,
-    mixture_start: MixtureStart | None = None,
     mode_orders: int | None = None,
     orders_beside: int = 1,
     courses: Sequence[Course] = (),
@@ -2224,8 +2202,7 @@ def fit_empirical_bayes(
       already in their metric, and ``statistics`` are those of the start's equal-weight problem (``BernoulliSites.start``).
     - ``starts``, ``start_noise``, ``start_mean``: continue an earlier fit (``EmpiricalBayesFit.continuation``) from its
       hyperparameters carried to this prior, in place of the nested search.
-    - ``mixture_start``, ``mode_orders``, ``orders_beside``: where the mode search starts, how many orders it tries and how many of them at a time
-      (``_mode_mixture``).
+    - ``mode_orders``, ``orders_beside``: how many orders a yes/no model's mode search tries and how many of them at a time (``_mode_mixture``).
     - ``own``: the statistics of the models' own people and covariates, and their records' places and offsets, where ``statistics`` and ``prior`` are over the
       records of a group they share their reads with. The moments (``moment_starts``) come from these.
     - ``folder``: where the solutions' laws lie (``_filed``).
@@ -2382,7 +2359,7 @@ def fit_empirical_bayes(
         sampled, before, read = time.perf_counter(), read, gaussian.count.passes
         timing("posterior_chains", sampled - started, models=len(measured), reads=read - before, reads_before=before)
         mixture = _mode_mixture(
-            fixed_points, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
+            fixed_points, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments,
             orders=MODE_ORDERS if mode_orders is None else mode_orders, models=averaged, beside=orders_beside, folder=folder,
         )
         searched, before, read = time.perf_counter(), read, gaussian.count.passes
@@ -2637,16 +2614,14 @@ class _Held:
 def _mode_mixture(
     main: "_FullDataMeanField", gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int,
     working_bytes: int, seed: int, hyperparameters: tuple[MixtureHyperparameters, ...], moments: Sequence[MomentStart] = (),
-    start: MixtureStart | None = None, orders: int = MODE_ORDERS, models: Sequence[int] | None = None, beside: int = 1,
-    folder: Path | None = None,
+    orders: int = MODE_ORDERS, models: Sequence[int] | None = None, beside: int = 1, folder: Path | None = None,
 ) -> _Mixture:
     """The mean-field fit's mixture over coordinate ascent's modes: between near-duplicate
     columns the posterior is multimodal and the product family holds one mode, the column visited first taking the
     effect, while the posterior mean averages them. Each model's mixture is its own, as when it is fitted alone; one
     outside ``models`` (None: every model) is its main fixed point alone, unsearched.
 
-    The components are fixed points at the fitted hyperparameters: the main one, every component of ``start`` (a comparison's saved
-    modes, the same for both arms, mapped onto the members: ``stage2_wiring``), the one from the Gaussian member's
+    The components are fixed points at the fitted hyperparameters: the main one, the one from the Gaussian member's
     posterior mean (``_ridge_mean``, when ``moments`` are given), and one from zero in each of ``orders`` random within-block
     member orders. A repeat of a held mode, one with ||Xp d||^2 / sigma^2 <= 4/K to it, is merged into it: the one that stays has at least
     half their weight, so their average moves by at most the draws' resolution, 1/K, and two solves that each stop 1/(2K) nats short of
@@ -2666,7 +2641,7 @@ def _mode_mixture(
         chosen[:] = False
         chosen[list(models)] = True
     searching = np.flatnonzero(chosen).tolist()
-    most = 1 + (0 if start is None else len(start.means)) + bool(moments) + orders
+    most = 1 + bool(moments) + orders
     held, resolution = [_Held(_Component.of(main, main, model), most if chosen[model] else 1, folder) for model in range(count)], 4.0 / draw_count
     unresolved = np.zeros(count, dtype=np.int64)
     settings = statistics, prior, draw_count
@@ -2697,23 +2672,6 @@ def _mode_mixture(
             else:
                 held[model].put(len(held[model].components), component)
 
-    for index, (start_means, start_noises) in enumerate(zip(start.means, start.noises) if start is not None else ()):
-        if np.asarray(start_means).shape != main.mean.shape:
-            raise ValueError("a mixture start's components must be this fit's members x models")
-        solving = [model for model in searching if index < int(start.counts[model])]
-        if not solving:
-            continue
-        # Each component from its own means and noise, the pair at which it was a fixed point.
-        found, missed = solved(f"start{index}", lambda: type(main)(
-            gaussian, *settings, working_bytes, seed, np.where(index < np.asarray(start.counts), np.asarray(start_noises, dtype=np.float64), main.noise),
-            start_mean=np.asarray(start_means, dtype=np.float64).copy(), sites=list(main.sites), metric_of=main,
-        ), solving)
-        admit(found, missed)
-        for model, component in found.items():
-            log(
-                f"mode mixture: model {model}: start component {index}: ELBO {component.elbo:.6f}, {component.elbo - held[model].components[0].elbo:+.4f} nats from the main "
-                "fixed point"
-            )
     if moments and searching:
         # The dense end (``_ridge_mean``): with many small effects the zero-started fixed point keeps a sparse basin and
         # over-shrinks (bench-sim scenario_001 [sim]: calibration slope 2.33, r2 below the infinitesimal ridge's), and

@@ -76,7 +76,6 @@ from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.prior_search import HyperStep, OuterFit
 from sv_pgs.scale_mixture import MixtureHyperparameters, PriorRecords, ScaleMixturePrior, prior_second_moment, scale_mixture_prior
 from sv_pgs.store_converter import overlap_group_first
-from sv_pgs.warm_seeds import component_shares
 
 ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "exact_oracle", "svs_given", "one_density_true_start", "one_density_sparse_start", "full_sparse_start", "full_near_start")
 SPARSE_SHARE = 0.01
@@ -652,7 +651,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
             "prior_variance": None if prior is None else law_variance(law),
             "prior": None if prior is None else {
                 # With "component_prior", the scale and density hold several priors, one per component of weight "component_weights" each.
-                **({} if getattr(law, "prior", None) is None else {"component_prior": law.prior, "component_weights": component_shares(law)}),
+                **({} if getattr(law, "prior", None) is None else {"component_prior": law.prior, "component_weights": np.asarray(law.weights, dtype=np.float64) @ sum(share * np.bincount(place, minlength=law.weights.shape[1]) for share, place in law.priors()) / law.shape[0]}),
                 "class_index": law.class_index, "log_scale": law.log_scale, "log_density": law.log_density, "nodes": law.log_variance_grid,
                 "rows": np.asarray(scoring.store_rows), "deviation": np.abs(np.asarray(scoring.signed_scales)) / CODES_PER_DOSAGE, "noise": float(fitted.noise_variance[index]),
             },

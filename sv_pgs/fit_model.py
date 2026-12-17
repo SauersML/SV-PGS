@@ -40,7 +40,6 @@ from sv_pgs.progress import log
 from sv_pgs import stage2_wiring
 from sv_pgs.stage2_wiring import fit_models, held_out, model_groups, request_size, store_log_reliability
 from sv_pgs.units import remove_tree
-from sv_pgs.warm_seeds import Seed
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
 DRAW_COUNT = 64
@@ -112,9 +111,7 @@ class FitRequest:
     annotated_prior: bool = True
     # Where the finished work is kept that a stopped fit goes on from (``units``). None: ``work_dir``/restart.
     restart_dir: Path | None = None
-    # Per model, the saved fits whose modes its mode search starts from (``warm_seeds.start_components``).
-    mode_seeds: tuple[tuple[Seed, ...], ...] | None = None
-    # The random orders tried after them, 0 to DRAW_COUNT. None: the search of the whole budget, without ``mode_seeds``.
+    # The random orders that a yes/no model's mode search tries, 0 to DRAW_COUNT. None: ``full_data_fit.MODE_ORDERS``.
     mode_orders: int | None = None
     # The models to fit now; the others are left to a later fit of the same request, which keeps these. None: every model. It
     # changes no model, so no identity names it.
@@ -195,11 +192,6 @@ class FitRequest:
             isinstance(self.mode_orders, bool) or not isinstance(self.mode_orders, (int, np.integer)) or not 0 <= self.mode_orders <= DRAW_COUNT
         ):
             raise InputError(f"mode_orders is a count of random orders in [0, {DRAW_COUNT}], or None for a fit's own number of them.")
-        if self.mode_seeds is not None:
-            mode_seeds = tuple(tuple(entry) for entry in self.mode_seeds)
-            if self.mode_orders is None or len(mode_seeds) != model_count or any(not isinstance(seed, Seed) for entry in mode_seeds for seed in entry):
-                raise InputError("mode_seeds needs mode_orders and a sequence of warm_seeds.Seed per model.")
-            set_field(self, "mode_seeds", mode_seeds)
         if self.first_models is not None:
             first_models = tuple(str(name) for name in self.first_models)
             if not first_models or not set(first_models) <= set(self.model_names):
@@ -237,9 +229,7 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
         "prior_form": f"annotated_prior={request.annotated_prior}",
     }
     if request.mode_orders is not None:
-        identity["modes"] = f"orders={int(request.mode_orders)};" + ",".join(
-            "+".join(f"{seed.digest}:{seed.model_name}" for seed in entry) for entry in (request.mode_seeds or ((),) * request.model_count)
-        )
+        identity["modes"] = f"orders={int(request.mode_orders)}"
     return identity
 
 
@@ -301,7 +291,6 @@ def fit(request: FitRequest) -> FittedModel | None:
         annotated_prior=request.annotated_prior,
         restart=request.restart_dir,
         identity=identity,
-        mode_seeds=request.mode_seeds,
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),
         first=None if request.first_models is None else [request.model_names.index(name) for name in request.first_models],
     )

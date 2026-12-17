@@ -41,7 +41,6 @@ from unittest import mock
 
 import numpy as np
 from scipy.optimize import minimize_scalar
-from scipy.special import expit
 from scipy.stats import norm
 
 ONE_THREAD = dict.fromkeys(("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS"), "1")

@@ -13,7 +13,6 @@ from scipy.special import ndtr
 
 from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, SampledDraws, _uniforms, law_from_arrays, tile_rows
 from sv_pgs.tilted_laws import _components
-from sv_pgs.warm_seeds import component_shares
 
 
 def _philox4x32(counter, key):
@@ -154,7 +153,6 @@ def test_a_law_over_several_priors_takes_one_for_all_members_of_a_draw():
         np.testing.assert_allclose(mixed, 0.6 * one + 0.4 * other, rtol=1e-12)
     np.testing.assert_allclose(both.over_priors(lambda scale, density: scale + density.sum()), 0.6 * (scales[0] + densities[0].sum()) + 0.4 * (scales[1] + densities[1].sum()), rtol=1e-12)
     np.testing.assert_array_equal(law.over_priors(lambda scale, _density: scale), law.log_scale)
-    np.testing.assert_allclose(component_shares(both), np.append(0.6 * component_shares(law), 0.4), rtol=1e-12)
     for wrong in ({"prior": np.array([0, 0, 2])}, {"prior": np.array([0])}, {"prior": np.array([0, 1, 1])}, {"log_scale": law.log_scale}, {"shares": np.array([0.6, 0.6])}, {"shares": None}):
         with pytest.raises(ValueError):
             replace(both, **wrong)
