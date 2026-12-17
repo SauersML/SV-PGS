@@ -41,6 +41,10 @@ _RECORD_ARRAYS = (
 )
 """What a group's fit holds once a record, in 8 bytes or less each, beside the store's own table and a score for each trait."""
 
+_PRIOR_ARRAYS = ("offset",)
+"""What a trait's prior holds once a record; its classes and annotations are every trait's."""
+
+
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, and ``traits`` those of the group. ``columns`` and
@@ -85,7 +89,7 @@ def _covariates(size: FitSize, on_card: bool) -> int:
 
 def search_bytes(size: FitSize, on_card: bool = False) -> int:
     """What a model holds while its prior is searched."""
-    return fit_bytes(size.records, size.people, _covariates(size, on_card), 0, on_card) + _FLOAT_BYTES * size.annotations * size.records
+    return fit_bytes(size.records, size.people, _covariates(size, on_card), 0, on_card) + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
 
 
 def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
@@ -98,7 +102,7 @@ def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
 def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:
     """What a model holds while its modes are searched by ``orders``, ``beside`` at a time."""
     return (
-        fit_bytes(size.records, size.people, _covariates(size, on_card), 2 + orders, on_card) + _FLOAT_BYTES * size.annotations * size.records
+        fit_bytes(size.records, size.people, _covariates(size, on_card), 2 + orders, on_card) + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
         + (beside - 1) * order_bytes(size.records, size.people, _covariates(size, on_card), on_card)
     )
 
