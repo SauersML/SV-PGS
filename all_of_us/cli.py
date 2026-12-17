@@ -11,7 +11,6 @@ from all_of_us.pipeline import PART, run_pipeline
 from all_of_us.run import STEP_NAMES
 from sv_pgs import cli
 from sv_pgs.compute_budget import detect_compute_budget
-from sv_pgs.progress import quiet_stacks
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -76,11 +75,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
         if args.base and args.mirror is None:
             raise SystemExit("workspace-run --base needs --mirror, which names the runs this one is based on.")
         remote, bases = (None, []) if args.mirror is None else mirror.mirrors(args.mirror, args.base or ())
-        with quiet_stacks():
-            summaries = run_pipeline(
-                WorkspaceConfig.read(args.config), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,
-                fit_arms=args.fit_arm, refit=args.refit, mirror=remote, bases=bases,
-            )
+        summaries = run_pipeline(
+            WorkspaceConfig.read(args.config), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,
+            fit_arms=args.fit_arm, refit=args.refit, mirror=remote, bases=bases,
+        )
         for step in summaries:
             print(f"{step}\tcomplete")
         return 0 if (args.through or STEP_NAMES[-1]) in {name.rpartition("/")[2] for name in summaries} else PART
