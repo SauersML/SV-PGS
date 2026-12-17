@@ -10,8 +10,8 @@ people in training are the first of one list, and causal records, effects and no
 ``--panel`` gives the same settings to people made of real haplotypes (``panel_people``), whose SVs are real ones with their real
 neighbours. The knob ``density`` then sets the length of the stretch of chromosome 22, and thereby how many of its records are taken.
 
-One JSON line per point is added to ``--out``, or printed. A fit that fails or reaches ``--limit`` is a result, with its reason.
-Each fit also says how much of the variance the SVs and the other records carry, beside the truth (``by_side``).
+One JSON line per point is added to ``--out``. A fit that fails or reaches ``--limit`` is a result, with its reason. Each fit also
+says how much of the variance the SVs and the other records carry, beside the truth (``by_side``).
 """
 from __future__ import annotations
 
@@ -42,6 +42,7 @@ from scipy.stats import qmc
 
 from benchmarks import panel_people, profile_log
 from benchmarks.drivers_map import APART
+from benchmarks.polygenic_binary import Stopped
 from benchmarks.prior_study.arms import accuracy, provenance
 from benchmarks.prior_study.ceiling import conditional_terms, linked, sweep_once
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
@@ -403,10 +404,6 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
     } for trait in range(count)]
 
 
-class Stopped(BaseException):
-    """A fit reached its limit. Not an ``Exception``, so nothing in the package takes it for a failed step."""
-
-
 @contextlib.contextmanager
 def at_most(seconds: int) -> Iterator[None]:
     def stop(*_: object) -> None:
@@ -472,11 +469,10 @@ def main() -> None:
     parser.add_argument("--threads", type=int, default=2, help="processors for each")
     parser.add_argument("--limit", type=int, default=2_400, help="seconds after which a fit is stopped")
     parser.add_argument("--keep", type=Path, help="an existing folder that gets each fit's posterior, the truth and the log, two files for each")
-    parser.add_argument("--out", type=Path, help="the file that gets the lines; without it they are printed")
-    parser.add_argument("--here", action="store_true", help=argparse.SUPPRESS)  # a point's own process, on the processors it was given
+    parser.add_argument("--out", type=Path, help="the file that gets the lines; without it the points are fitted in this process and printed")
     arguments = parser.parse_args()
     numbers = range(*arguments.points)
-    if arguments.here:
+    if arguments.out is None:
         panel = panel_people.Panel(arguments.panel) if arguments.panel else None
         for number in numbers:
             print(json.dumps(point(number, number + arguments.seed_from, dict(arguments.move), arguments.methods, arguments.limit, arguments.keep, panel)), flush=True)
@@ -491,17 +487,13 @@ def main() -> None:
 
     def one(number: int) -> None:
         mine = free.get()
-        command = [sys.executable, "-m", "benchmarks.drivers", "--here", *once, "--points", str(number), str(number + 1)]
+        command = [sys.executable, "-m", "benchmarks.drivers", *once, "--points", str(number), str(number + 1)]
         ended = subprocess.run(command, capture_output=True, text=True, env=environment, preexec_fn=lambda: os.sched_setaffinity(0, mine))
         free.put(mine)
         lines = ended.stdout.splitlines()
         row = json.loads(lines[-1]) if ended.returncode == 0 and lines else {"point": number, "seed": number + arguments.seed_from, "haplotypes": "real" if arguments.panel else "simulated", "knobs": setting(number) | dict(arguments.move), "moved": sorted(dict(arguments.move)), "failed": {"point": {"why": f"status {ended.returncode}", "where": ended.stderr.splitlines()[-4:]}}}
-        line = json.dumps(row | {"cores": arguments.threads} | about) + "\n"
-        if arguments.out is None:
-            print(line, end="", flush=True)
-            return
         with arguments.out.open("a") as handle:
-            handle.write(line)
+            handle.write(json.dumps(row | {"cores": arguments.threads} | about) + "\n")
         print(number, "failed:", row["failed"], *[f"{name} {[round(entry['r2'], 3) for entry in row[name]]}" for name in ("best", "ridge", "package", "without_svs") if name in row], flush=True)
 
     with ThreadPoolExecutor(arguments.workers) as pool:

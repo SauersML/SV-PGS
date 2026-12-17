@@ -1,7 +1,8 @@
 """The round launcher (launcher/workspace/round.py) on fixture specs, against a fixture git repository and a fake
 gcloud over a local directory, never a cloud account: the plan of an 11-trait round and the most
 it can cost, which steps each run takes from its base and why the others are its job's, that a dry run changes nothing, that --execute stages once and checks it, copies a step's record last and submits each job with the round's
-settings, the shapes (one GPU by default, canaries), and a job built from a round's staging that checks its copy of the source."""
+settings, the shapes (one GPU by default, canaries), the finish by the later arm's job and its CPU merge (--follow), and a job built from a round's staging that checks its copy of the
+source."""
 from __future__ import annotations
 
 import ast
@@ -16,6 +17,7 @@ import tarfile
 import time
 from pathlib import Path
 
+import numpy as np
 
 import pytest
 
@@ -24,22 +26,19 @@ from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.pipeline import _STEPS
 from all_of_us.run import STEP_NAMES, STEP_VERSIONS
 from launcher.workspace import budget_guard, round as planner
-from launcher.workspace.cloud import COMPLETE, STEPS, UPSTREAM, step_versions, Unavailable
-from launcher.workspace.submit import JOB, WORKSPACE
 from tests.fake_gcloud import install
-from tests.test_study_budget import _UV, _fake_cloud, _refused, _staged, _submitted, _task_run
+from tests.test_study_budget import _UV, _configured, _fake_cloud, _refused, _staged, _submitted, _task_run
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "launcher/workspace"
 TRAITS = [("ldl_cholesterol", "l"), ("egfr_ckd_epi_2021", "e"), ("hypertension", "h"), ("asthma", "a"), ("type2_diabetes", "t"),
           ("gout", "g"), ("copd", "o"), ("coronary_artery_disease", "c"), ("hypothyroidism", "y"), ("psoriasis", "s"), ("cataract", "k")]
 BUCKET = "ops-bucket"
 
-FAKE_SUBMIT = """import json, os, sys
-names = '''RUN_ID BUDGET_SLOT THROUGH STAGED_SOURCE BASE_RUN FIT_ARMS MACHINE_TYPE GPU_TYPE GPU_COUNT PROVISIONING_MODEL
-  MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME MAX_RUN_HOURS PROJECT_ID'''.split()
-for file, line in (("submitted.jsonl", json.dumps({name: os.environ.get(name, "") for name in names})), ("commands.log", sys.argv[1])):
-    with open(os.environ["FAKE_CLOUD"] + "/" + file, "a") as log:
-        log.write(line + "\\n")
+FAKE_SUBMIT = """#!/bin/bash
+python3 -c 'import json, os, sys; print(json.dumps({name: os.environ.get(name, "") for name in sys.argv[1:]}))' \
+  RUN_ID BUDGET_SLOT THROUGH STAGED_SOURCE BASE_RUN FIT_ARMS PARTNER_RUN MACHINE_TYPE GPU_TYPE GPU_COUNT PROVISIONING_MODEL \
+  MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME UV_EXTRAS MAX_RUN_HOURS PROJECT_ID >> "$FAKE_CLOUD/submitted.jsonl"
+echo "$1" >> "$FAKE_CLOUD/commands.log"
 """
 VERSIONS = {"samples": 1, "store": 2, "phenotypes of diseases": 1, "phenotypes of traits": 4, "cohort": 3, "measurement": 1, "direct_sv": 1, "fit": 1}
 """The versions of what each step writes by the commit's source."""
@@ -51,7 +50,7 @@ def _repository(root: Path) -> tuple[Path, str]:
         "all_of_us/run.py": f"STEP_VERSIONS = {{\n    {str(VERSIONS)[1:-1]},\n}}\n",
         "all_of_us/config.py": "class WorkspaceConfig:\n    " + "\n    ".join(
             f"{field.name}: object" for field in dataclasses.fields(WorkspaceConfig)) + "\n",
-        "launcher/workspace/submit.py": "raise SystemExit(1)\n",
+        "launcher/workspace/submit.sh": "exit 1\n",
         "uv.lock": "version = 1\n",
         "pyproject.toml": "[project]\nname = 'sv-pgs'\n",
     }
@@ -107,7 +106,7 @@ def _bucket(tmp_path: Path, repository: Path, codes: str, **versions) -> Path:
         for step in planner.PREPARED:
             (run / "run" / step / "part").mkdir(parents=True)
             (run / "run" / step / "part/data.bin").write_bytes(step.encode() * 10)
-            (run / "run" / step / COMPLETE).write_text(json.dumps({
+            (run / "run" / step / planner.COMPLETE).write_text(json.dumps({
                 "key": f"{step}-key", **({} if versions.get(step, 0) is None else {"versions": {"phenotypes of diseases" if step == "phenotypes" else step: versions.get(step, VERSIONS.get(step, 1))}}),
             }))
     return tmp_path / "fake"
@@ -119,11 +118,11 @@ def cloud(tmp_path, monkeypatch):
     tools = tmp_path / "tools"
     tools.mkdir()
     install(tools)
-    (tools / "submit.py").write_text(FAKE_SUBMIT)
+    (tools / "submit.sh").write_text(FAKE_SUBMIT)
     (tmp_path / "fake").mkdir()
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_CLOUD", str(tmp_path / "fake"))
-    for name in WORKSPACE:
+    for name in planner.WORKSPACE_ENVIRONMENT:
         monkeypatch.setenv(name, BUCKET if name == "OPS_BUCKET" else "x")
     return tools
 
@@ -135,21 +134,21 @@ def _calls(fake: Path) -> list[str]:
 def test_round_py_runs_on_the_workspace_python_and_knows_the_pipeline_s_steps() -> None:
     """Standard library and Python 3.8 syntax (the workspace app's python3), and the steps, arms and upstream links of
     the pipeline it plans."""
-    own = ("budget_guard", "cloud", "mirror_sizes", "round", "spend", "submit")
-    for script in own:
-        source = (LAUNCHER / f"{script}.py").read_text(encoding="utf-8")
-        parsed = ast.parse(source, feature_version=(3, 8))
-        imported = {alias.name.split(".")[0] for node in ast.walk(parsed) if isinstance(node, ast.Import) for alias in node.names}
-        imported |= {node.module.split(".")[0] for node in ast.walk(parsed) if isinstance(node, ast.ImportFrom) and node.module}
-        assert imported <= set(sys.stdlib_module_names) | {"launcher", "__future__", *own}, script
-        assert "removeprefix" not in source and "removesuffix" not in source, f"{script}: Python 3.9"
+    source = (LAUNCHER / "round.py").read_text(encoding="utf-8")
+    ast.parse(source, feature_version=(3, 8))
+    imported = {alias.name.split(".")[0] for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Import) for alias in node.names}
+    imported |= {node.module.split(".")[0] for node in ast.walk(ast.parse(source)) if isinstance(node, ast.ImportFrom) and node.module}
+    assert imported <= set(sys.stdlib_module_names) | {"launcher", "budget_guard", "spend", "__future__"}
     assert planner.ARMS == ARMS
     upstream = {step.name: step.upstream for step in _STEPS}
-    assert {step: tuple(upstream[step]) for step in STEPS} == UPSTREAM and STEPS == STEP_NAMES
+    assert {step: tuple(upstream[step]) for step in planner.STEPS} == planner.UPSTREAM and planner.STEPS == STEP_NAMES
     assert planner.PREPARED == STEP_NAMES[:STEP_NAMES.index("fit")]
     keys = planner.config_keys(Path(study_config.__file__).read_text(encoding="utf-8"))
     assert set(planner.CONFIG_OVERRIDES) <= keys == {field.name for field in dataclasses.fields(WorkspaceConfig)} - {"popped"} | {
         "strata_directory", "bubble_split"}
+    assert {"BASE_RUN", "STAGED_SOURCE", "SHARED_RUNTIME", "RUN_DISK_TYPE", "FIT_ARMS", "PARTNER_RUN"} <= {
+        word for line in (LAUNCHER / "submit.sh").read_text().splitlines() for word in line.split() if word.isupper()
+    }
 
 
 def test_a_spec_takes_the_round_s_defaults_and_refuses_what_would_move_a_key_or_misplace_a_job(tmp_path) -> None:
@@ -166,7 +165,7 @@ def test_a_spec_takes_the_round_s_defaults_and_refuses_what_would_move_a_key_or_
     assert planner.read_spec(dict(unshaped, canaries=["ldl_cholesterol:snv_indel", "l:with_sv"]))["canaries"] == ["l:snv_indel", "l:with_sv"]
     for changes, message in (
         ({"config": {"seed": 3}}, "moves a reused step's key"), ({"run_disk_gb": 1000}, "multiple of 375"),
-        ({"traits": [{"name": "asthma", "code": "a", "base_run": "x", "run_disk_gb": 1000}]}, "aou-r7-a's local-ssd run_disk_gb"),
+        ({"traits": [{"name": "asthma", "code": "a", "base_run": "x", "run_disk_gb": 1000}]}, "aou-r7-a1's local-ssd run_disk_gb"),
         ({"traits": [{"name": "asthma", "code": "a"}]}, "base_run"), ({"traits": []}, "traits is a list"), ({"wanted": 1}, "unknown keys"), ({"arms": ["with_sv", "with_sv"]}, "arms"),
         ({"traits": [{"name": "asthma", "code": "a", "base_run": "x"}, {"name": "gout", "code": "a", "base_run": "y"}]}, "code is its own"),
         ({"canaries": ["af:snv_indel"]}, "a canary is TRAIT:ARM"), ({"canaries": ["l:snv_indel", "ldl_cholesterol:snv_indel"]}, "once"),
@@ -177,24 +176,23 @@ def test_a_spec_takes_the_round_s_defaults_and_refuses_what_would_move_a_key_or_
 
 
 def test_the_eleven_trait_round_and_the_most_it_can_cost(tmp_path, capsys) -> None:
-    """Offline (no bucket read): a run for each trait and in it a job for each arm, every job with the round's settings."""
+    """Offline (no bucket read): 22 runs and jobs and a finish per trait, every job with the round's settings."""
     repository, commit = _repository(tmp_path / "repo")
     (tmp_path / "round.json").write_text(json.dumps(_spec(commit)))
     plan = planner.build(planner.read_spec(_spec(commit)), None, repository)
-    assert [run["run_id"] for run in plan.runs] == [f"aou-r7-{code}" for _name, code in TRAITS] and len(plan.jobs) == 22
-    for entry, (run_id, trait, arm) in zip(plan.jobs, planner.jobs_of(planner.read_spec(_spec(commit)))):
-        assert entry["environment"]["RUN_ID"] == run_id == f"aou-r7-{trait['code']}" and entry["name"] == f"svpgs-{run_id}-{planner.SLOTS[arm]}"
-        assert set(entry["environment"]) <= set(JOB)
+    assert len(plan.runs) == len(plan.jobs) == 22 and len(plan.finishes) == 11
+    for entry, (run_id, trait, arm) in zip(plan.jobs, planner.runs_of(planner.read_spec(_spec(commit)))):
+        assert entry["environment"]["RUN_ID"] == run_id == f"aou-r7-{trait['code']}{planner.ARM_DIGITS[arm]}"
         assert {key: entry["environment"][key] for key in ("SHARED_RUNTIME", "RUN_DISK_TYPE", "RUN_DISK_GB", "MAX_RETRIES", "PROVISIONING_MODEL",
                                                            "STAGED_SOURCE", "FIT_ARMS", "BUDGET_SLOT", "MAX_RUN_HOURS")} == {
             "SHARED_RUNTIME": "1", "RUN_DISK_TYPE": "local-ssd", "RUN_DISK_GB": "1500", "MAX_RETRIES": "1", "PROVISIONING_MODEL": "SPOT",
-            "STAGED_SOURCE": "_rounds/r7", "FIT_ARMS": arm, "BUDGET_SLOT": planner.SLOTS[arm], "MAX_RUN_HOURS": "8"}
+            "STAGED_SOURCE": "_rounds/r7", "FIT_ARMS": arm, "BUDGET_SLOT": "train-1", "MAX_RUN_HOURS": "8"}
     assert planner.main([str(tmp_path / "round.json"), "--offline", "--repository", str(repository)]) == 0
     shown = capsys.readouterr().out
-    assert "offline: the bucket was not read" in shown and "dry run: nothing was changed" in shown and "svpgs-aou-r7-l-train-2" in shown
+    assert "offline: the bucket was not read" in shown and "dry run: nothing was changed" in shown and "svpgs-aou-r7-l1-train-1" in shown
     # 2 attempts x (8 h + 1 h to start) of 22 a2-highgpu-2g on Spot ($4.40802/h) with 1500 GiB of local SSD ($0.0433 per
-    # GiB and 730 h).
-    most = 2 * 9 * 22 * (4.40802 + 0.0433 * 1500 / 730)
+    # GiB and 730 h), and of 11 n2d-standard-16 on Spot ($0.327008/h) with 200 GB of pd-balanced ($0.10).
+    most = 2 * 9 * (22 * (4.40802 + 0.0433 * 1500 / 730) + 11 * (0.327008 + 0.10 * 200 / 730))
     assert f"can cost at most ${most:.2f}, each taking 2 attempts of 8 h and 1 h to start" in shown
     assert "once the round has cost $100.00 (spend_cap_usd)" in shown
 
@@ -219,22 +217,85 @@ def test_two_canaries_on_one_gpu_the_other_arms_on_two(tmp_path) -> None:
     assert shapes[:2] == [("a2-highgpu-1g", "1")] * 2 and set(shapes[2:]) == {("a2-highgpu-2g", "2")}
     shown = planner.render(plan)
     assert "canaries: 2 of 22 arms on a2-highgpu-1g (l:snv_indel, l:with_sv), the others on a2-highgpu-2g" in shown
-    assert shown.count("MACHINE_TYPE=a2-highgpu-1g") == 2 and shown.count("MACHINE_TYPE=a2-highgpu-2g") == 20
+    assert "jobs: a2-highgpu-2g x2" in shown and shown.count("shape: a2-highgpu-1g x1") == 2
     plan = planner.build(planner.read_spec(unshaped), None, repository)
     assert {entry["environment"]["MACHINE_TYPE"] for entry in plan.jobs} == {"a2-highgpu-1g"}
     assert any(state == "warn" and "name two canaries first" in text for state, text in plan.checks)
+
+
+def test_the_later_arm_finishes_the_run_and_a_cpu_merge_is_the_fallback(tmp_path, cloud) -> None:
+    """Each arm's job scores its own arm and names the other's run, the later finishes the run on its VM, and --follow
+    submits a CPU merge job only where both jobs have ended, neither run holds the report and each holds its arm's
+    handoff."""
+    repository, commit = _repository(tmp_path / "repo")
+    plan = planner.build(planner.read_spec(_spec(commit)), None, repository)
+    assert [entry["environment"]["PARTNER_RUN"] for entry in plan.jobs[:2]] == ["aou-r7-l2", "aou-r7-l1"]
+    fallback = plan.finishes[0]
+    assert fallback["command"] == "merge" and fallback["environment"]["MACHINE_TYPE"] == "n2d-standard-16" and fallback["environment"]["PARTNER_RUN"] == "aou-r7-l2"
+    assert "GPU_TYPE" not in fallback["environment"] and fallback["environment"]["UV_EXTRAS"] == ""
+    # --follow against the fake bucket and jobs.
+    fake = _bucket(tmp_path, repository, "l")
+    plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
+    (fake / "jobs").mkdir()
+    (fake / "jobs/svpgs-aou-r7-l1-train-1").write_text("SUCCEEDED")
+    (fake / "jobs/svpgs-aou-r7-l2-train-1").write_text("RUNNING")
+    assert planner.follow(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")[0][1]["svpgs-aou-r7-l2-train-1"] == "RUNNING"
+    (fake / "jobs/svpgs-aou-r7-l2-train-1").write_text("FAILED")
+    svpgs = fake / "gcs" / BUCKET / "svpgs"
+    (svpgs / "aou-r7-l1/run/effects/batches/a1").mkdir(parents=True)
+    (svpgs / "aou-r7-l1/run/effects/batches/a1/handoff.json").write_text("{}")
+    # aou-r7-l2's job failed without its arm's parts: the merge cannot run, and the follower says so and stops waiting.
+    follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")
+    assert planner.follow(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r", follower) == []
+    assert "aou-r7-l2 no handoff" in follower.ended["svpgs-aou-r7-l1-train-2"][1]
+    # A run that finished its effects step has no handoff left on the mirror, and is not waited for.
+    (svpgs / "aou-r7-l2/run/effects").mkdir(parents=True)
+    (svpgs / "aou-r7-l2/run/effects/_COMPLETE.json").write_text("{}")
+    follower = planner.Follower(plan, planner.Gcloud(BUCKET, False), cloud, "p", "r")
+    ((merge, _states),) = planner.follow(plan, planner.Gcloud(BUCKET, False), cloud, "p", "r", follower)
+    assert merge == "svpgs-aou-r7-l1-train-2" and not follower.ended
+    (svpgs / "aou-r7-l2/run/effects/_COMPLETE.json").unlink()
+    (svpgs / "aou-r7-l2/run/effects/batches/b2").mkdir(parents=True)
+    (svpgs / "aou-r7-l2/run/effects/batches/b2/handoff.json").write_text("{}")
+    (svpgs / "aou-r7-l2/run/report").mkdir(parents=True)
+    (svpgs / "aou-r7-l2/run/report/_COMPLETE.json").write_text("{}")
+    assert planner.follow(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r") == [] and not (fake / "submitted.jsonl").exists()
+    (svpgs / "aou-r7-l2/run/report/_COMPLETE.json").unlink()
+    assert planner.follow(plan, planner.Gcloud(BUCKET, False), cloud, "p", "r")[0][1]["svpgs-aou-r7-l1-train-1"].endswith("--execute submits it")
+    assert planner.follow(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r") == []
+    (submitted,) = [json.loads(line) for line in (fake / "submitted.jsonl").read_text().splitlines()]
+    assert (submitted["RUN_ID"], submitted["PARTNER_RUN"], submitted["MACHINE_TYPE"]) == ("aou-r7-l1", "aou-r7-l2", "n2d-standard-16")
+    assert (fake / "commands.log").read_text().split() == ["merge"]
+    # The follower recorded the merge it submitted: while Batch does not show it yet, nothing is submitted again.
+    chain = svpgs / "_rounds/r7/follow/chains/svpgs-aou-r7-l1-train-2.json"
+    assert [job["name"] for job in json.loads(chain.read_text())["jobs"]] == ["svpgs-aou-r7-l1-train-2"]
+    assert planner.follow(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r") == []
+    assert len((fake / "submitted.jsonl").read_text().splitlines()) == 1
+    chain.unlink()
+    # The run that got further is the merge's RUN_ID: aou-r7-l2 adopted l1's parts and pushed both
+    # arms' handoffs before its finish failed, so the merge finishes in it, not in l1.
+    (svpgs / "aou-r7-l2/run/effects/batches/c3").mkdir(parents=True)
+    (svpgs / "aou-r7-l2/run/effects/batches/c3/handoff.json").write_text("{}")
+    assert planner.follow(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r") == []
+    submitted = json.loads((fake / "submitted.jsonl").read_text().splitlines()[-1])
+    assert (submitted["RUN_ID"], submitted["PARTNER_RUN"], submitted["BUDGET_SLOT"]) == ("aou-r7-l2", "aou-r7-l1", "train-2")
+    # Once a merge job of either run exists, nothing more is submitted.
+    (fake / "jobs/svpgs-aou-r7-l2-train-2").write_text("RUNNING")
+    assert planner.follow(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r") == []
+    assert len((fake / "submitted.jsonl").read_text().splitlines()) == 2
 
 
 def test_a_round_the_study_cannot_pay_for_is_refused_before_anything_changes(tmp_path, cloud) -> None:
     repository, commit = _repository(tmp_path / "repo")
     fake = _bucket(tmp_path, repository, "l")
     fits = 2 * 2 * 9 * (4.40802 + 0.0433 * 1500 / 730)
+    merge = 2 * 9 * (0.327008 + 0.10 * 200 / 730)
     # Another run's jobs hold the rest: one dollar too little, then one dollar over.
-    for other, missing in ((2250 - fits + 1, True), (2250 - fits - 1, False)):
+    for other, missing in ((2250 - fits - merge + 1, True), (2250 - fits - merge - 1, False)):
         _ledger(fake, [("svpgs-aou-r6-l1-train-1", other, 0)])
         plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
         ((state, text),) = [check for check in plan.checks if check[1].startswith("the study's money")]
-        assert state == ("FAIL" if missing else "ok") and f"${other:.2f} reserved for 1 jobs" in text and f"can cost at most ${fits:.2f}" in text
+        assert state == ("FAIL" if missing else "ok") and f"${other:.2f} reserved for 1 jobs" in text and f"can cost at most ${fits + merge:.2f}" in text
         if missing:
             # Half of it, one attempt a job in place of two, is well within what is left.
             assert text.endswith("What fits: every trait at 1 attempt(s) a job (max_retries 0)")
@@ -242,9 +303,9 @@ def test_a_round_the_study_cannot_pay_for_is_refused_before_anything_changes(tmp
                 planner.execute(plan, planner.Gcloud(BUCKET, True), cloud)
             assert not (fake / "submitted.jsonl").exists() and not (fake / "gcs" / BUCKET / "svpgs/_rounds").exists()
     # The round's own jobs, once in the ledger, are not counted twice (--follow plans the round again).
-    _ledger(fake, [("svpgs-aou-r7-l-train-1", fits / 2, 0)])
+    _ledger(fake, [("svpgs-aou-r7-l1-train-1", fits / 2, 0), ("svpgs-aou-r7-l2-train-1", fits / 2, 0)])
     plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
-    assert any(f"not yet in the ledger can cost at most ${fits / 2:.2f}" in text for _state, text in plan.checks)
+    assert any(f"not yet in the ledger can cost at most ${merge:.2f}" in text for _state, text in plan.checks)
     (fake / "gcs" / BUCKET / "svpgs" / budget_guard.LEDGER).unlink()
     with pytest.raises(budget_guard.BudgetError, match="nothing is started"):
         planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
@@ -265,24 +326,51 @@ def test_a_dry_run_takes_every_step_from_the_base_and_changes_nothing(tmp_path, 
     assert planner.main([str(tmp_path / "round.json"), "--repository", str(repository)]) == 0
     shown = capsys.readouterr().out
     assert "[FAIL]" not in shown and "--execute stages, writes and submits" in shown
-    assert shown.count("kept: samples store phenotypes cohort measurement direct_sv; remade: -") == 2 and "BASE_RUN=aou-wl5" in shown
+    assert shown.count("kept: samples store phenotypes cohort measurement direct_sv; remade: -") == 4 and "BASE_RUN=aou-wl5" in shown
     calls = _calls(fake)
     # Reads only: nothing copied, nothing submitted.
     assert calls and not [call for call in calls if call.startswith(("batch jobs submit", "storage cp"))]
     assert not (fake / "submitted.jsonl").exists()
     plan = planner.build(planner.read_spec(_spec(commit, count=2)), planner.Gcloud(BUCKET, False), repository)
     config = plan.runs[0]["config"]
-    assert config["marker_directory"] == "/mnt/disks/ops/svpgs/aou-r7-l/markers"
+    assert config["marker_directory"] == "/mnt/disks/ops/svpgs/aou-r7-l1/markers"
     assert config["diseases"] == ["ldl_cholesterol"] and config["seed"] == 7
     with pytest.raises(RuntimeError, match="outside --execute"):
         planner.Gcloud(BUCKET, False).copy("a", "b")
+
+
+def _arrays(path: Path, scale: float, count: int = 100_000) -> None:
+    """A saved model's arrays.npz as artifact.save_model writes it, its coefficients of mean |b| ``scale``."""
+    signs = np.where(np.arange(count) % 2 == 0, 1.0, -1.0)
+    np.savez(path, **{"noise_variance": np.ones(count), "scoring/0/store_rows": np.arange(count), "scoring/0/coefficients": scale * signs,
+                      "scoring/0/alpha": np.zeros(count)})
+
+
+def test_a_model_s_effect_scale_is_read_from_a_small_part_of_its_archive(tmp_path, cloud) -> None:
+    fake = _bucket(tmp_path, _repository(tmp_path / "repo")[0], "l")
+    folder = fake / "gcs" / BUCKET / "svpgs/aou-wl1/run/fit/models/snv_indel/ldl_cholesterol"
+    folder.mkdir(parents=True)
+
+    def scale() -> float:
+        return planner.effect_scale(planner.Gcloud(BUCKET, False), str(folder.relative_to(fake / "gcs" / BUCKET / "svpgs")))
+
+    _arrays(folder / "arrays.npz", 1e-20)
+    assert scale() == pytest.approx(1e-20)
+    ranges = [line.split() for line in _calls(fake) if line.startswith("storage cat -r")]
+    fetched = sum(int(last) - int(first) + 1 for first, last in (line[3].split("-") for line in ranges))
+    assert 0 < len(ranges) <= 3 and fetched < (folder / "arrays.npz").stat().st_size / 2
+    _arrays(folder / "arrays.npz", np.nan)
+    assert np.isnan(scale())
+    (folder / "arrays.npz").write_bytes(b"a")
+    with pytest.raises(ValueError, match="not a zip file"):
+        scale()
 
 
 def test_a_step_of_another_version_and_the_steps_reading_it_are_the_job_s_to_make(tmp_path, cloud, monkeypatch) -> None:
     """A base whose cohort is of another version, and two whose store the job would convert again, which fails the plan: one of
     another version, and one whose records name none."""
     repository, commit = _repository(tmp_path / "repo")
-    assert step_versions(Path(study_run.__file__).read_text(encoding="utf-8")) == STEP_VERSIONS
+    assert planner.step_versions(Path(study_run.__file__).read_text(encoding="utf-8")) == STEP_VERSIONS
 
     def planned(where: str, **versions):
         _bucket(tmp_path / where, repository, "l", **versions)
@@ -310,7 +398,7 @@ def test_a_base_whose_config_names_a_key_the_commit_does_not_know_fails_the_plan
 
 def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path, cloud) -> None:
     """A base made by a round (its source the round's staging, named by its STAGED_SOURCE object) that holds only its
-    samples and carries the rest through its own base (.bases): every step is found where a job finds it."""
+    samples and carries the rest through its own base (.bases): every step is found where a job's restore finds it."""
     repository, commit = _repository(tmp_path / "repo")
     fake = _bucket(tmp_path, repository, "l")
     runs = fake / "gcs" / BUCKET / "svpgs"
@@ -328,13 +416,6 @@ def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path
     plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
     assert [text for state, text in plan.checks if state == "FAIL"] == []
     assert "mode_seed_models" not in plan.runs[0]["config"] and plan.runs[0]["config"]["mode_orders"] == 8
-    assert not any("fit begun" in note for note in plan.notes)
-    (runs / "aou-wl5/run/fit").mkdir()
-    (runs / "aou-wl5/run/fit/_KEY").write_text("a key")
-    (runs / "_rounds/r6/round.json").write_text(json.dumps({"spec": {"source_commit": "0123abc"}}))
-    begun = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
-    assert "The fit begun in aou-wl5 is not finished there, and a run based on it fits anew. Only commit 0123abc can go on with that one." in begun.notes
-    assert begun.checks == plan.checks
     assert "ldl_cholesterol's fits take from aou-wl5's config, as the spec's names none: mode_orders 8, fit_memory_gb {\"host\": 28, \"card\": 13}" in plan.notes
     planner.stage(plan, planner.Gcloud(BUCKET, True))
     assert (runs / "_rounds/r7/env.tar").read_bytes() == b"the round's environment"
@@ -354,14 +435,13 @@ def test_execute_stages_once_writes_each_run_and_submits_every_job(tmp_path, clo
     lines = (staged / "source.sha256").read_text().splitlines()
     assert sorted(line.split("  ", 1)[1] for line in lines) == sorted(plan.files)
     assert all(hashlib.sha256((staged / "source" / name).read_bytes()).hexdigest() == digest for digest, name in (line.split("  ", 1) for line in lines))
-    for run_id in ("aou-r7-l", "aou-r7-e"):
+    for run_id in ("aou-r7-l1", "aou-r7-l2", "aou-r7-e1", "aou-r7-e2"):
         assert json.loads((svpgs / run_id / "run_config.json").read_text())["marker_directory"] == f"/mnt/disks/ops/svpgs/{run_id}/markers"
         assert (svpgs / run_id / "STAGED_SOURCE").read_text() == "_rounds/r7\n" and not (svpgs / run_id / "run").exists()
     submitted = [json.loads(line) for line in (fake / "submitted.jsonl").read_text().splitlines()]
-    assert [entry["RUN_ID"] for entry in submitted] == ["aou-r7-l", "aou-r7-l", "aou-r7-e", "aou-r7-e"]
+    assert [entry["RUN_ID"] for entry in submitted] == ["aou-r7-l1", "aou-r7-l2", "aou-r7-e1", "aou-r7-e2"]
     assert {entry["BASE_RUN"] for entry in submitted[:2]} == {"aou-wl5"} and submitted[1]["FIT_ARMS"] == "with_sv"
-    assert json.loads((staged / "round.json").read_text())["jobs"] == [f"svpgs-{entry['RUN_ID']}-{entry['BUDGET_SLOT']}" for entry in submitted]
-    assert (fake / "commands.log").read_text().split() == ["fit"] * 4
+    assert json.loads((staged / "round.json").read_text())["jobs"] == [f"svpgs-{entry['RUN_ID']}-train-1" for entry in submitted]
     # A second round of the same name is another tree: refused before anything is written.
     with (tmp_path / "repo/all_of_us/run.py").open("a") as handle:
         handle.write("NEXT = 1\n")
@@ -373,13 +453,13 @@ def test_execute_stages_once_writes_each_run_and_submits_every_job(tmp_path, clo
 
 @pytest.mark.skipif(shutil.which("flock") is None or shutil.which("sha256sum") is None, reason="run_step.sh runs on Linux")
 def test_a_job_builds_from_the_round_s_staging_and_stops_on_a_source_that_is_not_the_staged_one(tmp_path) -> None:
-    """The task script with STAGED_SOURCE, uv and sv-pgs stubbed as in test_study_budget: the run has no source
+    """The rendered task script with STAGED_SOURCE, uv and sv-pgs stubbed as in test_study_budget: the run has no source
     of its own, the job copies and checks the round's, and a staged file changed since is refused before anything runs."""
     environment = _fake_cloud(tmp_path)
-    _refused(environment, "STAGED_SOURCE", STAGED_SOURCE="_rounds/r7/../x")
-    _spec, script = _submitted(environment, STAGED_SOURCE="_rounds/r7")
+    _refused(environment, "STAGED_SOURCE", UV_EXTRAS="", STAGED_SOURCE="_rounds/r7/../x")
+    _spec, script = _submitted(environment, UV_EXTRAS="", STAGED_SOURCE="_rounds/r7")
     ops, staging = tmp_path / "ops/svpgs/study", tmp_path / "ops/svpgs/_rounds/r7"
-    ops.mkdir(parents=True)
+    _configured(ops, tmp_path / "pipeline")
     _staged(tmp_path, staging, _UV)
     (staging / "source.sha256").write_text(planner.manifest(planner.tree_files(staging / "source")))
     for job, changed in (("first", False), ("second", True)):
@@ -392,7 +472,7 @@ def test_a_job_builds_from_the_round_s_staging_and_stops_on_a_source_that_is_not
         else:
             assert ran.returncode == 0, ran.stderr
             assert (run / "source/uv.lock").read_text() == "version = 1\n" and not (ops / "source").exists()
-            assert (run / "all-of-us-calls").read_text().splitlines()[0].startswith("workspace-run")
+            assert (run / "all-of-us-calls").read_text().splitlines()[1].startswith("workspace-run")
         shutil.rmtree(ops / "markers")
 
 
@@ -403,6 +483,6 @@ def test_all_steps_records_are_read_by_one_call_and_one_that_is_gone_is_not_take
     before = len(_calls(fake))
     assert {step: record["key"] for step, record in planner.records(gcloud, held).items()} == {step: f"{step}-key" for step in planner.PREPARED}
     assert len(_calls(fake)) == before + 1
-    (fake / "gcs" / BUCKET / "svpgs/aou-wl5/run/store" / COMPLETE).unlink()
-    with pytest.raises(Unavailable, match="0 of the .* store"):
+    (fake / "gcs" / BUCKET / "svpgs/aou-wl5/run/store" / planner.COMPLETE).unlink()
+    with pytest.raises(planner.Unavailable, match="0 of the .* store"):
         planner.records(gcloud, held)

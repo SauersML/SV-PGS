@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-from launcher.workspace import spend, submit
+from launcher.workspace import spend
 
 LAUNCHER = Path(__file__).parents[1] / "launcher/workspace"
 NOW = datetime.datetime(2026, 10, 20, 20, 0, tzinfo=datetime.timezone.utc)
@@ -73,8 +73,10 @@ def _study_jobs():
     ]
 
 
-def test_the_preemption_it_counts_is_one_that_jobs_retry() -> None:
-    assert spend.PREEMPTED in submit.RETRIED
+def test_the_preemption_it_counts_is_one_the_job_templates_retry() -> None:
+    for template in ("job_fit.json.template", "job_store.json.template"):
+        (codes,) = re.findall(r'"action": "RETRY_TASK", "actionCondition": \{"exitCodes": \[([0-9, ]+)\]\}', (LAUNCHER / template).read_text())
+        assert spend.PREEMPTED in [int(code) for code in codes.split(",")]
     for standard, spot in [*spend.MACHINE_USD_PER_HOUR.values(), *spend.DISK_USD_PER_GIB_MONTH.values()]:
         assert 0 < spot <= standard
 

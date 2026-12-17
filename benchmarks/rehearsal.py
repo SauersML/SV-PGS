@@ -264,6 +264,8 @@ def config_of(study: Path, arguments: argparse.Namespace) -> WorkspaceConfig:
 class Database:
     """Answers the pipeline's disease query with the rows ``study`` wrote for its diagnosis code."""
 
+    project = "rehearsal"
+
     def __init__(self, path: Path) -> None:
         with open(path, "rb") as handle:
             self.rows = pickle.load(handle)
@@ -289,7 +291,7 @@ def ridge_score(kernel: np.ndarray, outcome: np.ndarray, covariates: np.ndarray,
 def write_baselines(run: Run, study: Path) -> None:
     """The scores the report compares with: ridge on the same people, and the true genetic risk, the best score there can be."""
     cohort: Cohort = read_cohort(run)
-    with DosageStore.open(final_store(run)) as store:
+    with DosageStore.open(run.config.run_directory / final_store(run)) as store:
         codes = store.read_codes(0, store.n_variants, cohort.store_columns).astype(np.float32)
     codes -= codes.mean(axis=1, keepdims=True)
     spread = codes.std(axis=1, keepdims=True)
