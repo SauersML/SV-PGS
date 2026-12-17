@@ -187,6 +187,8 @@ class _Sampling:
         draw_count, chains, degrees = draws.shape[1], moving.model_count, float(main.residual_dimension[model])
         whole, measured = float(np.sum(np.square(main.projected_targets[model], dtype=np.float64))), main.sites[model] is None
         states = -(-draw_count // chains)
+        if states > READS:
+            raise ValueError(f"{draw_count} draws need {states} states of each of {chains} chains, which leave one after each of {READS} reads")
         # The states kept lie evenly over the reads that count, the last one among them.
         keeping = {burn + READS * (number + 1) // states - 1: number for number in range(states)}
 
