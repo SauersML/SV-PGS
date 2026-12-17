@@ -79,6 +79,11 @@ rest. The truth of a genome quantity comes from the effects that were drawn, tha
 settings are fitted once more with people made of the real haplotypes of chromosome 22 (`panel_people`), whose SVs are the real ones among their real neighbours. **Rule 2 has to hold
 there.** If it holds only where the links are weak, the command says so for the variants where it doesn't.
 
+**Are the links really weaker, or are real SVs only rarer?** Over the first 16 settings, 66% of the real SVs had no small variant with an r2 of .2 or more, against 35% in the
+coalescent's people. Real SVs are also rarer, and a rare variant can't have a large r2 with a common one. `sv_links` splits both by allele frequency, and asks as many small
+variants the same. Written down before the split was seen: at the same frequencies the real SVs are still linked more weakly, and this makes up at least half of the 31 points. Small
+variants of the two kinds of people differ by less than 10 points. If they differ as much as the SVs do, it's the haplotypes and not the SVs.
+
 Until 1 to 3 hold, every row of the report says "experimental, interval not calibrated", it draws no conclusions, and this page names the coverage reached so far.
 The command that writes the report comes into the package with estimates alone once rule 2 holds, and its intervals follow with draws that hold what they say.
 
