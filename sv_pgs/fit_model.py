@@ -77,6 +77,12 @@ def certificate_parts(certificate: FitCertificate, model_count: int) -> Certific
     return CertificateParts(terms=terms, counts=counts, refusals=refusals)
 
 
+def _where_any(names: Sequence[str], people: BoolArray) -> str:
+    """Which of ``names`` hold for any of ``people`` [people, names], and for how many: the first five in words, empty for none."""
+    found = [f"{name!r} for {count} {'person' if count == 1 else 'people'}" for name, count in zip(names, people.sum(axis=0)) if count]
+    return ", ".join(found[:5]) + (f" and of {len(found) - 5} more" if len(found) > 5 else "")
+
+
 @dataclasses.dataclass(frozen=True)
 class FitRequest:
     """One fit's whole input, checked and normalized here.
@@ -124,7 +130,8 @@ class FitRequest:
         try:
             trait_types = tuple(TraitType(value) for value in self.trait_types)
         except (TypeError, ValueError) as error:
-            raise InputError("trait_types must contain only 'binary' or 'quantitative'.") from error
+            given = sorted({str(value) for value in self.trait_types})
+            raise InputError(f"trait_types must contain only 'binary' or 'quantitative', not {given}: a yes/no trait is 'binary', a measured one 'quantitative'.") from error
         set_field(self, "trait_types", trait_types)
         set_field(self, "research_ids", tuple(str(research_id) for research_id in self.research_ids))
         set_field(self, "work_dir", Path(self.work_dir))
@@ -153,10 +160,12 @@ class FitRequest:
             raise InputError("research_ids needs one distinct id per cohort row.")
         covariate_matrix = np.asarray(self.covariates)
         if covariate_matrix.ndim != 2 or covariate_matrix.dtype.kind not in "fiu":
-            raise InputError("covariates must be finite [cohort rows, named covariates].")
+            raise InputError("covariates must be a table of numbers [people, covariates].")
         covariate_matrix = covariate_matrix.astype(np.float64)
-        if covariate_matrix.shape != (row_count, len(self.covariate_names)) or not np.all(np.isfinite(covariate_matrix)):
-            raise InputError("covariates must be finite [cohort rows, named covariates].")
+        if covariate_matrix.shape != (row_count, len(self.covariate_names)):
+            raise InputError(f"covariates is {list(covariate_matrix.shape)}, but there are {row_count} people and {len(self.covariate_names)} covariate_names.")
+        if gaps := _where_any(self.covariate_names, ~np.isfinite(covariate_matrix)):
+            raise InputError(f"covariates must be finite; there is no value of {gaps}. Fill the gaps, for example with the others' mean, or leave these people out of the file.")
         adjusted = np.asarray(self.covariate_columns)
         if adjusted.shape != (model_count, len(self.covariate_names)) or adjusted.dtype != np.bool_:
             raise InputError("covariate_columns must be bool [models, named covariates].")
@@ -165,18 +174,20 @@ class FitRequest:
             raise InputError("training must be a bool mask; a count or a code is not a training flag.")
         target_matrix = np.asarray(self.targets)
         if target_matrix.ndim != 2 or target_matrix.dtype.kind not in "fiu":
-            raise InputError("targets and training must be [cohort rows, models].")
+            raise InputError("targets and training must be [people, models], and targets numbers.")
         target_matrix = target_matrix.astype(np.float64)
         if target_matrix.shape != (row_count, model_count) or training_mask.shape != target_matrix.shape:
-            raise InputError("targets and training must be [cohort rows, models].")
+            raise InputError(
+                f"targets and training must be [people, models], here {[row_count, model_count]}; they are {list(target_matrix.shape)} and {list(training_mask.shape)}."
+            )
         if len(self.trait_types) != model_count:
             raise InputError("trait_types needs one entry per model.")
         # Before Stage 0 reads the store: a model with no training row has nothing to fit and nothing to predict.
         untrained = [name for name, count in zip(self.model_names, training_mask.sum(axis=0)) if count == 0]
         if untrained:
             raise InputError(f"models {untrained} have no training rows.")
-        if not np.all(np.isfinite(target_matrix[training_mask])):
-            raise InputError("every training target must be finite.")
+        if gaps := _where_any(self.model_names, training_mask & ~np.isfinite(target_matrix)):
+            raise InputError(f"every training target must be finite; there is no value of {gaps}. Set training to False where a trait isn't known.")
         if self.log_variance_offset is not None:
             offset = np.asarray(self.log_variance_offset)
             if offset.ndim != 1 or offset.dtype.kind not in "fiu" or offset.shape != (self.store.n_variants,):
@@ -185,7 +196,7 @@ class FitRequest:
             set_field(self, "log_variance_offset", checked_log_reliability(offset, "the request's log_variance_offset"))
         for model, trait_type in enumerate(self.trait_types):
             if trait_type == TraitType.BINARY and not np.all(np.isin(target_matrix[training_mask[:, model], model], (0.0, 1.0))):
-                raise InputError(f"binary model {self.model_names[model]!r} has training targets other than 0 and 1.")
+                raise InputError(f"binary model {self.model_names[model]!r} has training targets other than 0 and 1: a case is 1, everybody else 0.")
         if self.mode_orders is not None and (
             isinstance(self.mode_orders, bool) or not isinstance(self.mode_orders, (int, np.integer)) or not 0 <= self.mode_orders <= DRAW_COUNT
         ):
