@@ -14,6 +14,7 @@ common. Does the prior learn the relation of size and frequency that comes out, 
 | Part | What it is | Source |
 |---|---|---|
 | People | Africans, Europeans, East Asians and an admixed group, with growth in the last 205 generations. East Asians grow as Europeans do, which is our assumption. | Browning et al. 2018, Tennessen et al. 2012 |
+| Time | The history was estimated for 2.36e-8 mutations a base and generation, and people have about 1.25e-8. One simulated generation therefore stands for 1.89 real ones, with so much more mutation, recombination and selection. | Gravel et al. 2011 |
 | Region | 2 Mb with about 14 genes of nine exons and 540 regulatory elements, 8% of the sequence | Rands et al. 2014 |
 | Small variants | 1.4e-8 a base and generation, a ninth of them indels | |
 | SVs | .29 a birth in the whole genome; deletions and duplications with a heavy tail up to 500 kb, insertions of 300, 1,500 and 6,000 bases | Collins et al. 2020 |

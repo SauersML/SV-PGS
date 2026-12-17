@@ -2,6 +2,7 @@
 //
 // People: the history of Browning et al. 2018 (Africans, Europeans, East Asians and an admixed group), with the growth of the last
 // 205 generations from Tennessen et al. 2012. The last generation is the sample: children of some hundred thousand parents.
+// One generation here stands for SPAN real ones (evolve.py says why). The files hold real costs and rates; the two places that read them scale.
 //
 // Mutations that touch a working unit (a gene's exons, or a regulatory element) damage part of it. The damage times what losing the unit costs is the
 // mutation's harm; times what losing it does to a trait, its effect on that trait. A harmful mutation (m1 small, m5 structural) carries its harm as
@@ -36,11 +37,11 @@ initialize() {
 	inOrder = order(starts);
 	initializeMutationRate(rates[inOrder], ends[inOrder]);
 	map = readCSV(FOLDER + "/recombination.csv");
-	initializeRecombinationRate(asFloat(map.getValue("rate")), map.getValue("end"));
+	initializeRecombinationRate(SPAN * asFloat(map.getValue("rate")), map.getValue("end"));
 }
 
 function (void)damaged(object<Mutation>$ new, integer units, float damage) {
-	harm = min(sum(abs(damage) * HARM[units]), 0.5);
+	harm = min(SPAN * sum(abs(damage) * HARM[units]), 0.5);
 	new.setSelectionCoeff(-2 * harm);
 	effects = c(matrixMult(matrix(damage, nrow=1), EFFECT[units, ]));
 	new.setValue("effects", effects);
@@ -142,14 +143,14 @@ early() {
 		grow(p2, 1032 * exp(0.0038 * 715), 512000.0, BOOM, LAST);
 		grow(p3, 554 * exp(0.0048 * 715), 512000.0, BOOM, LAST);
 	}
-	if (ago == 12) {
+	if (ago == 7) {  // 13 real ones; the group then grows by 5% in each of those
 		sim.addSubpop("p4", 30000);
 		p4.setMigrationRates(c(p1, p2, p3), c(1/6, 1/3, 1/2));
 	}
-	if (ago == 11)
+	if (ago == 6)
 		p4.setMigrationRates(c(p1, p2, p3), c(0.0, 0.0, 0.0));
-	if (ago < 11 & ago > 0)
-		p4.setSubpopulationSize(asInteger(round(30000 * 1.05 ^ (11 - ago))));
+	if (ago < 6 & ago > 0)
+		p4.setSubpopulationSize(asInteger(round(30000 * 1.05 ^ (SPAN * (6 - ago)))));
 	if (ago == 0)
 		for (p in sim.subpopulations)
 			p.setSubpopulationSize(SAMPLE[p.id - 1]);
@@ -200,7 +201,7 @@ late() {
 s1 1000000 late() {
 	kept = c(sim.mutationsOfType(m1), sim.mutationsOfType(m5));
 	lines = "id,position,kind,size,harm,few,some,many,age";
-	rows = sapply(kept, "e = applyValue.getValue('effects'); paste(applyValue.id, applyValue.position, applyValue.getValue('kind'), applyValue.getValue('size'), -applyValue.selectionCoeff / 2, e, LAST - applyValue.originTick, sep=',');");
+	rows = sapply(kept, "e = applyValue.getValue('effects'); paste(applyValue.id, applyValue.position, applyValue.getValue('kind'), applyValue.getValue('size'), -applyValue.selectionCoeff / (2 * SPAN), e, asInteger(round(SPAN * (LAST - applyValue.originTick))), sep=',');");
 	writeFile(FOLDER + "/mutations.csv", c(lines, rows));
 	sim.treeSeqOutput(FOLDER + "/evolved.trees");
 	catn("done after " + format("%.0f", clock("mono")) + " s, peak " + format("%.0f", usage("rss_peak")) + " MB");

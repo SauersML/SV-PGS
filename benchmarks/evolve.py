@@ -25,6 +25,11 @@ LENGTH = 2_000_000
 OLDEST = 7_310
 """People in the oldest epoch, as in ``evolve.slim``."""
 BURN_IN = 10 * OLDEST
+SPAN = 2.36e-8 / 1.25e-8
+"""Generations of people for one of the simulation. The history was estimated for 2.36e-8 mutations a base and generation (Gravel et al. 2011,
+Tennessen et al. 2012), and people have about 1.25e-8, so its numbers of people and of generations are too small by this factor. Instead of
+making both larger, one generation of the simulation does what ``SPAN`` real ones do: mutation, recombination and selection are so much stronger
+there. Every rate and cost in this module and in the files it writes is for one real generation."""
 GROUPS = ("African", "European", "East Asian", "admixed")
 SAMPLE = {"African": 10_000, "European": 35_000, "East Asian": 10_000, "admixed": 10_000}
 SMALL_RATE = 1.4e-8
@@ -103,9 +108,9 @@ def evolved(slim: Path, folder: Path, seed: int, strength: str, burn_in: int) ->
     folder.mkdir(parents=True)
     layout(folder, seed, strength)
     constants = {
-        "SEED": seed + 1, "FOLDER": f"'{folder}'", "LENGTH": LENGTH, "BURN_IN": burn_in, "SMALL_RATE": SMALL_RATE * (1 - SILENT), "SV_RATE": SV_RATE, "INDEL_SHARE": INDEL_SHARE,
+        "SEED": seed + 1, "FOLDER": f"'{folder}'", "LENGTH": LENGTH, "BURN_IN": burn_in, "SPAN": SPAN, "SMALL_RATE": SPAN * SMALL_RATE * (1 - SILENT), "SV_RATE": SPAN * SV_RATE, "INDEL_SHARE": INDEL_SHARE,
         "DAMAGE_A": DAMAGE[0], "DAMAGE_B": DAMAGE[1], "SV_SHARES": SV_SHARES, "SV_TAIL": SV_TAIL, "LONGEST_SV": LONGEST_SV, "INSERTION_SIZES": INSERTION_SIZES,
-        "INSERTION_SHARES": INSERTION_SHARES, "GAIN": GAIN, "WIDTH": WIDTH, "SAMPLE": tuple(SAMPLE[group] for group in GROUPS),
+        "INSERTION_SHARES": INSERTION_SHARES, "GAIN": GAIN, "WIDTH": WIDTH / SPAN, "SAMPLE": tuple(SAMPLE[group] for group in GROUPS),
     }
     told = [part for name, value in constants.items() for part in ("-d", f"{name}={'c' + str(value) if isinstance(value, tuple) else value}")]
     with open(folder / "log.txt", "w") as log:
@@ -126,13 +131,13 @@ def settled(folder: Path, seed: int) -> dict[str, float]:
     rng = np.random.default_rng([SEED, seed, 1])
     with open(folder / "recombination.csv") as handle:
         rows = [(float(row["rate"]), int(row["end"]) + 1) for row in csv.DictReader(handle)]
-    rates = msprime.RateMap(position=[0, *(end for _, end in rows)], rate=[rate for rate, _ in rows])
+    rates = msprime.RateMap(position=[0, *(end for _, end in rows)], rate=[SPAN * rate for rate, _ in rows])
     trees = tskit.load(folder / "evolved.trees")
     trees = pyslim.recapitate(trees, recombination_rate=rates, ancestral_Ne=OLDEST, random_seed=int(rng.integers(1, 2**31))).simplify(filter_populations=False)
     with open(folder / "elements.csv") as handle:
         elements = np.array([(int(row["start"]), int(row["end"]) + 1) for row in csv.DictReader(handle)])
     edges = np.unique(np.concatenate([[0], elements.ravel(), [LENGTH]]))
-    quiet = msprime.RateMap(position=edges, rate=np.where(np.isin(edges[:-1], elements[:, 0]), SILENT, 1.0) * SMALL_RATE)
+    quiet = msprime.RateMap(position=edges, rate=np.where(np.isin(edges[:-1], elements[:, 0]), SILENT, 1.0) * SPAN * SMALL_RATE)
     tables = trees.dump_tables()
     tables.sites.clear()
     tables.mutations.clear()
