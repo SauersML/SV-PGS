@@ -2,17 +2,17 @@
 products agree with the host's, and its reads stay within the device ledger's budget.
 
 The sweep's two sides differ only in summation order: each member's field is s_g less a product over the band
-(<= band width terms, float64), and its node sums run over the lattice (``mean_field.sweep``'s own terms), so each
+(<= band width terms, float64), and its node sums run over the lattice (``dense_sweep.sweep``'s own terms), so each
 coordinate agrees to a small multiple of the band's summation rounding, carried through the sweeps it takes."""
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
-from sv_pgs.gram_space import GramBand
+from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.memory_broker import device_pool, memory_scope, transient_device_arrays
-from tests.test_gram_space import _banded_design, _prior_arrays
+from tests.budgets import cuda_budget
+from tests.test_gram_space import _band, _banded_design, _prior_arrays
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
@@ -20,31 +20,22 @@ pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
 _EPSILON = float(np.finfo(np.float64).eps)
 
 
-def _band(generator: np.random.Generator, widths: list[int], dtype=np.float64):
+def _traits_band(generator: np.random.Generator, widths: list[int], working_bytes: int):
     design = _banded_design(generator, widths, 40)
-    gram = design.T @ design
-    starts = np.concatenate([[0], np.cumsum(widths)])
     outcome = design @ (generator.normal(size=design.shape[1]) * 0.3) + generator.normal(size=design.shape[0])
-    band = GramBand.from_arrays(
-        within=[gram[starts[b]:starts[b + 1], starts[b]:starts[b + 1]].astype(dtype) for b in range(len(widths))],
-        cross=[gram[starts[b]:starts[b + 1], starts[b + 1]:starts[b + 2]].astype(dtype) for b in range(len(widths) - 1)],
-        scores=design.T @ outcome, target_square=float(outcome @ outcome), sample_count=design.shape[0],
-        residual_dimension=float(design.shape[0]), working_bytes=1 << 22,
-    )
-    return band, starts
+    return _band(design, outcome, widths, working_bytes), design
 
 
-@pytest.mark.parametrize("dtype", [np.float64, np.float32])
-def test_device_band_sweep_is_the_host_band_sweep(dtype) -> None:
+def test_device_band_sweep_is_the_host_band_sweep() -> None:
     generator = np.random.default_rng(11)
     # Blocks wider than a panel (32), so a block takes several panels and a tie shares one.
     widths = [70, 45, 90]
-    band, starts = _band(generator, widths, dtype)
+    band, _design = _traits_band(generator, widths, 1 << 22)
     count = band.group_count
     groups = np.concatenate([np.arange(count), [3, 3]])
     signs = np.concatenate([np.ones(count), [1.0, -1.0]])
     grid, log_density, scales = _prior_arrays(generator, groups.shape[0])
-    block_of_group = np.searchsorted(starts, groups, side="right") - 1
+    block_of_group = np.searchsorted(band.starts, groups, side="right") - 1
     member_blocks = tuple(generator.permutation(np.flatnonzero(block_of_group == b)) for b in range(len(widths)))
     class_index = np.zeros(groups.shape[0], dtype=np.int64)
     states = {side: [np.zeros(groups.shape[0]) for _ in range(5)] for side in ("host", "device")}
@@ -76,22 +67,18 @@ class _ReservedPeak(cupy.cuda.memory_hook.MemoryHook if cupy is not None else ob
         self.peak = max(self.peak, int(cupy.get_default_memory_pool().total_bytes()))
 
 
-def _device_budget(device_bytes: int) -> ComputeBudget:
-    return ComputeBudget("cuda", (0,), ("capped",), (int(device_bytes),), ((0, 0),), 1 << 34, 1)
-
-
 def _capped_product(generator_seed: int, device_bytes: int | None, keep: bool = True):
     """Two device reads of the band (``GramBand.product``, the second able to read the blocks the first left cached)
     inside a scope of ``device_bytes`` beyond what the pool holds at its start (None: the device's own), its Gram blocks
-    cached on the device where ``keep``; returns (the product, the host's, the ledger's peak, the pool's reserved peak,
-    the pool at the start, the band's float32 bytes, the blocks the ledger did not keep)."""
+    cached where ``keep``; returns (the product, the exact one, the ledger's peak, the pool's reserved peak, the pool at
+    the start, the blocks the ledger did not keep)."""
     generator = np.random.default_rng(generator_seed)
     pool = cupy.get_default_memory_pool()
     pool.free_all_blocks()
     start = int(pool.total_bytes())
     free, _total = cupy.cuda.runtime.memGetInfo()
     hook = _ReservedPeak()
-    with memory_scope(_device_budget(start + (int(free) if device_bytes is None else device_bytes))) as broker, hook:
+    with memory_scope(cuda_budget(start + (int(free) if device_bytes is None else device_bytes))) as broker, hook:
         # The Gram blocks the ledger did not keep: evicted, or refused a cache lease.
         dropped: list[str] = []
         evict, admit = broker._evict, broker.admit
@@ -105,45 +92,41 @@ def _capped_product(generator_seed: int, device_bytes: int | None, keep: bool = 
 
         broker.admit = counted
         # Blocks wide enough that the device's page rounding of each reservation (2 MiB) is small beside them.
-        band, _starts = _band(generator, [3000, 4000, 3500], np.float32)
+        band, design = _traits_band(generator, [3000, 4000, 3500], 1 << 30)
         if not keep:
             band._keep = lambda *_arguments, **_keywords: None
-        band.working_bytes = 1 << 30
         right = generator.normal(size=(band.group_count, 3))
         for _read in range(2):
             solution = cupy.asnumpy(band.product(cupy.asarray(right), cupy))
-        stored = sum(int(values.nbytes) for values in band._arrays.values())
         peak = broker.peak(device_pool(0))
         band.release()
-    exact = band.product(right)
-    return solution, exact, peak, hook.peak, start, stored, dropped.count("a cached Stage 0 Gram block")
+    return solution, design.T @ (design @ right), peak, hook.peak, start, dropped.count("a cached Stage 0 Gram block")
 
 
 def test_device_band_reads_under_a_budget_below_their_unconstrained_peak_complete_within_it() -> None:
     """The ledger's own mechanism caps the device below the reads' unconstrained peak, at their peak with no Gram block
     kept past its use. The reads complete, the ledger's peak and the pool's reserved bytes after every allocation stay
     within the budget, and the product is the unconstrained one's."""
-    free_solution, exact, free_peak, _reserved, free_start, _stored, dropped = _capped_product(21, None)
+    free_solution, exact, free_peak, _reserved, free_start, dropped = _capped_product(21, None)
     assert dropped == 0
-    _solution, _exact, working_peak, _reserved, working_start, _stored, _dropped = _capped_product(21, None, keep=False)
+    _solution, _exact, working_peak, _reserved, working_start, _dropped = _capped_product(21, None, keep=False)
     budget = working_peak - working_start
     assert budget < free_peak - free_start, "the budget binds: below the unconstrained reads' peak"
-    solution, capped_exact, peak, reserved, start, _stored, _dropped = _capped_product(21, budget)
+    solution, _exact, peak, reserved, start, _dropped = _capped_product(21, budget)
     assert peak <= start + budget and reserved <= start + budget
     for values in (free_solution, solution):
-        np.testing.assert_allclose(values, capped_exact, rtol=0, atol=1e-7 * float(np.max(np.abs(capped_exact))))
-    np.testing.assert_array_equal(exact, capped_exact)
+        np.testing.assert_allclose(values, exact, rtol=0, atol=1e-7 * float(np.max(np.abs(exact))))
 
 
 def test_the_device_ledger_holds_the_fragments_its_pool_cannot_return() -> None:
     """A block freed and then split by a smaller allocation leaves a fragment the pool keeps and cannot return: the
-    ledger counts it, and refuses what the live bytes alone would have admitted (bench-sim v7 chr22 001 [bench]: 1.2 GB
+    ledger counts it, and refuses what the live bytes alone would have admitted (chromosome 22 of 50,000 simulated people: 1.2 GB
     admitted and then refused by a 40 GB A100 with 40.9 GB reserved)."""
     pool = cupy.get_default_memory_pool()
     pool.free_all_blocks()
     start = int(pool.total_bytes())
     size = 64 << 20
-    with memory_scope(_device_budget(start + 2 * size + size // 2)) as broker:
+    with memory_scope(cuda_budget(start + 2 * size + size // 2)) as broker:
         block = cupy.empty(size, dtype=cupy.uint8)
         del block
         small = cupy.empty(1 << 20, dtype=cupy.uint8)
@@ -164,7 +147,7 @@ def test_a_transient_device_array_is_reserved_outside_the_pool_charged_first_and
     pool.free_all_blocks()
     start = int(pool.total_bytes())
     size = 64 << 20
-    with memory_scope(_device_budget(start + 2 * size)) as broker:
+    with memory_scope(cuda_budget(start + 2 * size)) as broker:
         free = int(cupy.cuda.runtime.memGetInfo()[0])
         with transient_device_arrays(cupy):
             block = cupy.ones(size, dtype=cupy.uint8)

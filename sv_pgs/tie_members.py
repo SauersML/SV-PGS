@@ -20,6 +20,7 @@ import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.data import TieMap
+from sv_pgs.host_kernels import cross, row_sums
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,11 @@ class TieGroups:
     def tied(self) -> np.ndarray:
         """Whether each member shares its group with another."""
         return np.bincount(self.group, minlength=self.group_count)[self.group] > 1
+
+    def sums(self, weight: F64Array, values: F64Array) -> F64Array:
+        """sum_j weight_j values_j over each group's members, for values (p_members, ...)."""
+        rest = values.shape[1:]
+        return row_sums(self.group, weight, values.reshape(values.shape[0], int(np.prod(rest))), self.group_count).reshape((self.group_count, *rest))
 
 
 class MemberSplit:
@@ -107,6 +113,11 @@ class MemberSplit:
         signed = self._sign[:, None] * values[self._members]
         result[self._members] = self._sign[:, None] * (self._spread[:, None] * signed - self._coupled(signed))
         return result
+
+    def conditional_form(self, values: F64Array) -> F64Array:
+        """values' C values, for values (p_members, columns): only tied members have a part in it."""
+        signed = self._sign[:, None] * values[self._members]
+        return cross(signed, self._spread[:, None] * signed - self._coupled(signed))
 
     def conditional_variance(self) -> F64Array:
         """diag(C) (p_members,)."""

@@ -1,5 +1,5 @@
-"""The batched mean-field sweep (``device_sweep.PanelSweeps``) on CUDA devices: its kernels against the host sweep
-(``mean_field.sweep``) and their numpy reference (``HostPanelKernels``) on the same problem, a model's sweep the same
+"""The batched mean-field sweep (``device_sweep.PanelSweeps``) on CUDA devices: its kernels against the dense sweep
+(``dense_sweep.sweep``) and the CPU's kernels (``CpuPanelKernels``) on the same problem, a model's sweep the same
 to the bit whichever models share it, a layout over two devices (the residuals handed between them) the one-device
 sweep's, and the oracle's batched sweeps and calls on a store's held codes against the host oracle's."""
 from __future__ import annotations
@@ -12,7 +12,9 @@ import pytest
 
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.device_sweep import MOMENTS, PANEL, CudaPanelKernels
-from tests.panel_kernels import HostPanelKernels
+from sv_pgs.host_sweep import CpuPanelKernels
+from tests.budgets import cpu_budget
+from tests.dense_sweep import oracle_sweep
 from tests.test_sweep_models import _NODES, assert_host_sweeps, assert_same_as_alone, batched_sweeps, sweep_problem
 
 cupy = _try_import_cupy()
@@ -31,16 +33,14 @@ def _assert_reference(outcomes, reference) -> None:
 
 @pytest.mark.parametrize("nodes", [20, _NODES, 100])
 @pytest.mark.parametrize("samples", [300, 20_000])
-def test_the_cuda_sweep_is_the_host_sweep_and_its_numpy_reference(samples: int, nodes: int) -> None:
+def test_the_cuda_sweep_is_the_dense_sweep_and_the_cpu_s(samples: int, nodes: int) -> None:
     """At 20,000 samples each ``panel_step`` block holds several warps (a share of the samples per multiprocessor), as
     at the fits' sizes; a chain's team is one, two and four warps at the three lattices."""
     with cupy.cuda.Device(0):
         problem = sweep_problem(cupy, 3, devices=(0, 0, 0), samples=samples, nodes=nodes)
-        kernels = CudaPanelKernels(cupy, nodes)
-        threads = kernels.threads(samples)
-        outcomes = batched_sweeps(cupy, kernels, problem, range(3), 3)
+        outcomes = batched_sweeps(cupy, CudaPanelKernels(cupy, nodes), problem, range(3), 3)
     assert_host_sweeps(problem, outcomes)
-    _assert_reference(outcomes, batched_sweeps(np, HostPanelKernels(threads), sweep_problem(np, 3, devices=(0, 0, 0), samples=samples, nodes=nodes), range(3), 3))
+    _assert_reference(outcomes, batched_sweeps(np, CpuPanelKernels(), sweep_problem(np, 3, devices=(0, 0, 0), samples=samples, nodes=nodes), range(3), 3))
 
 
 def test_a_model_s_cuda_sweep_is_the_same_whichever_models_share_it() -> None:
@@ -94,36 +94,36 @@ def _store_oracles(tmp_path: Path, budget):
     from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
     from sv_pgs.stage2_wiring import stage2_source
     from sv_pgs.store_block_source import StoreGenotypeBlockSource
-    from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store
+    from tests.stores import BLOCK_CAP, DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, trait_store
 
-    store, covariate, targets, genetic = _store(tmp_path / "store", 7)
+    store, covariate, targets, genetic = trait_store(tmp_path / "store", 7)
     generator = np.random.default_rng(3)
-    training = np.arange(_TRAINING)
-    traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(_SAMPLES)])[training]
-    covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
+    training = np.arange(TRAINING)
+    traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(SAMPLES)])[training]
+    covariates = np.column_stack([np.ones(TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, covariates, traits, _budget(), _BLOCK_CAP,
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, covariates, traits, cpu_budget(), BLOCK_CAP,
         tmp_path / "ld",
     )
     members = statistics.active_rows.shape[0]
-    mask = np.ones((_TRAINING, 2))
+    mask = np.ones((TRAINING, 2))
     noise = covariate_residual_variance(traits, mask, covariates)
-    nodes, floor, top = stage0_lattice(statistics, 0, float(noise[0]), np.zeros(members), 0.5 / _DRAWS)
+    nodes, floor, top = stage0_lattice(statistics, 0, float(noise[0]), np.zeros(members), 0.5 / DRAWS)
     prior = scale_mixture_prior(
         class_index=np.zeros(members, dtype=np.int64), log_variance_offset=np.zeros(members), annotation_design=np.zeros((members, 0)),
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
     sources = {
-        "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES, training)),
-        "cuda": stage2_source(store, statistics, budget, _WORKSPACE_BYTES, training),
+        "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES, training)),
+        "cuda": stage2_source(store, statistics, budget, WORKSPACE_BYTES, training),
     }
 
     def oracle(kind: str) -> _FullDataMeanField:
         gaussian = DualGaussian(
             source=sources[kind], training=mask, targets=traits, covariates=covariates,
         )
-        return _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, noise)
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise)
 
     return oracle, starts
 
@@ -144,8 +144,8 @@ def _batched_sweeps_and_calls(oracle_of, starts) -> None:
     host, device = oracle_of("host"), oracle_of("cuda")
     requests = {0: starts[0], 1: starts[1]}
     for _sweep in range(3):
-        expected = {model: host._sweep(model, hyperparameters) for model, hyperparameters in requests.items()}
-        swept = device._panel_sweeps(requests)
+        expected = {model: oracle_sweep(host, model, hyperparameters) for model, hyperparameters in requests.items()}
+        swept = device._sweeps(requests)
         device._fetch_moments()
         for model in requests:
             np.testing.assert_allclose(swept[model][1:], expected[model][1:], rtol=1e-9)
@@ -153,7 +153,7 @@ def _batched_sweeps_and_calls(oracle_of, starts) -> None:
             for name in MOMENTS:
                 values = getattr(host, name)[:, model]
                 np.testing.assert_allclose(getattr(device, name)[:, model], values, rtol=1e-9, atol=1e-11 * (1.0 + np.max(np.abs(values))), err_msg=name)
-    assert device.passes == 3 and host.passes == 6
+    assert device.passes == 3
     # Whole calls (the second adds the cold solves): the same fixed points to the smoke tolerance of a fit.
     host, device = oracle_of("host"), oracle_of("cuda")
     for _call in range(2):

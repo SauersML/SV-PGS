@@ -16,6 +16,7 @@ from sv_pgs.genotype_statistics import (
     run_genotype_pass,
 )
 from sv_pgs.ld_partition import cut_allowed_from_groups
+from tests.budgets import cpu_budget
 from tests.stage0_support import (
     InMemoryTileSource,
     bubble_groups,
@@ -169,13 +170,6 @@ def test_chromosomes_go_longest_first_to_the_least_loaded_device() -> None:
     assert assignment == [["b", "d"], ["a", "c"]]
 
 
-def _cpu_budget():
-    from sv_pgs.compute_budget import ComputeBudget
-
-    return ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(),
-                         device_compute_capabilities=(), host_bytes=8 * 10**9, cpu_threads=2)
-
-
 def _statistics_dataset(seed: int):
     source = _dataset(seed, {"chr2": 420, "chr3": 260})
     codes = source.codes["chr2"]
@@ -201,7 +195,7 @@ def test_projected_ld_matches_a_dense_float64_reference(tmp_path) -> None:
 
     source, training, covariates, targets = _statistics_dataset(21)
     statistics = compute_genotype_statistics(
-        source, training, covariates, targets, _cpu_budget(), BLOCK_CAP, tmp_path / "ld"
+        source, training, covariates, targets, cpu_budget(), BLOCK_CAP, tmp_path / "ld"
     )
     all_codes = np.concatenate([source.codes["chr2"], source.codes["chr3"]])
     dosage = all_codes[:, training].astype(np.float64).T / 127.0
@@ -284,7 +278,7 @@ def test_the_host_memory_estimate_bounds_what_the_pass_allocates(tmp_path) -> No
     source = InMemoryTileSource(codes={"chr1": codes}, groups={"chr1": np.arange(variants, dtype=np.int64)})
     covariates = np.column_stack([np.ones(samples), rng.normal(size=(samples, 2))])
     targets = rng.normal(size=(samples, 2))
-    budget = _cpu_budget()
+    budget = cpu_budget()
     plan = plan_genotype_pass(cap)
     estimate = host_buffer_bytes(build_sample_layout(np.arange(samples), samples), plan.capacity_rows, cap,
                                  covariates.shape[1] + targets.shape[1], budget.cpu_threads)
@@ -307,8 +301,8 @@ def test_covariates_that_lose_rank_on_the_training_set_project_onto_their_column
     source, training, covariates, targets = _statistics_dataset(21)
     sample_count = training.shape[0]
     restricted = np.column_stack([covariates, np.ones(sample_count), np.zeros(sample_count)])
-    basis = compute_genotype_statistics(source, training, covariates, targets, _cpu_budget(), BLOCK_CAP, tmp_path / "basis")
-    found = compute_genotype_statistics(source, training, restricted, targets, _cpu_budget(), BLOCK_CAP, tmp_path / "restricted")
+    basis = compute_genotype_statistics(source, training, covariates, targets, cpu_budget(), BLOCK_CAP, tmp_path / "basis")
+    found = compute_genotype_statistics(source, training, restricted, targets, cpu_budget(), BLOCK_CAP, tmp_path / "restricted")
     assert found.ld.block_count == basis.ld.block_count
     fp32_unit = float(np.finfo(np.float32).eps) / 2.0
     fp64_unit = float(np.finfo(np.float64).eps) / 2.0

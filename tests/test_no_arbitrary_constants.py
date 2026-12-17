@@ -10,9 +10,8 @@ below with the reason it is not a choice:
 - registered: a specification or file format, a mathematical constant, a
   definition, a derivation, the configuration of an external run whose output
   we must match, or a unit, each with its citation;
-- pending: a known arbitrary constant with the lane that owns its removal. Each
-  one still in the code is debt, listed by the strict xfail below until the
-  last is gone.
+- pending: a known arbitrary constant with what replaces it. Each one still in
+  the code is debt, listed by the strict xfail below until the last is gone.
 
 Any other literal is an arbitrary constant: derive it, learn it, measure it at
 runtime, or delete the feature that needed it. Removing a pending constant
@@ -37,7 +36,6 @@ CLASSES = frozenset({"spec", "math", "definitional", "derived", "external-config
 
 # (module path relative to sv_pgs/, symbol) -> (class, allowed values, citation)
 REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
-    ('gpu_guard.py', 'TRAIL'): ('external-config', frozenset({128}), 'the requested fault report length'),
     ('all_of_us.py', 'DISEASE_DEFINITIONS.lab_criteria'): ('spec', frozenset({160.0, 6.5, 60.0, 90, 30.0}), 'JNC 7 stage 2 hypertension (systolic >= 160 mmHg; Chobanian et al. 2003, JAMA 289:2560); NCEP ATP III high LDL cholesterol (>= 160 mg/dL; Circulation 2002, 106:3143); ADA Standards of Care (HbA1c >= 6.5%); KDIGO 2012 CKD (GFR < 60 or ACR >= 30 mg/g for > 90 days)'),
     ('all_of_us.py', 'DISEASE_DEFINITIONS.minimum_case_age_years'): ('spec', frozenset({40.0}), 'GOLD report: COPD diagnosis from age 40'),
     ('all_of_us.py', 'PREGNANCY_WINDOW_DAYS_BEFORE'): ('spec', frozenset({294}), '42 weeks, where post-term begins; ACOG Committee Opinion 736 (2018): postpartum through 12 weeks'),
@@ -97,6 +95,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('code_products.py', 'CodeBlockTile._codes_times_block'): ('derived', frozenset({3}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
     ('code_products.py', 'CodeBlockTile._digit_products'): ('derived', frozenset({4}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
     ('code_products.py', 'CodeBlockTile._codes_times_operand'): ('derived', frozenset({3}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
+    ('code_products.py', 'CodeBlockTile._codes_transposed_times'): ('derived', frozenset({3, 6}), "byte accounting of a sample: three float64 recombination terms, and for the squares its codes, their int16 squares, the shifted copy of these and an int8 digit"),
     ('code_products.py', 'CodeBlockTile._squared_codes_times_operand'): ('derived', frozenset({4, 3}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
     ('cohort.py', 'SECOND_DEGREE_KINSHIP'): ('spec', frozenset({-3.5}), 'KING second-degree kinship bound 2^-3.5 (Manichaikul et al. 2010, Table 1)'),
     ('compute_budget.py', '_CGROUP_V1_UNLIMITED'): ('spec', frozenset({63}), 'Linux PAGE_COUNTER_MAX, (2^63 - 1) rounded down to a page (include/linux/page_counter.h)'),
@@ -126,7 +125,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('dosage_store.py', '_column_metadata'): ('spec', frozenset({3}), 'Zarr format version 3'),
     ('dosage_store.py', 'chromosome_number'): ('spec', frozenset({22}), 'human autosomes chr1-chr22'),
     ('dosage_store.py', 'DEFAULT_INNER_CHUNK_ROWS'): ('derived', frozenset({64}), 'minimax-regret chunk rows over read runs no shorter than the smallest Stage 0 tile, from the measured read-path cost fit'),
-    ('full_data_fit.py', '_FullDataMeanField._dense_columns'): ('derived', frozenset({3}), "byte accounting of a read's dense columns: the predictor variance's columns, weighted copy and projection, or the panel Gram build's members, masked members and the product's copy"),
+    ('full_data_fit.py', '_FullDataMeanField._dense_columns'): ('derived', frozenset({3}), "byte accounting of the panel Gram build's dense columns: the members, the masked members and the product's copy"),
     ('engine_kernels.py', '_tilted_row_bytes'): ('derived', frozenset({3}), "byte accounting of a chunk's device copies: its three float64 inputs (log u, P, h)"),
     ('scale_mixture_ep.py', '_moving_line_sum'): ('derived', frozenset({3}), "byte accounting of a (row, step) pair on the device: its three float64 outputs (log Z, mean, variance) beside its inputs"),
     ('scale_mixture_ep.py', '_lines.values'): ('derived', frozenset({3}), "byte accounting of a piece of rows x steps: its products, their lost mask and their logs"),
@@ -156,20 +155,28 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('genotype_statistics.py', 'TIE_CORRELATION_SCREEN'): ('derived', frozenset({6.0}), '1 - gamma_6: six fp64 roundings after an exact integer (Higham, Accuracy and Stability, gamma_n)'),
     ('ld_partition.py', '_UNREACHABLE'): ('definitional', frozenset({61}), 'a quarter of the int64 range: a sum of two reachable costs stays representable'),
     ('phenotype_measurement.py', 'FIT_TOLERANCE'): ('derived', frozenset({4}), 'searches compare spans of four evidence values to EVIDENCE_TOLERANCE; fits short of their maxima by a quarter of it move a span by at most half'),
-    ('phenotype_measurement.py', 'level_posterior'): ('math', frozenset({0.25}), 'Var_k(e^2 / (2 s_k)) = e^4 Var_k(1 / s_k) / 4, the noise score variance of the split information'),
-    ('phenotype_measurement.py', '_SPLIT_OPERATIONS_PER_TERM'): ('derived', frozenset({8}), "the rounded operations behind each (node, occasion, component) term of the split information, counted in its comment"),
-    ('phenotype_measurement.py', '_LATTICE_MATRICES'): ('derived', frozenset({8}), "the noise lattice's K x K float64 matrices live at once, counted in its comment"),
+    ('phenotype_measurement.py', '_LATTICE_MATRICES'): ('derived', frozenset({12}), "the noise lattice's rows x K float64 matrices live at once, counted in its comment"),
+    ('phenotype_measurement.py', '_component_tables.interpolated'): ('math', frozenset({5.0, 32.0, 64.0}), "the quintic Hermite interpolant at a cell's middle: 1/2, 5/32 and 1/64 of the ends' values, slopes and bends"),
+    ('phenotype_measurement.py', '_noise_tables'): ('definitional', frozenset({3}), "a table's entries per point: a value and its first two derivatives"),
+    ('phenotype_measurement.py', '_hermite'): ('math', frozenset({3.0, 4.0, 6.0, 7.0, 8.0, 10.0, 15.0}), 'the quintic Hermite basis: 10 x^3 - 15 x^4 + 6 x^5, x - 6 x^3 + 8 x^4 - 3 x^5 and -4 x^3 + 7 x^4 - 3 x^5'),
+    ('phenotype_measurement.py', '_tail_holds'): ('derived', frozenset({3, 4.0}), 'moments m = 0, 1, 2; |T|^m N(T; 0, tau^2) has four monotone pieces for m > 0 (two for m = 0)'),
+    ('phenotype_measurement.py', '_log_moduli'): ('definitional', frozenset({3}), 'moments m = 0, 1, 2'),
+    ('phenotype_measurement.py', '(_DONE, _PAST_TABLES, _TOO_MANY_NODES, _NOT_FINITE)'): ('definitional', frozenset({4}), "the four outcomes of a person's E-step"),
+    ('phenotype_measurement.py', '_person_posterior'): ('derived', frozenset({3, 0.25}), "moments m = 0, 1, 2, a table's three entries per point and a cell's far three weights; the relative tolerance split: half to the trapezoid rule, a quarter to each truncated tail"),
+    ('phenotype_measurement.py', 'level_posterior'): ('definitional', frozenset({3, 4}), "a person's four summary entries; the split information's three distinct entries"),
     ('phenotype_measurement.py', '_GOLDEN'): ('math', frozenset({3.0, 5.0}), 'golden-section ratio (3 - sqrt 5) / 2'),
     ('phenotype_measurement.py', '_FLOAT64_BYTES'): ('definitional', frozenset({8}), 'float64 itemsize'),
-    ('phenotype_measurement.py', '_ENTRY_BYTES'): ('derived', frozenset({4}), "byte accounting of the E-step: four float64 arrays per (person, node, occasion, component) entry live at once"),
-    ('phenotype_measurement.py', '_Model.__init__'): ('math', frozenset({12.0}), 'variance of a uniform rounding error on a width-delta grid, delta^2 / 12 (Sheppard)'),
-    ('phenotype_measurement.py', '_level_grid'): ('derived', frozenset({0.25}), 'the relative tolerance split: half to the trapezoid rule, a quarter to each truncated tail'),
-    ('phenotype_measurement.py', '_log_prior_sum_bound'): ('derived', frozenset({3.0, 4.0}), 'moments m = 0, 1, 2; |T|^m N(T; 0, tau^2) has four monotone pieces for m > 0 (two for m = 0)'),
     ('progress.py', 'elapsed'): ('unit', frozenset({60}), 'seconds per minute and minutes per hour'),
     ('annotation_design.py', '_SPLINE_DEGREE'): ('math', frozenset({3}), "the cubic spline: the lowest degree whose integral of f''^2 is finite with f'' continuous, and whose roughness penalty's null space is exactly the linear functions (Wahba 1990, section 1.3)"),
     ('scale_mixture_ep.py', 'ROUGHNESS_ORDER'):('spec', frozenset({3}), 'third-difference roughness: its null space is a normal log-density, the proper lambda = infinity limit'),
     ('scale_mixture_ep.py', '_HELD_ARRAYS_PER_ROW_SET'): ('definitional', frozenset({9}), 'the p x K arrays one held _KernelRows set keeps: its six forms and the three derivatives once formed'),
     ('scale_mixture_ep.py', '_ROW_INTERMEDIATES'): ('derived', frozenset({20}), "byte accounting: the (rows x K) float64 arrays alive at once in a chunk"),
+    ('condensed_records.py', '_fewest'): ('math', frozenset({4.0}), 'Trefethen, Approximation Theory and Approximation Practice, Theorem 8.2: n Chebyshev points interpolate to 4 M rho^(1 - n) / (rho - 1)'),
+    ('condensed_records.py', '_cover'): ('derived', frozenset({4}), 'two points an axis are the fewest that keep a linear function, so no grid of a box with two widths has fewer than four'),
+    ('condensed_records.py', '_inside'): ('math', frozenset({4.0}), 'the logarithm of the same theorem\'s 4 M / tolerance, its order at M = 1'),
+    ('condensed_records.py', '_signal_order'): ('derived', frozenset({0.25}), 'log Z rises with a = h^2 / P at a rate in (0, 1/2), middle 1/4, and its phase at height beta is in (0, beta / 2), middle beta / 4 (the module docstring)'),
+    ('condensed_records.py', '_scale_order'): ('derived', frozenset({0.25}), 'log Z moves with s = log(u P) at a rate in (-1/2, a / 8), half its width (1 + a / 4) / 4, and its phases at height y are in (-y / 2, a tan(y / 2) / 4) (the module docstring)'),
+    ('scale_mixture_ep.py', '_ARTANH_SERIES'): ('math', frozenset({11}), "log(m) = 2 artanh(f), f = (m - 1) / (m + 1): for |f| <= 0.172 the series' terms past f^21 / 21 are below 1e-17, under half an fp64 rounding of the sum"),
     ('scale_mixture_ep.py', '_EXP_TAYLOR'): ('math', frozenset({14}), 'the Taylor terms of exp(r) to r^13 / 13!: for |r| <= log(2) / 2 the rest is below 1e-17, under half an fp64 rounding of the sum'),
     ('scale_mixture_ep.py', '_FRACTION_BITS'): ('spec', frozenset({52}), 'IEEE 754 binary64: 52 fraction bits'),
     ('scale_mixture_ep.py', '_EXPONENT_BIAS'): ('spec', frozenset({1023.0}), 'IEEE 754 binary64: the exponent field holds the exponent plus 1023'),
@@ -189,10 +196,12 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('scale_mixture_ep.py', '_KernelRows.derivatives'): ('derived', frozenset({6.0}), 'the recursion A_(n+1) = r A_n - r(1 - r) A_n\', B_(n+1) = -r(1 - r) B_n\' for d^n log Z_k / d eta^n (_components\' docstring)'),
     ('scale_mixture_ep.py', 'halved_lattice'): ('derived', frozenset({0.25}), 'halving midpoint cells of width h keeps the original boundaries: the first child midpoint is t0 - h/2 + (h/2)/2 = t0 - h/4'),
     ('scale_mixture_ep.py', '_derivative_rows'): ('math', frozenset({3.0}), 'd Var / dh of a normal mixture: E[(mu - m)^3] + 3 E[c (mu - m)] (third central moment of a Gaussian mixture)'),
+    ('scale_mixture_ep.py', '_cubic_maximum'): ('math', frozenset({3.0}), 'the cubic a + b s + c s^2 + d s^3 through two values and slopes: c = (3 chord - 2 b - b1) / w, and its slope b + 2 c s + 3 d s^2'),
+    ('full_data_fit.py', '_mode_mixture.admit'): ('derived', frozenset({4.0}), "merging two components moves their average by at most half their distance: (sqrt(4 / K) / 2)^2 = 1 / K, the draws' resolution"),
     ('full_data_fit.py', '_norm_bounds'): ('math', frozenset({4.0}), 'the quadratic formula for t^2 +- b t = r x_hat (the 4ac of b^2 + 4ac)'),
     ('scale_mixture_ep.py', '_KernelRows.components'): ('math', frozenset({4.0}), "log Z_j's rounding bound: each node's term x_k = log pi_k - log(1 + vP)/2 + h^2 c/2 is four rounded operations on its pieces (tests/test_engine_verification._objective_rounding, the harness's own bound)"),
     ('gram_space.py', 'far_field_scale'): ('derived', frozenset({4}), "m = 4K columns: kappa's chance standard error 2 / m within the fit's resolution 1 / (2K)"),
-    ('mean_field.py', 'tilted_law'): ('math', frozenset({3.0, 4, 6.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2'),
+    ('mean_field.py', 'law_moments'): ('math', frozenset({3.0, 6.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2'),
     ('mean_field.py', 'tilted_laws'): ('definitional', frozenset({5}), "what tilted_law returns: the log normalizer, the mean, the variance, the third and fourth central moments"),
     ('full_data_fit.py', '_FullDataMeanField._fixed_point.cavity_response'): ('math', frozenset({-2.0}), "the same stationarity on the streamed design: d||r||^2 = 2 r'dr with dr = -Xp dm (mean_field's docstring)"),
     ('store_converter.py', 'IMPUTATION_ERROR_RATE'): ('external-config', frozenset({0.001}), 'GLIMPSE2 --err-imp of the aou2_50k imputation run; the removed background is an exact function of it'),
@@ -211,39 +220,40 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('variant_typing.py', '_core_kind_and_length'): ('external-config', frozenset({10.0, 0.1}), 'imputation strata near-pure rule max(10, 10%) (lrma-strata scripts/finalqc/strata_build.py classify)'),
 }
 
-# (module path relative to sv_pgs/, symbol) -> (owner lane, values, what replaces them)
-PENDING: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
-    ('scale_mixture_ep.py', '_maximize_coefficients'): ('e2e', frozenset({0.25, 0.75}), 'the trust-region gain-ratio thresholds and radius factors are the illustrative defaults of Algorithm 4.1 (any eta in [0, 1/4) converges): set the radius from the accuracy of the model itself (the cubic-term bound) instead'),
-    ('scale_mixture_ep.py', '_ascend_evidence'): ('e2e', frozenset({0.25, 0.75}), 'the trust-region gain-ratio thresholds and radius factors are the illustrative defaults of Algorithm 4.1 (any eta in [0, 1/4) converges): set the radius from the accuracy of the model itself (the cubic-term bound) instead'),
-    ('full_data_fit.py', 'EB_PASSES'): ('eb-budget', frozenset({3_000}), "a work allowance for an empirical Bayes that never certifies (chr22 T2D's walk spent 10,252 sweeps [real]), sized from the round's 75 minutes of EB at ~1 s a sweep less the mode mixture (lead ruling): derive it from the run's own time budget and measured seconds per sweep, or replace the walk's cause in scale_mixture_ep"),
-    ('scale_mixture_ep.py', 'EB_STALL_TRIALS'): ('eb-budget', frozenset({8}), "a no-progress budget for an empirical Bayes that walks outside every basin (the whole-genome arms reached plans 2-5 after 2-4 h of EB without a certified rise, about 45 minutes a trial [real]), twice the longest run of trials without a certified rise in a CPU fixture fit that certified (4 [sim]): derive it from the run's time budget, or replace the walk's cause in scale_mixture_ep"),
-    ('fit_model.py', 'DRAW_COUNT'): ('e2e', frozenset({64}), 'the scorer fixes K = 64 posterior draws, which also sets every certificate tolerance at 1/(2K): derive K from the Monte Carlo accuracy the scorer needs'),
-    ('all_of_us.py', 'EHR_DEPTH_LANDMARK_DAYS'): ('phenotypes', frozenset({365}), 'latent-class EHR evidence model'),
-    ('all_of_us.py', 'DISEASE_DEFINITIONS.minimum_control_age_years'): ('phenotypes', frozenset({40.0, 50.0, 65.0}), 'latent-class EHR evidence model'),
-    ('all_of_us.py', 'ADULT_AGE_YEARS'): ('phenotypes', frozenset({18}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'ACUTE_CARE_WINDOW_DAYS'): ('phenotypes', frozenset({30}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'HEMATOLOGIC_MALIGNANCY'): ('phenotypes', frozenset({180}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'CHEMOTHERAPY'): ('phenotypes', frozenset({90}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'TRANSFUSION'): ('phenotypes', frozenset({120}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'ANTIBACTERIAL_COURSE'): ('phenotypes', frozenset({7, 14}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'ACUTE_HEPATOBILIARY'): ('phenotypes', frozenset({30}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'DISEASE_DEFINITIONS.lab_criteria.plausible_range'): ('phenotypes', frozenset({50.0, 300.0, 1500.0, 3.0, 20.0, 0.2, 0.1, 30000.0}), 'kept on the lab-criterion path only (lead ruling): the disease measurement model replaces it with a learned unit-confusion component'),
-    ('all_of_us.py', 'MEASUREMENT_DEFINITIONS.treatment'): ('phenotypes', frozenset({15.0, 10.0, 0.7, 0.8}), 'within-person learned treatment effect'),
-    ('genotype_buffers.py', 'LAYOUT_ALIGNMENT'): ('speed-io', frozenset({64}), 'cite the cuBLAS int8 tensor-core alignment requirement, or derive from it'),
-    ('genotype_buffers.py', 'PROFILE_SAMPLE_TARGET'): ('speed-io', frozenset({16384}), 'derive the cut-profile subsample from the cost model, or use every sample'),
-    ('genotype_buffers.py', '_ROW_ALIGNMENT'): ('speed-io', frozenset({16}), 'cite the cuBLAS int8 tensor-core alignment requirement, or derive from it'),
-    ('genotype_buffers.py', '_HOST_PANEL'): ('speed-io', frozenset({512}), 'tile and CUDA block sizes from cache and device attributes'),
-    ('genotype_buffers.py', '_HOST_CROSS_ROWS'): ('speed-io', frozenset({64}), 'tile and CUDA block sizes from cache and device attributes'),
-    ('genotype_buffers.py', '_CROSS_SAMPLE_CHUNK'): ('speed-io', frozenset({8192}), 'tile and CUDA block sizes from cache and device attributes'),
-    ('genotype_buffers.py', '_CUDA_GRAM_PANEL'): ('speed-io', frozenset({512}), 'tile and CUDA block sizes from cache and device attributes'),
-    ('genotype_buffers.py', 'CudaGenotypeBuffer.load_staged_tile'): ('speed-io', frozenset({256}), 'tile and CUDA block sizes from cache and device attributes'),
-    ('genotype_buffers.py', 'CudaGenotypeBuffer.pair_weights'): ('speed-io', frozenset({256}), 'tile and CUDA block sizes from cache and device attributes'),
-    ('genotype_statistics.py', 'BLOCK_CAP_STEP'): ('speed-floor', frozenset({256}), 'block-cap search step and tile floors from the budget and alignment'),
-    ('genotype_statistics.py', 'plan_genotype_pass'): ('speed-floor', frozenset({64}), 'block-cap search step and tile floors from the budget and alignment'),
-    ('genotype_statistics.py', 'plan_genotype_pass.capacity_rows'): ('speed-floor', frozenset({3}), 'block-cap search step and tile floors from the budget and alignment'),
-    ('ld_partition.py', 'PAIR_WEIGHT_SCALE'): ('deslop-constants', frozenset({20}), "largest fixed-point scale the int64 cost range allows for the chromosome's size and block cap"),
-    ('annotation_design.py', 'spline_basis'): ('e2e', frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
-    ('sv_pairs.py', 'MINIMUM_PAIRING_Z'): ('novel-measure', frozenset({5.0}), 'pairing: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
+# (module path relative to sv_pgs/, symbol) -> (values, what replaces them)
+PENDING: dict[tuple[str, str], tuple[frozenset[object], str]] = {
+    ('gpu_guard.py', 'TRAIL'): (frozenset({128}), 'operations in a fault report: list those since the last wait that every device finished, which are the ones that can have failed'),
+    ('scale_mixture_ep.py', '_maximize_coefficients'): (frozenset({0.25, 0.75}), 'the trust-region gain-ratio thresholds and radius factors are the illustrative defaults of Algorithm 4.1 (any eta in [0, 1/4) converges): set the radius from the accuracy of the model itself (the cubic-term bound) instead'),
+    ('scale_mixture_ep.py', '_ascend_evidence'): (frozenset({0.25, 0.75}), 'the trust-region gain-ratio thresholds and radius factors are the illustrative defaults of Algorithm 4.1 (any eta in [0, 1/4) converges): set the radius from the accuracy of the model itself (the cubic-term bound) instead'),
+    ('full_data_fit.py', 'EB_PASSES'): (frozenset({3_000}), "a work allowance for an empirical Bayes that never certifies (chr22 T2D's walk spent 10,252 sweeps), sized from the round's 75 minutes of EB at ~1 s a sweep less the mode mixture: derive it from the run's own time budget and measured seconds per sweep, or replace the walk's cause in scale_mixture_ep"),
+    ('scale_mixture_ep.py', 'EB_STALL_TRIALS'): (frozenset({8}), "a no-progress budget for an empirical Bayes that walks outside every basin (the whole-genome arms reached plans 2-5 after 2-4 h of EB without a certified rise, about 45 minutes a trial), twice the longest run of trials without a certified rise in a CPU fixture fit that certified (4 [sim]): derive it from the run's time budget, or replace the walk's cause in scale_mixture_ep"),
+    ('fit_model.py', 'DRAW_COUNT'): (frozenset({64}), 'the scorer fixes K = 64 posterior draws, which also sets every certificate tolerance at 1/(2K): derive K from the Monte Carlo accuracy the scorer needs'),
+    ('all_of_us.py', 'EHR_DEPTH_LANDMARK_DAYS'): (frozenset({365}), 'latent-class EHR evidence model'),
+    ('all_of_us.py', 'DISEASE_DEFINITIONS.minimum_control_age_years'): (frozenset({40.0, 50.0, 65.0}), 'latent-class EHR evidence model'),
+    ('all_of_us.py', 'ADULT_AGE_YEARS'): (frozenset({18}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'ACUTE_CARE_WINDOW_DAYS'): (frozenset({30}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'HEMATOLOGIC_MALIGNANCY'): (frozenset({180}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'CHEMOTHERAPY'): (frozenset({90}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'TRANSFUSION'): (frozenset({120}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'ANTIBACTERIAL_COURSE'): (frozenset({7, 14}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'ACUTE_HEPATOBILIARY'): (frozenset({30}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'DISEASE_DEFINITIONS.lab_criteria.plausible_range'): (frozenset({50.0, 300.0, 1500.0, 3.0, 20.0, 0.2, 0.1, 30000.0}), 'kept on the lab-criterion path only: the disease measurement model replaces it with a learned unit-confusion component'),
+    ('all_of_us.py', 'MEASUREMENT_DEFINITIONS.treatment'): (frozenset({15.0, 10.0, 0.7, 0.8}), 'within-person learned treatment effect'),
+    ('genotype_buffers.py', 'LAYOUT_ALIGNMENT'): (frozenset({64}), 'cite the cuBLAS int8 tensor-core alignment requirement, or derive from it'),
+    ('genotype_buffers.py', 'PROFILE_SAMPLE_TARGET'): (frozenset({16384}), 'derive the cut-profile subsample from the cost model, or use every sample'),
+    ('genotype_buffers.py', '_ROW_ALIGNMENT'): (frozenset({16}), 'cite the cuBLAS int8 tensor-core alignment requirement, or derive from it'),
+    ('genotype_buffers.py', '_HOST_PANEL'): (frozenset({512}), 'tile and CUDA block sizes from cache and device attributes'),
+    ('genotype_buffers.py', '_HOST_CROSS_ROWS'): (frozenset({64}), 'tile and CUDA block sizes from cache and device attributes'),
+    ('genotype_buffers.py', '_CROSS_SAMPLE_CHUNK'): (frozenset({8192}), 'tile and CUDA block sizes from cache and device attributes'),
+    ('genotype_buffers.py', '_CUDA_GRAM_PANEL'): (frozenset({512}), 'tile and CUDA block sizes from cache and device attributes'),
+    ('genotype_buffers.py', 'CudaGenotypeBuffer.load_staged_tile'): (frozenset({256}), 'tile and CUDA block sizes from cache and device attributes'),
+    ('genotype_buffers.py', 'CudaGenotypeBuffer.pair_weights'): (frozenset({256}), 'tile and CUDA block sizes from cache and device attributes'),
+    ('genotype_statistics.py', 'BLOCK_CAP_STEP'): (frozenset({256}), 'block-cap search step and tile floors from the budget and alignment'),
+    ('genotype_statistics.py', 'plan_genotype_pass'): (frozenset({64}), 'block-cap search step and tile floors from the budget and alignment'),
+    ('genotype_statistics.py', 'plan_genotype_pass.capacity_rows'): (frozenset({3}), 'block-cap search step and tile floors from the budget and alignment'),
+    ('ld_partition.py', 'PAIR_WEIGHT_SCALE'): (frozenset({20}), "largest fixed-point scale the int64 cost range allows for the chromosome's size and block cap"),
+    ('annotation_design.py', 'spline_basis'): (frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
+    ('sv_pairs.py', 'MINIMUM_PAIRING_Z'): (frozenset({5.0}), 'pairing: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
 }
 
 
@@ -368,15 +378,17 @@ def _literals() -> list[tuple[str, int, str, object]]:
     return rows
 
 
-def _allowed(table: dict[tuple[str, str], tuple[str, frozenset[object], str]], module: str, symbol: str) -> frozenset[object]:
-    return table.get((module, symbol), ("", frozenset(), ""))[1]
+def _allowed(module: str, symbol: str) -> frozenset[object]:
+    _, registered, _ = REGISTRY.get((module, symbol), ("", frozenset(), ""))
+    pending, _ = PENDING.get((module, symbol), (frozenset(), ""))
+    return registered | pending
 
 
 def test_every_numeric_literal_in_the_package_is_exempt_registered_or_pending() -> None:
     arbitrary = [
         f"{module}:{line} {symbol} = {value!r}"
         for module, line, symbol, value in _literals()
-        if value not in _allowed(REGISTRY, module, symbol) and value not in _allowed(PENDING, module, symbol)
+        if value not in _allowed(module, symbol)
     ]
     assert not arbitrary, (
         "arbitrary constants (derive, learn, measure at runtime, or delete the feature; register only a spec, "
@@ -401,8 +413,8 @@ def test_every_registered_entry_is_classified_and_still_occurs() -> None:
         assert not missing, f"{key}: registered values {sorted(map(repr, missing))} no longer occur; drop them"
 
 
-@pytest.mark.xfail(strict=True, reason="pending arbitrary constants remain; each names the lane removing it")
+@pytest.mark.xfail(strict=True, reason="pending arbitrary constants remain; each names what replaces it")
 def test_no_arbitrary_constant_is_pending() -> None:
     present = _present()
-    remaining = {key: entry for key, entry in PENDING.items() if set(entry[1]) & present.get(key, set())}
-    assert not remaining, "\n  ".join(f"{module} {symbol}: {owner}, {plan}" for (module, symbol), (owner, _, plan) in remaining.items())
+    remaining = {key: plan for key, (values, plan) in PENDING.items() if values & present.get(key, set())}
+    assert not remaining, "\n  ".join(f"{module} {symbol}: {plan}" for (module, symbol), plan in remaining.items())

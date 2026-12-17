@@ -5,19 +5,10 @@
     python3 launcher/workspace/budget_guard.py settle --job NAME    # type what a job cost that Batch no longer shows
     python3 launcher/workspace/budget_guard.py submit --job NAME --spec job.json [--upload FILE gs://...]
 
-LEDGER, one object under svpgs/ in the ops bucket, holds the cap, what the study had cost when the ledger was opened,
-and every Batch job since: an ended job at what its VMs cost (spend.py's prices x the times Batch reports), any other at
-the most it can cost (``most``). ``submit`` is the only way this repository starts a job. It adds the jobs of REGION that
-the ledger lacks, however they were started, refuses a job that could take the study over its cap, and writes the
-reservation only over the ledger it read, so two launchers never count on the same dollars. A ledger that is absent or
-cannot be read stops it: nothing is taken as zero.
-
-A job Batch does not show stays at the most it can cost: its launcher stopped before it submitted the job, or the job
-was deleted after it ran, and nothing here can tell which. A person who knows types its cost (``settle``).
-
-This is not a billing cap the provider enforces. Storage, queries, the launch machine and bills that come late are paid
-from NON_JOB_USD of the cap. PROJECT_ID, REGION and OPS_BUCKET come from the environment.
-"""
+``submit`` is the only way this repository starts a job. An ended job counts at what its VMs cost, any other, also one that Batch
+does not show, at the most it can (``most``). A ledger that is absent or cannot be read stops everything: nothing is taken as zero.
+The provider enforces none of this; what jobs don't cover (storage, queries, late bills) is paid from NON_JOB_USD of the cap.
+PROJECT_ID, REGION and OPS_BUCKET come from the environment."""
 from __future__ import annotations
 
 import argparse

@@ -8,6 +8,7 @@ product folds the centering into a rank-one correction, so ``X_b`` is never form
     X_b R       = S^T (R / scale) - 1 (mean / scale)^T R                     R [p_b, K]
     X_b^T L     = (S L - mean (1^T L)) / scale                               L [n, K]
     (X_b * X_b)^T W = ((S * S) W - 2 mean (S W) + mean^2 (1^T W)) / scale^2  W [n, K]
+    (X_b * X_b) v   = (S * S)^T u - 2 S^T (mean u) + 1 (mean^2)^T u          v [p_b], u = v / scale^2
 
 Both devices return fp64-accurate products.
 
@@ -50,7 +51,7 @@ import numba
 
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET, int8_products
 from sv_pgs.host_kernels import HostCodes
-from sv_pgs.memory_broker import current_broker, device_pool
+from sv_pgs.memory_broker import grantable
 
 DIGIT_BITS = 7
 """Each operand digit covers 7 bits: balanced digits lie in [-64, 63], safely inside int8."""
@@ -332,9 +333,8 @@ class CodeBlockTile:
     """Standardized genotypes ``X_b = (S - mean) / scale`` of one LD block, from its signed codes.
 
     ``signed_codes`` is int8 [p_b, n] on the device of ``array_module`` (``numpy`` or ``cupy``);
-    ``means`` and ``scales`` are per variant in signed-code units. Implements the Stage 2
-    ``GenotypeBlockTile`` protocol with fp64-accurate products. The codes are held zero-padded to
-    ``INT8_GEMM_ALIGNMENT`` on both axes; every product returns the unpadded shape.
+    ``means`` and ``scales`` are per variant in signed-code units. Its products are accurate to fp64. The codes are
+    held zero-padded to ``INT8_GEMM_ALIGNMENT`` on both axes; every product returns the unpadded shape.
     """
 
     def __init__(self, signed_codes: Any, means: Any, scales: Any, array_module: ModuleType, workspace_bytes: int) -> None:
@@ -373,7 +373,7 @@ class CodeBlockTile:
     @classmethod
     def from_rows(cls, codes: np.ndarray, rows: np.ndarray, means: np.ndarray, scales: np.ndarray) -> CodeBlockTile:
         """A host tile whose variant j is row ``rows[j]`` of the signed codes ``codes`` [records, samples], which its products read
-        where they lie: the caller keeps them while the tile lives. It has no ``aligned_codes`` of its own."""
+        where they lie: the caller keeps them while the tile lives. It has no ``aligned_codes`` of its own (``host_codes``)."""
         tile = cls.__new__(cls)
         tile._array_module, tile._variant_count, tile._sample_count = np, int(rows.shape[0]), int(codes.shape[1])
         tile._means, tile._scales = means, scales
@@ -407,6 +407,16 @@ class CodeBlockTile:
     def aligned_codes(self) -> Any:
         """The held int8 codes [variants, samples], zero-padded to ``INT8_GEMM_ALIGNMENT`` on both axes."""
         return self._codes
+
+    @property
+    def host_codes(self) -> HostCodes:
+        """A host tile's codes and the rows they lie in."""
+        return self._host
+
+    def codes_of(self, local: Any) -> Any:
+        """The int8 codes of the variants ``local``, a row each [len(local), n]."""
+        codes, rows = (self._codes, local) if self._host is None else (self._host.codes, self._host.place[local])
+        return codes[rows, : self._sample_count]
 
     @property
     def means(self) -> Any:
@@ -534,6 +544,14 @@ class CodeBlockTile:
         centered = squares - 2.0 * self._means[:, None] * linear + (self._means * self._means)[:, None] * operand.column_sums[None, :]
         return centered / (self._scales * self._scales)[:, None]
 
+    def weighted_row_squares(self, weights: Any) -> Any:
+        """(X_b * X_b) @ weights for weights of shape (p_b,); returns (n,)."""
+        if self._host is not None:
+            return self._host.row_squares(weights)
+        scaled = (self._array_module.asarray(weights, dtype=self._array_module.float64) / (self._scales * self._scales))[:, None]
+        linear = self._codes_transposed_times(self._means[:, None] * scaled)
+        return (self._codes_transposed_times(scaled, squared=True) - 2.0 * linear)[:, 0] + (self._means * self._means) @ scaled[:, 0]
+
     def columns(self, local: Any) -> Any:
         """The standardized columns X_b[:, local] as a dense float64 (n, len(local)) array."""
         if self._host is not None:
@@ -563,17 +581,9 @@ class CodeBlockTile:
         return padded
 
     def _column_block(self, columns: int, per_column_bytes: int) -> int:
-        """Columns of a product formed at once: all of them outside a ledger, else as many as leave their temporaries
-        (``per_column_bytes`` each) within what the shared ledger can grant there (``memory_broker.reclaimable``: the
-        remainder with every idle cache counted, since the allocator evicts them first), at least one."""
-        xp = self._array_module
-        broker = current_broker()
-        if broker is None or columns == 0:
-            return max(columns, 1)
-        pool = device_pool(int(xp.cuda.runtime.getDevice()))
-        if pool not in broker.capacities:
-            return columns
-        return max(1, min(columns, broker.reclaimable(pool) // max(int(per_column_bytes), 1)))
+        """Columns of a product formed at once on the device: as many as keep their temporaries (``per_column_bytes`` each)
+        within what it can still grant (``grantable``), at least one."""
+        return max(1, grantable(self._array_module, columns * per_column_bytes) // max(per_column_bytes, 1))
 
     def _codes_times(self, operand: Any) -> Any:
         """S @ operand for operand [n, K] float64; returns [p_b, K] float64. On a device a block of columns at a time
@@ -605,7 +615,6 @@ class CodeBlockTile:
         variants, samples = (int(extent) for extent in self._codes.shape)
         columns = int(operand.shape[1])
         padded = self._padded_rows(operand, samples)
-        total = xp.zeros((variants, columns), dtype=xp.float64)
         operand_bytes = _FLOAT64_BYTES * columns * samples
         # fixed: the operand, the total, the integer products and two fp64 recombination terms;
         # per sample: the digit split of its operand row
@@ -677,18 +686,14 @@ class CodeBlockTile:
         # fp64 recombination terms
         code_bytes = int(self._codes.size)
         self._require_workspace(4 * code_bytes + variants * operand.columns * (3 * _FLOAT64_BYTES + operand.digit_count * _INT32_BYTES))
-        squares = self._codes.astype(xp.int16)
-        squares *= squares
-        high = (squares >> DIGIT_BITS).astype(xp.int8)
-        low = (squares & _DIGIT_MASK).astype(xp.int8)
-        del squares
+        (high, high_weight), (low, low_weight) = _square_digits(xp, self._codes)
         return (
-            self._digit_products(high, operand.chunks, operand.columns, operand.digit_count) * float(1 << DIGIT_BITS)
-            + self._digit_products(low, operand.chunks, operand.columns, operand.digit_count)
+            self._digit_products(high, operand.chunks, operand.columns, operand.digit_count) * high_weight
+            + self._digit_products(low, operand.chunks, operand.columns, operand.digit_count) * low_weight
         )[: self._variant_count]
 
-    def _codes_transposed_times(self, operand: Any) -> Any:
-        """S^T @ operand for operand [p_b, K] float64; returns [n, K] float64."""
+    def _codes_transposed_times(self, operand: Any, squared: bool = False) -> Any:
+        """S^T @ operand, or (S * S)^T @ operand, for operand [p_b, K] float64; returns [n, K] float64."""
         xp = self._array_module
         variants, samples = (int(extent) for extent in self._codes.shape)
         columns = int(operand.shape[1])
@@ -701,14 +706,25 @@ class CodeBlockTile:
         digits, scale = operand_digits(padded, xp)
         digit_columns = OPERAND_DIGITS * columns
         # fixed: the operand, its digits and the output; per sample: its variant-contiguous codes,
-        # its integer products and two fp64 recombination terms
+        # its integer products and three fp64 recombination terms; squared, also the int16 squares and their int8 digits
         fixed = _FLOAT64_BYTES * variants * columns + digit_columns * variants + output_bytes
-        per_sample = variants + _INT32_BYTES * digit_columns + 2 * _FLOAT64_BYTES * columns
+        per_sample = (6 if squared else 1) * variants + _INT32_BYTES * digit_columns + 3 * _FLOAT64_BYTES * columns
         chunk = self._sample_chunk(fixed, per_sample, samples)
         products = xp.empty((chunk, digit_columns), dtype=xp.int32, order="F")
-        out = xp.empty((samples, columns), dtype=xp.float64)
+        out = xp.zeros((samples, columns), dtype=xp.float64)
         for start in range(0, samples, chunk):
             stop = min(start + chunk, samples)
-            int8_products(xp, _transpose_codes(xp, self._codes, start, stop), digits.T, products.T)
-            out[start:stop] = recombine_digit_products(products[: stop - start], scale, xp)
+            codes = _transpose_codes(xp, self._codes, start, stop)
+            for digit, weight in _square_digits(xp, codes) if squared else ((codes, 1.0),):
+                int8_products(xp, digit, digits.T, products.T)
+                out[start:stop] += weight * recombine_digit_products(products[: stop - start], scale, xp)
         return out[: self._sample_count]
+
+
+def _square_digits(xp: Any, codes: Any) -> tuple[tuple[Any, float], tuple[Any, float]]:
+    """The squared codes as int8 digits in [0, 127] with their weights: S * S = 2^7 A + B."""
+    squares = codes.astype(xp.int16)
+    squares *= squares
+    high = (squares >> DIGIT_BITS).astype(xp.int8)
+    squares &= _DIGIT_MASK
+    return (high, float(1 << DIGIT_BITS)), (squares.astype(xp.int8), 1.0)

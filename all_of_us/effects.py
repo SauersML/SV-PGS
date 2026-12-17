@@ -50,6 +50,8 @@ SHORT_RECORDS = "<50"
 """The length bin of every record shorter than a structural variant."""
 UNKNOWN_LENGTH = "unknown"
 """The length bin of a record whose length the call set does not state."""
+CONFIDENCE_LEVEL = 0.95
+"""The two-sided level of every interval the partial r^2 tables and the prior summaries give."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -633,7 +635,3 @@ def effects_step(run: Run, directory: Path) -> dict[str, Any]:
         **write_tables(directory, summaries),
         "variant_tables": f"{len(ARMS) * len(reported)} per-record effect tables, kept in the workspace",
     }
-
-
-CONFIDENCE_LEVEL = 0.95
-"""The two-sided level of every interval the partial r^2 tables and the prior summaries give."""
