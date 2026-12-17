@@ -20,8 +20,7 @@ reads the band once, never the n samples:
   coordinate ascent, update for update, to rounding.
 
 The far field. Whatever LD lies beyond the band (G - G_band: blocks two apart, and other chromosomes) is left out of
-the band. True LD between blocks two apart is what Stage 0's partition cuts at the LD's minimum, and its reach is the
-data's (``lag_profiles.extent_from_profile``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
+the band. True LD between blocks two apart is what Stage 0's partition cuts at the LD's minimum. Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
 field adds to each field c_j a term sum_{k beyond j's band} G_jk E beta_k, of variance G_jj (1/n) sum_k G_kk E beta_k^2:
 relative to the noise's own G_jj sigma^2 that is the far variants' share of the genetic variance over sigma^2, whatever n is.
 So no fit sweeps the band.
