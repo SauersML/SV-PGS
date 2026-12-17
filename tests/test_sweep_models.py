@@ -42,12 +42,11 @@ def blocks_of_64_samples(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def sweep_problem(
     xp, seed: int, devices: tuple[int, ...] = (0, 1, 0), samples: int = _SAMPLES, blocks: tuple[int, ...] = _BLOCKS, collinear: float = 0.0,
-    nodes: int = _NODES, everybody: bool = False,
+    nodes: int = _NODES,
 ):
     """Codes, members and three models' metrics, priors and starting residuals; the tiles on ``xp``'s devices
     (``devices`` per block) and each model's dense projected design (host) for the reference. ``collinear`` (if not
-    0) makes the second covariate the first block's first column to within that fraction of its scale. ``everybody``: all
-    samples have weight 1 in the first two models."""
+    0) makes the second covariate the first block's first column to within that fraction of its scale."""
     rng = np.random.default_rng(seed)
     tiles, bounds, member_blocks, groups, signs, dense_columns = [], [], [], [], [], []
     start = member = 0
@@ -80,7 +79,7 @@ def sweep_problem(
     covariates = np.column_stack([np.ones(samples), rng.normal(size=(samples, 2))])
     if collinear:
         covariates[:, 1] = dense_columns[0][:, 0] + collinear * rng.normal(size=samples)
-    training = rng.random((samples, 2)) < (1.0 if everybody else 0.85)
+    training = rng.random((samples, 2)) < 0.85
     # Two quantitative models' training masks and a binary model's root weights sqrt(omega) on its training rows.
     masks = np.stack([training[:, 0], training[:, 1], np.where(training[:, 0], rng.uniform(0.2, 0.5, samples), 0.0)]).astype(np.float64)
     models = masks.shape[0]
