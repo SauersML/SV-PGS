@@ -21,7 +21,7 @@ import zstandard
 from benchmarks.packed_rows import Packed, _codes, pack
 from benchmarks.stored_size import CODES, WHOLE, case, histograms
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS as CHUNK, ZSTD_LEVEL
-from sv_pgs.host_kernels import HostCodes, launch
+from sv_pgs.host_kernels import HostCodes, launch, one_processor_free
 
 
 def as_packed(packed: Packed, left: np.ndarray, right: np.ndarray):
@@ -125,4 +125,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    with one_processor_free():
+        main()

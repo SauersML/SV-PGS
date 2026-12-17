@@ -20,11 +20,10 @@ import numpy as np
 
 from benchmarks.stored_size import CODES, WHOLE, case, histograms, plan
 from sv_pgs.compiled import compiled
-from sv_pgs.host_kernels import HostCodes, _block_side, _launch_blas, _task_rows, launch
+from sv_pgs.host_kernels import HostCodes, _block_side, _launch_blas, _task_rows, launch, one_processor_free
 
 LINE = 64
 FEW = 4
-SLAB = 1024
 
 
 class Rows(NamedTuple):
@@ -109,12 +108,15 @@ def _place(words, low, high, person):
 
 
 @compiled(nogil=True, fastmath={"reassoc", "contract"})
-def _gather(words, low, high, values, left, out):
+def _gather(words, at, end, stop, values, left, out):
+    """Adds the list's entries from ``at`` on, up to the person ``stop``; returns the first entry left over."""
     zero, step = values[0] - values[3], (values[1] - values[0]) / 127
-    for at in range(low, high):
+    while at < end and words[at] >> 8 < stop:
         value, row = zero + step * (words[at] & 255), left[words[at] >> 8]
         for k in range(out.shape[0]):
             out[k] += value * row[k]
+        at += 1
+    return at
 
 
 @compiled(nogil=True, fastmath={"reassoc", "contract"})
@@ -127,50 +129,29 @@ def _spread(words, low, high, values, start, right, out):
 
 
 @compiled(parallel=True, nogil=True)
-def _back(data, kind, first, values, left, sums, rows, span, out):
-    """out = X'left without what the lists add."""
+def _back(data, words, kind, first, lists, values, left, sums, rows, span, out):
+    """out = X'left. A task goes through the people once, rows and lists together, so both find a span's part of ``left`` in the cache."""
     records, (people, columns) = kind.shape[0], left.shape
     for task in numba.prange(-(-records // rows)):
         low = np.int64(task) * rows
         high = min(records, low + rows)
-        dense = low + np.flatnonzero(kind[low:high])
-        total, part, buffer = np.zeros((dense.shape[0], columns)), np.empty((dense.shape[0], columns)), np.empty(dense.shape[0] * span)
-        if dense.shape[0]:
-            for start in range(0, people, span):
-                stop = min(people, start + span)
+        dense, reached = np.flatnonzero(kind[low:high]), lists[low:high].copy()
+        total, part, buffer = np.zeros((high - low, columns)), np.empty((dense.shape[0], columns)), np.empty(dense.shape[0] * span)
+        for start in range(0, people, span):
+            stop = min(people, start + span)
+            if dense.shape[0]:
                 block = buffer[: dense.shape[0] * (stop - start)].reshape((dense.shape[0], stop - start))
                 for at in range(dense.shape[0]):
-                    record = dense[at]
+                    record = low + dense[at]
                     _unpack(data, first[record], kind[record], values[record], start, stop, block[at])
                 np.dot(block, left[start:stop], part)
-                total += part
-            for at in range(dense.shape[0]):
-                out[dense[at]] = total[at]
-        for record in range(low, high):
-            if kind[record] == 0:
-                for k in range(columns):
-                    out[record, k] = values[record, 3] * sums[k]
-
-
-@compiled(parallel=True, nogil=True)
-def _back_lists(words, lists, values, left, workers, out):
-    """out += the lists' part of X'left. A worker has the same people for every SLAB of records, so their rows of ``left`` stay in its cache."""
-    records, (people, columns) = values.shape[0], left.shape
-    wide, parts = -(-people // workers), np.empty((workers, SLAB, columns))
-    for low in range(0, records, SLAB):
-        count = min(SLAB, records - low)
-        for worker in numba.prange(workers):
-            start = worker * wide
-            stop = min(people, start + wide)
-            for row in range(count):
-                parts[worker, row] = 0.0
-                end = lists[low + row + 1]
-                first = _place(words, lists[low + row], end, start)
-                _gather(words, first, _place(words, first, end, stop), values[low + row], left, parts[worker, row])
-        for row in numba.prange(count):
-            for worker in range(workers):
-                for k in range(columns):
-                    out[low + row, k] += parts[worker, row, k]
+                for at in range(dense.shape[0]):
+                    total[dense[at]] += part[at]
+            for row in range(high - low):
+                reached[row] = _gather(words, reached[row], lists[low + row + 1], stop, values[low + row], left, total[row])
+        for row in range(high - low):
+            for k in range(columns):
+                out[low + row, k] = total[row, k] + (values[low + row, 3] * sums[k] if kind[low + row] == 0 else 0.0)
 
 
 @compiled(parallel=True, nogil=True)
@@ -273,9 +254,7 @@ class Packed:
             turned[: left.shape[1]] = left.T
             launch(_back_few, *self.rows, turned, turned.sum(axis=1), _task_rows(records, side), 1024, out)
         else:
-            data, words, kind, first, lists, values = self.rows
-            _launch_blas(_back, data, kind, first, values, left, left.sum(axis=0), _task_rows(records, side), side, out)
-            launch(_back_lists, words, lists, values, left, numba.get_num_threads(), out)
+            _launch_blas(_back, *self.rows, left, left.sum(axis=0), _task_rows(records, side), side, out)
         return out
 
     def accumulate(self, right: np.ndarray, image: np.ndarray) -> None:
@@ -386,4 +365,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    with one_processor_free():
+        main()
