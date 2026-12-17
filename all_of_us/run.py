@@ -25,13 +25,14 @@ LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
-    "samples": 2, "store": 3, "store of truth_calls": 3, "phenotypes of diseases": 3, "phenotypes of traits": 4, "cohort": 2,
+    "samples": 2, "store": 3, "store of truth_calls": 2, "phenotypes of diseases": 3, "phenotypes of traits": 4, "cohort": 2,
     "measurement": 3, "direct_sv": 5, "fit": 54, "score": 2, "report": 5, "effects": 5, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
 makes of that key of the config, in the key of the runs that set it: a change to how diseases are prepared makes no trait's run
-again, and one to how truth calls are stored no run without them."""
+again, and one to how truth calls are stored no run without them. Its version 2 covers two rules of filling a missing call; the
+store's record names its own (``no_call_fill``)."""
 COMPLETE_FILE = "_COMPLETE.json"
 KEY_FILE = "_KEY"
 RESTORING = ".restoring"
