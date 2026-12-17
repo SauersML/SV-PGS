@@ -93,6 +93,7 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
+    from sv_pgs import fit_model
     from sv_pgs.fit_model import FitRequest, fit
 
     people, labels, budget = np.load(work / "people.npz"), np.load(work / "many.npz")["labels"][:, first : first + count], detect_compute_budget()
@@ -102,6 +103,8 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
     if own:
         covariates, chosen = own_columns(covariates, counted, first)
         names = tuple(f"trait{first + number}:{name}" for number in range(count) for name in (*names, "own"))
+    # Each trait's own fit, without what related traits say about it once all are done (``sv_pgs.related_traits``): alone it has none.
+    fit_model.with_relatives = lambda fitted, *_cohort: fitted.scoring
     model = fit(FitRequest(
         store=store, store_columns=np.arange(training.size), covariates=covariates, covariate_names=names, covariate_columns=chosen, targets=np.where(counted, labels, np.where(training[:, None], np.nan, 0.0)), training=counted,
         model_names=tuple(f"trait{first + number}" for number in range(count)), trait_types=(TraitType.QUANTITATIVE if quantitative else TraitType.BINARY,) * count,

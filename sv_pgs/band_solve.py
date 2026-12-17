@@ -14,11 +14,15 @@ Phi = B'G^-1 B for B = [A_0 D^-1 T_0, A_S] and C = diag(t_S) + Phi_SS, a small m
 So everything comes from the one form Phi in a G that is never less than I. A block Krylov space of G started at B gives it with the square of
 its error, so few steps are enough, and a step is one read of the genotypes, back and there again in each block. No array of the solve has a
 row for each record but T itself.
+
+A card's products are good to single precision's digits. There the solution Y ~ G^-1 B is held against one more product: with D = B - G Y the
+form is B'Y + Y'D, whose error is D'G^-1 D <= D'D, so what the steps before rounded enters squared. What the first and the last product round
+themselves enters as it is, and is part of the error that the solve returns.
 """
 
 from __future__ import annotations
 
-from typing import Callable, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 import numpy as np
 
@@ -45,12 +49,26 @@ def strong_records(precision: F64Array, omega: F64Array) -> I64Array:
     return np.flatnonzero(~((precision >= omega) & (precision > 0.0)))
 
 
+def _across(left: Any, right: Any) -> F64Array:
+    """left'right of two blocks over the people, on the host."""
+    return cross(left, right) if isinstance(left, np.ndarray) else (left.T @ right).get()
+
+
+def _add(xp: Any, block: Any, small: F64Array, out: Any) -> None:
+    """out += block small, for a ``small`` matrix on the host."""
+    if xp is np:
+        add_product(block, small, out, slice(None))
+    else:
+        out += block @ xp.asarray(small)
+
+
 def inverse_form(
-    onto: Callable[[F64Array, F64Array, I64Array, F64Array], F64Array], product: Callable[[F64Array, F64Array], F64Array],
-    right: F64Array, precision: F64Array, omega: F64Array, tolerance: float,
+    onto: Callable[[F64Array, F64Array, I64Array, F64Array], Any], product: Callable[[F64Array, Any], Any],
+    right: F64Array, precision: F64Array, omega: F64Array, tolerance: float, xp: Any = np, rounded: float = 0.0,
 ) -> InverseForm:
     """T'R^-1 T for ``right`` = T [records, k], t = ``precision`` (infinite where a record can't respond) and ``omega`` = diag(A'A).
-    ``onto``: (d, U, S, e) -> [A diag(d) T U, A_S diag(e)], and ``product``: (d, P) -> A diag(d) A'P.
+    ``onto``: (d, U, S, e) -> [A diag(d) T U, A_S diag(e)], and ``product``: (d, P) -> A diag(d) A'P, both as arrays of ``xp``, where the blocks stay.
+    ``rounded``: the part of their size that these products round, where that is more than float64's.
 
     It stops where the error is estimated at ``tolerance`` relative to the form in every direction, r'|C|^-1 r in the place of r'C^-1 r where C is
     indefinite, or where a step changes less than float64 resolves: its rounding times G's largest eigenvalue over the form's least, which can
@@ -81,17 +99,32 @@ def inverse_form(
 
     def orthonormal(columns: F64Array) -> tuple[F64Array, F64Array]:
         """Q and C with ``columns`` = Q C beside a part in ``blocks``, on the directions that are left to float64. ``columns`` is overwritten."""
-        columns, scale = np.ascontiguousarray(columns), np.eye(columns.shape[1])
+        columns, scale = xp.ascontiguousarray(columns), np.eye(columns.shape[1])
         for _pass in range(2):
             for kept in blocks:
-                add_product(kept, -cross(kept, columns), columns, slice(None))
-            turned, left = _independent(cross(columns, columns), np.ones(columns.shape[1]))
-            columns, scale = dense_product(columns, turned), left @ scale
+                _add(xp, kept, -_across(kept, columns), columns)
+            turned, left = _independent(_across(columns, columns), np.ones(columns.shape[1]))
+            columns, scale = dense_product(columns, turned) if xp is np else columns @ xp.asarray(turned), left @ scale
         return columns, scale
+
+    def held_against_a_product(answers: F64Array) -> tuple[F64Array, F64Array]:
+        """Phi from Y = Q ``answers`` and D, and L with L'L = D'D and what the products round, as parts of B'Y (twice, for B's own) and of Y'(G - I) Y."""
+        solution, start = xp.zeros((blocks[0].shape[0], answers.shape[1])), 0
+        for kept in blocks:
+            _add(xp, kept, answers[start : start + kept.shape[1]], solution)
+            start += kept.shape[1]
+        image = product(weights, solution)
+        missed = -image - solution
+        _add(xp, blocks[0], scale, missed)
+        spread = scale.T @ answers[:first] + _across(solution, missed)
+        spread = 0.5 * (spread + spread.T)
+        lost = _across(missed, missed) + rounded * (2.0 * spread + _across(solution, image))
+        lengths, axes = np.linalg.eigh(0.5 * (lost + lost.T))
+        return spread, np.sqrt(np.maximum(lengths, 0.0))[:, None] * axes.T
 
     block, scale = orthonormal(onto(weights, turn, strong, sizes))
     first, products = block.shape[1], 0
-    ritz, link, values = np.zeros((0, 0)), np.zeros((first, 0)), np.ones(0)
+    ritz, link, values, vectors = np.zeros((0, 0)), np.zeros((first, 0)), np.ones(0), np.zeros((0, 0))
     ends, left = np.zeros((0, scale.shape[1])), np.zeros((0, scale.shape[1]))
     earlier: F64Array | None = None
     while True:
@@ -100,7 +133,7 @@ def inverse_form(
             image += block
             blocks.append(block)
             products += 1
-            part = cross(block, image)
+            part = _across(block, image)
             across = np.hstack([np.zeros((link.shape[0], ritz.shape[0] - link.shape[1])), link])
             ritz = np.block([[ritz, across.T], [across, 0.5 * (part + part.T)]])
             block, link = orthonormal(image)
@@ -109,11 +142,15 @@ def inverse_form(
             left = link @ (vectors[-part.shape[0] :] / values) @ ends
         found = _eliminated(held, own, level, (ends.T / values) @ ends, left)
         if found is not None:
-            form, whitener, least, through, negative = found
-            reached = float(np.linalg.norm(through @ whitener, 2) ** 2) if through.shape[0] else 0.0
+            form, whitener, least, reached, negative = found
             rounding = float(_EPSILON * scale.shape[1] * np.max(values, initial=1.0) / least)
             settled = earlier is not None and np.linalg.norm(whitener.T @ (form - earlier) @ whitener, 2) <= rounding
-            if reached <= tolerance or settled:
+            if reached <= max(tolerance, rounded) or settled:
+                if rounded and blocks:
+                    found, products = _eliminated(held, own, level, *held_against_a_product(vectors @ (ends / values[:, None]))), products + 1
+                    if found is None:
+                        raise np.linalg.LinAlgError("the mean-field posterior's precision is singular to its products' digits")
+                    form, _whitener, _least, reached, negative = found
                 return InverseForm(back.T @ form @ back, max(reached, rounding), rank, products, negative)
             earlier = form
         if not block.shape[1]:
@@ -138,9 +175,9 @@ def _independent(square: F64Array, lengths: F64Array) -> tuple[F64Array, F64Arra
     return units[:, None] * axes / roots, roots[:, None] * axes.T * lengths
 
 
-def _eliminated(held: F64Array, own: F64Array, level: F64Array, spread: F64Array, left: F64Array) -> tuple[F64Array, F64Array, float, F64Array, int] | None:
-    """The form with ``spread`` for Phi, a whitener of its size and that size's least eigenvalue, what V takes of ``left``, and C's negative
-    eigenvalues; None where C or the form is singular so far."""
+def _eliminated(held: F64Array, own: F64Array, level: F64Array, spread: F64Array, left: F64Array) -> tuple[F64Array, F64Array, float, float, int] | None:
+    """The form with ``spread`` for Phi, a whitener of its size and that size's least eigenvalue, its relative error where Phi's is at most L'L for L = ``left``,
+    and C's negative eigenvalues; None where C or the form is singular so far."""
     rank = held.shape[0]
     values, axes = np.linalg.eigh(np.diag(level) + spread[rank:, rank:])
     sizes = np.abs(values)
@@ -150,8 +187,9 @@ def _eliminated(held: F64Array, own: F64Array, level: F64Array, spread: F64Array
     lengths, across = np.linalg.eigh(plain + (turned.T / sizes) @ turned)
     if not lengths[0] > _EPSILON * rank * lengths[-1]:
         return None
-    through = left[:, :rank] + left[:, rank:] @ (axes @ (turned / values[:, None]))
-    return plain + (turned.T / values) @ turned, across / np.sqrt(lengths), float(lengths[0]), through, int(np.count_nonzero(values < 0.0))
+    whitener, through = across / np.sqrt(lengths), left[:, :rank] + left[:, rank:] @ (axes @ (turned / values[:, None]))
+    reached = float(np.linalg.norm(through @ whitener, 2) ** 2) if through.shape[0] else 0.0
+    return plain + (turned.T / values) @ turned, whitener, float(lengths[0]), reached, int(np.count_nonzero(values < 0.0))
 
 
 RANK = 150

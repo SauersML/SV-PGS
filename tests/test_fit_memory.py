@@ -13,8 +13,6 @@ from sv_pgs.cli import main
 from sv_pgs.fit_memory import GB, FitSize, peak_bytes, places_within, require
 from sv_pgs.full_data_fit import MODE_ORDERS
 from sv_pgs.memory_broker import TooLittleMemory
-from sv_pgs.thin_factors import cohort_directions, direction_bytes
-from tests.oracles import DenseDualSource
 from tests.stores import trait_store
 
 SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
@@ -49,14 +47,6 @@ def test_the_refusal_names_a_machine_that_fits(on_card: bool) -> None:
         require(SIZE, 64, needed - 1, on_card)
     assert ("beside the card" in str(refusal.value)) == on_card
     require(SIZE, 64, int(re.search(r"(\d+) GB free$", str(refusal.value))[1]) * GB, on_card)
-
-
-def test_the_directions_take_no_more_than_counted() -> None:
-    generator = np.random.default_rng(3)
-    design, covariates = generator.standard_normal((90, 130)), np.ones((90, 1))
-    found = cohort_directions(DenseDualSource(design, [(0, 40), (40, 75), (75, 130)]), covariates, [0, 75], 3)
-    held = sum(loadings.nbytes for loadings in found.loadings) + sum(middle.nbytes for _blocks, middle in found.middles)
-    assert held <= direction_bytes(90, (75, 55), 55) <= 2 * held
 
 
 def test_a_design_has_no_more_columns_than_counted() -> None:

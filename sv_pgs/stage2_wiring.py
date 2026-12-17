@@ -38,9 +38,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
 from sv_pgs.saved_fit import FittedPeople, ModelFit, load_fit, prior_schema_digest, save_fit
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.band_solve import RANK
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel
-from sv_pgs.card_solves import solves_bytes
 from sv_pgs.compute_budget import LIBRARIES_BYTES, ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
@@ -49,7 +47,7 @@ from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_memory import FitSize, curvature_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, set_bytes, table_size, unasked_bytes
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, learned_shift, order_bytes, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, scoring_models, solve_bytes, stage0_lattice
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
@@ -67,7 +65,6 @@ from sv_pgs.scale_mixture import (
 from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.thin_factors import CohortDirections
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
 from sv_pgs.units import Unit, clean, discard, facts
 from sv_pgs.warm_seeds import Seed, start_components
@@ -90,8 +87,8 @@ def _seed(seed: int, *keys: int) -> int:
     return int(np.random.SeedSequence([seed, *keys]).generate_state(1, dtype=np.uint64)[0])
 
 
-_STAGE0_KEY = len(("directions", "fit", "scoring"))
-"""The seed key of Stage 0's random columns: after the cohort's directions' (0), the fit's (1) and the scoring's (2)."""
+_STAGE0_KEY = 1 + len(("fit", "scoring"))
+"""The seed key of Stage 0's random columns: after the fit's (1) and the scoring's (2)."""
 
 
 RELIABILITY_COLUMNS = ("quality", "r2_truth")
@@ -195,23 +192,21 @@ def host_memory(share: int, members: int, samples: int, covariates: int, orders:
 def host_beside_card(size: FitSize, orders: int, free: int) -> Memory:
     """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for and one curvature: it has the room for its turn whatever the
     fits beside it hold."""
-    left = free - unasked_bytes(size) - curvature_bytes(size, on_card=True) - (set_bytes(size) if size.sets == 1 else 0)
+    left = free - unasked_bytes(size) - curvature_bytes(size, on_card=True) - set_bytes(size)
     further = order_bytes(size.records, size.people, size.covariates, on_card=True)
-    own = modes_bytes(size, orders, on_card=True) + (set_bytes(size) if size.sets > 1 else 0)
-    return Memory(max(left, HOST_PIECE_BYTES), HOST_PIECE_BYTES, own, further)
+    return Memory(max(left, HOST_PIECE_BYTES), HOST_PIECE_BYTES, modes_bytes(size, orders, on_card=True), further)
 
 
-def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatistics, directions: CohortDirections, columns: int, budget: ComputeBudget) -> Memory:
-    """The card that ``source`` is on, less what the models share there and one curvature with so many ``columns``, the usual number. The genotypes give
-    way: what has no room is sent again for every read. TooLittleMemory where one model has none even with a single column."""
+def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatistics, size: FitSize, budget: ComputeBudget) -> Memory:
+    """The card that ``source`` is on, less what the models share there and one curvature, which they take turns with. The genotypes give
+    way: what has no room is sent again for every read. TooLittleMemory where one model has none."""
     ties, people = statistics.ties, statistics.sample_count
     of_block = np.bincount(np.searchsorted(statistics.block_boundaries, ties.group, side="right") - 1)
-    codes = codes_bytes(people, ties.member_count, int(np.sum(-(-of_block // PIECE))))
-    shared, least = (codes + solves_bytes(directions, people, count) for count in (columns, 1))
+    shared = codes_bytes(people, ties.member_count, int(np.sum(-(-of_block // PIECE)))) + solve_bytes(people, size.columns, size.products, on_card=True)
     model, free = card_bytes(ties.member_count, people) + LIBRARIES_BYTES, grantable(source.array_module, budget.working_bytes)
-    if free < least + model:
+    if free < shared + model:
         raise TooLittleMemory(
-            f"{people:,} people and {ties.member_count:,} records need {(least + model) / 1e9:.1f} GB of the graphics card's memory, and {free / 1e9:.1f} GB "
+            f"{people:,} people and {ties.member_count:,} records need {(shared + model) / 1e9:.1f} GB of the graphics card's memory, and {free / 1e9:.1f} GB "
             "are free. With CUDA_VISIBLE_DEVICES= the work runs on the processors"
         )
     return Memory(max(free - shared, DEVICE_PIECE_BYTES), DEVICE_PIECE_BYTES, model, model)
@@ -548,20 +543,19 @@ def _fit_group(
     source = stage2_source(codes, statistics, budget, share)
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
-    # One for all fits on these genotypes, whatever their models, covariates and lattices: only the intercept's part, which everybody has, is out of it.
-    directions = None if source.array_module is np else fitted_directions(source, np.ones((training.shape[0], 1)), statistics, _seed(seed, 0))
-    seats, room, orders_beside = 1, share, 1
+    # The models of a card's sweeps have the same covariates (``wide_sweeps.CardCodes``), so there one set comes after another.
+    rounds = [missing] if source.array_module is np else [[column for column in missing if kind_of[column][0] == kind] for kind in own_stage0]
+    seats, room, orders_beside, most = 1, share, 1, max(map(len, rounds), default=0)
     orders = MODE_ORDERS if mode_orders is None else mode_orders
     kept_solutions = kept_orders(orders, binary)
     if budget.device_kind == "cpu":
         memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_solutions)]
-        seats, room, orders_beside = fit_places(memories, len(missing), orders)
+        seats, room, orders_beside = fit_places(memories, most, orders)
         seats, orders_beside = places_within(size, budget.host_bytes, kept_solutions, seats, orders_beside)
         log(f"stage2 wiring: these fits take up to {peak_bytes(size, kept_solutions, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
     elif not isinstance(source, ShardedDualSource):  # on several cards one at a time: what a model holds there isn't counted
-        columns = RANK + size.annotations + 1
-        memories = [host_beside_card(size, kept_solutions, current_broker().reclaimable(HOST)), card_memory(source, statistics, directions, columns, budget)]
-        seats, room, orders_beside = fit_places(memories, len(missing), orders)
+        memories = [host_beside_card(size, kept_solutions, current_broker().reclaimable(HOST)), card_memory(source, statistics, size, budget)]
+        seats, room, orders_beside = fit_places(memories, most, orders)
 
     def fitted(column: int, source: DualTileSource) -> ModelFit:
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
@@ -630,7 +624,7 @@ def _fit_group(
         def solve(prior: ScaleMixturePrior, **start) -> EmpiricalBayesFit:
             return fit_empirical_bayes(
                 gaussian=gaussian, statistics=statistics, prior=prior, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1),
-                sites=[own_sites], directions=directions, mode_orders=mode_orders, orders_beside=orders_beside, own=(view, own_prior), **start,
+                sites=[own_sites], mode_orders=mode_orders, orders_beside=orders_beside, own=(view, own_prior), **start,
             )
 
         # The two numbers a fit starts from. A prior without a frequency function (one record, or a study's arm) has no slope over it either.
@@ -716,7 +710,8 @@ def _fit_group(
             results[model] = _keep(kept[model], results[model])
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
-    side_by_side(source, missing, seats, fit_one)
+    for together in rounds:
+        side_by_side(source, together, seats, fit_one)
     log(f"stage2 wiring: {statistics.ties.group_count:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, "
         f"{count} models on {len(kinds)} sets of people and covariates")
     return results

@@ -77,6 +77,40 @@ def test_the_solve_ends_within_its_tolerance_in_every_direction(samples: int, co
     assert found.products <= 1 + np.ceil(min(samples, count) / 4)
 
 
+@pytest.mark.parametrize("kind", ["weak", "strong", "wider", "decades"])
+@pytest.mark.parametrize("tolerance", [1e-3, 1e-5, 1e-9])
+def test_products_in_a_card_s_digits_leave_an_error_that_the_solve_knows(kind: str, tolerance: float) -> None:
+    """Both factors of a product are whole parts of 2^-21 of the largest value of their column, as on a card (``card_genotypes``)."""
+    generator, digits = np.random.default_rng(6), 2.0**-21
+    design = generator.standard_normal((900, 2_000))
+    for column in range(1, design.shape[1]):
+        design[:, column] = 0.9 * design[:, column - 1] + np.sqrt(1.0 - 0.9**2) * design[:, column]
+    omega = np.sum(np.square(design), axis=0)
+    precision = omega * np.exp(generator.uniform(np.log(1.5), np.log(300.0), omega.size))
+    if kind in ("strong", "wider"):
+        precision[::100] = (0.01 if kind == "strong" else -0.2) * omega[::100]
+    if kind == "decades":
+        precision = omega * np.logspace(-3, 6, omega.size)[generator.permutation(omega.size)]
+    right = np.sqrt(omega + np.abs(precision))[:, None] * generator.standard_normal((omega.size, 12)) * np.logspace(0, -4, 12)
+
+    def cut(columns: np.ndarray) -> np.ndarray:
+        unit = digits * np.max(np.abs(columns), axis=0, initial=np.finfo(np.float64).tiny)
+        return np.rint(columns / unit) * unit
+
+    def there(steps: np.ndarray) -> np.ndarray:
+        return (design @ cut(steps)).astype(np.float32).astype(np.float64)
+
+    found = inverse_form(
+        lambda weights, turn, strong, sizes: np.hstack([there(weights[:, None] * right @ turn), there(np.eye(omega.size)[:, strong] * sizes)]),
+        lambda weights, people: there(weights[:, None] * (design.T @ cut(people))), right, precision, omega, tolerance, rounded=digits,
+    )
+    dense, size, negative = _dense_form(design, right, precision)
+    whitened = np.linalg.inv(np.linalg.cholesky(size))
+    error = np.linalg.norm(whitened @ (found.form - dense) @ whitened.T, 2)
+    print(kind, tolerance, "error", error, "said", found.error, "products", found.products, "negative", found.negative)
+    assert error <= found.error <= max(tolerance, 1e-4) and found.negative == negative and (negative > 0) == (kind == "wider")
+
+
 def test_a_record_that_cannot_respond_has_no_part_in_the_form() -> None:
     generator = np.random.default_rng(3)
     design, right, precision = generator.standard_normal((60, 90)), generator.standard_normal((90, 3)), np.full(90, 200.0)

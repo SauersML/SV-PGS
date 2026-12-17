@@ -17,12 +17,10 @@ import numpy as np
 
 from sv_pgs.band_solve import RANK
 from sv_pgs.dosage_store import VariantTable
-from sv_pgs.full_data_fit import _SOLVING_BLOCKS, fit_bytes, order_bytes, turn_bytes
+from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
 from sv_pgs.piece_sweeps import table_bytes
-from sv_pgs.product_statistics import BLOCK_RECORDS
-from sv_pgs.thin_factors import direction_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
@@ -95,8 +93,7 @@ def set_bytes(size: FitSize) -> int:
 
 def once_bytes(size: FitSize, on_card: bool = False) -> int:
     """What all fits of the group share."""
-    own = direction_bytes(size.people, size.chromosomes, BLOCK_RECORDS) if on_card else table_bytes(size.records)
-    return unasked_bytes(size) + size.genotypes + own
+    return unasked_bytes(size) + size.genotypes + (0 if on_card else table_bytes(size.records))
 
 
 def _covariates(size: FitSize, on_card: bool) -> int:
@@ -113,7 +110,7 @@ def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
     """What the one curvature takes that is under way at a time."""
     if on_card:
         return turn_bytes(size.records, RANK + size.annotations + 1)
-    return _FLOAT_BYTES * size.columns * (size.records + size.people * (len(_SOLVING_BLOCKS) + size.products))
+    return _FLOAT_BYTES * size.columns * size.records + solve_bytes(size.people, size.columns, size.products)
 
 
 def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:

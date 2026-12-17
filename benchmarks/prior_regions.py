@@ -253,7 +253,7 @@ def whole_prior(problem: Problem, seed: int) -> Whole:
         return 0.0
 
     with (
-        rows_seen() as seen, replaced(stage2_wiring, prior_over=built, learned_shift=unmoved, fitted_directions=lambda *_arguments: None), contextlib.suppress(Seen),
+        rows_seen() as seen, replaced(stage2_wiring, prior_over=built, learned_shift=unmoved), contextlib.suppress(Seen),
     ):
         problem.fitted(seed)
     empty = np.zeros(seen["rows"].size)
@@ -412,11 +412,11 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
     with (
         rows_seen() as seen,
         replaced(
-            stage2_wiring, prior_over=built, lattice_check=lambda *_arguments: UNMOVED, fitted_directions=lambda *_arguments: None,
+            stage2_wiring, prior_over=built, lattice_check=lambda *_arguments: UNMOVED,
             fit_empirical_bayes=lambda **arguments: begin(**(arguments | {"starts": [hyperparameters]})), learned_shift=lambda **_arguments: 0.0,
             stage0_lattice=lambda statistics, column, noise, _offsets, *rest: lattice_of(statistics, column, noise, whole.prior.log_variance_offset, *rest),
         ),
-        replaced(full_data_fit, _timed_hyperparameters=given_prior, fitted_directions=lambda *_arguments: None, _mode_mixture=searched),
+        replaced(full_data_fit, _timed_hyperparameters=given_prior, _mode_mixture=searched),
     ):
         fit = problem.fitted(seed, orders)
     seconds = time.perf_counter() - begun
