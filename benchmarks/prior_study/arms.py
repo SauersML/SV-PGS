@@ -552,7 +552,7 @@ def learning_watched() -> Iterator[list[Stage]]:
     stages: list[Stage] = []
     tried: dict[int, set[str]] = {}
     learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_empirical_bayes
-    keep_start, take_better = full_data_fit._FullDataMeanField.keep_start, full_data_fit._FullDataMeanField.take_better
+    restore_best, take_better = full_data_fit._FullDataMeanField.restore_best, full_data_fit._FullDataMeanField.take_better
 
     def searched(prior, *arguments, held_edges=frozenset(), **options) -> HyperStep:
         caller = sys._getframe(2).f_locals  # the outer loop's ``plan(model)`` or its search of one model, past the wrapper of ``replaced``
@@ -570,10 +570,10 @@ def learning_watched() -> Iterator[list[Stage]]:
         stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried, [float(bound) for bound in oracle.elbo], evidence))
         return fits
 
-    def started_better(oracle, fits, tolerance) -> list[OuterFit]:
-        kept = keep_start(oracle, fits, tolerance)
-        for model in np.flatnonzero(oracle.kept_start) if stages else ():
-            stages[-1].evidence[model] = float(oracle.best[model][0].elbo)
+    def back_at_best(oracle, fits, tolerance) -> list[OuterFit]:
+        kept = restore_best(oracle, fits, tolerance)
+        for model in np.flatnonzero(oracle.restored) if stages else ():
+            stages[-1].evidence[model] = float(oracle.ended_at(model, kept[model], tolerance))
         return kept
 
     def one_of_two(oracle, other, fits, others, tolerance):
@@ -593,7 +593,7 @@ def learning_watched() -> Iterator[list[Stage]]:
 
     with (
         replaced(full_data_fit, required=False, _timed_hyperparameters=watched), replaced(scale_mixture_ep, required=False, hyper_step=searched),
-        replaced(stage2_wiring, required=False, fit_empirical_bayes=begun), replaced(full_data_fit._FullDataMeanField, required=False, keep_start=started_better),
+        replaced(stage2_wiring, required=False, fit_empirical_bayes=begun), replaced(full_data_fit._FullDataMeanField, required=False, restore_best=back_at_best),
         replaced(full_data_fit._FullDataMeanField, required=False, take_better=one_of_two),
     ):
         yield stages

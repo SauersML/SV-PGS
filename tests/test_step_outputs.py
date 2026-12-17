@@ -4,7 +4,7 @@ A key holds a version and no source (``all_of_us.run.STEP_VERSIONS``, ``stage2_w
 unit that came out otherwise under the same version would have an earlier run's read as its own. ``python -m
 tests.test_step_outputs`` records them again; its difference then shows which arrays the raised versions changed. The
 measurement model is the real one; the fit step's is the tests' stand-in, whose models the later steps read. The run is of
-popped batches, and the store of plain ones is held beside it. The units are those of a fit up to its engine, on
+popped batches, and the store of plain ones is held beside it. The units are a quantitative and a yes/no fit's up to its engine, on
 the CPU: a block's prepared codes, which only a device's fit keeps, are not among them."""
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from all_of_us.config import WorkspaceConfig
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES, STEP_VERSIONS
 from sv_pgs import stage2_wiring
+from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import CodeArray, open_column
 from sv_pgs.fit_model import fit
 from sv_pgs.stage2_wiring import UNIT_VERSIONS
@@ -102,16 +103,23 @@ def _outputs(directory: Path) -> dict[str, dict[str, list[Any]]]:
 def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
     store, covariate, targets, _genetic = trait_store(directory / "store", 7)
     training = np.arange(targets.shape[0]) < targets.shape[0] * 4 // 5
-    request = trait_request(
-        store, covariate, targets, training, directory / "work", model_names=("trait",), budget=cpu_budget(8 * 10**9), restart_dir=directory / "restart",
-    )
+    requests = {
+        trait_type: trait_request(
+            store, covariate, target, training, directory / f"{trait_type.value} work", model_names=("trait",), trait_types=(trait_type,),
+            budget=cpu_budget(8 * 10**9), restart_dir=directory / trait_type.value,
+        )
+        for trait_type, target in ((TraitType.QUANTITATIVE, targets), (TraitType.BINARY, (targets > np.median(targets)).astype(np.float64)))
+    }
     with store, pytest.MonkeyPatch.context() as patch:
         patch.setattr(stage2_wiring, "fit_empirical_bayes", lambda *arguments, **options: (_ for _ in ()).throw(InterruptedError))
-        with pytest.raises(InterruptedError):
-            fit(request)
+        for request in requests.values():
+            with pytest.raises(InterruptedError):
+                fit(request)
     return {
-        kind: {name: _described(array) for name, array in _arrays(directory / "restart" / "model0" / kind, ()) if name != RECORD}
-        for kind in UNIT_VERSIONS
+        f"{kind} of a {trait_type.value} trait": {
+            name: _described(array) for name, array in _arrays(directory / trait_type.value / "model0" / kind, ()) if name != RECORD
+        }
+        for trait_type in requests for kind in UNIT_VERSIONS
     }
 
 
