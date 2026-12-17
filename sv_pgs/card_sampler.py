@@ -27,7 +27,9 @@ class Layout:
 
     ``beside`` pieces, as far apart as they can be, are drawn at once from the same residuals, or fewer where neighbours would be among them: what they have in common
     isn't foreseen, so linked records must not be drawn at once. Copies can lie anywhere in the genome, so the pieces follow the packed records, and all members that stand for one lie side by side. Two records that are
-    nearly the same mix well only inside one piece, so reads should take turns between layouts whose pieces end at other members."""
+    nearly the same mix well only inside one piece, so reads should take turns between layouts whose pieces end at other members.
+
+    ``pieces`` are the numbers of each group's pieces, counted along the packed records, and ``numbers`` the members of each group, piece after piece."""
 
     def __init__(
         self, cupy: Any, people: int, packed: PackedGenotypes, means: np.ndarray, scales: np.ndarray, group: np.ndarray, sign: np.ndarray,
@@ -35,7 +37,7 @@ class Layout:
     ) -> None:
         bounds = np.array([0, *range(first, group.size, PIECE), group.size])
         pieces = bounds.size - 1
-        groups = far_apart(pieces, min(beside, max(1, pieces // 2)))
+        groups = self.pieces = far_apart(pieces, min(beside, max(1, pieces // 2)))
         along = np.argsort(group, kind="stable")
         self.numbers = [np.concatenate([along[slice(*bounds[number : number + 2])] for number in numbers]) for numbers in groups]
         order = np.concatenate(self.numbers)
