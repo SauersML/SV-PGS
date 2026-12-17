@@ -44,7 +44,7 @@ share is that of the genotypes as measured, and the report says so.
 
 ## The estimate and its interval
 
-Every quantity is a function of the effects. It's worked out in many draws of all effects from the fit's posterior. The estimate is the mean over the draws,
+Every quantity is a function of the effects. It's worked out in many draws of all effects from the fit's posterior. The estimate is the median over the draws,
 and the 90% interval goes from their 5% to their 95% point. For a source quantity, each variant also gets a random weight in each draw (exponential, a Bayesian bootstrap).
 This needs no second fit.
 
@@ -57,8 +57,8 @@ with doesn't exist, because the model leaves the overall size of the effects ope
 ## How it will be judged
 
 The studies of `drivers` are used: 1,024 settings of twelve knobs, with known effects. Their fits are kept, so nothing is fitted for this but one more case, 128 of the same
-studies with **SVs that get their effects exactly like small variants of the same frequency**. The truth of a genome quantity comes from the effects that were
-drawn, that of a source quantity from the law they were drawn from.
+studies with **SVs that get their effects exactly like small variants of the same frequency**, as 64 of the 1,024 do already. With 192 such studies, a true rate of 5% is known
+to about 1.6 points. The truth of a genome quantity comes from the effects that were drawn, that of a source quantity from the law they were drawn from.
 
 1. **Coverage:** of the 90% intervals, 87 to 93% hold the truth, for each type and each third of the studies by strength (people x heritability / causal variants). A true share of exactly 0 is
    counted apart: there the upper end is what matters.
@@ -68,7 +68,7 @@ drawn, that of a source quantity from the law they were drawn from.
    corrected or named as a limit.
 5. **Beside other tools** on the same studies: GREML with one component per type, stratified LD score regression, and SBayesS or SBayesRC.
 
-The report stays experimental until 1 to 3 hold.
+Until 1 to 3 hold, the report says "experimental" and names the coverage reached so far.
 
 ## What is expected
 
