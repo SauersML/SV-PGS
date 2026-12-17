@@ -461,7 +461,8 @@ def run(seeds: list[int], workers: int, limit: float, logs: Path, scratch: Path)
                 continue
             if task.kind == "again":
                 for row, repeated in zip(task.rows, rows):
-                    row["again"] = "same" if all(row.get(column) == repeated.get(column) for column in ("outcome", "r2")) else repeated["outcome"]
+                    first, second = ((one["outcome"], one.get("r2")) for one in (row, repeated))
+                    row["again"] = "same" if first == second else f"{second[0]} {second[1]} after {first[1]}"
             elif task.seed % STOPPED == 0 and all(row["outcome"] == "score" for row in rows):
                 share = np.random.default_rng([task.seed, STOPPED]).uniform()
                 waiting.append(Task(task.seed, task.folder, share * float(rows[0]["seconds"]), "stop", rows))
