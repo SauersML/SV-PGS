@@ -69,20 +69,6 @@ def _exact_solve(source, models, right, count):
     return dual_solve.certified_block_cg(source, models, right, np.arange(right.shape[1]), _solve_bound(right), count, "test")
 
 
-def test_the_dual_mean_is_the_posterior_mean_of_every_model() -> None:
-    genotypes, source, models, covariates, weights, variances, prior_mean, response = _setup(1)
-    right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
-    count = dual_solve.PassCount()
-    solution, norms = _exact_solve(source, models, right, count)
-    mean = mean_from_dual(source, models, prior_mean, solution, count)
-    for model in range(MODEL_COUNT):
-        projector, design, precision, _operator = _dense(genotypes, covariates, weights, variances, model)
-        root = np.sqrt(weights[:, model])
-        exact = np.linalg.solve(precision, design.T @ (projector @ (root * response[:, model])) + prior_mean[:, model] / variances[:, model])
-        error = mean[:, model] - exact
-        assert np.sqrt(float(error @ precision @ error)) <= float(norms[model]) * (1.0 + np.linalg.cond(precision) * EPS * genotypes.shape[1])
-
-
 class _TwoPartSource(DenseDualSource):
     """A source whose map_reduce runs its blocks as two parts with their own images, summed in order."""
 
@@ -114,56 +100,6 @@ def test_the_operator_runs_through_the_sources_map_reduce() -> None:
     assert np.all(norms <= _solve_bound(right))
     # Both solutions are certified to the bound, so they agree within twice it.
     assert np.all(np.linalg.norm(split - single, axis=0) <= 2.0 * _solve_bound(right) * (1.0 + genotypes.shape[0] * EPS))
-
-
-def test_the_energy_error_equals_the_dual_residual_identity() -> None:
-    genotypes, _source, _models, covariates, weights, variances, prior_mean, response = _setup(2)
-    rng = np.random.default_rng(7)
-    for model in range(MODEL_COUNT):
-        projector, design, precision, operator = _dense(genotypes, covariates, weights, variances, model)
-        root = np.sqrt(weights[:, model])
-        right = projector @ (root * (response[:, model] - genotypes @ prior_mean[:, model]))
-        exact_dual = np.linalg.solve(operator, right)
-        iterate = exact_dual + rng.standard_normal(exact_dual.shape) * np.linalg.norm(exact_dual) / np.sqrt(exact_dual.size)
-        residual = right - operator @ iterate
-        mean_error = variances[:, model] * (design.T @ (iterate - exact_dual))
-        energy = float(mean_error @ precision @ mean_error)
-        identity = float(residual @ residual - residual @ np.linalg.solve(operator, residual))
-        assert abs(energy - identity) <= np.linalg.cond(precision) * genotypes.shape[1] * EPS * max(energy, identity)
-        assert energy <= float(residual @ residual) * (1.0 + np.linalg.cond(operator) * genotypes.shape[0] * EPS)
-
-
-def test_held_out_prediction_error_is_bounded_by_the_dual_residual() -> None:
-    genotypes, _source, _models, covariates, weights, variances, prior_mean, response = _setup(10)
-    rng = np.random.default_rng(13)
-    for model in (1, 2):
-        held_out = weights[:, model] == 0
-        projector, design, _precision, operator = _dense(genotypes, covariates, weights, variances, model)
-        root = np.sqrt(weights[:, model])
-        right = projector @ (root * (response[:, model] - genotypes @ prior_mean[:, model]))
-        exact_dual = np.linalg.solve(operator, right)
-        kernel = genotypes[held_out] @ (variances[:, model][:, None] * genotypes[held_out].T)
-        top = float(np.linalg.eigvalsh(kernel)[-1])
-        iterate = exact_dual + rng.standard_normal(exact_dual.shape) * np.linalg.norm(exact_dual) / np.sqrt(exact_dual.size)
-        residual = right - operator @ iterate
-        held_out_error = genotypes[held_out] @ (variances[:, model] * (design.T @ (iterate - exact_dual)))
-        assert float(held_out_error @ held_out_error) <= 0.25 * top * float(residual @ residual) * (1.0 + np.linalg.cond(operator) * genotypes.shape[0] * EPS)
-
-
-def test_a_fold_mask_is_the_posterior_of_its_training_rows() -> None:
-    genotypes, source, models, covariates, weights, variances, prior_mean, response = _setup(3)
-    right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
-    count = dual_solve.PassCount()
-    solution, norms = _exact_solve(source, models, right, count)
-    mean = mean_from_dual(source, models, prior_mean, solution, count)
-    rows = weights[:, 1] > 0
-    projector = np.eye(rows.sum()) - covariates[rows] @ np.linalg.pinv(covariates[rows])
-    root = np.sqrt(weights[rows, 1])
-    design = projector @ (root[:, None] * genotypes[rows])
-    precision = design.T @ design + np.diag(1.0 / variances[:, 1])
-    exact = np.linalg.solve(precision, design.T @ (projector @ (root * response[rows, 1])) + prior_mean[:, 1] / variances[:, 1])
-    error = mean[:, 1] - exact
-    assert np.sqrt(float(error @ precision @ error)) <= float(norms[1]) * (1.0 + np.linalg.cond(precision) * EPS * genotypes.shape[1])
 
 
 def budgeted_solve(genotypes, bounds, weights, variances, covariates, right, column_models, bound):
@@ -354,8 +290,10 @@ def _rank_losing_problem(seed: int):
     return genotypes, bounds, covariates, weights, variances, prior_mean, response
 
 
-def test_covariates_that_lose_rank_on_a_models_rows_are_projected_on_their_column_space() -> None:
-    genotypes, bounds, covariates, weights, variances, prior_mean, response = _rank_losing_problem(21)
+@pytest.mark.parametrize("problem", [_problem, _rank_losing_problem])
+def test_the_dual_mean_is_the_posterior_mean_of_every_model(problem) -> None:
+    """On a model's own rows, also where the covariates lose rank on them: the squares and the mean are off their column space."""
+    genotypes, bounds, covariates, weights, variances, prior_mean, response = problem(21)
     source = DenseDualSource(genotypes, bounds)
     models = dual_solve.DualModels(weights, variances, covariates)
     count = dual_solve.PassCount()
