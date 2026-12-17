@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import gc
 import json
 from collections.abc import Callable
@@ -18,6 +19,7 @@ from sv_pgs.full_data_fit import _Component, fit_empirical_bayes
 from sv_pgs.own_process import OwnProcess
 from sv_pgs.saved_values import encode
 from sv_pgs.side_by_side import side_by_side
+from sv_pgs.units import Unit
 from tests.stores import DRAWS, trait_problem
 from tests.test_binary_streamed import _problem
 
@@ -202,6 +204,28 @@ def test_what_nothing_held_is_gone(tmp_path: Path) -> None:
         first, second = kept(lambda: None), kept(lambda: None)
         assert isinstance(first, Gone) and first.image.size == 0
         np.testing.assert_array_equal(second.image, np.zeros(2))
+
+
+def test_a_newer_save_that_did_not_come_back_whole_is_passed_over_and_goes(tmp_path: Path) -> None:
+    made: list[int] = []
+
+    def answer(number: int) -> _Component:
+        made.append(number)
+        return _large(np.full(2, float(number)))
+
+    def course(length: int) -> None:
+        with keeping(tmp_path, FACTS):
+            for number in range(length):
+                once("answer", functools.partial(answer, number), keeps=True)
+
+    course(2)
+    for name, held in (("course5", [9]), ("held7", [])):
+        with Unit(tmp_path / name, FACTS).make(held=held):
+            pass
+    course(3)
+    course(4)
+    assert made == [0, 1, 2, 3]
+    assert sorted(place.name for place in tmp_path.iterdir()) == ["course4", "held0", "held1", "held2", "held3"]
 
 
 def _measured(tmp_path: Path) -> Callable[[], Any]:

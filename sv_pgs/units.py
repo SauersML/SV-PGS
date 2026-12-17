@@ -24,6 +24,8 @@ from sv_pgs.content_identity import named_digest
 from sv_pgs.progress import log
 
 RECORD = "_COMPLETE.json"
+UNDER_WAY = "underway"
+"""The folder in which the fits under way each have one for what they go on from (``fit_journal``)."""
 
 
 def digest(value: Any) -> str:
