@@ -1,0 +1,78 @@
+// The variance of every person's linear predictor in every disease, from the effects' variances v and the covariates' (C'WC)^-1 = A.
+//
+// An effect's column less its regression on the covariates is x_j - C b_j, b_j = A C'W x_j, so with x = (tile - mean) / scale
+//     spread_i = sum_j v_j (x_ij - C_i b_j)^2 + C_i' A C_i
+//              = sum_j v_j x_ij^2 - 2 C_i' (sum_j x_ij v_j b_j) + C_i' (A + sum_j v_j b_j b_j') C_i.
+// The first sum takes one column with the tile's squares and one with the tile, the second one for each covariate: 2 + COVARIATES columns a disease,
+// multiplied as every other step (``cut_records`` and cuBLAS). Nothing of size people x covariates is kept: ``gather`` adds each at once.
+//
+// Shapes: variance [record][disease], double, and regressions b [record][disease][COVARIATES], single, from the block's first record on;
+// steps [disease][1 + COVARIATES][record] for the tile and [disease][record] for its squares; spread [disease][person], double.
+// Bytes for a block of B records, N people, D diseases, Q covariates: ``gather`` reads 8 (2 + Q) N D and writes 8 N D a tile.
+
+#define OWN (1 + COVARIATES)
+
+// ``squares``: v / scale, for the tile's squares. Otherwise -2 mean v / scale, then v b: ``cut_records`` divides by the scale once more.
+extern "C" __global__ void spread_steps(
+    const double* const variance, const float* const regressions, const float* const means, const float* const scales, const int first,
+    const int records, const int diseases, const int squares, double* const steps)
+{
+    const int record = blockIdx.x * blockDim.x + threadIdx.x, disease = first + blockIdx.y;
+    if (record >= records) return;
+    const long long at = (long long)record * diseases + disease;
+    const double v = variance[at], scale = scales[record];
+    if (squares) { steps[(long long)blockIdx.y * records + record] = v / scale; return; }
+    double* const to = steps + (long long)blockIdx.y * OWN * records + record;
+    to[0] = -2.0 * (double)means[record] * v / scale;
+    for (int i = 0; i < COVARIATES; ++i) to[(1LL + i) * records] = v * (double)regressions[at * COVARIATES + i];
+}
+
+extern "C" __global__ void gather(
+    const float* const sums, const float* const peaks, const double* const centres, const float* const covariates, const int first, const int people,
+    const int squares, double* const spread)
+{
+    const int person = blockIdx.x * blockDim.x + threadIdx.x, own = squares ? 1 : OWN;
+    if (person >= people) return;
+    double found = 0.0;
+    for (int i = 0; i < own; ++i) {
+        const int column = blockIdx.y * own + i;
+        const float* const high = sums + (2LL * column) * people + person;
+        const double line = (double)peaks[column] / 1024.0 * ((double)high[0] + (double)high[people] / 2048.0);
+        if (squares) found += line;
+        else found += i ? -2.0 * (double)covariates[(i - 1LL) * people + person] * (line - centres[column]) : line - 0.5 * centres[column];
+    }
+    spread[((long long)first + blockIdx.y) * people + person] += found;
+}
+
+// moments [disease][COVARIATES][COVARIATES] = A + sum of v b b' over all records, a thread for each entry of the lower triangle.
+extern "C" __global__ void moments(
+    const double* const variance, const float* const regressions, const double* const inverses, const int records, const int diseases, double* const out)
+{
+    const int disease = blockIdx.x;
+    int row = 0, column = threadIdx.x;
+    while (column > row) { column -= row + 1; ++row; }
+    if (row >= COVARIATES) return;
+    double sum = 0.0;
+    for (int record = 0; record < records; ++record) {
+        const long long at = (long long)record * diseases + disease;
+        sum += variance[at] * (double)regressions[at * COVARIATES + row] * (double)regressions[at * COVARIATES + column];
+    }
+    const long long start = (long long)disease * COVARIATES * COVARIATES;
+    out[start + row * COVARIATES + column] = out[start + column * COVARIATES + row] = inverses[start + row * COVARIATES + column] + sum;
+}
+
+// spread += C_i' M C_i, and 0 for a person who doesn't count.
+extern "C" __global__ void spread_end(const double* const moment, const float* const covariates, const float* const weights, const int people, double* const spread)
+{
+    const int person = blockIdx.x * blockDim.x + threadIdx.x, disease = blockIdx.y;
+    if (person >= people) return;
+    const double* const held = moment + (long long)disease * COVARIATES * COVARIATES;
+    double found = 0.0;
+    for (int i = 0; i < COVARIATES; ++i) {
+        double line = 0.0;
+        for (int j = 0; j < COVARIATES; ++j) line += held[i * COVARIATES + j] * (double)covariates[(long long)j * people + person];
+        found += line * (double)covariates[(long long)i * people + person];
+    }
+    const long long at = (long long)disease * people + person;
+    spread[at] = weights[at] > 0.0f ? spread[at] + found : 0.0;
+}

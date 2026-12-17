@@ -78,7 +78,7 @@ def test_a_column_alone_has_the_same_bits() -> None:
         np.testing.assert_array_equal(one[2], other[0])
 
 
-def test_the_squares_are_exact_for_rare_alleles_too() -> None:
+def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too() -> None:
     codes, covariates, weights, _residuals, _steps = _problem()
     rng = np.random.default_rng(6)
     for part, minus in ((codes[0], 1), (codes[1], -1)):  # five carriers of an allele, or everybody but five
@@ -89,19 +89,25 @@ def test_the_squares_are_exact_for_rare_alleles_too() -> None:
     codes[0][9] = np.where(covariates[1] > 0.0, 127, 0)
     covariates[2] = covariates[1] > 0.0
     assert PADDED == -(-PEOPLE // 512) * 512
-    card = CardGenotypes(cupy, PEOPLE, WIDTH, 4)
+    card = CardGenotypes(cupy, PEOPLE, WIDTH, 11)
     for number, part in enumerate(codes):
         card.load(number * WIDTH, part[:, :PEOPLE], part[:, :PEOPLE].mean(axis=1), part[:, :PEOPLE].std(axis=1))
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.zeros((3, PADDED), dtype=np.float32), np.arange(3))
-    out = cupy.full((2 * WIDTH, 3), np.nan)
-    card.squares(state, out)
+    out, regressions = cupy.full((2 * WIDTH, 3), np.nan), cupy.empty((2 * WIDTH, 3, 4), dtype=np.float32)
+    card.squares(state, out, regressions)
+    variance, spread = rng.gamma(0.1, 0.01, (2 * WIDTH, 3)), cupy.empty((3, PADDED))
+    card.spread(state, cupy.asarray(variance), regressions, spread)
     every = np.concatenate(codes)[:, :PEOPLE].astype(float)
     design = (every - every.mean(axis=1, keepdims=True)) / every.std(axis=1, keepdims=True)
     wanted = np.empty(out.shape)
+    assert not spread[:, PEOPLE:].any()
     for disease, weight in enumerate(weights[:, :PEOPLE].astype(float)):
         basis = np.linalg.qr((covariates[:, :PEOPLE] * np.sqrt(weight)).T)[0]
         rows = design * np.sqrt(weight)
-        wanted[:, disease] = ((rows - (rows @ basis) @ basis.T) ** 2).sum(axis=1)
+        rows = rows - (rows @ basis) @ basis.T
+        wanted[:, disease] = (rows**2).sum(axis=1)
+        exact = (variance[:, disease] @ rows**2 + (basis**2).sum(axis=1)) / weight
+        np.testing.assert_allclose(spread[disease, :PEOPLE].get(), exact, rtol=1e-5)
     assert not out[9].any()
     wanted[9] = 0.0
     np.testing.assert_allclose(out.get(), wanted, rtol=2e-6)

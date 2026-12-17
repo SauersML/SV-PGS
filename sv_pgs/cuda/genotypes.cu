@@ -262,9 +262,10 @@ extern "C" __global__ void join_sums(
 // squares [record][disease] = x'Wx less the covariates' part, from first [disease][1 + COVARIATES][record] = (w, w C)'tile and
 // second [disease][record] = w'tile^2. ``weighted`` and ``inverses`` as in ``covariate_steps``, and ``totals`` [disease] = sum of w.
 // It is 0 where no more is left than the sums' rounding: the covariates span such a record.
+// regressions [record][disease][COVARIATES] = (C'WC)^-1 C'Wx.
 extern "C" __global__ void square_up(
     const double* const first, const double* const second, const double* const weighted, const double* const inverses, const double* const totals,
-    const float* const means, const float* const scales, const int records, const int diseases, double* const squares)
+    const float* const means, const float* const scales, const int records, const int diseases, double* const squares, float* const regressions)
 {
     const int record = blockIdx.x * blockDim.x + threadIdx.x, disease = blockIdx.y;
     if (record >= records) return;
@@ -275,7 +276,11 @@ extern "C" __global__ void square_up(
     const double whole = left;
     #pragma unroll
     for (int i = 0; i < COVARIATES; ++i) cross[i] = (sums[(1LL + i) * records] - mean * weighted[disease * COVARIATES + i]) / scale;
-    for (int i = 0; i < COVARIATES; ++i)
-        for (int j = 0; j < COVARIATES; ++j) left -= cross[i] * inverse[i * COVARIATES + j] * cross[j];
+    for (int i = 0; i < COVARIATES; ++i) {
+        double regression = 0.0;
+        for (int j = 0; j < COVARIATES; ++j) regression += inverse[i * COVARIATES + j] * cross[j];
+        left -= cross[i] * regression;
+        regressions[((long long)record * diseases + disease) * COVARIATES + i] = (float)regression;
+    }
     squares[(long long)record * diseases + disease] = left > 1e-6 * whole ? left : 0.0;
 }

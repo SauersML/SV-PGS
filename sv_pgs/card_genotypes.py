@@ -135,12 +135,15 @@ class CardGenotypes:
 
     def there(self, block: CardBlock, steps: Any, state: People) -> None:
         """r = r - W X d for the open block's steps d [column][record], in float64."""
-        columns, records = state.residuals.shape[0], block.last - block.first
+        self._sums_there(block, steps, state.residuals.shape[0])
+        self._move(state)
+
+    def _sums_there(self, block: CardBlock, steps: Any, columns: int) -> None:
+        records = block.last - block.first
         kernel("genotypes", "cut_records", COVARIATES=1)((columns,), (_THREADS,), (
             steps, block.means, block.scales, np.int32(records), self.pieces, self.moved_peaks, self.centres,
         ))
         self._product(self.pieces, 2 * columns, records, False)
-        self._move(state)
 
     def _move(self, state: People) -> None:
         columns, own = state.residuals.shape[0], state.covariates.shape[0]
@@ -153,8 +156,9 @@ class CardGenotypes:
             state.curvatures,
         ))
 
-    def squares(self, state: People, out: Any) -> None:
-        """out [record][disease] = x'Wx without the covariates' part, for every block; 0 where the covariates span a record."""
+    def squares(self, state: People, out: Any, regressions: Any) -> None:
+        """out [record][disease] = x'Wx without the covariates' part, for every block, 0 where the covariates span a record, and ``regressions``
+        [record][disease][covariate] (float32) of the records' columns on the covariates, both at the weights."""
         cupy, diseases, wide = self.cupy, state.weights.shape[0], 1 + state.covariates.shape[0]
         width = self.tile.shape[0]
         design_peaks = cupy.concatenate([cupy.ones(1, dtype=np.float32), cupy.abs(state.covariates).max(axis=1)])
@@ -169,6 +173,7 @@ class CardGenotypes:
                     self._weights_back(state, peaks, stride, records, found)
             kernel("genotypes", "square_up", COVARIATES=wide - 1)((-(-records // _THREADS), diseases), (_THREADS,), (
                 first, second, state.weighted, state.inverses, totals, block.means, block.scales, records, np.int32(diseases), out[block.first : block.last],
+                regressions[block.first : block.last],
             ))
 
     def _weights_back(self, state: People, peaks: Any, stride: int, records: np.int32, found: Any) -> None:
@@ -183,3 +188,31 @@ class CardGenotypes:
             kernel("genotypes", "join_sums", COVARIATES=own)((-(-int(records) * columns // _THREADS),), (_THREADS,), (
                 self.sums, peaks, np.int32(start), np.int32(stride), records, np.int32(columns), found,
             ))
+
+    def spread(self, state: People, variance: Any, regressions: Any, out: Any) -> None:
+        """out [disease][person] = the variance of each person's linear predictor, in float64: from the effects' ``variance`` [record][disease] and
+        the covariates' coefficients, with ``regressions`` from ``squares`` at the same weights."""
+        cupy, diseases, own = self.cupy, state.weights.shape[0], state.covariates.shape[0]
+        columns, people = self.centres.size, np.int32(self.people)
+        steps = cupy.empty(columns * self.tile.shape[0])
+        out[...] = 0.0
+        launches = -(-self.people // _THREADS)
+        for block in self.blocks:
+            records, here = block.last - block.first, slice(block.first, block.last)
+            for what in (_VALUES, _SQUARES, _SQUARES_LOW) if block.code_rows.size else (_VALUES, _SQUARES):
+                self.open(block, what)
+                wide, squares = 1 if what else 1 + own, np.int32(what != _VALUES)
+                for first in range(0, diseases, columns // wide):
+                    count = min(columns // wide, diseases - first)
+                    kernel("spread", "spread_steps", COVARIATES=own)((-(-records // _THREADS), count), (_THREADS,), (
+                        variance[here], regressions[here], block.means, block.scales, np.int32(first), np.int32(records), np.int32(diseases), squares, steps,
+                    ))
+                    self._sums_there(block, steps, count * wide)
+                    kernel("spread", "gather", COVARIATES=own)((launches, count), (_THREADS,), (
+                        self.sums, self.moved_peaks, self.centres, state.covariates, np.int32(first), people, squares, out,
+                    ))
+        moments = cupy.empty((diseases, own, own))
+        kernel("spread", "moments", COVARIATES=own)((diseases,), (_THREADS,), (
+            variance, regressions, state.inverses, np.int32(variance.shape[0]), np.int32(diseases), moments,
+        ))
+        kernel("spread", "spread_end", COVARIATES=own)((launches, diseases), (_THREADS,), (moments, state.covariates, state.weights, people, out))
