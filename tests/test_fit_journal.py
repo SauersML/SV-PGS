@@ -12,16 +12,17 @@ from typing import Any
 import numpy as np
 import pytest
 
-from sv_pgs import fit_journal
+from sv_pgs import fit_journal, law_learning
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.fit_journal import Gone, Journal, OtherCourse, carried, keeping, kept, named, once, pause, recorded, tell
+from sv_pgs.fit_model import fit
 from sv_pgs.full_data_fit import _Component, fit_empirical_bayes
 from sv_pgs.own_process import OwnProcess
 from sv_pgs.saved_values import encode
 from sv_pgs.shared_arrays import place_of
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.units import Unit
-from tests.stores import DRAWS, trait_problem
+from tests.stores import DRAWS, TRAINING, trait_problem, trait_request, trait_store
 from tests.test_binary_streamed import _problem
 
 FACTS = {"inputs": "these"}
@@ -259,6 +260,20 @@ def test_a_fit_stopped_wherever_it_can_go_on_is_the_fit_that_never_was(tmp_path:
     expected = run()
     found, stops = stopped_at_every_save(tmp_path / "journal", run, monkeypatch, every=EVERY)
     assert stops > 5 and _bits(found) == _bits(expected)
+
+
+def test_a_trait_whose_law_is_learned_goes_on_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The whole program, with the journal in its own folder: stopped among the rounds that learn the law and among the sampler's reads after them."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    training = np.arange(store.n_samples) < TRAINING
+
+    def run(folder: str) -> tuple[Any, ...]:
+        fitted = fit(trait_request(store, covariate, trait, training, tmp_path / folder))
+        return fitted.scoring, fitted.hyperparameters, fitted.certificate
+
+    expected = run("undisturbed")
+    found, stops = stopped_at_every_save(tmp_path / "around", lambda: run("stopped"), monkeypatch, every=EVERY)
+    assert stops * EVERY > law_learning.ROUNDS and _bits(found) == _bits(expected)
 
 
 def test_fits_side_by_side_go_on_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
