@@ -60,6 +60,17 @@ def ending_notes(terms: Mapping[str, np.ndarray], index: int) -> list[str]:
     ) if said]
 
 
+def what_was_left(terms: Mapping[str, np.ndarray], index: int) -> str:
+    """How far model ``index``, whose fit did not converge, was from its criterion, as far as the search measured it: the gain its
+    last look at the prior still promised. No measure of the scores: a fit can be close here and predict badly, or the reverse."""
+    gain, enough = float(np.asarray(terms["remaining_gain"])[index]), 0.5 * float(np.asarray(terms["draw_tolerance"])[index])
+    if np.isfinite(gain):
+        return f"its prior still promised a gain of {gain:.3g} nats, and {enough:.2g} is where a fit has converged"
+    looks = np.asarray(terms["outer_history"])[index][: int(np.asarray(terms["outer_history_count"])[index])]
+    looks = looks[np.isfinite(looks)]
+    return "how much its prior could still gain is not known at the state it returned" + (f"; the search's last look that could tell promised {looks[-1]:.3g} nats" if looks.size else "")
+
+
 def acceptance(certificate: Mapping[str, NDArray], refusals: Sequence[str]) -> dict:
     """The verdict on the models a certificate's per-model terms and ``refusals`` are of (``fit_model.certificate_parts``):
     ``accepted``, and ``issues``, each a code, a severity and a detail. A fatal issue is what costs acceptance."""
