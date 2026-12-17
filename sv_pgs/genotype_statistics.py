@@ -32,17 +32,13 @@ class GenotypeSufficientStatistics:
     """The first column of each chromosome."""
     score: NDArray[np.float64]
     """X' P Y [columns, targets]."""
-    covariate_cross: NDArray[np.float64]
-    """X' C [columns, covariates]."""
     diagonal: NDArray[np.float64]
     """The diagonal of X' P X / n."""
     square_columns: NDArray[np.float64]
     """An estimate of sum_i (X_i' P X_j)^2 over every column i."""
-    covariate_gram_pseudo_inverse: NDArray[np.float64]
-    """(C' C)^+"""
     covariate_rank: int
-    covariate_target: NDArray[np.float64]
-    target_gram: NDArray[np.float64]
+    target_square: NDArray[np.float64]
+    """The diagonal of Y' P Y."""
 
     def blocks(self) -> list[slice]:
         """Each block's columns."""

@@ -338,10 +338,7 @@ def _with_refusal(certificate: FitCertificate, reason: str) -> FitCertificate:
 def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> GenotypeSufficientStatistics:
     """Stage 0's statistics of a group (``_fit_group``) as those of its ``target`` alone: the target's own parts selected, every other part, which
     no target enters, shared."""
-    return dataclasses.replace(
-        statistics, score=statistics.score[:, [target]], covariate_target=statistics.covariate_target[:, [target]],
-        target_gram=statistics.target_gram[[target]][:, [target]],
-    )
+    return dataclasses.replace(statistics, score=statistics.score[:, [target]], target_square=statistics.target_square[[target]])
 
 
 class Memory(NamedTuple):
@@ -411,7 +408,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 10}
+UNIT_VERSIONS = {"stage0": 11}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -634,14 +631,16 @@ def _fit_group(
     missing = [column for column in lacking if now is None or now[genetic[column]]]
     seats, room, orders_beside = 1, share, 1
     orders = MODE_ORDERS if mode_orders is None else mode_orders
+    # What the search's solutions take. A yes/no trait has them at its fitted prior and again over the variances of each of the two priors it is averaged over.
+    kept_orders = 3 * (2 + orders) - 2 if binary else orders
     if budget.device_kind == "cpu":
-        memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, orders)]
+        memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_orders)]
         seats, room, orders_beside = fit_places(memories, len(missing), orders)
-        seats, orders_beside = places_within(size, budget.host_bytes, orders, seats, orders_beside)
-        log(f"stage2 wiring: these fits take up to {peak_bytes(size, orders, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
+        seats, orders_beside = places_within(size, budget.host_bytes, kept_orders, seats, orders_beside)
+        log(f"stage2 wiring: these fits take up to {peak_bytes(size, kept_orders, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
     elif not isinstance(source, ShardedDualSource):  # on several cards one at a time: what a model holds there isn't counted
         columns = RANK + annotations.design.shape[1] + 1
-        memories = [host_beside_card(size, orders, columns, current_broker().reclaimable(HOST)), card_memory(source, statistics, directions, columns, budget)]
+        memories = [host_beside_card(size, kept_orders, columns, current_broker().reclaimable(HOST)), card_memory(source, statistics, directions, columns, budget)]
         seats, room, orders_beside = fit_places(memories, len(missing), orders)
 
     def fitted(column: int, source: DualTileSource) -> _ModelFit:

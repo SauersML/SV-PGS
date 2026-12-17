@@ -21,7 +21,7 @@ def _unpacked(commit, folder):
     return folder
 
 
-@pytest.mark.parametrize("seeds", ((75, 32), (49, 1)))
+@pytest.mark.parametrize("seeds", ((44, 24), (67, 15)))
 def test_the_passes_of_whole_fits(tmp_path, seeds):
     subprocess.run(["git", "fetch", "-q", "--depth", "1", "origin", EARLIER], check=True, cwd=ROOT)
     trees = {"earlier": _unpacked(EARLIER, tmp_path / "earlier"), "new": _unpacked("HEAD", tmp_path / "new")}

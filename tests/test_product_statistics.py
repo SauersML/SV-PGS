@@ -61,7 +61,7 @@ def _dense(store: DosageStore, training: np.ndarray, covariates: np.ndarray, tar
     projected, outcome = (values - basis @ (basis.T @ values) for values in (design, targets))
     return SimpleNamespace(
         active_rows=active, means=means, scales=scales, chromosome_starts=np.searchsorted(chromosome[kept], np.arange(3)), kept=kept,
-        group=reduced, sign=np.sign(pairs[np.arange(active.shape[0]), first]), cross=design.T @ covariates,
+        group=reduced, sign=np.sign(pairs[np.arange(active.shape[0]), first]),
         gram=projected.T @ projected, score=projected.T @ outcome, target_square=np.sum(np.square(outcome), axis=0),
     )
 
@@ -81,7 +81,7 @@ def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypat
     np.testing.assert_allclose(found.diagonal, np.diag(expected.gram) / TRAINING, rtol=1e-10)
     np.testing.assert_array_equal(found.block_boundaries, [*expected.chromosome_starts, expected.kept.shape[0]])
     np.testing.assert_allclose(found.score, expected.score, atol=1e-9)
-    np.testing.assert_allclose(found.covariate_cross, expected.cross, atol=1e-9)
+    np.testing.assert_allclose(found.target_square, expected.target_square, rtol=1e-10)
 
     # E (G w)_j^2 = ||G e_j||^2 over all records, and the sum over the probes varies by 2 tr G^4
     sizes = found.square_columns
@@ -117,7 +117,7 @@ def test_the_start_of_a_trait_with_missing_people_is_the_average_over_random_one
     gram = design.T @ design
     statistics = SimpleNamespace(
         ties=TieGroups(np.arange(records), np.arange(records), np.ones(records)), covariate_rank=1,
-        covariate_target=np.zeros((1, 1)), covariate_gram_pseudo_inverse=np.eye(1), target_gram=np.eye(1), score=np.zeros((records, 1)), sample_count=people,
+        target_square=np.ones(1), score=np.zeros((records, 1)), sample_count=people,
         diagonal=np.diag(gram) / people, square_columns=np.sum(np.square(gram), axis=0), block_boundaries=np.arange(0, records + 1, records // 3),
     )
     monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
@@ -163,7 +163,6 @@ def test_where_the_blocks_are_cut_changes_only_which_copies_are_found(tmp_path: 
     assert first.shape[0] < second.shape[0] and np.isin(first, second).all()
     shared = np.searchsorted(second, first)
     np.testing.assert_allclose(cut.score[shared], whole.score, atol=1e-9)
-    np.testing.assert_allclose(cut.covariate_cross[shared], whole.covariate_cross, atol=1e-9)
     store.close()
 
 
@@ -205,8 +204,7 @@ def test_a_target_has_the_same_statistics_to_the_bit_whichever_stand_beside_it(t
         for place, target in enumerate(places):
             alone = statistics([target])
             np.testing.assert_array_equal(beside.score[:, [place]], alone.score)
-            np.testing.assert_array_equal(beside.covariate_target[:, [place]], alone.covariate_target)
-            assert beside.target_gram[place, place] == alone.target_gram[0, 0]
+            assert beside.target_square[place] == alone.target_square[0]
             np.testing.assert_array_equal(beside.square_columns, alone.square_columns)
     store.close()
 
