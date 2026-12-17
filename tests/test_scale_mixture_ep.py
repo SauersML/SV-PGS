@@ -3171,13 +3171,14 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
     np.testing.assert_array_equal(solved[-1], start.coefficients)
 
 
-@pytest.mark.parametrize("ending", ["higher", "lower", "nowhere", "left"])
+@pytest.mark.parametrize("ending", ["higher", "slow", "lower", "nowhere", "left"])
 def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
     """The first plan frees block 0. From its fixed point the penalized evidence rises along one direction of x, through places
     where V has no value. Ten units out, V is 2 nats above the state the release left, and the release stands; or a nat below it,
     though the penalized evidence rose all the way, and the release falls. Where the rise ends without a V the release is taken
     back, the result names it and is not certified, and block 1 is still tried. Where only the release's own fixed point had a V
-    and the polish left it, that one is judged."""
+    and the polish left it, that one is judged. It is followed as far where the fixed point stands during the first, short steps."""
+    slow, ending = ending == "slow", "higher" if ending == "slow" else ending
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     initial = initial_hyperparameters(prior)
     start = replace(initial, log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
@@ -3231,7 +3232,8 @@ def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
     monkeypatch.setattr(engine, "log", lines.append)
 
     def fixed_points(hyperparameters):
-        mean = np.full(prior.variant_count, along(hyperparameters[0].coefficients))
+        out = along(hyperparameters[0].coefficients)
+        mean = np.full(prior.variant_count, 0.0 if slow and out < 5.0 else out)
         return [_stub_point(prior, cavity, mean=mean, precision_norm=lambda move: float(move @ move), evidence_offset=0.0)]
 
     (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
