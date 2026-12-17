@@ -4928,22 +4928,22 @@ def hyper_step(
     ``correction`` was solved (``_Anchor``): x_rho maximizes F - P less the response's term (``_response``), whose curvature
     A + s C + S is the one V's determinant takes, so V is the Laplace evidence of one integrand.
 
-    How the effects act together is measured where the search ends (``HyperStep.measured``), and where that changes V there the search is
-    repeated with it, for as long as the measured V rises: the step is the best place that was measured.
+    How the effects act together is measured where the search ends (``HyperStep.measured``). Where that lowers V there, the search starts again
+    from x_k with it. The term only grows with that coupling and is 0 at x_k whatever it is, so the step is a place where the measured V is no
+    lower than the search had it, and so no lower than where the search began, to ``tolerance``.
     """
-    best: HyperStep | None = None
     try:
         while True:
             step = _searched_step(prior, hyperparameters, cavity, correction, working_bytes, tolerance, held_edges, held_finite, release_provisional)
             assert step.measured is not None
             found = step.measured()
-            ratio, judged = (correction.ratio, step) if found is None else found
-            if best is not None and not judged.evidence > best.evidence + tolerance:
-                return best
-            if abs(judged.evidence - step.evidence) <= tolerance:
+            if found is None:
+                return step
+            ratio, judged = found
+            if not judged.evidence < step.evidence - tolerance:
                 return judged
             log(f"eb hyper step: the moves' coupling is {ratio:.4g}, not {correction.ratio:.4g}: V {judged.evidence:.6g}, not {step.evidence:.6g}; searched again with it")
-            best, correction = judged, correction.coupled(ratio)
+            correction = correction.coupled(ratio)
     finally:
         # A number per variant and node, formed anew where the step is asked for more.
         if correction.start is not None:
