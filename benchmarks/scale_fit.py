@@ -460,8 +460,15 @@ def watch_halves(folder: Path) -> dict:
                 rows.write(f"{start}\t{float(oracle.elbo[0])!r}\t{float(oracle.noise[0])!r}\t{float(oracle.effective[0])!r}\t{time.time() - begun:.1f}\n")
 
         @watching
+        def shared() -> None:
+            """What every solution shares: a member's omega there is its square over that solution's noise, and the residual is the outcome less root times
+            the predictor."""
+            np.savez(folder / "shared.npz", squares=main.member_squares[:, 0], outcome=main.projected_targets[0], root=main.root[:, 0], noise=main.noise[0])
+            prior, hyperparameters = (named.get(name, given[at] if len(given) > at else None) for name, at in (("prior", 2), ("hyperparameters", 6)))
+            (folder / "prior.pickle").write_bytes(pickle.dumps((prior, hyperparameters[0])))
+
+        @watching
         def first() -> None:
-            np.savez(folder / "prior.npz", omega=main.member_squares[:, 0] / main.noise[0], coefficients=named.get("hyperparameters", given[6] if len(given) > 6 else None)[0].coefficients)
             keep(main, "main")
             admit(main, {0, 1})
             write(held[0][0], {"orders": 0, "solutions": 1, "search_seconds": 0.0, "fit_seconds": round(time.time() - started, 1)})
@@ -493,6 +500,7 @@ def watch_halves(folder: Path) -> dict:
 
         kept.clear()
         folder.mkdir(parents=True, exist_ok=True)
+        shared()
         first()
         kind.__init__, kind._solved = started_with, solved
         try:
