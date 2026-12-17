@@ -2786,8 +2786,9 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
 
 def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkeypatch):
     # Along a ray on which the objective only approaches its supremum, no request for x to double precision ends. The
-    # base falls back to the decrement it has; its sides asked for none, failed at every step, and the check raised
-    # that no basin was there. A request finer than the base's decrement is refused here, as it is on such a ray.
+    # base falls back to the decrement it has; its sides asked for more, failed at every step, and the check raised
+    # that no basin was there. A request for V finer than the tolerance is refused here, as it is on such a ray: the
+    # base's decrement, taken for an accuracy of V, is one.
     prior, cavity = annotated_problem(101)
     weights, ascended, interior = _ascended(prior, cavity)
     evidence = _corrected(
@@ -2798,7 +2799,7 @@ def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkey
     check = lambda: engine._stationarity(prior, weights, evidence, interior, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     resolved = check()
     solve = engine._evidence
-    monkeypatch.setattr(engine, "_evidence", lambda *arguments: None if arguments[6] < evidence.inner_decrement else solve(*arguments))
+    monkeypatch.setattr(engine, "_evidence", lambda *arguments: None if arguments[6] < _EVIDENCE_TOLERANCE else solve(*arguments))
     approached = check()
     assert approached.better is None and np.all(approached.steps[interior] > 0.0) and not np.any(approached.folds)
     # A forward difference of step h = 2 (E / s)^(1/2) errs by at most 2 (E s)^(1/2), with E = s (2 decrement)^(1/2).
