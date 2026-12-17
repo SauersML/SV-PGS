@@ -6,14 +6,13 @@
 // log odds' slope lacks the record's own chance to act until here. The effects themselves can stay unsummed: only these sums leave the card.
 //
 // A set is the chains that share a sum, one after the other. A stretch is cut into parts, whose sums tell how much the slopes vary along the genome. One thread adds up
-// one number over one part in the records' order, in double precision, so the sums have the same bits every time. A record that doesn't vary among a trait's people
-// says nothing; draw leaves its sums at 0, so its chance must not come off either.
+// one number over one part in the records' order, in double precision, so the sums have the same bits every time.
 //
 // ``laws``: one thread a record and law, 4 COLUMNS operations; bytes written: 8. ``slopes``: one block of TERMS threads a set and part. Bytes a group: 4 (NUMBERS + 1) for
 // each record and column of the chains, read once into the card's cache, and 4 COLUMNS a record.
 //
 // Constants from the caller: LAWS (what draw sums before the slopes), NUMBERS (4: log odds of acting, log variance, log width, log small variance), COLUMNS, PARTS.
-// Shapes: values [number][COLUMNS]; numbers [trait][TERMS]; base [number][trait]: what of a log variance isn't learned; acting, log_scale, squares [number][trait];
+// Shapes: values [number][COLUMNS]; numbers [trait][TERMS]; base [number]: what of a log variance isn't learned; acting, log_scale [number][trait];
 // laws [LAWS + NUMBERS][column][record of the group]; members [record of the group]: its number among all; borders [piece of the group][PARTS + 1]: the records of the
 // group at which its parts begin and end, the same twice for a part that isn't there; stretches [piece of the group]: its number among all; first [set + 1]: its first column;
 // owner [column]: its trait; sums [set][stretch][PARTS][TERMS].
@@ -38,12 +37,12 @@ extern "C" __global__ void laws(
         scale += value * own[NUMBERS + COLUMNS + column];
     }
     acting[place] = fminf(fmaxf((float)(1.0 / (1.0 + exp(-odds))), 1e-12f), 0.99999994f);
-    log_scale[place] = (float)((double)base[place] + scale);
+    log_scale[place] = (float)((double)base[record] + scale);
 }
 
 extern "C" __global__ void slopes(
     const float* const laws, const int* const members, const int* const borders, const int* const stretches, const int* const first, const int* const owner,
-    const float* const acting, const float* const squares, const float* const values, float* const sums, const int group, const int columns, const int traits,
+    const float* const acting, const float* const values, float* const sums, const int group, const int columns, const int traits,
     const int stretch_count, const int passes)
 {
     const int set = blockIdx.x, piece = blockIdx.y / PARTS, part = blockIdx.y % PARTS, term = threadIdx.x;
@@ -55,15 +54,15 @@ extern "C" __global__ void slopes(
     const double each = 1.0 / ((double)passes * (end - begin));
     double sum = 0.0;
     for (int record = from; record < to; ++record) {
-        const long long at = members[record], of_trait = at * traits + trait;
+        const long long at = members[record];
         const float value = column_of < 0 ? 1.0f : values[at * COLUMNS + column_of];
-        if (value == 0.0f || !(squares[of_trait] > 0.0f)) continue;
+        if (value == 0.0f) continue;
         double slope = 0.0;
         for (int column = begin; column < end; ++column) {
             slope += (double)own[(long long)column * group + record];
             if (of_variance) slope += (double)other[(long long)column * group + record];
         }
-        sum += (double)value * (slope * each - (of_odds ? (double)acting[of_trait] : 0.0));
+        sum += (double)value * (slope * each - (of_odds ? (double)acting[at * traits + trait] : 0.0));
     }
     sums[(((long long)set * stretch_count + stretches[piece]) * PARTS + part) * TERMS + term] = (float)sum;
 }
