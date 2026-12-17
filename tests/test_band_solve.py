@@ -264,7 +264,7 @@ def test_a_binary_model_s_curvature_is_the_dense_one(tmp_path: Path) -> None:
     _store, _covariate, _labels, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
     oracle = _FullDataMeanField(gaussian, statistics, [prior], DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
     oracle.directions = fitted_directions(gaussian.source, gaussian.covariates, statistics, 1)
-    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
+    start = initial_hyperparameters(prior, moment_starts(statistics, [prior])[0].mean_variance)
     (point,) = oracle([start])
     found = _curvature(prior, start, point, point.curvature)
     root = np.sqrt(oracle.sites[0].weights)[:, None]

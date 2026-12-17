@@ -44,7 +44,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, binary_fit_bytes, covariate_residual_variance, fit_empirical_bayes, fitted_directions, scoring_models, stage0_lattice, state_digest
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, binary_fit_bytes, covariate_residual_variance, fit_empirical_bayes, fitted_directions, frequency_slopes, scoring_models, stage0_lattice, state_digest
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.genotype_buffers import build_sample_layout
@@ -54,7 +54,7 @@ from sv_pgs.genotype_statistics import (
 )
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
-    LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
+    FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
 from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
@@ -622,9 +622,7 @@ def _fit_group(
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
-    # Each model's lattice is its own, so its fit doesn't depend on which others share its group.
-    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance, highest, int(mask[:, target].sum())) for target in range(count)]
-    nodes, floor, top = lattices[0]
+    nodes, floor, top = stage0_lattice(statistics, 0, float(start_noise[0]), offsets, tolerance, highest, int(mask[:, 0].sum()))
     shared = scale_mixture_prior(
         class_index=class_index.astype(np.int64),
         log_variance_offset=offsets,
@@ -634,7 +632,15 @@ def _fit_group(
         floor=floor,
         top=top,
     )
-    priors = [on_lattice(shared, *lattice) for lattice in lattices]
+
+    def begun(target: int, slope: float) -> ScaleMixturePrior:
+        """The prior whose log variance per allele starts with ``slope`` over log Var(genotype), its offsets still at most 0, on the model's
+        lattice there. The lattice is its own, so its fit doesn't depend on which others share its group."""
+        shift = slope * log_genotype_variance
+        shift = shift - shift.max()
+        lattice = stage0_lattice(statistics, target, float(start_noise[target]), offsets + shift, tolerance, highest, int(mask[:, target].sum()))
+        return dataclasses.replace(on_lattice(shared, *lattice), log_variance_offset=shared.log_variance_offset + shift)
+
     # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
     share = budget.working_bytes // 2
     source = stage2_source(store, statistics, budget, share, training_columns, CodeCache(units / "codes", store_key), training_codes)
@@ -692,7 +698,7 @@ def _fit_group(
                 prior = fitted_priors[model]
                 digest = _prior_schema_digest(
                     nodes=prior.log_variance_grid, floor=np.array([prior.kernel_floor]), top=np.array([prior.kernel_top]),
-                    class_index=class_index.astype(np.int64), offsets=offsets, rows=member_rows, annotations=annotations.design,
+                    class_index=class_index.astype(np.int64), offsets=prior.log_variance_offset, rows=member_rows, annotations=annotations.design,
                     annotation_names=annotations.names, codes_per_unit=codes_per_unit, log_reliability=member_reliability,
                 )
                 certificate = _model_certificate(fit.certificate, model, joint)
@@ -726,7 +732,12 @@ def _fit_group(
         # derived from the start's single-variant likelihoods only. Each model whose check passes has its modes searched
         # there and is finished; a model whose fitted normalizers or moments move on the refined or the extended lattice is
         # fitted again on its own lattice moved so, and checked there.
-        fit_priors = [priors[column] for column in columns]
+        # A prior without a frequency function (one record, or a study's arm) has no slope over it either.
+        slopes = np.zeros(len(columns)) if all(group.name != FREQUENCY for group in annotations.groups) else frequency_slopes(
+            gaussian=gaussian, statistics=view, offsets=offsets, log_genotype_variance=log_genotype_variance, start_noise=start_noise[columns],
+            highest=highest, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=fit_sites,
+        )
+        fit_priors = [begun(column, float(slope)) for column, slope in zip(columns, slopes)]
         fit = solve(fit_priors, **modes)
         pending = list(range(len(columns)))
         while pending:
