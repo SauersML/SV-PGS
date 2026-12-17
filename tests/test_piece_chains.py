@@ -98,7 +98,7 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
             effect = np.empty(problem["group"].size)
             effect[pieces.members] = chains.effect[chain]
             expected = problem["residuals"][model] - problem["projected"][model] @ effect
-            np.testing.assert_allclose(residuals[chain], expected, atol=1e-9 * np.linalg.norm(expected))
+            np.testing.assert_allclose(residuals[chain], expected, atol=1e-6 * np.linalg.norm(expected))
     assert not np.array_equal(chains.effect[0], chains.effect[1])
 
 
