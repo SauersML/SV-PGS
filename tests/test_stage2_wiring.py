@@ -661,6 +661,33 @@ def test_a_model_with_no_fit_on_any_route_is_ridge_and_costs_the_group_no_other(
     assert apart @ precision @ apart <= 1.0 / 16
 
 
+@pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])
+def test_a_search_that_ends_at_nothing_is_ridge_only_where_ridge_finds_a_signal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait_type: TraitType, one_fixed_point,
+) -> None:
+    """Both searches are said to have found nothing (a stub). The trait with a signal is ridge, uncertified, and says why; the one of noise keeps its fit."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    values = np.column_stack([trait, np.random.default_rng(3).standard_normal(store.n_samples)])
+    if trait_type is TraitType.BINARY:
+        values = (values > np.median(values, axis=0)).astype(np.float64)
+    monkeypatch.setattr(full_data_fit, "found_nothing", lambda terms: np.ones(np.size(terms["effective_effects"]), dtype=bool))
+    ridges: list[np.ndarray] = []
+    ridge_fit = stage2_wiring.ridge_fit
+
+    def watched(**arguments):
+        ridges.append(np.asarray(arguments["gaussian"].targets)[:, 0])
+        return ridge_fit(**arguments)
+
+    monkeypatch.setattr(stage2_wiring, "ridge_fit", watched)
+    fitted = _fit(store, covariate, values, np.ones((store.n_samples, 2), dtype=bool), tmp_path / "work", 5, trait_types=(trait_type,) * 2)
+    assert len(ridges) == 1 and np.corrcoef(ridges[0], values[:, 0])[0, 1] > 1.0 - 1e-9
+    first, second = ([reason for reason in fitted.certificate.refusals if reason.startswith(f"model {model}: ")] for model in range(2))
+    assert any("its search found no genetic variance" in reason and "it is ridge" in reason for reason in first)
+    assert not any("it is ridge" in reason for reason in second)
+    assert not fitted.certificate.outer_criterion_met[0] and np.std(fitted.scoring[0].coefficients) > 0.0
+    assert failures(fitted.certificate.refusals, 2) == ["", ""]
+
+
 def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
     """A band-route fit the gate would quarantine whose sample-route refit has no certified start either stands, its
     fatal terms quarantining that model alone and its refusals saying why, and the group's other models keep their fits:

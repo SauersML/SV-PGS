@@ -47,6 +47,7 @@ from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
+from sv_pgs.model_acceptance import found_nothing
 from sv_pgs.phase_timer import GB, TimedOracle, timing
 from sv_pgs.progress import log
 from sv_pgs.restricted_likelihood import ridge_evidence
@@ -285,7 +286,9 @@ class EmpiricalBayesFit:
     the noise variances, the members' means and cavities (precision and shift; members x models), and whether its last
     stage's outer criterion is met. ``courses`` say what each model has been through, in the fits this one continues too: a
     later stage starts where an earlier one gave up, and its own certificate cannot tell. ``search`` makes the fit: the mode
-    mixture of the models it is given, every other model at this fixed point alone."""
+    mixture of the models it is given, every other model at this fixed point alone.
+
+    ``ridge_instead``: why a model should be ridge rather than this fit, "" where it shouldn't."""
 
     hyperparameters: tuple[MixtureHyperparameters, ...]
     noise: F64Array
@@ -295,6 +298,7 @@ class EmpiricalBayesFit:
     certified: BoolArray
     courses: tuple[Course, ...]
     search: Callable[[Sequence[int]], FullDataFit]
+    ridge_instead: Callable[[int], str]
 
     def continuation(self) -> dict[str, Any]:
         """``fit_empirical_bayes``'s keywords for a fit that goes on from this fixed point."""
@@ -2005,6 +2009,11 @@ def fit_full_data(**problem: Any) -> FullDataFit:
     return fit_empirical_bayes(**problem).search(range(problem["gaussian"].model_count))
 
 
+SIGNAL_NATS = 2.0
+"""The restricted likelihood's gain at which one variance for every effect counts as a signal: of the traits without one, half the chance that a
+chi-square with one degree of freedom passes 4 reach it, 2.3 %."""
+
+
 def fit_empirical_bayes(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
     sites: Sequence[BernoulliSites | None] | None = None,
@@ -2155,6 +2164,8 @@ def fit_empirical_bayes(
                 except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
                     taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
                     log(f"eb starts: the one from one variance stands alone{failed}")
+                    # What it held can be in cycles, and the annotated stage needs the room.
+                    gc.collect()
                 else:
                     fits, taken = fixed_points.take_better(others, fits, other_fits, 0.5 / draw_count)
                     others._panel_grams.clear()
@@ -2209,10 +2220,22 @@ def fit_empirical_bayes(
             mixture, draw_count, working_bytes, gram_route,
         )
 
+    def ridge_instead(model: int) -> str:
+        """Between no effect and a weak signal the evidence has a valley, so a search can end at nothing, its criterion met, where there is a signal. With
+        one variance there is one place to end, and its restricted likelihood is known at every variance."""
+        if not found_nothing({"effective_effects": fixed_points.effective, "draw_tolerance": 1.0 / draw_count})[model]:
+            return ""
+        fixed_points._sync()
+        alone = np.exp(-np.asarray(prior.log_variance_offset, dtype=np.float64))[:, None]
+        relative = 1.0 / group_sites(fixed_points.ties, alone, np.zeros_like(alone))[0][:, 0]
+        gain = ridge_evidence(gaussian, relative, draw_count, seed, model, known_noise=bool(binary[model])).gain
+        log(f"eb: model {model} found no genetic variance, and ridge has {gain:.3g} nats over none")
+        return f"its search found no genetic variance, and one variance for every effect has {gain:.3g} nats over none" if gain >= SIGNAL_NATS else ""
+
     return EmpiricalBayesFit(
         hyperparameters=hyperparameters, noise=np.asarray(fixed_points.noise, dtype=np.float64).copy(), mean=fixed_points.mean.copy(),
         cavity_precision=fixed_points.member_squares / fixed_points.noise[None, :], cavity_shift=fixed_points.shift.copy(),
-        certified=certified, courses=tuple(courses), search=search,
+        certified=certified, courses=tuple(courses), search=search, ridge_instead=ridge_instead,
     )
 
 

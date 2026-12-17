@@ -789,6 +789,23 @@ def _fit_group(
                 log(f"stage2 wiring: {sum(components.shape[0] == 0 for components, _noises in mapped)} of the group's models have no mode start: the seeded search runs from the ridge start and its orders alone")
         # The seconds of each ``finish``.
         closing: list[float] = []
+
+        def close(fit: EmpiricalBayesFit, fitted_prior: ScaleMixturePrior, ended: Sequence[int], open_checks: dict[int, str]) -> None:
+            """``finish`` with the modes of ``ended`` searched. A model that should be ridge instead (``EmpiricalBayesFit.ridge_instead``) is that,
+            unless ridge has no solution."""
+            kept = []
+            for model in ended:
+                try:
+                    reason = fit.ridge_instead(model)
+                    if reason:
+                        fitted([columns[model]], False, (*notes, f"{reason}: it is ridge"), ridge=True)
+                        continue
+                except _NO_FIT as error:
+                    log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: ridge has no solution, so its fit stands: {error}")
+                kept.append(model)
+            if kept:
+                finish(fit.search(kept), fitted_prior, kept, {model: open_checks[model] for model in kept if model in open_checks})
+
         # A refusal of the joint fit names the models fitted together; its "model k" is the k-th of them.
         joint = f"joint fit of models {', '.join(str(int(models[genetic[column]])) for column in columns)}: " if len(columns) > 1 else ""
 
@@ -869,7 +886,7 @@ def _fit_group(
                 moving = [model for model in pending if checks[model].refine or checks[model].extend]
                 passed = [model for model in pending if model not in moving]
                 if passed:
-                    finish(fit.search(passed), fit_prior, passed, {})
+                    close(fit, fit_prior, passed, {})
                 if not moving:
                     break
                 moved, moved_hyperparameters = fit_prior, list(fit.hyperparameters)
@@ -886,7 +903,7 @@ def _fit_group(
                     # No fit on the moved lattice, or no room for one beside the fit it continues: these models keep the
                     # fit they have, and each certificate says the quadrature check that fit failed was never resolved, so
                     # the artifact never reads as a passed check.
-                    finish(fit.search(moving), fit_prior, moving, {
+                    close(fit, fit_prior, moving, {
                         model: f"lattice check unresolved ({checks[model].record()}): the fit on {fit_prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}"
                         for model in moving
                     })
@@ -895,7 +912,7 @@ def _fit_group(
                 # both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
                 kept = [model for model in moving if not refit.certified[model]]
                 if kept:
-                    finish(fit.search(kept), fit_prior, kept, {
+                    close(fit, fit_prior, kept, {
                         model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved.grid_size} nodes did not meet its outer criterion; the fit on {fit_prior.grid_size} nodes stands"
                         + ("" if fit.certified[model] else ", uncertified as well, and the lattice is not moved again")
                         for model in kept

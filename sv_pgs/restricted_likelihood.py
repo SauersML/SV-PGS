@@ -58,20 +58,23 @@ def _spectrum(square: float, diagonal: F64Array, beside: F64Array) -> _Spectrum:
     return _Spectrum(square, np.maximum(nodes - 1.0, 0.0), vectors[0] ** 2, beside[-1] * vectors[0] * vectors[-1])
 
 
-def ridge_evidence(gaussian: DualGaussian, relative_variances: F64Array, draw_count: int, seed: int, known_noise: bool = False) -> RidgeEvidence:
-    """``RidgeEvidence`` of the one model of ``gaussian``, whose columns' prior variances are v ``relative_variances``.
+def ridge_evidence(
+    gaussian: DualGaussian, relative_variances: F64Array, draw_count: int, seed: int, model: int = 0, known_noise: bool = False,
+) -> RidgeEvidence:
+    """``RidgeEvidence`` of one ``model`` of ``gaussian``, whose columns' prior variances are v ``relative_variances``.
 
     ``draw_count`` probes. The run ends where every start's solve at the best d has a relative residual of at most
     1 / sqrt(K r), r the residual degrees of freedom: a quadratic form is then off by at most about 1 / K nats. It ends after r
     steps at the latest, where Lanczos is complete. ``known_noise``: a binary model's, 1 in the metric of its sites."""
     xp = gaussian.array_module
-    models = DualModels(gaussian.sample_weights, xp.asarray(relative_variances, dtype=xp.float64)[:, None], gaussian.covariates, xp)
+    own = slice(model, model + 1)
+    models = DualModels(gaussian.sample_weights[:, own], xp.asarray(relative_variances, dtype=xp.float64)[:, None], gaussian.covariates, xp)
     columns = xp.zeros(1 + draw_count, dtype=xp.int64)
     probes = np.random.default_rng(seed).standard_normal((gaussian.source.sample_count, draw_count))
-    probes[to_host(gaussian.training)[:, 0] == 0.0] = 0.0
-    current = xp.concatenate([mean_right_hand_side(models, gaussian.targets, 0.0), models.complement(xp.asarray(probes), columns[1:])], axis=1)
+    probes[to_host(gaussian.training)[:, model] == 0.0] = 0.0
+    current = xp.concatenate([mean_right_hand_side(models, gaussian.targets[:, own], 0.0), models.complement(xp.asarray(probes), columns[1:])], axis=1)
     rank = int(np.count_nonzero(np.any(to_host(models.covariate_factor[0]) != 0.0, axis=0)))
-    freedom = int(gaussian.training_counts[0]) - rank
+    freedom = int(gaussian.training_counts[model]) - rank
     lengths = xp.linalg.norm(current, axis=0)
     squares = to_host(lengths) ** 2
     current /= lengths

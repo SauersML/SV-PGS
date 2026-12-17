@@ -48,7 +48,7 @@ def _evidence(eigenvalues, squares, ratio, known_noise):
 @pytest.mark.parametrize("heritability", [0.0, 0.3, 0.9])
 def test_the_evidence_of_ridge_is_the_dense_one(heritability: float, known_noise: bool) -> None:
     gaussian, relative, eigenvalues, squares = _problem(5, heritability, known_noise)
-    found = ridge_evidence(gaussian, relative, DRAWS, 3, known_noise)
+    found = ridge_evidence(gaussian, relative, DRAWS, 3, known_noise=known_noise)
     ratio = found.variance / found.noise
     spent = 1.0 / (1.0 + ratio * eigenvalues)
     np.testing.assert_allclose(found.noise, 1.0 if known_noise else np.sum(squares * spent) / squares.size, rtol=1.0 / DRAWS)
