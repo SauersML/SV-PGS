@@ -1061,6 +1061,7 @@ def test_an_edge_s_promise_is_the_evidence_s_change_where_the_objective_is_quadr
         return engine._Objective(value=value, gradient=pull - moved, hessian=-information, magnitude=abs(value), rounding=0.0)
 
     monkeypatch.setattr(engine, "_data_objective", quadratic)
+    monkeypatch.setattr(engine, "_data_value", lambda *given: quadratic(*given).value)
     curvature, slope = mapping.T @ information @ mapping, mapping.T @ pull
 
     def evidence(infinite):
@@ -1075,12 +1076,8 @@ def test_an_edge_s_promise_is_the_evidence_s_change_where_the_objective_is_quadr
 
     here, coefficients = evidence(frozenset())
     promises = engine._edge_promises(prior, weights, coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES)
-    assert len(promises) == len(weights)
-    for position, (most, modelled, moved) in enumerate(promises):
-        there, highest = evidence(frozenset({position}))
-        assert modelled == pytest.approx(there - here, rel=1e-6, abs=1e-6)
-        assert most >= modelled
-        np.testing.assert_allclose(moved, highest, atol=1e-6 * float(np.max(np.abs(highest))))
+    gained = [evidence(frozenset({position}))[0] - here for position in range(len(weights))]
+    np.testing.assert_allclose(promises, gained, rtol=1e-6, atol=1e-6)
 
 
 def test_starts_that_find_one_basin_are_corrected_once(monkeypatch):
