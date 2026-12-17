@@ -565,7 +565,7 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
 @pytest.mark.parametrize("failing", ["start", "search", "refit"])
 def test_a_failure_in_a_group_ends_no_other_models_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, failing: str) -> None:
     """The second of two traits on the same people has no certified start, or its search for the prior or its refit on a finer lattice
-    raises (stubs). The first has the fit it has alone. The second is failed with its reason, or keeps the fit before the refit."""
+    raises (stubs). The first has the fit it has alone. The second says why it has none, or keeps the best state it had, uncertified."""
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
     targets, rows = model_targets[:, [0, 2]], training[:, [0, 2]]
     engine, learn = stage2_wiring.fit_empirical_bayes, full_data_fit._timed_hyperparameters
@@ -592,7 +592,7 @@ def test_a_failure_in_a_group_ends_no_other_models_fit(tmp_path: Path, monkeypat
     reasons = [[reason for reason in together.certificate.refusals if reason.startswith(f"model {model}: ")] for model in range(2)]
     assert not any("the test's stub" in reason for reason in reasons[0]) and any("the test's stub" in reason for reason in reasons[1])
     first, failed = failures(together.certificate.refusals, 2)
-    assert not first and bool(failed) == (failing != "refit") == (together.scoring[1].store_rows.size == 0)
+    assert not first and bool(failed) == (failing == "start") == (together.scoring[1].store_rows.size == 0)
     assert not together.certificate.outer_criterion_met[1]
 
 
