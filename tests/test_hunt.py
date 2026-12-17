@@ -90,9 +90,11 @@ def test_the_aims_and_the_table(tmp_path):
     studies = [{"setting": "near_zero", "seed": seed, "knobs": SMALL, "cores": 2, "python": "3.12", "processor": "p", "best": None, "ridge": [score(0.1), score(0.1)], "ridge_per_sd": [score(0.2 + seed), score(0.2)],
                 "ldpred2": [score(0.0, math.nan, why="no chain"), score(0.3)], "engines": {"main": [score(0.1, 2.0, converged="yes", open_gain="0", seconds=5.0), score(0.0, math.nan, converged="no", open_gain="1", seconds=5.0)]}}
                for seed in (0, 0.1)]
-    assert hunt.aim(studies[0], "loss", "main") == pytest.approx((0.1 + 0.3) / 2)
-    assert hunt.aim(studies[0], "silent", "main") == hunt.aim(studies[0], "open", "main") == 0.5
-    assert hunt.aim(studies[0], "slope", "main") == pytest.approx((math.log(2) + math.log(10)) / 2)
+    assert hunt.aim(studies[0], "loss") == pytest.approx((0.1 + 0.3) / 2)
+    assert hunt.aim(studies[0], "silent") == hunt.aim(studies[0], "open") == 0.5
+    assert hunt.aim(studies[0], "slope") == pytest.approx((math.log(2) + math.log(10)) / 2)
+    assert hunt.aim(studies[0], "change") == 0
+    assert hunt.aim(studies[0] | {"engines": {"before": [score(0.3)], "after": [score(0.1)]}}, "change") == pytest.approx(0.2)
     lines = tmp_path / "confirm.0.jsonl"
     lines.write_text("".join(json.dumps(study) + "\n" for study in studies) + '{"half')
     (tmp_path / "fits.tsv").write_text(table_text(hunt.FITS, [row for study in hunt.read(lines) for row in hunt.rows_of(study)]))

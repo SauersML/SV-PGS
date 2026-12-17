@@ -267,10 +267,15 @@ AIMS = {
     "seconds": lambda fit, other: math.log(fit.get("seconds", LIMIT)),
 }
 """What is large where the package does badly, from its score of a trait and the best other one."""
+CHANGE = "change"
 
 
-def aim(row: Mapping, name: str, engine_name: str) -> float:
-    return fmean(AIMS[name](fit, rival(row, trait)) for trait, fit in enumerate(row["engines"][engine_name]))
+def aim(row: Mapping, name: str) -> float:
+    """The aim's mean over a study's traits: the first engine against the best rival, or for ``CHANGE`` what r2 the last engine loses against the first."""
+    first, *_, last = [*row["engines"].values()] * 2
+    if name == CHANGE:
+        return fmean(before["r2"] - after["r2"] for before, after in zip(first, last))
+    return fmean(AIMS[name](fit, rival(row, trait)) for trait, fit in enumerate(first))
 
 
 # Where to look next.
@@ -398,7 +403,6 @@ class Runner:
 def search(folder: Path, goal: str, number: int, minutes: float, runner: Runner) -> None:
     """Studies until the time is over. Every search on ``folder`` learns from the rows of all."""
     end, rng, begun, theta = time.monotonic() + 60 * minutes, np.random.default_rng([drivers.SEED, number]), 0, None
-    main_engine = next(iter(runner.engines))
     runner.warm()
     with ThreadPoolExecutor(runner.workers) as pool:
         waiting: list = []
@@ -408,7 +412,7 @@ def search(folder: Path, goal: str, number: int, minutes: float, runner: Runner)
                 points = [at_random(rng) for _ in range(2 * runner.workers)]
             else:
                 known = np.array([row["point"] for row in rows])
-                surface = Surface(np.array([coordinates(row["knobs"]) for row in rows]), np.array([aim(row, goal, main_engine) for row in rows]), theta)
+                surface = Surface(np.array([coordinates(row["knobs"]) for row in rows]), np.array([aim(row, goal) for row in rows]), theta)
                 theta = surface.theta
                 points = next_points(known, surface, rng, 2 * runner.workers)
             for point in points:
@@ -490,12 +494,12 @@ def main() -> None:
     for name in ("search", "confirm"):
         command = commands.add_parser(name)
         command.add_argument("folder", type=Path)
-        command.add_argument("--engines", nargs="+", default=["main=."], metavar="NAME=CHECKOUT", help="the first is the one the search plays against")
+        command.add_argument("--engines", nargs="+", default=["main=."], metavar="NAME=CHECKOUT", help="the first is the one that the search plays against")
         command.add_argument("--number", type=int, default=0, help="of this run among those on the same folder")
         command.add_argument("--minutes", type=float, default=110, help="after which no study is begun")
         command.add_argument("--workers", type=int, default=1)
         command.add_argument("--threads", type=int, default=2, help="processors for each study")
-    commands.choices["search"].add_argument("--for", dest="goal", choices=AIMS, default="loss")
+    commands.choices["search"].add_argument("--for", dest="goal", choices=[*AIMS, CHANGE], default="loss", help=f"{CHANGE}: where the last of two engines loses against the first")
     commands.choices["confirm"].add_argument("--settings", nargs="+", default=list(SETTINGS), choices=SETTINGS)
     commands.choices["confirm"].add_argument("--seeds", type=int, nargs=2, default=(0, 8), metavar=("FIRST", "END"))
     commands.choices["confirm"].add_argument("--ladder", action="store_true", help="also the best possible score, and the exact posterior under what each fit learned")
