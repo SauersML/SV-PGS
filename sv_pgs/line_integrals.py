@@ -13,6 +13,7 @@ from scipy.special import log_ndtr
 from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array
 from sv_pgs.compiled import compiled
+from sv_pgs.fit_journal import recorded
 from sv_pgs.host_kernels import _block_side, row_kernel
 from sv_pgs.looked_up_moves import LookedUpMoves
 from sv_pgs.looked_up_records import LookedUpRecords
@@ -58,6 +59,7 @@ _FIRST_LOG_MASSES += np.log1p(-np.exp(log_ndtr(-_FIRST_STEPS) - _FIRST_LOG_MASSE
 _FIRST_WIDTHS = -np.diff(_FIRST_STEPS, append=0.0)
 
 
+@recorded
 def _data_value(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, array_module: ModuleType | None = None
 ) -> float:

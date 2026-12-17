@@ -347,6 +347,10 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
     plan.check(not foreign, "config: the commit knows every key of the runs' configs" + (f", but not {', '.join(foreign)}: take them out of the base runs' run_config.json" if foreign else ""))
     unset = [run["run_id"] for run in plan.runs if run["config"] is not None and not run["config"].get("fit_memory_gb")]
     plan.check(not unset, "memory: each run's config sets fit_memory_gb, without which no fit starts" + (f"; not {', '.join(unset)}" if unset else ""))
+    named = {run["run_id"]: run["config"].get("disease_likelihood") for run in plan.runs if run["config"] is not None}
+    unnamed = [run_id for run_id, likelihood in named.items() if likelihood is None]
+    plan.check(not unnamed, "likelihood: each run's config names disease_likelihood, which the cost depends on" + (
+        f"; not {', '.join(unnamed)}: name it in the round's config" if unnamed else f": {', '.join(sorted(set(named.values())))}" if named else ""))
     if cloud is not None:
         _generation, ledger = budget_guard.read()
         budget_guard.bring_up_to_date(ledger)

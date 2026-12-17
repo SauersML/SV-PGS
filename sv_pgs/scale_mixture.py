@@ -286,9 +286,11 @@ class PriorRecords(NamedTuple):
     design: F64Array
 
 
-def records_of(prior: ScaleMixturePrior) -> PriorRecords:
-    """The records that ``prior``, which has no offset groups, is over."""
-    return PriorRecords(prior.class_index, prior.class_rows, prior.scale_design)
+class OwnPlaces(NamedTuple):
+    """A trait's own records among those of a group of traits: their ``places`` there, and the ``offsets`` of its prior at them in its own scale."""
+
+    places: I64Array
+    offsets: F64Array
 
 
 def prior_records(class_index: I64Array, annotation_design: F64Array) -> PriorRecords:
@@ -609,11 +611,6 @@ def over_more_records(records: PriorRecords, places: I64Array, kinds: I64Array) 
     design[places] = records.design
     ends = np.cumsum(np.bincount(class_index, minlength=len(records.class_rows)))[:-1]
     return PriorRecords(class_index, tuple(np.split(in_shared(np.argsort(class_index, kind="stable")), ends)), design)
-
-
-def on_records(prior: ScaleMixturePrior, records: PriorRecords, log_variance_offset: F64Array) -> ScaleMixturePrior:
-    """``prior``, whatever its lattice, over other ``records`` of the same classes and annotations."""
-    return replace(prior, class_index=records.class_index, class_rows=records.class_rows, scale_design=records.design, log_variance_offset=log_variance_offset)
 
 
 def embed_hyperparameters(base: ScaleMixturePrior, prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> MixtureHyperparameters:

@@ -37,17 +37,12 @@ from typing import Any
 
 import numpy as np
 
+from sv_pgs.progress import process_bytes
+
 SMALLEST = 1 << 16
 """Bytes: an array below this is counted with the rest."""
 FRAMES = 12
 GB = 1e9
-
-
-def resident() -> int:
-    """The process's own memory in bytes, without the pages of files."""
-    with open("/proc/self/status", encoding="ascii") as status:
-        sizes = dict(line.split(":", 1) for line in status)
-    return 1024 * sum(int(sizes[name].split()[0]) for name in ("RssAnon", "RssShmem"))
 
 
 @dataclass
@@ -70,7 +65,7 @@ class Watch(threading.Thread):
         self.stages: dict[str, Highest] = defaultdict(Highest)
         self.active: Counter[str] = Counter()
         self.failed: list[str] | None = None
-        self.begins, self.began, self.last, self.ended = resident(), time.monotonic(), 0.0, threading.Event()
+        self.begins, self.began, self.last, self.ended = process_bytes(), time.monotonic(), 0.0, threading.Event()
 
     def within(self, stage: str, work: Callable[..., Any]) -> Callable[..., Any]:
         """``work``, known as ``stage`` while it runs."""
@@ -91,7 +86,7 @@ class Watch(threading.Thread):
 
     def look(self) -> None:
         if not tracemalloc.is_tracing():
-            highest, now = self.stage(), resident()
+            highest, now = self.stage(), process_bytes()
             if now > highest.resident:
                 highest.resident, highest.leases = now, self.ledger()
             if time.monotonic() - self.last > 10.0:
@@ -101,7 +96,7 @@ class Watch(threading.Thread):
         now, peak = tracemalloc.get_traced_memory()
         tracemalloc.reset_peak()
         highest = self.stage()
-        highest.missed, highest.resident = max(highest.missed, peak), max(highest.resident, resident())
+        highest.missed, highest.resident = max(highest.missed, peak), max(highest.resident, process_bytes())
         # A note takes seconds: only where it says something new.
         if now > 1.03 * highest.live and time.monotonic() - self.last > 10.0:
             highest.live, highest.arrays, highest.leases = now, self.owners(), self.ledger()

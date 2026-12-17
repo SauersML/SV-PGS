@@ -24,7 +24,7 @@ from all_of_us.output_tables import check_exportable, read_table
 from all_of_us.people import Cohort, development_calibration, read_cohort
 from all_of_us.phenotypes import disease_named, phenotype_fingerprint
 from all_of_us.pipeline import _STEPS, _stop_before_repeating, memory_report, run_pipeline
-from all_of_us.run import COMPLETE_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS
+from all_of_us.run import COMPLETE_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, read_config
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
 from all_of_us.traits import phenotype_inputs, phenotypes_step
 from benchmarks.bench_real import aou_compare, aou_rivals
@@ -474,6 +474,23 @@ def test_the_config_names_every_key_and_canonical_phenotypes(workspace) -> None:
         WorkspaceConfig.from_mapping({**synthetic.raw, "diseases": ["afib"]})
 
 
+def test_a_new_run_names_its_likelihood_and_one_begun_without_it_goes_on(workspace, tmp_path) -> None:
+    synthetic, _client = workspace
+    path, run_directory, mirror = tmp_path / "run_config.json", tmp_path / "run", DirectoryRemote(tmp_path / "mirror")
+    raw = {**synthetic.raw, "run_directory": str(run_directory)}
+    del raw["disease_likelihood"]
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="disease_likelihood is bernoulli, which .* or gaussian_working, which .* known so far are for gaussian_working"):
+        read_config(path, mirror)
+    mirror.write("samples/_KEY", b"a-key")
+    assert read_config(path, mirror).disease_likelihood == "gaussian_working"
+    with pytest.raises(ValueError, match="disease_likelihood is bernoulli"):
+        read_config(path)
+    (run_directory / "regions/hla/fit").mkdir(parents=True)
+    (run_directory / "regions/hla/fit/_KEY").write_text("a-key")
+    assert read_config(path).disease_likelihood == "gaussian_working"
+
+
 OWN = {"name": "tension_headache", "snomed_codes": ["398057008"]}
 """A disease the package does not define, as a run config defines it."""
 
@@ -812,7 +829,7 @@ def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_
     }
     config_path = tmp_path / "run_config.json"
     config_path.write_text(json.dumps(raw))
-    config = WorkspaceConfig.read(config_path)
+    config = read_config(config_path)
     recorder = _Recorder()
     # Saved models with their provenance, so the driver's handoff check recomputes the window's arm offsets.
     bindings = _artifact_bindings(recorder, client)
@@ -896,7 +913,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
     raw = {**synthetic.raw, "fit_regions": [{"name": name, **dict(zip(("chromosome", "start", "end"), window))} for name, window in windows.items()]}
     config_path = tmp_path / "run_config.json"
     config_path.write_text(json.dumps(raw))
-    config = WorkspaceConfig.read(config_path)
+    config = read_config(config_path)
     recorder = _Recorder()
     bindings = _artifact_bindings(recorder, client)
     summaries = run_pipeline(config, bindings, BUDGET)

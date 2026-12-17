@@ -541,12 +541,11 @@ def test_a_trait_s_prior_is_in_the_scale_of_the_group_also_where_all_its_records
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched)
     _fit(store, covariate, np.where(counted, trait, np.nan)[:, None], counted[:, None], tmp_path / "work", 5)
     (prior, own), = seen
-    assert prior.log_variance_offset.shape == own.log_variance_offset.shape == (np.count_nonzero(varying),)
+    assert prior.log_variance_offset.shape == own.offsets.shape == (np.count_nonzero(varying),)
+    np.testing.assert_array_equal(own.places, np.arange(np.count_nonzero(varying)))
     wide, narrow = (np.std(values[varying], axis=1) for values in (codes, codes[:, counted]))
     assert np.max(np.abs(np.log(wide / narrow))) > 0.05
-    np.testing.assert_allclose(prior.log_variance_offset - own.log_variance_offset, 2.0 * np.log(wide / narrow), atol=1e-9)
-    np.testing.assert_array_equal(prior.scale_design, own.scale_design)
-    np.testing.assert_array_equal(prior.class_index, own.class_index)
+    np.testing.assert_allclose(prior.log_variance_offset - own.offsets, 2.0 * np.log(wide / narrow), atol=1e-9)
 
 
 def test_the_hosts_genotypes_take_nothing_of_a_cards_memory() -> None:

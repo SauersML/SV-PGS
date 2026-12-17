@@ -98,7 +98,7 @@ def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypat
     weighted = expected.gram @ (weights[:, None] * expected.gram)
     weighted_spread = np.sqrt(2.0 * np.sum(weighted * weighted) / PROBES)
     monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
-    starts = full_data_fit.moment_starts(found, SimpleNamespace(log_variance_offset=offset))
+    starts = full_data_fit.moment_starts(found, offset)
     assert len(starts) == targets.shape[1]
     for moments, target_square, score in zip(starts, expected.target_square, expected.score.T):
         assert abs(moments.pop("gram_square") - np.trace(square)) < 4.0 * spread
@@ -138,7 +138,7 @@ def test_the_start_of_a_trait_with_missing_people_is_the_average_over_random_one
         diagonal=np.diag(gram) / people, square_columns=np.sum(np.square(gram), axis=0), block_boundaries=np.arange(0, records + 1, records // 3),
     )
     monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
-    found, = full_data_fit.moment_starts(statistics, SimpleNamespace(log_variance_offset=np.log(weights)), np.array([int(share * people)]))
+    found, = full_data_fit.moment_starts(statistics, np.log(weights), np.array([int(share * people)]))
     sizes = np.zeros(records)
     for _ in range(40):
         kept = design[rng.permutation(people)[: int(share * people)]]
