@@ -20,6 +20,8 @@ of its own that can be killed, so a crash, a hang and a dead process are results
 - ``sweeps``: the passes over the records in the fit's solves; ``plans``: how often the search planned its prior; ``most_values``,
   ``most_passes``, ``most_lines``: the most evaluations of the evidence, of the objective and of its line integrals that one plan
   took. They say where a loop needs a bound.
+- ``again``: every ``STOPPED``th data set that was fitted is fitted once more, killed at a random moment, and started again with
+  what that run left behind. ``same`` where outcome and r2 are then those of the undisturbed fit, else the outcome it had.
 """
 from __future__ import annotations
 
@@ -48,9 +50,10 @@ from scipy.stats import norm
 
 SCORED = 500
 CLEARLY = 0.02
+STOPPED = 10
 COUNTED = {"most_values": ("_evidence_once",), "most_passes": ("_data_objective", "_data_value"), "most_lines": ("_line_log_integrals",)}
 COLUMNS = ("seed", "trait", "oddities", "people", "records", "kind", "cases", "heritability", "causal", "outcome", "converged", "collapse", "r2", "ridge_r2", "moment_r2",
-           "left_out", "modes", "seconds", "sweeps", "plans", *COUNTED, "commit", "note")
+           "left_out", "modes", "seconds", "sweeps", "plans", *COUNTED, "again", "commit", "note")
 
 
 @dataclass
@@ -347,8 +350,8 @@ def counted() -> list[dict[str, int]]:
     return plans
 
 
-def fit(seed: int, scratch: Path, plans: list[dict[str, int]]) -> list[dict[str, object]]:
-    """The rows of one data set. ``plans`` is ``counted``'s list."""
+def fit(seed: int, folder: Path, work_dir: Path, plans: list[dict[str, int]]) -> list[dict[str, object]]:
+    """The rows of one data set, whose store is in ``folder`` from its first fit on. ``plans`` is ``counted``'s list."""
     from sv_pgs import fit_model
     from sv_pgs.config import TraitType
     from sv_pgs.data import InputError
@@ -357,9 +360,10 @@ def fit(seed: int, scratch: Path, plans: list[dict[str, int]]) -> list[dict[str,
     from tests.stores import write_store
 
     data = data_set(seed)
-    write_store(scratch / "store", [{"chr22": data.dosage.T}])
-    store, budget = DosageStore.open(scratch / "store"), cpu_budget(data.memory, 1)
-    (scratch / "work").mkdir()
+    if not (folder / "store").exists():
+        write_store(folder / "store", [{"chr22": data.dosage.T}])
+    store, budget = DosageStore.open(folder / "store"), cpu_budget(data.memory, 1)
+    work_dir.mkdir(exist_ok=True)
     everyone, traits, width = np.arange(data.targets.shape[0]), len(data.kinds), data.covariates.shape[1]
     started = time.perf_counter()
     plans.clear()
@@ -368,7 +372,7 @@ def fit(seed: int, scratch: Path, plans: list[dict[str, int]]) -> list[dict[str,
             store=store, store_columns=everyone, covariates=data.covariates, covariate_names=tuple(f"c{index}" for index in range(width)),
             covariate_columns=np.ones((traits, width), dtype=bool), targets=np.where(data.training, data.targets, np.nan), training=data.training,
             model_names=tuple(f"trait{index}" for index in range(traits)), trait_types=tuple(TraitType(kind) for kind in data.kinds),
-            research_ids=tuple(f"p{person}" for person in everyone), log_variance_offset=None, budget=budget, work_dir=scratch / "work", seed=3,
+            research_ids=tuple(f"p{person}" for person in everyone), log_variance_offset=None, budget=budget, work_dir=work_dir, seed=3,
         ))
         seconds = time.perf_counter() - started
         rows = fitted_rows(data, model, store, budget)
@@ -392,57 +396,91 @@ def described(data: Data, seed: int, index: int) -> dict[str, object]:
 def work(connection, logs: Path) -> None:
     """A process that fits the data sets it is sent, each with its log in a file, so that the log outlives it."""
     plans = counted()
-    while (seed := connection.recv()) is not None:
-        with (logs / f"{seed}.log").open("w", buffering=1) as handle, contextlib.redirect_stderr(handle), contextlib.redirect_stdout(io.StringIO()):
-            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
-                rows = fit(seed, Path(scratch), plans)
+    while (task := connection.recv()) is not None:
+        seed, folder, work_dir, name = task
+        with (logs / name).open("w", buffering=1) as handle, contextlib.redirect_stderr(handle), contextlib.redirect_stdout(io.StringIO()):
+            rows = fit(seed, folder, work_dir, plans)
         connection.send(rows)
 
 
-def run(seeds: list[int], workers: int, limit: float, logs: Path):
-    """Each data set's rows as they come; a process over ``limit`` seconds is killed, and one that died is replaced."""
-    context, waiting = multiprocessing.get_context("spawn"), list(reversed(seeds))
+@dataclass
+class Task:
+    """A fit to run: ``plain``, or of a data set already fitted (``rows``, in ``seconds``) the one to ``stop`` after ``allowed``
+    seconds, or the one that starts ``again`` where that ended."""
+
+    seed: int
+    folder: tempfile.TemporaryDirectory
+    allowed: float
+    kind: str = "plain"
+    rows: list[dict[str, object]] = field(default_factory=list)
+
+    def message(self) -> tuple[int, Path, Path, str]:
+        folder = Path(self.folder.name)
+        return self.seed, folder, folder / ("plain" if self.kind == "plain" else "stopped"), self.log
+
+    @property
+    def log(self) -> str:
+        return f"{self.seed}.log" if self.kind == "plain" else f"{self.seed}-{self.kind}.log"
+
+
+def run(seeds: list[int], workers: int, limit: float, logs: Path, scratch: Path):
+    """Each data set's rows as they come. A process over its seconds is killed, and one that died is replaced."""
+    context = multiprocessing.get_context("spawn")
+    waiting = [Task(seed, tempfile.TemporaryDirectory(dir=scratch, ignore_cleanup_errors=True), limit) for seed in reversed(seeds)]
     running: dict = {}
 
     def start(process=None, connection=None) -> None:
-        if not waiting:
-            if process is not None:
-                connection.send(None)
-            return
         if process is None:
             connection, other = context.Pipe()
             process = context.Process(target=work, args=(other, logs))
             process.start()
             other.close()
-        seed = waiting.pop()
-        connection.send(seed)
-        running[connection] = process, seed, time.perf_counter()
+        task = waiting.pop()
+        connection.send(task.message())
+        running[connection] = process, task, time.perf_counter()
 
-    for _worker in range(workers):
-        start()
-    while running:
-        ready = wait(list(running), timeout=1.0)
+    def without_a_word(task: Task, seconds: float, outcome: str, note: str) -> list[dict[str, object]]:
+        data = data_set(task.seed)
+        return [described(data, task.seed, index) | {"outcome": outcome, "seconds": seconds, "note": note[:300]} for index in range(len(data.kinds))]
+
+    idle: list = []
+    while waiting or running:
+        while waiting and len(running) < workers:
+            start(*(idle.pop() if idle else ()))
+        ready = wait(list(running), timeout=0.1)
         for connection in list(running):
-            process, seed, started = running[connection]
+            process, task, started = running[connection]
             seconds = time.perf_counter() - started
             if connection in ready:
-                del running[connection]
                 try:
                     rows = connection.recv()
+                    idle.append((process, connection))
                 except EOFError:
                     process.join()
-                    yield seed, [described(data := data_set(seed), seed, index) | {"outcome": "died", "seconds": seconds, "note": f"exit {process.exitcode}"} for index in range(len(data.kinds))]
-                    start()
-                    continue
-                yield seed, rows
-                start(process, connection)
-            elif seconds > limit:
+                    rows = without_a_word(task, seconds, "died", f"exit {process.exitcode}")
+            elif seconds > task.allowed:
                 process.kill()
                 process.join()
-                del running[connection]
-                last = (logs / f"{seed}.log").read_text().splitlines()[-1:] or [""]
-                yield seed, [described(data := data_set(seed), seed, index) | {"outcome": "limit", "seconds": seconds, "note": last[0][:300]} for index in range(len(data.kinds))]
-                start()
+                log = logs / task.log
+                rows = without_a_word(task, seconds, "limit", (log.read_text().splitlines()[-1:] or [""])[0] if log.exists() else "")
+            else:
+                continue
+            del running[connection]
+            if task.kind == "stop":
+                waiting.append(Task(task.seed, task.folder, limit, "again", task.rows))
+                continue
+            if task.kind == "again":
+                for row, repeated in zip(task.rows, rows):
+                    row["again"] = "same" if all(row.get(column) == repeated.get(column) for column in ("outcome", "r2")) else repeated["outcome"]
+            elif task.seed % STOPPED == 0 and all(row["outcome"] in ("score", "ridge") for row in rows):
+                share = np.random.default_rng([task.seed, STOPPED]).uniform()
+                waiting.append(Task(task.seed, task.folder, share * float(rows[0]["seconds"]), "stop", rows))
+                continue
+            task.folder.cleanup()
+            yield task.seed, task.rows or rows
+    for process, connection in idle:
+        connection.send(None)
+        process.join()
 
 
 def main() -> None:
@@ -464,8 +502,9 @@ def main() -> None:
         seeds = list(range(*arguments.seeds))
         while seeds and time.perf_counter() - started < 60 * arguments.minutes:
             batch, seeds = seeds[: 4 * arguments.workers], seeds[4 * arguments.workers:]
-            for seed, rows in run(batch, arguments.workers, arguments.limit, logs):
-                sweeps = sum(int(count) for count in re.findall(r"mean-field solve: .* after (\d+) sweeps", (logs / f"{seed}.log").read_text()))
+            for seed, rows in run(batch, arguments.workers, arguments.limit, logs, Path(scratch)):
+                log = logs / f"{seed}.log"
+                sweeps = sum(int(count) for count in re.findall(r"mean-field solve: .* after (\d+) sweeps", log.read_text() if log.exists() else ""))
                 for row in rows:
                     row |= {"commit": commit, "sweeps": sweeps}
                     line = "\t".join(f"{value:.4g}" if isinstance(value := row.get(column, ""), float) else str(value).replace("\t", " ") for column in COLUMNS)
@@ -474,7 +513,9 @@ def main() -> None:
                     counts[str(row["outcome"])] += 1
                     counts["collapse"] += row.get("collapse") == "yes"
                     counts["not converged"] += row.get("converged") == "no"
-                    if row["outcome"] not in ("score", "refused") or row.get("collapse") == "yes":
+                    changed = row.get("again", "same") != "same"
+                    counts["another fit after a stop"] += changed
+                    if row["outcome"] not in ("score", "refused") or row.get("collapse") == "yes" or changed:
                         print(line, flush=True)
                 table.flush()
     print(dict(counts), flush=True)
