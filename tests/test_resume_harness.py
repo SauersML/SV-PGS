@@ -32,7 +32,7 @@ from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES
 from sv_pgs.units import RECORD
 from tests.directory_remote import DirectoryRemote
-from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, make_workspace
+from tests.workspace import BUDGET, _Recorder, _bindings, make_workspace
 
 BOOKKEEPING = ("batches",)
 """The score and effects steps' batches (``sv_pgs.units``): restart state whose records carry a fresh
