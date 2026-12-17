@@ -840,10 +840,12 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     monkeypatch.setattr(arms.scale_mixture_ep, "hyper_step", lambda _prior, held_edges: "step")
     monkeypatch.setattr(arms.stage2_wiring, "fit_empirical_bayes", lambda **_arguments: None)
     # The second model goes back to its start.
-    monkeypatch.setattr(arms.full_data_fit._FullDataMeanField, "keep_start", lambda _oracle, fits, _tolerance: fits)
-    oracle = SimpleNamespace(
-        elbo=np.array([-5.0, -6.0]), kept_start=np.array([False, True]), best=[None, (SimpleNamespace(elbo=-5.75), None)], ended_at=lambda model, _fit, tolerance: oracle.elbo[model] - tolerance,
-    )
+    def back(oracle, fits, _tolerance):
+        oracle.elbo = np.array([-5.0, -5.25])
+        return fits
+
+    monkeypatch.setattr(arms.full_data_fit._FullDataMeanField, "restore_best", back)
+    oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]), restored=np.array([False, True]), ended_at=lambda model, _fit, tolerance: oracle.elbo[model] - tolerance)
     base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
     with arms.learning_watched() as stages:
         arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle, 0, 0.5)
@@ -853,7 +855,7 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
         assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
         arms.stage2_wiring.fit_empirical_bayes()
         fits = arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle, 0, 0.5)
-        arms.full_data_fit._FullDataMeanField.keep_start(oracle, fits, 0.5)
+        arms.full_data_fit._FullDataMeanField.restore_best(oracle, fits, 0.5)
         del fits
     assert [stage.untried for stage in stages] == [[["class", "length"], []]]
     assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
