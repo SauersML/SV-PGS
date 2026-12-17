@@ -488,6 +488,24 @@ def test_each_model_keeps_the_start_whose_search_ended_with_more_evidence(tmp_pa
     assert not first.restored.any()
 
 
+def test_a_certificate_without_effects_leaves_the_other_start_open(tmp_path: Path) -> None:
+    """Both searches met their criterion, the first at hardly any variance. The evidence is flat there, so its criterion says nothing about
+    priors with effects: the other start's end is taken where it stands higher. One that has effects is kept."""
+    from sv_pgs.full_data_fit import _ended_fits, _FullDataMeanField
+    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
+
+    oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
+    lattice, tolerance = prior.log_variance_grid, 0.5 / DRAWS
+    nothing = log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0]))
+    first, second = oracle_of([0, 1]), oracle_of([0, 1])
+    assert all(point is not None for point in first([starts[0], nothing])) and all(point is not None for point in second([nothing, starts[1]]))
+    assert isinstance(first, _FullDataMeanField)
+    own, other = ([replace(fit, certified=True) for fit in _ended_fits(oracle, tolerance)] for oracle in (first, second))
+    assert [first.leaves_open(model, fit, tolerance) for model, fit in enumerate(own)] == [False, True]
+    kept, taken = first.take_better(second, own, other, tolerance)
+    assert taken.tolist() == [False, True] and kept[0] is own[0] and kept[1] is other[1]
+
+
 @pytest.mark.parametrize(("ended", "taken"), [(np.inf, False), (20.0, False), (0.0, True)], ids=["ended without it", "ended stiffer", "ended as free"])
 def test_a_freer_prior_s_higher_elbo_takes_no_model_from_where_its_search_ended(tmp_path: Path, ended: float, taken: bool) -> None:
     """The search tried a rougher density at weights of 1, where the ELBO is five nats higher. That says it is the better place only
@@ -560,6 +578,42 @@ def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkey
     named = [refusal for refusal in fit.certificate.refusals if "no fixed point at the start" in refusal]
     assert len(named) == fit.member_mean.shape[1] and all("ended uncertified" in refusal for refusal in named)
     assert np.all(np.isfinite(fit.member_mean)) and fit.member_mean.any()
+
+
+@pytest.mark.parametrize("number", ["slope", "structural"])
+def test_a_number_of_the_start_is_learned_at_the_top_of_its_evidence(tmp_path: Path, number: str) -> None:
+    """``learned_shift`` of two traits, against shifts of up to three times its prior's spread, each with the best one variance there from an oracle
+    of its own: no shift has more evidence with its own prior than the one returned, though the place was not searched again for it."""
+    from sv_pgs.full_data_fit import _FullDataMeanField, learned_shift
+    from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, fit_place
+    from sv_pgs.stage2_wiring import _target_view
+
+    oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
+    log_variance = 2.0 * np.log(statistics.scales)
+    assert np.ptp(log_variance) > 1.0, "every record varies alike, which shows nothing here"
+    column, centre, spread = (
+        (log_variance, *FREQUENCY_SLOPE) if number == "slope" else ((np.arange(log_variance.shape[0]) % 5 == 0).astype(np.float64), 0.0, STRUCTURAL_SPREAD)
+    )
+    offsets = log_variance + centre * column
+    for trait in range(2):
+        view, start = _target_view(statistics, trait), oracle_of([trait])
+
+        def evidence(shift: float) -> float:
+            """The trait's at the best place for ``shift``, with the shift's own prior."""
+            measure = offsets + shift * column
+            shifted = replace(prior, log_variance_offset=measure - measure.max())
+            moment, = moment_starts(view, shifted)
+            oracle = _FullDataMeanField(start.gaussian, view, shifted, DRAWS, 1 << 22, 13, np.array([moment.noise]))
+            fit_place(shifted, [moment.mean_variance], oracle, 1 << 22, 0.5 / DRAWS)
+            return float(oracle.elbo[0]) - 0.5 * (shift / spread) ** 2
+
+        found = learned_shift(
+            gaussian=start.gaussian, statistics=view, offsets=offsets, column=column, spread=spread, start_noise=float(start.noise[0]),
+            highest=np.inf, draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=None,
+        )
+        lost = max(evidence(shift) for shift in spread * np.linspace(-3.0, 3.0, 13)) - evidence(found)
+        print(number, found, "lost", lost)
+        assert lost <= 4.0 * 0.5 / DRAWS
 
 
 def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

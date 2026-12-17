@@ -261,6 +261,7 @@ class DenseDualTile:
     def __init__(self, values: Any, array_module: Any) -> None:
         self.values = values
         self.array_module = array_module
+        self.means = array_module.zeros(values.shape[1])
 
     def sample_operand(self, left: Any, relative_error: float) -> Any:
         return rounded_operand(left, relative_error, self.array_module)
