@@ -8,7 +8,8 @@ on it. ``fit`` fits one trait with the prior of each ARM and prints a row for ea
 
 An ARM is SHARE:DRAW, the prior learned on one in SHARE of the REGIONS: every SHARE-th from the start that random draw DRAW gives; ``1:0`` is every region.
 SHARE:DRAW:svs draws regions with a chance in proportion to their structural variants. ``1:0:again`` solves with the prior of ``1:0`` and other random orders:
-how far two scores are apart by chance. ``law`` learns nothing and solves with the law that the trait's effects were drawn from; ``law:exons`` is that law
+how far two scores are apart by chance. ``normal:PLACE:WIDTH`` learns nothing and gives all records
+that one log-normal, the only form the package's search leaves while every weight is switched off. ``law`` learns nothing either and solves with the law that the trait's effects were drawn from; ``law:exons`` is that law
 with every exon's higher chance of an effect averaged into its class, ``law:classes`` with all classes averaged too, and ``law:flat`` with one variance per allele
 at every frequency as well. What a part of the law is worth in r2 is the step between two of them.
 
@@ -55,6 +56,7 @@ from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.scale_mixture_ep import (
     MixtureHyperparameters,
     ScaleMixturePrior,
+    log_normal_hyperparameters,
     prior_second_moment,
     scale_mixture_prior,
     transfer_hyperparameters,
@@ -452,6 +454,8 @@ def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people
                     scale = problem.effect_scale()
                     prior, hyperparameters = true_law(whole, problem.kind, problem.records["in_exon"], problem.records["frequency"], problem.trait, scale, draw)
                     row |= {"scale": scale}
+                elif share == "normal":
+                    hyperparameters = log_normal_hyperparameters(whole.prior, float(draw), float(how[0]))
                 elif "again" in how:
                     kept = np.load(prior_file)
                     prior = whole.on(kept["offset"], kept["nodes"], float(kept["reach"][0]), float(kept["reach"][1]))
