@@ -19,7 +19,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, fit_empirical_bayes, moment_starts, scoring_models, stage0_lattice
-from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
+from sv_pgs.scale_mixture_ep import initial_hyperparameters, log_normal_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_request, trait_store, write_store
@@ -86,6 +86,23 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     expected = (oblique**2) @ oracle.variance[:, 0] + np.einsum("ij,jk,ik->i", c, np.linalg.inv(gram), c)
     assert np.allclose(variance[rows], expected, rtol=1e-8, atol=1e-12)
     np.testing.assert_allclose(oracle.covariate_coefficients(0), alpha, rtol=1e-8, atol=1e-10)
+
+
+def test_a_solve_from_sites_that_are_wrong_about_everybody_ends_where_one_from_the_start_does(tmp_path: Path) -> None:
+    """Sites built where every case is predicted a control and every control a case, 40 on the log odds: hardly any weight, and a first step that
+    under a wide prior promises far more than any likelihood can have. The solve is put back to the start's sites after a sweep or two."""
+    _store_, _covariate, labels, sites, statistics, prior, gaussian, *_rest = _problem(tmp_path, 5)
+    lattice = prior.log_variance_grid
+    wide = log_normal_hyperparameters(prior, float(np.log(moment_starts(statistics, prior)[0].mean_variance) + 4.0), float(lattice[1] - lattice[0]))
+    wrong = BernoulliSites.at(labels, sites.training, -40.0 * (2.0 * labels - 1.0), np.zeros(SAMPLES))
+    ends = []
+    for given in (sites, wrong):
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[given])
+        assert oracle([wide])[0] is not None
+        ends.append((float(oracle.elbo[0]), int(oracle.model_passes[0]), float(oracle._bernoulli_ceiling[0])))
+    (first, passes, ceiling), (second, more, _ceiling) = ends
+    assert max(first, second) < ceiling and abs(first - second) <= 2.0 * (0.5 / DRAWS)
+    assert more <= 2 * passes + 10
 
 
 def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: Path) -> None:
