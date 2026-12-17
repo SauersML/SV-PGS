@@ -301,8 +301,7 @@ def test_a_card_holds_no_more_than_was_counted_before(monkeypatch: pytest.Monkey
         given = sampler.layouts[0].genotypes.packed.held + sum(partners.nbytes for layout in sampler.layouts for _starts, partners in layout.partners)
         return held - given, pool.total_bytes() - before - given, given
 
-    sets = TRAITS * chains // 8
-    counted = laid_out_bytes(MANY, records, covariates, TRAITS * chains, len(devices)) + sampler_bytes(MANY, records, covariates, TRAITS, chains, sets, cards=len(devices))
+    counted = laid_out_bytes(MANY, records, covariates, TRAITS * chains, len(devices)) + sampler_bytes(MANY, records, covariates, TRAITS, chains, chains // 8, cards=len(devices))
     for held, most, given in Shares(cupy, devices, MANY).run(work):
         print("devices", devices, "held", held, "most", most, "counted", counted, "genotypes and partners", given)
         assert held <= counted <= 1.5 * most

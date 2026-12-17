@@ -57,17 +57,23 @@ def laid_out_bytes(people: int, records: int, covariates: int, columns: int, car
     return 2 * (products + tables + records * (5 * whole + 2 * single + 2 * long + double)) + single * covariates * own
 
 
-def sampler_bytes(people: int, records: int, covariates: int, traits: int, chains: int, sets: int, numbers: int = 0, cards: int = 1) -> int:
-    """The bytes of a ``CardSampler`` on each of ``cards``, beside what is laid out: so many ``chains`` of each trait, whose sums are in ``sets`` for all traits together, and the law's
-    ``numbers``. At the end every card has the others' sums beside its own, and what comes of adding two of them."""
+def sampler_bytes(people: int, records: int, covariates: int, traits: int, chains: int, sets: int, numbers: int = 0, terms: int = 0, points: int = 0, cards: int = 1) -> int:
+    """The bytes of a ``CardSampler`` on each of ``cards``, beside what is laid out: so many ``chains`` of each trait, whose sums are in so many ``sets``, and the law's ``numbers``. Yes/no
+    traits have so many ``terms`` of each record, and their draws are summed over so many ``points``, for every chain with a law of its own."""
     whole, single, double = _bytes(np.int32, np.float32, np.float64)
     (own, width, parts), columns, laws = _on_a_card(people, records, cards), traits * chains, len(SUMS) + numbers
-    sums = single * laws * sets * records
-    by_record = records * (single * (columns + 2 * traits) + whole) + sums + max(columns * records, (parts + min(2, parts - 1) - 1) * sums)
+    by_record = records * (single * (columns + traits * (2 + terms + laws * sets)) + whole + columns)
     crossing = 0 if parts == 1 else 2 * double
-    by_group = columns * width * (2 * double + single * laws + crossing)
+    by_group = columns * width * (2 * double + single * (laws + points * (1 + numbers)) + crossing)
     by_person = own * (single * (columns + 3 * traits)) + double * columns * max(own // GROUP, -(-people // CHUNK)) * (3 + covariates)
     return by_record + by_group + by_person
+
+
+def traits_within(limit: int, traits: int, people: int, records: int, covariates: int, chains: int, sets: int, **more: int) -> int:
+    """How many of the ``traits``, which have the same covariates, each of the cards has room for at once in ``limit`` bytes, by ``laid_out_bytes`` and ``sampler_bytes``, which takes the
+    rest: 0 where not even one has. How many chains a trait has doesn't give way, since its accuracy is made of them."""
+    laid = lambda at_once: laid_out_bytes(people, records, covariates, at_once * chains, more.get("cards", 1))
+    return next((at_once for at_once in range(traits, 0, -1) if laid(at_once) + sampler_bytes(people, records, covariates, at_once, chains, sets, **more) <= limit), 0)
 
 
 class Layout:
