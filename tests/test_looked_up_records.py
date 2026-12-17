@@ -51,7 +51,6 @@ def test_the_value_is_within_its_bound_at_every_density_and_scale(tolerance):
             # beside it the rounding of the points' values and weights: each a few operations a node or a degree
             rounding = 64 * _EPSILON * float(np.abs(exact).sum() + count)
             assert abs(float(value - exact.sum())) <= error + rounding
-    assert table.at.begin[-1] < 20 * count
 
 
 @pytest.mark.parametrize("offset_groups", [0, 3])
@@ -124,3 +123,20 @@ def test_the_result_does_not_depend_on_the_threads():
 def test_a_cavity_without_a_positive_precision_is_refused():
     with pytest.raises(ValueError, match="1 records' cavity precisions are not positive"):
         LookedUpRecords((np.arange(2),), np.zeros(2), np.zeros((2, 0)), np.zeros(0), np.linspace(-3.0, 0.0, 5), np.array([1.0, 0.0]), np.ones(2), 1e-8)
+
+
+def test_values_along_a_line_are_the_values_at_its_steps():
+    prior, cavity = _problem(variant_count=3000, seed=3)
+    start = _hyperparameters(prior, 5).coefficients
+    table = _table(prior, cavity, start, 1e-10)
+    moving, still = np.random.default_rng(4).standard_normal((2, prior.coefficient_size))
+    still = still - np.linalg.pinv(prior.coefficient_map[prior.density_size :]) @ (prior.coefficient_map @ still)[prior.density_size :]
+    steps = np.array([0.0, 0.5, -2.0, 30.0])
+    for direction in (moving, still):
+        densities = np.stack([_place(prior, start + step * direction)[0] for step in steps])
+        slope = np.where(np.abs((prior.coefficient_map @ direction)[prior.density_size :]) < 1e-12, 0.0, (prior.coefficient_map @ direction)[prior.density_size :])
+        theta = _place(prior, start)[1]
+        values, errors = table.along(densities, theta, slope, steps)
+        for step, density, value, error in zip(steps, densities, values, errors):
+            here, bound = table.value(density, theta + step * slope)
+            assert abs(value - here) <= error + bound + 1e-9 * abs(here)

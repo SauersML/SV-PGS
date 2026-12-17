@@ -124,7 +124,7 @@ def _stretches(place: F64Array, signal: F64Array, own: _Stretch, tolerance: floa
 
 @numba.njit(cache=True, parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
 def _moved(offset, design, theta, parts, place):
-    """Each record's s, and each part's least and greatest."""
+    """Each record's s = o + d' theta, and each part's least and greatest."""
     ends = np.empty((parts.shape[0] - 1, 2))
     for part in numba.prange(parts.shape[0] - 1):
         low, high = np.inf, -np.inf
@@ -654,18 +654,21 @@ class LookedUpRecords:
         self.at: _Place | None = None
         self.shares = np.empty((0, grid.shape[0]))
 
+    def _laid(self, offset: F64Array, design: F64Array, theta: F64Array) -> _Place:
+        """The cells for the records at s = ``offset`` + ``design`` theta. The records' own places in them are held for the newest ones alone."""
+        low, high = launch(_moved, offset, design, theta, self.parts, self.place).T
+        every = np.arange(self.counts.shape[0])
+        first = np.searchsorted(self.stretch_of, every)
+        extent = np.maximum.reduceat(high, first) - np.minimum.reduceat(low, first)
+        own = every, np.argmin(_operations(self.counts[:, None], extent[:, None], self.widths, self.costs), axis=1)
+        width, in_scale, in_signal, kept = self.widths[own], self.in_scale[own], self.in_signal[own], self.kept[own]
+        slots = launch(_cells, self.parts, self.stretch_of, width, self.place, self.cell)
+        begin = np.concatenate([[0], np.cumsum((in_scale * in_signal)[slots[0]])])
+        return _Place(theta, width, in_scale, in_signal, kept, *slots, begin)
+
     def _at(self, theta: F64Array) -> _Place:
         if self.at is None or not np.array_equal(self.at.theta, theta):
-            theta = np.array(theta, dtype=np.float64)
-            low, high = launch(_moved, self.offset, self.design, theta, self.parts, self.place).T
-            own = np.arange(self.counts.shape[0])
-            first = np.searchsorted(self.stretch_of, own)
-            extent = np.maximum.reduceat(high, first) - np.minimum.reduceat(low, first)
-            own = own, np.argmin(_operations(self.counts[:, None], extent[:, None], self.widths, self.costs), axis=1)
-            width, in_scale, in_signal, kept = self.widths[own], self.in_scale[own], self.in_signal[own], self.kept[own]
-            slots = launch(_cells, self.parts, self.stretch_of, width, self.place, self.cell)
-            begin = np.concatenate([[0], np.cumsum((in_scale * in_signal)[slots[0]])])
-            self.at = _Place(theta, width, in_scale, in_signal, kept, *slots, begin)
+            self.at = self._laid(self.offset, self.design, np.array(theta, dtype=np.float64))
         return self.at
 
     def _points(self, at: _Place, log_density: F64Array) -> tuple[F64Array, F64Array, I64Array]:
@@ -713,12 +716,28 @@ class LookedUpRecords:
         beyond = _beyond(coefficients, at.kept, at.slot_stretch, at.slot_records, at.begin, at.in_scale, at.in_signal)
         return at.weights, self.bound + beyond, slope, curvature
 
-    def value(self, log_density: F64Array, theta: F64Array) -> tuple[float, float]:
-        """sum_j log Z_j, with ``log_density`` the classes' log pi, and the most by which it is off."""
-        at = self._at(theta)
+    def _value(self, at: _Place, log_density: F64Array) -> tuple[float, float]:
         values = self._points(at, log_density)[0]
         weights, error, _slope, _curvature = self._weighed(at, values, _VALUE)
         return float(weights[:, 0] @ values), error
+
+    def value(self, log_density: F64Array, theta: F64Array) -> tuple[float, float]:
+        """sum_j log Z_j, with ``log_density`` the classes' log pi, and the most by which it is off."""
+        return self._value(self._at(theta), log_density)
+
+    def along(self, log_densities: F64Array, theta: F64Array, direction: F64Array, steps: F64Array) -> tuple[F64Array, F64Array]:
+        """``value`` at each theta + t ``direction`` for t in ``steps``, with each step's own ``log_densities``. A record moves by t times one number,
+        its slope, and not at all where the direction leaves theta as it is: then its weights serve every step."""
+        start, slope = np.empty_like(self.offset), np.empty_like(self.offset)
+        launch(_moved, self.offset, self.design, np.array(theta, dtype=np.float64), self.parts, start)
+        launch(_moved, np.zeros_like(self.offset), self.design, np.array(direction, dtype=np.float64), self.parts, slope)
+        # the held records' places go to the line
+        self.at, at, still, found = None, None, not slope.any(), np.empty((steps.shape[0], 2))
+        for index, (step, log_density) in enumerate(zip(steps, log_densities)):
+            if at is None or not still:
+                at = self._laid(start, slope[:, None], np.array([step]))
+            found[index] = self._value(at, log_density)
+        return found[:, 0], found[:, 1]
 
     def objective(self, log_density: F64Array, theta: F64Array, hessian_too: bool = True) -> tuple[float, float, float, F64Array, F64Array]:
         """(sum_j log Z_j, the most by which it is off, the sum of its terms' sizes, its gradient and its Hessian); the Hessian zero unless it
