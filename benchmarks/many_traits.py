@@ -159,7 +159,7 @@ def fits(work: Path, first: int, count: int, shares: Sequence[float], minutes: f
 
 def sweeps(people: int, records: int, traits: list[int]) -> None:
     from sv_pgs.code_products import CodeBlockTile
-    from sv_pgs.device_sweep import PanelGrams, SweepLayout
+    from sv_pgs.device_sweep import PanelGrams
     from sv_pgs.dual_solve import covariate_whitener
     from sv_pgs.host_kernels import one_processor_free
     from sv_pgs.host_sweep import HostSweeps
@@ -171,10 +171,7 @@ def sweeps(people: int, records: int, traits: list[int]) -> None:
         codes = rng.integers(-127, 128, size=(last - first, people), dtype=np.int8)
         tiles.append(CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 26))
     covariates = np.column_stack([np.ones(people), rng.normal(size=(people, COVARIATES - 1))])
-    layout = SweepLayout(
-        np, [0] * len(bounds), [np.arange(*bound) for bound in bounds], bounds, np.arange(records), np.ones(records), rng.integers(0, CLASSES, records),
-        lambda count: iter([(0, count)]), covariates,
-    )
+    members = [np.arange(*bound) for bound in bounds], bounds, np.arange(records), np.ones(records), rng.integers(0, CLASSES, records), covariates
     print("people\trecords\ttraits\tcores\tseconds\tseconds_a_trait\tseconds_grams")
     with one_processor_free():
         for models in traits:
@@ -186,7 +183,7 @@ def sweeps(people: int, records: int, traits: list[int]) -> None:
                 residual -= basis @ (basis.T @ residual)
             density = rng.normal(size=(models, CLASSES, NODES))
             kept = HostSweeps(
-                layout, grams=[PanelGrams()] * models, names=range(models), masks=roots, residuals=residuals,
+                *members, grams=[PanelGrams()] * models, names=range(models), masks=roots, residuals=residuals,
                 log_density=density - np.log(np.exp(density).sum(axis=2, keepdims=True)), grid=np.broadcast_to(np.linspace(-16.0, -2.0, NODES), density.shape), log_scale=np.zeros((records, models)),
                 squares=np.repeat((roots * roots).sum(axis=1)[None, :], records, axis=0), mean=np.zeros((records, models)), covariate_factors=factors,
                 regressions=[np.concatenate([tile.rmatmat(np.square(root)[:, None] * covariates @ factor) for tile in tiles]) for root, factor in zip(roots, factors)],

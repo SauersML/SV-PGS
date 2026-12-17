@@ -38,7 +38,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices
-from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
+from sv_pgs.device_sweep import PANEL, PIECE_COLUMNS, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
@@ -577,11 +577,14 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
             regressions=[oracle.regressions[model][0] for oracle, model, _hyperparameters in rows],
             node_counts=[oracle.prior.grid_size for oracle, _model, _hyperparameters in rows],
         )
-        layout = oracles[0]._sweep_layout(source)
-        sweeps = HostSweeps(layout, **given) if kernels is None else PanelSweeps(
-            xp, kernels, layout, gram_columns=lambda: max(PANEL, oracles[0]._dense_columns() // PANEL * PANEL),
-            every_panel=kernels.checking > 0 and not all(oracle.gaussian.panels_checked[model] for oracle, model, _hyperparameters in rows), **given,
-        )
+        first = oracles[0]
+        if kernels is None:
+            sweeps = HostSweeps(first.member_blocks, source.block_bounds, first.ties.group, first.sign, first.class_index, first.gaussian.covariates, **given)
+        else:
+            sweeps = PanelSweeps(
+                xp, kernels, first._sweep_layout(source), gram_columns=lambda: max(PANEL, first._dense_columns() // PANEL * PANEL),
+                every_panel=kernels.checking > 0 and not all(oracle.gaussian.panels_checked[model] for oracle, model, _hyperparameters in rows), **given,
+            )
         held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
     # A sweep that fails leaves the oracles' moments and residuals where they were, never the devices' half-swept ones.
     for oracle in oracles:
@@ -591,13 +594,16 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
 
 
 _ORDER_STATES = ("where it began", "where it ended", "the sweep's", "the common read's")
+_ORDER_SWEEP_ARRAYS = ("order", "squares", "log scales", *("pieces of the ELBO",) * PIECE_COLUMNS, *("panel Grams",) * PANEL)
 
 
 def order_bytes(members: int, samples: int, covariates: int) -> int:
     """The host's bytes that each further order of a mode search takes, beside its ``working_bytes``, while it is solved beside others: its oracle, the
-    column squares and regressions at the sites it moves to, and its model's state as often as ``_ORDER_STATES`` says."""
+    column squares and regressions at the sites it moves to, its model's state as often as ``_ORDER_STATES`` says, and what its sweeps keep over the members."""
     state = len(_MODEL_STATE_ARRAYS) - 1
-    return state_bytes(samples, members, covariates) + _FLOAT_BYTES * ((1 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
+    return state_bytes(samples, members, covariates) + _FLOAT_BYTES * (
+        (1 + covariates + len(_ORDER_STATES) * state + len(_ORDER_SWEEP_ARRAYS)) * members + len(_ORDER_STATES) * samples
+    )
 
 
 def state_bytes(sample_count: int, member_count: int, covariate_count: int) -> int:

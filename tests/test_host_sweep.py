@@ -8,7 +8,7 @@ import pytest
 
 from sv_pgs.host_sweep import HostSweeps, sweep_block
 from sv_pgs.device_sweep import MOMENTS, PanelGrams
-from tests.test_sweep_models import _NODES, _layout, assert_host_sweeps, sweep_problem
+from tests.test_sweep_models import _NODES, assert_host_sweeps, sweep_problem
 
 _SAMPLES = 2300
 """Three blocks of people, the last one short."""
@@ -23,7 +23,8 @@ def _ordered(problem, seed: int):
 def _begun(problem, models) -> HostSweeps:
     columns = list(models)
     return HostSweeps(
-        _layout(np, problem), grams=[PanelGrams() for _model in columns], names=columns, masks=problem["masks"][columns], residuals=problem["residuals"][columns],
+        *(problem[name] for name in ("member_blocks", "bounds", "group", "sign", "classes", "covariates")),
+        grams=[PanelGrams() for _model in columns], names=columns, masks=problem["masks"][columns], residuals=problem["residuals"][columns],
         log_density=problem["log_density"][columns], grid=problem["grid"][columns], node_counts=problem["node_counts"][columns] if "node_counts" in problem else None,
         log_scale=problem["log_scale"][:, columns], squares=problem["squares"][:, columns], mean=np.zeros((problem["group"].shape[0], len(columns))),
         covariate_factors=[problem["factors"][model] for model in columns], regressions=[problem["regressions"][model] for model in columns],

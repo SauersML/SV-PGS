@@ -17,7 +17,7 @@ import numpy as np
 
 from benchmarks.contest import processor
 from sv_pgs.code_products import CodeBlockTile
-from sv_pgs.device_sweep import PanelGrams, SweepLayout
+from sv_pgs.device_sweep import PanelGrams
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.host_sweep import HostSweeps, sweep_block
@@ -55,14 +55,11 @@ def main() -> None:
     classes = rng.integers(0, CLASSES, records)
     print(f"{args.codes.stem}: {records} records, {people} people, {numba.get_num_threads()} threads, {processor()}", flush=True)
 
-    def layout(order: int) -> SweepLayout:
+    def begun(order: int) -> HostSweeps:
         own = np.random.default_rng(order)
         members = [np.arange(*bound) if order == 0 else own.permutation(np.arange(*bound)) for bound in bounds]
-        return SweepLayout(np, [0] * len(bounds), members, bounds, np.arange(records), np.ones(records), classes, lambda count: iter([(0, count)]), covariates)
-
-    def begun(order: int) -> HostSweeps:
         return HostSweeps(
-            layout(order), grams=[PanelGrams()], names=[0], masks=root[None], residuals=residual[None], log_density=density[None], grid=grid[None], log_scale=np.zeros((records, 1)),
+            members, bounds, np.arange(records), np.ones(records), classes, covariates, grams=[PanelGrams()], names=[0], masks=root[None], residuals=residual[None], log_density=density[None], grid=grid[None], log_scale=np.zeros((records, 1)),
             squares=squares[:, None], mean=np.zeros((records, 1)), covariate_factors=[factor], regressions=[regressions],
         )
 
