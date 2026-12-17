@@ -24,14 +24,16 @@ import numpy as np
 
 from benchmarks import correctness, drivers
 
-ARMS = {"package": None, "whole": 1, "half": 2, "quarter": 4}
-"""How many nodes stand where the start lattice has one; None: the package's own way."""
+ARMS = {"package": None, "whole": 1, "half": 2, "quarter": 4, "longer": -1}
+"""How many nodes stand where the start lattice has one; None: the package's own way; -1: one, and the lattice goes on past its top by its own length."""
 KEPT = ("r2", "slope", "converged", "components", "never_tried", "found_nothing", "refusals", "people_interval", "people_variance", "learned_variance", "noise")
 
 
 def divided(nodes: np.ndarray, parts: int) -> np.ndarray:
-    """Every cell of the lattice in ``parts`` equal ones, by their midpoints: the same interval."""
+    """Every cell of the lattice in ``parts`` equal ones, by their midpoints: the same interval. -1: the same cells and as many above them."""
     spacing = nodes[1] - nodes[0]
+    if parts < 0:
+        return nodes[0] + spacing * np.arange(2 * nodes.size - 1)
     return nodes[0] - 0.5 * spacing + spacing / parts * (np.arange(parts * nodes.size) + 0.5)
 
 
@@ -39,16 +41,24 @@ def divided(nodes: np.ndarray, parts: int) -> np.ndarray:
 def on_lattice(parts: int | None) -> Iterator[dict[str, list]]:
     """Fits inside stand on the start lattice in ``parts``. Yields what they did: every search's lattice, evidence and end, and every lattice check."""
     from sv_pgs import full_data_fit, stage2_wiring
+    from sv_pgs.scale_mixture_ep import log_scale
 
     start, check, search = stage2_wiring.stage0_lattice, stage2_wiring.lattice_check, full_data_fit.fit_hyperparameters
-    seen: dict[str, list] = {"searches": [], "checks": []}
+    seen: dict[str, list] = {"searches": [], "checks": [], "ends": []}
 
     def lattice(*arguments, **options):
         nodes, floor, top = start(*arguments, **options)
         return (nodes if parts is None else divided(nodes, parts)), floor, top
 
-    def checked(prior, *arguments):
-        found = check(prior, *arguments)
+    def checked(prior, hyperparameters, cavity, *arguments):
+        found = check(prior, hyperparameters, cavity, *arguments)
+        # The log variance at which an effect alone is likeliest: (h^2 / P - 1) / P over its scale; the largest one, against the lattice's end.
+        precision, shift = np.asarray(cavity.precision, dtype=np.float64), np.asarray(cavity.shift, dtype=np.float64)
+        proper = precision > 0.0
+        excess = np.divide(np.square(shift), precision, out=np.zeros_like(shift), where=proper) - 1.0
+        own = np.log(excess[excess > 0.0] / precision[excess > 0.0]) - log_scale(prior, hyperparameters.coefficients)[excess > 0.0]
+        nodes = prior.log_variance_grid
+        seen["ends"].append([float(nodes[-1]), float(prior.kernel_top), float(own.max(initial=-np.inf)), int(np.count_nonzero(~proper & (shift != 0.0)))])
         seen["checks"].append([prior.grid_size, found.refined_log_normalizer, found.refined_moments, found.gain_past_top, bool(found.refine), bool(found.extend)])
         return found if parts is None else dataclasses.replace(found, tolerance=np.inf)
 
@@ -87,10 +97,9 @@ def fit_draw(draw: correctness.Draw) -> tuple[list[dict], np.ndarray]:
     return [row | {"converged": "yes" if row["converged"] in (True, "yes") else "no", "refusals": row["note"]}], np.column_stack(scores)
 
 
-def compared(data: object, fit: Callable, first: int, limit: int) -> dict:
-    """``fit`` of the same ``data`` by every version, beginning with number ``first``: the first one of a process also compiles."""
+def compared(data: object, fit: Callable, names: list[str], first: int, limit: int) -> dict:
+    """``fit`` of the same ``data`` by the versions ``names``, beginning with number ``first``: the first one of a process also compiles."""
     line, scores = {"arms": {}, "apart": {}, "failed": {}}, {}
-    names = list(ARMS)
     for name in names[first % len(names):] + names[: first % len(names)]:
         began = time.perf_counter()
         try:
@@ -116,6 +125,8 @@ def table(lines: list[dict]) -> str:
     for name in ARMS:
         rows = [row for line in lines for row in line["arms"].get(name, [])]
         both = [line["arms"] for line in lines if name in line["arms"] and "whole" in line["arms"]]
+        if not both:
+            continue
         gains = {change: [[a[change] - b[change] for a, b in zip(arms[name], arms["whole"]) if None not in (a.get(change), b.get(change))] for arms in both] for change in changes}
         means = {change: np.array([np.mean(gain) for gain in found if gain]) for change, found in gains.items()}
         flat, ratio = np.concatenate(gains["r2"]), np.exp(np.mean([np.log(arms[name][0]["seconds"] / arms["whole"][0]["seconds"]) for arms in both]))
@@ -132,6 +143,7 @@ def main() -> None:
     parser.add_argument("--point", type=int)
     parser.add_argument("--move", type=drivers.moved_knob, action="append", default=[])
     parser.add_argument("--draw", nargs=2, metavar=("SETTING", "SEED"), help="a setting of benchmarks/correctness.py, and a seed")
+    parser.add_argument("--versions", nargs="+", choices=list(ARMS), default=list(ARMS))
     parser.add_argument("--limit", type=int, default=900, help="seconds after which a fit is stopped")
     parser.add_argument("--table", type=Path)
     arguments = parser.parse_args()
@@ -147,7 +159,7 @@ def main() -> None:
         seed, moved = arguments.point, dict(arguments.move)
         knobs = drivers.setting(seed) | moved
         about, data, fit = {"point": seed, "knobs": knobs, "moved": sorted(moved)}, drivers.simulate(knobs, seed), fit_study
-    print(json.dumps(about | compared(data, fit, seed, arguments.limit)), flush=True)
+    print(json.dumps(about | compared(data, fit, arguments.versions, seed, arguments.limit)), flush=True)
 
 
 if __name__ == "__main__":
