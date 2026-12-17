@@ -206,7 +206,7 @@ def test_a_model_s_sweep_is_the_same_whichever_models_share_it() -> None:
 def test_many_models_sweep_as_they_do_alone_to_rounding() -> None:
     """More models than go straight from the codes: their blocks are matrix products, whose sums run in another order."""
     problem, kernels, columns = sweep_problem(np, 5), CpuPanelKernels(), (0, 1, 2) * 3
-    assert len(columns) > host_sweep._FEW
+    assert len(columns) > host_sweep._FOUR
     alone = [batched_sweeps(np, kernels, problem, (model,), 3) for model in range(3)]
     for sweep, (residuals, totals, moments) in enumerate(batched_sweeps(np, kernels, problem, columns, 3)):
         for row, model in enumerate(columns):
@@ -263,46 +263,6 @@ def test_a_model_that_is_not_finite_leaves_the_others_their_sweeps(quantity: str
         np.testing.assert_array_equal(broken_totals[model], totals[model])
         for name in MOMENTS:
             np.testing.assert_array_equal(broken_moments[name][:, model], moments[name][:, model], err_msg=name)
-
-
-@pytest.mark.parametrize("beyond", [False, True])
-def test_panels_lead_a_model_whose_weights_keep_their_proportions(beyond: bool) -> None:
-    """Panels formed at a binary model's weights are kept where no row's weight has moved against another's by more than 1 / PANEL, and formed
-    anew where one has. Kept ones are off by no more than ``PanelGrams.lead`` says, and end at the weights' own fixed point."""
-    problem, kernels, held, model = sweep_problem(np, 4), CpuPanelKernels(), PanelGrams(), 2
-    layout, own = _layout(np, problem), problem["masks"][model]
-    before = own * np.sqrt(np.random.default_rng(5).uniform(3.0, 3.0 * (1.0 + (2.0 if beyond else 0.9) / PANEL), own.shape[0]))
-    columns = np.concatenate([(tile.codes_of(np.arange(stop - start)) - tile.means[:, None]) / tile.scales[:, None] for tile, (start, stop) in zip(problem["tiles"], problem["bounds"])])
-
-    def sweeps(grams, mask, mean, residual):
-        factor = covariate_whitener(np, problem["covariates"] * mask[:, None])
-        basis = problem["covariates"] * mask[:, None] @ factor
-        regressions = columns * mask @ basis
-        squares = np.sum(np.square(columns * mask - regressions @ basis.T), axis=1)[problem["group"]]
-        return PanelSweeps(
-            np, kernels, layout, grams=[grams], names=[model], masks=mask[None], residuals=residual[None], log_density=problem["log_density"][[model]],
-            grid=problem["grid"][[model]], log_scale=problem["log_scale"][:, [model]], squares=squares[:, None], mean=mean, covariate_factors=[factor],
-            regressions=[regressions], gram_columns=lambda: _GRAM_COLUMNS,
-        )
-
-    def tiles():
-        return ((start, stop, tile, device) for (start, stop), tile, device in zip(problem["bounds"], problem["tiles"], problem["devices"]))
-
-    nothing, noise = np.zeros((problem["group"].shape[0], 1)), problem["noise"][[model]]
-    sweeps(held, before, nothing, np.zeros(_SAMPLES)).sweep(tiles(), noise)
-    formed = dict(held._held)
-    kept = sweeps(held, own, nothing, problem["residuals"][model])
-    for _sweep in range(400):
-        residuals, _totals = kept.sweep(tiles(), noise)
-    mean = kept.moments()["mean"]
-    assert all((held._held[name] is values) != beyond for name, values in formed.items()) and np.max(np.abs(mean)) > 0.0
-    fresh = PanelGrams()
-    exact = sweeps(fresh, own, mean, residuals[0])
-    exact.sweep(tiles(), noise)
-    np.testing.assert_allclose(exact.moments()["mean"], mean, rtol=0.0, atol=1e-9 * np.max(np.abs(mean)))
-    for name, values in held._held.items():
-        error, size = (np.linalg.norm(matrix, 2, axis=(1, 2)) for matrix in (values - fresh._held[name], values))
-        assert np.all(error <= size / PANEL)
 
 
 def _oracle(tmp_path: Path):

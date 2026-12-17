@@ -86,9 +86,9 @@ def test_a_mandatory_lease_evicts_panels_and_never_fails_for_them():
     lease.release()
 
 
-def test_a_device_s_panels_are_charged_to_its_own_pool_and_new_proportions_release_only_their_model_s():
+def test_a_device_s_panels_are_charged_to_its_own_pool_and_a_moved_metric_releases_only_its_model_s():
     # The batched sweep builds each block's Grams on the block's device (``device_sweep.PanelSweeps``): each panel is
-    # named by and charged to that device's pool, and a model whose weights leave their proportions releases its own panels alone.
+    # named by and charged to that device's pool, and a model whose metric moves releases its own panels alone.
     size = _part().nbytes
     broker = MemoryBroker({"device0": 4 * size, "device1": 4 * size})
     grams, calls = PanelGrams(broker), []
@@ -97,19 +97,14 @@ def test_a_device_s_panels_are_charged_to_its_own_pool_and_new_proportions_relea
         calls.append(1)
         return _part()
 
-    mask, factor = np.array([0.0, 1.0, 1.0]), np.eye(1)
     for model in (0, 1):
-        assert grams.lead(model, mask, factor)
         _get(grams, (model, b"a"), build, pool="device0")
         _get(grams, (model, b"b"), build, pool="device1")
     assert broker.held("device0") == broker.held("device1") == 2 * size
     # The same members on the other device are another panel.
     assert _get(grams, (0, b"a"), build, pool="device0") is not _get(grams, (0, b"a"), build, pool="device1")
     assert len(calls) == 5 and broker.held("device1") == 3 * size
-    assert grams.lead(1, mask, factor)
-    assert not grams.lead(0, 0.5 * mask, factor)
-    assert broker.held("device0") == 2 * size and broker.held("device1") == 3 * size
-    assert grams.lead(0, mask * [1.0, 1.0, 1.1], factor)
+    grams.drop(0)
     assert broker.held("device0") == size and broker.held("device1") == size
     _get(grams, (1, b"a"), build, pool="device0")
     _get(grams, (1, b"b"), build, pool="device1")
