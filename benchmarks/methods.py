@@ -74,7 +74,7 @@ def covariate_basis(covariates: np.ndarray) -> np.ndarray:
 class Marginal:
     """The marginal regression of the outcome on each record with the covariates: by Frisch, Waugh and Lovell, that of
     the projected outcome on the projected dosages. The linkage disequilibrium that belongs to these statistics is the
-    correlation of the same projected dosages."""
+    correlation of the same projected dosages. A record that is the same for everybody has no effect and no error (NaN)."""
 
     def __init__(self, codes, covariates: np.ndarray, outcome: np.ndarray) -> None:
         basis = covariate_basis(covariates)
@@ -86,7 +86,9 @@ class Marginal:
         """The mean dosages, effects, standard errors and unit-norm projected dosages of ``rows``."""
         dosages = np.asarray(self.codes(rows), dtype=np.float32) / np.float32(127)
         means = dosages.mean(axis=1, dtype=np.float64)
+        same = dosages.min(axis=1) == dosages.max(axis=1)
         dosages -= (dosages @ self.basis) @ self.basis.T
+        dosages[same] = np.nan  # what rounding left of them would get an effect in the millions
         squares = np.einsum("ij,ij->i", dosages, dosages, dtype=np.float64)
         cross = dosages @ self.outcome
         effects = cross / squares
@@ -107,42 +109,60 @@ def annotation_table(records: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     return {name: values for name, values in table.items() if np.ptp(values) > 0}
 
 
-def ldpred2(codes, centimorgans: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
-    """The mean dosages and LDpred2-auto's effects of records in genetic order. ``codes(rows)`` gives their codes
-    (dosage x 127) for the training people. The band of correlations goes to disk a block of columns at a time."""
-    count = centimorgans.size
-    lo = np.searchsorted(centimorgans, centimorgans - WINDOW_CM, side="left")
-    hi = np.searchsorted(centimorgans, centimorgans + WINDOW_CM, side="right")
-    marginal, people = Marginal(codes, covariates, outcome), outcome.size
+def windows(centimorgans: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The rows lo .. hi - 1 within ``WINDOW_CM`` of each record."""
+    return np.searchsorted(centimorgans, centimorgans - WINDOW_CM, side="left"), np.searchsorted(centimorgans, centimorgans + WINDOW_CM, side="right")
+
+
+def write_band(marginal, centimorgans: np.ndarray, folder: pathlib.Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The mean dosages, effects and standard errors that ``marginal`` (a ``Marginal``) gives for records in genetic order.
+    Their correlations in ``windows`` and their LD scores go to ``folder``, a block of columns at a time. A record that is
+    the same for everybody correlates with nothing."""
+    count, (lo, hi) = centimorgans.size, windows(centimorgans)
     means, effects, errors, scores = (np.empty(count) for _ in range(4))
     cache: dict[int, np.ndarray] = {}
+    with open(folder / "ld_values.bin", "wb") as handle:
+        for start in range(0, count, CHUNK):
+            stop = min(start + CHUNK, count)
+            first, last = int(lo[start]), int(hi[stop - 1])
+            for block in range(first // CHUNK, (last - 1) // CHUNK + 1):
+                if block not in cache:
+                    part = np.arange(block * CHUNK, min((block + 1) * CHUNK, count))
+                    means[part], effects[part], errors[part], cache[block] = marginal(part)
+                    cache[block][~np.isfinite(errors[part])] = 0.0
+            cache = {block: values for block, values in cache.items() if (block + 1) * CHUNK > first}
+            products = np.hstack([cache[start // CHUNK] @ cache[block][max(first - block * CHUNK, 0) : last - block * CHUNK].T for block in sorted(cache) if block * CHUNK < last])
+            products[np.arange(stop - start), np.arange(start, stop) - first] = 1.0
+            position = np.arange(first, last)
+            inside = (position >= lo[start:stop, None]) & (position < hi[start:stop, None])
+            products[inside].astype("<f4").tofile(handle)
+            scores[start:stop] = np.where(inside, products.astype(np.float64) ** 2, 0.0).sum(axis=1)
+    scores.astype("<f8").tofile(folder / "ld_scores.bin")
+    for name, values in {"ld_lo": lo, "ld_hi": hi}.items():
+        values.astype("<i4").tofile(folder / f"{name}.bin")
+    return means, effects, errors
+
+
+def fit_band(method: str, folder: pathlib.Path, effects: np.ndarray, errors: np.ndarray, people: float, cores: int) -> np.ndarray:
+    """What a method of methods.R makes of marginal effects from ``people`` people and the band in ``folder``: a column of
+    effects for each of its parameters. A record without a standard error has the effect 0."""
+    usable = np.isfinite(errors)
+    np.column_stack([np.where(usable, effects, 0.0), np.where(usable, errors, 1.0)]).astype("<f8").tofile(folder / "sumstats.bin")
+    (folder / "meta.txt").write_text(f"{effects.size} {people} {CHUNK}\n")
+    run_r(method, folder, cores, 1)
+    return np.fromfile(folder / "beta.bin", dtype="<f8").reshape(-1, effects.size).T
+
+
+def ldpred2(codes, centimorgans: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
+    """The mean dosages and LDpred2-auto's effects of records in genetic order. ``codes(rows)`` gives their codes
+    (dosage x 127) for the training people."""
     with tempfile.TemporaryDirectory(prefix="ldpred2.", ignore_cleanup_errors=True) as directory:
-        folder = pathlib.Path(directory)
-        with open(folder / "ld_values.bin", "wb") as handle:
-            for start in range(0, count, CHUNK):
-                stop = min(start + CHUNK, count)
-                first, last = int(lo[start]), int(hi[stop - 1])
-                for block in range(first // CHUNK, (last - 1) // CHUNK + 1):
-                    if block not in cache:
-                        part = np.arange(block * CHUNK, min((block + 1) * CHUNK, count))
-                        means[part], effects[part], errors[part], cache[block] = marginal(part)
-                cache = {block: values for block, values in cache.items() if (block + 1) * CHUNK > first}
-                products = np.hstack([cache[start // CHUNK] @ cache[block][max(first - block * CHUNK, 0) : last - block * CHUNK].T for block in sorted(cache) if block * CHUNK < last])
-                products[np.arange(stop - start), np.arange(start, stop) - first] = 1.0
-                position = np.arange(first, last)
-                inside = (position >= lo[start:stop, None]) & (position < hi[start:stop, None])
-                products[inside].astype("<f4").tofile(handle)
-                scores[start:stop] = np.where(inside, products.astype(np.float64) ** 2, 0.0).sum(axis=1)
+        folder, people = pathlib.Path(directory), outcome.size
+        means, effects, errors = write_band(Marginal(codes, covariates, outcome), centimorgans, folder)
         if compare_commits.kind_of(outcome) == "binary":  # bigsnpr's tutorial: logistic effects with 4 / (1 / cases + 1 / controls) people
             spread = outcome.mean() * (1 - outcome.mean())
             effects, errors, people = effects / spread, errors / spread, 4 * people * spread
-        for name, values in {"sumstats": np.column_stack([effects, errors]), "ld_scores": scores}.items():
-            values.astype("<f8").tofile(folder / f"{name}.bin")
-        for name, values in {"ld_lo": lo, "ld_hi": hi}.items():
-            values.astype("<i4").tofile(folder / f"{name}.bin")
-        (folder / "meta.txt").write_text(f"{count} {people} {CHUNK}\n")
-        run_r("ldpred2", folder, cores, 1)
-        return means, np.fromfile(folder / "beta.bin", dtype="<f8")
+        return means, fit_band("ldpred2", folder, effects, errors, people, cores)[:, 0]
 
 
 def sbayesrc(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int, annotated: bool = True) -> tuple[np.ndarray, np.ndarray]:
