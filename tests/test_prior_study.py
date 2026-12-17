@@ -292,6 +292,10 @@ def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
     assert [one[0] for one in trait.svs] == ["all", "first", "second"]
     for scored, record_row, _kind, _frequency, _strength, share, r2_trained, r2_all in trait.svs:
         assert record_row == row[0] and share == pytest.approx(trait.groups[scored][3][1]) and r2_trained < 1.0 and r2_all == pytest.approx(0.0)
+    # Without the predictions what an SV holds is known all the same, and only what the others leave of it isn't.
+    alone = sv_gain.Trait(cohort, row, None, None, "all", "infinitesimal_h0.5_s0")
+    assert alone.groups["all"][3][:2] == trait.groups["all"][3][:2] and np.isnan(alone.groups["all"][3][2]) and np.isnan(alone.recovered(tmp_path)).all()
+    assert [one[:6] for one in alone.svs] == [one[:6] for one in trait.svs] and all(np.isnan(one[6:]).all() for one in alone.svs)
     cohort.codes[1] = cohort.codes[0]  # this process's copy only
     expected = (np.square(np.corrcoef(trait.beyond(cohort.dosages(np.arange(200), cohort.test).T, everyone).T)) > 0.9).sum(axis=0) - 1
     np.testing.assert_array_equal(sv_gain.close_records(cohort, np.arange(200), everyone), expected)
