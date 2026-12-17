@@ -40,8 +40,9 @@ In c6063aeb all three searches converged too, but it had made only 25 of up to 6
 ## What this doesn't show
 
 - What a converged fit costs at 100,000 people, or any fit of a quantitative trait where the package chose its way itself.
-- Fits with real LD. In these cohorts it reaches almost twice too far, because the population history was run with mutation and recombination rates that are too low for it. The band is
-  therefore wider than in real data. `simulate.py` has repaired cohorts under names of their own (`2k-v2`, `100k-v2`, `linked-v2`); no row uses them yet.
+- Fits with real LD. Beside 122 unrelated people of European ancestry from 1000 Genomes, over 114 windows of 2 Mb and variants with a frequency of 5% or more, as many simulated ones have
+  slightly too much LD within 50 kb (mean r2 .208 where the people have .190, 20 to 50 kb apart), as much at 50 to 100 kb (.108 and .114) and too little beyond (.043 and .062 at 100 to
+  200 kb, .009 and .023 at 200 to 500 kb). They have 878 such variants a megabase where the people have 2,147.
 - Small differences. Nearly every row is one fit, the processors differ, and other programs ran on the same machines: the factor of one LD matrix took
   between 7 and 39 seconds within single fits.
 - Several traits in one fit, or whether a trait that takes long does so in every draw: each kind of trait is one or two draws.
