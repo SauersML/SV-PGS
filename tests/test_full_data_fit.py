@@ -401,11 +401,11 @@ def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeyp
     fit = trait_problem(tmp_path, 7).fit
     given = []
 
-    def falling(prior, starts, oracle, working_bytes, tolerance, courses):
+    def falling(priors, starts, oracle, working_bytes, tolerance, courses):
         given.append(list(starts))
         assert None not in oracle(list(starts))
-        lattice = prior.log_variance_grid
-        nothing = [log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0])) for _start in starts]
+        lattices = [prior.log_variance_grid for prior in priors]
+        nothing = [log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0])) for prior, lattice in zip(priors, lattices)]
         assert None not in oracle(nothing)
         ended = full_data_fit._ended_fits(oracle._oracle, tolerance, "the test's loop ends at no effect")
         return [replace(one, hyperparameters=lost) for one, lost in zip(ended, nothing)]
