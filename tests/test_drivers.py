@@ -1,4 +1,6 @@
 """The map of what drives the package's accuracy (``benchmarks/drivers.py``, ``drivers_map.py``): its settings, people, exact scores and tables."""
+import csv
+import io
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,6 +10,7 @@ from scipy.special import ndtr
 
 from benchmarks import drivers, drivers_map
 from benchmarks.prior_study.ceiling import linked
+from benchmarks.summarize import table_text
 from sv_pgs.draw_laws import ProductMixtureDraws
 
 
@@ -16,7 +19,7 @@ def haplotypes(monkeypatch):
     """In place of the coalescent, which needs a package that isn't installed here: neighbours alike, no populations."""
     def drawn(people, length, wanted, order, seed, _early_migration):
         rng = np.random.default_rng(seed)
-        latent = rng.normal(size=(wanted, 2 * order.size), dtype=np.float32)
+        latent = rng.standard_normal((wanted, 2 * order.size), dtype=np.float32)
         for row in range(1, wanted):
             latent[row] = 0.9 * latent[row - 1] + np.sqrt(1 - 0.81) * latent[row]
         position = np.sort(rng.choice(np.arange(1, length), wanted, replace=False))
@@ -126,6 +129,22 @@ def test_a_failed_fit_leaves_its_cells_empty_and_its_reason():
     assert row["note"] == "package: Stopped: at the limit" and row["converged_without_svs"] == "yes"
     told = {name: "" if row.get(name) is None else str(row[name]) for name in drivers_map.FITS}
     assert [name for name, read in drivers_map.OUTCOMES.items() if read(told) is not None] == []
+
+
+def test_a_cause_is_the_difference_between_twins(tmp_path):
+    rows = []
+    for point in range(3):
+        for value, r2 in ((0.03, 0.30 + 0.01 * point), (0.18, 0.34 + 0.012 * point)):
+            rows.append(drivers.setting(point) | {"traits": 1, "sv_variance": 0.3, "heritability": value, "point": point, "seed": point, "moved": "heritability", "best": 0.4, "ridge": 0.2, "r2": r2})
+    (tmp_path / "moved.tsv").write_text(table_text(drivers_map.FITS, rows))
+    (tmp_path / "curves.tsv").write_text(table_text(("outcome", "knob", "at", "effect", "se"), [
+        {"outcome": "lead over ridge", "knob": "heritability", "at": at, "effect": 0.06 * np.log(at), "se": 0.001} for at in (0.01, 0.1, 0.5)
+    ]))
+    found = {row["outcome"]: row for row in csv.DictReader(io.StringIO(drivers_map.causes(tmp_path)), delimiter="\t")}
+    lead = found["lead over ridge"]
+    assert float(lead["difference"]) == pytest.approx((0.04 + 0.002) / 0.4, rel=1e-3) and lead["studies"] == "3"
+    assert float(lead["map_says"]) == pytest.approx(0.06 * np.log(6), rel=1e-3)
+    assert lead["cause"] == "yes" and found["loses against the best"]["map_says"] == ""
 
 
 def test_the_outcomes_and_chance_are_read_from_the_rows():

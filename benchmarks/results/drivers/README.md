@@ -36,8 +36,9 @@ over the observed ones. [`variant_effects`](../variant_effects) asks the same of
 
 ## What is read from it
 
-Six numbers per trait: the share of the best r2 that the fit **loses**, its lead over **ridge** as a share of the best r2 (both only where the
-best r2 is at least .02), what the **SVs add** to r2, how far off it is on the **SVs' share** of the summed squared effects, whether it **settled**, and its **seconds** (in the logarithm).
+Seven numbers per trait: the share of the best r2 that the fit **loses**, its lead over **ridge** as a share of the best r2 (both only where the
+best r2 is at least .02), what the **SVs add** to r2, how far off it is on the **SVs' share** of the summed squared effects, whether
+its search found a **better solution** than the one it stopped at, whether it **settled**, and its **seconds** (in the logarithm).
 
 Some studies have so few cases or so little heritability that even the best r2 is below .02. They stay in the table, and count for the SVs,
 the SVs' share, settling and the seconds.
@@ -79,6 +80,7 @@ The order in which the knobs matter, the strongest first, and the share of the e
   prior started from, about the SVs' share of the records. Its 90% ranges hold the truth in only 65% of the studies, as they leave out
   what isn't known about the prior. The learned prior itself says too much, 1.2 to 2 times the truth.
 - **SVs drawn like the others:** SVs come out right on average, but in one study of ten the 90% range says they matter more than the others.
+- **A better solution** than its own is found by one fit in four, most often in yes/no traits with many people or strong LD.
 - **Settled:** 7 fits in 10; fewest where many records per megabase meet many causal ones.
 - **Seconds** grow with people to the power .7 and with records to the power 1.3; a yes/no trait takes three times as long.
 
@@ -100,5 +102,11 @@ only appears with hundreds of thousands of people, or with a trait spread over a
     uv run python -m benchmarks.drivers_map fits benchmarks/results/drivers drivers.jsonl
     uv run --with "gamfit[pandas]" python -m benchmarks.drivers_map map benchmarks/results/drivers --workers 16
     PYTHONPATH=. python -m benchmarks.summarize drivers
+
+For the causes, the 40 new studies with each of the five knobs, here heritability, at its lower and at its upper quartile. `fits` then writes
+these studies to `moved.tsv`, and `summarize` makes `causes.tsv` of them:
+
+    uv run --with msprime python -m benchmarks.drivers --points 1024 1064 --methods reference package --move heritability=lower --workers 8 --out moved.jsonl
+    uv run --with msprime python -m benchmarks.drivers --points 1024 1064 --methods reference package --move heritability=upper --workers 8 --out moved.jsonl
 
 Two processors and about 4 GB of memory for each study; how long it takes follows after the first 32.
