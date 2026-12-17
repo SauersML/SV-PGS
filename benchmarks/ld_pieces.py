@@ -1,6 +1,6 @@
 """Where can the genome be cut, and what does a cut cost? The rows of ``results/ld_pieces``.
 
-    uv run python -m benchmarks.ld_pieces COHORT GROUP [--people N] [--first RECORD] [--records M] [--widths W ...] [--only-cuts]
+    uv run python -m benchmarks.ld_pieces COHORT GROUP [--people N] [--first RECORD] [--records M] [--widths W ...] [--directions R ...] [--only-cuts]
 
 COHORT is a folder of ``benchmarks.simulate`` (codes.npy) or of ``benchmarks.prior_study.cohort`` (observed_truth.npy), GROUP one of
 ``mixed``, ``EUR`` and ``AFR``. M neighbouring records are cut in three ways at each mean width w, all with M w stored pairs:
@@ -12,10 +12,13 @@ COHORT is a folder of ``benchmarks.simulate`` (codes.npy) or of ``benchmarks.pri
 
 and ``capped``, the engine's own rule: the least sum of C(k) with no piece wider than w (up to M w pairs).
 
-A row holds the share of the LD that lies between pieces and beyond neighbouring pieces; the strongest correlation of two records across a cut
-(``across``: that of each cut, in rising order, and the share of the cuts with one above .5, .9 and .97); and, but with ``--only-cuts``, for each prior, the products with all the genotypes that
-conjugate gradients take when each piece's matrix (``alone``), or each piece's with its neighbours' (``linked``), prepares them; and how far the scores
-of the pieces solved alone are from the exact ones, as they are and after 1, 2 and 4 steps of conjugate gradients, beside the bound that one more product gives.
+A row holds the share of the LD that lies between pieces and beyond neighbouring pieces, and the strongest correlation of two records across a
+cut (``across``: that of each cut, in rising order, and the share of the cuts with one above .5, .9 and .97). But with ``--only-cuts`` it also holds,
+for each prior, the products with all the genotypes that conjugate gradients take when each piece's matrix (``alone``), or each piece's with its
+neighbours' (``linked``), prepares them; and how far the scores of the pieces solved alone are from the exact ones, as they are and after 1, 2 and 4
+steps of conjugate gradients, beside the bound that one more product gives. With ``--directions`` the products are counted for the package's own
+preparation too: that many directions of the people (``sv_pgs.thin_factors``) for all the records, in blocks of up to REACH; ``left`` is the share of
+the records' variance that they don't hold.
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ import argparse
 import json
 import time
 from pathlib import Path
+from typing import Sequence
 
 import numba
 import numpy as np
@@ -169,6 +173,50 @@ class Pieces:
         return self.scale[:, None] * values.astype(np.float64)
 
 
+class Tile:
+    def __init__(self, columns: np.ndarray) -> None:
+        self.columns = columns
+
+    def matmat(self, right: np.ndarray) -> np.ndarray:
+        return (self.columns @ right.astype(np.float32)).astype(np.float64)
+
+    def rmatmat(self, left: np.ndarray) -> np.ndarray:
+        return (self.columns.T @ left.astype(np.float32)).astype(np.float64)
+
+
+class Dense:
+    """Standardized genotypes [people, records] as the source that ``thin_factors.cohort_directions`` reads."""
+
+    array_module = np
+
+    def __init__(self, genotypes: np.ndarray, cuts: np.ndarray) -> None:
+        self.genotypes, self.block_bounds = genotypes, [(int(start), int(stop)) for start, stop in zip(cuts[:-1], cuts[1:])]
+        self.sample_count, self.variant_count = genotypes.shape
+
+    def blocks(self):
+        for start, stop in self.block_bounds:
+            yield start, stop, Tile(self.genotypes[:, start:stop])
+
+
+def directed(genotypes: np.ndarray, basis: np.ndarray, cuts: np.ndarray, wanted: int, systems: dict, rights: np.ndarray, seed: int) -> dict:
+    """The products that conjugate gradients take when ``wanted`` directions of the people prepare them, as in a fit."""
+    from sv_pgs import band_solve, thin_factors
+
+    begun, own = time.time(), thin_factors.direction_count
+    thin_factors.direction_count = lambda samples, variants: wanted
+    try:
+        found = thin_factors.cohort_directions(Dense(genotypes, cuts), basis.astype(np.float64), [0], seed)
+    finally:
+        thin_factors.direction_count = own
+    row = {"directions": found.count, "blocks": len(found.loadings), "seconds": round(time.time() - begun, 1)}
+    for name, (system, _shift, _exact, _sizes) in systems.items():
+        diagonal = np.diag(system.gram)
+        row["left"] = round(1 - sum(float(np.sum(part.astype(np.float64) ** 2)) for part in found.loadings) / float(diagonal.sum()), 4)
+        prepared = band_solve.ThinPreparation(found.loadings, [(blocks, middle / system.noise) for blocks, middle in found.middles], 1.0 / system.prior, diagonal / system.noise)
+        row[name] = products_needed(system, rights, prepared.solve)
+    return row
+
+
 def products_needed(matrix: System, right: np.ndarray, prepared, limit: int = 300) -> list[int]:
     """Products with ``matrix`` until every column's error estimate, in the preconditioner's norm, is under each of SMALL times its start."""
     residual, answer = right.copy(), np.zeros_like(right)
@@ -208,7 +256,7 @@ def corrected(matrix: System, right: np.ndarray, prepared, kept: tuple[int, ...]
         direction, square = turned + (following / square) * direction, following
 
 
-def study(folder: Path, group: str, people: int | None, first: int, count: int, widths_asked: list[int], seed: int, only_cuts: bool = False) -> list[dict]:
+def study(folder: Path, group: str, people: int | None, first: int, count: int, widths_asked: list[int], seed: int, only_cuts: bool = False, directions: Sequence[int] = ()) -> list[dict]:
     begun = time.time()
     rng = np.random.default_rng(seed)
     codes, position, morgans, side, ancestry = read_cohort(folder)
@@ -253,6 +301,10 @@ def study(folder: Path, group: str, people: int | None, first: int, count: int, 
         gram[start:stop, start:stop] = block + np.tril(block, -1).T
     gram -= side_products @ side_products.T
     scores -= side_products @ target_side
+    if directions:
+        genotypes = np.empty((size, count), dtype=np.float32)
+        for start in range(0, count, 1024):
+            genotypes[:, start : start + 1024] = ((held[start : start + 1024] - mean[start : start + 1024, None]) / spread[start : start + 1024, None]).T
     del held
     root = np.sqrt(np.diag(gram))
     lag_far = np.arange(count)
@@ -298,6 +350,8 @@ def study(folder: Path, group: str, people: int | None, first: int, count: int, 
         del factor, whole
         systems[name] = (system, shift, exact, np.sqrt(np.sum(exact * (gram @ exact), axis=0)))
         print("UNPREPARED", json.dumps({"prior": name, "products": plain}), f"{time.time() - begun:.0f} s", flush=True)
+    for wanted in directions:
+        print("DIRECTIONS", json.dumps(common | directed(genotypes, basis, least_cost(costs, 0.0, REACH), wanted, systems, rights, seed)), f"{time.time() - begun:.0f} s", flush=True)
     for width in widths_asked:
         if width > count // 2:
             continue
@@ -341,9 +395,10 @@ def main() -> None:
     parser.add_argument("--records", type=int, default=32_768)
     parser.add_argument("--widths", type=int, nargs="+", default=list(WIDTHS))
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--directions", type=int, nargs="+", default=[])
     parser.add_argument("--only-cuts", action="store_true")
     given = parser.parse_args()
-    study(given.folder, given.group, given.people, given.first, given.records, given.widths, given.seed, given.only_cuts)
+    study(given.folder, given.group, given.people, given.first, given.records, given.widths, given.seed, given.only_cuts, given.directions)
 
 
 if __name__ == "__main__":
