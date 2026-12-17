@@ -336,7 +336,7 @@ def run(work, budget):
     return failed, None if failed else score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget)
 
 
-run(root / "warm", warm)  # every kernel compiled and every library loaded before the cap
+_failed, free = run(root / "warm", warm)  # every kernel compiled and every library loaded before the cap
 with open("/proc/self/status") as status:
     held = next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
@@ -350,6 +350,7 @@ if failed:
     print("trait-failed", failed)
     raise SystemExit(0)
 assert np.all(np.isfinite(scores.means))
+assert np.array_equal(scores.means, free.means), "another fit under the cap"
 print("fitted-and-scored", held)
 """
 
@@ -369,11 +370,12 @@ def test_a_streamed_fit_and_its_scoring_stay_under_an_address_space_cap_of_their
     assert "fitted-and-scored" in _capped_fit(tmp_path, 1 << 30)
 
 
-def test_a_budget_the_fit_cannot_run_in_costs_the_trait_and_kills_nothing(tmp_path: Path):
-    """Under a cap of a few megabytes the trait is failed, for want of memory (the planners' or the allocator's MemoryError). Where the shared passes have
-    no room either, the call ends in a MemoryError. It never dies."""
+def test_a_budget_the_fit_hardly_runs_in_kills_nothing_and_changes_no_fit(tmp_path: Path):
+    """Under a cap of a few megabytes the machine decides, by the threads it still has to start: the fit is the one without a cap, or the trait is
+    failed for want of memory (the planners' or the allocator's MemoryError), or, where the shared passes have no room, the call ends in one.
+    It never dies, and no other fit comes out."""
     ended = _capped_fit(tmp_path, 1 << 22)
-    assert "trait-failed" in ended or "memory-error" in ended
+    assert "fitted-and-scored" in ended or "trait-failed" in ended or "memory-error" in ended
 
 
 def test_a_bounded_pools_allocations_under_its_bound_never_read_its_meter():

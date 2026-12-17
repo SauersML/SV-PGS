@@ -11,7 +11,7 @@ from tests.oracles import DenseDualSource
 from tests.test_dual_solve import EPS, MODEL_COUNT, _CodeTileSource, _coded_problem, _problem, _rank_losing_problem, _solve_bound
 
 cupy = _try_import_cupy()
-pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 
 def test_cuda_code_tiles_keep_the_certificate() -> None:

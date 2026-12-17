@@ -664,7 +664,8 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
 
     if measured is not None:
         stage2_wiring.pass_costs = forced
-    if cap is not None:
+    # A package with blocks of one fixed width has no limit to pin.
+    if cap is not None and hasattr(stage2_wiring, "_block_cap"):
         widest = stage2_wiring._block_cap
         stage2_wiring._block_cap = lambda *given: min(cap, widest(*given))
     if blas_threads is not None and BandFactor is not None:

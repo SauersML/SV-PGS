@@ -48,6 +48,7 @@ SV-PGS says "nothing" wrongly in one to three of the ten, and few of its fits co
 
 ## The command
 
+    uv run --with msprime python -m benchmarks.simulate 5k 1 COHORT
     uv run --with msprime python -m benchmarks.rare_disease prepare --cohort COHORT --people 2000 --cases 0.02 --traits 10 --seed 61 --out ILL
     uv run --with msprime python -m benchmarks.rare_disease best --cohort ILL --out OUT --workers 5
     uv run --with msprime python -m benchmarks.contest fit --cohort ILL --out OUT --traits '*' --limit 3000 --methods svpgs ridge gblup logistic_ridge --commit COMMIT --workers 4
