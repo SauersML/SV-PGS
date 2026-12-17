@@ -16,6 +16,8 @@
 // Constants from the caller: NODES, SCALES (0: no design), ROWS, THREADS, SIDE (odd, 4 SIDE >= NODES), STEPS (the pairs of node groups a
 // thread adds up), COLUMNS (its design columns), SQUARES (its pairs of design columns).
 
+#include "nodes.h"
+
 #define GROUPS (THREADS / SIDE)
 #define LANES (THREADS / ROWS)
 #define DESIGN_SIDE (SCALES | 1)
@@ -272,6 +274,226 @@ extern "C" __global__ void values(
         __syncthreads();
     }
     if (me == 0) out[blockIdx.x] = part[0];
+}
+
+// The records' part of -d tr(W H) / dz, H the Hessian that ``rows`` adds up, for a symmetric W given in z: for each piece the class's
+// NODES numbers in eta, then SCALES in theta. With M = W's block of the class, R = M's columns in theta times d_j, s = d_j' W d_j and f, g, h the
+// nodes' first three derivatives, all under the responsibilities w:
+//     inner = diag M + 2 R f + s f^2 + s g - 2 (M w + R E[f] + f E[R] + s f E[f]),     in eta: w (inner - E[inner]),
+//     in theta: (sum_k f_k w_k (inner_k - E[inner]) + 2 sum_k (R + s f)_k w_k (g_k - E[g]) + s E[h]) d_j.
+// ``within`` is [task][class][NODES][NODES], ``between`` [task][class][NODES][SCALES], ``scales`` [task][SCALES][SCALES]. TRACE_ROWS records at a
+// time; M w is the bulk, 2 NODES^2 operations a record of about 100 NODES + 2 NODES^2 + 4 NODES SCALES, in the type REAL; M is read once for
+// each TRACE_ROWS records, 8 NODES^2 / TRACE_ROWS bytes a record, mostly from the card's cache, since neighbouring blocks share it.
+#define TRACE_LANES (THREADS / TRACE_ROWS)
+#define TRACE_NODES ((NODES + TRACE_LANES - 1) / TRACE_LANES)
+#define TWOS ((NODES + 1) / 2)
+#define TRACE_GROUPS (THREADS / TWOS)
+#define EACH_NODE for (int i = 0, k = lane; i < TRACE_NODES; ++i, k += TRACE_LANES) if (k < NODES)
+#define TRACE_EACH ((TRACE_ROWS + TRACE_GROUPS - 1) / TRACE_GROUPS)
+
+// A node of a record whose lattice is ``normal`` or not, and its log r^1/2.
+__device__ __forceinline__ Node node_of(
+    const bool normal, const double u, const double log_scale, const double node, const double node_exp, const double precision, const double shift_square, double* log_root)
+{
+    if (normal) {
+        const Node found = node_terms(u * node_exp, precision, shift_square);
+        *log_root = log(found.root);
+        return found;
+    }
+    Node found;
+    node_terms_anywhere(log_scale + node, precision, shift_square, &found, log_root);
+    return found;
+}
+
+extern "C" __global__ void trace(
+    const Piece* __restrict__ pieces, const int records,
+    const double* __restrict__ log_scale, const double* __restrict__ precision, const double* __restrict__ shift_square,
+    const double* __restrict__ record_weight, const double* __restrict__ design,
+    const int classes, const double* __restrict__ log_density, const double* __restrict__ theta,
+    const double* __restrict__ nodes, const double* __restrict__ node_exp, const REAL* __restrict__ within, const double* __restrict__ between, const double* __restrict__ scales, double* __restrict__ out)
+{
+    __shared__ REAL W[TRACE_ROWS][2 * TWOS], A[TRACE_ROWS][2 * TWOS];
+    __shared__ double part[6][TRACE_ROWS][TRACE_LANES], sum[6][TRACE_ROWS];
+    __shared__ double scale[TRACE_ROWS], share[TRACE_ROWS];
+#if SCALES
+    __shared__ double S[TRACE_ROWS][SCALES], quadratic[TRACE_ROWS];
+#endif
+    const Piece piece = pieces[blockIdx.x];
+    const int me = threadIdx.x, row = me % TRACE_ROWS, lane = me / TRACE_ROWS;
+    const int two = me % TWOS, group = me / TWOS;
+    const long long table = (long long)piece.task * classes + piece.class_position;
+    const double* log_pi = log_density + table * NODES;
+    const REAL* M = within + table * NODES * NODES;
+#if SCALES
+    const double* coefficients = theta + (long long)piece.task * SCALES;
+    const double* crossed = between + table * NODES * SCALES;
+    const double* squared = scales + (long long)piece.task * SCALES * SCALES;
+    double in_theta = 0.0;
+#endif
+    double held[TRACE_NODES], in_eta[TRACE_NODES];  // this lane's w and its sums over its row's records
+    for (int i = 0; i < TRACE_NODES; ++i) in_eta[i] = 0.0;
+    if (me < TRACE_ROWS) W[me][2 * TWOS - 1] = 0;
+
+    for (int start = 0; start < piece.count; start += TRACE_ROWS) {
+        const bool present = start + row < piece.count;
+        const long long shared_record = piece.start + start + row, record = (long long)piece.disease * records + shared_record;
+#if SCALES
+        for (int l = lane; l < SCALES; l += TRACE_LANES) S[row][l] = present ? design[shared_record * SCALES + l] : 0.0;
+        __syncthreads();
+        double of_square = 0.0;  // d' W d, by lanes
+        for (int l = lane; l < SCALES; l += TRACE_LANES) {
+            double applied = 0.0;
+            for (int m = 0; m < SCALES; ++m) applied += squared[l * SCALES + m] * S[row][m];
+            of_square += S[row][l] * applied;
+        }
+        part[0][row][lane] = of_square;
+        __syncthreads();
+#endif
+        if (lane == 0) {
+            double at = present ? log_scale[record] : 0.0;
+#if SCALES
+            double added = 0.0;
+            for (int l = 0; l < SCALES; ++l) at += S[row][l] * coefficients[l];
+            for (int i = 0; i < TRACE_LANES; ++i) added += part[0][row][i];
+            quadratic[row] = added;
+#endif
+            scale[row] = at;
+            share[row] = present ? (record_weight ? record_weight[record] : 1.0) : 0.0;
+        }
+        __syncthreads();
+
+        const double P = present ? precision[record] : 1.0, h2 = present ? shift_square[record] : 0.0, u = exp(scale[row]);
+        const bool normal = lattice_is_normal(u * node_exp[0], u * node_exp[NODES - 1], P);
+        double log_root, most = NOTHING, total = 0.0;
+        EACH_NODE {
+            const Node node = node_of(normal, u, scale[row], nodes[k], node_exp[k], P, h2, &log_root);
+            held[i] = log_pi[k] + 0.5 * node.signal + log_root;
+            if (isfinite(held[i])) most = fmax(most, held[i]);
+        }
+        part[0][row][lane] = most;
+        __syncthreads();
+        if (lane == 0) {
+            for (int i = 1; i < TRACE_LANES; ++i) most = fmax(most, part[0][row][i]);
+            sum[0][row] = most;
+        }
+        __syncthreads();
+        EACH_NODE {
+            held[i] = isfinite(held[i]) ? exp(held[i] - sum[0][row]) : 0.0;
+            total += held[i];
+        }
+        __syncthreads();
+        part[0][row][lane] = total;
+        __syncthreads();
+        if (lane == 0) {
+            double added = 0.0;
+            for (int i = 0; i < TRACE_LANES; ++i) added += part[0][row][i];
+            sum[0][row] = 1.0 / added;
+        }
+        __syncthreads();
+        double mean_first = 0.0, mean_second = 0.0, mean_third = 0.0, mean_crossed = 0.0;
+        EACH_NODE {
+            held[i] *= sum[0][row];
+            W[row][k] = (REAL)held[i];
+#if SCALES
+            const Node node = node_of(normal, u, scale[row], nodes[k], node_exp[k], P, h2, &log_root);
+            const double r = node.retained, kept = 1.0 - r;  // q r
+            double R = 0.0;
+            for (int l = 0; l < SCALES; ++l) R += crossed[k * SCALES + l] * S[row][l];
+            mean_first += held[i] * node.first;
+            mean_second += held[i] * node.second;
+            mean_third += held[i] * 0.5 * r * (node.signal * (6.0 * r * r - 6.0 * r + 1.0) - kept * (2.0 * r - 1.0));
+            mean_crossed += held[i] * R;
+#endif
+        }
+        part[1][row][lane] = mean_first; part[2][row][lane] = mean_second; part[3][row][lane] = mean_third; part[4][row][lane] = mean_crossed;
+        __syncthreads();
+        if (lane >= 1 && lane <= 4) {
+            double added = 0.0;
+            for (int i = 0; i < TRACE_LANES; ++i) added += part[lane][row][i];
+            sum[lane][row] = added;
+        }
+
+        if (group < TRACE_GROUPS) {  // M w: two rows of M for this group's records
+            REAL applied[2 * TRACE_EACH];
+            for (int i = 0; i < 2 * TRACE_EACH; ++i) applied[i] = 0;
+            const int one = 2 * two, other = one + 1 < NODES ? one + 1 : one;
+            for (int k = 0; k < NODES; ++k) {
+                const REAL first = M[one * NODES + k], second = M[other * NODES + k];
+                for (int i = 0; i < TRACE_EACH; ++i) {
+                    const int j = group * TRACE_EACH + i;
+                    if (j < TRACE_ROWS) { const REAL w = W[j][k]; applied[2 * i] += first * w; applied[2 * i + 1] += second * w; }
+                }
+            }
+            for (int i = 0; i < TRACE_EACH; ++i) {
+                const int j = group * TRACE_EACH + i;
+                if (j < TRACE_ROWS) { A[j][one] = applied[2 * i]; A[j][one + 1] = applied[2 * i + 1]; }
+            }
+        }
+        __syncthreads();
+
+        // ``inner`` twice: its mean first, then what it leaves
+        double inner[TRACE_NODES], mean_inner = 0.0;
+        EACH_NODE {
+            double value = (double)M[k * NODES + k] - 2.0 * (double)A[row][k];
+#if SCALES
+            const Node node = node_of(normal, u, scale[row], nodes[k], node_exp[k], P, h2, &log_root);
+            const double s = quadratic[row], f = node.first;
+            double R = 0.0;
+            for (int l = 0; l < SCALES; ++l) R += crossed[k * SCALES + l] * S[row][l];
+            value += 2.0 * R * f + s * f * f + s * node.second - 2.0 * (R * sum[1][row] + f * sum[4][row] + s * f * sum[1][row]);
+#endif
+            inner[i] = value;
+            mean_inner += held[i] * value;
+        }
+        part[5][row][lane] = mean_inner;
+        __syncthreads();
+        if (lane == 0) {
+            double added = 0.0;
+            for (int i = 0; i < TRACE_LANES; ++i) added += part[5][row][i];
+            sum[5][row] = added;
+        }
+        __syncthreads();
+        double slope = 0.0;
+        EACH_NODE {
+            const double left = held[i] * (inner[i] - sum[5][row]);
+            in_eta[i] += share[row] * left;
+#if SCALES
+            const Node node = node_of(normal, u, scale[row], nodes[k], node_exp[k], P, h2, &log_root);
+            double R = 0.0;
+            for (int l = 0; l < SCALES; ++l) R += crossed[k * SCALES + l] * S[row][l];
+            slope += node.first * left + 2.0 * (R + node.first * quadratic[row]) * held[i] * (node.second - sum[2][row]);
+#endif
+        }
+#if SCALES
+        part[0][row][lane] = slope;
+        __syncthreads();
+        if (lane == 0) {
+            double added = quadratic[row] * sum[3][row];
+            for (int i = 0; i < TRACE_LANES; ++i) added += part[0][row][i];
+            sum[0][row] = share[row] * added;
+        }
+        __syncthreads();
+        if (me < SCALES) for (int j = 0; j < TRACE_ROWS; ++j) in_theta += sum[0][j] * S[j][me];
+#endif
+        __syncthreads();
+    }
+
+    // each lane's nodes over the block's rows
+    double* mine = out + (long long)blockIdx.x * (NODES + SCALES);
+    for (int i = 0; i < TRACE_NODES; ++i) {
+        part[0][row][lane] = in_eta[i];
+        __syncthreads();
+        const int k = lane + i * TRACE_LANES;
+        if (row == 0 && k < NODES) {
+            double added = 0.0;
+            for (int j = 0; j < TRACE_ROWS; ++j) added += part[0][j][lane];
+            mine[k] = added;
+        }
+        __syncthreads();
+    }
+#if SCALES
+    if (me < SCALES) mine[NODES + me] = in_theta;
+#endif
 }
 
 // Adds a run of pieces, each class's in their order, to the sums of their (task, class): ``parts`` is [piece][width], ``whole`` [task * class][width].

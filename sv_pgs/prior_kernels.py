@@ -6,17 +6,18 @@ takes the tasks' densities and scale coefficients, which are on the card too, an
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
-from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
 
+from sv_pgs.cuda import kernel
+
 PIECE = 1024
 """Records in one piece: 100,000 records are pieces enough for every processor of a card, and a wave's sums stay small."""
 WAVE_BYTES = 128 << 20
+TRACE_TYPE = "float"
+"""The type of ``trace``'s product M w. It enters V's slopes in the penalty weights and the bound on x's own error, never V."""
 _SHARED_BYTES = 48_000
-_SOURCES = Path(__file__).parent / "cuda"
 
 
 @dataclass(frozen=True)
@@ -37,7 +38,7 @@ class Shape:
 
     @property
     def threads(self) -> int:
-        return -(-max(self.side * -(-(self.side // 2 + 1) // self.steps), self.nodes) // 32) * 32
+        return -(-max(self.side * -(-(self.side // 2 + 1) // self.steps), self.nodes, 96) // 32) * 32
 
     @property
     def groups(self) -> int:
@@ -66,18 +67,9 @@ class Shape:
         """Numbers a thread leaves per piece."""
         return 16 * self.steps + 2 + (1 + 4 * self.columns + self.squares if self.scales else 0)
 
-    def constants(self) -> dict[str, int]:
+    def constants(self) -> dict[str, int | str]:
         return {"NODES": self.nodes, "SCALES": self.scales, "ROWS": self.rows, "THREADS": self.threads, "SIDE": self.side,
-                "STEPS": self.steps, "COLUMNS": self.columns, "SQUARES": self.squares}
-
-
-def source() -> str:
-    return (_SOURCES / "nodes.h").read_text() + (_SOURCES / "prior.cu").read_text()
-
-
-@lru_cache(maxsize=None)
-def _module(cupy: Any, shape: Shape) -> Any:
-    return cupy.RawModule(code=source(), options=tuple(f"-D{name}={value}" for name, value in shape.constants().items()))
+                "STEPS": self.steps, "COLUMNS": self.columns, "SQUARES": self.squares, "TRACE_ROWS": 16 if TRACE_TYPE == "float" else 8, "REAL": TRACE_TYPE}
 
 
 class Records:
@@ -97,8 +89,6 @@ class Records:
         self.nodes = cupy.asarray(nodes, dtype=cupy.float64)
         self.node_exp = cupy.exp(self.nodes)
         self.shape = Shape(int(self.nodes.shape[0]), int(self.design.shape[1]))
-        module = _module(cupy, self.shape)
-        self._rows, self._values, self._fold = (module.get_function(name) for name in ("rows", "values", "fold"))
         self._parts = cupy.empty((max(1, WAVE_BYTES // (8 * self.shape.out * self.shape.threads)), self.shape.out, self.shape.threads))
 
     @property
@@ -123,17 +113,23 @@ class Records:
     def sums(self, waves: list[tuple[Any, ...]], density: Any, log_density: Any, theta: Any) -> Any:
         """[task][class][out][threads]: every task's sums, class by class, where ``cuda/prior.cu`` puts them. ``density`` and its logarithm are
         [task][class][node], ``theta`` [task][column]."""
-        return self._added(self._rows, self.shape.threads, waves, density, log_density, theta, (self.shape.out, self.shape.threads))
+        return self._added("rows", self.shape.threads, waves, log_density, theta, (self.shape.out, self.shape.threads), (density,))
 
     def values(self, waves: list[tuple[Any, ...]], density: Any, log_density: Any, theta: Any) -> Any:
         """[task][class]: the weighted sums of log Z alone, not a number where some 1 + v P is not positive."""
-        return self._added(self._values, 128, waves, density, log_density, theta, (1,))[..., 0]
+        return self._added("values", 128, waves, log_density, theta, (1,), (density,))[..., 0]
 
-    def _added(self, kernel: Any, threads: int, waves: list[tuple[Any, ...]], density: Any, log_density: Any, theta: Any, shape: tuple[int, ...]) -> Any:
-        whole, entries = self.cupy.zeros((density.shape[0], self.classes, *shape)), int(np.prod(shape))
+    def trace(self, waves: list[tuple[Any, ...]], log_density: Any, theta: Any, within: Any, between: Any, scales: Any) -> Any:
+        """[task][class][NODES + SCALES]: the records' part of -d tr(W H) / dz. W comes in blocks, ``within`` [task][class][node][node] in
+        ``TRACE_TYPE``, ``between`` [task][class][node][column] and ``scales`` [task][column][column]."""
+        return self._added("trace", self.shape.threads, waves, log_density, theta, (self.shape.nodes + self.shape.scales,), (), (within, between, scales))
+
+    def _added(self, name: str, threads: int, waves: list[tuple[Any, ...]], log_density: Any, theta: Any, shape: tuple[int, ...], density: tuple[Any, ...], more: tuple[Any, ...] = ()) -> Any:
+        whole, entries = self.cupy.zeros((log_density.shape[0], self.classes, *shape)), int(np.prod(shape))
+        constants = self.shape.constants()
         for count, pieces, runs, target, first, end in waves:
-            kernel((count,), (threads,), (
+            kernel("prior", name, **constants)((count,), (threads,), (
                 pieces, np.int32(self.offset.shape[1]), self.offset, self.precision, self.shift_square, np.uint64(0) if self.weight is None else self.weight, self.design,
-                np.int32(self.classes), density, log_density, theta, self.nodes, self.node_exp, self._parts))
-            self._fold((-(-runs * entries // 256),), (256,), (np.int32(runs), target, first, end, np.int64(entries), self._parts, whole))
+                np.int32(self.classes), *density, log_density, theta, self.nodes, self.node_exp, *more, self._parts))
+            kernel("prior", "fold", **constants)((-(-runs * entries // 256),), (256,), (np.int32(runs), target, first, end, np.int64(entries), self._parts, whole))
         return whole
