@@ -529,7 +529,7 @@ def test_a_converged_fit_that_found_nothing_has_no_variance_of_its_genetic_score
 
 def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path, store_root: Path) -> None:
     model = _model(np.random.default_rng(9), store_root)
-    model = replace(model, certificate={**model.certificate, "outer_criterion_met": np.array([True, False])}, refusals=())
+    model = replace(model, certificate={**model.certificate, "outer_criterion_met": np.zeros(2, dtype=bool), "prior_settled": np.array([True, False])}, refusals=())
     save_model(tmp_path / "model", model)
     for name, given in (("people", {}), ("cases", {"prevalence": np.array([np.nan, 0.1])})):
         np.savez(tmp_path / f"{name}.npz", sample_indices=np.arange(_SAMPLES), **given)
@@ -541,7 +541,7 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     assert [shares[name]["variants"] for name in model.model_names] == ["20", "12"]
     settled, other = (shares[name] for name in model.model_names)
     assert float(settled["estimate"]) == float(settled["low"]) == float(settled["high"]) == 1.0
-    assert (other["low"], other["high"], other["note"]) == ("nan", "nan", "the fit did not converge")
+    assert (other["low"], other["high"], other["note"]) == ("nan", "nan", "the search for the prior did not settle")
     # Without the share of cases in the population, no effect of a yes/no trait has a size on the liability scale.
     sized = [{line.split("\t")[0] for line in (tmp_path / f"{name}.tsv").read_text(encoding="utf-8").splitlines() if "\tabove_" in line} for name in ("people", "cases")]
     assert sized == [{model.model_names[0]}, set(model.model_names)]

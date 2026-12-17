@@ -325,12 +325,12 @@ TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the ro
 
 
 def effect_report(
-    model_names: Sequence[str], scoring: Sequence[ScoringModel], noise_variance: F64Array, converged: BoolArray, nothing: BoolArray, store: DosageStore, people: I64Array,
+    model_names: Sequence[str], scoring: Sequence[ScoringModel], noise_variance: F64Array, settled: BoolArray, nothing: BoolArray, store: DosageStore, people: I64Array,
     prevalence: F64Array | None, working_bytes: int, workers: int,
 ) -> list[tuple[object, ...]]:
     """The rows of REPORT for each model, over the ``people`` (ascending columns of the store). An effect is in standard deviations of what the
     covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population; without one, neither
-    the whole variance is given nor are effects above a size counted. A model that did not converge has no intervals, as its scores have no variances, and one that found
+    the whole variance is given nor are effects above a size counted. A model whose search for the prior did not settle has no intervals, as its scores have no variances, and one that found
     ``nothing`` (``model_acceptance.found_nothing``) gets one line that says so: its shares would be those of its prior."""
     table, reader = store.variant_table, StoreRowReader(store, people)
     classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
@@ -366,6 +366,6 @@ def effect_report(
             if quantity.startswith(("above_", "genetic_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
                 continue
             found = finding(quantity, draws)
-            shown = (found.low, found.high, TOGETHER if group in SMALL else "") if converged[place] else (np.nan, np.nan, "the fit did not converge")
+            shown = (found.low, found.high, TOGETHER if group in SMALL and ALL_SMALL in counts else "") if settled[place] else (np.nan, np.nan, "the search for the prior did not settle")
             lines.append((name, STATUS, group, counts[group], quantity, found.estimate, *shown))
     return lines
