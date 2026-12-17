@@ -49,6 +49,7 @@ from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
 from sv_pgs.phase_timer import GB, TimedOracle, timing
 from sv_pgs.progress import log
+from sv_pgs.restricted_likelihood import ridge_evidence
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
 from sv_pgs.scale_mixture_ep import (
     solve_key,
@@ -2225,21 +2226,18 @@ def _searched_fit(
 
 
 def _ridge_mean(
-    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, moments: Sequence[MomentStart], draw_count: int,
-    noise: F64Array | None = None,
+    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, variances: F64Array, noise: F64Array, draw_count: int,
 ) -> F64Array:
-    """The members' posterior means under the prior's Gaussian member, beta_j ~ N(0, v u_j) with v ``moment_starts``' mean variance: one column of conjugate
+    """The members' posterior means under the prior's Gaussian member, beta_j ~ N(0, v u_j) with each model's v in ``variances``: one column of conjugate
     gradients per model, D Xt' (I + Xt D Xt')^-1 y, off by at most 1 / sqrt(``draw_count``) in the posterior precision's norm. Tied members split their
-    group's mean by their prior variances. ``noise`` replaces the moment start's (a binary model's known 1)."""
+    group's mean by their prior variances."""
     ties = TieGroups.from_tie_map(statistics.tie_map)
     offsets = np.exp(np.asarray(prior.log_variance_offset, dtype=np.float64))
-    variances = np.array([float(moment.mean_variance) for moment in moments])
     precision = 1.0 / (offsets[:, None] * variances[None, :])
     shift = np.zeros_like(precision)
-    xp, columns = gaussian.array_module, len(moments)
+    xp, columns = gaussian.array_module, len(variances)
     group_variance = xp.asarray(1.0 / group_sites(ties, precision, shift)[0])
-    noises = xp.asarray([float(moment.noise) for moment in moments] if noise is None else noise, dtype=xp.float64)
-    models = DualModels(gaussian.sample_weights / noises[None, :], group_variance, gaussian.covariates, xp)
+    models = DualModels(gaussian.sample_weights / xp.asarray(noise, dtype=xp.float64)[None, :], group_variance, gaussian.covariates, xp)
     right = mean_right_hand_side(models, gaussian.targets, 0.0)
     dual = certified_block_cg(
         gaussian.source, models, right, xp.zeros_like(right), xp.arange(columns), xp.full(columns, np.sqrt(1.0 / draw_count)), gaussian.count, label="ridge",
@@ -2262,21 +2260,24 @@ def ridge_fit(
 
     The posterior mean under a Gaussian prior is the one solution of a linear system, certified by its residual
     (``_ridge_mean``), and coordinate ascent's fixed point has the same mean. So there is no search here, and no start that
-    could have no fixed point. v and the noise are the moment estimate's (``moment_starts``); a binary model keeps the
-    sites it starts from, where that estimate is exact."""
-    (moment,) = moment_starts(statistics, prior)
-    node = np.log([moment.mean_variance])
+    could have no fixed point. v and the noise maximize the restricted likelihood (``ridge_evidence``); a binary model keeps
+    the sites it starts from."""
+    binary = sites is not None and sites[0] is not None
+    alone = np.exp(-np.asarray(prior.log_variance_offset, dtype=np.float64))[:, None]
+    relative = 1.0 / group_sites(TieGroups.from_tie_map(statistics.tie_map), alone, np.zeros_like(alone))[0][:, 0]
+    evidence = ridge_evidence(gaussian, relative, draw_count, seed, known_noise=binary)
+    log(f"ridge: one variance {evidence.variance:.4g} for every effect, noise {evidence.noise:.4g}, {evidence.gain:.4g} nats over no effect")
+    node = np.log([evidence.variance])
     one_node = replace(
         prior, scale_design=np.zeros((prior.variant_count, 0)), annotation_groups=(), log_variance_grid=node, kernel_floor=float(node[0]),
         kernel_top=float(node[0]), coefficient_map=np.zeros((prior.class_count, 0)), smoothing_blocks=(), pooled_size=0, null_basis=np.zeros((0, 0)),
         offset_groups=None,
     )
     hyperparameters = MixtureHyperparameters(coefficients=np.zeros(0), log_smoothing=np.zeros(0))
-    binary = sites is not None and sites[0] is not None
-    noise = np.array([1.0 if binary else moment.noise])
+    noise = np.array([evidence.noise])
     oracle = _FullDataMeanField(
         gaussian, statistics, one_node, draw_count, working_bytes, seed, noise,
-        start_mean=_ridge_mean(gaussian, statistics, one_node, [moment], draw_count, noise), sites=sites,
+        start_mean=_ridge_mean(gaussian, statistics, one_node, np.array([evidence.variance]), noise, draw_count), sites=sites,
     )
     omega = oracle.member_squares / noise
     oracle.variance = 1.0 / (omega + np.exp(-(prior.log_variance_offset + node))[:, None])
@@ -2445,8 +2446,8 @@ def _mode_mixture(
         ridge = type(main)(
             gaussian, statistics, prior, draw_count, working_bytes, seed, main.noise.copy(), **main._siblings,
             start_mean=_ridge_mean(
-                gaussian, statistics, prior, moments, draw_count,
-                np.where([model_sites is not None for model_sites in main.sites], 1.0, [float(moment.noise) for moment in moments]),
+                gaussian, statistics, prior, np.array([float(moment.mean_variance) for moment in moments]),
+                np.where([model_sites is not None for model_sites in main.sites], 1.0, [float(moment.noise) for moment in moments]), draw_count,
             ),
             sites=list(main.sites),
         )

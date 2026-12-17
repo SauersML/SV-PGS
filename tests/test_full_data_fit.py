@@ -260,16 +260,16 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
 
     problem = trait_problem(tmp_path, 5, offsets=offsets, classes=lambda count: np.zeros(count, dtype=np.int64))
     statistics, prior, gaussian = problem.statistics, problem.prior, problem.gaussian()
-    moments = moment_starts(statistics, prior)
-    mean = _ridge_mean(gaussian, statistics, prior, moments, DRAWS)[:, 0]
+    (moment,) = moment_starts(statistics, prior)
+    mean = _ridge_mean(gaussian, statistics, prior, np.array([moment.mean_variance]), np.array([moment.noise]), DRAWS)[:, 0]
     assert gaussian.resolved_count == 0
     covariates = problem.covariates[:TRAINING]
     projection = np.eye(TRAINING) - covariates @ np.linalg.pinv(covariates)
     design, target = projection @ problem.standardized()[:TRAINING], projection @ problem.targets[:TRAINING]
-    prior_variance = float(moments[0].mean_variance) * np.exp(prior.log_variance_offset)
-    expected = prior_variance * (design.T @ np.linalg.solve((design * prior_variance) @ design.T + float(moments[0].noise) * np.eye(TRAINING), target))
+    prior_variance = float(moment.mean_variance) * np.exp(prior.log_variance_offset)
+    expected = prior_variance * (design.T @ np.linalg.solve((design * prior_variance) @ design.T + float(moment.noise) * np.eye(TRAINING), target))
     # The solver's certificate is in the posterior precision's norm, to the draws' resolution.
-    precision = design.T @ design / float(moments[0].noise) + np.diag(1.0 / prior_variance)
+    precision = design.T @ design / float(moment.noise) + np.diag(1.0 / prior_variance)
     difference = mean - expected
     assert float(difference @ precision @ difference) <= 1.0 / DRAWS
 
