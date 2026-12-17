@@ -4,13 +4,13 @@ After each read a chain holds what its effects explain of every person, so no ot
 two starts whose scores differ by more than chance though the trait tells their laws apart, a law whose numbers still move, and anything that isn't a finite number.
 
 **The score of someone the fit hasn't seen.** A person of the fit has their own value in their score f. Two laws that a weak trait can't tell apart differ in how much of it, and so in these scores,
-though they would give new people the same. Without that value the score would be c, known up to a variance G. Where this is a normal law, the value moves it by G times s, the slope that the person's own
-log likelihood has on average over the posterior (Stein's identity), whatever the likelihood is:
+though they would give new people the same. Without that value the score would be c, known up to a variance G. Where this is a normal law, Stein's identity says what the value does to it, whatever its
+likelihood is: with s the slope of the person's own log likelihood along the score, and all means over the posterior,
 
-    c = f - G s,        and f itself is known up to G / (1 + G w), w the likelihood's mean curvature.
+    c = f - G mean(s),        and the variance of f is V = G (1 + cov(f, s)).
 
-G is taken to be the same for everybody, so that the mean of the latter is the variance V that the chains have. A measured trait has s = (y - f) / noise and w = 1 / noise, a yes/no trait on the log odds
-s = y - p and w = p (1 - p).
+G is taken to be the same for everybody, so it is the ratio of the two means over people. A measured trait has s = (y - f) / noise, so 1 + cov(f, s) = 1 - V / noise; a yes/no trait has s = y - p on the
+log odds.
 
 **How far two starts are apart** is |c_A - c_B|^2, from products of different chains alone, whose errors are free of each other: so the chains' error isn't in it, and it can be below zero. Over the
 genetic variance that the starts expect in new people, |c|^2 + G for each, it is the r2 with the genetic value that is lost where one start is right and the other is used. Its standard error comes from
@@ -73,31 +73,29 @@ class Explained:
             raise ValueError(f"{starts} starts of {chains} chains can't say whether they agree: that needs 2 of {CHAINS}")
         self._target = np.asarray(target, dtype=np.float64)
         self._sum, self._square, self.reads = np.zeros((starts, chains, self._target.size)), np.zeros((starts, chains)), 0
-        self._slope, self._curved = np.zeros_like(self._sum), np.zeros((starts, self._target.size))
 
     def add(self, residuals: np.ndarray) -> None:
         """A read's ``residuals`` [chains of all starts, people], one start's after the other's."""
-        left = np.asarray(residuals, dtype=np.float64).reshape(self._sum.shape)
-        self._count(self._target - left, left, np.mean(np.square(left), axis=(1, 2))[:, None])
+        self._count(self._target - np.asarray(residuals, dtype=np.float64).reshape(self._sum.shape))
 
-    def _count(self, explained: F64Array, slope: F64Array, curved: F64Array) -> None:
+    def _count(self, explained: F64Array) -> None:
         self._sum += explained
         self._square += np.einsum("scp,scp->sc", explained, explained)
-        self._slope += slope
-        self._curved += curved
         self.reads += 1
 
-    def _likelihood(self) -> tuple[F64Array, F64Array]:
-        """The mean slope [starts, chains, people] and curvature [starts, people] of each person's own log likelihood."""
-        noise = self._curved / self.reads
-        return self._slope / self.reads / noise[:, None], 1.0 / noise
+    def _slopes(self, fitted: F64Array, unknown: F64Array) -> tuple[F64Array, F64Array]:
+        """The mean slope of each person's own log likelihood [starts, chains, people], and its covariance with the score [starts], the mean over people. ``fitted``: the chains' mean scores, and
+        ``unknown``: the scores' variance."""
+        noise = np.mean(np.square(self._target - fitted), axis=(1, 2)) + np.mean(self._square / self.reads - np.sum(np.square(fitted), axis=2), axis=1) / self._target.size
+        return (self._target - fitted) / noise[:, None, None], -unknown / noise
 
     def unseen(self) -> tuple[F64Array, F64Array]:
         """The people's scores as if the fit hadn't seen them [starts, chains, people], and the genetic variance that each start expects of such people, summed over them."""
-        fitted, (slope, curved), people = self._sum / self.reads, self._likelihood(), self._target.size
-        known = np.array([_between(own @ own.T) for own in fitted])
-        spread = np.array([_without(own, weights) for own, weights in zip(np.maximum(self._square.mean(axis=1) / self.reads - known, 0.0) / people, curved, strict=True)])
-        scores = fitted - spread[:, None, None] * slope
+        fitted, people = self._sum / self.reads, self._target.size
+        unknown = np.maximum(self._square.mean(axis=1) / self.reads - np.array([_between(own @ own.T) for own in fitted]), 0.0) / people
+        slopes, along = self._slopes(fitted, unknown)
+        spread = unknown / (1.0 + along)
+        scores = fitted - spread[:, None, None] * slopes
         return scores, np.array([_between(own @ own.T) for own in scores]) + people * spread
 
 
@@ -109,27 +107,20 @@ class OnLogOdds(Explained):
         super().__init__(labels[counted], starts, chains)
         self._counted, own = counted, np.asarray(covariates[counted], dtype=np.float64)
         self._whole = own @ np.asarray(covariate_whitener(np, own), dtype=np.float64)
+        self._slope, self._along = np.zeros_like(self._sum), np.zeros_like(self._square)
 
     def add(self, predictors: np.ndarray) -> None:
         """Everybody's log odds after a read, ``predictors`` [chains of all starts, people of the fit], one start's after the other's."""
         odds = np.asarray(predictors, dtype=np.float64)[:, self._counted]
-        chance, explained = expit(odds).reshape(self._sum.shape), odds - odds @ self._whole @ self._whole.T
-        self._count(explained.reshape(self._sum.shape), self._target - chance, np.mean(chance * (1.0 - chance), axis=1))
+        explained, slope = (odds - odds @ self._whole @ self._whole.T).reshape(self._sum.shape), self._target - expit(odds).reshape(self._sum.shape)
+        self._count(explained)
+        self._slope += slope
+        self._along += np.einsum("scp,scp->sc", explained, slope)
 
-    def _likelihood(self) -> tuple[F64Array, F64Array]:
-        return self._slope / self.reads, self._curved / self.reads
-
-
-def _without(known: float, curved: F64Array) -> float:
-    """The variance G of a score without the person's own value, where with it that of all people is ``known`` in the mean: the mean of G / (1 + G w) over the ``curved`` w. The left side is concave in G, so
-    Newton's steps from below never pass the answer; where there is none they grow until they are no number."""
-    spread = known
-    while True:
-        share = 1.0 / (1.0 + spread * curved)
-        step = (known - spread * share.mean()) / np.square(share).mean()
-        if not step > np.finfo(np.float64).eps * len(curved) * spread:
-            return float(spread + step)
-        spread += step
+    def _slopes(self, fitted: F64Array, unknown: F64Array) -> tuple[F64Array, F64Array]:
+        slopes = self._slope / self.reads
+        apart = np.array([_between(own @ slope.T) for own, slope in zip(fitted, slopes, strict=True)])
+        return slopes, (self._along.mean(axis=1) / self.reads - apart) / self._target.size
 
 
 def _between(products: F64Array) -> float:
