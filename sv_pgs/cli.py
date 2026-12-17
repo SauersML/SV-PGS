@@ -113,19 +113,19 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 annotate_store(args.store, args.sites, args.tables, args.genes)
                 print("genes\t" + str(args.genes))
             elif args.command == "memory":
-                budget = detect_compute_budget()
-                print(memory_report(cohort_request(args.store, args.cohort, Path(), budget), budget.host_bytes))
+                budget = detect_compute_budget(argv is None)
+                print(memory_report(cohort_request(args.store, args.cohort, Path(), budget)))
             elif args.command == "fit":
-                failed = write_model(args.store, args.cohort, args.model, detect_compute_budget())
+                failed = write_model(args.store, args.cohort, args.model, detect_compute_budget(argv is None))
                 print("model\t" + str(args.model))
                 for name, reason in failed.items():
                     sys.stderr.write(f"sv-pgs fit: {name} FAILED, its model has no effects: {reason}\n")
                 return FAILED_FITS if failed else 0
             elif args.command == "effects":
-                write_effects(args.model, args.store, args.people, args.output, detect_compute_budget())
+                write_effects(args.model, args.store, args.people, args.output, detect_compute_budget(argv is None))
                 print("effects\t" + str(args.output))
             else:
-                write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
+                write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget(argv is None))
                 print("predictions\t" + str(args.output))
                 sys.stderr.write(
                     "sv-pgs score: genetic_variance is usually too small. In simulations the score plus or minus 1.64 standard deviations held the "
@@ -171,4 +171,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(main())

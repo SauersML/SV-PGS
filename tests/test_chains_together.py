@@ -18,20 +18,30 @@ def _data(copies: int, records: int, effects: np.ndarray, reach: np.ndarray, err
     return gram.astype(np.float32), ((effects * reach[:, None]) @ gram + noise).astype(np.float32)
 
 
-def test_with_known_relations_the_chains_give_the_exact_posterior() -> None:
-    """Against the sampler that ``test_shared_effects`` compares with enumeration: every own effect is a source there."""
+@pytest.mark.parametrize("private", [0.0, 0.5])
+def test_with_known_relations_the_chains_give_the_exact_posterior(private: float) -> None:
+    """Against the sampler that ``test_shared_effects`` compares with enumeration: every own and every private effect is a source there."""
     rng, curvature, slope = np.random.default_rng(1), np.array([0.25, 0.2, 0.1]), np.array([1.6, 1.7, 1.9])
     weight = np.array([[0.0, 0.0, 0.0], [0.6, 0.0, 0.0], [0.3, 0.5, 0.0]])
     errors = (0.3 + 0.7 * np.eye(3)) * np.sqrt(np.outer(curvature, curvature))
-    often, variance, own = np.array([0.2, 0.3, 0.4, 0.2]), np.array([0.02, 0.04, 0.03, 0.02]), left_to_own(weight)
+    often, variance, own = np.array([0.2, 0.3, 0.4, 0.2]), np.array([0.02, 0.04, 0.03, 0.02]), left_to_own(weight, private)
     truth = np.zeros((1, 3, 4))
     truth[0, :, 1], truth[0, 2, 3] = (0.2, 0.12, 0.1), -0.15
     gram, score = _data(1, 4, truth, curvature * slope, errors, 250, rng)
     whole = np.linalg.inv(np.eye(3) - weight)
     study = Study(score.transpose(0, 2, 1), errors, np.eye(3), np.empty(0), [])
-    expected = shared_effects.told(gram, study, curvature, slope, np.zeros(3, dtype=np.int64), shared_effects.Sources(whole.T, own), often, variance, 1, sweeps=200_000)
-    found = together(gram, score, errors, curvature * slope, often, variance, 2, sweeps=60_000, burn=200, given=weight)
+    rows = 6 if private else 3
+    sources = shared_effects.Sources(np.concatenate([whole.T, np.eye(3)])[:rows], np.concatenate([(1.0 - private) * own, private * own])[:rows])
+    expected = shared_effects.told(gram, study, curvature, slope, np.zeros(3, dtype=np.int64), sources, often, variance, 1, sweeps=200_000)
+    found = together(gram, score, errors, curvature * slope, often, variance, 2, sweeps=60_000, burn=200, given=weight, private=private)
     assert found.halves.mean(axis=0)[0] == pytest.approx(expected[0], abs=0.003)
+
+
+def test_a_traits_variance_is_one_whatever_its_relatives_explain() -> None:
+    weight = np.tril(np.random.default_rng(8).uniform(-0.24, 0.24, (5, 5)), -1)
+    for private in (0.0, 0.5):
+        own, whole = left_to_own(weight, private), np.linalg.inv(np.eye(5) - weight)
+        np.testing.assert_allclose(np.diag((whole * own * (1.0 - private)) @ whole.T) + private * own, 1.0)
 
 
 @pytest.mark.parametrize("shared", [0.0, 0.7])
@@ -61,6 +71,9 @@ def test_a_rare_trait_learns_from_its_relatives_and_unrelated_ones_lose_nothing(
         possible = r2(ceiling) - r2(alone.halves.mean(axis=0))
         assert np.all(gain[-2:] > 0.5 * possible[-2:]), (gain, possible)
         assert gain.min() > -0.01, gain
+        # What the first trait of a family has for itself isn't expected in the others, so it isn't pulled down.
+        whole = together(gram, score, np.diag(curvature), curvature, often, variance, 4, 300, 100, private=0.0)
+        assert r2(found.halves.mean(axis=0))[:2].mean() > r2(whole.halves.mean(axis=0))[:2].mean()
     else:
         assert np.abs(gain).max() < 0.02, gain
         assert np.abs(found.weight).max() < 0.1, found.weight

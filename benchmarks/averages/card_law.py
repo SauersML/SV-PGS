@@ -13,7 +13,7 @@ import numpy as np
 from benchmarks.averages.learn_on_genotypes import Engine
 from benchmarks.averages.on_card import OnCard
 from sv_pgs import effect_law
-from sv_pgs.card_sampler import Layout, Prior
+from sv_pgs.card_sampler import Layout, Likelihoods, Prior
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import to_host
 from sv_pgs.piece_chains import SUMS
@@ -23,18 +23,17 @@ NUMBERS, _THREADS = len(effect_law.TRAIT), 256
 
 
 class CardLaws:
-    """One law for each column of ``squares`` [record][law], x'Wx on the card in float32. ``columns`` [record][column] are the annotations and ``base`` [record] what of a record's log variance is
-    not learned, per standard deviation of what the covariates leave.
+    """Laws side by side. ``columns`` [record][column] are the annotations and ``base`` [record] what of a record's log variance is not learned, per standard deviation of what the covariates leave.
 
     The slopes are those of the pieces of ``layout``, with whose groups the sampler has to read. ``owner`` [chain] is each chain's law and ``sets`` [chain] its half of that law's chains,
     2 law or 2 law + 1. ``passes`` count in a read, and ``parts`` is as ``effect_law.slopes_of`` takes it."""
 
     def __init__(
-        self, cupy: Any, columns: np.ndarray, base: np.ndarray, squares: Any, layout: Layout, owner: np.ndarray, sets: np.ndarray, passes: int, parts: int,
+        self, cupy: Any, columns: np.ndarray, base: np.ndarray, layout: Layout, owner: np.ndarray, sets: np.ndarray, passes: int, parts: int,
     ) -> None:
-        self._cupy, self._squares, self._layout, self._passes = cupy, squares, layout, passes
+        self._cupy, self._layout, self._passes = cupy, layout, passes
         self._values, self._base = cupy.asarray(np.ascontiguousarray(columns), dtype=np.float32), cupy.asarray(base, dtype=np.float32)
-        self._acting, self._log_scale = cupy.empty_like(squares), cupy.empty_like(squares)
+        self._acting, self._log_scale = (cupy.empty((base.size, owner[-1] + 1), dtype=np.float32) for _what in range(2))
         self._classes = cupy.zeros(base.size, dtype=np.int32)
         self._owner, self._chains = cupy.asarray(owner, dtype=np.int32), owner.size
         self._first = cupy.asarray(np.searchsorted(sets, np.arange(sets[-1] + 2)), dtype=np.int32)
@@ -47,12 +46,12 @@ class CardLaws:
                 self._counts[number] = own.size - 1
                 within.append(np.pad(own, (0, parts + 1 - own.size), mode="edge"))
             self._borders.append((cupy.asarray(np.stack(within), dtype=np.int32), cupy.asarray(list(numbers), dtype=np.int32)))
-        self._sums = cupy.zeros((2 * squares.shape[1], len(self._counts), parts, NUMBERS + 2 * columns.shape[1]), dtype=np.float32)
+        self._sums = cupy.zeros((2 * (owner[-1] + 1), len(self._counts), parts, NUMBERS + 2 * columns.shape[1]), dtype=np.float32)
         self._constants = {"LAWS": len(SUMS), "NUMBERS": NUMBERS, "COLUMNS": columns.shape[1], "PARTS": parts}
 
-    def at(self, numbers: np.ndarray) -> Prior:
-        """What the sampler draws from under the laws of these ``numbers`` [law][number], until the next call."""
-        cupy, (records, laws) = self._cupy, self._squares.shape
+    def at(self, numbers: np.ndarray, squares: Any, likelihoods: Likelihoods | None = None) -> Prior:
+        """What the sampler draws from under the laws of these ``numbers`` [law][number], until the next call, and what the people say of the records: ``squares`` [record][law] and ``likelihoods``."""
+        cupy, (records, laws) = self._cupy, self._acting.shape
         kernel("law", "laws", **self._constants)((-(-records * laws // _THREADS),), (_THREADS,), (
             self._values, cupy.asarray(numbers, dtype=np.float64), self._base, self._acting, self._log_scale, np.int64(records), np.int32(laws),
         ))
@@ -62,7 +61,7 @@ class CardLaws:
             cupy.asarray(np.stack(values), dtype=np.float32)
             for values in zip(*((np.exp(own.log_weight)[None], np.exp(own.log_variance), own.acts, own.rates, own.stretches) for own in nodes))
         )
-        return Prior(self._squares, self._log_scale, self._classes, weights, variances, self._acting, acts, rates, stretches)
+        return Prior(squares, self._log_scale, self._classes, weights, variances, self._acting, acts, rates, stretches, likelihoods)
 
     def gather(self, layout: Layout, group: int, laws: Any) -> None:
         """For ``CardSampler.read``: adds up the slopes of a ``group`` from what its draws have left in ``laws``, under the laws of the last call of ``at``."""
@@ -71,7 +70,7 @@ class CardLaws:
         (borders, stretches), members, (sets, whole, parts, terms) = self._borders[group], layout.members[group], self._sums.shape
         kernel("law", "slopes", **self._constants)((sets, stretches.size * parts), (terms,), (
             laws, members, borders, stretches, self._first, self._owner, self._acting, self._values, self._sums,
-            np.int32(members.size), np.int32(self._chains), np.int32(self._squares.shape[1]), np.int32(whole), np.int32(self._passes),
+            np.int32(members.size), np.int32(self._chains), np.int32(self._acting.shape[1]), np.int32(whole), np.int32(self._passes),
         ))
 
     def slopes(self, moved: Iterable[int]) -> list[list[np.ndarray]]:
@@ -101,7 +100,7 @@ class CardStarts:
         }
         self.stretches = [within[piece] for piece in range(len(within))]
         self._parts = effect_law.pieces_of(len(within))
-        self._laws = CardLaws(self._on.cupy, columns, base - np.log(engine.left), self._on.squares, self._layout, law, self._sets, inner, self._parts)
+        self._laws = CardLaws(self._on.cupy, columns, base - np.log(engine.left), self._layout, law, self._sets, inner, self._parts)
         self._passes, self._total, self._visits = inner, None, np.zeros(base.size)
 
     @property
@@ -109,7 +108,10 @@ class CardStarts:
         return self._on.noise
 
     def turn(self) -> None:
-        """A measured trait's likelihood is the same about any effects."""
+        """The likelihoods of yes/no traits are written anew about where their chains stand."""
+        began = time.perf_counter()
+        self._on.turn()
+        self.seconds += time.perf_counter() - began
 
     def rounds(self, share: int) -> list[list[int]]:
         """The pieces in ``share`` sets, or as many as there are groups that are drawn at once."""
@@ -117,10 +119,10 @@ class CardStarts:
 
     def hold_at(self, numbers: list[np.ndarray]) -> None:
         """Each law's chains draw from the law of its ``numbers`` from now on."""
-        self._on.sampler.prior = self._laws.at(np.stack(numbers))
+        self._on.sampler.prior = self._laws.at(np.stack(numbers), self._on.squares, self._on.likelihoods)
 
     def read(self, pieces: Iterable[int] | None = None, keep: bool = False) -> None:
-        """The ``pieces`` move, whole groups of them, or all; then each law's noise is what its chains leave. ``keep``: the effects' means in this read count for ``means``."""
+        """The ``pieces`` move, whole groups of them, or all; then a measured trait's noise is what its chains leave. ``keep``: the effects' means in this read count for ``means``."""
         began, whole = time.perf_counter(), range(len(self.stretches)) if pieces is None else pieces
         self._on.read(sorted({self._group[piece] for piece in whole}), self._gather_and_keep if keep else self._laws.gather)
         self.seconds += time.perf_counter() - began

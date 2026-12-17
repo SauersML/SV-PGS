@@ -18,7 +18,7 @@ from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.piece_chains import LINKED, SUMS
 from sv_pgs.piece_sweeps import _UNIT, PIECE
-from sv_pgs.yes_no_terms import BEYOND, CURVE, DEVIATIONS, _points
+from sv_pgs.yes_no_terms import BEYOND, CURVE, DEVIATIONS, Reference, _points
 
 _THREADS = 256
 _LANES = 32
@@ -98,6 +98,29 @@ class Likelihoods:
     terms: Any
     reach: np.ndarray
     gain: np.ndarray
+
+
+def likelihoods(cupy: Any, layout: Layout, people: People, squares: Any, references: Sequence[Reference], effects: Any) -> Likelihoods:
+    """What the ``people``, who have the weights of the traits' ``references``, say about these. ``squares`` [record][trait] are the records' at these weights, and ``effects`` [record][trait] what the
+    references are written about, both on the card in float32."""
+    def placed(name: str) -> Any:
+        values = cupy.zeros(people.weights.shape, dtype=np.float32)
+        for row, own in zip(values, references, strict=True):
+            row[: own.predictor.size] = cupy.asarray(getattr(own, name))
+        return values
+
+    chance, traits = placed("chance"), len(references)
+    columns = cupy.concatenate([people.weights, people.weights * (1.0 - 2.0 * chance), people.weights * (1.0 - 6.0 * chance * (1.0 - chance)), placed("pull")])
+    totals = cupy.sum(columns, axis=1, dtype=np.float64)
+    terms, far = cupy.empty((*squares.shape, len(CURVE)), dtype=np.float32), []
+    for group, members, sums in zip(layout.genotypes.groups, layout.members, layout.genotypes.powers(people, columns), strict=True):
+        farthest = cupy.empty((2, members.size, traits), dtype=np.float32)
+        kernel("yes_no", "terms", SIZES=_LANES, NODES=1, ACTING=0, NUMBERS=0)((-(-members.size * traits // _THREADS),), (_THREADS,), (
+            sums, totals, squares, members, group.means, group.scales, effects, terms, farthest, np.int32(members.size), np.int32(traits),
+        ))
+        far.append(farthest.max(axis=1))
+    reach, gain = to_host(cupy.stack(far).max(axis=0)).astype(np.float64)
+    return Likelihoods(terms, reach, gain)
 
 
 class _Points(NamedTuple):

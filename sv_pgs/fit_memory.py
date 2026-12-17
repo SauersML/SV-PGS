@@ -72,8 +72,8 @@ _PRIOR_ARRAYS = ("offset over its own records", "offset over the group's")
 """What a trait's priors hold once a record; the classes and annotations are those of its set."""
 _POINTS = ("where it stands", "where a weight was released", "where a polish left", "the trial's")
 """The fixed points that a search goes back to: each has its cavities' precision once a record beside its state (``fit_bytes``)."""
-_COLUMN_COPIES = ("as they are", "less their means")
-"""The columns of a set's laws while they are made, beside those that stay (``annotation_design.law_columns``)."""
+_COLUMN_STEPS = ("the frequency", "the scale", "the variance over the reliability", "a column on its way to its place")
+"""What a set's columns of its laws take while they are filled, beside themselves (``annotation_design.LawColumns.at``)."""
 
 
 
@@ -191,10 +191,11 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     laws = laws_bytes(learning.starts, learning.chains, records, people)
     sampled = chains_bytes(learning.sampling, records, people, 1 + SPREAD.size) + averaging_bytes(2, records) + _FLOAT_BYTES * records  # two halves, and how often an effect is positive
     traits = learning.traits * (fit_bytes(records, people, 0, 1) + laws + sampled) + (learning.own * table_bytes(records) if size.tables else 0)
-    made = _FLOAT_BYTES * len(_COLUMN_COPIES) * learning.columns * records
+    known = (_FLOAT_BYTES + learning.columns) * records  # once for all traits (``LawColumns``): the length, and no more than a byte for each column of an annotation
+    made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(shared) + explained_bytes(records, size.covariates))
     # A group's only set has its columns before the first law is learned.
-    return once_bytes(shared) + sets + (made + traits if size.sets > 1 else max(made, traits))
+    return once_bytes(shared) + known + sets + (made + traits if size.sets > 1 else max(made, traits))
 
 
 def learned_within(size: FitSize, limit: int, learning: Learning) -> Learning:

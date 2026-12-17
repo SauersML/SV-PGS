@@ -287,7 +287,7 @@ def fit_ready(run: Run) -> None:
 def fit_memory(run: Run) -> str:
     """How much memory each arm's fits take, whatever ``fit_memory_gb`` is, and what that is."""
     planned = "no fit_memory_gb is set" if run.config.fit_memory_gb is None else f"fit_memory_gb lets a fit take {run.config.fit_memory_gb[0]:g} GB"
-    reports = _asked(run, run.budget, lambda request: fit_model.memory_report(request, run.budget.host_bytes))
+    reports = _asked(run, run.budget, fit_model.memory_report)
     return "\n".join([*(f"{arm}: {report}" for arm, report in reports.items()), planned])
 
 

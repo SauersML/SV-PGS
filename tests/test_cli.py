@@ -39,7 +39,7 @@ def fail(*_arguments):
     print("a finished trait")
     raise CUDARuntimeError("cudaErrorECCUncorrectable")
 
-cli.detect_compute_budget, cli.write_model = lambda: None, fail
+cli.detect_compute_budget, cli.write_model = lambda command: None, fail
 sys.exit(cli.main(["fit", "store", "cohort.npz", "model"]))
 """
 
@@ -55,7 +55,7 @@ def test_too_little_memory_ends_with_one_sentence(monkeypatch, capsys):
     def fail(*_arguments):
         raise MemoryError("needs 9 GB")
 
-    monkeypatch.setattr(cli, "detect_compute_budget", lambda: None)
+    monkeypatch.setattr(cli, "detect_compute_budget", lambda command: None)
     monkeypatch.setattr(cli, "write_model", fail)
     assert cli.main(["fit", "store", "cohort.npz", "model"]) == 1
     assert "needs 9 GB" in capsys.readouterr().err.splitlines()[-1]

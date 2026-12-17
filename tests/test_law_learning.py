@@ -1,0 +1,122 @@
+"""The learner in the package (``sv_pgs/law_learning.py``) for a trait that only some of a fit's people have: records that don't vary among these say nothing about its law."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from sv_pgs import effect_law, law_learning, product_statistics
+from sv_pgs.dosage_store import DosageStore
+from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
+from sv_pgs.full_data_fit import _FullDataMeanField, stage0_lattice
+from sv_pgs.law_learning import CHAINS, NUMBERS, PASSES, STARTS, Learned, Starts, Trait, learn
+from sv_pgs.piece_chains import SUMS
+from sv_pgs.scale_mixture import MomentStart, scale_mixture_prior
+from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from tests.budgets import cpu_budget
+from tests.stage0_support import mosaic_codes
+from tests.stores import BLOCK_CAP, DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, made_up_trait, write_store
+
+OWN = {"chr19": 150, "chr20": 130}
+"""The records that vary among the trait's people, by chromosome."""
+
+
+class Made:
+    """A trait of the first ``TRAINING`` people in a fit of everybody, as Stage 0 leaves it. ``foreign``: which of the fit's records only the other people carry."""
+
+    def __init__(self, root: Path, where: str) -> None:
+        generator = np.random.default_rng(7)
+        milli = {name: np.rint(mosaic_codes(generator, SAMPLES, count) / 127.0 * 1000.0).astype(np.int64) for name, count in OWN.items()}
+        covariate, target, _genetic = made_up_trait(generator, np.concatenate(list(milli.values())).T / 1000.0)
+        foreign = {name: np.zeros(count, dtype=bool) for name, count in OWN.items()}
+        if where == "in pieces of their own":
+            milli["chr21"], foreign["chr21"] = self._carried_by_others(generator, 90), np.ones(90, dtype=bool)
+        elif where == "among the others":
+            for name, count in OWN.items():
+                places = np.arange(3, count, 4)
+                milli[name], foreign[name] = np.insert(milli[name], places, self._carried_by_others(generator, places.size), axis=0), np.insert(foreign[name], places, True)
+        write_store(root, [milli])
+        store, covariates = DosageStore.open(root), np.column_stack([np.ones(SAMPLES), covariate])
+        self.target, self.training = target, np.arange(SAMPLES) < TRAINING
+        statistics = product_statistics.compute_product_statistics(store, all_codes(store), covariates, target[:, None], 1, cpu_budget(), WORKSPACE_BYTES)
+        everywhere, count = np.concatenate(list(foreign.values())), statistics.active_rows.size
+        self.foreign = everywhere[statistics.active_rows]
+        # A column that is the same for a record of the trait's own whatever stands beside it.
+        turn = np.cumsum(~everywhere)[statistics.active_rows] % 2
+        self.columns, self.base = np.where(self.foreign, 0.0, turn - 0.5)[:, None], np.where(self.foreign, np.nan, 0.0)
+        nodes, floor, top = stage0_lattice(statistics, 0, 0.5, np.zeros(count), 0.5 / DRAWS)
+        prior = scale_mixture_prior(
+            class_index=np.zeros(count, dtype=np.int64), log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)), annotation_groups=(), nodes=nodes, floor=floor, top=top,
+        )
+        source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
+        self._of = lambda values: _FullDataMeanField(
+            DualGaussian(source=source, training=self.training[:, None].astype(np.float64), targets=values[:, None], covariates=covariates), statistics, prior, DRAWS, WORKSPACE_BYTES, 1, np.array([0.5]),
+        )
+
+    @staticmethod
+    def _carried_by_others(generator: np.random.Generator, count: int) -> np.ndarray:
+        carried = 1000 * generator.integers(0, 3, (count, SAMPLES))
+        carried[:, :TRAINING] = 0
+        return carried
+
+    def main(self, labels: np.ndarray | None = None) -> Any:
+        return self._of(self.target if labels is None else np.where(self.training, labels, 0.0))
+
+    def learnt(self, yes_no: bool) -> Learned:
+        labels = np.where(self.training, self.target > 0.0, np.nan) if yes_no else None
+        moment = MomentStart(heritability=0.5, genetic_variance=0.5, noise=1.0 if yes_no else 0.5, mean_variance=0.5 / sum(OWN.values()), resolution=0.1)
+        return learn(self.main(labels), moment, self.columns, self.base, np.flatnonzero(~self.foreign), labels, seed=3, rounds=8, share=2)
+
+
+@pytest.mark.parametrize("yes_no", [False, True])
+def test_a_law_is_the_same_to_the_bit_beside_pieces_that_only_other_people_carry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yes_no: bool) -> None:
+    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", BLOCK_CAP)
+    alone, beside = Made(tmp_path / "alone", ""), Made(tmp_path / "beside", "in pieces of their own")
+    assert not alone.foreign.any() and beside.foreign.sum() == 90
+    one, other = alone.learnt(yes_no), beside.learnt(yes_no)
+    assert len(one.chains.stretches) == len(other.chains.stretches) < len(beside.main().pieces.bounds) - 1
+    np.testing.assert_array_equal(one.noise, other.noise)
+    np.testing.assert_array_equal(one.means, other.means[:, :, ~beside.foreign])
+    assert not other.means[:, :, beside.foreign].any() and np.isfinite(one.means).all() and one.verdict == other.verdict
+    for law, same in zip(one.laws, other.laws, strict=True):
+        for name in ("numbers", "draws", "matters", "matrix", "linear", "linear_error", "chance"):
+            assert np.isfinite(law[name]).all()
+            np.testing.assert_array_equal(law[name], same[name], err_msg=name)
+
+
+def test_a_law_begins_with_the_moment_s_variance_in_the_mean_over_the_trait_s_own_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Begun(Exception):
+        pass
+
+    def learned(_starts: Starts, _names: Any, levels: list[float], *_rest: Any) -> None:
+        raise Begun(*levels)
+
+    monkeypatch.setattr(law_learning, "learned", learned)
+    made = Made(tmp_path / "store", "among the others")
+    own = ~made.foreign
+    made.base[own] = np.log(np.linspace(1.0, 4.0, own.sum()))
+    with pytest.raises(Begun) as begun:
+        made.learnt(False)
+    for level in begun.value.args:
+        assert (level * np.exp(made.base[own])).mean() == pytest.approx(0.5 / sum(OWN.values()), rel=1e-12)
+
+
+def test_the_slopes_of_a_piece_are_those_of_the_trait_s_own_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", BLOCK_CAP)
+    made, generator = Made(tmp_path / "store", "among the others"), np.random.default_rng(8)
+    main, sets = made.main(), 2 * len(STARTS)
+    starts = Starts(Trait.of(main, 0.5, np.flatnonzero(~made.foreign)), made.columns, made.base, len(STARTS), CHAINS, PASSES, 3)
+    np.testing.assert_array_equal(np.sort(np.concatenate(starts.stretches)), np.flatnonzero(~made.foreign))
+    starts.hold_at([effect_law.start(name, 0.5 / sum(OWN.values()), 1) for name in STARTS])
+    parts = effect_law.pieces_of(len(starts.stretches))
+    for piece, rows in enumerate(np.split(main.pieces.members, main.pieces.bounds[1:-1])):
+        assert made.foreign[rows].any()
+        sums = generator.standard_normal((sets, len(SUMS) + NUMBERS, rows.size))
+        starts._gather(True, False, piece, rows, sums)
+        mine = rows[~made.foreign[rows]]
+        own = (sums[:, len(SUMS) :, ~made.foreign[rows]] / (PASSES * CHAINS // 2)).reshape(len(STARTS), 2, NUMBERS, mine.size)
+        for start, found in enumerate(own):
+            found[:, 0] -= starts.moving.laws[start].acting[mine]
+            np.testing.assert_array_equal(starts._slopes[piece][start], effect_law.slopes_of(found, made.columns[mine], parts))
