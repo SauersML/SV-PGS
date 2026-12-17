@@ -600,7 +600,7 @@ def main() -> None:
     parser.add_argument("--known", type=Path, help="priors from other traits, for each trait (``known_of``)")
     parser.add_argument("--first", type=Path, help="a folder of laws that this program wrote for the same traits and starts: go on from their numbers")
     parser.add_argument("--walk", nargs="+", help="learn nothing: the exact log evidence of all records together along each walk, there and back, less that of its first law. A walk is laws with commas: PLACE@WIDTH, a log-normal "
-                        "placed as the package's prior; @WIDTH, one with the true law's expected variance; true")
+                        "placed as the package's prior; @WIDTH, one with the true law's expected variance; true; or a start, for the law that was learned from it and lies in OUT")
     given = parser.parse_args()
     began = time.perf_counter()
     records, scores, spread = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
@@ -631,6 +631,8 @@ def main() -> None:
                         place, _at, width = word.partition("@")
                         if word == "true":
                             stops.append(truth)
+                        elif not _at:
+                            stops.append(each(np.load(given.out / f"{name}.{word}.npz")["numbers"], columns, base))
                         else:
                             stops.append(log_normal(float(place) if place else np.log(expected / np.exp(offset).sum()) - 0.5 * float(width) ** 2, float(width), offset))
                         print("STOP", name, word, "expected variance in all", round(float((stops[-1][0] * np.exp(stops[-1][1] + 0.5 * stops[-1][2] ** 2)).sum()), 5), "middle", round(float(np.mean(stops[-1][1] - offset)), 2), flush=True)
