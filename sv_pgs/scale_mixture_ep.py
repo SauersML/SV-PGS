@@ -1427,6 +1427,42 @@ def _add_products(left, right, out, symmetric):
             into[j] += q * a[j] + r * b[j] + s * c[j] + t * d[j] + u * e[j] + v * f[j] + w * g[j] + x * h[j]
 
 
+@compiled(error_model="numpy", fastmath={"contract"})
+def _add_band(weight, rows, band, out):
+    """The ``band``-th ``_ROWS_TOGETHER`` rows of ``_weighted_squares``."""
+    first = _ROWS_TOGETHER * band
+    last = min(rows.shape[1], first + _ROWS_TOGETHER)
+    whole = rows.shape[0] - rows.shape[0] % _ROWS_TOGETHER
+    for start in range(0, whole, _ROWS_TOGETHER):
+        a, b, c, d, e, f, g, h = rows[start : start + _ROWS_TOGETHER]
+        for i in range(first, last):
+            q, r, s, t = weight[start] * a[i], weight[start + 1] * b[i], weight[start + 2] * c[i], weight[start + 3] * d[i]
+            u, v, w, x = weight[start + 4] * e[i], weight[start + 5] * f[i], weight[start + 6] * g[i], weight[start + 7] * h[i]
+            into = out[i]
+            for j in range(i + 1):
+                into[j] += q * a[j] + r * b[j] + s * c[j] + t * d[j] + u * e[j] + v * f[j] + w * g[j] + x * h[j]
+    for row in range(whole, rows.shape[0]):
+        one = rows[row]
+        for i in range(first, last):
+            into, factor = out[i], weight[row] * one[i]
+            for j in range(i + 1):
+                into[j] += factor * one[j]
+
+
+@compiled(parallel=True, error_model="numpy")
+def _weighted_squares(weight, rows):
+    """rows' diag(weight) rows, its lower triangle. A task has bands of the result and no sum of its own: one from the top and one from the
+    bottom, so all have the same work."""
+    nodes = rows.shape[1]
+    out = np.zeros((nodes, nodes))
+    bands = (nodes + _ROWS_TOGETHER - 1) // _ROWS_TOGETHER
+    for task in numba.prange((bands + 1) // 2):
+        _add_band(weight, rows, task, out)
+        if bands - 1 - task > task:
+            _add_band(weight, rows, bands - 1 - task, out)
+    return out
+
+
 @compiled(parallel=True, error_model="numpy")
 def _objective_sums(position, log_density, density, grid, rows, log_scales, precision, shift, design, hessian_too):
     """Over the records ``rows`` of class ``position``, with D = r - pi and G = r (d1 - mean d1) a record's rows over the nodes, S its design
@@ -1593,20 +1629,19 @@ def _held_rows_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavit
     for class_position, class_rows in enumerate(prior.class_rows):
         mass, span = density[class_position], slice(class_position * grid_size, (class_position + 1) * grid_size)
         gradient[span] = -class_rows.shape[0] * mass
-        hessian[span, span] = class_rows.shape[0] * (np.outer(mass, mass) - np.diag(mass))
+        if hessian_too:
+            hessian[span, span] = class_rows.shape[0] * (np.outer(mass, mass) - np.diag(mass))
     records, few_cavity, weights = _condensed(prior, coefficients, cavity)
     for class_position, rows, terms in _class_terms(records, coefficients, few_cavity, working_bytes):
         weight, span = weights[rows], slice(class_position * grid_size, (class_position + 1) * grid_size)
         value += float(weight @ terms.log_normalizer)
         magnitude += float(np.abs(weight) @ np.abs(terms.log_normalizer))
         rounding += float(np.abs(weight) @ terms.rounding)
-        weighted = weight[:, None] * terms.responsibility
-        summed = weighted.sum(axis=0)
+        summed = np.einsum("i,ij->j", weight, terms.responsibility)
         gradient[span] += summed
         if hessian_too:
-            hessian[span, span] += np.diag(summed) - weighted.T @ terms.responsibility
-    if not hessian_too:
-        hessian[:] = 0.0
+            lower = row_kernel(_weighted_squares, terms.responsibility.size, weight, terms.responsibility)
+            hessian[span, span] += np.diag(summed) - lower - np.tril(lower, -1).T
     return _Objective(
         value=value, gradient=gradient, hessian=hessian, magnitude=magnitude, rounding=rounding + max(weights.shape[0] - 1, 0) * _EPSILON * magnitude,
     )

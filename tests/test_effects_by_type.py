@@ -28,7 +28,7 @@ def study() -> dict[str, np.ndarray]:
     codes -= codes.mean(axis=1, keepdims=True)
     law = ProductMixtureDraws(
         class_index=rng.integers(0, 2, RECORDS), log_scale=rng.normal(size=RECORDS), log_density=np.log(np.array([[0.7, 0.2, 0.1], [0.3, 0.3, 0.4]])),
-        log_variance_grid=np.array([-8.0, -5.0, -2.0]), shift=rng.normal(scale=20, size=(2, RECORDS)), omega=np.full((2, RECORDS), 300.0), weights=np.array([0.7, 0.3]),
+        log_variance_grid=np.array([-8.0, -5.0, -2.0]), shift=rng.normal(scale=20, size=(2, RECORDS)), omega=np.full((2, RECORDS), 300.0), weights=np.array([[0.7, 0.2], [0.3, 0.8]]), place=np.arange(RECORDS) * 2 // RECORDS,
         key=seed_key(5), draw_count=DRAWS,
     )
     return {
@@ -149,7 +149,7 @@ def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
     plan = Layout.of(types, np.ones(records, dtype=np.int64), np.arange(records), np.full(records, 0.3), np.where(types == SNV, 1.0, 500.0))
     held = 0
     for repeat in range(200):
-        law = dataclasses.replace(study["law"], key=seed_key(repeat), row_ids=None, class_index=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), shift=np.zeros((2, records)), omega=np.ones((2, records)), draw_count=64)
+        law = dataclasses.replace(study["law"], key=seed_key(repeat), row_ids=None, class_index=np.zeros(records, dtype=np.int64), place=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), shift=np.zeros((2, records)), omega=np.ones((2, records)), draw_count=64)
         square = np.repeat(rng.normal(size=(records, 1)) ** 2, 64, axis=1)
         tally = Tally(plan, 64)
         tally.add(0, square, square, law.random_weights(0, records))

@@ -349,6 +349,19 @@ class CodeBlockTile:
             shared = SharedCodes.of(aligned_codes[:variant_count, :sample_count])
             self._host = SharedRows(shared, np.arange(variant_count), self._means, self._scales)
 
+    def part(self, start: int, stop: int) -> CodeBlockTile:
+        """The tile of the variants ``start`` to ``stop``, on the same codes: both are multiples of ``INT8_GEMM_ALIGNMENT``, or ``stop`` the last."""
+        if self._host is not None:
+            return self.from_rows(self._host.packed, self._host.place[start:stop], self._means[start:stop], self._scales[start:stop])
+        if start % INT8_GEMM_ALIGNMENT or stop % INT8_GEMM_ALIGNMENT and stop != self._variant_count:
+            raise ValueError(f"a part of a tile begins and ends at a multiple of {INT8_GEMM_ALIGNMENT} variants")
+        tile = type(self).__new__(type(self))
+        tile._hold(
+            self._codes[start : start + _aligned(stop - start)], stop - start, self._sample_count, self._means[start:stop], self._scales[start:stop],
+            self._scale_spread, self._array_module, self._workspace_bytes,
+        )
+        return tile
+
     @property
     def variant_count(self) -> int:
         return self._variant_count
