@@ -421,6 +421,23 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
 
 
+def test_the_fit_command_names_the_models_without_a_fit_and_ends_with_an_error(
+    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    completed = _StubDriver.__call__
+
+    def failing(self: _StubDriver, **arguments: Any) -> _StubFit:
+        fit = completed(self, **arguments)
+        return dataclasses.replace(fit, certificate=dataclasses.replace(fit.certificate, refusals=("model 1: the fit failed: no start",)))
+
+    monkeypatch.setattr(_StubDriver, "__call__", failing)
+    cohort = _cohort(np.random.default_rng(5))
+    _save_cohort(tmp_path / "cohort.npz", cohort)
+    assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == 1
+    assert "sv-pgs fit: no fit for ldl/fold1 (" in capsys.readouterr().err
+    assert load_model(tmp_path / "model").failed == ("ldl/fold1",)
+
+
 def test_a_work_folder_that_cannot_be_removed_does_not_cost_the_finished_model(
     tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:

@@ -81,8 +81,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
     if args.command in ("fit", "score"):
         try:
             if args.command == "fit":
-                write_model(args.store, args.cohort, args.model, detect_compute_budget())
+                model = write_model(args.store, args.cohort, args.model, detect_compute_budget())
                 print("model\t" + str(args.model))
+                if model.failed:
+                    raise InputError(f"no fit for {', '.join(model.failed)} (the reasons are above); every other model is saved and can be scored.")
             else:
                 write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
                 print("predictions\t" + str(args.output))

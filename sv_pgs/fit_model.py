@@ -3,7 +3,7 @@
 Every column of ``targets`` and ``training`` is one model: a trait on one training set (a fold's training rows, or all
 of a trait's observed rows); a request may hold the models of several traits. ``stage2_wiring.fit_models`` fits the
 models that train on the same rows with the same covariates and likelihood as one group, on one Stage 0 with a target
-column per model (``stage2_wiring.model_groups``: they share the store's passes, never a hyperparameter), each by
+column per model (``stage2_wiring.model_groups``: they never share a hyperparameter), each by
 empirical Bayes at mean-field fixed points (``stage2_wiring``'s default inference) from its own learned prior. This
 module checks the cohort, adds the provenance, and splits the certificate into per-model terms, whole-fit counts and
 refusals for ``artifact.FittedModel``; ``artifact.model_subset`` takes any of its models out as a model of their own.
@@ -357,8 +357,8 @@ def cohort_seed(store_root: str | Path, research_ids: Sequence[str]) -> int:
     return int.from_bytes(hashlib.sha256(f"{store_digest(store_root)}\n{cohort_digest(research_ids)}".encode()).digest(), "big")
 
 
-def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, budget: ComputeBudget) -> None:
-    """``sv-pgs fit``: fit the cohort file's models on the store and save them to the new directory ``model_path``.
+def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, budget: ComputeBudget) -> FittedModel:
+    """``sv-pgs fit``: fit the cohort file's models on the store, save them to the new directory ``model_path`` and return them.
 
     The cohort NPZ holds research_ids [n], store_columns [n], covariates [n, k] without the intercept,
     covariate_names [k], covariate_columns [m, k], targets [n, m], training [n, m], model_names [m] and
@@ -406,8 +406,10 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     work_dir.mkdir(parents=True, exist_ok=True)
     log(f"fit: working in {work_dir}; if it stops, the same command keeps the finished models and starts the others again")
     try:
-        save_model(target, fit(request))
+        model = fit(request)
+        save_model(target, model)
     except BaseException:
         log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
         raise
     remove_tree(work_dir)
+    return model

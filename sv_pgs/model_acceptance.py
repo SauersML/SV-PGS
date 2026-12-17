@@ -2,8 +2,8 @@
 
 A fit is certified where the state it returns meets the outer criterion with every solve and search finished and every
 diagnostic finite. A model that misses this is still scored and reported, since held-out accuracy measures it whatever
-its convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model whose fit failed and
-returned its covariates alone; no ``ScoringModel`` holds a value that cannot be scored.
+its convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model whose fit failed;
+no ``ScoringModel`` holds a value that cannot be scored.
 """
 from __future__ import annotations
 
@@ -16,6 +16,15 @@ from sv_pgs.data import InputError
 
 FINITE_TERMS = ("remaining_gain", "mean_move", "noise_gain", "prediction_move")
 """The certificate's measured terms, one number a model: one that is not finite was not measured."""
+
+
+FAILED = "the fit failed: "
+"""What the refusal of a model without a fit begins with."""
+
+
+def failed_models(refusals: Sequence[str]) -> list[int]:
+    """The indices of the models whose fit failed (``FAILED``): they have no effects and no scores."""
+    return sorted({int(refusal.partition(": ")[0].removeprefix("model ")) for refusal in refusals if f": {FAILED}" in refusal})
 
 
 def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[str, ...]:
@@ -70,7 +79,7 @@ def acceptance(certificate: Mapping[str, NDArray], refusals: Sequence[str]) -> d
         for note in ending_notes(certificate, index):
             issue("fit_ending", "info", f"model {index}: {note}")
     for reason in refusals:
-        if ": the fit failed: " in reason:
+        if f": {FAILED}" in reason:
             issue("fit_failed", "fatal", reason)
         elif "lattice check unresolved" in reason:
             issue("quadrature_unresolved", "fatal", reason)

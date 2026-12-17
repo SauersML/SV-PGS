@@ -458,6 +458,24 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget())
 
 
+def test_the_score_command_leaves_out_the_models_whose_fit_failed(tmp_path: Path, store_root: Path, caplog, capsys) -> None:
+    model = _model(np.random.default_rng(9), store_root)
+    failed, scored = model.model_names
+    samples, covariates = np.arange(5), np.zeros((5, _COVARIATES))
+    np.savez(tmp_path / "people.npz", sample_indices=samples, covariates=covariates, covariate_names=np.array(model.covariate_names))
+    for name, met, refusals, status in (
+        ("one", [False, True], ("model 0: the fit failed: no start",), 0), ("both", [False, False], ("model 0: the fit failed: no start", "model 1: the fit failed: no start"), 1),
+    ):
+        broken = replace(model, certificate={**model.certificate, "outer_criterion_met": np.array(met)}, refusals=refusals)
+        save_model(tmp_path / name, broken)
+        assert main(["score", str(tmp_path / name), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / f"{name}.scores.npz")]) == status
+    assert f"{failed} HAS NO MODEL" in caplog.text and "Model cannot be scored: fit_failed" in capsys.readouterr().err
+    with np.load(tmp_path / "one.scores.npz") as scores:
+        assert scores["model_names"].tolist() == [scored]
+        expected = predict(model, DosageStore.open(store_root), samples, covariates, cpu_budget())
+        np.testing.assert_allclose(scores["genetic_mean"][:, 0], expected.genetic.means[:, 1], rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
+
+
 def test_an_overflowing_score_is_refused_by_its_own_error(tmp_path: Path, store_root: Path, capsys) -> None:
     model = _model(np.random.default_rng(6), store_root)
     model = replace(model, scoring=tuple(replace(scoring, alpha=scoring.alpha * 1e200) for scoring in model.scoring))

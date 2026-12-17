@@ -43,7 +43,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import acceptance, ending_notes, require_scorable, subset_refusals
+from sv_pgs.model_acceptance import acceptance, ending_notes, failed_models, require_scorable, subset_refusals
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
@@ -219,8 +219,13 @@ class FittedModel:
         model is the best state it reached."""
         return np.asarray(self.certificate["outer_criterion_met"], dtype=bool)
 
+    @property
+    def failed(self) -> tuple[str, ...]:
+        """The names of the models whose fit failed, which cannot be scored."""
+        return tuple(self.model_names[index] for index in failed_models(self.refusals))
+
     def warn_endings(self) -> None:
-        """One warning for each model that did not converge, with the fit's own reasons, or that converged with something
+        """One warning for each model that failed or did not converge, with the fit's own reasons, or that converged with something
         left to say (``ending_notes``)."""
         for index, converged in enumerate(self.converged):
             own, notes = f"model {index}: ", ending_notes(self.certificate, index)
@@ -230,6 +235,7 @@ class FittedModel:
                 continue
             LOGGER.warning("%s %s", self.model_names[index], "; ".join((
                 "converged at the place it reached" if converged
+                else "HAS NO MODEL" if self.model_names[index] in self.failed
                 else "DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution", *notes,
             )))
 
@@ -540,7 +546,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
     """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
-    any order; write an NPZ of ``model_names``, whether each model ``converged``, how many of its ``penalty_weights`` were
+    any order; write an NPZ of ``model_names``, those whose fit did not fail, whether each model ``converged``, how many of its ``penalty_weights`` were
     ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the order given. An
     existing output is never overwritten."""
     output = Path(output_path)
@@ -548,6 +554,8 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
     model.warn_endings()
+    if 0 < len(model.failed) < len(model.model_names):
+        model = model_subset(model, [name for name in model.model_names if name not in model.failed])
     people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
     if model.covariate_names and "covariate_names" not in people:
         raise InputError(
