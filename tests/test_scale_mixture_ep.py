@@ -2840,7 +2840,7 @@ def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkey
     monkeypatch.setattr(engine, "_evidence", lambda *arguments: None if arguments[6] < _EVIDENCE_TOLERANCE else solve(*arguments))
     approached = check()
     assert approached.better is None and np.all(approached.steps[interior] > 0.0) and not np.any(approached.folds)
-    # A central difference of slopes known to E over a step h = (3 E / s)^(1/3) errs by at most 3 E / (2 h).
+    # A central difference of slopes known to E over a step h = (3 E / s)^(1/3) errs by at most 3 E / (2 h), its truncation a third of it.
     allowed = 1.5 * np.max((approached.error + resolved.error)[interior] / np.minimum(approached.steps, resolved.steps)[interior])
     inside = np.ix_(interior, interior)
     assert np.max(np.abs(approached.curvature[inside] - resolved.curvature[inside])) <= 2.0 * allowed
