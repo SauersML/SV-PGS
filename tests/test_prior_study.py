@@ -537,6 +537,19 @@ def test_the_one_gaussian_arm_looks_above_the_moments_only_where_the_bound_rises
     assert highest[0] < moments[0] + arms.GAUSSIAN_REACH and highest[1] < best[1] + 2.0 * arms.GAUSSIAN_REACH
 
 
+def test_a_fit_s_prior_is_read_whether_it_has_one_or_several():
+    from types import SimpleNamespace
+
+    scale, density = np.log([[1.0, 2.0, 4.0], [3.0, 3.0, 3.0]]), np.log([[[0.5, 0.5], [0.2, 0.8]], [[1.0, 1e-300], [0.9, 0.1]]])
+    shares, scales, densities = arms.priors_of(SimpleNamespace(log_scale=scale[0], log_density=density[0]))
+    assert shares.tolist() == [1.0] and scales.shape == (1, 3) and densities.shape == (1, 2, 2)
+    law = SimpleNamespace(log_scale=scale, log_density=density, prior=np.array([0, 1, 1]), weights=np.array([0.3, 0.5, 0.2]))
+    shares, scales, densities = arms.priors_of(law)
+    np.testing.assert_allclose(shares, [0.7, 0.3])
+    np.testing.assert_array_equal(scales, scale[::-1])
+    np.testing.assert_array_equal(densities, density[::-1])
+
+
 def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     import weakref
     from types import SimpleNamespace

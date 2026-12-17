@@ -33,9 +33,9 @@ Scenarios, fixed before any fit (ALPHA: log s_j falls with log 2p(1 - p), per-al
   same liability in all three, and only the threshold differs.
 - ``sv_10_often_binary_50``, ``_10``, ``_2``: ``sv_10_often`` as a liability, likewise.
 
-    python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --seeds 5
-    python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --seeds 32 --scenarios sv_0 sv_10 --heritabilities 0.0008 0.05
-    python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --measured
+    python -m benchmarks.prior_study.traits --cohort <cohort> --seeds 5
+    python -m benchmarks.prior_study.traits --cohort <cohort> --seeds 32 --scenarios sv_0 sv_10 --heritabilities 0.0008 0.05
+    python -m benchmarks.prior_study.traits --cohort <cohort> --measured
 """
 
 from __future__ import annotations
