@@ -248,6 +248,7 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         refreshes=0,
         passes=0,
         # There is no outer loop to stop and no fixed point to perturb: the covariate least squares is exact.
+        prior_settled=np.ones(1, dtype=bool),
         outer_criterion_met=np.ones(1, dtype=bool),
         restored_best=np.zeros(1, dtype=bool),
         budget_unresolved=np.zeros(1, dtype=np.int64),
@@ -307,7 +308,7 @@ def _failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, 
     empty = _null_genetic_model(_CovariateFit(alpha=nothing[0], noise=0.0, degrees=0, explained=False, gram_pseudo_inverse=nothing), draw_count, f"{FIT_FAILED}{reason}")
     return dataclasses.replace(
         empty, scoring=dataclasses.replace(empty.scoring, trait_type=trait_type),
-        certificate=dataclasses.replace(empty.certificate, outer_criterion_met=np.zeros(1, dtype=bool)),
+        certificate=dataclasses.replace(empty.certificate, prior_settled=np.zeros(1, dtype=bool), outer_criterion_met=np.zeros(1, dtype=bool)),
     )
 
 
@@ -316,6 +317,7 @@ def _with_refusal(certificate: FitCertificate, reason: str) -> FitCertificate:
     unresolved trial."""
     return dataclasses.replace(
         certificate, refusals=(*certificate.refusals, reason),
+        prior_settled=np.zeros_like(certificate.prior_settled, dtype=bool),
         outer_criterion_met=np.zeros_like(certificate.outer_criterion_met, dtype=bool),
         unresolved=np.asarray(certificate.unresolved) + 1,
     )
@@ -367,7 +369,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 3}
+UNIT_VERSIONS = {"stage0": 4}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -512,7 +514,7 @@ def _fit_group(
     stage0 = _stage0(store, codes, covariates, store_targets, units, store_key, _seed(seed, _STAGE0_KEY))
     statistics = load_statistics(stage0.place)
     if np.asarray(statistics.active_rows).shape[0] == 0:
-        return without_genetic_column("every candidate record is monomorphic on these training rows")
+        return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
     kept_rows = np.asarray(statistics.active_rows, dtype=np.int64)[np.asarray(statistics.tie_map.kept_indices, dtype=np.int64)]
     # The prior is over every active row: tie members keep their own class and offset (tie_members).
     member_rows = np.asarray(statistics.active_rows, dtype=np.int64)
