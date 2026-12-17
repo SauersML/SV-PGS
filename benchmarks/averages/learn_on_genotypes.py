@@ -20,6 +20,7 @@ import contextlib
 import json
 import os
 import resource
+import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -36,8 +37,11 @@ from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, Seen, codes_of
 from benchmarks.prior_study.arms import replaced
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import stage2_wiring
+from sv_pgs.compute_budget import detect_compute_budget
+from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import BlockWork
+from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.piece_chains import SUMS, Law, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Part, entering
@@ -47,7 +51,7 @@ NUMBERS = len(learn_law.TRAIT)
 
 
 class Engine(NamedTuple):
-    """A trait on the package's genotypes. All arrays over records are in the fit's own order of its members."""
+    """Measured traits on the package's genotypes. All arrays over records are in the fit's own order of its members."""
 
     main: Any
     rows: np.ndarray
@@ -57,9 +61,10 @@ class Engine(NamedTuple):
     left: np.ndarray
     """The share of its variance that the covariates leave. A law's variances are per standard deviation of that, the package's per standard deviation of all of it."""
     people: int
-    level: float
-    """An effect's expected variance per standard deviation, from Stage 0's moments."""
-    noise: float
+    levels: np.ndarray
+    """Of each trait, an effect's expected variance per standard deviation, from Stage 0's moments."""
+    noises: np.ndarray
+    """Of each trait, the noise by the same moments."""
 
     @property
     def stretches(self) -> list[np.ndarray]:
@@ -67,26 +72,44 @@ class Engine(NamedTuple):
         return np.split(self.main.pieces.members, self.main.pieces.bounds[1:-1])
 
 
-def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None]) -> None:
-    """``work`` on the package's engine for ``problem`` as Stage 0 leaves it."""
-    ended: list[Exception | None] = []
+def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], values: np.ndarray | None = None) -> None:
+    """``work`` on the package's engine for ``problem`` as Stage 0 leaves it: for its own trait, or for several with these ``values`` [trait][person], all of the same people and covariates.
+    Stage 0 takes them together; the ``main`` of the engine is the first one's."""
+    values = (problem.values[None] if values is None else values)[:, problem.training].T
+    if any(np.isin(own, (0.0, 1.0)).all() for own in values.T):
+        raise ValueError("a yes/no trait has no start here")
+    of_one, of_all, ended = stage2_wiring._target_view, [], []
 
-    def begun(*, gaussian: Any, statistics: Any, prior: Any, draw_count: int, working_bytes: int, seed: int, own: Any, **_rest: Any) -> None:
-        moment, = moment_starts(own[0], np.zeros(own[0].ties.member_count), gaussian.training_counts)
-        main = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moment.noise]))
-        people = int(main.training_counts[0])
+    def seen(statistics: Any, target: int) -> Any:
+        of_all.append(statistics)
+        return of_one(statistics, target)
+
+    def begun(*, gaussian: Any, statistics: Any, prior: Any, draw_count: int, working_bytes: int, seed: int, **_rest: Any) -> None:
         try:
+            moments = moment_starts(of_all[0], np.zeros(of_all[0].ties.member_count), np.repeat(gaussian.training_counts, of_all[0].score.shape[1]))
+            if len(moments) != values.shape[1]:
+                raise ValueError(f"the covariates explain {values.shape[1] - len(moments)} of the traits")
+            main = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moments[0].noise]))
+            people = int(main.training_counts[0])
             work(Engine(
-                main, np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64),
-                np.maximum(main.member_squares[:, 0] / people, 1e-9), people, moment.mean_variance, moment.noise,
+                main, np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), np.maximum(main.member_squares[:, 0] / people, 1e-9), people,
+                np.array([moment.mean_variance for moment in moments]), np.array([moment.noise for moment in moments]),
             ))
             ended.append(None)
         except Exception as error:  # the package would take an error of arithmetic for a trait without a fit
             ended.append(error)
         raise Seen
 
-    with replaced(stage2_wiring, fit_empirical_bayes=begun, learned_shift=lambda **_arguments: 0.0), contextlib.suppress(Seen):
-        problem.fitted(seed)
+    covariates = np.column_stack([np.ones(problem.training.size), problem.covariates[problem.training]])
+    with (
+        replaced(stage2_wiring, fit_empirical_bayes=begun, learned_shift=lambda **_arguments: 0.0, _target_view=seen),
+        tempfile.TemporaryDirectory(prefix="learn_on_genotypes_", ignore_cleanup_errors=True) as place, contextlib.suppress(Seen),
+    ):
+        stage2_wiring.fit_models(
+            store=problem.store, store_columns=problem.training, covariates=covariates, covariate_columns=np.ones((values.shape[1], covariates.shape[1]), dtype=bool), targets=values,
+            training=np.ones(values.shape, dtype=bool), trait_types=[TraitType.QUANTITATIVE] * values.shape[1], log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place),
+            seed=seed, draw_count=DRAW_COUNT, identity={"store": "this call's"}, first=[0],
+        )
     if not ended:
         raise RuntimeError("the package refused the trait before its fit began")
     if ended[0] is not None:
@@ -120,7 +143,7 @@ class Starts:
     def __init__(self, engine: Engine, columns: np.ndarray, base: np.ndarray, count: int, chains: int, inner: int, seed: int) -> None:
         main, (start, chain) = engine.main, np.divmod(np.arange(count * chains), chains)
         self.engine, self.count, self._each, self._columns, self._base = engine, count, chains, columns, base
-        self.noise, self.seconds, self.stretches = np.full(count, engine.noise), 0.0, engine.stretches
+        self.noise, self.seconds, self.stretches = np.full(count, engine.noises[0]), 0.0, engine.stretches
         self._total, self._visits = np.zeros((count, 2, engine.rows.size)), np.zeros(engine.rows.size)
         # As in ``learn_law.learn``, an eighth of the passes goes before those that count.
         self.moving = PieceChains(
@@ -283,8 +306,6 @@ def main(arguments: list[str] | None = None) -> None:
     for trait in given.traits:
         began = time.perf_counter()
         with opened(given.cohort, given.store, trait) as problem:
-            if np.isin(problem.values, (0.0, 1.0)).all():
-                parser.error(f"{trait} is a yes/no trait")
 
             def work(engine: Engine) -> None:
                 ready, (names, columns, base) = time.perf_counter() - began, columns_of(problem, engine, given.columns, given.bend)
@@ -293,7 +314,7 @@ def main(arguments: list[str] | None = None) -> None:
                     "processors": len(os.sched_getaffinity(0)), "seconds": round(ready, 1), "peak_gb": peak(),
                 }), flush=True)
                 starts = Starts(engine, columns, base, len(given.starts), given.chains, given.inner, given.seed)
-                found, late = learned(starts, given.starts, [engine.level] * starts.count, columns.shape[1], *given.rounds, given.seed)
+                found, late = learned(starts, given.starts, [engine.levels[0]] * starts.count, columns.shape[1], *given.rounds, given.seed)
                 here = time.perf_counter()
                 starts.hold_at([one["numbers"] for one in found])
                 held = averaged(starts, given.burn, given.kept)

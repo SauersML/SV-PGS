@@ -50,3 +50,14 @@ def test_an_error_on_the_way_is_not_taken_for_a_trait_without_a_fit(cohort: Path
 
     with learn_on_genotypes.opened(cohort, cohort / "store", "made_up") as problem, pytest.raises(FloatingPointError, match="on the way"):
         learn_on_genotypes.on_genotypes(problem, 1, fails)
+
+
+def test_a_trait_starts_beside_others_as_it_does_alone(cohort: Path) -> None:
+    found = []
+    with learn_on_genotypes.opened(cohort, cohort / "store", "made_up") as problem:
+        traits = np.stack([problem.values, problem.values[::-1]])
+        for values in (traits, traits[:1], traits[1:]):
+            learn_on_genotypes.on_genotypes(problem, 1, lambda engine: found.append((engine.levels, engine.noises)), values)
+    for together, first, second in zip(*found, strict=True):
+        assert together.shape == (2,) and together[0] != together[1]
+        np.testing.assert_allclose(together, np.concatenate([first, second]), rtol=1e-6)
