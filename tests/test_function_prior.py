@@ -1,6 +1,9 @@
+from types import SimpleNamespace
+
 import numpy as np
 
-from benchmarks.function_prior import CAUSAL, COLUMNS, ENRICHMENT, SV_CLASS, classes_for, columns_for, fitted_mean, law, merged, priors
+from benchmarks.function_prior import CAUSAL, COLUMNS, ENRICHMENT, LATTICE, SV_CLASS, classes_for, columns_for, criterion_kept, fitted_mean, followed, law, merged, priors, shifted_density
+from sv_pgs import full_data_fit
 
 
 def test_merged_intervals_cover_the_same_bases_and_lie_apart() -> None:
@@ -49,6 +52,35 @@ def test_the_annotations_best_prior_finds_a_law_that_they_can_say() -> None:
     np.testing.assert_allclose(known["annotations"][0][small], share[small], rtol=0.02)
     np.testing.assert_allclose(known["classes"][0][small], share[small].mean(), rtol=2e-3)  # the fit's small ridge moves it a little
     np.testing.assert_allclose(np.sum(known["classes"][0] * known["classes"][1]), np.sum(share * size), rtol=2e-3)
+    for name, right in (("one", np.mean(share * size)), ("size, true", share * size), ("size, annotations", known["annotations"][0] * known["annotations"][1])):
+        np.testing.assert_allclose(known[name][0], share.mean())
+        np.testing.assert_allclose(known[name][0] * known[name][1], right)
+    for name in ("true", "annotations"):
+        in_classes = known[f"size in classes, {name}"]
+        np.testing.assert_array_equal(in_classes[0], known["classes"][0])
+        np.testing.assert_allclose(in_classes[0] * in_classes[1], known[name][0] * known[name][1])
+
+
+def test_the_nearest_density_shrinks_an_estimate_as_a_truth_of_its_own_form_does() -> None:
+    rng = np.random.default_rng(6)
+    mark, classes = rng.integers(0, 2, 1_500).astype(float), (np.arange(1_500) >= 1_200).astype(np.int64)
+    share, variance, error = np.array([0.02, 0.3])[classes], np.exp(1.5 * mark), np.full(1_500, 0.05)
+    design = (mark - np.array([mark[classes == group].mean() for group in range(2)])[classes])[:, None]
+    log_density, variances = shifted_density(design, classes, share, variance, np.ones(1_500), error)
+    np.testing.assert_allclose(np.exp(log_density).sum(axis=1), 1.0)
+    shift = np.log(variances[:, 0]) - LATTICE[0]
+    assert abs((shift[(mark == 1) & (classes == 0)].mean() - shift[(mark == 0) & (classes == 0)].mean()) - 1.5) < 0.1
+    np.testing.assert_allclose(np.sum(np.exp(log_density)[classes] * variances, axis=1), share * variance, rtol=0.1)
+    # The shape itself is hardly told by one estimate per record; what the prior makes of an estimate is.
+    estimate = np.linspace(0.0, 4.0, 21)[:, None]
+
+    def mean(weights: np.ndarray, own: np.ndarray) -> np.ndarray:
+        likely = weights * np.exp(-0.5 * estimate**2 / (own + 0.05)) / np.sqrt(own + 0.05)
+        return estimate[:, 0] * (likely @ (own / (own + 0.05))) / likely.sum(axis=1)
+
+    for record in (np.flatnonzero((mark == m) & (classes == group))[0] for m in (0, 1) for group in (0, 1)):
+        truth = mean(np.array([1.0 - share[record], share[record]]), np.array([1e-9, variance[record]]))
+        np.testing.assert_allclose(mean(np.exp(log_density[classes[record]]), variances[record]), truth, atol=0.05)
 
 
 def test_useless_columns_are_those_of_another_variant_of_the_same_sort() -> None:
@@ -68,6 +100,21 @@ def test_the_svs_get_a_class_of_their_own_only_where_the_set_says_so() -> None:
     names, structural = np.array(["snv", "deletion", "deletion", "insertion"]), np.array([False, False, True, True])
     np.testing.assert_array_equal(classes_for("few", names, structural), names)
     np.testing.assert_array_equal(classes_for("few, SV class", names, structural), ["snv", "deletion", SV_CLASS, SV_CLASS])
+
+
+def test_a_fits_record_has_the_criterion_of_every_search(monkeypatch) -> None:
+    ends = iter([(-5.0, 0.1, True), (np.nan, np.nan, False)])
+    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", lambda *_given: [SimpleNamespace(**dict(zip(("evidence", "evidence_error", "certified"), next(ends))))])
+    with criterion_kept() as criterion:
+        for groups in ((), ("sv_length",)):
+            full_data_fit._timed_hyperparameters(SimpleNamespace(annotation_groups=groups), "starts")
+    assert criterion == [{"annotations": 0, "value": -5.0, "error": 0.1, "certified": True}, {"annotations": 1, "value": None, "error": None, "certified": False}]
+
+
+def test_a_learned_scale_follows_the_true_variance_as_far_as_it_was_told() -> None:
+    rng = np.random.default_rng(8)
+    expected, classes, spread = np.exp(rng.normal(size=400)), rng.integers(0, 3, 400), rng.uniform(0.02, 0.5, 400)
+    np.testing.assert_allclose(followed(0.4 * np.log(expected) + classes - np.log(spread), expected, classes, spread), 0.4)
 
 
 def test_a_fitted_mean_is_the_mean_of_each_group() -> None:

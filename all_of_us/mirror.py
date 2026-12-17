@@ -8,8 +8,9 @@ begun step has finished (``units``, ``_chromosomes``), what a stopped fit goes o
 is sent after its files and removed before one of them is replaced, so a unit without a record is never brought back; everything
 else is made again.
 
-A restart folder, an arm's or the sample tables', is one with its copy: it comes to a disk only as a whole, and a push removes from the copy what the
-folder no longer holds. A disk without the folder removes nothing, and a job pushes only the tables' and those of the arms it fits."""
+A restart folder, an arm's or the sample tables', is one with its copy: it comes to a disk only as a whole, and a push removes
+from the copy what the folder no longer holds. A disk without the folder removes nothing, and a job pushes only the tables' and
+those of the arms it fits."""
 from __future__ import annotations
 
 import json
@@ -268,7 +269,7 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
 
     def push_units(folder: Path, prefix: str, held: Mapping[str, Object]) -> None:
         mirrored = _records(remote, _named(held), held)
-        # A finished model first: it is the fit's newest state, and Stage 0's LD store takes minutes to send.
+        # A finished model first: it is the fit's newest state.
         for place in sorted(places(folder), key=lambda place: (place.name == ARM_DONE, place.parent.name != "models", place)):
             if place.name == ARM_DONE and (failed or moved):
                 continue
@@ -380,8 +381,8 @@ def _push_unit(remote: Remote, place: Path, name: str, held: Mapping[str, Object
 
 
 def fetch_restart(remote: Remote, run_directory: Path, arm: str) -> None:
-    """The restart folder of ``arm`` (or TABLES), with the mirror's whole units, where this disk does not have it. It is made aside and renamed
-    into place at the end, so the folder is here only when all of it is. A unit that changed meanwhile is made again."""
+    """The restart folder of ``arm`` (or TABLES), with the mirror's whole units, where this disk does not have it. It is made aside
+    and renamed into place at the end, so the folder is here only when all of it is. A unit that changed meanwhile is made again."""
     prefix, folder = f"{RESTART_DIRECTORY}/{arm}/", run_directory / RESTART_DIRECTORY / arm
     held = {} if folder.exists() else remote.objects(prefix)
     if not held:

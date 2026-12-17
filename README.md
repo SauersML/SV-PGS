@@ -35,6 +35,7 @@ This simulates 2,000 people with 500 variants, learns a score from four fifths o
 
 ```bash
 uv run python examples/simulate.py                         # writes store, cohort.npz and people.npz
+uv run sv-pgs memory store cohort.npz                      # how much memory the next line takes
 uv run sv-pgs fit   store cohort.npz model
 uv run sv-pgs score model store people.npz scores.npz
 ```
@@ -79,7 +80,7 @@ A fit goes through the library in this order:
 | Step | Modules |
 |---|---|
 | Check the request, open the genotypes | `fit_model`, `dosage_store` |
-| Read every genotype once, divide the genome into blocks of linked variants | `genotype_statistics`, `ld_partition` |
+| Read every genotype twice for each variant's mean, spread, copies and product with the traits | `product_statistics`, `genotype_statistics` |
 | Build the prior and learn it from the data | `annotation_design`, `scale_mixture_ep` |
 | Fit the effects under it | `stage2_wiring`, `full_data_fit`, `mean_field`, `dual_solve`, `binary_likelihood` |
 | Save the model, score people | `artifact`, `fast_scoring` |
@@ -88,7 +89,7 @@ A fit goes through the library in this order:
 
 ## The biobank pipeline
 
-`all-of-us workspace-run --config run_config.json` goes from imputed VCF or BCF batches to held-out accuracy. It was
+`all-of-us workspace-run --config run_config.json` goes from VCF or BCF batches of imputed or called genotypes to held-out accuracy. It was
 written for the All of Us Researcher Workbench and expects that programme's phenotype tables, ancestry predictions
 and sample crosswalk. It converts the genotypes to a store, builds phenotypes and family-aware folds, can add people with
 long-read calls and directly called structural variants, fits every trait with and without structural variants, and
@@ -97,6 +98,7 @@ the first fit, and the same command without it goes on from there. Within the fi
 disequilibrium and every finished group of traits; the traits that were being fitted start again.
 
 - The steps, in order: `_STEPS` in [`all_of_us/pipeline.py`](all_of_us/pipeline.py), and a module of [`all_of_us/`](all_of_us) for each.
+- Its input files, the public files it needs, and every key of the config: [`docs/biobank.md`](docs/biobank.md)
 - A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json)
 - The other commands: `uv run sv-pgs --help` and `uv run all-of-us --help`
 

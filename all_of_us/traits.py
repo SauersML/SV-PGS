@@ -64,6 +64,8 @@ def phenotypes_step(run: Run, directory: Path) -> dict[str, Any]:
         except ValueError as error:
             failed.append(f"{definition.canonical_name}: {error}")
     if failed:
-        raise ValueError(f"{len(failed)} of the run config's diseases and traits have no sample table; take them out of it. The other tables are kept. {'; '.join(failed)}")
+        raise ValueError(
+            f"{len(failed)} of the run config's diseases and traits have no sample table; take them out of it. The other tables are kept. {'; '.join(failed)}"
+        )
     empty(finished)
     return {"diseases": list(run.config.diseases), "traits": list(run.config.traits)}

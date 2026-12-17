@@ -1,6 +1,6 @@
-"""Stage 2's genotype blocks, from the fit's packed codes (``training_codes``).
+"""Stage 2's genotype blocks, from the codes the fit holds (``training_codes``).
 
-One read visits every LD block once. On the host a tile's products read the packed codes where they lie. A device takes signed
+One read visits every LD block once. On the host a tile's products read them where they lie. A device takes signed
 codes: it unpacks a block at a time from its own packed genotypes (``packed_genotypes``), which stay there from the first read on as
 far as it has room."""
 
@@ -33,10 +33,9 @@ def reduced_block_layout(
     scales. Each reduced column is its tie group's representative, whose store row, mean and scale
     Stage 0 recorded."""
     kept = np.asarray(statistics.tie_map.kept_indices, dtype=np.int64)
-    boundaries = statistics.ld.block_boundaries
     block_rows, block_indices, means, scales = [], [], [], []
-    for block_index in range(statistics.ld.block_count):
-        reduced = np.arange(int(boundaries[block_index]), int(boundaries[block_index + 1]), dtype=np.int64)
+    for block in statistics.blocks():
+        reduced = np.arange(block.start, block.stop, dtype=np.int64)
         representatives = kept[reduced]
         block_rows.append(statistics.active_rows[representatives])
         block_indices.append(reduced)
@@ -82,8 +81,8 @@ class StoreGenotypeBlockSource:
         self._scale_spreads = [
             float(host_scales[start:stop].max() / host_scales[start:stop].min()) for start, stop in zip(self._offsets[:-1], self._offsets[1:])
         ]
-        self._means = xp.asarray(means, dtype=xp.float64)
-        self._scales = xp.asarray(host_scales)
+        self.means = xp.asarray(means, dtype=xp.float64)
+        self.scales = xp.asarray(host_scales)
         self.packed: PackedGenotypes | None = None
         if self._cupy is not None:
             self._signed = xp.empty((widest_block, self._padded_samples), dtype=xp.int8)
@@ -98,7 +97,7 @@ class StoreGenotypeBlockSource:
 
     def fill(self) -> bool:
         """A read made now, so that the genotypes are on the device before the fit's first pass, on every device at once
-        (``device_plan.ShardedDualSource.fill``); whether all of them stay there. The host's products read the packed codes: nothing
+        (``device_plan.ShardedDualSource.fill``); whether all of them stay there. The host's products read the fit's own codes: nothing
         is done for them."""
         if self.packed is None:
             return False
@@ -144,13 +143,13 @@ class StoreGenotypeBlockSource:
         spans = [slice(start, stop) for start, stop in zip(self._offsets[:-1].tolist(), self._offsets[1:].tolist())]
         if self.packed is None:
             for block_index, (rows, span) in enumerate(zip(self._positions, spans)):
-                yield block_index, CodeBlockTile.from_rows(self._codes, rows, self._means[span], self._scales[span])
+                yield block_index, CodeBlockTile.from_rows(self._codes, rows, self.means[span], self.scales[span])
             return
         started, came = time.perf_counter(), False
         for block_index, (rows, span) in enumerate(zip(self._positions, spans)):
             unseen = self.packed.unpack(span.start, span.stop, self._signed[: rows.shape[0]])
             tile = CodeBlockTile.from_aligned(
-                self._signed[: _aligned(rows.shape[0])], rows.shape[0], self._samples, self._means[span], self._scales[span],
+                self._signed[: _aligned(rows.shape[0])], rows.shape[0], self._samples, self.means[span], self.scales[span],
                 self._scale_spreads[block_index], self.array_module, self._workspace_bytes,
             )
             if unseen:

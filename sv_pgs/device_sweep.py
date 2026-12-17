@@ -1,5 +1,4 @@
-"""The mean-field coordinate-ascent sweep of the streamed full-data route, on CUDA devices or on the host's cores
-(``host_sweep.CpuPanelKernels``).
+"""The mean-field coordinate-ascent sweep of the streamed full-data route on CUDA devices (``piece_sweeps``: on the host's cores).
 
 Coordinate ascent (``mean_field``) updates each q_j in order from c_j = x_j' r, then moves the residual r by x_j dm_j: two
 passes over the n samples per coordinate. ``PanelSweeps`` runs these updates in the same order, a panel of ``PANEL`` columns
@@ -43,8 +42,9 @@ from sv_pgs.memory_broker import device_pool, to_host
 
 PANEL = 32
 """Columns per panel: the CUDA warp width. Each lane holds one member's c_j, and a member's reaches the others in a shuffle."""
-DIRECT_MODELS = 6
-"""The most models whose sweeps the host makes straight from the int8 codes, model by model: more share the conversion of the codes to float64."""
+GRAM_COLUMNS = 16 * PANEL
+"""Members whose columns are dense at once where panel Grams are built: three arrays of people by these. The memory that is free doesn't set
+it, or a fit's last digits would depend on what else the device holds."""
 PIECE_COLUMNS = 3
 """Per member: its KL term, ||x_j||^2 v_j, and the KL term's pieces' sizes (the ELBO and its rounding bound)."""
 MOMENTS = ("mean", "variance", "shift", "third", "fourth")
@@ -128,7 +128,7 @@ __device__ __forceinline__ double tilted_weight(const double h, const double con
 // panel's first member and this model; the node terms [member][model][node] likewise. Each member's operands are loaded
 // while the member before it runs, so the chain never waits on memory.
 __device__ __forceinline__ void panel_chain(
-    double c, const int width, const int models, const double noise, const double* __restrict__ gram, const int gram_lead,
+    double c, const int width, const int models, const double noise, const double* __restrict__ gram,
     const double* __restrict__ conditional, const double* __restrict__ base, const int node_count,
     const double* __restrict__ squares, double* mean, double* shift, double* steps, double (*slots)[2 * TEAM_WARPS])
 {
@@ -146,7 +146,7 @@ __device__ __forceinline__ void panel_chain(
             }
             next_square = squares[(member + 1) * models];
             next_mean = mean[(member + 1) * models];
-            if (lane < width) next_gram = gram[(long long)lane * gram_lead + member + 1];
+            if (lane < width) next_gram = gram[lane * PANEL + member + 1];
         }
         if (member < 0) continue;
         const double h = (__shfl_sync(FULL_MASK, c, member) + square * old_mean) * inverse_noise;
@@ -198,17 +198,6 @@ extern "C" __global__ void node_moments(
     pieces[3 * at] = pull - shrink - log_normalizer;
     pieces[3 * at + 1] = squares[at] * second;
     pieces[3 * at + 2] = fabs(pull) + shrink + fabs(log_normalizer);
-}
-
-// One model's panel whose c_P and Gram (``gram_lead`` apart) are at hand (``gram_space``'s band).
-extern "C" __global__ void given_panel(
-    const double* __restrict__ projection, const double* __restrict__ gram, const int gram_lead, const int width, const double noise,
-    const double* __restrict__ conditional, const double* __restrict__ base, const int node_count, const double* __restrict__ squares,
-    double* mean, double* shift, double* steps)
-{
-    __shared__ double slots[2][2 * TEAM_WARPS];
-    const int lane = threadIdx.x % PANEL;
-    panel_chain(lane < width ? projection[lane] : 0.0, width, 1, noise, gram, gram_lead, conditional, base, node_count, squares, mean, shift, steps, slots);
 }
 
 // One panel of every model's sweep, one sample per thread:
@@ -349,7 +338,7 @@ extern "C" __global__ void panel_step(
         const double* coupling = couplings + (panel * models + model) * (long long)covariate_count * PANEL;
         const long long at = projected * models + model, terms = (node_first * models + model) * (long long)node_count;
         double* step_out = steps + (long long)model * PANEL;
-        panel_chain(c, projected_width, models, noise[model], grams + (panel * models + model) * (long long)(PANEL * PANEL), PANEL,
+        panel_chain(c, projected_width, models, noise[model], grams + (panel * models + model) * (long long)(PANEL * PANEL),
                     conditional + terms, base + terms, node_count, squares + at, mean + at, shift + at, step_out, slots);
         __syncthreads();
         // u = A s, the covariates' share of the panel's move, for the next launch
@@ -367,7 +356,7 @@ extern "C" __global__ void panel_step(
 def _kernels(cupy: Any, team_warps: int) -> dict[str, Any]:
     """The kernels for a team of ``team_warps`` warps, each compiled per device at its first use there."""
     options = ("--std=c++11", f"-DPANEL={PANEL}", f"-DTEAM_WARPS={team_warps}")
-    return {name: cupy.RawKernel(_SOURCE, name, options=options) for name in ("node_terms", "panel_step", "node_moments", "given_panel")}
+    return {name: cupy.RawKernel(_SOURCE, name, options=options) for name in ("node_terms", "panel_step", "node_moments")}
 
 
 @functools.cache
@@ -471,15 +460,6 @@ class CudaPanelKernels:
         self._kernels["node_moments"]((width * models,), (self._team,), (
             conditional, base, squares, noise, np.int64(first), np.int32(models), np.int32(conditional.shape[-1]), mean, shift, variance, third, fourth,
             pieces,
-        ))
-
-    def given_panel(
-        self, *, projection: Any, gram: Any, noise: float, conditional: Any, base: Any, squares: Any, mean: Any, shift: Any, steps: Any,
-    ) -> None:
-        """One model's panel from its c_P and its Gram."""
-        width = np.int32(projection.shape[0])
-        self._kernels["given_panel"]((1,), (self._team,), (
-            projection, gram, width, width, np.float64(noise), conditional, base, np.int32(conditional.shape[-1]), squares, mean, shift, steps,
         ))
 
 
@@ -599,7 +579,7 @@ class SweepLayout:
 class _DeviceState:
     """One device's arrays of M models' sweeps, its members in ``_DeviceLayout``'s order: the moments (members x M, those of
     ``MOMENTS``) and ELBO pieces a sweep writes, each member's prior scale, square and coupling F (x_j'M^2 C F)' to the covariates, the models'
-    masks (M x n) and covariate factors, class densities, lattice, its nodes' number and noise; whether they go ``direct``; a launch's block of ``threads`` samples and its ``blocks``; and what
+    masks (M x n) and covariate factors, class densities, lattice, its nodes' number and noise; a launch's block of ``threads`` samples and its ``blocks``; and what
     one launch leaves the next: the panel's steps, the covariates' steps, the blocks' partial sums, how many ``arrived`` by the ``counter``,
     and the piece's node terms."""
 
@@ -617,7 +597,6 @@ class _DeviceState:
     log_density: Any
     grid: Any
     node_counts: np.ndarray
-    direct: bool
     noise: Any
     threads: int
     blocks: int
@@ -679,18 +658,15 @@ class PanelSweeps:
     (members x M), ``covariate_factors`` F (k x k),
     F F' = (C'M^2 C)^+, on the caller's device, and with it ``regressions`` X'M^2 C F of the groups' columns (groups x k, on the host). F F' is
     never multiplied out: a residual moved by M C (F F') C'M^2 X would be off by the square of M C's condition number, and keep a part in
-    the covariates' span. ``gram_columns()`` members of a piece (whole panels) are decoded at once to build its panel
+    the covariates' span. ``gram_columns`` members of a piece (whole panels) are decoded at once to build its panel
     Grams, on its block's device and named by that device's pool.
 
-    ``direct``: the host makes each model's products straight from the codes, not all models' as matrix products; where not given, for up to
-    ``DIRECT_MODELS``. Either way every sum is a model's own and runs in one order, so each model's sweep is the same to the bit whichever share it, on a device where
-    their lattices are of one length."""
+    Every sum is a model's own and runs in one order, so each model's sweep is the same to the bit whichever share it, where their lattices are of one length."""
 
     def __init__(
         self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: Sequence[PanelGrams], names: Sequence[int], masks: np.ndarray, residuals: np.ndarray,
         log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, squares: np.ndarray, mean: np.ndarray, covariate_factors: Sequence[Any],
-        regressions: Sequence[np.ndarray], gram_columns: Callable[[], int], every_panel: bool = False, node_counts: Sequence[int] | None = None,
-        direct: bool | None = None,
+        regressions: Sequence[np.ndarray], gram_columns: int = GRAM_COLUMNS, every_panel: bool = False, node_counts: Sequence[int] | None = None,
     ) -> None:
         self._xp, self._kernels, self._layout, self._grams, self._names = xp, kernels, layout, grams, names
         self._gram_columns = gram_columns
@@ -719,7 +695,6 @@ class PanelSweeps:
                     pieces=xp.empty((*shape, PIECE_COLUMNS)), log_scale=put(log_scale[members]), squares=put(squares[members]), masks=put(masks),
                     couplings=couplings, factors=factors,
                     log_density=put(log_density), grid=put(grid), node_counts=np.array([nodes] * models if node_counts is None else node_counts, dtype=np.int64),
-                    direct=models <= DIRECT_MODELS if direct is None else direct,
                     noise=xp.empty(models), threads=threads, blocks=blocks, steps=xp.zeros((models, PANEL)),
                     covariate_steps=xp.zeros((models, covariates)), partials=xp.zeros((models, blocks, PANEL)), partial_totals=xp.zeros((models, blocks)),
                     counter=xp.zeros(1, dtype=xp.uint32), conditional=xp.empty((layout.widest_piece, models, nodes)),
@@ -799,7 +774,7 @@ class PanelSweeps:
         (models, samples), count = residuals.shape, means.shape[0]
         worst, reach = xp.zeros(models), xp.sqrt(xp.sum(residuals * residuals, axis=1))
         # Half a Gram build's members: beside their columns stand the residuals before each of their panels.
-        width = max(PANEL, self._gram_columns() // (2 * PANEL) * PANEL)
+        width = max(PANEL, self._gram_columns // (2 * PANEL) * PANEL)
         for first in range(0, count, width):
             last = min(first + width, count)
             members = slice(block.offset + first, block.offset + last)
@@ -884,7 +859,7 @@ class PanelSweeps:
         missing = [row for row, grams in enumerate(found) if grams is None]
         if missing:
             metrics = [(state.masks[row], state.factors[row]) for row in missing]
-            built = self._kernels.piece_grams(tile, device.rows[positions], device.signs[positions], device.covariates, metrics, self._gram_columns())
+            built = self._kernels.piece_grams(tile, device.rows[positions], device.signs[positions], device.covariates, metrics, self._gram_columns)
             for row, grams in zip(missing, built, strict=True):
                 found[row] = grams
                 self._grams[row].keep(pool, (self._names[row], members), grams)

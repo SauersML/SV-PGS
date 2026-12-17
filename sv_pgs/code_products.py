@@ -8,7 +8,7 @@ product folds the centering into a rank-one correction, so ``X_b`` is never form
     (X_b * X_b)^T W = ((S * S) W - 2 mean (S W) + mean^2 (1^T W)) / scale^2  W [n, K]
     (X_b * X_b) v   = (S * S)^T u - 2 S^T (mean u) + 1 (mean^2)^T u          v [p_b], u = v / scale^2
 
-On the host ``host_kernels.HostCodes`` multiplies the packed codes, exact but for fp64 rounding. On CUDA the float operand is
+On the host ``shared_rows.SharedRows`` multiplies what the people share, exact but for fp64 rounding. On CUDA the float operand is
 split into ``m`` balanced base-128 int8 digits per entry with a power-of-two scale per column. int8 GEMMs compute every digit
 product exactly, over at most ``INT32_EXACT_DIGIT_ROWS`` rows a chunk, so only the split's error is left: 2^-(7m - 2) of the
 column's maximum. ``m`` is the least that keeps the caller's error budget, which is relative to the operand's column norms.
@@ -25,10 +25,9 @@ from typing import Any
 import numpy as np
 
 from sv_pgs.compiled import compiled
-from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET, int8_products
-from sv_pgs.host_kernels import HostCodes
-from sv_pgs.packed_codes import PackedCodes
-from sv_pgs.memory_broker import grantable
+from sv_pgs.memory_broker import grantable, to_host
+from sv_pgs.shared_codes import SIGNED_CODE_OFFSET, SharedCodes
+from sv_pgs.shared_rows import SharedRows
 
 DIGIT_BITS = 7
 """Each operand digit covers 7 bits: balanced digits lie in [-64, 63], safely inside int8."""
@@ -46,6 +45,29 @@ INT32_EXACT_DIGIT_ROWS = (2**31 - 1) // (SIGNED_CODE_OFFSET * _DIGIT_HALF)
 
 _FLOAT64_BYTES = 8
 _INT32_BYTES = 4
+
+
+_CUDA_R_8I = 3
+_CUDA_R_32I = 10
+_CUBLAS_COMPUTE_32I = 72
+_CUBLAS_GEMM_DEFAULT = -1
+
+
+def int8_products(cupy: ModuleType, left: Any, right: Any, output: Any) -> None:
+    """``output[c, r] = sum_k left[r, k] right[c, k]`` in int32, exact while the sum fits, on the current stream.
+
+    The one form cuBLAS multiplies int8 in (``CUBLAS_OP_T``, ``CUBLAS_OP_N``): both factors hold the summed dimension
+    contiguously. Each array may be a view with longer rows; every size and offset is a multiple of 4."""
+    cublas, (rows, depth), columns = cupy.cuda.cublas, left.shape, right.shape[0]
+    handle = cupy.cuda.device.get_cublas_handle()
+    cublas.setStream(handle, cupy.cuda.get_current_stream().ptr)
+    one, zero = np.ones(1, dtype=np.int32), np.zeros(1, dtype=np.int32)
+    # An array of one row may have any stride, so none is taken below its row.
+    cublas.gemmEx(
+        handle, cublas.CUBLAS_OP_T, cublas.CUBLAS_OP_N, rows, columns, depth,
+        one.ctypes.data, left.data.ptr, _CUDA_R_8I, max(left.strides[0], depth), right.data.ptr, _CUDA_R_8I, max(right.strides[0], depth),
+        zero.ctypes.data, output.data.ptr, _CUDA_R_32I, max(output.strides[0] // output.itemsize, rows), _CUBLAS_COMPUTE_32I, _CUBLAS_GEMM_DEFAULT,
+    )
 
 
 def _digit_working_bytes(digit_count: int) -> int:
@@ -280,6 +302,13 @@ class SampleOperand:
         self.nbytes = int(column_sums.nbytes) + sum(int(digits.nbytes) + int(scale.nbytes) for _, _, digits, scale in chunks)
 
 
+def random_rows(generator: np.random.Generator, tile: Any, columns: int) -> np.ndarray:
+    """Standard normal numbers for each of a tile's records [records, columns]. They change their sign with the allele a record
+    counts, as its codes do about their mean, so that a fit is the same whichever allele that is."""
+    means = to_host(tile.means)
+    return np.where(means > 0.0, -1.0, 1.0)[:, None] * generator.standard_normal((means.shape[0], columns))
+
+
 class CodeBlockTile:
     """``X_b = (S - mean) / scale`` of one LD block from its int8 codes [p_b, n] on ``array_module``'s device; ``means`` and
     ``scales`` are per variant in signed-code units. The codes are held zero-padded to ``INT8_GEMM_ALIGNMENT`` on both axes; every
@@ -315,13 +344,13 @@ class CodeBlockTile:
         return tile
 
     @classmethod
-    def from_rows(cls, codes: PackedCodes, rows: np.ndarray, means: np.ndarray, scales: np.ndarray) -> CodeBlockTile:
+    def from_rows(cls, codes: SharedCodes, rows: np.ndarray, means: np.ndarray, scales: np.ndarray) -> CodeBlockTile:
         """A host tile whose variant j is record ``rows[j]`` of ``codes``, which its products read where they lie. It has no
         ``aligned_codes`` of its own (``host_codes``)."""
         tile = cls.__new__(cls)
         tile._array_module, tile._variant_count, tile._sample_count = np, int(rows.shape[0]), codes.people
         tile._means, tile._scales = means, scales
-        tile._host = HostCodes(codes, rows, means, scales)
+        tile._host = SharedRows(codes, rows, means, scales)
         return tile
 
     def _hold(
@@ -339,8 +368,21 @@ class CodeBlockTile:
         self._workspace_bytes = int(workspace_bytes)
         self._host = None
         if array_module is np:
-            packed = PackedCodes.of(aligned_codes[:variant_count, :sample_count])
-            self._host = HostCodes(packed, np.arange(variant_count), self._means, self._scales)
+            shared = SharedCodes.of(aligned_codes[:variant_count, :sample_count])
+            self._host = SharedRows(shared, np.arange(variant_count), self._means, self._scales)
+
+    def part(self, start: int, stop: int) -> CodeBlockTile:
+        """The tile of the variants ``start`` to ``stop``, on the same codes: both are multiples of ``INT8_GEMM_ALIGNMENT``, or ``stop`` the last."""
+        if self._host is not None:
+            return self.from_rows(self._host.packed, self._host.place[start:stop], self._means[start:stop], self._scales[start:stop])
+        if start % INT8_GEMM_ALIGNMENT or stop % INT8_GEMM_ALIGNMENT and stop != self._variant_count:
+            raise ValueError(f"a part of a tile begins and ends at a multiple of {INT8_GEMM_ALIGNMENT} variants")
+        tile = type(self).__new__(type(self))
+        tile._hold(
+            self._codes[start : start + _aligned(stop - start)], stop - start, self._sample_count, self._means[start:stop], self._scales[start:stop],
+            self._scale_spread, self._array_module, self._workspace_bytes,
+        )
+        return tile
 
     @property
     def variant_count(self) -> int:
@@ -356,7 +398,7 @@ class CodeBlockTile:
         return self._codes
 
     @property
-    def host_codes(self) -> HostCodes:
+    def host_codes(self) -> SharedRows:
         """A host tile's codes and the rows they lie in."""
         return self._host
 

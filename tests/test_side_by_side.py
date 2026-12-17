@@ -12,7 +12,9 @@ from sv_pgs import dual_solve, full_data_fit
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.full_data_fit import _products, _times, _transposed_products, _transposed_times
+from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.side_by_side import side_by_side
+from tests.budgets import cpu_budget
 from tests.oracles import DenseDualSource
 from tests.test_dual_solve import _coded_problem, _CodeTileSource
 
@@ -120,6 +122,29 @@ def test_one_fit_at_a_time_has_its_turn_while_the_others_go_on() -> None:
             np.testing.assert_allclose(together[job], alone[job], rtol=1e-12, atol=1e-12)
 
 
+def test_as_many_have_their_turn_at_once_as_the_memory_has_room_for() -> None:
+    """Six fits, each with 300 of the 1,000 bytes that are there: three at a time, and none is refused but for what there never is."""
+    three, inside, most, refused = threading.Barrier(3, timeout=60.0), set(), [], []
+
+    def fit(job: int, source) -> None:
+        with source.turn(300):
+            inside.add(job)
+            most.append(len(inside))
+            three.wait()
+            _times(source, np.ones((30, 1)))
+            inside.discard(job)
+        try:
+            with source.turn(1_001):
+                raise AssertionError("there is no such room")
+        except MemoryError:
+            refused.append(job)
+
+    with memory_scope(cpu_budget(1_000)) as broker:
+        side_by_side(_Counted(), range(6), 6, fit)
+        assert broker.held(HOST) == 0 and broker.peak(HOST) == 900
+    assert max(most) == 3 and sorted(refused) == list(range(6))
+
+
 def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:
     ended = []
 
@@ -135,25 +160,6 @@ def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:
 
     side_by_side(_Counted(), range(3), 3, fit)
     assert sorted(ended) == [0, 1, 2]
-
-
-def test_one_of_several_jobs_has_as_many_threads_alone_as_beside_others(monkeypatch: pytest.MonkeyPatch) -> None:
-    here, seen = threading.local(), {}
-
-    @contextlib.contextmanager
-    def one_free():
-        here.free = True
-        try:
-            yield
-        finally:
-            here.free = False
-
-    monkeypatch.setattr("sv_pgs.side_by_side.one_processor_free", one_free)
-    source = _Counted()
-    cases = {"beside others": (source, 3, 3), "one at a time": (source, 3, 1), "the last one left": (source.shared(), 1, 1), "the only one": (source, 1, 1)}
-    for name, (own, jobs, seats) in cases.items():
-        side_by_side(own, range(jobs), seats, lambda _job, _source: seen.setdefault(name, set()).add(getattr(here, "free", False)))
-    assert seen == {"beside others": {True}, "one at a time": {True}, "the last one left": {True}, "the only one": {False}}
 
 
 def test_a_free_seat_takes_the_next_job() -> None:
@@ -237,7 +243,7 @@ def _parts(answer) -> list[np.ndarray]:
 
 def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone() -> None:
     _standardized, codes, means, scales, bounds, covariates, weights, variances, _prior_mean, _response = _coded_problem(5)
-    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26), fits=3)
+    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
     generator = np.random.default_rng(6)
     lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3, 6)]
     rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1, 9)]
@@ -271,8 +277,8 @@ def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tm
     alone, together, sweeps = [oracle_of([0]), oracle_of([1])], [oracle_of([0]), oracle_of([1])], []
     longer, starts[1] = extended_lattice(prior, starts[1])
     alone[1].prior = together[1].prior = longer
-    batched = full_data_fit.PanelSweeps
-    monkeypatch.setattr(full_data_fit, "PanelSweeps", lambda *arguments, **options: sweeps.append(len(options["names"])) or batched(*arguments, **options))
+    batched = full_data_fit.PieceSweeps
+    monkeypatch.setattr(full_data_fit, "PieceSweeps", lambda *arguments: sweeps.append(len(arguments[-1])) or batched(*arguments))
     source, totals = alone[0].gaussian.source, [[], []]
 
     def run(job: int, seat) -> None:

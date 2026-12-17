@@ -1,379 +1,427 @@
-"""A dress rehearsal of the biobank pipeline: simulated people in its own file formats, from genotype files to held-out scores.
+"""A dress rehearsal of the biobank pipeline: a large made-up study in its own file formats, and a watch over its own command.
 
-    python -m benchmarks.rehearsal study --cohort <cohort/chr22> --repeats <UCSC simpleRepeat> --refseq <UCSC ncbiRefSeqCurated> --out STUDY
-    python -m benchmarks.rehearsal run --study STUDY --memory-gb 40
+    python -m benchmarks.rehearsal study PARTS PUBLIC STUDY --people 10000 --records 100000 --chromosomes chr21 chr22
+    python -m benchmarks.rehearsal watch STUDY [--database] -- all-of-us workspace-run --config STUDY/run_config.json
 
-The people are ``prior_study.cohort``'s: mosaics of the public 1000 Genomes haplotypes in a mix of ancestries. ``study`` gives them
-imputed dosages, short-read SV calls, health records and made-up diseases, and writes the files that ``all_of_us.config`` names. ``run``
-is the pipeline itself with its own fit; only the database is replaced, by the rows ``study`` wrote. It writes ``steps.tsv``: each
-step's seconds and peak memory, and the error of one that stopped. The pipeline's report then has two more methods beside its two
-arms: ridge on the same people, and the true genetic risk, the best score there can be. No file of a real study is read, and no
-made-up disease is one that exists."""
+The people are mosaics of the public 1000 Genomes haplotypes in PARTS (``panel_parts``), in five groups, two of them mixed, with
+parents and children among them. ``study`` gives them imputed dosages (``bcf``), a short-read SV call set, health records
+(``made_up_records``) and diseases, and fills ``launcher/workspace/run_config.template.json``. PUBLIC gets the public files that the
+config names. ``watch`` runs any command and writes ``steps.tsv``: each step's seconds, peak memory and disk, and how it ended. With
+``--database`` it first starts the stand-in for BigQuery, which the phenotypes step asks. No file of a real study is read. A disease
+that the package defines keeps its name and codes; those beyond are entries of the config. Who has a disease, and why, is made up."""
 
 from __future__ import annotations
 
 import argparse
 import csv
-import dataclasses
 import gzip
+import hashlib
 import json
 import os
-from pathlib import Path
-import pickle
+import re
+import socket
+import subprocess
 import sys
 import threading
 import time
-import traceback
-from types import SimpleNamespace
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
-from scipy.linalg import cho_factor, cho_solve
 
 from all_of_us import phenotypes
-from all_of_us.config import WorkspaceConfig, workspace_bindings
-from all_of_us.direct_sv import final_store
-from all_of_us.held_out import write_baseline_scores
-from all_of_us.people import Cohort, read_cohort
-from all_of_us.pipeline import run_pipeline
-from all_of_us.run import COMPLETE_FILE, Run, STEP_NAMES
+from benchmarks import bcf, made_up_records
 from benchmarks.compare_commits import family, resident_gb
-from benchmarks.prior_study.cohort import table_rows
-from sv_pgs import cli
-from sv_pgs.compute_budget import detect_compute_budget
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
+from benchmarks.fetch import download, fetch
+from benchmarks.panel_cohort import Chromosome, agreement, chosen_records, genotypes
+from benchmarks.panel_people import CLASSES, SVS
+from benchmarks.prior_study.cohort import GROUPS, SUPERPOPS, draw_people
 
-SHARE_OF_GENOME = 1 / 70
-"""Chromosome 22's share of a genome's heritability (``prior_study.traits``)."""
-SHARES = (0.002, 0.30)
+TEMPLATE = Path(__file__).parents[1] / "launcher" / "workspace" / "run_config.template.json"
+MEGABASES = {"chr17": 83, "chr18": 80, "chr19": 59, "chr20": 64, "chr21": 47, "chr22": 51}
+GENOME = 3_088
+STANDS_FOR = 100_000
+"""People of the run this one stands for. A fit learns about a variant from the number of people times the variant's share of the trait,
+so the records get the genome's heritability times STANDS_FOR / people times their chromosomes' share of the genome, at most all of it."""
+SHARES = (0.001, 0.30)
 """The rarest and the most common disease's share of cases; the others lie evenly between them on the log scale."""
-LIABILITY_HERITABILITY = (0.1, 0.6)
+HERITABILITY = (0.1, 0.6)
 """Of the whole genome, on the liability scale: the range of most common diseases (Polderman et al. 2015; Speed et al. 2017)."""
 CAUSAL_SHARE = (0.001, 0.05)
 """From a few hundred causal variants a genome to many thousand (Zeng et al. 2018; O'Connor et al. 2019)."""
 SV_VARIANCE = (1.0, 3.0, 10.0)
 """A causal SV's variance relative to another causal record's with the same frequency."""
 ALPHA = -0.38
-MEAN_R2 = {0: 0.97, 1: 0.93, 2: 0.80, 3: 0.75}
-"""The imputation's mean r^2 by the cohort's class: SNV, indel, indel in a repeat, SV."""
-FOUND = {"DEL": 0.75, "DUP": 0.6, "INV": 0.5, "INS": 0.35}
-"""The share of SVs that short reads find at all. They miss most insertions (Chaisson et al. 2019; Ebert et al. 2021)."""
-DROPPED_ALLELE, FALSE_ALLELE, NO_CALL = 0.04, 0.003, 0.03
-SPARSE_RECORDS, SINGLE_DIAGNOSIS = 0.03, 0.3
-"""The share of people with too few health records for any disease; and people with one diagnosis date, who are neither case nor
-control, as a share of a disease's cases."""
+MEASURED = ("white_blood_cell_count", "ldl_cholesterol", "systolic_blood_pressure", "egfr_ckd_epi_2021")
 BATCHES = 10
+HALVES = {"A": 0.6, "B": 0.4}
 COMPONENTS = 16
-RELATED_PAIRS = 100
-SEXES = {0: (45880669, "male"), 1: (45878463, "female")}
-RIDGE_SHARES = (0.003, 0.01, 0.03, 0.1, 0.2, 0.4)
-STEPS = ("step", "seconds", "peak_gb", "ended")
+RELATED_SHARE, SAME_GENOME = 0.02, 2
+"""The share of people who are the child of another one here, and people with somebody else's genome under an ID of their own."""
+LONGEST_IMPUTED = 100_000
+"""Bases; a longer SV is only in the short-read call set."""
+FOUND = {"sv_deletion": 0.75, "sv_duplication": 0.6, "sv_inversion": 0.5, "sv_insertion": 0.35, "sv_other_insertion": 0.35, "sv_complex": 0.0}
+"""The share of SVs that short reads find at all. They miss most insertions (Chaisson et al. 2019; Ebert et al. 2021)."""
+CALLED = {"sv_deletion": "DEL", "sv_duplication": "DUP", "sv_inversion": "INV", "sv_insertion": "INS", "sv_other_insertion": "INS"}
+DROPPED_ALLELE, FALSE_ALLELE, NO_CALL, NOT_CALLED_PEOPLE = 0.04, 0.003, 0.03, 0.02
+COPY_NUMBER_SITES = 0.1
+"""Duplications that the call set gives as copy numbers, with a filter of their own."""
+REPEATS = (
+    "https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/release/genome-stratifications/v3.1/GRCh38/LowComplexity/"
+    "GRCh38_AllTandemRepeatsandHomopolymers_slop5.bed.gz"
+)
+GENES = "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_38/gencode.v38.basic.annotation.gtf.gz"
+WRITTEN_AT_ONCE = 512
+STEPS = ("attempt", "step", "state", "seconds", "peak_gb", "run_directory_gb")
 
 
-def disease_table(count: int, people: int, stands_for: int, seed: int) -> list[dict[str, float | str]]:
-    """The made-up diseases: share of cases, liability heritability on these records, share of causal records and SV_VARIANCE."""
-    rng = np.random.default_rng([seed, 1])
-    level = stands_for / people * SHARE_OF_GENOME
+def disease_table(names: list[str], level: float, rng: np.random.Generator) -> list[dict[str, float | str]]:
+    """The made-up traits: share of cases (None where measured), heritability on these records, share of causal records and SV_VARIANCE."""
+    shares = rng.permutation(np.geomspace(*SHARES, len(names)))
     return [
-        {"name": f"made_up_disease_{index + 1:03d}", "code": f"rehearsal-{index + 1:03d}", "cases": float(share), "heritability": float(rng.uniform(*LIABILITY_HERITABILITY) * level),
+        {"name": name, "cases": None if measured else float(share), "heritability": float(rng.uniform(*HERITABILITY) * level),
          "causal": float(np.exp(rng.uniform(*np.log(CAUSAL_SHARE)))), "sv_variance": float(rng.choice(SV_VARIANCE))}
-        for index, share in enumerate(np.geomspace(*SHARES, count))
+        for name, share, measured in [*zip(names, shares, [False] * len(names)), *((name, 0.0, True) for name in MEASURED)]
     ]
 
 
-def define(diseases: list[dict[str, float | str]]) -> None:
-    """Add the made-up diseases to the package's definitions, as the wide screen's: cases have the diagnosis on two dates."""
-    known = {definition.canonical_name for definition in phenotypes.DISEASE_DEFINITIONS}
-    phenotypes.DISEASE_DEFINITIONS += tuple(
-        phenotypes.DiseaseDefinition(str(row["name"]), (), f"{row['name']}: simulated, no disease that exists.", (str(row["code"]),))
-        for row in diseases if row["name"] not in known
-    )
+def disease_entries(count: int, rng: np.random.Generator) -> list[str | dict[str, object]]:
+    """The config's ``diseases``: ``count`` of those that the package defines or, beyond them, made-up ones of two codes each, every
+    fourth of one sex only."""
+    known = [definition.canonical_name for definition in phenotypes.DISEASE_DEFINITIONS]
+    chosen = [known[index] for index in np.sort(rng.permutation(len(known))[:count])]
+    return [*chosen, *(
+        {"name": f"made_up_disease_{number:02d}", "snomed_codes": [f"99900{number:04d}{turn}" for turn in range(2)], **({"sex": ("female", "male")[number // 4 % 2]} if number % 4 == 0 else {})}
+        for number in range(1, count - len(chosen) + 1)
+    )]
 
 
-def imputed(genotypes: np.ndarray, group: np.ndarray, r2: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Dosages [records, people] of ALT counts: each allele is known with probability ``r2``, and is else its ancestry group's frequency."""
-    dosage = np.zeros(genotypes.shape, dtype=np.float32)
-    for label in np.unique(group):
-        members = np.flatnonzero(group == label)
-        own = genotypes[:, members]
-        frequency = (own.mean(axis=1) / 2).astype(np.float32)[:, None]
-        for allele in (own >= 1, own == 2):
-            dosage[:, members] += np.where(rng.random(own.shape, dtype=np.float32) < r2[:, None], allele, frequency)
-    return dosage
+def alleles(chromosome: Chromosome, rows: np.ndarray, rng: np.random.Generator) -> tuple[list[tuple[str, str]], np.ndarray]:
+    """REF and ALT of the records ``rows``, of the right lengths but of made-up bases, and each one's SV length, 0 where it is none."""
+    letters, result = {}, []
+    lengths = np.where(chromosome.kind[rows] >= SVS, np.maximum(chromosome.records["sv_length"][rows], 1), 0).astype(np.int64)
+    for row, length in zip(rows.tolist(), lengths.tolist()):
+        position, kind = int(chromosome.records["position"][row]), CLASSES[chromosome.kind[row]]
+        letters[position] = turn = letters.get(position, -1) + 1  # another letter for a second allele at one place
+        letter = "CGT"[turn % 3]
+        removed, added = int(chromosome.records["ref_length"][row]), int(chromosome.records["alt_length"][row])
+        if length:
+            removed, added = (length + 1, 1) if kind == "sv_deletion" else (length, length) if kind == "sv_inversion" and length > 1 else (1, length + 1)
+        result.append(("A" * removed, letter * added if removed == added else "A" + letter * (added - 1)))
+    return result, lengths
 
 
-def write_batches(root: Path, chromosome: str, records: dict[str, np.ndarray], genotypes: np.ndarray, group: np.ndarray, names: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """One plain imputed VCF per batch of people (GT:DS, INFO/DR2 and INFO/CM), and each record's r^2."""
-    classes = records["cls"]
-    mean = np.array([MEAN_R2[int(label)] for label in classes])
-    r2 = np.clip(rng.beta(20 * mean, 20 * (1 - mean)), 0.05, 0.999)
-    text = np.array([f"{'0|0' if code < 64 else '0|1' if code < 191 else '1|1'}:{code / CODES_PER_DOSAGE:.3f}\t" for code in range(2 * CODES_PER_DOSAGE + 1)], dtype="S10")
-    batches = np.array_split(np.arange(names.size), BATCHES)
-    files = [open(root / f"{chromosome}.{index + 1:03d}.vcf", "wb") for index in range(BATCHES)]
-    header = "\n".join([
-        "##fileformat=VCFv4.2", '##INFO=<ID=DR2,Number=A,Type=Float,Description="Dosage R-Squared">', '##INFO=<ID=CM,Number=1,Type=Float,Description="Genetic position">',
-        '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type">', '##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Length">',
-        '##INFO=<ID=END,Number=1,Type=Integer,Description="End">', '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
-        '##FORMAT=<ID=DS,Number=A,Type=Float,Description="Estimated ALT dose">', f"##contig=<ID={chromosome},length=250000000>",
-    ])
-    for handle, members in zip(files, batches):
-        handle.write((header + "\n" + "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", *names[members]]) + "\n").encode())
-    used: dict[int, int] = {}
-    for start in range(0, classes.size, 1024):
-        rows = np.arange(start, min(start + 1024, classes.size))
-        codes = np.rint(CODES_PER_DOSAGE * imputed(genotypes[rows], group, r2[rows], rng)).astype(np.uint8)
-        for row, line in zip(rows.tolist(), codes):
-            position, removed, added = (int(records[name][row]) for name in ("pos", "ref_len", "alt_len"))
-            used[position] = turn = used.get(position, 0) + 1
-            site = f"DR2={r2[row]:.3f};CM={records['cm'][row]:.6f}"
-            if classes[row] == 3:
-                length = max(abs(int(records["len_change"][row])), 1)
-                kind = str(records["svtype"][row]) or ("DEL" if records["len_change"][row] < 0 else "INS")
-                fields = (f"sv{row}", "N", f"<{kind}>", f"{site};SVTYPE={kind};SVLEN={length};END={max(int(records['end'][row]), position)}")
-            else:  # alleles of the right lengths; a second SNV at one position gets another letter
-                letter = "CGT"[turn % 3]
-                fields = (f"r{row}", "A" * removed, letter * added if removed == added else "A" + letter * (added - 1), site)
-            front = "\t".join([chromosome, str(position), *fields[:3], ".", "PASS", fields[3], "GT:DS"]).encode()
-            cells = text[line]
-            for handle, members in zip(files, batches):
-                handle.write(front + b"\t" + cells[members].tobytes().rstrip(b"\t") + b"\n")
-    for handle in files:
-        handle.close()
-    return r2
+def write_batches(root: Path, chromosome: Chromosome, name: str, names: list[str], batches: list[tuple[str, str, np.ndarray]], rng: np.random.Generator, pool: ThreadPoolExecutor) -> np.ndarray:
+    """The chromosome's imputed batches, its strata sidecar and its bubbles; the rows that are among them."""
+    rows = np.flatnonzero((chromosome.kind < SVS) | (chromosome.records["sv_length"] <= LONGEST_IMPUTED))
+    changes, lengths = alleles(chromosome, rows, rng)
+    position = chromosome.records["position"][rows]
+    _places, place, together = np.unique(position, return_inverse=True, return_counts=True)
+    paths = together[place]
+    identifiers = [f"{name}-{at}-{CLASSES[kind]}-{row}" for at, kind, row in zip(position.tolist(), chromosome.kind[rows].tolist(), rows.tolist())]
+    for folder in ("strata/_done", "bubbles", *{f"imputed/{half}/{name}" for half, _batch, _members in batches}):
+        (root / folder).mkdir(parents=True, exist_ok=True)
+    files = [bcf.Batch(root / "imputed" / half / name / f"{batch}.bcf", name, [names[member] for member in members]) for half, batch, members in batches]
+    for start in range(0, rows.size, WRITTEN_AT_ONCE):
+        some = slice(start, start + WRITTEN_AT_ONCE)
+        codes = chromosome_codes(chromosome, rows[some])
+        _starts, _lows, _highs, donors, found = chromosome.paths
+        truth = true_genotypes(chromosome, rows[some], min(4_096, found.size // 2))
+        r2 = np.clip(agreement(codes, truth) * rng.uniform(0.95, 1.0, truth.shape[0]), 0.05, 1.0)
+        sites = [
+            bcf.site(int(at), ref, alt, identifier, float(quality), int(length) or None)
+            for at, (ref, alt), identifier, quality, length in zip(position[some], changes[some], identifiers[some], r2, lengths[some])
+        ]
+        list(pool.map(lambda pair: pair[0].write(sites, codes[:, pair[1][2]]), zip(files, batches)))
+    list(pool.map(bcf.Batch.close, files))
+
+    sites, ids = hashlib.md5(), hashlib.md5()
+    with gzip.open(root / "strata" / f"{name}.strata.tsv.gz", "wt", compresslevel=1) as handle:
+        handle.write("#idx\tpos\tid\trefalt_md5\tref_len\talt_len\tclass\tn_paths\tn_paths_total\tcx\n")
+        for index, (at, (ref, alt), identifier, total) in enumerate(zip(position.tolist(), changes, identifiers, paths.tolist())):
+            digest = hashlib.md5(f"{ref}\t{alt}".encode()).hexdigest()[:16]
+            handle.write(f"{index}\t{at}\t{identifier}\t{digest}\t{len(ref)}\t{len(alt)}\t{CLASSES[chromosome.kind[rows[index]]]}\t1\t{total}\t{int(total > 1)}\n")
+            sites.update(f"{name}\t{at}\t{ref}\t{alt}\n".encode())
+            ids.update(f"{identifier}\n".encode())
+    (root / "strata" / f"{name}.json").write_text(json.dumps({"sites_md5": sites.hexdigest(), "ids_md5": ids.hexdigest()}))
+    (root / "strata" / "_done" / f"{name}.json").write_text(json.dumps({"chrom": name}))
+    with gzip.open(root / "bubbles" / f"{name}.bubble.split.vcf.gz", "wt") as handle:
+        handle.write(f'##fileformat=VCFv4.2\n##INFO=<ID=ID,Number=A,Type=String,Description="Atomic alleles">\n##contig=<ID={name}>\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n')
+        for at, identifier in ((at, identifier) for at, identifier, total in zip(position.tolist(), identifiers, paths.tolist()) if total > 1):
+            handle.write(f"{name}\t{at}\t.\tA\tC\t.\tPASS\tID={identifier}\n")
+    return rows
 
 
-def write_direct_calls(path: Path, chromosome: str, records: dict[str, np.ndarray], genotypes: np.ndarray, names: np.ndarray, rng: np.random.Generator) -> int:
-    """The short-read SV call set: the SVs that are found (FOUND), with shifted ends and wrong and missing genotypes."""
-    calls = []
-    for row in np.flatnonzero(records["cls"] == 3).tolist():
-        kind = str(records["svtype"][row]) or ("DEL" if records["len_change"][row] < 0 else "INS")
-        if kind not in FOUND or rng.random() >= FOUND[kind]:
-            continue
-        length = max(50, round(max(abs(int(records["len_change"][row])), 1) * float(rng.normal(1.0, 0.03))))
-        position = max(1, int(records["pos"][row]) + round(float(rng.normal(0.0, 10.0))))
-        true = genotypes[row]
-        seen = rng.binomial(true, 1 - DROPPED_ALLELE) + rng.binomial(2 - true, FALSE_ALLELE)
-        cells = np.array([b"0/0", b"0/1", b"1/1", b"./."])[np.where(rng.random(true.size) < NO_CALL, 3, seen)]
-        end = position + 1 if kind == "INS" else position + length
-        calls.append((position, f"{chromosome}\t{position}\tcall{row}\tN\t<{kind}>\t.\tPASS\tSVTYPE={kind};SVLEN={length};END={end}\tGT\t".encode() + b"\t".join(cells.tolist())))
-    header = [
-        "##fileformat=VCFv4.2", f"##contig=<ID={chromosome},length=250000000>", '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type">',
-        '##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Length">', '##INFO=<ID=END,Number=1,Type=Integer,Description="End">',
-        '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">', "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", *names]),
-    ]
-    path.write_bytes("\n".join(header).encode() + b"\n" + b"\n".join(line for _position, line in sorted(calls)) + b"\n")
-    return len(calls)
+def chromosome_codes(chromosome: Chromosome, rows: np.ndarray) -> np.ndarray:
+    """The people's dosage codes at ``rows``."""
+    from benchmarks.panel_cohort import dosages
+
+    starts, lows, highs, donors, found = chromosome.paths
+    codes = np.empty((rows.size, found.size // 2), dtype=np.uint8)
+    dosages(chromosome.place[rows], np.ascontiguousarray(chromosome.seen[rows].T), starts, lows, highs, donors, found, codes)
+    return codes
 
 
-def genetic_risk(disease: dict[str, float | str], records: dict[str, np.ndarray], genotypes: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """The true genetic liability of every person, with the disease's heritability as its variance."""
-    count = records["cls"].size
-    causal = np.flatnonzero(rng.random(count) < float(disease["causal"]))
-    causal = causal[np.ptp(genotypes[causal], axis=1) > 0]  # a record that everybody here has alike explains nothing
-    if not causal.size:
-        raise ValueError(f"{disease['name']} has no causal record that differs between these people: simulate more records")
-    frequency = genotypes[causal].mean(axis=1) / 2
-    variance = (2 * frequency * (1 - frequency)) ** ALPHA * np.where(records["cls"][causal] == 3, float(disease["sv_variance"]), 1.0)
-    risk = (rng.normal(size=causal.size) * np.sqrt(variance)) @ genotypes[causal].astype(np.float64)
-    return (risk - risk.mean()) * np.sqrt(float(disease["heritability"])) / risk.std()
+def true_genotypes(chromosome: Chromosome, rows: np.ndarray, kept: int, traits=np.zeros(0, np.int64), records=np.zeros(0, np.int64), effects=np.zeros(0), genetic=np.zeros((0, 0))) -> np.ndarray:
+    """The first ``kept`` people's genotypes at ``rows``; the effects of ``records`` (places in ``rows``) go to ``genetic`` [person, trait]."""
+    starts, _lows, _highs, donors, found = chromosome.paths
+    return genotypes(chromosome.place[rows], np.ascontiguousarray(chromosome.true[rows].T), starts, donors, found, kept, records, traits, effects, genetic)
 
 
-def health_records(disease: dict[str, float | str], risk: np.ndarray, sex: np.ndarray, age: np.ndarray, ids: np.ndarray, depth: np.ndarray, rng: np.random.Generator) -> tuple[list[dict], np.ndarray]:
-    """The rows the pipeline's disease query returns, and who is a case: liability above the threshold of the disease's share."""
-    liability = risk + 0.2 * (sex - 0.5) + 0.15 * (age - age.mean()) / age.std() + np.sqrt(1 - float(disease["heritability"])) * rng.normal(size=risk.size)
-    case = liability > np.quantile(liability, 1 - float(disease["cases"]))
-    dates = np.where(case, 3, rng.random(risk.size) < SINGLE_DIAGNOSIS * float(disease["cases"]))
-    return [{
-        "sample_id": person, "person_id": person, "phenotype_occurrence_count": int(count), "first_condition_date": "2020-01-01" if count else None,
-        "observation_start_date": "2015-01-01", "observation_end_date": "2024-01-01", "year_of_birth": int(2024 - years),
-        "age_at_first_condition": float(years) - 4 if count else None, "age_at_first_case_procedure": None, "age_at_observation_end": float(years),
-        "pre_landmark_condition_dates": int(records), "condition_dates": int(records), "has_control_exclusion_code": False, "has_ambiguous_code": False,
-        "case_medication_dates": 0, "has_control_exclusion_medication": False, "case_procedure_dates": 0,
-        "sex_at_birth_concept_id": SEXES[int(own)][0], "sex_at_birth_name": SEXES[int(own)][1],
-    } for person, count, years, records, own in zip(ids.tolist(), dates.tolist(), age.tolist(), depth.tolist(), sex.tolist())], case
-
-
-def write_study(arguments: argparse.Namespace) -> None:
-    root, cohort = arguments.out, arguments.cohort
-    root.mkdir(parents=True)
-    rng = np.random.default_rng([arguments.seed, 0])
-    chromosome = cohort.name
-    records, people = dict(np.load(cohort / "variants.npz")), dict(np.load(cohort / "samples.npz"))
-    genotypes = np.load(cohort / "observed_truth.npy", mmap_mode="r")
-    order = np.argsort(records["pos"], kind="stable")
-    records = {name: values[order] for name, values in records.items()}
-    genotypes = (genotypes[order] // CODES_PER_DOSAGE).astype(np.uint8)
-    size, group = genotypes.shape[1], people["group"]
-    ids, names = np.array([str(1_000_000 + index) for index in range(size)]), np.array([f"S{index:07d}" for index in range(size)])
-    write_batches(root, chromosome, records, genotypes, group, names, rng)
-    found = write_direct_calls(root / f"{chromosome}.calls.vcf", chromosome, records, genotypes, ids, rng)
-
-    diseases = disease_table(arguments.diseases, size, arguments.stands_for, arguments.seed)
-    depth = np.where(rng.random(size) < SPARSE_RECORDS, 1, 6 + rng.poisson(20, size))
-    rows, truth = {}, {}
-    for index, disease in enumerate(diseases):
-        own = np.random.default_rng([arguments.seed, 2, index])
-        truth[str(disease["name"])] = risk = genetic_risk(disease, records, genotypes, own)
-        rows[str(disease["code"])], case = health_records(disease, risk, people["sex"], people["age"], ids, depth, own)
-        disease["n_cases"] = int(case.sum())
-    with open(root / "health_records.pickle", "wb") as handle:
-        pickle.dump(rows, handle)
-    np.savez(root / "truth.npz", research_ids=ids, **truth)
-    (root / "diseases.json").write_text(json.dumps(diseases, indent=1))
-
-    repeats = np.array(sorted((int(row[2]), int(row[3])) for row in table_rows(arguments.repeats, chromosome, 1)))
-    furthest = np.maximum.accumulate(repeats[:, 1])
-    first = np.flatnonzero(np.concatenate([[True], repeats[1:, 0] >= furthest[:-1]]))  # those that overlap are one locus
-    with gzip.open(root / "repeats.bed.gz", "wt") as handle:
-        handle.writelines(f"{chromosome}\t{start}\t{end}\tTR\n" for start, end in zip(repeats[first, 0], furthest[np.append(first[1:], len(repeats)) - 1]))
-    with gzip.open(root / "genes.gtf.gz", "wt") as handle:
-        for row in table_rows(arguments.refseq, chromosome, 2):
-            exons = zip(row[9].rstrip(",").split(","), row[10].rstrip(",").split(","))
-            for feature, start, end in [("gene", row[4], row[5]), ("transcript", row[4], row[5]), *(("exon", *exon) for exon in exons)]:
-                handle.write(f'{chromosome}\tRefSeq\t{feature}\t{int(start) + 1}\t{end}\t.\t{row[3]}\t.\tgene_id "{row[12]}";\n')
-    (root / "crosswalk.tsv").write_text("research_id\tsequencing_id\n" + "".join(f"{person}\t{name}\n" for person, name in zip(ids, names)))
-    # The leading components of a genome are ancestry; the rest of those a study hands out are noise.
-    components = np.column_stack([people["realized_proportions"][:, :-1] + rng.normal(scale=0.01, size=(size, 4)), rng.normal(scale=0.05, size=(size, COMPONENTS - 4))])
-    labels = [str(people["group_names"][index]).split("_")[0].lower() for index in group]
-    (root / "ancestry.tsv").write_text("research_id\tancestry_pred\tpca_features\n" + "".join(
-        f"{person}\t{label}\t{json.dumps(row)}\n" for person, label, row in zip(ids, labels, components.round(5).tolist())))
-    pairs = rng.permutation(size)[: 2 * min(RELATED_PAIRS, size // 4)].reshape(-1, 2)
-    (root / "relatedness.tsv").write_text("i.s\tj.s\tkin\n" + "".join(f"{ids[first]}\t{ids[second]}\t0.25\n" for first, second in pairs))
-    (root / "study.json").write_text(json.dumps({"chromosome": chromosome, "people": size, "records": int(records["cls"].size), "svs": int((records["cls"] == 3).sum()),
-                                                 "direct_calls": found, "stands_for": arguments.stands_for, "seed": arguments.seed}, indent=1))
-    print(json.dumps(diseases, indent=1), f"{found} direct calls", sep="\n", flush=True)
-
-
-def config_of(study: Path, arguments: argparse.Namespace) -> WorkspaceConfig:
-    """The run config: launcher/workspace/run_config.template.json's choices, but for the inputs, the diseases and what the arguments say."""
-    facts, diseases = (json.loads((study / name).read_text()) for name in ("study.json", "diseases.json"))
-    return WorkspaceConfig.from_mapping({
-        "run_directory": str(study / arguments.name), "marker_directory": None, "chromosomes": [facts["chromosome"]],
-        "imputed_halves": [
-            {"label": label, "batches": [f"{index:03d}" for index in batches], "batch_path": str(study / "{chromosome}.{batch}.vcf")}
-            for label, batches in (("A", range(1, BATCHES // 2 + 1)), ("B", range(BATCHES // 2 + 1, BATCHES + 1)))
-        ],
-        "truth_calls": None, "strata_directory": None, "bubble_split": None, "genetic_map": None, "tandem_repeats": str(study / "repeats.bed.gz"),
-        "gene_annotation": str(study / "genes.gtf.gz"), "crosswalk": str(study / "crosswalk.tsv"), "crosswalk_columns": ["research_id", "sequencing_id"],
-        "ancestry": str(study / "ancestry.tsv"), "relatedness": str(study / "relatedness.tsv"), "relatedness_columns": ["i.s", "j.s", "kin"],
-        "diseases": [row["name"] for row in diseases], "traits": [], "genome_build": "GRCh38", "disease_likelihood": arguments.likelihood, "annotated_prior": True,
-        "calibration_fraction": 0.1, "cross_fit": not arguments.single_split, "fold_count": 5, "seed": 1, "codec": "zstd", "export": [],
-        "fit_memory_gb": {"host": arguments.memory_gb, "card": arguments.card_gb},
-        "direct_sv": {"gatksv_calls": str(study / "{chromosome}.calls.vcf")},
-    })
-
-
-class Database:
-    """Answers the pipeline's disease query with the rows ``study`` wrote for its diagnosis code."""
-
-    def __init__(self, path: Path) -> None:
-        with open(path, "rb") as handle:
-            self.rows = pickle.load(handle)
-
-    def query(self, sql: str, job_config) -> SimpleNamespace:
-        (code,) = next(parameter.values for parameter in job_config.query_parameters if parameter.name == "case_snomed_codes")
-        return SimpleNamespace(result=lambda: [SimpleNamespace(items=row.items) for row in self.rows[code]])
-
-
-def ridge_score(kernel: np.ndarray, outcome: np.ndarray, covariates: np.ndarray, training: np.ndarray, held_out: np.ndarray) -> np.ndarray:
-    """The held-out people's genetic score by ridge regression on the outcome, its genetic share the likeliest of RIDGE_SHARES (REML)."""
-    design, own, best = covariates[training], outcome[training], (-np.inf, np.zeros(held_out.size))
-    design = design[:, np.flatnonzero(np.abs(np.diag(np.linalg.qr(design, mode="r"))) > 1e-8 * np.sqrt(training.size))]
-    for share in RIDGE_SHARES:
-        factor = cho_factor(share * kernel[np.ix_(training, training)] + (1 - share) * np.eye(training.size), lower=True, overwrite_a=True)
-        solved = cho_solve(factor, design)
-        left = cho_solve(factor, own) - solved @ np.linalg.solve(design.T @ solved, solved.T @ own)
-        likelihood = -0.5 * ((training.size - design.shape[1]) * np.log(own @ left) + 2 * np.log(np.diag(factor[0])).sum() + np.linalg.slogdet(design.T @ solved)[1])
-        best = max(best, (likelihood, share * kernel[np.ix_(held_out, training)] @ left), key=lambda entry: entry[0])
-    return best[1]
-
-
-def write_baselines(run: Run, study: Path) -> None:
-    """The scores the report compares with: ridge on the same people, and the true genetic risk, the best score there can be."""
-    cohort: Cohort = read_cohort(run)
-    with DosageStore.open(final_store(run)) as store:
-        codes = store.read_codes(0, store.n_variants, cohort.store_columns).astype(np.float32)
-    codes -= codes.mean(axis=1, keepdims=True)
-    spread = codes.std(axis=1, keepdims=True)
-    codes = codes[spread[:, 0] > 0] / spread[spread[:, 0] > 0]
-    kernel = (codes.T @ codes).astype(np.float64) / codes.shape[0]
-    del codes
-    truth = np.load(study / "truth.npz")
-    position = {person: index for index, person in enumerate(truth["research_ids"].tolist())}
-    rows = np.array([position[person] for person in cohort.research_ids])
-    ridge, best = {}, {}
-    for trait, name in enumerate(cohort.trait_names):
-        ridge[name], best[name] = np.full(rows.size, np.nan), np.full(rows.size, np.nan)
-        for model in cohort.trait_models(trait).tolist():
-            held_out = np.flatnonzero(cohort.held_out[:, model])
-            if held_out.size:
-                covariates = cohort.covariates[:, np.flatnonzero(cohort.covariate_columns[trait])]
-                ridge[name][held_out] = ridge_score(kernel, cohort.targets[:, trait], covariates, np.flatnonzero(cohort.training[:, model]), held_out)
-                best[name][held_out] = truth[name][rows[held_out]]
-    run.config.baselines().mkdir(exist_ok=True)
-    for name, scores in (("ridge", ridge), ("true_risk", best)):
-        write_baseline_scores(run.config.baselines() / f"{name}.npz", cohort, scores)
-
-
-def rehearse(arguments: argparse.Namespace) -> None:
-    """The pipeline's steps one after another, and ``steps.tsv``."""
-    study = arguments.study.resolve()
-    os.environ.update(GOOGLE_PROJECT="rehearsal", WORKSPACE_CDR="rehearsal.rehearsal")
-    define(json.loads((study / "diseases.json").read_text()))
-    config = config_of(study, arguments)
-    database = Database(study / "health_records.pickle")
-    bindings = dataclasses.replace(workspace_bindings(), bigquery_client=lambda: database)
-    budget = detect_compute_budget()
-    print(budget.describe(), flush=True)
-    peak, ended = [0.0], threading.Event()
-
-    def watch() -> None:
-        while not ended.wait(2.0):
-            peak[0] = max(peak[0], resident_gb(family(os.getpid())))
-
-    threading.Thread(target=watch, daemon=True).start()
-    lines = []
-    for step in (*STEP_NAMES[: STEP_NAMES.index("fit")], "baselines", *STEP_NAMES[STEP_NAMES.index("fit"):]):
-        if (config.run_directory / step / COMPLETE_FILE).is_file():
-            continue
-        started, peak[0], outcome = time.perf_counter(), 0.0, "done"
-        try:
-            if step == "baselines":
-                write_baselines(Run(config, bindings, budget, {}), study)
+def write_direct_calls(path: Path, chromosome: Chromosome, name: str, ids: np.ndarray, rng: np.random.Generator) -> dict[str, int]:
+    """The short-read SV call set: the SVs that are found, with shifted ends and wrong and missing genotypes, some duplications as copy
+    numbers, and records that its filters or its form keep out."""
+    called = np.flatnonzero(rng.random(ids.size) >= NOT_CALLED_PEOPLE)
+    counts = dict.fromkeys(("calls", "copy_numbers", "filtered", "breakends"), 0)
+    entries: list[tuple[int, bytes]] = []
+    structural = np.flatnonzero(chromosome.kind >= SVS)
+    structural = structural[[rng.random() < FOUND[CLASSES[kind]] for kind in chromosome.kind[structural]]]
+    cells, copies = np.array([b"0/0", b"0/1", b"1/1", b"./."]), np.array([b"./.:2:30", b"./.:3:30", b"./.:4:25", b"./.:.:."])
+    for start in range(0, structural.size, WRITTEN_AT_ONCE):
+        rows = structural[start : start + WRITTEN_AT_ONCE]
+        for row, true in zip(rows.tolist(), true_genotypes(chromosome, rows, ids.size)[:, called]):
+            kind = CALLED[CLASSES[chromosome.kind[row]]]
+            length = max(50, round(float(chromosome.records["sv_length"][row]) * float(rng.normal(1.0, 0.03))))
+            position = max(1, int(chromosome.records["position"][row]) + round(float(rng.normal(0.0, 10.0))))
+            seen = rng.binomial(true, 1 - DROPPED_ALLELE) + rng.binomial(2 - true, FALSE_ALLELE)
+            shown = np.where(rng.random(true.size) < NO_CALL, 3, seen)
+            draw, end = rng.random(), position + 1 if kind == "INS" else position + length
+            site = [name, str(position), f"call_{name}_{row}", "N", f"<{kind}>", ".", "PASS", f"SVTYPE={kind};SVLEN={length};END={end}", "GT"]
+            if kind == "DUP" and draw < COPY_NUMBER_SITES:
+                site[4], site[6:] = "<CN=0>,<CN=2>,<CN=3>,<CN=4>", ["MULTIALLELIC", f"SVTYPE=CNV;SVLEN={length};END={end}", "GT:CN:CNQ"]
+                counts["copy_numbers"] += 1
+            elif draw > 0.98:
+                site[4], site[6], site[7] = f"N[{name}:{end}[", "UNRESOLVED", "SVTYPE=BND"
+                counts["breakends"] += 1
+            elif draw > 0.95:
+                site[6] = "HIGH_NCR"
+                counts["filtered"] += 1
             else:
-                run_pipeline(config, bindings, budget, through=step)
-        except Exception as error:  # what stopped the step is the result
-            traceback.print_exc()
-            outcome = f"{type(error).__name__}: {' '.join(str(error).split())}"
-        lines.append((step, round(time.perf_counter() - started, 1), round(peak[0], 2), outcome))
-        print("STEP", *lines[-1], sep="\t", flush=True)
-        if outcome != "done" and step != "baselines":
-            break
+                counts["calls"] += 1
+            entries.append((position, "\t".join(site).encode() + b"\t" + b"\t".join((copies if len(site[8]) > 2 else cells)[shown].tolist())))
+    header = ["##fileformat=VCFv4.2", f"##contig=<ID={name},length=250000000>", *(f'##FILTER=<ID={kind},Description="{kind}">' for kind in ("MULTIALLELIC", "UNRESOLVED", "HIGH_NCR"))]
+    header += [f'##INFO=<ID={field},Number=1,Type={kind},Description="{field}">' for field, kind in (("SVTYPE", "String"), ("SVLEN", "Integer"), ("END", "Integer"))]
+    header += [f'##FORMAT=<ID={field},Number=1,Type={kind},Description="{field}">' for field, kind in (("GT", "String"), ("CN", "Integer"), ("CNQ", "Integer"))]
+    header.append("\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", *ids[called].astype(str)]))
+    path.parent.mkdir(exist_ok=True)
+    with gzip.open(path, "wb", compresslevel=1) as handle:
+        handle.write("\n".join(header).encode() + b"\n" + b"\n".join(line for _position, line in sorted(entries)) + b"\n")
+    return counts
+
+
+def write_study(given: argparse.Namespace) -> None:
+    from benchmarks import simulate
+
+    begun, root, people = time.time(), given.study.resolve(), given.people
+    say = lambda *words: print(f"[{time.time() - begun:6.0f} s]", *words, flush=True)
+    root.mkdir(parents=True)
+    rng = np.random.default_rng([given.seed, 0])
+    parts = [given.parts / f"{name}.npz" for name in given.chromosomes]
+    founders = np.load(parts[0])["founders"]
+    weights = np.array([founders[SUPERPOPS.index(place)] for place, _mean, _generations in GROUPS.values()])
+    table, proportions, generations = draw_people(people, weights / weights.sum(), 0.0, rng)
+    ids, names = 1_000_000 + np.arange(people), [f"S{index:07d}" for index in range(people)]
+
+    # A child has one of its parent's genomes, a second ID both: each pair is two people whom nobody else here is paired with.
+    pairs = rng.permutation(people)[: 2 * round(RELATED_SHARE * people)].reshape(-1, 2)
+    kinship = np.where(np.arange(len(pairs)) < SAME_GENOME, 0.5, 0.25)
+    for (first, second), kin in zip(pairs, kinship):
+        for column in (table["group"], proportions, generations):
+            column[second] = column[first]
+        if kin == 0.5:
+            table["sex"][second], table["age"][second] = table["sex"][first], table["age"][first]
+
+    asked = disease_entries(given.diseases, rng)
+    definitions = {definition.canonical_name: definition for definition in map(phenotypes.disease_of, asked)}
+    traits = disease_table(list(definitions), min(1.0, STANDS_FOR / people * sum(MEGABASES[name] for name in given.chromosomes) / GENOME), rng)
+    rows, genetic, causal, counts = chosen_records(parts, given.records, given.seed), np.zeros((people, len(traits))), [0] * len(traits), {}
+    cut = np.concatenate([[0], np.cumsum([round(share * people) for share in HALVES.values()])])
+    batches = [
+        (half, f"{index + 1:03d}", members) for half, first, last in zip(HALVES, cut[:-1], cut[1:])
+        for index, members in enumerate(np.array_split(np.arange(first, last), given.batches))
+    ]
+    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
+        for name, part, own in zip(given.chromosomes, parts, rows):
+            chromosome = Chromosome(part, int(name.removeprefix("chr")), own, proportions, generations, given.seed)
+            for (first, second), kin in zip(pairs, kinship):
+                for column in chromosome.paths:
+                    column[2 * second : 2 * second + (2 if kin == 0.5 else 1)] = column[2 * first : 2 * first + (2 if kin == 0.5 else 1)]
+            kept = write_batches(root, chromosome, name, names, batches, rng, pool)
+            say(f"{name}: {kept.size:,} records imputed")
+            counts[name] = {"records": int(kept.size), "svs": int((chromosome.kind[kept] >= SVS).sum()), **write_direct_calls(root / "direct" / f"{name}.vcf.gz", chromosome, name, ids, rng)}
+            for block in chromosome.blocks():
+                here, frequency = np.arange(block.start, block.stop), chromosome.frequency[block]
+                spread = np.maximum(2 * frequency * (1 - frequency), 1 / people)
+                entries, owners, effects = [], [], []
+                for index, trait in enumerate(traits):
+                    chosen = np.flatnonzero(rng.random(here.size) < float(trait["causal"]))
+                    size = spread[chosen] ** ALPHA * np.where(chromosome.kind[here[chosen]] >= SVS, float(trait["sv_variance"]), 1.0)
+                    entries.append(chosen)
+                    owners.append(np.full(chosen.size, index))
+                    effects.append(rng.normal(size=chosen.size) * np.sqrt(size))
+                    causal[index] += int(chosen.size)
+                true_genotypes(chromosome, here, 0, np.concatenate(owners), np.concatenate(entries), np.concatenate(effects), genetic)
+            say(f"{name}: {counts[name]}")
+            del chromosome
+
+    female, age = table["sex"].astype(np.int64), table["age"]
+    values, cases, levels = {}, {}, {}
+    for index, trait in enumerate(traits):
+        name, heritability = str(trait["name"]), float(trait["heritability"])
+        spread = genetic[:, index].std()
+        values[name] = np.sqrt(heritability) * (genetic[:, index] - genetic[:, index].mean()) / (spread if spread else 1.0)
+        liability = simulate.liability(values[name], (age - 49.0) / np.sqrt(62.0**2 / 12), female, heritability, rng)
+        trait["causal_records"] = causal[index]
+        if trait["cases"] is None:
+            levels[name] = (liability - liability.mean()) / liability.std()
+            continue
+        sex = definitions[name].required_sex
+        able = np.ones(people, dtype=bool) if sex is None else female == (sex == "female")
+        cases[name] = able & (liability > np.quantile(liability[able], 1 - float(trait["cases"])))
+        trait["n_cases"] = int(cases[name].sum())
+    # A disease that readings can prove is the usual reading itself, or the healthy would meet its criterion too. Those near the threshold still may.
+    measured = {str(trait["name"]): trait for trait in traits if trait["cases"] is None}
+    for trait in (trait for trait in traits if trait["cases"] is not None):
+        name = str(trait["name"])
+        for criterion in definitions[name].lab_criteria:
+            if criterion.measurement in levels:
+                usual, above = made_up_records.usual_value(criterion.measurement, levels[criterion.measurement], female, age), criterion.qualifies_at_or_above
+                cases[name] = usual >= criterion.threshold if above else usual < criterion.threshold
+                values[name] = values[criterion.measurement] * (1 if above else -1)
+                trait |= {key: value for key, value in measured[criterion.measurement].items() if key != "name"}
+                trait |= {"cases": float(cases[name].mean()), "n_cases": int(cases[name].sum()), "read_from": criterion.measurement}
+    np.savez(root / "truth.npz", research_ids=ids.astype(str), **values)
+    np.savez(root / "cases.npz", research_ids=ids.astype(str), **cases)
+    (root / "traits.json").write_text(json.dumps(traits, indent=1))
+    made_up_records.write_records(root / "omop.duckdb", ids, female, age, [(definitions[name], case) for name, case in cases.items()], levels, rng)
+    say("health records")
+
+    (root / "crosswalk.tsv").write_text("research_id\tsequencing_id\n" + "".join(f"{person}\t{name}\n" for person, name in zip(ids, names)))
+    labels = [str(table["group_names"][index]).split("_")[0].lower() for index in table["group"]]
+    # The leading components of a genome are ancestry; the rest of those a study hands out are noise.
+    components = np.column_stack([proportions[:, :-1] + rng.normal(scale=0.01, size=(people, 4)), rng.normal(scale=0.05, size=(people, COMPONENTS - 4))])
+    labelled = np.sort(rng.permutation(people)[given.unlabelled :])
+    (root / "ancestry.tsv").write_text("research_id\tancestry_pred\tpca_features\n" + "".join(
+        f"{ids[row]}\t{labels[row]}\t{json.dumps(components[row].round(5).tolist())}\n" for row in labelled))
+    (root / "relatedness.tsv").write_text("i.s\tj.s\tkin\n" + "".join(f"{ids[first]}\t{ids[second]}\t{kin}\n" for (first, second), kin in zip(pairs, kinship)))
+    write_config(given, root, asked)
+    (root / "study.json").write_text(json.dumps({"people": people, "seed": given.seed, "pairs": len(pairs), "chromosomes": counts}, indent=1))
+    say(json.dumps(counts), f"{sum(path.stat().st_size for path in root.rglob('*') if path.is_file()) / 1e9:.1f} GB")
+
+
+def write_config(given: argparse.Namespace, root: Path, diseases: list[str | dict[str, object]]) -> None:
+    """The run config: the template with the paths in place of its placeholders, and the study's own choices."""
+    public = given.public.resolve()
+    maps = fetch(public, ["maps"])["maps"]
+    subprocess.run([sys.executable, "-m", "zipfile", "-e", str(maps), str(public / "maps")], check=True)
+    files = {}
+    for address in (REPEATS, GENES):
+        files[address] = path = public / address.rpartition("/")[2]
+        if not path.exists():
+            download(address, path.with_name(path.name + ".partial"))
+            path.with_name(path.name + ".partial").rename(path)
+    config = json.loads(re.sub(r"\$\{[A-Z_0-9]+\}", "0", TEMPLATE.read_text()))
+    config |= {
+        "run_directory": str(root / "run"), "marker_directory": None, "chromosomes": given.chromosomes,
+        "imputed_halves": [{"label": half, "batches": [f"{index + 1:03d}" for index in range(given.batches)], "batch_path": str(root / "imputed" / half / "{chromosome}" / "{batch}.bcf")} for half in HALVES],
+        "strata_directory": str(root / "strata"), "bubble_split": str(root / "bubbles" / "{chromosome}.bubble.split.vcf.gz"),
+        "genetic_map": str(next((public / "maps").rglob("no_chr_in_chrom_field")) / "plink.{chromosome}.GRCh38.map"),
+        "tandem_repeats": str(files[REPEATS]), "gene_annotation": str(files[GENES]),
+        "crosswalk": str(root / "crosswalk.tsv"), "crosswalk_columns": ["research_id", "sequencing_id"], "ancestry": str(root / "ancestry.tsv"),
+        "relatedness": str(root / "relatedness.tsv"), "diseases": diseases, "traits": given.traits, "panel": None, "seed": given.seed,
+        "fit_memory_gb": {"host": given.fit_memory_gb, "card": 1.0}, "direct_sv": {"gatksv_calls": str(root / "direct" / "{chromosome}.vcf.gz")},
+    }
+    (root / "run_config.json").write_text(json.dumps(config, indent=1))
+
+
+def disk_gb(folder: Path) -> float:
+    total = 0
+    for place, _folders, files in os.walk(folder):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(place, name)).st_blocks * 512
+            except FileNotFoundError:  # it went meanwhile
+                continue
+    return total / 1e9
+
+
+def watch(given: argparse.Namespace) -> int:
+    """Run ``given.command`` and write what each of its steps took. Its exit status is the command's."""
+    study = given.study.resolve()
+    environment, run = dict(os.environ), study / "run"
+    if given.database:
+        with socket.socket() as probe:
+            probe.bind(("localhost", 0))
+            port = probe.getsockname()[1]
+        account = Path(os.environ["TMPDIR"]) / "account.json"
+        made_up_records.credentials(account, port)
+        made_up_records.serve(study / "omop.duckdb", port)
+        environment |= {"BIGQUERY_EMULATOR_HOST": f"http://localhost:{port}", "GOOGLE_APPLICATION_CREDENTIALS": str(account)}
+    environment |= {"GOOGLE_PROJECT": "rehearsal", "WORKSPACE_CDR": made_up_records.DATASET}
+    table = study / "steps.tsv"
+    attempt = 1 + max((int(row["attempt"]) for row in csv.DictReader(table.open(), delimiter="\t")), default=0) if table.exists() else 1
+    peak, ended, last = [0.0], threading.Event(), "it wrote nothing"
+
+    def note(step: str, state: str, seconds: float | str) -> None:
+        new = not table.exists()
+        with table.open("a", newline="") as handle:
+            writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+            writer.writerows([STEPS] * new + [(attempt, step, state, seconds, round(peak[0], 2), round(disk_gb(run), 2))])
+        peak[0] = 0.0
+
+    started = time.time()
+    process = subprocess.Popen(given.command, env=environment, stderr=subprocess.PIPE, text=True, errors="replace")
+
+    def sample() -> None:
+        while not ended.wait(2.0):
+            peak[0] = max(peak[0], resident_gb(family(process.pid)))
+
+    threading.Thread(target=sample, daemon=True).start()
+    with (study / f"attempt{attempt}.log").open("w") as log:
+        for line in process.stderr:
+            log.write(line)
+            log.flush()
+            if not line.isspace():
+                last = line.strip()
+            if found := re.search(r"timing: step_(\w+) ([\d.]+) s state=(\w+)", line):
+                note(found[1], found[3], found[2])
+                print("STEP", *found.groups(), flush=True)
+    status = process.wait()
     ended.set()
-    with open(study / f"{arguments.name}.steps.tsv", "a", newline="") as handle:
-        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
-        writer.writerows([STEPS, *lines] if handle.tell() == 0 else lines)
+    note("all", f"exit {status}" + (f": {last}" if status else ""), round(time.time() - started, 1))
+    print(table.read_text(), flush=True)
+    return status
 
 
-def main(argv: list[str] | None = None) -> int:
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="action", required=True)
     study = commands.add_parser("study")
-    for name in ("cohort", "repeats", "refseq", "out"):
-        study.add_argument(f"--{name}", type=Path, required=True)
-    study.add_argument("--diseases", type=int, default=10)
-    study.add_argument("--stands-for", type=int, default=100_000, help="people of the run this one stands for, which sets the heritability")
+    for name in ("parts", "public", "study"):
+        study.add_argument(name, type=Path)
+    study.add_argument("--people", type=int, default=10_000)
+    study.add_argument("--records", type=int, default=100_000)
+    study.add_argument("--chromosomes", nargs="+", choices=MEGABASES, default=["chr21", "chr22"])
+    study.add_argument("--diseases", type=int, default=100)
+    study.add_argument("--traits", nargs="*", choices=MEASURED, default=list(MEASURED), help="the measured traits that the config asks for; the records have all")
+    study.add_argument("--batches", type=int, default=BATCHES, help="files of each half and chromosome")
+    study.add_argument("--unlabelled", type=int, default=0, help="people without a predicted ancestry")
+    study.add_argument("--fit-memory-gb", type=float, default=64.0)
     study.add_argument("--seed", type=int, default=1)
-    run = commands.add_parser("run")
-    run.add_argument("--study", type=Path, required=True)
-    run.add_argument("--name", default="run")
-    run.add_argument("--memory-gb", type=float, required=True, help="what the fit plans with")
-    run.add_argument("--card-gb", type=float, default=1.0)
-    run.add_argument("--likelihood", choices=("gaussian_working", "bernoulli"), default="gaussian_working")
-    run.add_argument("--single-split", action="store_true", help="one model per disease and arm, trained without one fold, instead of six")
-    arguments = parser.parse_args(argv)
-    {"study": write_study, "run": rehearse}[arguments.command](arguments)
-    return 0
+    watched = commands.add_parser("watch")
+    watched.add_argument("study", type=Path)
+    watched.add_argument("--database", action="store_true", help="start the made-up BigQuery, which the phenotypes step asks")
+    words = sys.argv[1:]
+    own = words.index("--") if "--" in words else len(words)
+    given = parser.parse_args(words[:own])
+    if given.action == "study":
+        write_study(given)
+        return 0
+    given.command = words[own + 1 :]
+    if not given.command:
+        parser.error("watch needs a command after --")
+    return watch(given)
 
 
 if __name__ == "__main__":
-    raise SystemExit(cli.run(main, sys.argv[1:], ("sv_pgs", "all_of_us")))  # with the log the pipeline's own command writes
+    raise SystemExit(main())
