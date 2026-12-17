@@ -12,7 +12,7 @@ for the node and two for the normal by its inverse CDF."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -139,12 +139,6 @@ class ProductMixtureDraws:
         """A component's (log u_j per member, log density per class and node)."""
         scales, density = np.asarray(self.log_scale, dtype=np.float64), np.asarray(self.log_density, dtype=np.float64)
         return (scales, density) if self.prior is None else (scales[self.prior[component]], density[self.prior[component]])
-
-    def over_priors(self, value: Callable[[F64Array, F64Array], F64Array]) -> F64Array:
-        """``value`` of a prior's (log u_j per member, log density per class and node), averaged over the components' priors."""
-        if self.prior is None:
-            return value(*self.prior_of(0))
-        return sum(float(np.sum(self.weights[self.prior == number])) * value(self.log_scale[number], self.log_density[number]) for number in np.unique(self.prior))
 
     def components_of_draws(self) -> I64Array:
         """c_k ~ Categorical(w) for each draw k, by inverse CDF of its counter's uniform."""

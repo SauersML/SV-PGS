@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from benchmarks import drivers, panel_people, variant_effects
+from benchmarks import drivers, panel_people, sv_grid, variant_effects
 from benchmarks.prior_study.cohort import SUPERPOPS
 
 
@@ -82,3 +82,30 @@ def test_a_bias_is_the_ratio_of_the_means_and_traits_of_one_study_count_together
     assert variant_effects.bias(twice)[1:3] == pytest.approx(alone[1:3])  # the same trait twice says nothing new
     (row,) = variant_effects.by_links(parts(0.7, 0.01))
     assert (row["r2_from"], row["r2_to"], row["traits"], row["studies"]) == (0.2, 0.5, 400, 200)
+
+
+def test_a_grid_studys_traits_differ_only_in_what_its_svs_do(panel, tmp_path, monkeypatch):
+    for name, value in (("TRAINING", 600), ("HELD_OUT", 300), ("RECORDS", 400), ("PLACES", 10), ("ACTING", 20), ("NEAREST", 5)):
+        monkeypatch.setattr(sv_grid, name, value)
+    monkeypatch.setattr(drivers, "TEST", 300)
+    svs = sv_grid.places(tmp_path)
+    assert svs.shape[0] == 200 and np.all(svs["row"] % 20 == 19) and set(svs["carried"]) == {"over .8"} and set(svs["frequency_bin"]) == {"over 5%"}
+    number = sv_grid.CELLS.index(("over 5%", "over .8")) * sv_grid.SETS + 1
+    studies, structural = sv_grid.simulate(panel, svs, number)
+    assert structural.sum() == 10 and len(studies) == len(sv_grid.traits())
+    noise, before = studies[0].traits - studies[0].genetic, None
+    for study, (share, times, count) in zip(studies, sv_grid.traits()):
+        acting = np.flatnonzero(study.effects[0] * structural)
+        assert acting.size == count and np.array_equal(study.effects[0] != 0, (studies[0].effects[0] != 0) | (study.effects[0] * structural != 0))
+        assert np.var((study.effects[0] * structural) @ study.genotypes) == pytest.approx(sv_grid.SMALL * share / (1 - share))
+        np.testing.assert_allclose(study.traits - study.genetic, noise, atol=1e-12)
+        assert np.sum(study.causal * study.variance * study.spread) == pytest.approx(sv_grid.SMALL / (1 - share), rel=0.01)
+        assert before is None or set(before) <= set(acting) or acting.size < before.size
+        before = acting
+    listed, acting, links = sv_grid.truth(number, tmp_path, svs)
+    of_svs = acting[acting["kind"] == "SV"]
+    assert listed.shape[0] == len(studies) and of_svs["best_r2"].min() > 0.8 and of_svs["neighbours_r2"].min() > 0.7
+    np.testing.assert_allclose(of_svs.groupby("trait").size(), listed.set_index("trait")["acting_svs"].iloc[1:])
+    assert links["sv"].nunique() == 10 and links["training"].abs().max() > 0.9
+    best = sv_grid.best_scores(studies[:2], structural, 2)
+    assert all(-1 <= row["slope"] <= 5 and 0 <= row["r2"] <= 1 for rows in best.values() for row in rows)
