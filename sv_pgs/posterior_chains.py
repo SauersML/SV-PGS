@@ -60,7 +60,8 @@ def _factor(log_density: Callable[[float], float], random: np.random.Generator) 
         high += 1.0
     while True:
         drawn = random.uniform(low, high)
-        if log_density(drawn) > level:
+        # 0 itself always counts, so this ends where only rounding tells the density there from the level.
+        if log_density(drawn) >= level:
             return drawn
         low, high = (drawn, high) if drawn < 0.0 else (low, drawn)
 
@@ -73,8 +74,9 @@ def rescaled(moving: PieceChains, target: F64Array, noise: F64Array, beside: F64
 
     def density(chain: int) -> Callable[[float], float]:
         def at(log_factor: float) -> float:
-            factor = np.exp(log_factor)
-            return factor * (products[chain] - 0.5 * factor * scores[chain]) / noise[chain] + prior(moving.sizes[chain] + 2.0 * log_factor - np.log(beside[chain]))
+            # The likelihood less that of the size as it is: with little noise both are so high that their difference would be lost in their last digits.
+            grown = np.expm1(log_factor)
+            return grown * (products[chain] - (1.0 + 0.5 * grown) * scores[chain]) / noise[chain] + prior(moving.sizes[chain] + 2.0 * log_factor - np.log(beside[chain]))
 
         return at
 
