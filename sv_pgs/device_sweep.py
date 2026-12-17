@@ -596,7 +596,7 @@ class SweepLayout:
 @dataclass
 class _DeviceState:
     """One device's arrays of M models' sweeps, its members in ``_DeviceLayout``'s order: the moments (members x M, those of
-    ``MOMENTS``) and ELBO pieces a sweep writes, each member's prior scale, square and regressions on the covariates, the models'
+    ``MOMENTS``) and ELBO pieces a sweep writes, each member's prior scale, square and coupling F (x_j'M^2 C F)' to the covariates, the models'
     masks (M x n) and covariate factors, class densities, lattice and noise; a launch's block of ``threads`` samples and its ``blocks``; and what
     one launch leaves the next: the panel's steps, the covariates' steps, the blocks' partial sums, how many ``arrived`` by the ``counter``,
     and the piece's node terms."""
@@ -609,7 +609,7 @@ class _DeviceState:
     pieces: Any
     log_scale: Any
     squares: Any
-    regressions: Any
+    couplings: Any
     masks: Any
     factors: Any
     log_density: Any
@@ -703,11 +703,14 @@ class PanelSweeps:
                 shape = (members.shape[0], models)
                 threads = kernels.threads(samples)
                 blocks = -(-samples // threads)
+                factors = xp.stack([moved(xp, factor, device.device_id) for factor in covariate_factors])
+                couplings = xp.empty((*shape, covariates))
+                for model, own in enumerate(regressions):  # a product a model: its rounding is the same whichever models share the sweeps
+                    couplings[:, model] = put(own[layout.group[members]] * layout.sign[members, None]) @ factors[model].T
                 self._states.append(_DeviceState(
                     mean=put(mean[members]), variance=xp.empty(shape), shift=xp.empty(shape), third=xp.empty(shape), fourth=xp.empty(shape),
                     pieces=xp.empty((*shape, PIECE_COLUMNS)), log_scale=put(log_scale[members]), squares=put(squares[members]), masks=put(masks),
-                    regressions=put(np.stack([own[layout.group[members]] * layout.sign[members, None] for own in regressions], axis=1)),
-                    factors=xp.stack([moved(xp, factor, device.device_id) for factor in covariate_factors]),
+                    couplings=couplings, factors=factors,
                     log_density=put(log_density), grid=put(grid), noise=xp.empty(models), threads=threads, blocks=blocks, steps=xp.zeros((models, PANEL)),
                     covariate_steps=xp.zeros((models, covariates)), partials=xp.zeros((models, blocks, PANEL)), partial_totals=xp.zeros((models, blocks)),
                     counter=xp.zeros(1, dtype=xp.uint32), conditional=xp.empty((layout.widest_piece, models, nodes)),
@@ -876,7 +879,7 @@ class PanelSweeps:
             for row, grams in zip(missing, built, strict=True):
                 found[row] = grams
                 self._grams[row].keep(pool, (self._names[row], members), grams)
-        return xp.ascontiguousarray(xp.stack(found, axis=1)), xp.ascontiguousarray(xp.matmul(state.factors, _by_panel(xp, state.regressions[positions])))
+        return xp.ascontiguousarray(xp.stack(found, axis=1)), xp.ascontiguousarray(_by_panel(xp, state.couplings[positions]))
 
     def residuals(self, models: slice = slice(None)) -> np.ndarray:
         """Each of ``models``' residual after the last sweep, (M, n) on the host."""

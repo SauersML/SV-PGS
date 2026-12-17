@@ -9,8 +9,7 @@ ten draws, the change of the last digit and the count of converged fits apart we
 
 **Compared.** The twelve settings of [correctness](../correctness/README.md), each with ten draws: 1,000 people in training and 500 to score, 600 records in
 blocks of 10. No LD and strong LD, every record causal or one in twenty, quantitative traits of heritability .05 and .2, yes/no traits with 30% and 5%
-cases. The public fit runs once on each draw as it is, and once after every change. All fits take the route over the samples, except in `the band's route`: which route a
-fit takes by itself goes by the clock today, so two runs of the same call can differ by more than anything on this page.
+cases. The public fit runs once on each draw as it is, and once after every change. A change `the band's route` was planned too and went before any fit that counts: a fit has one way now, over the genotypes.
 
 | `kind` | The rule, for the largest change of any of the 500 scores |
 |---|---|
@@ -26,7 +25,7 @@ fit takes by itself goes by the clock today, so two runs of the same call can di
 1. All of `rounding` holds: the same run again, saved and loaded, one thread, another last digit in the
    trait of half the people, people in another order, the other allele counted, other units of the trait
    (cases and controls exchanged for a yes/no trait), covariates in other units and given twice, records that don't vary.
-2. `records in another order`, `another seed` and `the band's route` hold where a trait has one optimum. With one record in twenty causal and strong LD
+2. `records in another order` and `another seed` hold where a trait has one optimum. With one record in twenty causal and strong LD
    there can be several, and then the certificate holds for each of them and the scores still differ. That would be a limit of the certificate, and it
    counts as broken here.
 3. `beside a trait of noise` and `twice in a group` break the rule. Traits fitted together share a start and a lattice, and earlier fits have shown
