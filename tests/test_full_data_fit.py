@@ -414,8 +414,15 @@ def test_the_expected_rise_is_the_dense_one_and_has_the_evidence_s_slope(tmp_pat
     assert falls > 0
 
 
-def test_a_solve_ends_only_where_a_look_beyond_finds_nothing_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("fetched", (False, True))
+def test_a_solve_ends_only_where_a_look_beyond_finds_nothing_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fetched: bool) -> None:
+    """Also where another trait's end has ``fetched`` what the sweeps they share left."""
+    from sv_pgs.full_data_fit import _FullDataMeanField
     from sv_pgs.piece_sweeps import PieceSweeps
+
+    onward = _FullDataMeanField._onward
+    if fetched:
+        monkeypatch.setattr(_FullDataMeanField, "_onward", lambda self, *asked: (self._fetch_moments(), onward(self, *asked))[1])
 
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     looked, found = PieceSweeps.onward, []

@@ -186,6 +186,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('code_products.py', '_CUDA_R_8I'): ('spec', frozenset({3}), 'cudaDataType and cublasComputeType_t values (library_types.h, cublas_api.h)'),
     ('code_products.py', '_CUDA_R_32I'): ('spec', frozenset({10}), 'cudaDataType and cublasComputeType_t values (library_types.h, cublas_api.h)'),
     ('code_products.py', '_CUBLAS_COMPUTE_32I'): ('spec', frozenset({72}), 'cudaDataType and cublasComputeType_t values (library_types.h, cublas_api.h)'),
+    ('wide_sweeps.py', '_WHOLE'): ('definitional', frozenset({-21}), 'the kernels\' own cut, WHOLE in cuda/genotypes.cu: two pieces of eleven digits'),
     ('wide_sweeps.py', '_BESIDE'): ('derived', frozenset({4}), 'blocks between two moves of the residuals: with 20,000 people, 20,000 records and eight yes/no traits four needed 11.5 passes to within .001 where one needed 10.6, and the people\'s arrays cross the card\'s memory a quarter as often (benchmarks/results/wide_blocks)'),
     ('wide_sweeps.py', 'codes_bytes'): ('definitional', frozenset({3, 6}), 'the arrays with one entry a record: four of int32 and two of float32, and three of eight bytes'),
     ('compute_budget.py', 'LIBRARIES_BYTES'): ('derived', frozenset({215_000_000}), 'a third of the 645 MB outside the pool with which three fits side by side ran out of their count on an H100; it decides how many traits go side by side and nothing else'),
