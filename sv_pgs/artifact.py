@@ -34,6 +34,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, map_archive, read_arrays, write_archive
 from sv_pgs.dosage_store import DosageStore, read_manifest
 from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.effects_by_type import REPORT, effect_report
 from sv_pgs.feature_identity import layout_digest, portable
 from sv_pgs.fast_scoring import (
     BatchReducer,
@@ -517,6 +518,29 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
         genetic=GeneticScores(genetic.means[given], genetic.variances[given]), linear_predictor=linear_predictor[given],
         predictive_mean=predictive_mean[given], predictive_variance=predictive_variance[given],
     )
+
+
+def write_effects(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
+    """``sv-pgs effects``: what the model says about each type of variant (``effects_by_type``), as a table, over the people of an NPZ file
+    holding ``sample_indices`` [n], their store columns, and, for effects of yes/no traits on the liability scale, the ``prevalence`` [models] of
+    each trait in the population, NaN for the others. An existing output is never overwritten."""
+    output = Path(output_path)
+    if output.exists():
+        raise FileExistsError(f"{output} exists; a report is never overwritten.")
+    model = load_model(model_path)
+    model.warn_endings()
+    given = read_arrays(people_path, ("sample_indices",), ("prevalence",))
+    people, prevalence = np.unique(np.asarray(given["sample_indices"], dtype=np.int64)), given.get("prevalence")
+    if prevalence is not None and np.shape(prevalence) != (len(model.model_names),):
+        raise InputError(f"{people_path} needs one prevalence for each of the {len(model.model_names)} models.")
+    with DosageStore.open(store_path) as store:
+        _checked_store([model], store)
+        if people.size < 2 or people[0] < 0 or people[-1] >= store.n_samples:
+            raise InputError(f"{people_path}: sample_indices must be two or more columns of the store's {store.n_samples}.")
+        lines = effect_report(model.model_names, model.scoring, model.noise_variance, np.asarray(model.certificate["prior_settled"], dtype=bool), found_nothing(model.certificate), store, people, prevalence, budget.host_bytes // 2, budget.cpu_threads)
+    with _staging(output) as staging:
+        (staging / output.name).write_text("".join("\t".join(f"{cell:.6g}" if isinstance(cell, float) else str(cell) for cell in line) + "\n" for line in [REPORT, *lines]), encoding="utf-8")
+        os.rename(staging / output.name, output)
 
 
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:

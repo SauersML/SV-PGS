@@ -32,7 +32,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.fit_memory import FitSize, peak_bytes
-from sv_pgs.full_data_fit import FitCertificate
+from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.phase_timer import GB
 from sv_pgs.progress import log
@@ -115,6 +115,9 @@ class FitRequest:
     mode_seeds: tuple[tuple[Seed, ...], ...] | None = None
     # The random orders tried after them, 0 to DRAW_COUNT. None: the search of the whole budget, without ``mode_seeds``.
     mode_orders: int | None = None
+    # The models to fit now; the others are left to a later fit of the same request, which keeps these. None: every model. It
+    # changes no model, so no identity names it.
+    first_models: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         """Check every field before any is converted: a float array of store columns is refused, not truncated, and a mask of
@@ -190,12 +193,17 @@ class FitRequest:
         if self.mode_orders is not None and (
             isinstance(self.mode_orders, bool) or not isinstance(self.mode_orders, (int, np.integer)) or not 0 <= self.mode_orders <= DRAW_COUNT
         ):
-            raise InputError(f"mode_orders is a count of random orders in [0, {DRAW_COUNT}], or None for the whole-budget search.")
+            raise InputError(f"mode_orders is a count of random orders in [0, {DRAW_COUNT}], or None for a fit's own number of them.")
         if self.mode_seeds is not None:
             mode_seeds = tuple(tuple(entry) for entry in self.mode_seeds)
             if self.mode_orders is None or len(mode_seeds) != model_count or any(not isinstance(seed, Seed) for entry in mode_seeds for seed in entry):
                 raise InputError("mode_seeds needs mode_orders and a sequence of warm_seeds.Seed per model.")
             set_field(self, "mode_seeds", mode_seeds)
+        if self.first_models is not None:
+            first_models = tuple(str(name) for name in self.first_models)
+            if not first_models or not set(first_models) <= set(self.model_names):
+                raise InputError("first_models names some of model_names, or is None for all of them.")
+            set_field(self, "first_models", first_models)
         set_field(self, "store_columns", columns)
         set_field(self, "covariates", covariate_matrix)
         set_field(self, "targets", target_matrix)
@@ -237,10 +245,9 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
 def _memory(request: FitRequest) -> tuple[FitSize | None, int]:
     """What decides the memory of ``request``'s fits, and the orders of each one's mode search."""
     groups = model_groups(request.covariate_columns, request.targets, request.training, request.trait_types)
-    adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
-    size = request_size(request.store, request.store_columns, adjusted, request.training, groups, reliability, request.budget)
-    return size, DRAW_COUNT if request.mode_orders is None else int(request.mode_orders)
+    size = request_size(request.store, request.store_columns, request.training, groups, reliability, request.budget)
+    return size, MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)
 
 
 def require_memory(request: FitRequest) -> None:
@@ -260,8 +267,8 @@ def memory_report(request: FitRequest, free: int) -> str:
     return "\n".join([*lines, f"free here: {free / GB:.1f} GB. With more memory than a line says, more runs side by side, which is faster."])
 
 
-def fit(request: FitRequest) -> FittedModel:
-    """Fit every model of ``request`` on its training rows and return the artifact."""
+def fit(request: FitRequest) -> FittedModel | None:
+    """Fit every model of ``request`` on its training rows and return the artifact; None where ``first_models`` left some for later."""
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key = store_digest(request.store.root)
     identity = fit_identity(request, store_key)
@@ -283,7 +290,10 @@ def fit(request: FitRequest) -> FittedModel:
         identity=identity,
         mode_seeds=request.mode_seeds,
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),
+        first=None if request.first_models is None else [request.model_names.index(name) for name in request.first_models],
     )
+    if fitted is None:
+        return None
     parts = certificate_parts(fitted.certificate, model_count)
     trained = request.training.any(axis=1)
     result = FittedModel(

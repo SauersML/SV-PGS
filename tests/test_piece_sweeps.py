@@ -186,13 +186,13 @@ def one_pass(products, record, signs, table, turns, begins, ends, models, classe
             omega, product = own / s, signs[j] * products[record[j], k]
             h = (product - signs[j] * np.sqrt(own) * moved[j] + own * before) / s
             piece_sweeps._nodes(omega, log_scale[model, j], log_density[model, classes[j]], grid[model, classes[j]], scratch)
-            normalizer, m, v, third, fourth = piece_sweeps._law(h, omega, scratch)
+            normalizer, m, v = piece_sweeps._law(h, omega, scratch)
             steps[k, j] = m - before
             moved += signs[j] * np.sqrt(own) * steps[k, j] * piece_sweeps._UNIT * table[j]
             pull, shrink = h * m, 0.5 * omega * (m * m + v)
             laws[k, :, j] = 0.0
             laws[k, kl, j], laws[k, size, j] = pull - shrink - normalizer, abs(pull) + shrink + abs(normalizer)
-            laws[k, mean_at, j], laws[k, variance_at, j], laws[k, shift_at, j], laws[k, piece_sweeps._THIRD, j], laws[k, piece_sweeps._FOURTH, j] = m, v, h, third, fourth
+            laws[k, mean_at, j], laws[k, variance_at, j], laws[k, shift_at, j] = m, v, h
             sums[k, 0] = (0.0 if j == order[0] else sums[k, 0]) + laws[k, kl, j] - held[model, kl, j] + 0.5 * omega * (v - held[model, variance_at, j]) - steps[k, j] * product / s
         d, omegas = steps[k, order], squares[model, order] / s
         sums[k, 1], sums[k, 2] = omegas @ d**2, (signs[order] * np.sqrt(squares[model, order]) * d) @ moved[order] / s

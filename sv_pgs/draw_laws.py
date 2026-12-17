@@ -1,13 +1,14 @@
 """The law a scoring model's K posterior draws come from, read a tile of rows at a time.
 
 A model's draws would be its largest array as a rows x K matrix, and the scorer needs one block's rows at a time. So they
-are held as the law itself (``ProductMixtureDraws``): a mixture sum_c w_c prod_j q_cj, q_cj the prior's scale mixture tilted by
-the pseudo-likelihood (omega_cj, h_cj), and a tile's draws are generated when asked. Draw k takes a component from w, then
-every member's lattice node by its responsibilities and N(h c_node, c_node), c_node the node's conditional variance.
+are held as the law itself (``ProductMixtureDraws``): prod_b sum_c w_cb prod_{j in b} q_cj over the genome's places b, q_cj the
+prior's scale mixture tilted by the pseudo-likelihood (omega_cj, h_cj), and a tile's draws are generated when asked. Draw k takes
+a component for each place from its weights, then every member's lattice node by its responsibilities and N(h c_node, c_node),
+c_node the node's conditional variance.
 
 Every uniform comes from Philox4x32-10 (Salmon, Moraes, Dror and Shaw 2011), a fixed function of the model's seed and the
 counter (row, draw, stream), so draw k of row j is the same number whatever tile, device or thread count produced it. A
-component's counter is (0, 0, k, COMPONENT_STREAM), a member's (j mod 2^32, j div 2^32, k, MEMBER_STREAM), two words of output
+place's counter is (b mod 2^32, b div 2^32, k, COMPONENT_STREAM), a member's (j mod 2^32, j div 2^32, k, MEMBER_STREAM), two words of output
 for the node and two for the normal by its inverse CDF."""
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.special import ndtri
 
-from sv_pgs._typing import F64Array, I64Array
+from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.compiled import compiled
 
 _FLOAT64_BYTES = np.dtype(np.float64).itemsize
@@ -89,16 +90,18 @@ class ProductMixtureDraws:
     """The mean-field mixture's law (module docstring). Per member j: ``class_index`` and ``log_scale`` log u_j; per
     class the lattice's ``log_density`` (classes x nodes) on ``log_variance_grid``; per component c: ``shift`` h_c and
     ``omega`` omega_c = ||x_j||^2 / sigma_c^2 in the component's own metric (components x members: a binary model's
-    components each have their own weights) and ``weights`` w_c; ``key`` the Philox key and ``draw_count`` K. Row j of
-    the law is member j."""
+    components each have their own sites; both in the precision they came in, and read in double precision), ``weights`` w_cb (components x places) and
+    each member's ``place`` b; ``key`` the Philox key
+    and ``draw_count`` K. Row j of the law is member j."""
 
     class_index: I64Array
     log_scale: F64Array
     log_density: F64Array
     log_variance_grid: F64Array
-    shift: F64Array
-    omega: F64Array
+    shift: F32Array | F64Array
+    omega: F32Array | F64Array
     weights: F64Array
+    place: I64Array
     key: tuple[int, int]
     draw_count: int
     # Each row's member number for its counters (None: row j is member j), so a subset of the rows draws the very
@@ -107,14 +110,18 @@ class ProductMixtureDraws:
 
     def __post_init__(self) -> None:
         members = int(np.asarray(self.class_index).shape[0])
-        components = int(np.asarray(self.weights).shape[0])
-        if np.shape(self.log_scale) != (members,):
-            raise ValueError("log_scale needs one entry per member.")
+        weights = np.asarray(self.weights, dtype=np.float64)
+        if weights.ndim != 2 or weights.shape[0] == 0:
+            raise ValueError("the weights must be components x places, with a component.")
+        components, places = weights.shape
+        if np.shape(self.log_scale) != (members,) or np.shape(self.place) != (members,):
+            raise ValueError("log_scale and place need one entry per member.")
+        if members and not 0 <= int(np.min(self.place)) <= int(np.max(self.place)) < places:
+            raise ValueError("every member's place must be one the weights have.")
         if np.shape(self.shift) != (components, members) or np.shape(self.omega) != (components, members):
             raise ValueError("shift and omega must be components x members.")
-        weights = np.asarray(self.weights, dtype=np.float64)
-        if components == 0 or np.any(weights < 0.0) or not np.isclose(weights.sum(), 1.0, rtol=components * np.finfo(np.float64).eps, atol=0.0):
-            raise ValueError("the component weights must be a probability vector.")
+        if np.any(weights < 0.0) or not np.allclose(weights.sum(axis=0), 1.0, rtol=components * np.finfo(np.float64).eps, atol=0.0):
+            raise ValueError("each place's component weights must be a probability vector.")
         density = np.asarray(self.log_density)
         if density.ndim != 2 or density.shape[1] != np.shape(self.log_variance_grid)[0] or int(np.max(self.class_index, initial=-1)) >= density.shape[0]:
             raise ValueError("log_density must be classes x nodes on log_variance_grid, with a row for every member's class.")
@@ -127,12 +134,18 @@ class ProductMixtureDraws:
     def shape(self) -> tuple[int, int]:
         return (int(np.asarray(self.class_index).shape[0]), int(self.draw_count))
 
-    def components_of_draws(self) -> I64Array:
-        """c_k ~ Categorical(w) for each draw k, by inverse CDF of its counter's uniform."""
+    def components_of_draws(self, places: I64Array) -> I64Array:
+        """c_bk ~ Categorical(w_b) for each of ``places`` and each draw k (places x draws), by inverse CDF of its counter's uniform."""
         draws = np.arange(int(self.draw_count), dtype=np.uint64)
-        uniform = _uniforms(np.zeros(1, dtype=np.uint64), draws, COMPONENT_STREAM, self.key)[0][0]
-        cumulative = np.cumsum(np.asarray(self.weights, dtype=np.float64))
-        return np.minimum(np.searchsorted(cumulative, uniform, side="right"), cumulative.shape[0] - 1).astype(np.int64)
+        uniform = _uniforms(np.asarray(places, dtype=np.uint64), draws, COMPONENT_STREAM, self.key)[0]
+        cumulative = np.cumsum(np.asarray(self.weights, dtype=np.float64)[:, places], axis=0)
+        return np.stack([
+            np.minimum(np.searchsorted(cumulative[:, index], uniform[index], side="right"), cumulative.shape[0] - 1) for index in range(len(places))
+        ]).astype(np.int64)
+
+    def _law(self, component: int, members: I64Array) -> tuple[F64Array, F64Array]:
+        """The shift and omega of these members at ``component``."""
+        return np.asarray(self.shift[component, members], dtype=np.float64), np.asarray(self.omega[component, members], dtype=np.float64)
 
     def tile_row_bytes(self) -> int:
         """A tile row's working bytes: the kernel rows' node-wide intermediates (``scale_mixture_ep._ROW_INTERMEDIATES``
@@ -153,15 +166,13 @@ class ProductMixtureDraws:
             raise ValueError("center must have one value per requested row")
         variance, positive, negative = np.zeros(rows.size), np.zeros(rows.size), np.zeros(rows.size)
         classes = np.asarray(self.class_index)[rows]
-        for component, weight in enumerate(self.weights):
-            if weight == 0:
-                continue
-            for cls in np.unique(classes):
-                local = np.flatnonzero(classes == cls)
-                members = rows[local]
-                shift = np.asarray(self.shift)[component, members]
-                terms = _components(np.asarray(self.log_density)[cls], np.asarray(self.log_scale)[members],
-                                    np.asarray(self.log_variance_grid), np.asarray(self.omega)[component, members], shift)
+        weights = np.asarray(self.weights)[:, np.asarray(self.place)[rows]]
+        for component, own in enumerate(weights):
+            for cls in np.unique(classes[own > 0.0]):
+                local = np.flatnonzero((classes == cls) & (own > 0.0))
+                members, weight = rows[local], own[local]
+                shift, omega = self._law(component, members)
+                terms = _components(np.asarray(self.log_density)[cls], np.asarray(self.log_scale)[members], np.asarray(self.log_variance_grid), omega, shift)
                 conditional = terms.conditional_variance
                 means = shift[:, None] * conditional
                 variance[local] += weight * np.sum(terms.responsibility * (conditional + (means - center[local, None]) ** 2), axis=1)
@@ -172,7 +183,7 @@ class ProductMixtureDraws:
         return variance, positive, negative
 
     def tile(self, start: int, stop: int) -> F64Array:
-        """Rows start..stop-1 of every draw: per component present among the draws and per class present in the rows,
+        """Rows start..stop-1 of every draw: per place, component present among its draws and class present in its rows,
         the kernel rows' responsibilities and conditional variances, then each (row, draw)'s node and normal from its
         own counter."""
         from sv_pgs.mean_field import sample_nodes
@@ -183,27 +194,26 @@ class ProductMixtureDraws:
         out = np.empty((rows.shape[0], count))
         if not rows.size or not count:
             return out
-        components = self.components_of_draws()
         ids = (rows if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[rows]).astype(np.uint64)
         grid = np.asarray(self.log_variance_grid, dtype=np.float64)
         classes = np.asarray(self.class_index)[rows]
-        for component in np.unique(components):
-            draws = np.flatnonzero(components == component)
-            node_uniform, normal = _uniforms(ids, np.asarray(draws, dtype=np.uint64), MEMBER_STREAM, self.key)
-            ndtri(normal, out=normal)
-            omega = np.asarray(self.omega)[component, rows]
-            shift = np.asarray(self.shift)[component, rows]
-            values = np.empty((rows.shape[0], draws.shape[0]))
-            for class_position in np.unique(classes):
-                members = np.flatnonzero(classes == class_position)
-                terms = _components(
-                    np.asarray(self.log_density)[class_position], np.asarray(self.log_scale)[rows[members]], grid, omega[members], shift[members]
-                )
-                nodes = np.empty((members.shape[0], draws.shape[0]), dtype=np.int64)
-                sample_nodes(np.ascontiguousarray(terms.responsibility), np.ascontiguousarray(node_uniform[members]), nodes)
-                conditional = np.take_along_axis(terms.conditional_variance, nodes, axis=1)
-                values[members] = shift[members][:, None] * conditional + np.sqrt(conditional) * normal[members]
-            out[:, draws] = values
+        places, where = np.unique(np.asarray(self.place)[rows], return_inverse=True)
+        for index, components in enumerate(self.components_of_draws(places)):
+            here = np.flatnonzero(where == index)
+            for component in np.unique(components):
+                draws = np.flatnonzero(components == component)
+                node_uniform, normal = _uniforms(ids[here], draws.astype(np.uint64), MEMBER_STREAM, self.key)
+                ndtri(normal, out=normal)
+                shift, omega = self._law(component, rows[here])
+                for class_position in np.unique(classes[here]):
+                    members = np.flatnonzero(classes[here] == class_position)
+                    terms = _components(
+                        np.asarray(self.log_density)[class_position], np.asarray(self.log_scale)[rows[here[members]]], grid, omega[members], shift[members]
+                    )
+                    nodes = np.empty((members.shape[0], draws.shape[0]), dtype=np.int64)
+                    sample_nodes(np.ascontiguousarray(terms.responsibility), np.ascontiguousarray(node_uniform[members]), nodes)
+                    conditional = np.take_along_axis(terms.conditional_variance, nodes, axis=1)
+                    out[np.ix_(here[members], draws)] = shift[members][:, None] * conditional + np.sqrt(conditional) * normal[members]
         return out
 
     def random_weights(self, start: int, stop: int) -> F64Array:
@@ -217,9 +227,9 @@ class ProductMixtureDraws:
         """The law's parameters, by name (``artifact``)."""
         return {
             "class_index": np.asarray(self.class_index, dtype=np.int64), "log_scale": np.asarray(self.log_scale, dtype=np.float64),
-            "omega": np.asarray(self.omega, dtype=np.float64), "log_density": np.asarray(self.log_density, dtype=np.float64),
-            "log_variance_grid": np.asarray(self.log_variance_grid, dtype=np.float64), "shift": np.asarray(self.shift, dtype=np.float64),
-            "weights": np.asarray(self.weights, dtype=np.float64),
+            "omega": np.asarray(self.omega), "log_density": np.asarray(self.log_density, dtype=np.float64),
+            "log_variance_grid": np.asarray(self.log_variance_grid, dtype=np.float64), "shift": np.asarray(self.shift),
+            "weights": np.asarray(self.weights, dtype=np.float64), "place": np.asarray(self.place, dtype=np.int64),
             "key": np.asarray(self.key, dtype=np.uint64), "draw_count": np.asarray(int(self.draw_count), dtype=np.int64),
             "row_ids": np.arange(self.shape[0], dtype=np.int64) if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64),
         }
@@ -237,7 +247,7 @@ class ProductMixtureDraws:
         return ProductMixtureDraws(
             class_index=np.asarray(self.class_index)[selected], log_scale=np.asarray(self.log_scale)[selected],
             omega=np.asarray(self.omega)[:, selected], log_density=self.log_density, log_variance_grid=self.log_variance_grid,
-            shift=np.asarray(self.shift)[:, selected], weights=self.weights, key=self.key, draw_count=self.draw_count, row_ids=ids,
+            shift=np.asarray(self.shift)[:, selected], weights=self.weights, place=np.asarray(self.place)[selected], key=self.key, draw_count=self.draw_count, row_ids=ids,
         )
 
 

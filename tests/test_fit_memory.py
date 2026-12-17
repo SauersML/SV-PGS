@@ -16,13 +16,13 @@ from sv_pgs.thin_factors import cohort_directions, direction_bytes
 from tests.oracles import DenseDualSource
 from tests.stores import trait_store
 
-SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
+SIZE = FitSize(people=20_000, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
 
 
 def test_more_of_anything_never_takes_less() -> None:
     least = peak_bytes(SIZE, 3, 16)
     larger = [
-        SIZE._replace(people=40_000), SIZE._replace(covariates=20), SIZE._replace(genotypes=6 * 10**9), SIZE._replace(table=2 * 10**9), SIZE._replace(annotations=30),
+        SIZE._replace(people=40_000), SIZE._replace(genotypes=6 * 10**9), SIZE._replace(table=2 * 10**9), SIZE._replace(annotations=30),
         SIZE._replace(chromosomes=(300_000, 200_000, 100_000)), SIZE._replace(threads=32), SIZE._replace(nodes=2 * SIZE.nodes), SIZE._replace(curvature=2 * SIZE.curvature),
     ]
     assert all(peak_bytes(size, 3, 16) > least for size in larger)

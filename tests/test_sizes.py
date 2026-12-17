@@ -63,3 +63,12 @@ def test_the_tool_named_beforehand_and_the_best_picked_afterwards_have_rows_of_t
 def test_a_size_whose_fits_are_not_all_there_has_no_verdict(tmp_path):
     made = fits(tmp_path, lambda row: None if (row["method"], row["seed"]) == ("ridge", 333) else row)
     assert set(verdicts(made).values()) == {"not all fits are there"}
+
+
+def test_several_runs_of_one_fit_count_as_their_mean():
+    row = dict.fromkeys(COLUMNS, "") | {"people": "10000", "heritability": "0.05", "scenario": "sparse", "seed": "330", "method": "megaprs", "peak_gb": "1", "slope": "1"}
+    once = row | {"seed": "331", "r2": "0.7", "seconds": "9"}
+    runs = [row | {"r2": "0.6", "seconds": "10"}, row | {"r2": "0.3", "seconds": "20"}, row | {"r2": "", "seconds": ""}]
+    together, alone, failed = sizes.one_of_several([*runs, once, row | {"seed": "332", "r2": ""}, row | {"seed": "332", "r2": ""}])
+    assert float(together["r2"]) == pytest.approx(0.3) and float(together["seconds"]) == 15 and together["seed"] == "330"
+    assert alone == once and failed["r2"] == ""

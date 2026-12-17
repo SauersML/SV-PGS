@@ -123,7 +123,7 @@ def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_c
     members = mean.shape[0]
     return ProductMixtureDraws(
         class_index=np.zeros(members, dtype=np.int64), log_scale=2.0 * np.log(deviation), log_density=np.zeros((1, 1)), log_variance_grid=np.zeros(1),
-        shift=(mean / np.square(deviation))[None, :], omega=np.zeros((1, members)), weights=np.ones(1), key=(1, 2), draw_count=draw_count,
+        shift=(mean / np.square(deviation))[None, :], omega=np.zeros((1, members)), weights=np.ones((1, 1)), place=np.zeros(members, dtype=np.int64), key=(1, 2), draw_count=draw_count,
     )
 
 
@@ -261,6 +261,7 @@ class DenseDualTile:
     def __init__(self, values: Any, array_module: Any) -> None:
         self.values = values
         self.array_module = array_module
+        self.means = array_module.zeros(values.shape[1])
 
     def sample_operand(self, left: Any, relative_error: float) -> Any:
         return rounded_operand(left, relative_error, self.array_module)
@@ -282,6 +283,9 @@ class DenseDualTile:
 
     def columns(self, local: Any) -> Any:
         return self.values[:, local]
+
+    def part(self, start: int, stop: int) -> "DenseDualTile":
+        return DenseDualTile(self.values[:, start:stop], self.array_module)
 
 
 class DenseDualSource(DualTileSource):

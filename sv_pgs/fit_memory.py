@@ -42,8 +42,8 @@ _RECORD_ARRAYS = (
 )
 """What a group's fit holds once a record, in 8 bytes or less each, beside the store's own table."""
 
-_LAW_ARRAYS = ("coefficient", "mean", "scale", "row", "class", "log scale")
-"""What a finished model holds a record beside its solutions' shifts and precisions."""
+_LAW_ARRAYS = ("coefficient", "mean", "scale", "row", "class", "log scale", "place")
+"""What a finished model holds a record beside its solutions' shifts and precisions, which are in single precision."""
 
 
 class FitSize(NamedTuple):
@@ -52,7 +52,6 @@ class FitSize(NamedTuple):
     (``CURVATURE_NUMBERS``) are known only once a fit has run."""
 
     people: int
-    covariates: int
     genotypes: int
     table: int
     annotations: int
@@ -84,7 +83,7 @@ def once_bytes(size: FitSize) -> int:
 
 def search_bytes(size: FitSize) -> int:
     """What a model holds while its prior is searched."""
-    return fit_bytes(size.records, size.people, size.covariates, 0) + _FLOAT_BYTES * size.annotations * size.records
+    return fit_bytes(size.records, size.people, 0) + _FLOAT_BYTES * size.annotations * size.records
 
 
 def curvature_bytes(size: FitSize) -> int:
@@ -95,14 +94,14 @@ def curvature_bytes(size: FitSize) -> int:
 def modes_bytes(size: FitSize, orders: int, beside: int) -> int:
     """What a model holds while its modes are searched by ``orders``, ``beside`` at a time."""
     return (
-        fit_bytes(size.records, size.people, size.covariates, 2 + orders) + _FLOAT_BYTES * size.annotations * size.records
-        + (beside - 1) * order_bytes(size.records, size.people, size.covariates)
+        fit_bytes(size.records, size.people, 2 + orders) + _FLOAT_BYTES * size.annotations * size.records
+        + (beside - 1) * order_bytes(size.records, size.people)
     )
 
 
 def finished_bytes(size: FitSize, orders: int) -> int:
     """What a finished model holds until the last one of its request ends."""
-    return _FLOAT_BYTES * size.records * (len(_LAW_ARRAYS) + 2 * (2 + orders))
+    return size.records * (_FLOAT_BYTES * len(_LAW_ARRAYS) + 2 * np.dtype(np.float32).itemsize * (2 + orders))
 
 
 def peak_bytes(size: FitSize, models: int, orders: int, seats: int = 1, beside: int = 1) -> int:
