@@ -22,7 +22,7 @@ from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, stage0_latti
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, log_normal_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
-from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, training_statistics, trait_request, trait_store, write_store
+from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_request, trait_store, write_store
 
 
 def _labels(genetic: np.ndarray, covariate: np.ndarray, seed: int) -> np.ndarray:
@@ -51,7 +51,7 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None):
         annotation_design=np.zeros((member_count, 0)), annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     store_covariates = np.column_stack([np.ones(SAMPLES), covariate])
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
     gaussian = DualGaussian(
         source=source, training=mask[:, None].astype(float), targets=sites.response[:, None], covariates=store_covariates,
         sample_weights=sites.weights[:, None],
