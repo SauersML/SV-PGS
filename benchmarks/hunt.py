@@ -235,7 +235,7 @@ def engine(path: Path, limit: int, ladder: bool) -> None:
 
 def fitted(study: drivers.Study, keep: Path, limit: int, ladder: bool) -> dict[str, object]:
     """One trait's fit. One that the package calls failed has no genetic effects: its r2 is 0, and ``refusals`` says why. One that is stopped
-    at the limit or crashes has no score: ``why`` says so, and ``log`` how many rounds and sweeps it had made."""
+    at the limit or crashes has no score: ``why`` says so, and ``log`` how many rounds and sweeps it had made. Both keep the ``last`` lines of their log."""
     from sv_pgs.data import InputError
 
     started = time.perf_counter()
@@ -244,9 +244,9 @@ def fitted(study: drivers.Study, keep: Path, limit: int, ladder: bool) -> dict[s
             found, = drivers.package(study, False, keep)
     except (Exception, drivers.Stopped) as error:
         log = gzip.decompress(keep.with_suffix(".log.gz").read_bytes()).decode()
-        found = {"r2": 0.0, "slope": math.nan, "seconds": time.perf_counter() - started, "log": profile_log.row(log)}
+        found = {"r2": 0.0, "slope": math.nan, "seconds": time.perf_counter() - started, "log": profile_log.row(log), "last": log.splitlines()[-30:]}
         reason = " ".join(f"{type(error).__name__}: {error}".split())[:300]
-        return found | ({"converged": "failed", "refusals": [reason]} if isinstance(error, InputError) else {"why": reason, "last": log.splitlines()[-3:]})
+        return found | ({"converged": "failed", "refusals": [reason]} if isinstance(error, InputError) else {"why": reason})
     if ladder and study.risk is None:
         with np.load(keep) as kept:
             found["exact_under_learned"] = exact_under_learned(study, kept, 0)

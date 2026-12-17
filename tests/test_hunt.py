@@ -138,7 +138,7 @@ def test_a_failed_trait_has_its_reason_and_costs_no_other_and_a_stopped_one_has_
     monkeypatch.setattr(hunt.drivers, "at_most", lambda _seconds: contextlib.nullcontext())
     hunt.engine(path, 60, False)
     good, failed = json.loads(capsys.readouterr().out)
-    assert good["r2"] == 0.5 and failed["converged"] == "failed" and failed["r2"] == 0 and "no certified start" in failed["refusals"][0] and hunt.scored(failed)
+    assert good["r2"] == 0.5 and failed["converged"] == "failed" and failed["r2"] == 0 and "no certified start" in failed["refusals"][0] and failed["last"] == ["a line"] and hunt.scored(failed)
 
     def stopped(*_):
         (tmp_path / "kept.log.gz").write_bytes(gzip.compress(b"a line"))
