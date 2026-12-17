@@ -102,6 +102,11 @@ Written on 17 December 2026, before any of these traits was drawn. On three seed
 - **Verdict:** by the rules above, for each heritability over the four case shares together, with one value for each seed, against both ridges, in `r2`, log loss and slope. The eight cells are shown below it and decide nothing.
 - **Expected:** in `r2` over the four case shares ridge regression is ahead by 0.003 at heritability 0.05 (0 to 0.01) and by 0.008 at 0.008 (0 to 0.02).
 
+## Traits like people's own
+
+SV-PGS and the strongest other tools on four traits with published numbers of acting variants and published signal, 100,000 people and all of chromosome 22: design, bar and expectation are in
+`results/contest_realistic/README.md`, written before a trait was fitted.
+
 ## Three sizes
 
 SV-PGS and nine other tools at 10,000, 30,000 and 100,000 people, measured and yes/no traits, few and many acting variants: design, bar and expectation are in `results/contest_sizes/README.md`, written before a trait was drawn.
