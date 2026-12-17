@@ -715,10 +715,6 @@ class _FullDataMeanField:
         self.noise_dimension = self.residual_dimension.astype(np.float64)
         self.corrections: list[EvidenceCorrection | None] = [None] * model_count
         self.wanted_dimension = self.noise_dimension.copy()
-        # C's slopes at a binary model's last fixed point: per effect in h_j and in P_j, per training row in its weight at fixed P.
-        self.site_slopes: list[tuple[F64Array, F64Array, F64Array] | None] = [None] * model_count
-        # A solve keeps a binary model's sites, which ``_settle_noise`` moves with C's slopes.
-        self.sites_held = False
         self.class_index = np.asarray(prior.class_index, dtype=np.int64)
         self.noise = np.array(noise, dtype=np.float64, copy=True)
         self.noise[[model for model, model_sites in enumerate(self.sites) if model_sites is not None]] = 1.0
@@ -912,51 +908,37 @@ class _FullDataMeanField:
                 available = min(available, int(free) + int(xp.get_default_memory_pool().free_bytes()))
         return max(1, int(available // column_bytes))
 
-    def _predictor_moments(self, model: int, slopes: tuple[F64Array, F64Array, F64Array] | None = None) -> tuple[F64Array, F64Array]:
-        """A binary model's E eta_i and Var eta_i on its training rows (0 elsewhere; ``binary_likelihood``) under q or, with C's
-        ``slopes`` at q's fixed point (``site_slopes``: xi, p and dC / d omega at fixed P), under the Gaussian whose evidence the value is.
+    def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array]:
+        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``).
 
-        E eta_i = z_i - r_i / sqrt(omega_i) under q. With U = C F (F F' = (C'WC)^+), a group's column less its weighted regression on
-        the covariates is xt_g = x_g - U b_g, b_g = U'W x_g. Its effect has variance V_g (its members' sum: each member is its own
+        E eta_i = z_i - r_i / sqrt(omega_i). With U = C F (F F' = (C'WC)^+), a group's column less its weighted regression on
+        the covariates is x_g - U b_g, b_g = U'W x_g. Its effect has variance V_g (its members' sum: each member is its own
         independent factor) and the covariates' coefficients have (C'WC)^+, so
 
-            Var eta_i = sum_g V_g xt_ig^2 + |U_i|^2
+            Var eta_i = sum_g V_g (x_ig - U_i b_g)^2 + |U_i|^2
                       = sum_g V_g x_ig^2 - 2 U_i (sum_g x_ig V_g b_g) + U_i (I + sum_g V_g b_g b_g') U_i'.
-
-        C moves the mean by a_i = sum_g xi_g xt_ig, and the variance by -2 sum_g p_g xt_ig^2 - 2 dC / d omega_i - a_i^2. That sum is right
-        over all rows and not for each one, whose variance can come out below 0 (``binary_likelihood``, With C).
 
         One read of the store, whose products are as narrow as the covariates; the b_g are the column squares' read's
         (``_group_squares``), or this read's where the ledger holds them no more."""
         rows, root = self.training[:, model] > 0.0, self.root[:, model]
         mean = np.where(rows, self.targets[:, model] - self.residual[model] / np.where(rows, root, 1.0), 0.0)
-        by_square, by_value = self.variance[:, model], np.zeros(self.prior.variant_count)
-        if slopes is not None:
-            by_square, by_value = by_square - 2.0 * slopes[1], slopes[0]
         xp = self.gaussian.array_module
         entry = self._square_cache.get(self.sites[model].key)
         held, factor = (None, self.models.covariate_factor[model]) if entry is None else entry[1][1:]
         basis = xp.ascontiguousarray(self.models.covariates @ factor)
         weighted = xp.asarray(self.weights[:, model])[:, None] * basis if held is None else None
-        by_square = xp.asarray(np.bincount(self.ties.group, weights=by_square, minlength=self.ties.group_count))
-        by_value = xp.asarray(self._group_values(by_value[:, None]))
-        rank = int(basis.shape[1])
-        squares, image, moment = xp.zeros(self.sample_count), xp.zeros((self.sample_count, rank + 1)), xp.eye(rank, rank + 1)
+        variances = xp.asarray(np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count))
+        squares, image, moment = xp.zeros(self.sample_count), xp.zeros(basis.shape), xp.eye(basis.shape[1])
         for start, stop, tile in self.gaussian.source.blocks():
             regressions = tile.rmatmat(weighted) if held is None else xp.asarray(held[start:stop])
-            scaled = xp.hstack([by_square[start:stop, None] * regressions, by_value[start:stop]])
-            squares += tile.weighted_row_squares(by_square[start:stop])
+            scaled = variances[start:stop, None] * regressions
+            squares += tile.weighted_row_squares(variances[start:stop])
             image += tile.matmat(scaled)
             moment += regressions.T @ scaled
         self.passes += 1
         self.model_passes[model] += 1
-        moved = basis @ moment
-        variance = squares + xp.sum((moved - 2.0 * image)[:, :rank] * basis, axis=1)
-        variance, ahead = (np.where(rows, np.asarray(_host(values), dtype=np.float64), 0.0) for values in (variance, (image - moved)[:, rank]))
-        if slopes is not None:
-            variance[rows] -= np.square(ahead[rows]) + 2.0 * slopes[2]
-            return mean + ahead, variance
-        return mean, np.maximum(variance, 0.0)
+        variance = squares + xp.sum((basis @ moment - 2.0 * image) * basis, axis=1)
+        return mean, np.where(rows, np.asarray(_host(variance), dtype=np.float64), 0.0)
 
     # state
 
@@ -1343,33 +1325,23 @@ class _FullDataMeanField:
 
     def _correct(self, model: int) -> None:
         """C at the sweeps' end, and the ELBO with it: the true ELBO, without the sweeps' tilt, plus C."""
-        noise, started, model_sites = float(self.noise[model]), time.perf_counter(), self.sites[model]
+        noise, started = float(self.noise[model]), time.perf_counter()
         correction = evidence_correction(
             self.windows, self.ties, self.member_squares[:, model] / noise, self.mean[:, model], self.variance[:, model], self.shift[:, model],
             float(self.residual_dimension[model]), max((0.5 / self.draw_count) ** 2, _EPSILON), self.working_bytes, start=self.corrections[model],
-            weights=self._relative_weights(model),
         )
         timing("evidence_correction", time.perf_counter() - started, model=model, nats=correction.value, windows=len(correction.levels))
-        # A binary model's noise is known: its sites settle in the divisor's place, and its value has no tilt.
-        tilt = 0.5 * (self.noise_dimension[model] - self.residual_dimension[model]) * float(np.log(2.0 * np.pi * noise)) if model_sites is None else 0.0
+        tilt = 0.5 * (self.noise_dimension[model] - self.residual_dimension[model]) * float(np.log(2.0 * np.pi * noise))
         self.corrections[model] = correction
         self.elbo[model] += tilt + correction.value
-
-    def _relative_weights(self, model: int) -> F64Array | None:
-        """A binary model's weights on its training rows over their mean, for C; None where every row weighs the same."""
-        model_sites = self.sites[model]
-        if model_sites is None:
-            return None
-        weights = model_sites.weights[model_sites.training]
-        return weights / float(np.mean(weights))
 
     def _solve_corrected(
         self, models: Sequence[int], hyperparameters: Sequence[MixtureHyperparameters], budgets: Sequence[int | None],
     ) -> list[BaseException | None]:
-        """``_solve_models``, and C where a solve has ended. A solve compares its own values, which rise with its sweeps; C doesn't."""
+        """``_solve_models``, and C where a quantitative model has been solved. A solve compares its own values, which rise with its sweeps; C doesn't."""
         outcomes = self._solve_models(models, hyperparameters, budgets)
         for position, model in enumerate(models):
-            if outcomes[position] is None:
+            if outcomes[position] is None and self.sites[model] is None:
                 try:
                     self._correct(model)
                 except FloatingPointError as error:
@@ -1471,7 +1443,7 @@ class _FullDataMeanField:
             if remaining + float(self.noise_gain[model]) <= tolerance:
                 self._fetch_moments()
                 model_sites = self.sites[model]
-                if model_sites is None or self.sites_held:
+                if model_sites is None:
                     done("solved")
                     return
                 # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one
@@ -1549,12 +1521,14 @@ class _FullDataMeanField:
         solved = self._solved(hyperparameters, solving) if solving else []
         self.refreshes += bool(solved)
         records = list(self._held)
-        for model in self._settle_noise(hyperparameters, solved):
+        for model in self._settle_noise(hyperparameters, [model for model in solved if self.sites[model] is None]):
             solved.remove(model)
             self._restore_state(entry[model], model)
             self._held[model] = records[model]
         del entry
         for model in solved:
+            if self.sites[model] is not None:
+                self._fixed_point(model, hyperparameters[model])
             state, best = self._at[model], self.best[model]
             if first and np.all(hyperparameters[model].log_smoothing == np.inf):
                 self.start[model] = state, hyperparameters[model]
@@ -1565,10 +1539,10 @@ class _FullDataMeanField:
         return [self._held[model][2] if model in held or model in solved else None for model in range(self.model_count)]
 
     def _settle_noise(self, hyperparameters: Sequence[MixtureHyperparameters], solving: Sequence[int]) -> set[int]:
-        """The noise's divisor (``DivisorSearch``), or a binary model's sites (``SiteAscent`` at the moments C's slopes give), and the
+        """The noise's divisor (``DivisorSearch``) of the quantitative models ``solving`` and the
         fixed point solved in turn, until what the next change can gain is within ``_first_order_tolerance``. Returns the models refused,
         because neither has an end or C's slope, a response, has no solution there (``_unanswered``); the others settle without them."""
-        searches = {model: DivisorSearch() if self.sites[model] is None else SiteAscent(self._first_order_tolerance) for model in solving}
+        searches = {model: DivisorSearch() for model in solving}
         asked, refused = list(solving), set()
 
         def refuse(model: int, error: BaseException) -> None:
@@ -1579,18 +1553,6 @@ class _FullDataMeanField:
         def settles(model: int) -> bool:
             self._fixed_point(model, hyperparameters[model])
             held, wanted = float(self.noise_dimension[model]), float(self.wanted_dimension[model])
-            model_sites = self.sites[model]
-            if model_sites is not None:
-                # C is of first order in what the solve left of q, so the value is known to its root.
-                sites = searches[model].advance(
-                    model_sites, float(self.elbo[model]), self._first_order_tolerance**0.5, self._predictor_moments(model, self.site_slopes[model]), 0.0,
-                    lambda: self._state(model), lambda state: self._rewind(state, model),
-                )
-                if sites is None:
-                    self.noise_gain[model] = searches[model].pending
-                    return True
-                self._reweight(model, sites)
-                return False
             following, gain = searches[model].following(held, wanted)
             if gain <= self._first_order_tolerance:
                 return True
@@ -1609,11 +1571,7 @@ class _FullDataMeanField:
                     refuse(model, error)
             for model in stale:
                 self._at[model] = None
-            self.sites_held = True
-            try:
-                outcomes = self._solve_corrected(stale, hyperparameters, [None] * len(stale)) if stale else []
-            finally:
-                self.sites_held = False
+            outcomes = self._solve_corrected(stale, hyperparameters, [None] * len(stale)) if stale else []
             for model, outcome in zip(stale, outcomes):
                 if outcome is not None:
                     refuse(model, outcome)
@@ -1850,18 +1808,13 @@ class _FullDataMeanField:
         cavity = Cavity(precision=omega, shift=shift)
         evidence_term = None
         if state.correction is not None:
-            correction, relative_weights = state.correction, self._relative_weights(model)
+            correction = state.correction
             slope = correction_slope(
                 correction, mean, variance, shift, third, lambda right: solve(right[:, None], max((0.5 / self.draw_count) ** 2, _HALF_PRECISION))[:, 0]
             )
             by_log_noise = slope.by_log_noise - float(slope.by_variance @ (omega * variance_by_omega + shift * variance_by_shift))
             by_log_noise -= float(slope.by_mean @ (omega * mean_by_omega + shift * variance))
             self.wanted_dimension[model] = float(self.residual_dimension[model]) - 2.0 * by_log_noise
-            if binary:
-                by_precision = slope.adjoint * mean + slope.by_mean * mean_by_omega + slope.by_variance * variance_by_omega
-                by_precision += correction.by_log_precision / np.where(omega > 0.0, omega, 1.0)
-                weights = self.sites[model].weights[self.sites[model].training]
-                self.site_slopes[model] = slope.adjoint, by_precision, correction.by_weight / float(np.mean(weights))
 
             def weighted(coefficients: F64Array, held: Cavity) -> tuple[F64Array, F64Array, F64Array]:
                 """The gradient of sum_j (by_mean_j m_j + by_variance_j v_j), those weights held, in the prior's values, h and P."""
@@ -1886,17 +1839,13 @@ class _FullDataMeanField:
                     sum_j [by_mean d2 m + by_variance d2 v - kappa (dw dh' + dh dw') - xi (dh ds' + ds dh' + h ds ds')],
 
                 and P_j ds ds' in the place of d2 P_j. The d2 are central differences of ``weighted`` along each direction."""
-                if binary:
-                    # Known noise, the sites held as in ``cavity_response``.
-                    shift_moves, log_noise = shift_step, np.zeros(moves.shape[1])
-                else:
-                    assert noise_solve is not None
-                    shift_one, scalar, _asked = noise_solve
-                    largest = int(np.argmax(omega))
-                    relative = -precision_step[largest] / omega[largest]
-                    log_noise = np.append(np.zeros_like(relative), 1.0)
-                    moves = np.column_stack([moves, np.zeros(moves.shape[0])])
-                    shift_moves = np.column_stack([shift_step - shift_one * relative, shift_one])
+                assert noise_solve is not None
+                shift_one, scalar, _asked = noise_solve
+                largest = int(np.argmax(omega))
+                relative = -precision_step[largest] / omega[largest]
+                log_noise = np.append(np.zeros_like(relative), 1.0)
+                moves = np.column_stack([moves, np.zeros(moves.shape[0])])
+                shift_moves = np.column_stack([shift_step - shift_one * relative, shift_one])
                 precision_moves = -omega[:, None] * log_noise
                 directions = self.prior.coefficient_map @ moves
                 formed = _variant_derivatives(self.prior, hyperparameters.coefficients, cavity, self.working_bytes)
@@ -1910,7 +1859,7 @@ class _FullDataMeanField:
                 within_moves = np.where(moved[:, None], (mean_moves - ratio * shift_moves) / np.where(moved, shift, 1.0)[:, None], variance_moves)
                 result = correction_curvature(
                     correction, self.windows, self.ties, omega, mean, variance, shift, float(self.residual_dimension[model]), within_moves,
-                    variance_moves - within_moves, log_noise, self.working_bytes, weights=relative_weights,
+                    variance_moves - within_moves, log_noise, self.working_bytes,
                 )
                 second = np.empty_like(result)
                 for column in range(result.shape[0]):
@@ -1926,8 +1875,6 @@ class _FullDataMeanField:
                     ) / (2.0 * step)
                 crossed = within_moves.T @ (slope.by_ratio[:, None] * shift_moves) + np.outer(shift_moves.T @ slope.adjoint, log_noise)
                 result += 0.5 * (second + second.T) - crossed - crossed.T
-                if binary:
-                    return result
                 result[-1, -1] += float(omega @ (slope.by_mean * mean_by_omega + slope.by_variance * variance_by_omega)) - float(slope.adjoint @ shift)
                 bend, by_noise = 0.5 * scalar - result[-1, -1], 0.5 * scalar * relative
                 if not bend > 0.0:

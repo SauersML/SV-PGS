@@ -84,35 +84,6 @@ def test_a_matrix_that_is_no_gram_is_refused():
         )
 
 
-def test_rows_of_unequal_weight_need_no_grams_of_their_own():
-    """The determinant with X'WX, from X'X alone: exact in the limit of many rows, here to a small part of what the weights change."""
-    rng = np.random.default_rng(21)
-    people, blocks, width = 4000, 4, 300
-    columns = rng.standard_normal((people, blocks * width))
-    for block in range(blocks):
-        for column in range(block * width + 1, (block + 1) * width):
-            columns[:, column] = 0.6 * columns[:, column - 1] + 0.8 * columns[:, column]
-    weights = rng.gamma(1.0, 1.0, people)
-    weights /= weights.mean()
-    gram, level = columns.T @ (columns * weights[:, None]), 0.1
-    precision = level * np.diag(gram)
-    prior_variance = 0.5 / precision.mean()
-    variance = 1.0 / (1.0 / prior_variance + precision)
-    response = np.eye(precision.size) / prior_variance + level * gram
-    missed = -0.5 * (np.sum(np.log(variance)) + np.linalg.slogdet(response)[1])
-    shift = rng.standard_normal(precision.size)
-    arguments = _ties(np.arange(precision.size)), precision, shift * variance, variance, shift, float(people), 1e-6, 1 << 28
-    weighted, plain = (evidence_correction(_grams(columns, 1.0 / level, width), *arguments, weights=given) for given in (weights, None))
-    np.testing.assert_allclose(weighted.value, missed, atol=0.05 * abs(plain.value - missed))
-    # Where all weights are 1 nothing changes.
-    even = evidence_correction(_grams(columns, 1.0 / level, width), *arguments, weights=np.ones(people))
-    np.testing.assert_allclose([even.value, even.by_log_noise], [plain.value, plain.by_log_noise], rtol=1e-9)
-    # Along the weights' common scale, q's variances 1 / (1 / s + P) following, its slope is the predictor variance's change.
-    exact = np.einsum("ij,ij->i", columns @ np.linalg.inv(response), columns) - columns**2 @ variance
-    along = weighted.by_log_noise + precision @ (variance**2 * weighted.by_within)
-    np.testing.assert_allclose(2.0 * along, level * weights @ exact, rtol=0.02)
-
-
 def test_the_corrected_elbo_is_the_evidence_of_a_gaussian_prior_with_a_tied_and_a_dead_effect():
     rng = np.random.default_rng(8)
     columns = rng.standard_normal((60, 90))

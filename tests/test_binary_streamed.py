@@ -96,8 +96,7 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     assert point is not None
     assert oracle.noise[0] == 1.0 and oracle.reweights >= 1
     final = oracle.sites[0]
-    # The sites settle at the moments of the Gaussian whose evidence the value is, C's slopes included.
-    _updated, _correction, gain = final.updated(*oracle._predictor_moments(0, oracle.site_slopes[0]))
+    _updated, _correction, gain = final.updated(*oracle._predictor_moments(0))
     # The certificate counts at least the next update's gain, and more where the objective bends less than its sites.
     assert gain - 1e-12 <= oracle.noise_gain[0] <= 0.5 / DRAWS
     rows = final.training

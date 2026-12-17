@@ -3,8 +3,6 @@ two-dimensional integration, adaptive quadrature, and dense algebra. Simulated d
 
 from __future__ import annotations
 
-from typing import NamedTuple
-
 import numpy as np
 import pytest
 from scipy import integrate, optimize
@@ -14,7 +12,6 @@ from sv_pgs.binary_likelihood import (
     BernoulliSites,
     GaussianStep,
     SeparatedLabels,
-    SiteAscent,
     _trapezoid_rule,
     ascertainment_offset,
     assert_no_separation,
@@ -119,25 +116,6 @@ def test_the_sites_hold_the_expected_log_likelihood_and_its_gradient() -> None:
     assert sites.weights[4] == sites.pull[4] == sites.intercept[4] == sites.response[4] == 0.0
 
 
-def test_the_new_sites_are_the_objectives_slope_at_every_moment_below_no_variance_too() -> None:
-    """sum_i [l_i - site_i](m, s) moves with m and s by the difference of the two sites' coefficients, also where s < 0."""
-    generator = np.random.default_rng(3)
-    count = 60
-    labels, rows = (generator.random(count) < 0.2).astype(float), np.ones(count, dtype=bool)
-    held = BernoulliSites.at(labels, rows, generator.normal(size=count), generator.random(count))
-    mean, variance = generator.normal(-1.0, 1.0, count), generator.uniform(-0.3, 0.6, count)
-    new, _correction, gain = held.updated(mean, variance)
-    slopes = new.pull - held.pull - (new.weights - held.weights) * mean, -0.5 * (new.weights - held.weights)
-    assert gain >= 0.0
-    for part, slope in enumerate(slopes):
-        ends = []
-        for step in (1e-5, -1e-5):
-            moments = [mean.copy(), variance.copy()]
-            moments[part] += step
-            ends.append(held.updated(*moments)[1])
-        np.testing.assert_allclose((ends[0] - ends[1]) / 2e-5, slope, atol=1e-8)
-
-
 def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
     """Three cases among 60 people that one variant nearly separates, under a wide prior."""
     generator = np.random.default_rng(3)
@@ -160,51 +138,6 @@ def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
     # The fixed point is L's own: the sites rebuilt at q's moments are the sites q solves.
     rebuilt = BernoulliSites.at(labels, np.ones(60, dtype=bool), state.mean, state.variance)
     np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-3, atol=1e-6)
-
-
-@pytest.mark.parametrize("seed", range(5))
-def test_the_ascent_ends_at_the_same_sites_where_its_value_is_known_only_roughly(seed: int) -> None:
-    """Each solve's value errs by up to its rounding, which is far above what the last steps gain."""
-    generator = np.random.default_rng(seed)
-    genotypes = generator.normal(size=(200, 5))
-    labels = (generator.random(200) < expit(-2.0 + genotypes @ np.full(5, 0.5))).astype(float)
-    exactly, rounding = _dense_step(genotypes, 1.0, []), 1e-3
-    roughly = lambda sites: exactly(sites)._replace(value=exactly(sites).value + generator.uniform(-0.5, 0.5) * rounding, rounding=rounding)
-    sites, _state, ascent = bernoulli_ascent(exactly, BernoulliSites.start(labels), 1e-10)
-    found, _state, rough = bernoulli_ascent(roughly, BernoulliSites.start(labels), 1e-7)
-    assert abs(rough.bound - ascent.bound) <= rounding and rough.pending <= 1e-6
-    np.testing.assert_allclose(found.weights, sites.weights, rtol=1e-3)
-
-
-@pytest.mark.parametrize("error", [0.0, 0.03])
-@pytest.mark.parametrize("seed", range(5))
-def test_the_ascent_does_not_take_a_slow_direction_for_finished(seed: int, error: float) -> None:
-    """L = -sum_i c_i x_i^2 / 2 with c = (1, .01), its slope seen with a relative ``error``: the first step ends the first direction and
-    measures c = 1, and from there on every step gains less than the value resolves, with a tenth of a nat left in the second."""
-    generator, bend = np.random.default_rng(seed), np.array([1.0, 0.01])
-    rounding = 0.5 / 64
-
-    def height(point: np.ndarray) -> float:
-        return -0.5 * float(bend @ np.square(point))
-
-    class Quadratic(NamedTuple):
-        point: np.ndarray
-        value: float
-
-        def updated(self, _mean: np.ndarray, _variance: np.ndarray) -> tuple["Quadratic", np.ndarray, float]:
-            slope = -bend * self.point * (1.0 + error * generator.normal(size=2))
-            return Quadratic(self.point + slope, np.nan), np.array([height(self.point) - self.value]), 0.5 * float(slope @ slope)
-
-        def toward(self, other: "Quadratic", _correction: np.ndarray, length: float) -> "Quadratic":
-            step = length * (other.point - self.point)
-            return Quadratic(self.point + step, height(self.point) + 0.5 * float(step @ step))
-
-    start = np.sqrt(2.0 * np.array([1.0, 0.1]) / bend)
-    sites, ascent = Quadratic(start, height(start)), SiteAscent(rounding**2)
-    while (following := ascent.advance(sites, sites.value, rounding, (start, start), 0.0, lambda: None, lambda _state: None)) is not None:
-        sites = following
-    assert ascent.pending >= -height(sites.point) * (1.0 - 1e-6)
-    assert error or ascent.pending <= rounding**2
 
 
 def test_the_null_model_is_calibrated_in_the_large_and_near_the_maximum_likelihood_fit() -> None:

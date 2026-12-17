@@ -29,11 +29,6 @@ rho_b the diagonal of (diag(u_b) + a_b G_b)^-1. With one block it is the determi
 enters by the chain rule: F and d are summed over the pairs of neighbours, less the blocks that two pairs share, which is exact
 where a block says nothing about the block after next that the one between does not.
 
-**Unequal rows** (a binary trait's weights omega_i, with X'WX in the place of X'X / sigma^2). Where a person's weight says nothing
-about its genotypes, the same limit holds with the unweighted Grams, each scaled to the diagonal P: only what all blocks share
-changes, -n' log(1 - d / n') to sum_i log(1 + omega_i q) and 1 - d / n' in a_b to A = sum_i omega_i / (1 + omega_i q) over
-sum_i omega_i, q being where sum_i omega_i q / (1 + omega_i q) = d (``_Rows``).
-
 The value is stationary in l and in every d_b, so its slopes are those at fixed l and a: with e_j = rho_j / t_j - 1, they are
 e_j / 2t_j in w_j, e_j / 2t_j l_j in b_j, and -1/2 sum_j e_j in log sigma^2 at fixed w and b.
 """
@@ -97,14 +92,13 @@ class BlockGrams:
 
 @dataclass(frozen=True)
 class EvidenceCorrection:
-    """C in nats and its slopes: per effect in w_j, in b_j and in log P_j, and in the rows' weights at fixed P where they were given.
+    """C in nats and its slopes: per effect in w_j, in b_j and in log P_j.
     ``levels`` holds l per window and ``shares`` the windows' d_b, both where C is stationary."""
 
     value: float
     by_within: F64Array
     by_between: F64Array
     by_log_precision: F64Array
-    by_weight: F64Array | None
     levels: tuple[F64Array, ...]
     shares: F64Array
 
@@ -112,50 +106,6 @@ class EvidenceCorrection:
     def by_log_noise(self) -> float:
         """C's slope in log sigma^2 at fixed w and b."""
         return -float(np.sum(self.by_log_precision))
-
-
-@dataclass(frozen=True)
-class _Rows:
-    """The rows' part of the determinant at a given d: n' residual dimensions of equal weight, or of ``weights``, whose mean is 1."""
-
-    dimension: float
-    weights: F64Array | None
-
-    def reach(self, taken: float) -> float:
-        """q at d = ``taken``."""
-        reach = taken / (self.dimension - taken)
-        if self.weights is None or not taken > 0.0:
-            return reach
-        if not taken < np.count_nonzero(self.weights) * self.dimension / self.weights.shape[0]:
-            raise FloatingPointError("the effects take more dimensions than the rows with weight have: C has no value here")
-        # d(q) is concave and at most its value for equal weights, so Newton from their q rises to the root.
-        step, each = math.inf, self.dimension / self.weights.shape[0]
-        while step > np.finfo(np.float64).eps * reach * self.weights.shape[0]:
-            open_ = 1.0 / (1.0 + self.weights * reach)
-            slope = each * float(np.sum(self.weights * open_ * open_))
-            step = (taken - each * reach * float(self.weights @ open_)) / slope
-            reach += step
-        return reach
-
-    def at(self, taken: float) -> tuple[float, float, float]:
-        """(log of A = the weight left over all of it, -dlog A / dd, sum_i log(1 + omega_i q)) at d = ``taken``."""
-        left = self.dimension - taken
-        if self.weights is None or not taken > 0.0:
-            return math.log(left / self.dimension), 1.0 / left, -self.dimension * math.log(left / self.dimension)
-        reach, each = self.reach(taken), self.dimension / self.weights.shape[0]
-        open_ = 1.0 / (1.0 + self.weights * reach)
-        free = each * float(self.weights @ open_)
-        falls = each * float(np.sum(np.square(self.weights * open_)))
-        rises = each * float(np.sum(self.weights * open_ * open_))
-        return math.log(free / self.dimension), falls / (free * rises), each * float(np.sum(np.log1p(self.weights * reach)))
-
-    def slope(self, taken: float) -> F64Array | None:
-        """C's slope in each weight at fixed P: -1/2 q / (1 + omega_i q), less what the weights' mean, which P holds, takes back."""
-        if self.weights is None:
-            return None
-        reach = self.reach(taken)
-        open_ = reach / (1.0 + self.weights * reach)
-        return -0.5 * self.dimension / self.weights.shape[0] * (open_ - float(np.mean(self.weights * open_)))
 
 
 def _variance_parts(mean: F64Array, variance: F64Array, shift: F64Array) -> tuple[F64Array, F64Array]:
@@ -281,10 +231,10 @@ def narrowed(grams: BlockGrams, excess: F64Array, sample_count: int, draw_count:
 
 def evidence_correction(
     grams: BlockGrams, ties: TieGroups, precision: F64Array, mean: F64Array, variance: F64Array, shift: F64Array, residual_dimension: float, tolerance: float,
-    working_bytes: int, array_module: Any = np, start: EvidenceCorrection | None = None, weights: F64Array | None = None,
+    working_bytes: int, array_module: Any = np, start: EvidenceCorrection | None = None,
 ) -> EvidenceCorrection:
     """C to ``tolerance`` nats at q's moments and the ``precision`` P they were formed with, one of each per effect; tied effects
-    share a column of ``grams``, whose scale is P's. ``weights`` are the rows' where they differ, over their mean, which P holds.
+    share a column of ``grams``, whose scale is P's.
 
     A window finds its own l at a given a_b: l_j -> 1 + b_j e_j / (l_j t_j) is a descent direction, halved until the value
     falls. The d_b are found by substitution, all scaled to a secant step in their sum d. Each stops where its second-order
@@ -335,28 +285,27 @@ def evidence_correction(
                 levels[position] = at if allowed <= tolerance else level
                 return best, own, _host(excess), _host(relative)
 
-    rows_left = _Rows(residual_dimension, weights)
     before: tuple[float, float] | None = None
     allowed = np.inf
     while True:
         total = float(counted @ effective)
-        open_share, fall, shared = rows_left.at(total)
-        scales = math.exp(open_share) / (1.0 - effective / residual_dimension)
+        left_over = residual_dimension - total
+        scales = (left_over / residual_dimension) / (1.0 - effective / residual_dimension)
         values, shares, excesses, relatives = zip(*_side_by_side(held, working_bytes, solved, scales, np.full(count, allowed)))
         updated = np.array(shares)
         # At the d_b it was formed with, the value is off by n' (da / 2a)^2 or less.
         moved = float(counted @ (updated - effective))
-        left = residual_dimension * (0.5 * float(np.sum(np.abs(updated - effective))) * fall) ** 2
+        left = residual_dimension * (0.5 * float(np.sum(np.abs(updated - effective))) / left_over) ** 2
         if max(left, allowed) <= tolerance:
             break
         allowed = max(tolerance, min(left, 0.5 * allowed))
-        # As a function of d the sum of the new d_b falls, by at most -d dlog A / dd: what is left of d - sum has a slope between 1
+        # As a function of d the sum of the new d_b falls, by at most d / (n' - d): what is left of d - sum has a slope between 1
         # and 1 more than that, the secant's within it. Never more than half the way to n', which d stays below.
         slope = 1.0 if before is None or total == before[0] else (before[1] - moved) / (total - before[0])
         before = total, moved
-        aim = total + min(moved / min(max(slope, 1.0), 1.0 + total * fall), 0.5 * (residual_dimension - total))
+        aim = total + min(moved / min(max(slope, 1.0), 1.0 + total / left_over), 0.5 * left_over)
         effective = updated * (aim / (total + moved)) if total + moved > 0.0 else updated
-    remaining = -shared - residual_dimension * float(counted @ np.log1p(-effective / residual_dimension))
+    remaining = residual_dimension * (math.log(left_over / residual_dimension) - float(counted @ np.log1p(-effective / residual_dimension)))
     by_within, by_between, by_log_precision = (np.zeros(order.shape[0]) for _slope in ("w", "b", "log P"))
     kept = tuple(_host(level) for level in levels)
     for position, (times, relative, level, excess) in enumerate(zip(counted, relatives, kept, excesses)):
@@ -366,14 +315,14 @@ def evidence_correction(
         by_log_precision[rows] += 0.5 * times * excess
     return EvidenceCorrection(
         value=float(counted @ np.array(values)) + 0.5 * remaining, by_within=by_within, by_between=by_between,
-        by_log_precision=by_log_precision, by_weight=rows_left.slope(total),
+        by_log_precision=by_log_precision,
         levels=kept, shares=effective,
     )
 
 
 def correction_curvature(
     correction: EvidenceCorrection, grams: BlockGrams, ties: TieGroups, precision: F64Array, mean: F64Array, variance: F64Array, shift: F64Array, residual_dimension: float,
-    within_moves: F64Array, between_moves: F64Array, noise_moves: F64Array, working_bytes: int, array_module: Any = np, weights: F64Array | None = None,
+    within_moves: F64Array, between_moves: F64Array, noise_moves: F64Array, working_bytes: int, array_module: Any = np,
 ) -> F64Array:
     """C's second derivative in (w, b, log sigma^2) between any directions, the columns of (dw, db, dlog sigma^2), l and d_b
     following.
@@ -389,7 +338,7 @@ def correction_curvature(
     at fixed l and J = diag(l - 1/2) + 1/2 rho rho' o H that in log l. The shares d_b then move with log a_b."""
     held = _Windows(grams, ties, precision, array_module)
     xp, order, counted = array_module, held.order, held.counted
-    open_share, fall, _shared = _Rows(residual_dimension, weights).at(float(counted @ correction.shares))
+    left_over = residual_dimension - float(counted @ correction.shares)
     parts = [xp.asarray(part[order]) for part in (*_variance_parts(mean, variance, shift), within_moves, between_moves)]
     # The directions, and last the window's own log a_b.
     alpha, beta = xp.asarray(np.append(-noise_moves, 1.0)), xp.asarray(np.append(np.zeros_like(noise_moves), 1.0))
@@ -423,14 +372,14 @@ def correction_curvature(
             result = result - slope.T @ xp.linalg.solve(own, slope)
         return 0.5 * _host(result)
 
-    found = np.array(_side_by_side(held, working_bytes, second, correction.levels, math.exp(open_share) / (1.0 - correction.shares / residual_dimension)))
-    # d_b = -2 dC_b / dlog a_b moves by A_b at a fixed a_b and by kappa_b dlog a_b, dlog a_b = dd_b / (n' - d_b) + (dlog A / dd) dd.
+    found = np.array(_side_by_side(held, working_bytes, second, correction.levels, (left_over / residual_dimension) / (1.0 - correction.shares / residual_dimension)))
+    # d_b = -2 dC_b / dlog a_b moves by A_b at a fixed a_b and by kappa_b dlog a_b, dlog a_b = dd_b / (n' - d_b) - dd / (n' - d).
     moves, own = -(2.0 * found[:, :-1, -1]), -(2.0 * found[:, -1, -1])
     room = residual_dimension - correction.shares
     gain = 1.0 / (1.0 - own / room)
     total = (counted * gain) @ moves
     result = np.einsum("b,bij->ij", counted, found[:, :-1, :-1]) - 0.5 * (moves.T * (counted * gain / room)) @ moves
-    return result + 0.5 * np.outer(total, total) / (1.0 / fall + float(np.sum(counted * own * gain)))
+    return result + 0.5 * np.outer(total, total) / (left_over + float(np.sum(counted * own * gain)))
 
 
 @dataclass(frozen=True)

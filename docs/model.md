@@ -69,15 +69,14 @@ at most $s^2C$ nats. The parts leave out at most $1/2K$ where that costs no more
 more in a cohort of several ancestries, where every pair has some LD. The means respond to a change through $R^{-1}$,
 $R=\mathrm{diag}(1/v_j-P_j)+X_P'X_P/\sigma^2$, which for a Gaussian prior is the exact posterior covariance.
 
-Every trait's prior is learned on $\mathrm{ELBO}+C$, and so is a quantitative trait's noise, whose divisor is then
-$n-k-2\,\partial C/\partial\log\sigma^2$ in place of $n-k$. A binary trait's sites settle where $\sum_i\ell_i$ and $C$ are stationary
-together (`binary_likelihood`). In the prior, $C$ acts as a change of the cavities:
+A quantitative trait's prior and noise are learned on $\mathrm{ELBO}+C$; the noise's divisor is then
+$n-k-2\,\partial C/\partial\log\sigma^2$ in place of $n-k$. A binary trait's prior is learned on the ELBO alone. In the prior, $C$ acts as a change of the cavities:
 $v_j+2v_j^2\,\partial C/\partial v_j$ is the marginal variance that the sum stands for, $(R^{-1})_{jj}$ for a Gaussian prior, and the
 cavity $(P_j,h_j)$ below is the one $q_j$'s site leaves of a Gaussian that wide and moved by $\partial C/\partial m_j$. A line in $x$ in its
 place would carry $C$ on where $q_j$'s moments no longer move.
 
 **Several modes.** Near-duplicate columns make several fixed points. Distinct ones $c$ are mixed with
-$w_c\propto e^{\mathrm{ELBO}_c+C_c}$.
+$w_c\propto e^{\mathrm{ELBO}_c+C_c}$, without $C_c$ for a binary trait.
 
 ## Empirical Bayes
 
