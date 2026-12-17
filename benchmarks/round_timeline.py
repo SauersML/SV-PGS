@@ -41,7 +41,9 @@ LOOP_PHASES = ("mean_field_solve", "eb")
 CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
 """An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): its form, the
 response's posterior solves, the factor's among them, and its genotype products."""
-ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "uploaded_read", "together", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, "mode_search", "variance_average", "closing")
+LINE_PHASES = ("line_integrals",)
+"""The integrals along lines that one value of the evidence takes, inside its eb_iteration (``scale_mixture_ep._line_corrections``)."""
+ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "uploaded_read", "together", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, *LINE_PHASES, "mode_search", "variance_average", "closing")
 """The engine's phases, which belong inside the fit step; the resident fill and the uploaded reads are the device
 route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_request")
@@ -236,7 +238,7 @@ def report(timeline: Timeline, baseline: dict | None = None) -> str:
 
 def run_fixture(directory: Path) -> str:
     """The pipeline from samples to export, run twice in ``directory``, the second time reusing every step; its progress log. The
-    measurement model, engine and scorer are the real ones and the inputs tests/test_workspace_pipeline.py's, with one model per trait
+    measurement model, engine and scorer are the real ones and the inputs tests/workspace.py's, with one model per trait
     and arm. It repeats exactly: one thread and fixed seeds."""
     import dataclasses
     import os
@@ -245,7 +247,7 @@ def run_fixture(directory: Path) -> str:
     from all_of_us.config import WorkspaceConfig, workspace_bindings
     from all_of_us.pipeline import run_pipeline
     from tests.oracles import fit_at_exponent
-    from tests.test_workspace_pipeline import (
+    from tests.workspace import (
         BUDGET,
         _FakeBigQuery,
         _omop_rows,
@@ -266,7 +268,7 @@ def run_fixture(directory: Path) -> str:
     saved = phenotypes.fit_occasion_model
     log = io.StringIO()
     os.environ.update(patched)
-    # The occasion model at the identity transform (as tests/test_workspace_pipeline.py's dry run).
+    # The occasion model at the identity transform (as tests/workspace.py's dry run).
     phenotypes.fit_occasion_model = lambda occasions: fit_at_exponent(occasions, 1.0)
     try:
         with contextlib.redirect_stderr(log):

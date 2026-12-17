@@ -462,13 +462,14 @@ def training_prevalence(labels: F64Array) -> float:
 
 @dataclass(frozen=True)
 class BinaryComponent:
-    """One component of a binary model's mixture in its own metric W (its final sites). Given effects b the covariates'
-    mean is ``anchor`` - ``loading`` b, (C'WC)^+ C'W z less (C'WC)^+ C'W X b, with ``covariance`` (C'WC)^+; ``alpha`` is
-    that mean at the component's own effects, and the predictor moments are on the training rows, with their labels."""
+    """One component of a binary model's mixture in its own metric W, the ``weights`` of the people at its final sites. Given effects b
+    the covariates' mean is ``anchor`` - (C'WC)^+ C'W X b, with ``anchor`` (C'WC)^+ C'W z and ``covariance`` (C'WC)^+; ``alpha`` is
+    that mean at the component's own effects, and the predictor moments are on the training rows, with their labels. Nothing here is as
+    long as the records."""
 
     alpha: F64Array
     anchor: F64Array
-    loading: F64Array
+    weights: F64Array
     covariance: F64Array
     predictor_mean: F64Array
     predictor_variance: F64Array
@@ -478,8 +479,8 @@ class BinaryComponent:
 def mixture_covariates(
     components: Sequence[BinaryComponent], weights: F64Array, chosen: I64Array, loaded: F64Array,
 ) -> tuple[F64Array, F64Array, F64Array, float]:
-    """A binary mixture's covariate terms and predictive shift: alpha's mean, each draw's anchor_c - loading_c b for the
-    component c = ``chosen[k]`` it came from (``loaded[:, k]`` = loading_c b), the within-component covariance's mean
+    """A binary mixture's covariate terms and predictive shift: alpha's mean, each draw's anchor_c - ``loaded[:, k]`` for the
+    component c = ``chosen[k]`` it came from (``loaded[:, k]`` = (C'WC)^+ C'W X b in its metric), the within-component covariance's mean
     (the spread between components is the draws'), and the intercept shift that puts the mean predictive over the
     training rows at their prevalence under the mixture's predictor moments."""
 
