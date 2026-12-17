@@ -82,16 +82,17 @@ def test_a_fit_returns_the_noise_of_its_mixture(tmp_path: Path) -> None:
     basis = np.linalg.qr(problem.covariates[:TRAINING])[0]
     project = lambda values: values - basis @ (basis.T @ values)
     columns, targets = project(problem.standardized()[:TRAINING]), project(problem.targets[:TRAINING])
-    mean = fit.member_mean[:, 0]
-    # The law's variance of each member about the whole mean, less what its place's solutions differ by, and their differences together.
-    variance = law.marginal_summary(0, mean.size, mean)[0]
     components = np.stack([component_mean(law, 1 << 22, component) for component in range(law.weights.shape[0])])
-    between = 0.0
-    for place, weights in enumerate(law.weights.T):
-        own = law.place == place
-        moves = components[:, own] - mean[own]
-        between += weights @ np.sum((moves @ columns[:, own].T) ** 2, axis=1) - weights @ moves**2 @ np.sum(columns[:, own] ** 2, axis=0)
-    expected = np.sum((targets - columns @ mean) ** 2) + variance @ np.sum(columns**2, axis=0) + between
+    # Under each prior: what its mean leaves, and what a place's solutions differ by together less what they do member by member. Then each member's variance under its prior.
+    variance, expected = law.marginal_summary(0, columns.shape[1], np.zeros(columns.shape[1]))[0], 0.0
+    for share, place in law.priors():
+        mean = np.sum(law.weights[:, place] * components, axis=0)
+        variance, expected = variance - share * mean**2, expected + share * np.sum((targets - columns @ mean) ** 2)
+        for number in np.unique(place):
+            own, weights = place == number, law.weights[:, number]
+            moves = components[:, own] - mean[own]
+            expected += share * (weights @ np.sum((moves @ columns[:, own].T) ** 2, axis=1) - weights @ moves**2 @ np.sum(columns[:, own] ** 2, axis=0))
+    expected += variance @ np.sum(columns**2, axis=0)
     assert components.shape[0] > 1
     np.testing.assert_allclose(fit.noise_variance[0], expected / (TRAINING - basis.shape[1]), rtol=1e-9)
 

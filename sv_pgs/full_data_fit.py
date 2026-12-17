@@ -257,7 +257,8 @@ class FullDataFit:
     # Per model the components of its mean-field mixture (``_mode_mixture``): each member's q_j at each fixed point by its
     # pseudo-likelihood (shift, omega), components x members, omega in the component's own metric; their weights at each
     # place of the genome (components x places) and each member's place: a scorer's draw picks a component for every
-    # place (``draw_laws.ProductMixtureDraws``), and ``member_mean`` is their weighted average.
+    # place (``draw_laws.ProductMixtureDraws``), and ``member_mean`` is their weighted average, for a quantitative
+    # model that under its fitted prior alone (``_average_priors``).
     member_components: tuple[tuple[F32Array, F32Array], ...]
     component_weights: tuple[F64Array, ...]
     member_places: tuple[I64Array, ...]
@@ -2958,7 +2959,8 @@ def _average_priors(
     is its edge with one variance for every effect (``fit_place``: a log-normal one lattice step wide, every penalty weight at infinity). With few cases
     they are often within a nat of each other while their scores differ several times in size or one of them is nothing, and neither is the better one
     in general. Each has the same share beforehand, and its evidence is its solutions' (``_Component.evidence``) less its smoothness penalty, averaged over the factor
-    (``_over_variances``). Under each prior the solutions have their weights by place. A model whose priors' scores lie further from their average than
+    (``_over_variances``). Under each prior the solutions have their weights by place. A measured trait keeps its score at the fitted prior, and the average gives the
+    uncertainty around it: its intervals gain by the average, its scores haven't been shown to. A model whose priors' scores lie further from their average than
     that is from nothing says so (``model_acceptance.SIZE_OPEN``)."""
     tolerance = 0.5 / main.draw_count
     averages, unresolved, refusals = list(mixture.averages), mixture.unresolved.copy(), list(mixture.refusals)
@@ -3004,7 +3006,11 @@ def _average_priors(
                 f"model {model}: {SIZE_OPEN}the priors its fit averages over give scores of spread {spreads.min():.3g} to {spreads.max():.3g}, which lie "
                 f"{apart:.3g} from their average of spread {whole:.3g}"
             )
-    return _mixed(averages, unresolved, refusals)
+    mixed = _mixed(averages, unresolved, refusals)
+    for model in models:
+        if main.sites[model] is None:
+            mixed.mean[:, model] = mixture.mean[:, model]
+    return mixed
 
 
 def _law_priors(prior: ScaleMixturePrior, fitted: F64Array, given: AveragedPriors | None, records: I64Array | slice = slice(None), folder: Path | None = None) -> dict[str, Any]:

@@ -427,6 +427,9 @@ def test_a_measured_trait_s_variances_weigh_by_their_exact_evidence(tmp_path: Pa
     # What the ELBO lacks differs between the variances by nats, and what the evidence lacks by a tenth of that.
     assert np.ptp(exact - evidence) < 0.1 * np.ptp(exact - alone)
     assert averaged.weights[0].shape[0] == factors.size and averaged.priors[0].shares.sum() == pytest.approx(1.0)
+    # The score stays the fitted prior's; the average is what lies around it.
+    np.testing.assert_array_equal(averaged.mean, modes.mean)
+    assert not np.array_equal(averaged.averages[0].mean, modes.mean[:, 0])
 
 
 def test_a_whole_yes_no_fit_averages_both_peaks_and_names_one_without_a_fixed_point(tmp_path: Path, monkeypatch) -> None:

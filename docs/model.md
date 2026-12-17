@@ -86,7 +86,8 @@ $$w_{ka}\propto\Pi_k(a)\sum_c e^{\mathcal E_{kac}-\frac12x_k'S_\rho x_k},\qquad 
 
 $J$ has ones on its diagonal and $a_ia_jr_{ij}$ beside it, with $a_j^2=\min(P_jv_j,1)$ and $r$ the records' correlations (`linked_effects`). For normal effects $\mathcal E$ is the
 evidence. The ELBO alone takes linked effects as independent and misses more the larger the variances are, so it favours those that are too small: on 27 simulated traits
-nine-in-ten intervals held 80% of the people with it, and 86 to 88% with the correction. A yes/no trait goes by its ELBO; what the correction does there isn't measured yet.
+nine-in-ten intervals held 80% of the people with it, and 86 to 88% with the correction. The scores of measured traits gained nothing sure from the average ($r^2$ +.002, standard error .001),
+so their score stays that of the learned prior and the average gives the uncertainty around it. A yes/no trait goes by its ELBO; what the correction does there isn't measured yet.
 $\Pi_k(a)$ is the share of the prior on the trait's heritability that lies nearest to what prior $k$ expects at $a$, the mean of $W/(W+\sigma^2)$ over its draws of
 $W=\sum_j\beta_j^2$, with $\sigma^2=\pi^2/3$ for a yes/no trait. That prior is log-normal in $h^2/(1-h^2)$ with median 0.1 and standard deviation 2 in the log, a choice made on simulated traits.
 Under each prior its solutions have weights of their own at every place of the genome, and a posterior draw takes one prior for all of it.
