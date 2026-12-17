@@ -28,7 +28,7 @@ import weakref
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import cached_property, partial
-from typing import Any, Callable, Generator, Iterator, Sequence
+from typing import Any, Callable, Generator, Sequence
 
 import time
 
@@ -1031,13 +1031,6 @@ class _FullDataMeanField:
     def _group_values(self, values: F64Array) -> F64Array:
         """sum_j s_j v_j per group, for member values (p_members x r)."""
         return self.ties.sums(self.sign, values)
-
-    def _pieces(self, count: int) -> Iterator[tuple[int, int]]:
-        """The members of a block whose node terms a sweep forms at once (``device_sweep``): no more than have two dense
-        (n x width) float64 arrays in the working set."""
-        width = max(1, self.working_bytes // (2 * self.sample_count * np.dtype(np.float64).itemsize))
-        for start in range(0, count, width):
-            yield start, min(start + width, count)
 
     def _metric(self, metric: tuple | None) -> tuple[DualModels, F64Array]:
         """(the projector, the root weights (n, M)): the current metric's, or a fixed point's own held one."""
