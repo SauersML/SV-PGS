@@ -220,7 +220,7 @@ extern "C" __global__ void join_records(
 // terms have one sign; or ``by_covariate`` every disease's w times each covariate, briefly: with u the covariates made orthonormal at the weights, that
 // moves x'Wx by about 2^-10 |u'Wx| (sum of w x^2 |u|^2)^1/2, which is nothing among thousands of people. Many people can have one and the same product,
 // which the nearest number would miss in the same direction for all of them: each person's is rounded up as often as it is close to the upper one instead,
-// by multiples of the golden section, which fill the unit evenly.
+// by multiples of the golden section, which fill the unit evenly, from 0 again in every CHUNK of people.
 extern "C" __global__ void cut_weights(
     const float* const weights, const float* const* const covariates, const float* const peaks, const int first, const int by_covariate, const int people,
     unsigned short* const pieces)
@@ -231,7 +231,7 @@ extern "C" __global__ void cut_weights(
     if (by_covariate) {
         const int disease = number / COVARIATES;
         const float weight = weights[(long long)disease * people + person];
-        const unsigned upwards = (unsigned)person * 2654435769u >> 19;
+        const unsigned upwards = (unsigned)(person % CHUNK) * 2654435769u >> 19;
         cut_briefly(weight * covariates[disease][(long long)(number % COVARIATES) * people + person], per_peak, pieces + (long long)column * people + person, upwards);
     } else {
         unsigned short* const high = pieces + (2LL * column) * people + person;
@@ -239,14 +239,14 @@ extern "C" __global__ void cut_weights(
     }
 }
 
-// found [first + column][record] += the sums of the pieces, in the tile's own units.
+// found [first + column][record] += the sums of the pieces, in units of a 1024th of the column's peak and the tile's own.
 extern "C" __global__ void join_sums(
-    const float* const sums, const float* const peaks, const int first, const int parts, const int records, const int columns, double* const found)
+    const float* const sums, const int first, const int parts, const int records, const int columns, double* const found)
 {
     const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (at >= (long long)records * columns) return;
     const int column = (int)(at / records);
-    found[(long long)first * records + at] += (double)peaks[first + column] / 1024.0 * joined(sums + (long long)parts * column * records + at % records, records, parts);
+    found[(long long)first * records + at] += joined(sums + (long long)parts * column * records + at % records, records, parts);
 }
 
 // squares [record][disease] = x'Wx less the covariates' part, from first and second [disease][record] = w'tile and w'tile^2, and
