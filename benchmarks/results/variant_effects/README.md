@@ -177,6 +177,13 @@ uncertainty. It shows as intervals that lie below the truth more often than abov
 - **What follows:** at 87% or more in every type, intervals can be shown for traits like these. Below that they stay out of the report. If the truth lies above more than 10% of the intervals, where
   5% would be right, the draws don't show the shortfall, and the report has to say it in words.
 
+*Added on 17 December, before any of these intervals was read.* The fits above are at b2fd9e43. Since 57966598 a measured trait's intervals come from an average over several priors, which brought
+nine-in-ten intervals for a person's genetic value from 80% to 86 to 88% on 27 simulated traits. The report draws from the same law, so the 72 traits are fitted once more with the average. With
+the true prior given there is nothing to average, and that half isn't repeated.
+
+- **I expect** the average to help, but not enough: the genetic variance held in 55% of the traits, the deletions' share in 65%, and the truth above the interval at least twice as often as below it.
+- **What follows:** the rule above goes by these fits, because this is what the package gives now. The first ones show what the average changed.
+
 ## What it can't show
 
 - Near copies can't be told apart. A count of variants is a count of signals as far as the people resolve them.
