@@ -11,6 +11,7 @@ from sv_pgs.card_genotypes import CardGenotypes, People
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import grantable
 from sv_pgs.small_matrices import TILE, SmallMatrices
+from sv_pgs.thin_factors import CohortDirections
 
 _THREADS = 256
 _TOGETHER = 8
@@ -46,6 +47,27 @@ class Precision(NamedTuple):
     tolerance: float
 
 
+def _wide(middles: Sequence[tuple[Sequence[int], F64Array]]) -> int:
+    """The rows of a chromosome's small matrix, whole launches of threads."""
+    return -(-max(middle.shape[0] for _members, middle in middles) // _THREADS) * _THREADS
+
+
+def _request_bytes(chromosomes: int, wide: int, records: int, people: int, columns: int, beside: int) -> int:
+    """A request's columns with what is held of them all and of the ``beside`` that are solved at a time, its precision in double and single, H of
+    every chromosome in single, one of them and its inverse in double, and its people."""
+    double, single = np.dtype(np.float64).itemsize, np.dtype(np.float32).itemsize
+    fixed = (chromosomes * single + 2 * double) * wide**2 + records * _HELD * (double + single) + _HELD * people * single
+    return fixed + (_HELD * columns + _VECTORS * beside) * records * double
+
+
+def solves_bytes(directions: CohortDirections, people: int, columns: int) -> int:
+    """The card's bytes of ``CardSolves`` over ``directions``, and the least that a request with so many ``columns`` takes beside it."""
+    double, single = np.dtype(np.float64).itemsize, np.dtype(np.float32).itemsize
+    chromosomes, wide, records = len(directions.middles), _wide(directions.middles), sum(part.shape[0] for part in directions.loadings)
+    shared = chromosomes * wide**2 * double + (sum(part.size for part in directions.loadings) + records) * single
+    return shared + _request_bytes(chromosomes, wide, records, people, columns, 1)
+
+
 class CardSolves:
     """Forms T'R^-1 T of many diseases for the genotypes of one card (``each``).
 
@@ -61,7 +83,7 @@ class CardSolves:
         widths = [part.shape[1] for part in loadings]
         self.starts, self.offsets = np.cumsum([0, *(part.shape[0] for part in loadings)]), np.cumsum([0, *widths])
         self.members = [range(members[0], members[-1] + 1) for members, _middle in middles]
-        self.wide = -(-max(middle.shape[0] for _members, middle in middles) // _THREADS) * _THREADS
+        self.wide = _wide(middles)
         held, self.middles = np.empty(int(self.starts[-1])), cupy.zeros((len(middles), self.wide, self.wide))
         for place, (members, middle) in enumerate(middles):
             # Neighbouring blocks can share directions, and a preparation needs only the leading digits of what they have in common.
@@ -121,11 +143,8 @@ class CardSolves:
         if not all(able):
             others = iter(self.each([own for own, good in zip(wanted, able) if good]))
             return [next(others) if good else np.linalg.LinAlgError("the precision's diagonal is not positive: it has no preparation") for good in able]
-        # A request's columns with everything that a solve holds of them, its precision in double and single, H of every chromosome in single, one of them
-        # and its inverse in double, and its people.
-        double, single = np.dtype(np.float64).itemsize, np.dtype(np.float32).itemsize
-        fixed = (len(self.members) * single + 2 * double) * self.wide**2 + int(self.starts[-1]) * _HELD * (double + single) + _HELD * people * single
-        ends = np.cumsum([fixed + (_HELD + _VECTORS) * own.columns.size * double for own in wanted])
+        widths = [own.columns.shape[1] for own in wanted]
+        ends = np.cumsum([_request_bytes(len(self.members), self.wide, int(self.starts[-1]), people, width, width) for width in widths])
         while len(found) < len(wanted):
             before = int(ends[len(found) - 1]) if found else 0
             room = grantable(cupy, int(ends[-1]) - before, evicting=False)

@@ -8,7 +8,8 @@ other on the same processors. Each study's line goes to a file of this run in ST
 commit of main is fitted once for everybody. ``--time`` fits both anyway: seconds are compared only between fits of one run.
 
 ``--between`` takes the versions between BASE and NEW, the oldest first. Where NEW is worse or slower, they get the studies that show it most, and the last lines
-name the step between two of them that did it, with its commits.
+name the step between two of them that did it, with its commits. Of more than ``STEPS`` versions so many get fitted, evenly spread. The command then ends with 1.
+``.github/workflows/compare.yml`` does this for main.
 
 The studies come in ``LOOKS`` parts, and after each the answer is one of
 
@@ -55,7 +56,7 @@ SMALL = {
     "many_one_percent": {"people": 8_000, "records": 1_000, "causal": 1.0, "heritability": 0.4, "cases": 0.01},
 }
 """What each small study changes in ``hunt.MIDDLE``."""
-LOOKS, ALPHA, FOUND, SLOWER = 4, 0.05, one_strong_record.FOUND, 1.1
+LOOKS, ALPHA, FOUND, SLOWER, STEPS = 4, 0.05, one_strong_record.FOUND, 1.1, 8
 SEEDS = {setting: range(hunt.CONFIRM_SEEDS + 1_000 * place, hunt.CONFIRM_SEEDS + 1_000 * place + 12) for place, setting in enumerate(SMALL, 1)}
 
 Study = tuple[str, int]
@@ -181,6 +182,8 @@ class Pair(NamedTuple):
     r2: tuple[float, float]
     lost: tuple[int, int]
     """How many traits' signals each lost, those without a score among them."""
+    unseen: int
+    """How many traits' signals no version in the store finds. They count as lost by neither."""
     ended: tuple[int, int]
     log_loss: float | None
     """What NEW adds, as a share of BASE's."""
@@ -200,7 +203,7 @@ def pairs(held: Fits, base: str, new: str, studies: Iterable[Study]) -> list[Pai
         loss, auc = mean("expected_log_loss"), mean("expected_auc")
         lost = tuple(sum(not hunt.scored(fit) or top >= FOUND and fit["r2"] < top / 2 for fit, top in zip(fits, best)) for fits in (before, after))
         found.append(Pair(
-            *study, mean("r2") or (0.0, 0.0), lost, tuple(sum(map(hunt.scored, fits)) for fits in (before, after)), loss and loss[1] / loss[0] - 1, auc and auc[1] - auc[0],
+            *study, mean("r2") or (0.0, 0.0), lost, sum(top < FOUND for top in best), tuple(sum(map(hunt.scored, fits)) for fits in (before, after)), loss and loss[1] / loss[0] - 1, auc and auc[1] - auc[0],
             mean("seconds") if lines[0]["run"] == lines[1]["run"] else None))
     return found
 
@@ -267,8 +270,8 @@ def blamed(held: Fits, trees: Mapping[str, str], telling: Sequence[Study], slowe
     return "\n".join([f"the {len(telling)} studies that show it most, version by version:", *lines, f"the step is from {names[place - 1]} to {names[place]}:", told])
 
 
-def compare(store: Path, base: str, new: str, name: str, workers: int, run: str, again: bool, between: Sequence[str] = ()) -> str:
-    """Fits, looks, and ends as soon as the answer is clear."""
+def compare(store: Path, base: str, new: str, name: str, workers: int, run: str, again: bool, between: Sequence[str] = ()) -> bool:
+    """Fits, looks, and ends as soon as the answer is clear. Returns whether NEW is worse or slower."""
     level, seen, said = LEVELS[name], [], "open"
     store.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -300,9 +303,11 @@ def compare(store: Path, base: str, new: str, name: str, workers: int, run: str,
         (store / f"{run}.tsv").write_text(table, encoding="utf-8")
         lost = [f"{setting} {seed}" for (setting, seed), pair in zip(seen, found) if pair.lost[1] > pair.lost[0]]
         print(table, f"{' against '.join(reversed(trees))}, level {name}: {said.upper()}{', SLOWER' if slower else ''}" + (f"\nlost or without a score only in the new one: {', '.join(lost)}" if lost else ""), sep="\n", flush=True)
+        if strong := [pair.unseen for pair in found if pair.setting == STRONG]:
+            print(f"signals of the {len(strong)} studies with one strong record that no version in the store finds, so that neither counts as losing them: {sum(strong)}", flush=True)
         if between and (said == "worse" or slower):
             first, last = trees.items()
-            middle = unpacked(between)
+            middle = unpacked(between if len(between) <= STEPS else [between[round(place * (len(between) - 1) / (STEPS - 1))] for place in range(STEPS)])
             warm(middle, level.limit)
             all_of_them = dict([first, *((commit, tree) for commit, tree in middle.items() if commit not in trees), last])
             for wanted in [reason for reason, true in ((False, said == "worse"), (True, slower)) if true]:
@@ -310,7 +315,7 @@ def compare(store: Path, base: str, new: str, name: str, workers: int, run: str,
                 telling = [study for _pair, study in order[:workers]]
                 fit(telling, held, all_of_them, level, workers, store / f"{run}.jsonl", again)
                 print(blamed(held, all_of_them, telling, wanted), flush=True)
-    return said
+    return said == "worse" or slower
 
 
 def main() -> None:
@@ -331,7 +336,7 @@ def main() -> None:
     parser.add_argument("--time", action="store_true", help="fit both versions in this run, so that their seconds can be compared")
     parser.add_argument("--between", nargs="*", default=(), metavar="COMMIT", help="the versions between them, the oldest first, to find the one that made it worse")
     given = parser.parse_args()
-    compare(given.store, given.base, given.new, given.level, given.workers, given.run, given.time, given.between)
+    sys.exit(compare(given.store, given.base, given.new, given.level, given.workers, given.run, given.time, given.between))
 
 
 if __name__ == "__main__":
