@@ -25,11 +25,13 @@ import contextlib
 import gc
 import hashlib
 import operator
+import tempfile
 import threading
 import weakref
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import cached_property
+from pathlib import Path
 from typing import Any, Callable, Generator, Iterator, NamedTuple, Sequence
 
 import time
@@ -510,19 +512,21 @@ _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "proj
 _LAW_MOMENTS = ("log normalizer", "mean", "variance", "third", "fourth")  # what ``tilted_laws`` says of a law
 _KEPT_STATES = ("the best", "the best with a curvature", "the first", "the accepted fixed point's", "the trial's")
 _COMPONENT_MEMBER_ARRAYS = ("shift", "precision")
-"""In single precision (``_Held``)."""
-_COMPONENT_SAMPLE_ARRAYS = ("image", "its move", "the place's moves", "the next stretch's moves")
+"""Of the one solution that is on its way into its file (``_Held``), in single precision."""
+_COMPONENT_SAMPLE_ARRAYS = ("its move", "the place's moves", "the next stretch's moves")
 
 
 def fit_bytes(members: int, samples: int, covariates: int, components: int, on_card: bool = False) -> int:
     """The host's bytes that a model's fit holds beside its ``working_bytes``: the main fixed point's oracle and a mode's,
-    each with its column squares, present and where a yes/no trait's step began, and regressions on ``covariates`` (0 on the processors, which keep none); the main one's kept states; the sweeps of one of them; and
+    each with its column squares, present and where a yes/no trait's step began, and regressions on ``covariates`` (0 on the processors, which keep none); while the
+    prior is searched (no ``components``) the main one's kept states; the sweeps of one of them; and
     ``components`` modes with what weighing them takes (``place_weights``: their moves over the samples, whole and at two
     places). ``on_card`` its sweeps are there, and here only what passes to them and back."""
     state = len(_MODEL_STATE_ARRAYS) - 1
-    laws = len(_COMPONENT_MEMBER_ARRAYS) * components * np.dtype(np.float32).itemsize
-    per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 2 + covariates) + len(_KEPT_STATES) * state + covariates
-    per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + len(_COMPONENT_SAMPLE_ARRAYS) * components
+    kept = 0 if components else len(_KEPT_STATES)
+    laws = len(_COMPONENT_MEMBER_ARRAYS) * min(components, 1) * np.dtype(np.float32).itemsize
+    per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 2 + covariates) + kept * state + covariates
+    per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + kept + len(_COMPONENT_SAMPLE_ARRAYS) * components
     sweeps = passing_bytes(members) if on_card else swept_bytes(members, samples)
     return sweeps + _FLOAT_BYTES * (per_member * members + per_sample * samples) + laws * members
 
@@ -1922,9 +1926,11 @@ def state_digest(parts: Sequence[F64Array]) -> np.ndarray:
     certificate is bound to, so a reader can check that the diagnostics it holds are the ones of the model it scores."""
     digest = hashlib.sha256()
     for part in parts:
-        array = np.ascontiguousarray(np.asarray(part, dtype=np.float64))
-        digest.update(f"{array.dtype.str}{array.shape}".encode())
-        digest.update(array.tobytes())
+        array = np.atleast_1d(np.asarray(part))
+        digest.update(f"{np.dtype(np.float64).str}{array.shape}".encode())
+        # A row at a time: the solutions' laws are as long as the records, and there can be many.
+        for row in array if array.ndim > 1 else (array,):
+            digest.update(np.ascontiguousarray(row, dtype=np.float64))
     return np.frombuffer(digest.digest(), dtype=np.uint8).copy()
 
 
@@ -2011,6 +2017,7 @@ def fit_empirical_bayes(
     mode_orders: int | None = None,
     orders_beside: int = 1,
     courses: Sequence[Course] = (),
+    folder: Path | None = None,
 ) -> EmpiricalBayesFit:
     """The prior of each model of ``gaussian``, learned from ``prior`` on (see the module docstring). ``seed`` draws the
     orders of the mode search.
@@ -2021,6 +2028,7 @@ def fit_empirical_bayes(
       hyperparameters carried to this prior, in place of the nested search.
     - ``mixture_start``, ``mode_orders``, ``orders_beside``: where the mode search starts, how many orders it tries and how many of them at a time
       (``_mode_mixture``).
+    - ``folder``: where the solutions' laws lie (``_filed``).
 
     Every search ends at the best place it knows (``restore_best``), and what follows starts there. The certificate describes the returned
     state: where that isn't the one the outer loop ended at, the loop's terms are withheld (NaN) and its outer criterion is unmet. A fit from the prior whose outer
@@ -2182,7 +2190,7 @@ def fit_empirical_bayes(
         started, read = time.perf_counter(), gaussian.count.passes
         mixture = _mode_mixture(
             fixed_points, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
-            orders=MODE_ORDERS if mode_orders is None else mode_orders, models=models, beside=orders_beside,
+            orders=MODE_ORDERS if mode_orders is None else mode_orders, models=models, beside=orders_beside, folder=folder,
         )
         searched, before, read = time.perf_counter(), read, gaussian.count.passes
         timing("mode_search", searched - started, models=len(models), reads=read - before, reads_before=before)
@@ -2196,7 +2204,8 @@ def fit_empirical_bayes(
             except FloatingPointError as error:
                 without = [f"model {model}: the average over its priors is without one variance for every effect: {error}" for model in averaged]
             else:
-                peaks.append(_Peak("one variance", places, [_Held(_Component.of(place, fixed_points, model), 1) for model in range(gaussian.model_count)], place.sites))
+                peaks.append(_Peak("one variance", places, [_Held(_Component.of(place, fixed_points, model), 1, folder) for model in range(gaussian.model_count)], place.sites))
+                del place
             mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks)
             timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
         return _searched_fit(
@@ -2230,7 +2239,7 @@ def _searched_fit(
             [mixture.mean[:, model], hyperparameters[model].coefficients, np.atleast_1d(hyperparameters[model].log_smoothing),
              np.array([float(noise[model])])]
             + list(mixture.components[model])
-            + [mixture.weights[model].ravel(), mixture.places[model].astype(np.float64).ravel(), covariate_coefficients[:, model]]
+            + [mixture.weights[model].ravel(), mixture.places[model], covariate_coefficients[:, model]]
             + ([] if (several := mixture.priors[model]) is None else [several.shares, *(np.append(coefficients, factor) for coefficients, factor in several.laws)])
         )
         for model in range(model_count)
@@ -2368,19 +2377,36 @@ class _Component:
         )
 
 
-class _Held:
-    """One model's distinct solutions, the main fixed point first. Their laws lie once in memory, in one ``shift`` and one ``omega`` (solutions x members) with room for the
-    ``most`` solutions that its search can find; a row takes memory from when it is written."""
+def _filed(shape: tuple[int, ...], dtype: Any, folder: Path | None) -> np.ndarray:
+    """An array in a nameless file in ``folder`` (None: the system's for such files): its rows take room there from when they are written, and memory only while there is
+    some to spare. The file goes with the array."""
+    with tempfile.TemporaryFile(dir=folder) as file:
+        return np.asarray(np.memmap(file, dtype=dtype, mode="w+", shape=shape))
 
-    def __init__(self, main: _Component, most: int) -> None:
+
+def _stacked(rows: Sequence[np.ndarray], dtype: Any, folder: Path | None) -> np.ndarray:
+    """The ``rows`` as one ``_filed`` array."""
+    stacked = _filed((len(rows), *np.shape(rows[0])), dtype, folder)
+    for index, row in enumerate(rows):
+        stacked[index] = row
+    return stacked
+
+
+class _Held:
+    """One model's distinct solutions, the main fixed point first. Their laws lie once, in one ``shift`` and one ``omega`` (solutions x members) with room for the
+    ``most`` solutions that its search can find, and beside them their images; all in ``folder`` (``_filed``), since an average over many priors has as many of them each."""
+
+    def __init__(self, main: _Component, most: int, folder: Path | None = None) -> None:
         self.components: list[_Component] = []
-        self.shift, self.omega = (np.empty((most, main.shift.shape[0]), dtype=np.float32) for _law in range(2))
+        self.folder = folder
+        self.shift, self.omega = (_filed((most, main.shift.shape[0]), np.float32, folder) for _law in range(2))
+        self.image = _filed((most, main.image.shape[0]), np.float64, folder)
         self.put(0, main)
 
     def put(self, index: int, component: _Component) -> None:
         """``component`` as solution ``index``: a new one, or in the place of the one there."""
-        self.shift[index], self.omega[index] = component.shift, component.omega
-        component.shift, component.omega = self.shift[index], self.omega[index]
+        self.shift[index], self.omega[index], self.image[index] = component.shift, component.omega, component.image
+        component.shift, component.omega, component.image = self.shift[index], self.omega[index], self.image[index]
         self.components[index : index + 1] = [component]
 
     @property
@@ -2393,6 +2419,7 @@ def _mode_mixture(
     main: "_FullDataMeanField", gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int,
     working_bytes: int, seed: int, hyperparameters: tuple[MixtureHyperparameters, ...], moments: Sequence[MomentStart] = (),
     start: MixtureStart | None = None, orders: int = MODE_ORDERS, models: Sequence[int] | None = None, beside: int = 1,
+    folder: Path | None = None,
 ) -> _Mixture:
     """The mean-field fit's mixture over coordinate ascent's modes: between near-duplicate
     columns the posterior is multimodal and the product family holds one mode, the column visited first taking the
@@ -2421,7 +2448,7 @@ def _mode_mixture(
         chosen[list(models)] = True
     searching = np.flatnonzero(chosen).tolist()
     most = 1 + (0 if start is None else len(start.means)) + bool(moments) + orders
-    held, resolution = [_Held(_Component.of(main, main, model), most if chosen[model] else 1) for model in range(count)], 4.0 / draw_count
+    held, resolution = [_Held(_Component.of(main, main, model), most if chosen[model] else 1, folder) for model in range(count)], 4.0 / draw_count
     unresolved = np.zeros(count, dtype=np.int64)
     settings = statistics, prior, draw_count
 
@@ -2611,9 +2638,10 @@ def _average(main: "_FullDataMeanField", model: int, fitted: F64Array, priors: S
     weights = np.zeros((components[-1], places[-1]))
     for own, row, column in zip(found, components, places):
         weights[row : row + own.weights.shape[0], column : column + own.weights.shape[1]] = own.weights
-    place = np.stack([own.place + column for own, column in zip(found, places)])
+    folder = priors[0].held.folder
+    place = _stacked([own.place + column for own, column in zip(found, places)], np.int64, folder)
     several = AveragedPriors(tuple((one.coefficients, one.log_factor) for one in priors), shares, np.repeat(np.arange(len(priors)), np.diff(components)))
-    laws = np.concatenate([own.shift for own in asked]), np.concatenate([own.omega for own in asked])
+    laws = _stacked([row for own in asked for row in own.shift], np.float32, folder), _stacked([row for own in asked for row in own.omega], np.float32, folder)
     # Each solution's number of effects by its weight, averaged over the members.
     held = sum(share * np.bincount(own, minlength=weights.shape[1]) for share, own in zip(shares, place)) / mean.shape[0]
     effective = float(np.array([component.effective for one in priors for component in one.held.components]) @ weights @ held)
@@ -2675,13 +2703,15 @@ def _over_variances(
     while True:
         point = solved_at(oracle, at)
         if point is not None:
-            solved[at] = _Held(point, len(ranked))
+            solved[at] = _Held(point, len(ranked), held.folder)
         try:
             at = walk.send(None if point is None else (point.elbo - penalty, odds(at)))
         except StopIteration as ended:
             masses = ended.value
             break
     oracle._panel_grams.clear()
+    # One oracle at a time beside the main one.
+    del oracle
     total = np.logaddexp.reduce(list(masses.values()))
     kept = sorted((at for at in masses if at != 0.0 and masses[at] - total > np.log(tolerance)), key=lambda at: (at > 0.0, abs(at)))
     best = {0.0: ranked[0].elbo} | {at: solved[at].components[0].elbo for at in kept}
@@ -2695,6 +2725,7 @@ def _over_variances(
             if point is not None and all(point.apart(one) > 4.0 / main.draw_count for one in solved[at].components):
                 solved[at].put(len(solved[at].components), point)
         oracle._panel_grams.clear()
+        del oracle
     return [
         _Prior(given.coefficients, at, masses[at] + float(np.logaddexp.reduce([point.elbo - best[at] for point in solved[at].components])), solved[at])
         for at in (0.0, *kept)
@@ -2766,19 +2797,20 @@ def _average_priors(
     return _mixed(averages, unresolved, refusals)
 
 
-def _law_priors(prior: ScaleMixturePrior, fitted: F64Array, given: AveragedPriors | None) -> dict[str, Any]:
+def _law_priors(prior: ScaleMixturePrior, fitted: F64Array, given: AveragedPriors | None, folder: Path | None = None) -> dict[str, Any]:
     """A draw law's ``log_scale``, ``log_density``, ``prior`` and ``shares`` (``draw_laws.ProductMixtureDraws``): the ``fitted`` prior's, or those of the ``given``."""
     if given is None:
         return {"log_scale": log_scale(prior, fitted), "log_density": class_log_density(prior, fitted)}
     return {
-        "log_scale": np.stack([log_scale(prior, coefficients) + factor for coefficients, factor in given.laws]),
+        "log_scale": _stacked([log_scale(prior, coefficients) + factor for coefficients, factor in given.laws], np.float64, folder),
         "log_density": np.stack([class_log_density(prior, coefficients) for coefficients, _factor in given.laws]),
         "prior": given.owner, "shares": given.shares,
     }
 
 
 def scoring_models(
-    fit: FullDataFit, prior: ScaleMixturePrior, statistics: GenotypeSufficientStatistics, trait_types: Sequence[TraitType], draw_count: int, seed: int
+    fit: FullDataFit, prior: ScaleMixturePrior, statistics: GenotypeSufficientStatistics, trait_types: Sequence[TraitType], draw_count: int, seed: int,
+    folder: Path | None = None,
 ) -> list[ScoringModel]:
     """One ``fast_scoring.ScoringModel`` per model over every active store row: each tie member's own posterior mean
     and the law of its K posterior draws, and the covariate coefficients. Tied members are equal on the training samples
@@ -2799,7 +2831,7 @@ def scoring_models(
         shift_value = 0.0
         shift, omega = fit.member_components[model]
         law = ProductMixtureDraws(
-            class_index=class_index, **_law_priors(prior, fit.hyperparameters[model].coefficients, fit.component_priors[model]),
+            class_index=class_index, **_law_priors(prior, fit.hyperparameters[model].coefficients, fit.component_priors[model], folder),
             log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64), shift=shift, omega=omega, weights=fit.component_weights[model],
             place=fit.member_places[model], key=seed_key(seed), draw_count=draw_count,
         )

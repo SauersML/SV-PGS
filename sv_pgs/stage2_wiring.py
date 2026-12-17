@@ -42,7 +42,7 @@ from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.fit_memory import FitSize, curvature_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, table_size, unasked_bytes
+from sv_pgs.fit_memory import FitSize, curvature_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, search_bytes, table_size, unasked_bytes
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, scoring_models, solve_bytes, stage0_lattice
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
@@ -180,7 +180,8 @@ class Memory(NamedTuple):
 
 
 def host_memory(share: int, members: int, samples: int, covariates: int, orders: int) -> Memory:
-    return Memory(share, HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders), order_bytes(members, samples, covariates))
+    model = max(fit_bytes(members, samples, covariates, components) for components in (0, 2 + orders))
+    return Memory(share, HOST_PIECE_BYTES, model, order_bytes(members, samples, covariates))
 
 
 def host_beside_card(size: FitSize, orders: int, free: int) -> Memory:
@@ -188,7 +189,8 @@ def host_beside_card(size: FitSize, orders: int, free: int) -> Memory:
     fits beside it hold."""
     left = free - unasked_bytes(size) - curvature_bytes(size, on_card=True)
     further = order_bytes(size.records, size.people, size.covariates, on_card=True)
-    return Memory(max(left, HOST_PIECE_BYTES), HOST_PIECE_BYTES, modes_bytes(size, orders, on_card=True), further)
+    model = max(search_bytes(size, on_card=True), modes_bytes(size, orders, on_card=True))
+    return Memory(max(left, HOST_PIECE_BYTES), HOST_PIECE_BYTES, model, further)
 
 
 def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatistics, size: FitSize, budget: ComputeBudget) -> Memory:
@@ -280,7 +282,7 @@ def require_memory(size: FitSize | None, orders: int, budget: ComputeBudget) -> 
 
 
 def kept_orders(orders: int, binary: bool) -> int:
-    """The orders whose solutions a model has to have room for. A yes/no trait has them at its fitted prior and again over the variances of each of the two
+    """The orders whose solutions a model weighs together, and so has their moves over the people at once. A yes/no trait has them at its fitted prior and again over the variances of each of the two
     priors it is averaged over."""
     return 3 * (2 + orders) - 2 if binary else orders
 
@@ -495,7 +497,7 @@ def _fit_group(
             """The model from ``fit`` on ``prior``'s lattice, its modes searched there, with what its lattice check left ``unresolved``."""
             searched = fit.search([0])
             started = time.perf_counter()
-            scoring, = scoring_models(searched, prior, view, [trait_type], draw_count, seed=_seed(seed, 2))
+            scoring, = scoring_models(searched, prior, view, [trait_type], draw_count, seed=_seed(seed, 2), folder=work_dir)
             digest = prior_schema_digest(
                 nodes=prior.log_variance_grid, floor=np.array([prior.kernel_floor]), top=np.array([prior.kernel_top]),
                 class_index=records.class_index, offsets=prior.log_variance_offset, rows=member_rows, annotations=records.design,
@@ -527,7 +529,7 @@ def _fit_group(
         def solve(prior: ScaleMixturePrior, **start) -> EmpiricalBayesFit:
             return fit_empirical_bayes(
                 gaussian=gaussian, statistics=view, prior=prior, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1),
-                sites=[own_sites], mode_orders=mode_orders, orders_beside=orders_beside, **start,
+                sites=[own_sites], mode_orders=mode_orders, orders_beside=orders_beside, folder=work_dir, **start,
             )
 
         # The two numbers a fit starts from. A prior without a frequency function (one record, or a study's arm) has no slope over it either.

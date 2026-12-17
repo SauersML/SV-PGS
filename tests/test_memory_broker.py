@@ -328,14 +328,14 @@ import numpy as np
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+from sv_pgs.fit_memory import PROCESS_BYTES
 from sv_pgs.model_acceptance import failures
 from sv_pgs.stage2_wiring import fit_models
 from tests.stores import SAMPLES, trait_store, write_store
 
-root, budget_bytes = Path(sys.argv[1]), int(sys.argv[2])
+root, cap = Path(sys.argv[1]), int(sys.argv[2])
 store, covariate, targets, _genetic = trait_store(root / "store", 7)
-budget = ComputeBudget("cpu", (), (), (), (), budget_bytes, 1)
-warm = ComputeBudget("cpu", (), (), (), (), 1 << 30, 1)
+budget = ComputeBudget("cpu", (), (), (), (), PROCESS_BYTES + (1 << 30), 1)
 
 
 def run(work, budget):
@@ -349,11 +349,11 @@ def run(work, budget):
     return failed, None if failed else score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget)
 
 
-_failed, free = run(root / "warm", warm)  # every kernel compiled and every library loaded before the cap
+_failed, free = run(root / "warm", budget)  # every kernel compiled and every library loaded before the cap
 with open("/proc/self/status") as status:
     held = next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-resource.setrlimit(resource.RLIMIT_AS, (held + budget_bytes, hard))
+resource.setrlimit(resource.RLIMIT_AS, (held + cap, hard))
 try:
     failed, scores = run(root / "capped", budget)
 except MemoryError:
@@ -368,17 +368,17 @@ print("fitted-and-scored", held)
 """
 
 
-def _capped_fit(tmp_path: Path, budget_bytes: int) -> str:
+def _capped_fit(tmp_path: Path, cap: int) -> str:
     environment = dict(os.environ)
     environment.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", NUMBA_NUM_THREADS="1", MALLOC_ARENA_MAX="1")
     environment["PYTHONPATH"] = os.pathsep.join([str(Path(__file__).resolve().parents[1]), environment.get("PYTHONPATH", "")])
-    completed = subprocess.run([sys.executable, "-c", _CHILD, str(tmp_path), str(budget_bytes)], env=environment, capture_output=True, text=True)
+    completed = subprocess.run([sys.executable, "-c", _CHILD, str(tmp_path), str(cap)], env=environment, capture_output=True, text=True)
     assert completed.returncode == 0, f"the capped fit ended with status {completed.returncode}:\n{completed.stderr[-4000:]}"
     return completed.stdout
 
 
 def test_a_streamed_fit_and_its_scoring_stay_under_an_address_space_cap_of_their_budget(tmp_path: Path):
-    """``ulimit -v`` in effect: the child's address space may grow by the fit's budget beyond what it holds after an
+    """``ulimit -v`` in effect: the child's address space may grow by what the fit's budget has beside a process, beyond what it holds after an
     identical warm-up fit, and the kernel refuses any mapping past that. The capped fit completes and scores."""
     assert "fitted-and-scored" in _capped_fit(tmp_path, 1 << 30)
 
