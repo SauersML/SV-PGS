@@ -242,29 +242,31 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     return identity
 
 
-def _memory(request: FitRequest) -> tuple[FitSize | None, int]:
-    """What decides the memory of ``request``'s fits, and the orders of each one's mode search."""
+def _memory(request: FitRequest) -> tuple[FitSize | None, int, int]:
+    """What decides the memory of ``request``'s fits, the orders of each one's mode search, and the most whose solutions one of them has to have room for."""
     groups = model_groups(request.covariate_columns, request.targets, request.training, request.trait_types)
     adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
     size = request_size(request.store, request.store_columns, adjusted, request.training, groups, reliability, request.budget)
-    return size, MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)
+    orders = MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)
+    return size, orders, stage2_wiring.kept_orders(orders, TraitType.BINARY in request.trait_types)
 
 
 def require_memory(request: FitRequest) -> None:
     """TooLittleMemory where the budget doesn't hold ``request``'s fits, as ``fit`` says it before it begins."""
-    size, orders = _memory(request)
-    stage2_wiring.require_memory(size, orders, request.budget)
+    size, _orders, kept = _memory(request)
+    stage2_wiring.require_memory(size, kept, request.budget)
 
 
 def memory_report(request: FitRequest, free: int) -> str:
-    """How much memory ``request``'s fits take on the processors, by the count that ``fit`` asks, and that ``free`` bytes are free on this machine."""
-    size, orders = _memory(request)
+    """How much of the host's memory ``request``'s fits take, by the count that ``fit`` asks, and that ``free`` bytes are free on this machine."""
+    size, orders, kept = _memory(request)
     if size is None:
         return "no record of the store can be fitted"
+    on_card = request.budget.device_kind == "cuda"
     return "\n".join([
         f"{size.people:,} people, {size.records:,} records, {request.model_count} traits, {orders} orders each; genotypes {size.genotypes / GB:.1f} GB",
-        f"one trait after the other, however many: {peak_bytes(size, orders) / GB:.1f} GB",
+        f"one trait after the other, however many: {peak_bytes(size, kept, on_card=on_card) / GB:.1f} GB{' beside the graphics card' if on_card else ''}",
         f"free here: {free / GB:.1f} GB. With more memory than that, more runs side by side, which is faster.",
     ])
 
