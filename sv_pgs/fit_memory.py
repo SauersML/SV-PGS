@@ -141,7 +141,7 @@ def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
 def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:
     """What a model holds while its posterior is sampled, or a yes/no trait's modes are searched by ``orders``, ``beside`` at a time, whichever is more."""
     searched = fit_bytes(size.records, size.people, _covariates(size, on_card), 2 + orders, on_card) + (beside - 1) * order_bytes(size.records, size.people, _covariates(size, on_card), on_card)
-    sampled = fit_bytes(size.records, size.people, _covariates(size, on_card), 1, on_card) + sampling_bytes(size.records, size.people, NODES)
+    sampled = fit_bytes(size.records, size.people, _covariates(size, on_card), 1, on_card) + sampling_bytes(size.records, size.people, size.covariates, NODES)
     return max(searched, sampled) + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
 
 

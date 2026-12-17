@@ -123,10 +123,11 @@ def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[lis
             products = scores[here, None] - (gram[here] @ single).astype(np.float64)
             own, nodes = effect[:, here].copy(), node[:, here].copy()
             steps, sums = own.astype(np.float64), np.empty((chains, len(SUMS), stop - first))
+            whole = np.zeros((1, stop - first, 0), dtype=np.float32)  # these products are already without the covariates
             own_law = _Laws(*shared, law.classes[None, here], law.log_scale[None, here], np.ones((1, stop - first)))
             began = time.perf_counter()
             launch(
-                _draw, products, np.arange(stop - first), signs[here], table, *linked, own_law, owner, size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner,
+                _draw, products, np.arange(stop - first), signs[here], table, whole, owner[:1], *linked, own_law, owner, size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner,
                 rng.integers(2**32, size=chains), own, nodes, steps, sums,
             )
             drawing += time.perf_counter() - began
