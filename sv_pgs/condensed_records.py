@@ -61,23 +61,30 @@ def _signal_order(low: float, high: float, tolerance: float) -> tuple[int, bool]
     return _fewest(half_width, height, bound, tolerance), half_width > height
 
 
+def _scale_height(largest: float, tolerance: float) -> float:
+    """The height in s of the ellipses, inside the strip free of zeros at every a in [0, ``largest``].
+
+    With T = tan(y / 2) the phases' spread at height y is atan T + a T / 4, concave in T and at most (1 + a / 4) T, so Newton's steps from
+    there to the height wanted stay below it."""
+    wanted, quarter = math.pi * _inside(tolerance), 0.25 * largest
+    tangent = wanted / (1.0 + quarter)
+    for _ in range(2):
+        tangent += (wanted - math.atan(tangent) - quarter * tangent) / (1.0 / (1.0 + tangent * tangent) + quarter)
+    return 2.0 * math.atan(min(tangent, math.tan(0.5 * wanted)))
+
+
 def _scale_order(low: float, high: float, largest: float, tolerance: float) -> tuple[int, bool]:
     """Points in s on [low, high] at every a in [0, ``largest``], and whether it is wider than the strip free of zeros.
 
     With T = tan(y / 2): log Z moves with s at a rate in (-1/2, a / 8), so less its middle slope it moves by at most
     a / 16 + 1/4 of the distance, and that slope adds as much of the height. A term's size grows by at most
     cos(y / 2)^-1/2 exp(a T / 8) and falls by at most exp(-a T / 8), and the phases' spread y / 2 + a T / 4 lowers the sum's size
-    by at most the cosine of its half. The spread is atan T + a T / 4, concave in T and at most (1 + a / 4) T, so Newton's
-    steps from there to the height wanted stay below it."""
+    by at most the cosine of its half."""
     half_width = 0.5 * (high - low)
     if half_width == 0.0:
         return 1, False
-    wanted, quarter = math.pi * _inside(tolerance), 0.25 * largest
-    tangent = wanted / (1.0 + quarter)
-    for _ in range(2):
-        tangent += (wanted - math.atan(tangent) - quarter * tangent) / (1.0 / (1.0 + tangent * tangent) + quarter)
-    tangent = min(tangent, math.tan(0.5 * wanted))
-    height = 2.0 * math.atan(tangent)
+    height, quarter = _scale_height(largest, tolerance), 0.25 * largest
+    tangent = math.tan(0.5 * height)
     spread = 0.5 * height + quarter * tangent
     bound = (
         0.25 * (1.0 + quarter) * (math.hypot(half_width, height) + height)

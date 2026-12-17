@@ -37,9 +37,7 @@ from sv_pgs.scale_mixture_ep import (
     _best_certified,
     _laplace_corrections,
     _lines,
-    _column_log_sums,
     _kernel_terms,
-    _moving_line_rows,
     _log_normal_start,
     _maximize_coefficients,
     _penalized,
@@ -1908,17 +1906,16 @@ def _objective_from_components(prior, coefficients, cavity):
     return SimpleNamespace(value=value, magnitude=magnitude, gradient=gradient, hessian=hessian)
 
 
-def test_the_fused_host_objective_is_the_sum_of_the_components():
-    """``_host_objective`` (one pass over the records, the device kernel's host twin) against the dense components' sums,
-    value, gradient and Hessian, with an annotation scale design; and ``_data_value``'s fused
-    pass against the rows' normalizers."""
-    from sv_pgs.scale_mixture_ep import _host_objective, _data_value, _kernel_chunks, class_log_density, log_scale
+def test_the_host_objective_is_the_sum_of_the_components():
+    """The table's sums against the dense components', value, gradient and Hessian, with an annotation scale design; and
+    ``_data_value`` against the rows' normalizers."""
+    from sv_pgs.scale_mixture_ep import _data_objective, _data_value, _kernel_chunks, class_log_density, log_scale
 
     prior, cavity = _problem(variant_count=60, seed=51, node_count=12)
     assert prior.scale_size
     hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
     expected = _objective_from_components(prior, hyperparameters.coefficients, cavity)
-    got = _host_objective(prior, hyperparameters.coefficients, cavity, True)
+    got = _data_objective(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES)
     np.testing.assert_allclose(got.value, expected.value, rtol=1e-12)
     np.testing.assert_allclose(got.magnitude, expected.magnitude, rtol=1e-12)
     scale = float(np.max(np.abs(expected.gradient)))
@@ -2023,74 +2020,6 @@ def test_an_inner_step_is_accepted_only_where_its_trust_region_ratio_is_defined(
         assert not _ratio_defined(realized, predicted), (realized, predicted)
 
 
-def test_the_moving_rows_kernel_is_the_log_sum_exp_of_the_kernel_terms():
-    # The linear-term sum (one exponential and one square root a node) against the log-sum-exp of _kernel_terms, at
-    # ordinary rows and at the edges it hands to the exact form: overflowing and underflowing scales, a near-improper
-    # negative precision, a shift whose h^2 c / 2 dwarfs everything, and a density with -inf nodes.
-    generator = np.random.default_rng(71)
-    grid = np.linspace(-9.0, 4.0, 23)
-    steps = np.array([-40.0, -2.0, -0.3, 0.0, 0.7, 3.0, 40.0])
-    log_density = generator.normal(size=(steps.shape[0], grid.shape[0]))
-    log_density[:, :3] = -np.inf
-    log_density = engine._log_normalized(log_density, axis=1)
-    rows = 40
-    log_scales = generator.normal(scale=2.0, size=rows)
-    slopes = generator.normal(scale=3.0, size=rows)
-    precision = np.exp(generator.normal(scale=2.0, size=rows))
-    shift = generator.normal(scale=3.0, size=rows) * np.sqrt(precision)
-    log_scales[:3] = [700.0, -760.0, 40.0]
-    slopes[:3] = [0.0, 0.0, 30.0]
-    precision[3], log_scales[3], slopes[3] = -0.9 * np.exp(-grid[-1]), 0.0, 0.0
-    shift[4] = 1e4
-    out = np.empty((rows, steps.shape[0]))
-    assert not _moving_line_rows(log_density, log_scales, slopes, steps, grid, precision, shift, engine._LOST_BELOW, out)
-    for row in range(rows):
-        scales_at = log_scales[row] + slopes[row] * steps
-        for position, scale in enumerate(scales_at):
-            terms = _kernel_terms(log_density[position], np.array([scale]), grid, precision[row : row + 1], shift[row : row + 1])[3]
-            expected = float(engine._log_sum_exp(terms, axis=1)[0])
-            assert abs(out[row, position] - expected) <= 1e-13 * max(1.0, abs(expected)), (row, position, out[row, position], expected)
-    improper = precision.copy()
-    improper[5] = -2.0 * np.exp(-(log_scales[5] + grid[0]))
-    assert _moving_line_rows(log_density, log_scales, np.zeros(rows), steps, grid, improper, shift, engine._LOST_BELOW, out)
-
-
-def test_the_moving_rows_kernel_s_vector_exponential_is_exp_down_to_the_normal_range():
-    # One node holds the density, so log Z is that node's own term, at every distance from the largest h^2 c / 2, 0 to 785 nats. A
-    # limit of 0 keeps the linear sum also where the kernel would hand it to the exact form: the term is right or, below the normal
-    # range, 0.
-    nodes = np.linspace(-9.0, 4.0, 400)
-    precision, shift = np.ones(1), np.full(1, 40.0)
-    top = 0.5 * 40.0**2 / (1.0 + np.exp(-nodes[-1]))
-    lost, out = 0, np.empty((1, 1))
-    for node in range(nodes.shape[0]):
-        alone = np.full((1, nodes.shape[0]), -np.inf)
-        alone[0, node] = 0.0
-        assert not _moving_line_rows(alone, np.zeros(1), np.zeros(1), np.zeros(1), nodes, precision, shift, 0.0, out)
-        expected = float(_kernel_terms(alone[0], np.zeros(1), nodes, precision, shift)[3][0, node])
-        if out[0, 0] == -np.inf:
-            lost += 1
-            assert expected - top <= np.log(np.finfo(np.float64).tiny) + 1.0
-        else:
-            assert abs(out[0, 0] - expected) <= 1e-13 * max(1.0, abs(expected)), (node, out[0, 0], expected)
-    assert 0 < lost < nodes.shape[0]
-
-
-def test_the_column_log_sums_are_the_sums_of_the_logs():
-    # Running products flushed at the square root of the normal range: the sums of the logs to rounding, with factors
-    # small enough to be logged alone, and the lost flag where a term is below the threshold.
-    generator = np.random.default_rng(72)
-    products = np.exp(generator.uniform(-20.0, 4.6, size=(5000, 17)))
-    products[7, 3] = 1e-200
-    products[8:40, 5] = 1e-150
-    out = np.zeros(products.shape[1])
-    assert not _column_log_sums(products, engine._LOST_BELOW, out)
-    expected = np.log(products).sum(axis=0)
-    np.testing.assert_allclose(out, expected, rtol=0.0, atol=64 * np.finfo(np.float64).eps * np.abs(np.log(products)).sum(axis=0).max())
-    products[9, 2] = 1e-300
-    assert _column_log_sums(products, engine._LOST_BELOW, np.zeros(products.shape[1]))
-
-
 def test_the_batched_lines_are_each_lines_own_values():
     # Directions that share their fixed rows share one GEMM over all their steps; each direction's values are its own
     # pass's, with a scale design (moving rows) and without, and in pieces of a small budget.
@@ -2105,36 +2034,6 @@ def test_the_batched_lines_are_each_lines_own_values():
         for column, steps in requests.items():
             alone = _line(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, directions[:, column], cavity, working_bytes)(steps)
             np.testing.assert_allclose(batched[column], alone, rtol=1e-13, atol=1e-13 * float(np.max(np.abs(alone))))
-
-
-def test_a_record_s_responses_are_the_components():
-    # What the annotated passes take from a record, against the dense components, at ordinary records and at the edges handed to the log
-    # form: overflowing and underflowing scales, a v P of 1e142, a near-improper negative precision, a shift whose h^2 c / 2 dwarfs
-    # everything and -inf density nodes.
-    generator = np.random.default_rng(74)
-    grid = np.linspace(-9.0, 4.0, 23)
-    log_density = generator.normal(size=grid.shape[0])
-    log_density[:3] = -np.inf
-    log_density = engine._log_normalized(log_density, axis=0)
-    rows = 40
-    log_scales = generator.normal(scale=2.0, size=rows)
-    precision = np.exp(generator.normal(scale=2.0, size=rows))
-    shift = generator.normal(scale=3.0, size=rows) * np.sqrt(precision)
-    log_scales[:3] = [700.0, -760.0, 300.0]
-    precision[2] = 1e10
-    precision[3], log_scales[3] = -0.9 * np.exp(-grid[-1]), 0.0
-    shift[4] = 1e4
-    responsibility, firsts, seconds, thirds = (np.empty((rows, grid.shape[0])) for _ in range(4))
-    log_normalizer = np.empty(rows)
-    for row in range(rows):
-        log_normalizer[row], improper = engine._responses(
-            0, log_density[None, :], np.exp(log_density)[None, :], grid, np.exp(grid), log_scales[row], precision[row], shift[row] ** 2,
-            responsibility[row], np.empty(grid.shape[0]), firsts[row], seconds[row], thirds[row],
-        )
-        assert not improper
-    terms = engine._KernelRows(log_scales, grid, precision, shift).components(log_density)
-    for got, want in ((log_normalizer, terms.log_normalizer), (responsibility, terms.responsibility), (firsts, terms.first), (seconds, terms.second), (thirds, terms.third)):
-        np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12 * float(np.max(np.abs(want))))
 
 
 def test_a_state_is_itself_through_a_views_basis():
