@@ -210,28 +210,6 @@ def test_codes_that_are_not_the_source_s_are_never_read(tmp_path: Path, capsys: 
     store.close()
 
 
-def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``far_field_scale`` given the kept codes reads no record from the store and measures the same scale, error and
-    pairs, bit for bit."""
-    from sv_pgs.gram_space import far_field_scale
-
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    training = np.arange(TRAINING, dtype=np.int64)
-    covariates = np.column_stack([np.ones(TRAINING), covariate[training]])
-    candidates = np.arange(store.n_variants, dtype=np.int64)
-    codes = TrainingCodes(candidates, training)
-    statistics = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, covariates, targets[training, None], cpu_budget(), BLOCK_CAP, tmp_path / "ld",
-    )
-    ld = statistics.ld
-    starts = np.asarray(ld.block_boundaries, dtype=np.int64)
-    linked = np.array([ld.has_adjacent(block + 1) for block in range(ld.block_count - 1)], dtype=bool)
-    plain = far_field_scale(store, training, covariates, statistics, starts, linked, 16, 3)
-    monkeypatch.setattr(store, "read_codes", _no_read)
-    assert far_field_scale(store, training, covariates, statistics, starts, linked, 16, 3, codes=codes) == plain
-    assert plain[2] > 0
-
-
 def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A fit with the codes kept is bit for bit the fit on a machine without room for them, every number of its saved
     model. And with them kept, nothing after Stage 0 reads the store in the group's fit, where without them
