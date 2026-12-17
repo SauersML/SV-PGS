@@ -1,7 +1,6 @@
 """Every sum over the records of log Z and its derivatives, each record looked up in a table.
 
-A record enters its log normalizer only through s = log(u P) and a = h^2 / P (``condensed_records``): u its prior scale, P its cavity
-precision, h its shift. During a plan a stays and s moves with the annotations' effects theta, s_j = o_j + log P_j + d_j' theta. So log Z of
+A record enters its log normalizer only through s = log(u P) and a = h^2 / P: u its prior scale, P its cavity precision, h its shift. During a plan a stays and s moves with the annotations' effects theta, s_j = o_j + log P_j + d_j' theta. So log Z of
 a class at one density pi is a function of two numbers, held here in cells of the (s, a) plane by its values F at Chebyshev points, L and A
 the points' Lagrange polynomials:
 
@@ -16,7 +15,10 @@ and r, tau a point's responsibilities and their form with a covariance,
     d2/d theta2 = sum_j (sum_il L_i''(s_j) A_l(a_j) F_il) d_j d_j'
 
 These are the exact derivatives of the looked-up sum. Interpolation errs by at most ``bound`` over all records, at every density and every
-theta: a cell's width and its points in s and in a come from ``condensed_records``' bounds, which hold wherever the cell lies.
+theta. For real s and a = alpha + i beta the phases of Z's terms lie in (0, beta / 2), and for real a >= 0 and s = x + i y in
+(-y / 2, a tan(y / 2) / 4): Z has no zero while their spread is below pi. In that strip log Z less a linear function is bounded by M
+(``_signal_order``, ``_scale_order``), and n Chebyshev points interpolate it to 4 M rho^(1 - n) / (rho - 1), rho the Bernstein ellipse's
+parameter (Trefethen, Approximation Theory and Approximation Practice, Theorem 8.2), wherever the cell lies.
 
 A cell's n x m Chebyshev coefficients fall as rho_s^-i rho_a^-l, to the tolerance at i = n and at l = m, and so along i / n + l / m = 1. The
 records are summed against the polynomials inside that line alone, half of them, and each evaluation adds to its error what the
@@ -34,7 +36,6 @@ import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
-from sv_pgs.condensed_records import _scale_height, _scale_order, _signal_order
 from sv_pgs.host_kernels import launch
 
 # These set the speed alone. The records of one cell multiplied together, whose products are sums over so many terms; those sorted by
@@ -56,6 +57,61 @@ _EXPONENT_BIAS = 1023.0
 _TO_LOWEST_BITS = 2.0**_FRACTION_BITS + _EXPONENT_BIAS
 # What a pass over the records gives beside the weights W: nothing; the slope in theta; the slope's weights V and the curvature in theta.
 _VALUE, _SLOPE, _CURVATURE = 0, 1, 2
+
+
+def _fewest(half_width: float, height: float, bound: float, tolerance: float) -> int:
+    """The Chebyshev points on an interval of ``half_width`` whose error is at most ``tolerance``, for a function that less a
+    linear one is at most ``bound`` on the ellipse of this half-height. Two points at least, which keep the linear one."""
+    rate = math.asinh(height / half_width)
+    return max(2, math.ceil(1.0 + math.log(4.0 * bound / (math.expm1(rate) * tolerance)) / rate))
+
+
+def _inside(tolerance: float) -> float:
+    """The part of a strip's height the ellipses take. The count of points falls as the height grows and rises with the
+    logarithm of the bound, which itself grows as the logarithm of the distance left to the strip's edge: the best distance
+    is about the inverse of the count's own logarithm, and any distance gives a bound that holds."""
+    return 1.0 - 1.0 / math.log(4.0 / tolerance)
+
+
+def _signal_order(low: float, high: float, tolerance: float) -> tuple[int, bool]:
+    """Points in a on [low, high], and whether it is wider than the strip free of zeros. log Z rises with a at a rate in (0, 1/2), so less its middle slope 1/4 it moves by at most
+    1/4 of the distance; at height beta its size falls by at most log cos(beta / 4), and its phase, less beta / 4, is within
+    beta / 4."""
+    half_width = 0.5 * (high - low)
+    if half_width == 0.0:
+        return 1, False
+    height = 2.0 * math.pi * _inside(tolerance)
+    bound = 0.25 * (math.hypot(half_width, height) + height) - math.log(math.cos(0.25 * height))
+    return _fewest(half_width, height, bound, tolerance), half_width > height
+
+
+def _scale_height(largest: float, tolerance: float) -> float:
+    """The height in s of the ellipses, inside the strip free of zeros at every a in [0, ``largest``].
+
+    With T = tan(y / 2) the phases' spread at height y is atan T + a T / 4, concave in T and at most (1 + a / 4) T, so Newton's steps from
+    there to the height wanted stay below it."""
+    wanted, quarter = math.pi * _inside(tolerance), 0.25 * largest
+    tangent = wanted / (1.0 + quarter)
+    for _ in range(2):
+        tangent += (wanted - math.atan(tangent) - quarter * tangent) / (1.0 / (1.0 + tangent * tangent) + quarter)
+    return 2.0 * math.atan(min(tangent, math.tan(0.5 * wanted)))
+
+
+def _scale_order(width: float, largest: float, tolerance: float) -> int:
+    """Points in s on an interval of this ``width`` at every a in [0, ``largest``].
+
+    With T = tan(y / 2): log Z moves with s at a rate in (-1/2, a / 8), so less its middle slope it moves by at most
+    a / 16 + 1/4 of the distance, and that slope adds as much of the height. A term's size grows by at most
+    cos(y / 2)^-1/2 exp(a T / 8) and falls by at most exp(-a T / 8), and the phases' spread y / 2 + a T / 4 lowers the sum's size
+    by at most the cosine of its half."""
+    half_width, height, quarter = 0.5 * width, _scale_height(largest, tolerance), 0.25 * largest
+    tangent = math.tan(0.5 * height)
+    spread = 0.5 * height + quarter * tangent
+    bound = (
+        0.25 * (1.0 + quarter) * (math.hypot(half_width, height) + height)
+        - 0.5 * math.log(math.cos(0.5 * height)) - math.log(math.cos(0.5 * spread)) + 0.5 * quarter * tangent + spread
+    )
+    return _fewest(half_width, height, bound, tolerance)
 
 
 @dataclass(frozen=True)
@@ -95,7 +151,7 @@ def _stretch(place: F64Array, signal: F64Array, records: I64Array, tolerance: fl
     height = _scale_height(high, 0.5 * tolerance)
     width, widths, orders, costs = 2.0 ** math.ceil(math.log2(2.0 * height) + 1.0), [], [], []
     while True:
-        in_scale = _scale_order(0.0, width, high, 0.5 * tolerance)[0]
+        in_scale = _scale_order(width, high, 0.5 * tolerance)
         in_signal, wide = _signal_order(low, high, 0.5 * tolerance / (1.0 + 2.0 / math.pi * math.log(in_scale)))
         amplified = ((in_scale - 1) ** 2 * height / (0.5 * width)) ** 3 / (math.factorial(3) * 15.0)
         if widths and amplified * math.sqrt(np.finfo(np.float64).eps) > 1.0:
@@ -605,6 +661,9 @@ class _Place:
 class LookedUpRecords:
     """The records of one prior and one cavity. ``bound`` holds for the value of the sum over all of them, in nats.
 
+    A precision P is a column's own square over the noise, so it is 0 where the column is constant among a model's people or lies in the
+    covariates' span. The data then say nothing about the effect (h = 0 too), and its log Z is 0 under every prior: it has no place here.
+
     ``log_scale`` are the records' log u at ``theta``, where the stretches are laid out. They serve every other theta too: at each one a
     stretch's cells have the width that takes the fewest operations for the range its records span there. All results are in the
     coordinates of the densities' logarithms, class after class, and of theta."""
@@ -613,10 +672,13 @@ class LookedUpRecords:
         self, class_rows: tuple[I64Array, ...], log_scale: F64Array, design: F64Array, theta: F64Array, grid: F64Array,
         precision: F64Array, shift: F64Array, tolerance: float,
     ) -> None:
-        if not np.all(precision > 0.0):
-            raise ValueError(f"{int(np.sum(~(precision > 0.0)))} records' cavity precisions are not positive: they have no place in the table")
+        if not np.all(precision >= 0.0) or not np.any(precision):
+            raise ValueError(f"of {precision.shape[0]} records' cavity precisions {int(np.sum(precision > 0.0))} are positive and {int(np.sum(~(precision >= 0.0)))} below 0 or no number")
+        class_rows = tuple(rows[precision[rows] > 0.0] for rows in class_rows)
+        # where P = 0 any number serves, no class holds the record
+        precision = np.where(precision > 0.0, precision, 1.0)
         self.exp_grid, self.columns, self.classes = np.exp(grid), design.shape[1], len(class_rows)
-        self.sizes, self.bound = np.array([rows.shape[0] for rows in class_rows]), tolerance * log_scale.shape[0]
+        self.sizes, self.bound = np.array([rows.shape[0] for rows in class_rows]), tolerance * sum(rows.shape[0] for rows in class_rows)
         place, signal = log_scale + np.log(precision), np.square(shift) / precision
         found = [
             (position, piece) for position, rows in enumerate(class_rows) if rows.shape[0]
