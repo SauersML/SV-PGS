@@ -1165,7 +1165,7 @@ class _FullDataMeanField:
         if missing.size:
             windows.remainders.update(source.together(wide_rows, (windows, self.gaussian.covariates, missing)))
         prepared = time.perf_counter()
-        ends = {model: swept(windows, self._members, problems[model], begin[model], self._products[model][1], 0.5 / self.draw_count) for model in models}
+        ends = {model: swept(windows, self._members, problems[model], begin[model], self._products[model][1], 0.5 / self.draw_count, self._climbs.get(model)) for model in models}
         inside = time.perf_counter()
         image = self._in_metric(_times(source, np.column_stack([ends[model][1] for model in models])), models)
         ahead = np.column_stack([self.residual[model] for model in models]) - image
@@ -1196,7 +1196,7 @@ class _FullDataMeanField:
         self.model_passes[models] += 1
         timing(
             "round", time.perf_counter() - started, models=len(models), prepared_s=prepared - started, inside_s=inside - prepared, read_s=read - inside, steps_s=time.perf_counter() - read,
-            visits=max(end[2] for end in ends.values()), wide=int(wide.size), new=int(missing.size), least_share=min((climb.share for climb in climbs), default=0.0), kept=max((climb.kept for climb in climbs), default=0.0), bound=f"{sum(bounds):.3f}", open=float(max(self._open[models])), passes=self.passes,
+            visits=max(end[2] for end in ends.values()), wide=int(wide.size), new=int(missing.size), least_share=min((climb.share for climb in climbs), default=0.0), kept=max((climb.kept for climb in climbs), default=0.0), anchor=max((climb.anchor for climb in climbs), default=0.0), bound=f"{sum(bounds):.3f}", open=float(max(self._open[models])), passes=self.passes,
             moving=int(np.argmax(np.add.reduceat(np.bincount(self.ties.group, weights=gains, minlength=windows.squares.shape[0]), windows.edges[:-1]))),
         )
         return found
