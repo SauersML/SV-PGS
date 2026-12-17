@@ -9,7 +9,8 @@ import pytest
 from scipy.optimize import minimize
 from scipy.stats import norm
 
-from benchmarks.prior_study import arms, gene_prediction, genes, traits
+from benchmarks.prior_study import arms, gene_gain, gene_prediction, genes, traits
+from benchmarks.prior_study.sv_gain import read
 
 
 @pytest.fixture(scope="module")
@@ -110,6 +111,23 @@ def test_both_parts_together_score_carriers_of_unseen_variants(gene_cohort, tmp_
     for both, alone in zip(records["truth"], records["genes"]):
         assert both["r2"] == pytest.approx(alone["r2"], abs=1e-3)
     assert np.mean([record["r2"] for record in records["truth"]]) > np.mean([record["r2"] for record in records["own"]])
+    # The tables hold the same numbers, a second draw of genes under a name of its own.
+    folder = tmp_path / "tables"
+    folder.mkdir()
+    (folder / "compare.tsv").write_text("first\tsecond\tmeasure\tper\noracle\toracle, own effects only\tpart_r2\t\n")
+    monkeypatch.setattr(sys, "argv", ["gene_gain", "--results", str(tmp_path), f"second genes={tmp_path}", "--out", str(folder)])
+    gene_gain.main()
+    fits = read(folder / "fits.tsv")
+    assert len(fits) == 2 * 3 * 2 and {row["scenario"] for row in fits} == {"gene_100", "gene_100, second genes"}
+    row = next(row for row in read(folder / "carriers.tsv") if (row["scored"], row["who"], row["variants"]) == ("all", "unseen", "all"))
+    squares = {name: [sum(one[part] for one in each) for part in ("true_squares", "error_squares")] for name, each in unseen.items()}
+    true, error = squares["truth"]
+    assert float(row["kept"]) == pytest.approx(1.0 - error / true, rel=1e-3) and int(row["traits"]) == 2
+    assert float(row["more_than_own"]) == pytest.approx((squares["own"][1] - error) / true, rel=1e-3)
+    assert float(row["true_size"]) == pytest.approx(np.sqrt(true / sum(one["people"] for one in unseen["truth"])), rel=1e-3)
+    parts = [row for row in read(folder / "summary.tsv") if (row["fits"], row["measure"], row["what"], row["scenario"]) == ("all", "part_r2", "oracle", "gene_100")]
+    assert [row["scored"] for row in parts] == ["all"]
+    assert float(parts[0]["mean"]) == pytest.approx(np.mean([record["class"]["breaking"]["r2"] for record in records["truth"]]), rel=1e-3)
 
 
 @pytest.mark.parametrize("measurement", ["truth", "own", "genes"])
