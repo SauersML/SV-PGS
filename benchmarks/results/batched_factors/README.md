@@ -20,7 +20,8 @@ with a V100. Now the rest of a fit with many diseases is to run on the card, wit
 the 6 cores beside it, so the card is used at every size where it is faster than those.
 
 The 36 cores stay in the table, because they say what the card's machine is worth. For 500 matrices of size 1,000 the steps took 3.24 s on 15 processors of an
-EPYC 9534 and 1.27 s on 63 (sums of the steps' medians over three rounds). At its peak rate a V100 takes 0.61 s for the same arithmetic, 0.57 s of it for
+EPYC 9534 and 1.27 s on 63 (sums of the steps' medians over three rounds). On an EPYC 7763 they took 4.61 s on 15 processors and 3.74 s on 36, so more
+than twice the cores brought a quarter more speed there. At its peak rate a V100 takes 0.61 s for the same arithmetic, 0.57 s of it for
 forming the matrices.
 
 ## What was expected
