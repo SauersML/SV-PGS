@@ -1,6 +1,6 @@
 """Where can the genome be cut, and what does a cut cost? The rows of ``results/ld_pieces``.
 
-    uv run python -m benchmarks.ld_pieces COHORT GROUP [--people N] [--first RECORD] [--records M] [--limit PAIRS]
+    uv run python -m benchmarks.ld_pieces COHORT GROUP [--people N] [--first RECORD] [--records M] [--widths W ...]
 
 COHORT is a folder of ``benchmarks.simulate`` (codes.npy) or of ``benchmarks.prior_study.cohort`` (observed_truth.npy), GROUP one of
 ``mixed``, ``EUR`` and ``AFR``. M neighbouring records are cut in three ways at each mean width w, all with M w stored pairs:
@@ -14,7 +14,7 @@ and ``capped``, the engine's own rule: the least sum of C(k) with no piece wider
 
 A row holds the share of the LD that lies between pieces and beyond neighbouring pieces; for each prior, the products with all the genotypes that
 conjugate gradients take when each piece's matrix (``alone``), or each piece's with its neighbours' (``linked``), prepares them; and how far the scores
-of the pieces solved alone are from the exact ones, before and after one product, beside the bound that this product gives.
+of the pieces solved alone are from the exact ones, as they are and after 1, 2 and 4 steps of conjugate gradients, beside the bound that one more product gives.
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ import numpy as np
 from scipy.linalg import blas, lapack
 from scipy.stats import spearmanr
 
-WIDTHS = (256, 512, 1024, 2048, 4096, 8192)
+WIDTHS = (512, 2048, 8192, 256, 1024, 4096)
 REACH = 8192
 """Pairs further apart are taken as unlinked: their mean r^2 is what chance and ancestry give."""
 CHUNK = 4096
@@ -183,7 +183,24 @@ def products_needed(matrix: System, right: np.ndarray, prepared, limit: int = 30
     return reached + [limit + 1] * (len(SMALL) - len(reached))
 
 
-def study(folder: Path, group: str, people: int | None, first: int, count: int, seed: int) -> list[dict]:
+def corrected(matrix: System, right: np.ndarray, prepared, kept: tuple[int, ...] = (0, 1, 2, 4)):
+    """The pieces' own answer and those after ``kept`` steps of conjugate gradients from it, each with its residual and the prepared residual."""
+    answer = prepared(right)
+    residual = right - matrix @ answer
+    turned = prepared(residual)
+    direction, square = turned.copy(), np.sum(residual * turned, axis=0)
+    for step in range(kept[-1] + 1):
+        if step in kept:
+            yield answer, residual, turned
+        image = matrix @ direction
+        length = square / np.sum(direction * image, axis=0)
+        answer, residual = answer + length * direction, residual - length * image
+        turned = prepared(residual)
+        following = np.sum(residual * turned, axis=0)
+        direction, square = turned + (following / square) * direction, following
+
+
+def study(folder: Path, group: str, people: int | None, first: int, count: int, widths_asked: list[int], seed: int) -> list[dict]:
     begun = time.time()
     rng = np.random.default_rng(seed)
     codes, position, morgans, side, ancestry = read_cohort(folder)
@@ -273,7 +290,7 @@ def study(folder: Path, group: str, people: int | None, first: int, count: int, 
         del factor, whole
         systems[name] = (system, shift, exact, np.sqrt(np.sum(exact * (gram @ exact), axis=0)))
         print("UNPREPARED", json.dumps({"prior": name, "products": plain}), f"{time.time() - begun:.0f} s", flush=True)
-    for width in WIDTHS:
+    for width in widths_asked:
         if width > count // 2:
             continue
         ways = {"equal": (np.unique(np.append(np.arange(0, count, width), count)), None), "capped": (least_cost(costs, 0.0, width), None)}
@@ -292,17 +309,14 @@ def study(folder: Path, group: str, people: int | None, first: int, count: int, 
                 alone, linked = Pieces(system, cuts, False), Pieces(system, cuts, True)
                 row[f"alone {name}"], row[f"linked {name}"] = products_needed(system, rights, alone), products_needed(system, rights, linked)
                 row[f"coupling kept {name}"] = linked.coupling
-                state, off = alone(shift), []
-                for _round in range(3):
+                off = []
+                for state, left, turned in corrected(system, shift, alone):
                     miss = exact - state
-                    left = shift - system @ state
-                    turned = alone(left)
                     off.append({
                         "scores_off": (np.sqrt(np.sum(miss * (gram @ miss), axis=0)) / sizes).round(5).tolist(),
                         "bound": (np.sqrt(system.noise * np.sum(left * system.prior[:, None] * left, axis=0)) / sizes).round(5).tolist(),
                         "estimate": (np.sqrt(system.noise * np.sum(left * turned, axis=0)) / sizes).round(5).tolist(),
                     })
-                    state = state + turned
                 row[f"scores {name}"] = off
             rows.append(row)
             print("ROW", json.dumps(row), f"{time.time() - begun:.0f} s", flush=True)
@@ -316,9 +330,10 @@ def main() -> None:
     parser.add_argument("--people", type=int)
     parser.add_argument("--first", type=int, default=0)
     parser.add_argument("--records", type=int, default=32_768)
+    parser.add_argument("--widths", type=int, nargs="+", default=list(WIDTHS))
     parser.add_argument("--seed", type=int, default=1)
     given = parser.parse_args()
-    study(given.folder, given.group, given.people, given.first, given.records, given.seed)
+    study(given.folder, given.group, given.people, given.first, given.records, given.widths, given.seed)
 
 
 if __name__ == "__main__":
