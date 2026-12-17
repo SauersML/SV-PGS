@@ -1,39 +1,35 @@
 # How small and how fast do a fit's genotypes get without losing anything?
 
-**Answer.** That depends on how frequent the variants are. Of 100,000 imputed people, a million records rarer than 1% take 2 to 3 GB in memory and a million more frequent ones 27, where
-both took 100 before; all variants of the simulated panel together take 8 to 9, since three quarters of them are rarer than 1%. For that mixture, products take .3 to .9 of the time they took
-with a byte for every person, a sweep .7 to 1.1 of it, and every bit of the results stays the same.
+**Answer.** That depends on how frequent the variants are. Of the 8 bits a byte gives each genotype, imputed genotypes need .1 to .7 for variants rarer than 1% and
+2.1 to 2.7 for more frequent ones, in simulated sets of several sizes; where alleles are unknown at random they need .7 and 3.8. Where a quarter of the records are from
+1% up, products take .3 to .9 of the time they took with a byte for every person, a sweep .7 to 1.1 of it, and every bit of the results stays the same.
 
-**Compared.** 100,000 people with the dosages that Beagle gives them from a simulated panel of 12,000, and the panel's own called genotypes. The people are typed at every second record
-("dense"), as in sequencing, or at one common record in 5,000 bases ("sparse"), as on an array. A dosage has steps of 1/127 in both forms, so packing loses nothing.
+**Compared.** Simulated people with the dosages that Beagle gives them from a simulated reference panel. They are typed at every second record ("dense"), as in sequencing, or at one common
+record in 5,000 bases ("sparse"), as on an array. A dosage has steps of 1/127 in both forms, so packing loses nothing.
 
 A packed record has the smallest of three forms: a list of the people without its most frequent dosage; two bits a person for the dosages 0, 1 and 2, and a list of the others; or
 a byte a person.
 
-| GB per million records | A byte a person | Packed in memory | On the disk |
-|---|---|---|---|
-| 100,000 people, dense | 100 | 7.9 | 3.8 |
-| 100,000 people, sparse | 100 | 8.6 | 4.5 |
-| 12,000 called people | 12 | .76 | |
+Bits per genotype, by frequency. One bit is 12.5 GB per million records of 100,000 people:
 
-GB per million records of 100,000 people, by frequency:
+| Rarer allele | Dense | Sparse | Dense | Sparse | No errors | Random errors |
+|---|---|---|---|---|---|---|
+| *people* | 4,000 | 4,000 | 100,000 | 100,000 | 100,000 | 100,000 |
+| *panel* | 1,000 | 1,000 | 12,000 | 12,000 | | |
+| below .1% | 0.16 | 0.46 | 0.04 | 0.10 | 0.02 | 0.01 |
+| .1% to .5% | 0.30 | 0.60 | 0.16 | 0.27 | 0.14 | 1.39 |
+| .5% to 1% | 0.56 | 0.90 | 0.49 | 0.64 | 0.45 | 7.99 |
+| 1% to 5% | 1.52 | 1.92 | 1.38 | 1.53 | 1.35 | 3.53 |
+| 5% and more | 3.70 | 3.44 | 2.79 | 2.81 | 2.00 | 4.09 |
+| **all below 1%** | 0.40 | 0.72 | 0.13 | 0.21 | 0.06 | 0.72 |
+| **all from 1% up** | 2.66 | 2.69 | 2.15 | 2.20 | 1.68 | 3.82 |
 
-| Rarer allele | Dense | Sparse | Random errors |
-|---|---|---|---|
-| below .1% | 0.5 | 1.2 | 0.2 |
-| .1% to .5% | 2.0 | 3.4 | 16.1 |
-| .5% to 1% | 6.1 | 8.1 | 97.8 |
-| 1% to 5% | 17.2 | 19.1 | 43.6 |
-| 5% and more | 34.9 | 35.1 | 51.1 |
-| **all below 1%** | 1.6 | 2.6 | 9.0 |
-| **all from 1% up** | 26.8 | 27.5 | 47.4 |
+The last two columns are the same records from `benchmarks/simulate.py`, with both rates times 1.88, before and after its random errors: there each allele is unknown for each person alone, so
+from 1% up 8% of the dosages have a fraction. After Beagle it is .5 to 5%. So the share of records from 1% up decides a set's size, and poor imputation adds to it. A fit counts
+what its own records need before it begins, and stops there if the memory isn't enough.
 
-The last column is another simulated set, a million records from `benchmarks/simulate.py` with both rates times 1.88. Half of its records are from 1% up, against a quarter in the panel's, and all of
-it takes 28 GB per million. There each allele is unknown at random, for each person alone, so from 1% up 8% of the dosages have a fraction. After Beagle it is .5 to 2.6%. So the share of
-records from 1% up decides the size, and poor imputation adds to it. A fit counts what its own records need before it begins, and stops there if the memory isn't enough.
-
-Seconds per million records on 63 threads of an EPYC 7763, medians of several runs, in turns a byte, packed, packed, a byte. Both forms' memory was spread over the whole machine, and other
-programs ran on it too.
+Seconds per million records of 100,000 people, a quarter of them from 1% up, on 63 threads of an EPYC 7763: medians of several runs, in turns a byte, packed, packed, a byte. Both forms' memory
+was spread over the whole machine, and other programs ran on it too. "Called" are the panel's own genotypes.
 
 | | Columns | Dense, a byte | Dense, packed | Sparse, a byte | Sparse, packed | Called, a byte | Called, packed |
 |---|---|---|---|---|---|---|---|
@@ -47,11 +43,11 @@ programs ran on it too.
 | Sweep | 4 | 19 | 22 | 22 | 25 | 10 | 9.2 |
 | Sweep | 100 | 233 | 216 | 223 | 208 | 47 | 47 |
 
-For a sweep, "columns" are the traits fitted side by side. With four of them the packed form is 12 to 13% slower at 100,000 people.
+For a sweep, "columns" are the traits fitted side by side. With four of them the packed form is 12 to 13% slower for imputed people.
 
-Packing happens once, when a fit begins, and takes 46 to 61 seconds per million records on the same threads (12,000 people: 7 to 9). Copying the bytes took 20 to 27.
+Packing happens once, when a fit begins, and takes 46 to 61 seconds per million records on the same threads (the panel's: 7 to 9). Copying the bytes took 20 to 27.
 
-On the disk, 100 GB of dense or sparse dosages, 16 threads of an EPYC 7763:
+On the disk, 100 GB of dense or sparse dosages, 16 threads of an EPYC 7763. Compressed they are 3.8 and 4.5 GB, .3 and .4 bits per genotype:
 
 | | Plain bytes | Compressed (zstd) |
 |---|---|---|
@@ -61,24 +57,24 @@ On the disk, 100 GB of dense or sparse dosages, 16 threads of an EPYC 7763:
 ## What this can't show
 
 - What a real set takes. Its variants can have other frequencies, above all where only some of them were kept, and its imputation can leave more fractions. In people, variants below
-  1% are fewer than in this simulation, by 1.4 times ([`simulated_ld`](../simulated_ld)); counted so, the panel's take 9.6 GB (dense) and 10.3 GB (sparse) per million records.
+  1% are fewer than in this simulation, by 1.4 times ([`simulated_ld`](../simulated_ld)).
 - The times for another mixture. With more records from 1% up they are probably longer; that is not measured.
 - Other stretches of the genome: all records come from one of 2 Mb with little recombination (.8 cM).
 - The time of a whole fit. A sweep here only reads the genotypes; the prior's own work between two reads isn't in it.
 - The disk's speed elsewhere. It was a shared network disk with other users on it.
 - The exact size on the disk, which depends on the frequencies too. Those records came from an earlier simulation with too few common variants, 8,000 to 15,000 of them over and over, and may compress better than the others here.
 
-`sizes.tsv` has the sizes, `random_errors.tsv` those of the other set (20,000 of its records), `times.tsv` every single product and sweep with a digest of its result, `disk.tsv` every pass over the disk.
+`sizes.tsv` has the sizes, `random_errors.tsv` those with and without random errors (20,000 records), `times.tsv` every single product and sweep with a digest of its result, `disk.tsv` every pass over the disk.
 
 ## Making it again
 
-The people and the sizes, 28 minutes on 16 cores with 72 GB; needs Java and bgzip:
+The people and the sizes, with PANEL and N from the table; needs Java and bgzip. The first size takes a minute on 4 cores (`--batch 4000 --threads 4 --memory-gb 16`), the largest cohort 28 minutes on 16 cores with 72 GB:
 
     git fetch origin tag experiment/packed_codes/5d61db29 && git checkout experiment/packed_codes/5d61db29
     with="--with msprime==1.4.5 --with cyvcf2"
     uv run $with python -m benchmarks.fetch FILES beagle maps
     uv run $with python -m benchmarks.imputed_people PEOPLE --beagle FILES/beagle.27Feb25.75f.jar --maps FILES/plink.GRCh38.map.zip \
-        --panel 12000 --people 100000 --megabases 2 --batch 10000 --threads 16 --memory-gb 36
+        --panel PANEL --people N --megabases 2 --batch 10000 --threads 16 --memory-gb 36
     uv run $with python -m benchmarks.stored_size PEOPLE --table sizes.tsv
 
 The disk, 13 minutes for each kind of typing:
