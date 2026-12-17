@@ -306,15 +306,13 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
 def test_a_search_that_passed_a_state_of_higher_elbo_returns_the_better_of_the_two(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ends: str) -> None:
     """From the certified maximum of V, steps up the ELBO alone, its penalty left out, reach rougher densities: a higher ELBO
     at a lower V. A search that passed there and ends at V's maximum keeps its end; one without a V at its end has only the ELBO to
-    go by. A search that passed V's maximum and fell back to its start returns to that maximum."""
+    go by. A search that passed V's maximum and fell back to its start returns to that maximum; as it ends uncertified, a second
+    search follows from another start, and the fit takes one of the two."""
     from sv_pgs import full_data_fit
     from sv_pgs.scale_mixture_ep import _penalized_gradient
 
-    fit = trait_problem(tmp_path, 7).fit
-    plain = fit()
-    assert plain.certificate.outer_criterion_met[0]
     search = full_data_fit.fit_hyperparameters
-    rougher = []
+    better = []  # of each search, the state it has to return
 
     def past_a_rougher_state(prior, starts, oracle, working_bytes, tolerance, courses):
         (found,) = search(prior, starts, oracle, working_bytes, tolerance, courses)
@@ -324,6 +322,7 @@ def test_a_search_that_passed_a_state_of_higher_elbo_returns_the_better_of_the_t
             (point,) = engine(starts)
             assert float(engine.elbo[0]) < found.evidence - 4.0 * tolerance
             point.restore()
+            better.append(found.hyperparameters)
             return [replace(found, hyperparameters=starts[0], evidence=float(engine.elbo[0]), certified=False)]
         _hyperparameters, _state, end = engine._held[0]
         unpenalized = np.full(found.hyperparameters.log_smoothing.shape, -np.inf)
@@ -340,14 +339,14 @@ def test_a_search_that_passed_a_state_of_higher_elbo_returns_the_better_of_the_t
             if elbo > goal:
                 break
         assert elbo > goal
-        rougher.append(place)
+        better.append(found.hyperparameters if ends == "highest" else place)
         end.restore()
         return [found if ends == "highest" else replace(found, evidence=np.nan)]
 
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", past_a_rougher_state)
-    passed = fit()
-    returned = rougher[0] if ends == "without a V" else plain.hyperparameters[0]
-    np.testing.assert_array_equal(passed.hyperparameters[0].coefficients, returned.coefficients)
+    passed = trait_problem(tmp_path, 7).fit()
+    assert len(better) == (2 if ends == "fallen back" else 1)
+    assert any(np.array_equal(passed.hyperparameters[0].coefficients, place.coefficients) for place in better)
     kept = ends == "highest"
     assert bool(passed.certificate.restored_best[0]) is not kept
     assert bool(passed.certificate.outer_criterion_met[0]) is kept
