@@ -123,7 +123,7 @@ import numpy as np
 from scipy import sparse
 from scipy.interpolate import make_interp_spline
 from scipy.linalg import qr, solve_triangular
-from scipy.optimize import brentq, minimize_scalar
+from scipy.optimize import brentq, linear_sum_assignment, minimize_scalar
 from scipy.special import log_ndtr
 
 from sv_pgs import engine_kernels
@@ -176,6 +176,10 @@ _FIRST_STEPS = np.concatenate([1.0 + _KRONROD_NODES[:-1], 1.0 - _KRONROD_NODES[:
 _FIRST_LOG_MASSES = log_ndtr(-np.append(_FIRST_STEPS[1:], 0.0))
 _FIRST_LOG_MASSES += np.log1p(-np.exp(log_ndtr(-_FIRST_STEPS) - _FIRST_LOG_MASSES))
 _FIRST_WIDTHS = -np.diff(_FIRST_STEPS, append=0.0)
+# On an interval of length 1, a third cumulant is at most 1 / (6 sqrt 3), and so is s (1 - s)(1 - 2 s) for s in [0, 1].
+_THIRD_CUMULANT = 1.0 / (6.0 * np.sqrt(3.0))
+# E|t|^3 / 6 for a unit normal t: what a third derivative of 1 changes of the log of a Gaussian integral, to first order.
+_CUBIC_SHIFT = np.sqrt(2.0 / np.pi) / 3.0
 EB_STALL_TRIALS = 8
 """The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise
 of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. The
@@ -3230,18 +3234,65 @@ def _lines(
     return values
 
 
+def _third_derivative_bounds(prior: ScaleMixturePrior, directions: F64Array, cavity: Cavity) -> F64Array:
+    """Per direction b (a column), what the third derivative of F(x + t b) in t is at most, at every x and t. It costs no
+    evaluation of F: P is quadratic in t, and F's rests on how far b moves the class densities and the log scales.
+
+    A record's log Z is log sum_k exp(f_k) less log sum_k exp(eta_k), where eta_k moves by b's own entries, whose range in the
+    class is w, and f_k = eta_k - log(1 + y) / 2 + a y / (1 + y) / 2 with a = h^2 / P and log y = log(u P) moving at the rate s. In
+    log y the last two terms have first derivatives in [-1/2, a / 8], second ones in a range of 1/8 + a q and third ones of
+    at most q / 2 + a / 16, q = 1 / (6 sqrt 3). The third derivative of log sum_k exp(f_k) is the third cumulant of the f_k's
+    first derivatives plus three covariances of those with the second ones plus the mean of the third ones: at most
+    q r^3 + 3 r r2 / 4 + r3 for ranges r and r2 and a largest third one r3. The class's normalizer adds q w^3.
+    Not a number where a cavity's precision is not positive."""
+    moved = prior.coefficient_map @ directions
+    spans = np.ptp(moved[: prior.density_size].reshape(prior.class_count, prior.grid_size, directions.shape[1]), axis=1)
+    if not prior.scale_size:
+        return 2.0 * _THIRD_CUMULANT * (np.bincount(prior.class_index, minlength=prior.class_count) @ spans**3)
+    signal = np.where(cavity.precision > 0.0, np.square(cavity.shift), np.nan) / cavity.precision
+    bounds = np.empty(directions.shape[1])
+    for column in range(directions.shape[1]):
+        span, rate = spans[prior.class_index, column], np.abs(prior.scale_design @ moved[prior.density_size :, column])
+        first = span + rate * (0.5 + 0.125 * signal)
+        second = np.square(rate) * (0.125 + _THIRD_CUMULANT * signal)
+        third = rate**3 * (0.5 * _THIRD_CUMULANT + 0.0625 * signal)
+        bounds[column] = np.sum(_THIRD_CUMULANT * (first**3 + span**3) + 0.75 * first * second + third)
+    return bounds
+
+
 def _line_log_integrals(
     prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float
 ) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array]]]:
     """For each standardized direction b (a column, unit curvature at the maximum x): the log of the line integral
-    of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log,
-    and the error it reached.
+    of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log, and the error it reached.
+    Returned with them, per direction: the nodes t its integral settled on and, over them, the weights of two rules (two
+    rows), the second one's difference showing the first one's error.
+
+    A line is the unit Gaussian exp(-t^2 / 2) but for what F's third derivative adds. Where the most that can be
+    (``_third_derivative_bounds``) moves the log by less than ``share``, the log is 0 to that error and no point is evaluated.
+    The other lines are integrated adaptively (``_adaptive_integrals``)."""
+    tolerance = max(share, _HALF_PRECISION)
+    logs, reached = np.zeros(directions.shape[1]), _CUBIC_SHIFT * _third_derivative_bounds(prior, directions, cavity)
+    rules = [(np.zeros(0), np.zeros((2, 0)))] * directions.shape[1]
+    curved = np.flatnonzero(~(reached <= tolerance))
+    if not curved.size:
+        return logs, reached, rules
+    lines = _lines(prior, log_smoothing, origin, directions[:, curved], cavity, working_bytes)
+    found = _adaptive_integrals(lines, list(range(curved.size)), value, tolerance, prior.density_size, working_bytes)
+    for column, (log_integral, error, rule) in found.items():
+        logs[curved[column]], reached[curved[column]], rules[curved[column]] = log_integral, error, rule
+    return logs, reached, rules
+
+
+def _adaptive_integrals(
+    lines: Callable[[dict[int, F64Array]], dict[int, F64Array]], columns: list[int], value: float, tolerance: float, density_size: int, working_bytes: int,
+) -> dict[int, tuple[float, float, tuple[F64Array, F64Array]]]:
+    """``_line_log_integrals`` for the ``columns`` of ``lines`` that need it: each one's log, its error and its rule.
 
     Most of these lines are close to the unit Gaussian exp(-t^2 / 2), whose integral is known, so only the integrand's
-    difference from it is integrated, and the error to settle is the difference's. Returned with them, per direction: the
-    nodes t its integral settled on and, over them, Kronrod's weights and the embedded Gauss rule's (two rows). The first round is judged on both
-    half-lines at once, whose nodes are the same. It assumes that the integrand at t plus that at -t, in which a line's
-    skew cancels, is monotone between two nodes, and so is its ratio to the Gaussian: each bounds the integral over the
+    difference from it is integrated, and the error to settle is the difference's. The rule returned is Kronrod's with the
+    embedded Gauss rule. The first round is judged on both half-lines at once, whose nodes are the same. It assumes that
+    the integrand at t plus that at -t, in which a line's skew cancels, is monotone between two nodes, and so is its ratio to the Gaussian: each bounds the integral over the
     cell between them, by the cell's width and by the Gaussian's mass in it, and the tighter bound counts (the ratio's is
     useless in the outermost cell, from 38 to 233, where a skew of .001 makes it exp(2000)). A cliff in a cell shows
     wherever in the cell it is, where the rule's own estimate can vanish by accident (at 30 nodes it missed .057 nats at
@@ -3253,7 +3304,7 @@ def _line_log_integrals(
     its embedded 7-point Gauss rule and QUADPACK's own error estimate (Piessens et al. 1983). Every round evaluates the
     nodes of every open interval of every direction in one pass over the variants (``_lines``), subdivides the
     intervals whose error is over their share of the target by width, and stops a direction once its errors sum to
-    ``share`` of its integral (or to half of double precision when rounding is what stops it). It raises when an
+    ``tolerance`` of its integral. It raises when an
     interval can no longer be halved, as QUADPACK reports a failure. (QUADPACK's epsilon extrapolation is not used:
     the integrands are analytic, and subdivision alone meets the tolerance.)
 
@@ -3270,21 +3321,15 @@ def _line_log_integrals(
     Fixed Gauss-Hermite rules cannot certify these integrals: at such a cliff consecutive rules agree to the share at
     values up to 560 shares from the integral, in over a tenth of the cases [sim-only].
     """
-    count = directions.shape[1]
-    if not count:
-        return np.zeros(0), np.zeros(0), []
-    lines = _lines(prior, log_smoothing, origin, directions, cavity, working_bytes)
-    tolerance = max(share, _HALF_PRECISION)
     nodes = np.concatenate([-_KRONROD_NODES[:-1], _KRONROD_NODES[::-1]])
     kronrod = np.concatenate([_KRONROD_WEIGHTS[:-1], _KRONROD_WEIGHTS[::-1]])
     gauss = np.concatenate([_GAUSS_WEIGHTS[:-1], _GAUSS_WEIGHTS[::-1]])
     # Per direction: the open intervals' ends in u and the half-line each is on (+1: t >= 0, -1: t <= 0). The two
     # half-lines' u ranges have total width 2, which an interval's share of the target is taken of.
-    intervals = [(np.zeros(2), np.ones(2), np.array([1.0, -1.0])) for _column in range(count)]
-    done_value, done_error = np.full(count, _GAUSSIAN_INTEGRAL), np.zeros(count)
-    logs, reached = np.full(count, np.nan), np.zeros(count)
-    settled_rules: list[list[tuple[F64Array, F64Array]]] = [[] for _column in range(count)]
-    open_, first_round = list(range(count)), True
+    intervals = {column: (np.zeros(2), np.ones(2), np.array([1.0, -1.0])) for column in columns}
+    done_value, done_error = dict.fromkeys(columns, _GAUSSIAN_INTEGRAL), dict.fromkeys(columns, 0.0)
+    settled_rules: dict[int, list[tuple[F64Array, F64Array]]] = {column: [] for column in columns}
+    found, open_, first_round = {}, columns, True
     while open_:
         points_of, steps_of = {}, {}
         for column in open_:
@@ -3336,7 +3381,8 @@ def _line_log_integrals(
             node_steps = steps_of[column].reshape(points.shape)
             if total_error <= target:
                 settled_rules[column].append((node_steps.ravel(), node_weights.reshape(2, -1)))
-                logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total
+                steps, weights = zip(*settled_rules[column])
+                found[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total, (np.concatenate(steps), np.concatenate(weights, axis=1))
                 continue
             settled = (error <= 0.5 * target * (highs - lows)) & (not first_round)
             if np.all(settled):
@@ -3364,7 +3410,7 @@ def _line_log_integrals(
                 pieces_high.append(cuts[1:])
                 pieces_sign.append(np.full(cuts.shape[0] - 1, signs[index]))
             intervals[column] = (np.concatenate(pieces_low), np.concatenate(pieces_high), np.concatenate(pieces_sign))
-            if 2 * intervals[column][0].shape[0] * nodes.shape[0] * prior.density_size * np.dtype(np.float64).itemsize > working_bytes:
+            if 2 * intervals[column][0].shape[0] * nodes.shape[0] * density_size * np.dtype(np.float64).itemsize > working_bytes:
                 # The next round's pass would not fit the working budget: ``_lines`` holds every step's class log
                 # densities at once (C x K each, the raw and the normalized), its variants in pieces that fit the
                 # budget, so the integrand is not resolved to the share within what the budget can evaluate, and
@@ -3376,7 +3422,7 @@ def _line_log_integrals(
                 raise FloatingPointError("the exact integral along a direction did not converge within the working budget")
             still_open.append(column)
         open_, first_round = still_open, False
-    return logs, reached, [(np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1)) for rule in settled_rules]
+    return found
 
 
 # One hyper step's exact repeats are answered once: the structural starts of each basin search land in one basin, and
@@ -3446,8 +3492,8 @@ def _line_corrections(
     prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int, share: float
 ) -> tuple[F64Array, F64Array]:
     """Per standardized direction at x (``_standardized``), the log of its exact line integral over its Laplace term, to
-    ``share``, and the error it reached; the limit covers a density collapsing to a point. Every direction is integrated
-    whatever the share, so V is one function of the place. It raises where x is not inside a basin or an integral fails.
+    ``share``, and the error it reached; the limit covers a density collapsing to a point. It raises where x is not inside a
+    basin or an integral fails.
 
     What stays uncertified: the integrals are one-dimensional, so the mixed cumulants between directions are not
     represented (-x^2/2 - y^2 - x^2 y^2 has exact Gaussian slices and a joint correction of -0.24)."""
@@ -3579,10 +3625,10 @@ def _correction_slopes(
     The lines are integrated once, at the evidence's own place; both sides keep the nodes those integrals settled on. The
     rule is then one smooth function of rho, so its error's slope is left and not its error over h: the sides are known to
     rounding, e (eps times the objective's magnitude a line), and the step h = (3 e / s)^(1/3) balances the truncation
-    h^2 s / 6 against e / h (s the scale of V's derivatives). The slope the rule leaves is estimated by the embedded Gauss
-    rule's at the same nodes, and the lines are integrated finer while that misses ``targets`` (the slope error the
-    certificate can carry, ``_stationarity``) and falls. Where a side leaves the basin (the Schur complement is not
-    positive definite there), the step halves. The error estimate is a posteriori; it is not a bound.
+    h^2 s / 6 against e / h (s the scale of V's derivatives). The slope the rule leaves is estimated by the second rule's at
+    the same nodes, and by s times their error for the lines that needed no node. The lines are integrated finer while that
+    misses ``targets`` (the slope error the certificate can carry, ``_stationarity``) and falls. Where a side leaves the basin
+    (the Schur complement is not positive definite there), the step halves. The error estimate is a posteriori; it is not a bound.
     """
     count_weights = weights.shape[0]
     slopes, second = np.zeros(count_weights), np.zeros(count_weights)
@@ -3603,32 +3649,37 @@ def _correction_slopes(
     if base is None:
         return slopes, errors, second
 
-    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
-        """The corrections' sum a step ``length`` along one weight, by the base's nodes: Kronrod's, then Gauss's."""
+    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]], seen: I64Array) -> F64Array | None:
+        """The corrections' sum a step ``length`` along one weight, by the base's nodes and each of their two rules."""
         at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
         at[position] += length
         try:
             moved = _standardized(view, at, coefficients, cavity, working_bytes)
             if moved is None:
                 return None
-            # An eigenvector comes with either sign, and the two half-lines have their own nodes.
-            directions = np.where(np.sum(moved[1] * (evidence.precision @ base[1]), axis=0) < 0.0, -moved[1], moved[1])
-            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: steps for column, (steps, _rule) in enumerate(rules)})
+            # A line keeps its nodes, so each direction is paired with the base's it came from: eigenvectors come with either
+            # sign, and two eigenvalues that pass each other change places.
+            overlaps = base[1].T @ evidence.precision @ moved[1]
+            partners = linear_sum_assignment(np.abs(overlaps), maximize=True)[1][seen]
+            directions = np.where(overlaps[seen, partners] < 0.0, -moved[1][:, partners], moved[1][:, partners])
+            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: rules[of][0] for column, of in enumerate(seen)}) if seen.size else {}
         except FloatingPointError:
             return None
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            sums = sum(
-                np.log1p(rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) / _GAUSSIAN_INTEGRAL)
-                for column, (steps, rule) in enumerate(rules)
-            )
+            sums = sum((
+                np.log1p(rules[of][1] @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(rules[of][0]))) / _GAUSSIAN_INTEGRAL)
+                for column, of in enumerate(seen)
+            ), np.zeros(2))
         return sums if np.all(np.isfinite(sums)) else None
 
     missed = np.inf
     while True:
         share = max(share, floor)
         try:
-            rules = _line_log_integrals(view, weights, evidence.coefficients, base[1], base[0], cavity, working_bytes, share)[2]
-            centre = total(inside[0], 0.0, rules)
+            _logs, reached, rules = _line_log_integrals(view, weights, evidence.coefficients, base[1], base[0], cavity, working_bytes, share)
+            evaluated = np.array([steps.size > 0 for steps, _rule in rules])
+            seen, unseen = np.flatnonzero(evaluated), float(np.sum(reached[~evaluated]))
+            centre = total(inside[0], 0.0, rules, seen)
         except FloatingPointError:
             break
         if centre is None:
@@ -3637,10 +3688,10 @@ def _correction_slopes(
         for position in inside:
             step = max(float((3.0 * count * floor / scale[position]) ** (1.0 / 3.0)), limit)
             while True:
-                ends = [total(position, side * step, rules) for side in (1.0, -1.0)]
+                ends = [total(position, side * step, rules, seen) for side in (1.0, -1.0)]
                 if ends[0] is not None and ends[1] is not None:
                     slope, by_gauss = (ends[0] - ends[1]) / (2.0 * step)
-                    slopes[position], left[position] = slope, abs(slope - by_gauss)
+                    slopes[position], left[position] = slope, abs(slope - by_gauss) + unseen * scale[position]
                     errors[position] = left[position] + step**2 * scale[position] / 6.0 + count * floor / step
                     second[position] = (ends[0][0] - 2.0 * centre[0] + ends[1][0]) / step**2
                     break
