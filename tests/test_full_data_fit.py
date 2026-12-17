@@ -126,7 +126,7 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
 
     fit = trait_problem(tmp_path, 7).fit
 
-    # The empirical Bayes' oracles (an unbounded sibling is the mode mixture's), the calls each takes once spent, and
+    # The empirical Bayes' oracle, the first with an allowance (one variance for every effect has the next), the calls it takes once spent,
     # the passes of those that solved, and the highest ELBO so far.
     oracles: list[_FullDataMeanField] = []
     highest = [-np.inf]
@@ -135,8 +135,10 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     call = _FullDataMeanField.__call__
 
     def counted(self, hyperparameters):
-        if self.pass_allowance is not None and not any(self is oracle for oracle in oracles):
+        if self.pass_allowance is not None and not oracles:
             oracles.append(self)
+        if not oracles or self is not oracles[0]:
+            return call(self, hyperparameters)
         spent_before, passes = bool(self.allowance_spent[0]), int(self.model_passes[0])
         points = call(self, hyperparameters)
         highest[0] = self.best[0][0].elbo
