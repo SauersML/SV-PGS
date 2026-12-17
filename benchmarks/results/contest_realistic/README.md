@@ -73,7 +73,7 @@ The first four conditions of `contest_sizes`, word for word, over these four kin
   first condition, because the tools lie close together where the signal is this weak.
 - **SV-PGS from one start** is 0.00 to 0.03 in `r2` below the later commit, most where few records act.
 - **SBayesR** gets through on at least 40 of the 48 traits, unlike on 5 Mb.
-- **The 90% interval of a person's score** holds the true genetic value of 66 to 85% of the people, as in `interval_coverage`, and a fit that did not converge gives none. This column was added on
+- **The 90% interval of a person's score** holds the true genetic value of 66 to 85% of the people, as in `interval_coverage`, and a fit whose search for the prior did not settle gives none. (Until 16:10 on 17 December this said "did not converge", which is more: a fit that settled with a part of the prior never tried has an interval.) This column was added on
   17 December 2026, after the first `r2` of SV-PGS here had been read and before the share was calculated for any fit. It is shown only and is no condition of the bar.
 - **Ridge regression** is within 0.02 of the best tool for the most polygenic trait and clearly behind for the disease and the few cases.
 
