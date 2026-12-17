@@ -11,7 +11,7 @@ for all records (``one_density``) and the true prior (``oracle``). Written is wh
   the genetic value: r2 forgives a wrong scale, the error doesn't. ``sv_share`` is the SVs' share of the genetic variance in the
   scored people, ``sv_share_beyond_snps`` the part of it that the other records don't predict, ``strength_per_causal`` people x variance per causal record in the training group,
   the scale on which studies of different sizes compare. ``weights``, ``weights_tried`` and ``weights_in_use``: how many penalty weights
-  the learned prior has, how many of them the search was ever free to move, and how many ended below infinity. ``note`` names those
+  the learned prior has, how many of them the returned fit's search tried, and how many ended below infinity. ``note`` names those
   it never tried. With no annotation's weight tried, the prior is the one without annotations.
 - ``svs.tsv``: a row per causal SV and scored group, without ``--tagging`` only in the training group: its frequency and its share of the
   genetic variance there, and what the other records predict of it there, by weights learned in the training group (``r2_trained``) and in all groups
