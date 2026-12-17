@@ -5183,3 +5183,163 @@ size	0.007	31	all	99999	10000	all	exact, true prior	AMR_admixed	.8546	.9633				1
 size	0.007	31	all	99999	10000	all	exact, true prior	EAS	.7777	.9085				1	a173cbb7			AMD EPYC 7763 64-Core Processor		.9972	.3653	.7609	.9945
 size	0.007	31	all	99999	10000	all	exact, true prior	EUR	.8741	.9712				1	a173cbb7			AMD EPYC 7763 64-Core Processor		.9858	.6997	.8584	.9832
 size	0.007	31	all	99999	10000	all	exact, true prior	SAS	.8738	.8937				1	a173cbb7			AMD EPYC 7763 64-Core Processor		.9872	.3788	.8471	.9849
+share	0.05	0	all	10000	10000	all	exact, one for all	all	.6475	1.106				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8453	.4092	.663	.8783
+share	0.05	0	all	10000	10000	all	exact, size alone from annotations	all	.6509	.9491				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8556	.4458	.663	.8783
+share	0.05	0	all	10000	10000	all	exact, true size alone	all	.6556	.9499				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8557	.4544	.663	.8783
+share	0.05	1	all	10000	10000	all	exact, one for all	all	.4633	.9331				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.2566	.5209	.5151	.5272
+share	0.05	1	all	10000	10000	all	exact, size alone from annotations	all	.495	1.001				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.4687	.5126	.5151	.5272
+share	0.05	1	all	10000	10000	all	exact, true size alone	all	.5074	.9525				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.5233	.5239	.5151	.5272
+share	0.05	2	all	10000	10000	all	exact, one for all	all	.8063	1.122				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9786	.5166	.8234	.9714
+share	0.05	2	all	10000	10000	all	exact, size alone from annotations	all	.8228	1				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9774	.5077	.8234	.9714
+share	0.05	2	all	10000	10000	all	exact, true size alone	all	.8175	.9943				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9776	.4934	.8234	.9714
+share	0.05	3	all	10000	10000	all	exact, one for all	all	.8144	1.155				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9588	.4186	.8309	.9671
+share	0.05	3	all	10000	10000	all	exact, size alone from annotations	all	.8324	1.004				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9664	.4658	.8309	.9671
+share	0.05	3	all	10000	10000	all	exact, true size alone	all	.8295	.9875				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9665	.4426	.8309	.9671
+share	0.05	4	all	10000	10000	all	exact, one for all	all	.476	.9612				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.7516	.3668	.5021	.7256
+share	0.05	4	all	10000	10000	all	exact, size alone from annotations	all	.5172	1.015				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.7487	.3896	.5021	.7256
+share	0.05	4	all	10000	10000	all	exact, true size alone	all	.5208	1.013				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.7492	.3936	.5021	.7256
+share	0.05	5	all	10000	10000	all	exact, one for all	all	.3144	.9241				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.4155	.2588	.3902	.6071
+share	0.05	5	all	10000	10000	all	exact, size alone from annotations	all	.3004	.9232				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.3029	.2898	.3902	.6071
+share	0.05	5	all	10000	10000	all	exact, true size alone	all	.2772	.9589				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.2078	.3006	.3902	.6071
+share	0.05	6	all	10000	10000	all	exact, one for all	all	.8066	1.158				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9827	.2831	.8077	.9779
+share	0.05	6	all	10000	10000	all	exact, size alone from annotations	all	.7938	.9847				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9623	.2582	.8077	.9779
+share	0.05	6	all	10000	10000	all	exact, true size alone	all	.7849	.9831				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9624	.2206	.8077	.9779
+share	0.05	7	all	10000	10000	all	exact, one for all	all	.8528	1.114				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9815	.5861	.8574	.9802
+share	0.05	7	all	10000	10000	all	exact, size alone from annotations	all	.8493	.9674				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9668	.6004	.8574	.9802
+share	0.05	7	all	10000	10000	all	exact, true size alone	all	.8508	.9731				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9668	.6082	.8574	.9802
+share	0.05	8	all	10000	10000	all	exact, one for all	all	.629	1.095				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8335	.516	.6433	.8285
+share	0.05	8	all	10000	10000	all	exact, size alone from annotations	all	.6719	1.073				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8483	.5355	.6433	.8285
+share	0.05	8	all	10000	10000	all	exact, true size alone	all	.6673	1.141				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8468	.5314	.6433	.8285
+share	0.05	9	all	10000	10000	all	exact, one for all	all	.601	1.035				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9302	.1842	.6357	.9434
+share	0.05	9	all	10000	10000	all	exact, size alone from annotations	all	.6474	.9431				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9323	.227	.6357	.9434
+share	0.05	9	all	10000	10000	all	exact, true size alone	all	.6616	.9761				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9337	.2593	.6357	.9434
+share	0.05	10	all	10000	10000	all	exact, one for all	all	.5948	.9905				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8807	.4658	.6061	.8551
+share	0.05	10	all	10000	10000	all	exact, size alone from annotations	all	.6197	.9702				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8756	.4822	.6061	.8551
+share	0.05	10	all	10000	10000	all	exact, true size alone	all	.612	.9731				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.877	.4703	.6061	.8551
+share	0.05	11	all	10000	10000	all	exact, one for all	all	.7756	1.121				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9616	.402	.8076	.9701
+share	0.05	11	all	10000	10000	all	exact, size alone from annotations	all	.8128	.9857				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.964	.4187	.8076	.9701
+share	0.05	11	all	10000	10000	all	exact, true size alone	all	.8211	.9983				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9645	.4451	.8076	.9701
+share	0.05	12	all	10000	10000	all	exact, one for all	all	.8619	1.083				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9514	.7346	.8664	.9696
+share	0.05	12	all	10000	10000	all	exact, size alone from annotations	all	.8589	.9942				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9657	.7343	.8664	.9696
+share	0.05	12	all	10000	10000	all	exact, true size alone	all	.86	.9808				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9659	.733	.8664	.9696
+share	0.05	13	all	10000	10000	all	exact, one for all	all	.6133	1.071				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.6927	.553	.6342	.8024
+share	0.05	13	all	10000	10000	all	exact, size alone from annotations	all	.5961	1.019				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.7014	.5434	.6342	.8024
+share	0.05	13	all	10000	10000	all	exact, true size alone	all	.5926	.9752				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.7081	.533	.6342	.8024
+share	0.05	14	all	10000	10000	all	exact, one for all	all	.567	1.176				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8302	.3475	.635	.9262
+share	0.05	14	all	10000	10000	all	exact, size alone from annotations	all	.6129	1.07				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8781	.3589	.635	.9262
+share	0.05	14	all	10000	10000	all	exact, true size alone	all	.6155	1.069				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8792	.3636	.635	.9262
+share	0.05	15	all	10000	10000	all	exact, one for all	all	.5478	1.015				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.6794	.5216	.5536	.5183
+share	0.05	15	all	10000	10000	all	exact, size alone from annotations	all	.5465	1.057				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.4644	.5551	.5536	.5183
+share	0.05	15	all	10000	10000	all	exact, true size alone	all	.516	.9898				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.3699	.4944	.5536	.5183
+share	0.05	16	all	10000	10000	all	exact, one for all	all	.669	1.109				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9077	.4041	.7257	.9525
+share	0.05	16	all	10000	10000	all	exact, size alone from annotations	all	.7156	1.032				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9285	.4183	.7257	.9525
+share	0.05	16	all	10000	10000	all	exact, true size alone	all	.7122	1.032				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9284	.4095	.7257	.9525
+share	0.05	17	all	10000	10000	all	exact, one for all	all	.8795	1.165				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9778	.3171	.899	.9805
+share	0.05	17	all	10000	10000	all	exact, size alone from annotations	all	.9028	.9951				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9811	.3525	.899	.9805
+share	0.05	17	all	10000	10000	all	exact, true size alone	all	.8994	.9942				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9813	.3284	.899	.9805
+share	0.05	18	all	10000	10000	all	exact, one for all	all	.691	.9034				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9134	.5697	.7029	.9197
+share	0.05	18	all	10000	10000	all	exact, size alone from annotations	all	.7137	.8694				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.927	.602	.7029	.9197
+share	0.05	18	all	10000	10000	all	exact, true size alone	all	.7097	.8696				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9274	.5944	.7029	.9197
+share	0.05	19	all	10000	10000	all	exact, one for all	all	.6792	1.13				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9258	.3748	.7066	.9097
+share	0.05	19	all	10000	10000	all	exact, size alone from annotations	all	.6763	.9605				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9259	.309	.7066	.9097
+share	0.05	19	all	10000	10000	all	exact, true size alone	all	.6774	.9823				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9261	.3033	.7066	.9097
+share	0.05	20	all	10000	10000	all	exact, one for all	all	.762	1.034				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9297	.6119	.7806	.9381
+share	0.05	20	all	10000	10000	all	exact, size alone from annotations	all	.7735	.9204				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9298	.6092	.7806	.9381
+share	0.05	20	all	10000	10000	all	exact, true size alone	all	.7724	.9174				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9299	.6044	.7806	.9381
+share	0.05	21	all	10000	10000	all	exact, one for all	all	.5015	.9512				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.7546	.4108	.5046	.7177
+share	0.05	21	all	10000	10000	all	exact, size alone from annotations	all	.5069	.9495				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.7561	.3938	.5046	.7177
+share	0.05	21	all	10000	10000	all	exact, true size alone	all	.5521	.9709				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.7667	.4581	.5046	.7177
+share	0.05	22	all	10000	10000	all	exact, one for all	all	.5259	1.078				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.908	.2866	.542	.8982
+share	0.05	22	all	10000	10000	all	exact, size alone from annotations	all	.548	.9534				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8893	.304	.542	.8982
+share	0.05	22	all	10000	10000	all	exact, true size alone	all	.5519	.9815				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8908	.3154	.542	.8982
+share	0.05	23	all	10000	10000	all	exact, one for all	all	.7378	1.212				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9683	.1107	.7836	.9753
+share	0.05	23	all	10000	10000	all	exact, size alone from annotations	all	.7928	.9954				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9823	.1219	.7836	.9753
+share	0.05	23	all	10000	10000	all	exact, true size alone	all	.8037	1.011				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9826	.1467	.7836	.9753
+share	0.05	24	all	10000	10000	all	exact, one for all	all	.4129	.8441				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.5105	.3386	.4625	.691
+share	0.05	24	all	10000	10000	all	exact, size alone from annotations	all	.3998	.8261				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.4405	.3402	.4625	.691
+share	0.05	24	all	10000	10000	all	exact, true size alone	all	.3808	.8563				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.4447	.3098	.4625	.691
+share	0.05	25	all	10000	10000	all	exact, one for all	all	.6299	1.113				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9281	.466	.6439	.8753
+share	0.05	25	all	10000	10000	all	exact, size alone from annotations	all	.6657	1.102				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9312	.4695	.6439	.8753
+share	0.05	25	all	10000	10000	all	exact, true size alone	all	.6903	1.12				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9307	.5083	.6439	.8753
+share	0.05	26	all	10000	10000	all	exact, one for all	all	.8089	1.167				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9756	.4442	.8146	.9733
+share	0.05	26	all	10000	10000	all	exact, size alone from annotations	all	.8011	1.03				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9477	.4577	.8146	.9733
+share	0.05	26	all	10000	10000	all	exact, true size alone	all	.794	1.034				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9469	.438	.8146	.9733
+share	0.05	27	all	10000	10000	all	exact, one for all	all	.668	1.019				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8341	.6222	.7113	.8706
+share	0.05	27	all	10000	10000	all	exact, size alone from annotations	all	.7149	1.062				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8457	.6464	.7113	.8706
+share	0.05	27	all	10000	10000	all	exact, true size alone	all	.7054	1.018				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8399	.6389	.7113	.8706
+share	0.05	28	all	10000	10000	all	exact, one for all	all	.5065	1.09				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.7317	.458	.5293	.7058
+share	0.05	28	all	10000	10000	all	exact, size alone from annotations	all	.5135	1.068				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.6167	.4712	.5293	.7058
+share	0.05	28	all	10000	10000	all	exact, true size alone	all	.5105	1.06				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.6208	.4672	.5293	.7058
+share	0.05	29	all	10000	10000	all	exact, one for all	all	.7659	1.079				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9606	.2972	.7871	.968
+share	0.05	29	all	10000	10000	all	exact, size alone from annotations	all	.7866	.9538				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9569	.3118	.7871	.968
+share	0.05	29	all	10000	10000	all	exact, true size alone	all	.7844	.9449				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9632	.3235	.7871	.968
+share	0.05	30	all	10000	10000	all	exact, one for all	all	.6167	1.162				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8594	.3385	.6204	.8858
+share	0.05	30	all	10000	10000	all	exact, size alone from annotations	all	.6293	1.048				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8658	.3537	.6204	.8858
+share	0.05	30	all	10000	10000	all	exact, true size alone	all	.6294	1.075				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.8648	.3694	.6204	.8858
+share	0.05	31	all	10000	10000	all	exact, one for all	all	.7125	1.115				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9391	.4627	.7077	.928
+share	0.05	31	all	10000	10000	all	exact, size alone from annotations	all	.7322	1.012				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9504	.506	.7077	.928
+share	0.05	31	all	10000	10000	all	exact, true size alone	all	.7398	1.02				1	f5243ea7			AMD EPYC 7763 64-Core Processor		.9515	.5237	.7077	.928
+share	0.05	0	all	10000	10000	all	exact, size in classes from annotations	all	.6671	.9571				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8823	.4452	.663	.8783
+share	0.05	0	all	10000	10000	all	exact, true size in classes	all	.6688	.9602				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8765	.4632	.663	.8783
+share	0.05	1	all	10000	10000	all	exact, size in classes from annotations	all	.5437	1.014				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.7343	.5134	.5151	.5272
+share	0.05	1	all	10000	10000	all	exact, true size in classes	all	.5497	.9592				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.7318	.5228	.5151	.5272
+share	0.05	2	all	10000	10000	all	exact, size in classes from annotations	all	.8236	.9916				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9771	.5084	.8234	.9714
+share	0.05	2	all	10000	10000	all	exact, true size in classes	all	.8179	.9868				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9765	.4884	.8234	.9714
+share	0.05	3	all	10000	10000	all	exact, size in classes from annotations	all	.8359	.9951				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9722	.4574	.8309	.9671
+share	0.05	3	all	10000	10000	all	exact, true size in classes	all	.833	.9793				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9724	.4344	.8309	.9671
+share	0.05	4	all	10000	10000	all	exact, size in classes from annotations	all	.5179	1.014				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.7632	.3877	.5021	.7256
+share	0.05	4	all	10000	10000	all	exact, true size in classes	all	.52	1.013				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.7555	.3927	.5021	.7256
+share	0.05	5	all	10000	10000	all	exact, size in classes from annotations	all	.362	1.011				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.4914	.2819	.3902	.6071
+share	0.05	5	all	10000	10000	all	exact, true size in classes	all	.3395	1.008				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.3955	.2919	.3902	.6071
+share	0.05	6	all	10000	10000	all	exact, size in classes from annotations	all	.7986	.9877				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9676	.2611	.8077	.9779
+share	0.05	6	all	10000	10000	all	exact, true size in classes	all	.7892	.9853				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9673	.2212	.8077	.9779
+share	0.05	7	all	10000	10000	all	exact, size in classes from annotations	all	.8593	.9689				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9815	.6009	.8574	.9802
+share	0.05	7	all	10000	10000	all	exact, true size in classes	all	.8606	.974				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9814	.6077	.8574	.9802
+share	0.05	8	all	10000	10000	all	exact, size in classes from annotations	all	.6778	1.065				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8626	.533	.6433	.8285
+share	0.05	8	all	10000	10000	all	exact, true size in classes	all	.6765	1.134				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8647	.5314	.6433	.8285
+share	0.05	9	all	10000	10000	all	exact, size in classes from annotations	all	.648	.9447				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9361	.2252	.6357	.9434
+share	0.05	9	all	10000	10000	all	exact, true size in classes	all	.667	.9795				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9467	.2559	.6357	.9434
+share	0.05	10	all	10000	10000	all	exact, size in classes from annotations	all	.6232	.9693				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8879	.4824	.6061	.8551
+share	0.05	10	all	10000	10000	all	exact, true size in classes	all	.615	.9743				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8888	.4693	.6061	.8551
+share	0.05	11	all	10000	10000	all	exact, size in classes from annotations	all	.8138	.982				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9677	.4231	.8076	.9701
+share	0.05	11	all	10000	10000	all	exact, true size in classes	all	.8208	.993				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9687	.4456	.8076	.9701
+share	0.05	12	all	10000	10000	all	exact, size in classes from annotations	all	.8625	.9993				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9686	.7336	.8664	.9696
+share	0.05	12	all	10000	10000	all	exact, true size in classes	all	.8638	.9859				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9719	.7315	.8664	.9696
+share	0.05	13	all	10000	10000	all	exact, size in classes from annotations	all	.6499	1.045				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8535	.5455	.6342	.8024
+share	0.05	13	all	10000	10000	all	exact, true size in classes	all	.6418	1.003				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.851	.5321	.6342	.8024
+share	0.05	14	all	10000	10000	all	exact, size in classes from annotations	all	.6299	1.058				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9141	.3565	.635	.9262
+share	0.05	14	all	10000	10000	all	exact, true size in classes	all	.6315	1.06				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9153	.3584	.635	.9262
+share	0.05	15	all	10000	10000	all	exact, size in classes from annotations	all	.5904	1.09				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.7258	.5566	.5536	.5183
+share	0.05	15	all	10000	10000	all	exact, true size in classes	all	.5576	1.036				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.6379	.4958	.5536	.5183
+share	0.05	16	all	10000	10000	all	exact, size in classes from annotations	all	.7339	1.031				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9599	.4181	.7257	.9525
+share	0.05	16	all	10000	10000	all	exact, true size in classes	all	.7306	1.032				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.96	.4083	.7257	.9525
+share	0.05	17	all	10000	10000	all	exact, size in classes from annotations	all	.9037	.9956				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9822	.3532	.899	.9805
+share	0.05	17	all	10000	10000	all	exact, true size in classes	all	.9004	.9955				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9828	.3302	.899	.9805
+share	0.05	18	all	10000	10000	all	exact, size in classes from annotations	all	.7141	.8673				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9272	.6008	.7029	.9197
+share	0.05	18	all	10000	10000	all	exact, true size in classes	all	.7124	.8714				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9271	.5987	.7029	.9197
+share	0.05	19	all	10000	10000	all	exact, size in classes from annotations	all	.6801	.963				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9263	.3158	.7066	.9097
+share	0.05	19	all	10000	10000	all	exact, true size in classes	all	.6798	.9847				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9269	.3058	.7066	.9097
+share	0.05	20	all	10000	10000	all	exact, size in classes from annotations	all	.7778	.9243				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9374	.6097	.7806	.9381
+share	0.05	20	all	10000	10000	all	exact, true size in classes	all	.7747	.9192				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9364	.6038	.7806	.9381
+share	0.05	21	all	10000	10000	all	exact, size in classes from annotations	all	.5281	.9593				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8222	.3946	.5046	.7177
+share	0.05	21	all	10000	10000	all	exact, true size in classes	all	.5777	.9957				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8516	.4573	.5046	.7177
+share	0.05	22	all	10000	10000	all	exact, size in classes from annotations	all	.5544	.9588				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9048	.3035	.542	.8982
+share	0.05	22	all	10000	10000	all	exact, true size in classes	all	.563	1				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9128	.3165	.542	.8982
+share	0.05	23	all	10000	10000	all	exact, size in classes from annotations	all	.7929	.9969				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9834	.1189	.7836	.9753
+share	0.05	23	all	10000	10000	all	exact, true size in classes	all	.8033	1.012				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9839	.1432	.7836	.9753
+share	0.05	24	all	10000	10000	all	exact, size in classes from annotations	all	.4461	.8597				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.6677	.3586	.4625	.691
+share	0.05	24	all	10000	10000	all	exact, true size in classes	all	.4263	.8907				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.6552	.3315	.4625	.691
+share	0.05	25	all	10000	10000	all	exact, size in classes from annotations	all	.6489	1.045				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8822	.4648	.6439	.8753
+share	0.05	25	all	10000	10000	all	exact, true size in classes	all	.6692	1.057				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.872	.4944	.6439	.8753
+share	0.05	26	all	10000	10000	all	exact, size in classes from annotations	all	.8191	1.032				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9739	.4592	.8146	.9733
+share	0.05	26	all	10000	10000	all	exact, true size in classes	all	.8138	1.037				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.974	.443	.8146	.9733
+share	0.05	27	all	10000	10000	all	exact, size in classes from annotations	all	.7214	1.041				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8711	.6444	.7113	.8706
+share	0.05	27	all	10000	10000	all	exact, true size in classes	all	.713	1				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8591	.6369	.7113	.8706
+share	0.05	28	all	10000	10000	all	exact, size in classes from annotations	all	.5574	1.076				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.7704	.483	.5293	.7058
+share	0.05	28	all	10000	10000	all	exact, true size in classes	all	.5497	1.059				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.7393	.4814	.5293	.7058
+share	0.05	29	all	10000	10000	all	exact, size in classes from annotations	all	.7897	.9578				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9497	.2907	.7871	.968
+share	0.05	29	all	10000	10000	all	exact, true size in classes	all	.7885	.9539				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9665	.3199	.7871	.968
+share	0.05	30	all	10000	10000	all	exact, size in classes from annotations	all	.6341	1.051				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8828	.352	.6204	.8858
+share	0.05	30	all	10000	10000	all	exact, true size in classes	all	.638	1.07				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8917	.3654	.6204	.8858
+share	0.05	31	all	10000	10000	all	exact, size in classes from annotations	all	.7381	1.009				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9621	.5065	.7077	.928
+share	0.05	31	all	10000	10000	all	exact, true size in classes	all	.7436	1.017				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9629	.5227	.7077	.928
