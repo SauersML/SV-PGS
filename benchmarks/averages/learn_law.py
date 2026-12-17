@@ -410,7 +410,7 @@ def write(path: Path, found: dict, design: LawColumns, columns: np.ndarray, base
     variance = np.exp(np.concatenate([[found["numbers"][3]], found["numbers"][1] + width * SPREAD]))
     scale = np.exp(small - found["numbers"][3]) * CODES_PER_ALLELE**2 * people / np.maximum(diagonal, 1.0) * (diagonal > 0.0)
     write_law(path, np.column_stack([1.0 - chance, chance[:, None] * SHARES]), np.arange(chance.size), variance, scale, "trait", label=label, commit=commit(), seconds=found["seconds"], converged=True, r2_fit=round(r2, 5),
-              names=np.array(design.names), means=design.means, spreads=design.spreads, level=design.level, middle_length=design.middle_length, low=ends[0], high=ends[1], numbers=found["numbers"], matrix=found["matrix"], linear=found["linear"], linear_error=found["linear_error"])
+              names=np.array(design.names), means=design.means, spreads=design.spreads, level=design.level, low=ends[0], high=ends[1], numbers=found["numbers"], matrix=found["matrix"], linear=found["linear"], linear_error=found["linear_error"])
 
 
 def schedule(asked: str) -> tuple[int, int]:

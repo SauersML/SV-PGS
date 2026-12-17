@@ -77,7 +77,7 @@ def test_laws_whose_numbers_mean_different_things_are_not_joined(tmp_path: Path,
 
     monkeypatch.setattr(join_laws, "crowd", lambda traits, alone, odd, seed: crowd(traits, alone, odd, seed, 40, 10))
     assert {name: set(prior) for name, prior in join().items()} == dict.fromkeys(("a_0", "b_0"), {"log odds of acting", "log width", *design.names})
-    for what, other in {"names": design.names[::-1], "means": design.means + 0.1, "spreads": 2.0 * design.spreads, "level": design.level + 0.1, "middle_length": design.middle_length + 1.0}.items():
+    for what, other in {"names": design.names[::-1], "means": design.means + 0.1, "spreads": 2.0 * design.spreads, "level": design.level + 0.1}.items():
         with pytest.raises(ValueError, match=f"b_0 .*: other {what}$"):
             join(**{what: other})
 
