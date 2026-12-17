@@ -11,7 +11,6 @@ import pytest
 
 from sv_pgs import gpu_guard as guard
 from sv_pgs.device_plan import _PeerTile, moved, ShardedDualSource, plan_blocks
-from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import _DeviceMeter
 
 
@@ -32,7 +31,7 @@ def traced(monkeypatch):
 
 def test_off_returns_the_original_function_without_a_call_wrapper(monkeypatch):
     monkeypatch.setattr(guard, "_ON", False)
-    for function in (moved, _PeerTile.rmatmat, ShardedDualSource.read, _DeviceMeter.settle):
+    for function in (moved, _PeerTile.rmatmat, ShardedDualSource.map_reduce, _DeviceMeter.settle):
         original = inspect.unwrap(function)
         assert guard.traced(original) is original
 
@@ -79,18 +78,18 @@ def test_non_cuda_errors_are_not_reported(traced):
     assert not traced
 
 
-def test_a_read_reports_the_workers_block_before_the_main_thread_reraises(traced):
+def test_map_reduce_reports_the_workers_block_before_the_main_thread_reraises(traced):
     class Shard:
         def iter_tiles(self):
             yield 0, np.ones((2, 2))
 
     source = ShardedDualSource([Shard()], plan_blocks((0,), [2], 2), [(0, 2)], 2, np)
 
-    def work(start, stop, tile, shared, rows):
+    def work(start, stop, tile, shared, rows, image):
         raise CUDARuntimeError("worker fault")
 
     with pytest.raises(CUDARuntimeError, match="worker fault"):
-        source.together(lambda _source, _requests: BlockWork(block=work, answers=list), None)
+        source.map_reduce(work, {}, {}, (2,))
     assert any("work(0, 2, (2, 2)" in line and "stage2-device" in line for line in traced)
     assert sum("first CUDA error" in line for line in traced) == 1
 

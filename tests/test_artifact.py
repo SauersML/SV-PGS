@@ -88,7 +88,7 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             "noise_gain": np.array([0.0, 0.003]),
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
-            "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.array([2, 0]), "untried_weights": np.array(["length, pooled roughness", ""]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
+            "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.array([2, 0]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
             "effective_effects": np.array([5.0, 0.4]), "draw_tolerance": np.full(2, 1.0 / _DRAWS),
         },
         fit_counts={"refreshes": 3, "passes": 41},
@@ -171,8 +171,6 @@ def test_a_model_needs_a_well_formed_certificate_with_its_fit_status(tmp_path: P
     assert not (tmp_path / "model").exists()
     with pytest.raises(ValueError, match="numeric or boolean"):
         replace(model, certificate=model.certificate | {"remaining_gain": np.array(["a", "b"])})
-    with pytest.raises(ValueError, match="names as text"):
-        replace(model, certificate=model.certificate | {"untried_weights": np.zeros(2)})
     # A padded per-model term keeps its NaN pads: only the kind is checked.
     padded = replace(model, certificate=model.certificate | {"stationarity_steps": np.array([[0.5, np.nan], [0.25, 0.125]])})
     save_model(tmp_path / "model", padded)
@@ -456,7 +454,7 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
     # "Converged" never stands alone where the fit left something untried.
     assert (
         f"{model.model_names[0]} converged at the place it reached; stages of its fit that ended without meeting their criterion: 1; "
-        "2 of 3 penalty weights were never tried: length, pooled roughness; 1 of 3 penalty weights were released and put back"
+        "2 of 3 penalty weights were never tried; 1 of 3 penalty weights were released and put back"
     ) in caplog.messages
     with pytest.raises(FileExistsError):
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget())

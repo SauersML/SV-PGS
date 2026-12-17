@@ -8,6 +8,7 @@ import subprocess
 import sys
 import textwrap
 import warnings
+from dataclasses import replace
 
 import numba
 import numpy as np
@@ -16,7 +17,7 @@ from scipy import integrate
 from scipy.special import logsumexp
 from scipy.stats import multivariate_normal, norm
 
-from all_of_us.phenotype_measurement import (
+from sv_pgs.phenotype_measurement import (
     EVIDENCE_TOLERANCE,
     LevelGrid,
     LevelPosterior,
@@ -416,7 +417,7 @@ def test_the_profile_fit_stays_within_its_memory_budget():
     script = textwrap.dedent("""
         import resource
         import numpy as np
-        from all_of_us.phenotype_measurement import Occasions, fit_occasion_model
+        from sv_pgs.phenotype_measurement import Occasions, fit_occasion_model
         budget = 1 << 27
         small = np.repeat(np.arange(20.0), 2) + np.tile([1.0, 1.5], 20)
         fit_occasion_model(Occasions(np.repeat(np.arange(20), 2), small, np.ones((40, 1)), small, np.ones(40)), budget)
@@ -478,7 +479,7 @@ def test_a_trait_without_a_fit_near_the_few_peoples_exponent_is_fitted_from_the_
         return start, None, -np.square(model.exponent - (1.0 if everyone else 10.0))
 
     monkeypatch.setattr(_Model, "fit", fit)
-    monkeypatch.setattr("all_of_us.phenotype_measurement._result", lambda model, *_fit: model.exponent)
+    monkeypatch.setattr("sv_pgs.phenotype_measurement._result", lambda model, *_fit: model.exponent)
     assert fit_occasion_model(_as_recorded(person_index, values, design), WORKING_BYTES) == 1.0
     assert refused
 
@@ -531,7 +532,7 @@ def test_the_bracketed_search_ends_within_its_tolerance_of_the_maximum(scale):
 def test_a_density_the_penalty_leaves_free_pays_no_penalty_at_a_large_weight(monkeypatch):
     """On a lattice eight times as fine as the start's, x' S x of a log-normal density, 0 in exact arithmetic, rounded
     to more nats than the likelihood has, and a large weight's evidence with it."""
-    monkeypatch.setattr("all_of_us.phenotype_measurement.spacing_bound", lambda size, tolerance: spacing_bound(size, tolerance) / 8.0)
+    monkeypatch.setattr("sv_pgs.phenotype_measurement.spacing_bound", lambda size, tolerance: spacing_bound(size, tolerance) / 8.0)
     generator = np.random.default_rng(7)
     person_index = np.repeat(np.arange(200), 5)
     noise = generator.normal(size=1000) * np.exp(generator.normal(0.0, 0.5, 1000))

@@ -15,10 +15,10 @@ import numpy as np
 from scipy.sparse import coo_array
 from scipy.sparse.csgraph import connected_components
 
-from all_of_us.phenotypes import reportable_count
-from all_of_us.sample_crosswalk import SampleCrosswalk, store_research_ids
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.all_of_us import reportable_count
 from sv_pgs.dosage_store import HalfSamples
+from sv_pgs.sample_crosswalk import SampleCrosswalk, store_research_ids
 from sv_pgs.sample_ids import ResearchId, SequencingId
 
 LOGGER = logging.getLogger(__name__)
@@ -44,6 +44,8 @@ class CohortRows:
     store_half: tuple[int, ...]
     store_column: tuple[int, ...]
     kinship_pairs: tuple[tuple[ResearchId, ResearchId, float], ...]
+    imputed_rows_sharing_a_research_id: int
+    imputed_rows_duplicating_a_truth_genome: int
 
 
 def resolve_cohort_rows(
@@ -115,6 +117,8 @@ def resolve_cohort_rows(
         store_half=tuple(half for half, _column, _research_id, _source in kept),
         store_column=tuple(column for _half, column, _research_id, _source in kept),
         kinship_pairs=research_pairs,
+        imputed_rows_sharing_a_research_id=len(shared_research_ids),
+        imputed_rows_duplicating_a_truth_genome=len(duplicated_genomes),
     )
 
 

@@ -6,18 +6,17 @@ from pathlib import Path
 
 import pytest
 
-from all_of_us.config import ARMS
-from all_of_us.mirror import PushIncomplete, push
+from all_of_us.mirror import PushIncomplete, push, restore
 from all_of_us.run import COMPLETE_FILE, KEY_FILE
 from all_of_us.score import batch_unit
 from sv_pgs.units import RECORD, Unit
-from tests.directory_remote import DirectoryRemote, bring
+from tests.directory_remote import DirectoryRemote
 
 
 def _of(directory: Path, key: str = "step", models: tuple[int, ...] = (0, 1)) -> Unit:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / KEY_FILE).write_text(key)
-    return batch_unit(directory, key, ARMS[0], models=list(models))
+    return batch_unit(directory, key, models=list(models))
 
 
 def _commit(batch: Unit, values: bytes = b"whole values") -> None:
@@ -45,19 +44,19 @@ def test_only_whole_batches_are_mirrored_and_completion_drops_the_batch_copies(t
         with batch.make() as folder:
             (folder / "values").write_bytes(b"half")
             push(run, remote)
-            assert not any("/batches/" in name for name in remote.objects(""))
+            assert not any("/batches/" in name for name in remote.sizes(""))
             raise RuntimeError("preempted")
     _commit(batch)
     push(run, remote)
     restored = tmp_path / "restored"
-    bring(restored, remote)
+    restore(restored, remote)
     assert _of(restored / step).record() == batch.record()
-    # The step's own files are all that a completed step keeps.
+    # The step's own files are all a completed step needs to restore.
     (directory / "output").write_bytes(b"assembled")
     (directory / COMPLETE_FILE).write_text('{"key": "step"}')
     push(run, remote)
-    assert not remote.objects(f"{step}/batches/")
-    bring(tmp_path / "completed", remote)
+    assert not remote.sizes(f"{step}/batches/")
+    restore(tmp_path / "completed", remote)
     assert (tmp_path / "completed" / step / "output").read_bytes() == b"assembled"
 
 
@@ -78,13 +77,13 @@ def test_an_interrupted_upload_never_leaves_a_record(tmp_path: Path, replacement
         _commit(batch, b"other values")
     with pytest.raises(PushIncomplete, match="preempted upload") as failed:
         push(run, _InterruptedUpload(mirror))
-    assert [(name, type(error)) for name, error in failed.value.failures] == [(f"effects/batches/{ARMS[0]}/{batch.place.name}", ConnectionError)]
+    assert [(name, type(error)) for name, error in failed.value.failures] == [(f"effects/batches/{batch.place.name}", ConnectionError)]
     restored = tmp_path / "restored"
-    bring(restored, DirectoryRemote(mirror))
+    restore(restored, DirectoryRemote(mirror))
     assert _of(restored / "effects").record() is None
     push(run, DirectoryRemote(mirror))
     shutil.rmtree(restored)
-    bring(restored, DirectoryRemote(mirror))
+    restore(restored, DirectoryRemote(mirror))
     assert _of(restored / "effects").record() == batch.record()
 
 
@@ -101,9 +100,9 @@ def test_a_batch_replaced_during_its_upload_is_never_mirrored_mixed(tmp_path: Pa
 
     # push leaves the replaced batch for the next time.
     push(run, ReplacingRemote(mirror))
-    assert not [name for name in DirectoryRemote(mirror).objects("") if name.endswith(RECORD)]
+    assert not [name for name in DirectoryRemote(mirror).sizes("") if name.endswith(RECORD)]
     push(run, DirectoryRemote(mirror))
-    bring(tmp_path / "restored", DirectoryRemote(mirror))
+    restore(tmp_path / "restored", DirectoryRemote(mirror))
     assert _of(tmp_path / "restored" / "score").record() == batch.record()
 
 
@@ -112,11 +111,9 @@ def test_a_new_step_key_replaces_every_mirrored_batch_of_the_previous_step(tmp_p
     directory = run / "effects"
     _commit(_of(directory))
     push(run, remote)
-    # The driver takes the step of another key away before it begins its own (``pipeline._give_up_others``).
     shutil.rmtree(directory)
-    remote.delete(list(remote.objects("effects/")))
     current = _of(directory, key="new inputs")
     _commit(current)
     push(run, remote)
-    bring(tmp_path / "restored", remote)
-    assert [path.name for path in (tmp_path / "restored" / "effects" / "batches" / ARMS[0]).iterdir()] == [current.place.name]
+    restore(tmp_path / "restored", remote)
+    assert [path.name for path in (tmp_path / "restored" / "effects" / "batches").iterdir()] == [current.place.name]

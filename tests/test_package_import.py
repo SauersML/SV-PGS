@@ -64,7 +64,7 @@ def test_import_sv_pgs_succeeds_without_bigquery():
 
                 print(json.dumps({
                     "TraitType": hasattr(sv_pgs, "TraitType"),
-                    "all_of_us.phenotypes": "all_of_us.phenotypes" in __import__("sys").modules,
+                    "sv_pgs.all_of_us": "sv_pgs.all_of_us" in __import__("sys").modules,
                 }))
                 """
             ),
@@ -77,6 +77,6 @@ def test_import_sv_pgs_succeeds_without_bigquery():
     loaded_symbols = json.loads(completed.stdout.strip())
     assert loaded_symbols == {
         "TraitType": True,
-        "all_of_us.phenotypes": False,
+        "sv_pgs.all_of_us": False,
     }
 

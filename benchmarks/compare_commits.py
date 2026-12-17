@@ -3,9 +3,9 @@
     uv run --with msprime python -m benchmarks.compare_commits --size small [COMMIT [BASELINE]]
 
 Each commit's package fits the cohort (``benchmarks/simulate.py``) and scores new people, each step in a process of its
-own, in the order A B B A. A first run on the tiny cohort compiles the kernels and is not counted. A quantitative
-fit of an older commit runs over the summary band or the samples, whichever it expects to be cheaper; here it is asked for the
-samples, the only way a newer commit has. Phases nest, so their seconds do not add up. An r2 is beyond the covariates, and negative for a score
+own, in the order A B B A. A first run on the tiny cohort compiles the kernels and is not counted. Left to itself, a
+quantitative fit runs over the summary band or the samples, whichever it expects to be cheaper; here both are
+fitted and named. Phases nest, so their seconds do not add up. An r2 is beyond the covariates, and negative for a score
 that points the wrong way. Right are a calibration slope of 1 and an intercept of 0. Accuracy is the first repeat's; its
 standard errors cover the test people, not another cohort or trait, which needs other seeds. The command ends with
 status 1 if a fit failed, reached the limit, took another route than asked or left a person without a finite score.
@@ -30,9 +30,9 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import norm
 
-from all_of_us.held_out_comparison import auc_components, logistic_recalibration_coefficients, residualized
 from benchmarks import profile_log
 from benchmarks.simulate import SIZES
+from sv_pgs.held_out_comparison import auc_components, logistic_recalibration_coefficients, residualized
 
 BASELINE = "58517c3"
 RUNNER = "benchmarks/run_commit.py"
@@ -299,7 +299,7 @@ def compare(commits: list[Commit], cohort: Path, trait: str, routes: tuple[str, 
             try:
                 steps = {"fit": commit.run("fit", cohort, work, trait, route, limit=limit), "score": commit.run("score", cohort, work, trait, limit=limit)}
                 logged = steps["fit"]["routes"]
-                if trait == "quantitative" and route != "free" and set(logged or ["samples"]) != {route}:  # a log without one had no choice
+                if trait == "quantitative" and route != "free" and set(logged) != {route}:
                     raise ValueError(f"the fit's log names the routes {logged}")
                 found = read_scores(work / "scores.npz", people)
             except (RuntimeError, ValueError, OSError) as error:
@@ -368,7 +368,7 @@ def main() -> None:
     parser.add_argument("commits", nargs="*", default=["HEAD", BASELINE], help="one or two commits; the second is the reference")
     parser.add_argument("--size", choices=tuple(SIZES), default="small")
     parser.add_argument("--trait", choices=("quantitative", "binary", "both"), default="both")
-    parser.add_argument("--route", choices=("both", "samples", "band", "free"), default="samples", help="the route of a quantitative fit of an older commit; free leaves it to the fit")
+    parser.add_argument("--route", choices=("both", "samples", "band", "free"), default="both", help="the route of a quantitative fit; free leaves it to the fit")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--limit", type=float, default=1800, help="seconds after which a fit is stopped and reported as unfinished")

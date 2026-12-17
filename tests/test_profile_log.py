@@ -1,7 +1,7 @@
 """A run's progress log reads into its phase timeline, its repeated phases, its empirical Bayes rounds and its stalls
 (benchmarks/profile_log.py), with offsets in place of clock times and only the timing lines' own extras.
 
-The log is a synthetic whole-genome run in the driver's line formats: the store's download, the sampler's resource
+The log is a synthetic whole-genome run in the driver's line formats: the restore's shell line, the sampler's resource
 lines, the driver's timing, curvature, trial and quiet-stack lines, one logging-module line, a traceback and a partly
 copied last line.
 """
@@ -35,7 +35,7 @@ def _resources(seconds: float, gpu: int, disk: float) -> tuple[float, str]:
 
 
 def _whole_genome_run() -> list[str]:
-    """The store's download (0-1020 s), the store digest, Stage 0, a summary band that is a 900 s stall at 5% GPU, the resident
+    """The restore (0-1020 s), the store digest, Stage 0, a summary band that is a 900 s stall at 5% GPU, the resident
     fill, three mean-field solves and two empirical Bayes rounds (the second a halved step), two scoring batches, and a
     stall still going at the log's end."""
     lines = []
@@ -45,7 +45,7 @@ def _whole_genome_run() -> list[str]:
             (10000, 60, 20.0), (10800, 0, 0.0),
         ) if at <= end)
         lines.append(_resources(at, gpu, disk))
-    lines.append((1020, f"[{_clock(1020)}] timing: fetch 1020 s"))
+    lines.append((1020, f"[{_clock(1020)}] timing: store_restore 1020 s"))
     for at in range(1025, 10000, 300):
         if not 4445 < at <= 5345:
             lines.append(_line(at, "stage 0: block done", 20480 if 1745 < at < 4445 else 1000))
@@ -83,9 +83,9 @@ def _row(report: str, name: str) -> list[str]:
 def test_the_timeline_puts_each_phase_at_its_start_with_its_resources() -> None:
     profile = profile_log.parse(_whole_genome_run())
     report = profile_log.report(profile)
-    # the download's line comes 17 minutes in, after the sampler's: its start is the log's start
-    assert _row(report, "fetch")[1:3] == ["+0:00:00", "1020.0"]
-    assert _row(report, "fetch")[3:9] == ["0", "0", "10", "500.0", "0.0", "0.0"]
+    # the restore's line comes 17 minutes in, after the sampler's: its start is the log's start
+    assert _row(report, "store_restore")[1:3] == ["+0:00:00", "1020.0"]
+    assert _row(report, "store_restore")[3:9] == ["0", "0", "10", "500.0", "0.0", "0.0"]
     assert _row(report, "tree_digest")[1:3] == ["+0:17:05", "720.0"] and _row(report, "tree_digest")[6] == "700.0"
     stage0 = _row(report, "stage0")
     # GPU median and p95, the driver's peak resident memory (20480 MB), its extras

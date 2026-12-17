@@ -1,4 +1,4 @@
-scenario	heritability	trained	people	scored	who	method	variants	traits	people_scored	kept	se	predicted	more_than_own	more_than_own_se	more_than_genes	more_than_genes_se	true_size	moved	right	right_by_size
+scenario	heritability	trained	people	scored	who	method	variants	traits	people	kept	se	predicted	more_than_own	more_than_own_se	more_than_genes	more_than_genes_se	true_size	moved	right	right_by_size
 gene_0	0.001	EUR	10000	all	carriers	oracle	genes only	32	2085	0.010501	0.011144	-0.0386	-0.094931	0.024844			0.10099	0.033954	0.48224	0.6675
 gene_0	0.001	EUR	10000	all	carriers	oracle	own effects only	32	2085	0.10543	0.03205	0.1036			0.094931	0.024844	0.10099	0.03579	0.23425	0.89331
 gene_0	0.001	EUR	10000	all	carriers	oracle	all	32	2085	0.10547	0.032041	0.1036	3.8212e-05	2.6521e-05	0.094969	0.024837	0.10099	0.035778	0.20872	0.89333

@@ -81,8 +81,8 @@ def test_few_or_equal_records():
     np.testing.assert_allclose(pair.weight.sum(), 500.0, rtol=1e-13)
 
 
-def _plain_problem(count=20000):
-    prior, cavity = _problem(variant_count=count, seed=61, node_count=24)
+def _plain_problem():
+    prior, cavity = _problem(variant_count=20000, seed=61, node_count=24)
     prior = engine.without_annotations(prior)
     assert not prior.scale_size
     return prior, cavity, _hyperparameters(prior, 62, log_smoothing=1.0)
@@ -137,35 +137,6 @@ def test_the_lines_over_condensed_records_are_the_passes_over_every_record():
 
 
 def test_a_hyper_step_of_many_records_is_certified():
-    prior, cavity, hyperparameters = _plain_problem(5000)
-    assert engine._condensed(prior, hyperparameters.coefficients, cavity)[2].shape[0] < prior.variant_count
+    prior, cavity, hyperparameters = _plain_problem()
     step = engine.hyper_step(prior, hyperparameters, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1.0 / 128.0)
     assert step is not None and np.isfinite(step.evidence)
-
-
-class _NoDevice:
-    """An array module none of whose functions may be called."""
-
-    def __getattr__(self, name):
-        raise AssertionError(f"the condensed records went to the device, to its {name}")
-
-
-def test_the_condensed_records_stay_on_the_host_in_a_fit_on_a_device():
-    # Their weights are the host's: rows formed on the device ended every device fit without annotations with a TypeError.
-    prior, cavity, hyperparameters = _plain_problem()
-    x = hyperparameters.coefficients
-    directions = np.random.default_rng(64).standard_normal((x.shape[0], 2))
-
-    def passes():
-        objective = engine._data_objective(prior, x, cavity, _WORKING_BYTES)
-        lines = engine._lines(prior, hyperparameters.log_smoothing, x, directions, cavity, _WORKING_BYTES)({0: np.array([-0.5, 1.0]), 1: np.array([0.3])})
-        return [
-            engine._data_value(prior, x, cavity, _WORKING_BYTES), objective.value, objective.gradient, objective.hessian,
-            engine._curvature_trace_gradient(prior, x, cavity, np.eye(x.shape[0]), _WORKING_BYTES), lines[0], lines[1],
-        ]
-
-    expected = passes()
-    with engine.device_scope(_NoDevice()):
-        found = passes()
-    for value, wanted in zip(found, expected, strict=True):
-        np.testing.assert_array_equal(value, wanted)

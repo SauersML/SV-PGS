@@ -29,7 +29,6 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.linalg import cho_factor, cho_solve
 
-from all_of_us import phenotypes
 from all_of_us.config import WorkspaceConfig, workspace_bindings
 from all_of_us.direct_sv import final_store
 from all_of_us.held_out import write_baseline_scores
@@ -38,7 +37,7 @@ from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, Run, STEP_NAMES
 from benchmarks.compare_commits import family, resident_gb
 from benchmarks.prior_study.cohort import table_rows
-from sv_pgs import cli
+from sv_pgs import all_of_us as phenotypes, cli
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 
@@ -265,6 +264,8 @@ def config_of(study: Path, arguments: argparse.Namespace) -> WorkspaceConfig:
 class Database:
     """Answers the pipeline's disease query with the rows ``study`` wrote for its diagnosis code."""
 
+    project = "rehearsal"
+
     def __init__(self, path: Path) -> None:
         with open(path, "rb") as handle:
             self.rows = pickle.load(handle)
@@ -290,7 +291,7 @@ def ridge_score(kernel: np.ndarray, outcome: np.ndarray, covariates: np.ndarray,
 def write_baselines(run: Run, study: Path) -> None:
     """The scores the report compares with: ridge on the same people, and the true genetic risk, the best score there can be."""
     cohort: Cohort = read_cohort(run)
-    with DosageStore.open(final_store(run)) as store:
+    with DosageStore.open(run.config.run_directory / final_store(run)) as store:
         codes = store.read_codes(0, store.n_variants, cohort.store_columns).astype(np.float32)
     codes -= codes.mean(axis=1, keepdims=True)
     spread = codes.std(axis=1, keepdims=True)

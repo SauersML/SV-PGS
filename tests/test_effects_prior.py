@@ -8,11 +8,10 @@ import numpy as np
 import pytest
 
 from all_of_us import effects as effects_step
-from all_of_us import output_tables, phenotypes
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.effects import prior_moments, variant_effects
 from all_of_us.pipeline import run_pipeline
-from sv_pgs import artifact, fit_model, stage2_wiring
+from sv_pgs import all_of_us, artifact, fit_model, output_tables, stage2_wiring
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.scale_mixture_ep import prior_second_moment
 from tests.oracles import normal_law
@@ -24,15 +23,15 @@ def test_the_effects_step_reads_the_prior_a_full_data_fit_learned(fitting, monke
     saved and read back by ``artifact``: each model's prior at each record is the fit's own prior second
     moment at its fitted hyperparameters, and the effects step reads it from every model. A single split, as the All of Us
     runs are: each trait's one model is the one read. The export rule's threshold is 1, so every value shows."""
-    for module in (effects_step, output_tables, phenotypes):
+    for module in (effects_step, output_tables, all_of_us):
         monkeypatch.setattr(module, "MINIMUM_REPORTED_PARTICIPANTS", 1)
     # Each model's prior second moment per record, from the fitted prior and hyperparameters, keyed by its posterior means.
     learned: list[tuple[np.ndarray, np.ndarray]] = []
     scoring_models = stage2_wiring.scoring_models
 
-    def recorded(fit, priors, statistics, trait_types, draw_count, seed):
-        models = scoring_models(fit, priors, statistics, trait_types, draw_count, seed)
-        learned.extend((np.asarray(model.coefficients), prior_second_moment(priors[index], fit.hyperparameters[index])) for index, model in enumerate(models))
+    def recorded(fit, prior, statistics, trait_types, draw_count, seed):
+        models = scoring_models(fit, prior, statistics, trait_types, draw_count, seed)
+        learned.extend((np.asarray(model.coefficients), prior_second_moment(prior, fit.hyperparameters[index])) for index, model in enumerate(models))
         return models
 
     monkeypatch.setattr(stage2_wiring, "scoring_models", recorded)

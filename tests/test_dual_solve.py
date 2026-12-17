@@ -70,44 +70,36 @@ def _exact_solve(source, models, right, count):
 
 
 class _TwoPartSource(DenseDualSource):
-    """A source whose reads run its blocks as two parts with their own images, summed in order."""
+    """A source whose map_reduce runs its blocks as two parts with their own images, summed in order."""
 
     def __init__(self, genotypes, bounds):
         super().__init__(genotypes, bounds)
-        self.reads = 0
+        self.map_reduce_calls = 0
 
-    def read(self, works):
-        self.reads += 1
+    def map_reduce(self, work, shared, rows, image_shape):
+        self.map_reduce_calls += 1
         blocks = list(self.blocks())
-        parts = [
-            dual_solve.run_blocks(np, self.sample_count, works, (block for block in part), np.asarray)
-            for part in (blocks[: len(blocks) // 2], blocks[len(blocks) // 2 :])
-        ]
-        return [[first + second for first, second in zip(*images, strict=True)] for images in zip(*parts, strict=True)]
+        images = []
+        for part in (blocks[: len(blocks) // 2], blocks[len(blocks) // 2 :]):
+            image = np.zeros(image_shape)
+            part_shared = dict(shared)
+            for start, stop, tile in part:
+                work(start, stop, tile, part_shared, {name: values[start:stop] for name, values in rows.items()}, image)
+            images.append(image)
+        return images[0] + images[1]
 
 
-def test_the_operator_runs_through_the_sources_read() -> None:
+def test_the_operator_runs_through_the_sources_map_reduce() -> None:
     genotypes, bounds, covariates, weights, variances, prior_mean, response = _problem(19)
     models = dual_solve.DualModels(weights, variances, covariates)
     right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
     split_source, count = _TwoPartSource(genotypes, bounds), dual_solve.PassCount()
     split, norms = _exact_solve(split_source, models, right, count)
-    assert split_source.reads == count.passes
+    assert split_source.map_reduce_calls == count.passes
     single, _norms = _exact_solve(DenseDualSource(genotypes, bounds), models, right, dual_solve.PassCount())
     assert np.all(norms <= _solve_bound(right))
     # Both solutions are certified to the bound, so they agree within twice it.
     assert np.all(np.linalg.norm(split - single, axis=0) <= 2.0 * _solve_bound(right) * (1.0 + genotypes.shape[0] * EPS))
-
-
-def test_a_column_that_the_covariates_span_has_no_square() -> None:
-    """Columns that are constant on a model's rows, or a covariate there, and vary elsewhere. Rounding would leave some below 0."""
-    genotypes, bounds, covariates, weights, *_ = _problem(3)
-    counted = weights[:, 1] > 0.0
-    spanned = np.arange(0, genotypes.shape[1], 2)
-    genotypes[np.ix_(counted, spanned)] = np.where(spanned % 4 == 0, 0.3 + spanned, covariates[counted, 1:2] * (1.0 + spanned))
-    models = dual_solve.DualModels(weights, np.ones((genotypes.shape[1], MODEL_COUNT)), covariates)
-    squares = dual_solve.column_squares(DenseDualSource(genotypes, bounds), models, dual_solve.PassCount())
-    assert np.all(squares[spanned, 1] == 0.0) and np.all(squares[1::2] > 0.0) and np.all(squares[:, 0] > 0.0)
 
 
 def budgeted_solve(genotypes, bounds, weights, variances, covariates, right, column_models, bound):

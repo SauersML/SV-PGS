@@ -128,24 +128,6 @@ def test_both_parts_together_score_carriers_of_unseen_variants(gene_cohort, tmp_
     parts = [row for row in read(folder / "summary.tsv") if (row["fits"], row["measure"], row["what"], row["scenario"]) == ("all", "part_r2", "oracle", "gene_100")]
     assert [row["scored"] for row in parts] == ["all"]
     assert float(parts[0]["mean"]) == pytest.approx(np.mean([record["class"]["breaking"]["r2"] for record in records["truth"]]), rel=1e-3)
-    # The second draw is the first one here: both agree, and twice the traits have the error over the root of 2.
-    sets = {(row["scored"], row["measure"]): row for row in read(folder / "sets.tsv") if row["what"] == "oracle - oracle, own effects only"}
-    for one, gain in (("all", "part_r2"), None), (("all", "unseen kept"), row["more_than_own"]):
-        assert sets[one]["first"] == sets[one]["second"] == sets[one]["together"] == (gain or sets[one]["first"]) and sets[one]["agree"] == "yes"
-        assert float(sets[one]["together_se"]) == pytest.approx(float(sets[one]["first_se"]) / np.sqrt(2.0), rel=1e-3)
-
-
-def test_two_sets_of_genes_that_disagree_have_half_their_distance_as_the_error():
-    def gain(scenario, mean):
-        return {"scenario": scenario, "fits": "all", "measure": "r2", "what": "full - full, own effects only", "mean": mean, "se": 0.3}
-
-    summary = [{**dict.fromkeys(gene_gain.CELL), **gain(*one)} for one in (("gene_70, new traits", 1.0), ("gene_70, second genes, new traits", 3.0), ("gene_0, new traits", 5.0))]
-    # Another set of genes has other carriers, and another number of them.
-    carriers = [[{"scenario": scenario, "who": "carriers", "method": "full", "variants": "all", "people_scored": people, "more_than_own": 0.1, "more_than_own_se": 0.03}.get(name)
-                 for name in gene_gain.CARRIERS_COLUMNS] for scenario, people in (("gene_70", 2085.0), ("gene_70, second genes", 2303.0))]
-    apart, carried = (dict(zip(gene_gain.SETS_COLUMNS, values)) for values in gene_gain.sets_rows(summary, carriers))
-    assert (apart["scenario"], apart["agree"], apart["together"], apart["together_se"]) == ("gene_70, new traits", "no", 2.0, 1.0)
-    assert (carried["scenario"], carried["measure"], carried["agree"], carried["together"]) == ("gene_70", "carriers kept", "yes", 0.1)
 
 
 @pytest.mark.parametrize("measurement", ["truth", "own", "genes"])

@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import logging
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 from scipy import stats
 
-from all_of_us import held_out_comparison, probability_calibration
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.held_out import (
     BOOTSTRAP_RESAMPLES,
@@ -27,34 +25,16 @@ from all_of_us.held_out import (
     scored_folds,
     stacked_scores,
 )
-from all_of_us.held_out_comparison import PairedComparison, auc_components, paired_delta_auc, paired_delta_r2
-from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.phenotypes import is_small
 from all_of_us.run import Run
 from all_of_us.score import Scores, read_scores
+from sv_pgs import held_out_comparison, probability_calibration
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.config import TraitType
 from sv_pgs.content_identity import bytes_digest
-
-
-LOGGER = logging.getLogger(__name__)
-NULL_VARIANCE = 1e-12
-"""An arm whose held-out genetic score varies by no more than this, in the outcome's units squared, scores everyone alike: its fits found
-no genetic signal. It is the threshold of the pre-registered test of SV gain, where the least variance of a pair that counted was 1.3e-11
-(benchmarks/bench_real/SV_GAIN_PRESPEC.txt). The two collapsed fits seen so far had effects of mean 2.8e-21 and 5.4e-18."""
-
-
-def _without_signal(readings: Mapping[str, _Reading]) -> dict[str, list[str]]:
-    """Each trait of ``readings`` with an arm that found no genetic signal (NULL_VARIANCE), and its arms that did not. The difference of
-    such a pair of arms is no measure of what structural variants add, whatever the tables say of it."""
-    found = {}
-    for trait, reading in readings.items():
-        genetic = reading.genetic[:, np.isfinite(reading.targets)]
-        if arms := [arm for arm, scores in zip(ARMS, genetic) if scores.size and not np.var(scores) > NULL_VARIANCE]:
-            LOGGER.warning("workspace pipeline: the fits of %s found no genetic signal in %s; its comparison of the arms is no test of SVs", trait, ", ".join(arms))
-            found[trait] = arms
-    return found
+from sv_pgs.held_out_comparison import PairedComparison, auc_components, paired_delta_auc, paired_delta_r2
+from sv_pgs.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
 
 
 def fold_weighted(values: Sequence[tuple[int, float]]) -> float:
@@ -88,7 +68,7 @@ def _proper_folds(nonempty: Sequence[I64Array], scored: Sequence[I64Array], targ
     if binary:
         assert wide_cases is not None and narrow_cases is not None
         left_out += [wide_cases - narrow_cases, (wide_rows - wide_cases) - (narrow_rows - narrow_cases)]
-    return scored if any(map(is_small, left_out)) else nonempty
+    return nonempty if all(part == 0 or part >= MINIMUM_REPORTED_PARTICIPANTS for part in left_out) else scored
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,7 +222,7 @@ def _panel_rows(run: Run, cohort: Cohort, readings: Sequence[_Reading], quaranti
 
 def _cell_folds(held: HeldOutCell, reading: _Reading, hidden: str | None) -> dict[bool, tuple[list[_Reading], tuple[str, str]]]:
     """The folds of a report cell that a metric is read on and the counts its row shows, by whether it is one of PROPER_SCORES. No
-    folds where the cell is ``hidden`` or where they hold too few rows, cases or controls (``values_shown``)."""
+    folds where the cell is ``hidden`` or where they hold fewer than MINIMUM_REPORTED_PARTICIPANTS rows, cases or controls."""
     targets, binary = reading.targets, reading.binary
     counts, shown = shown_counts(*evaluated_counts(held.folds, targets, binary), hidden)
     if not shown:
@@ -330,7 +310,6 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         **write_tables(directory, tables),
         "quarantined": sorted(quarantined),
         "uncertified": sorted(uncertified),
-        "no_genetic_signal": _without_signal({cohort.trait_names[trait]: readings[trait] for trait in reported}),
         "panel": panel_summary,
         "baselines": sorted(baselines),
         "baselines_refused": refused_baselines,

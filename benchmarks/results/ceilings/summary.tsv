@@ -27,6 +27,18 @@ sv_10_often	0.05	all	10000	all	all	r2	one_density, without SVs	17	0.42518	0.0233
 sv_10_often	0.05	all	10000	all	all	slope	one_density, without SVs	17	1.0538	0.03277		282.58	1	0		13864218
 sv_10_often	0.05	all	10000	all	all	seconds	one_density, without SVs	17	274.02	22.559		282.58	1	0		13864218
 sv_10_often	0.05	all	10000	all	all	peak_gb	one_density, without SVs	17	4.8417	0.020401		282.58	1	0		13864218
+sv_10_often	0.05	all	10000	all	all	r2	exact, repeated	3	0.56244	0.023845		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	all	all	slope	exact, repeated	3	0.97205	0.086859		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	all	all	seconds	exact, repeated	3	57.106	1.1615		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	all	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	all	all	r2	exact, without SVs, repeated	3	0.38366	0.025389		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	all	all	slope	exact, without SVs, repeated	3	1.1053	0.080888		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	all	all	seconds	exact, without SVs, repeated	3	51.444	0.32783		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	all	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	all	all	r2	exact, guessed SVs, repeated	3	0.46033	0.047189		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	all	all	slope	exact, guessed SVs, repeated	3	0.95157	0.080633		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	all	all	seconds	exact, guessed SVs, repeated	3	57.315	0.59767		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	all	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.05	all	10000	all	all	r2	exact - exact, without SVs	32	0.22209	0.015633				0		da5fcc69
 sv_10_often	0.05	all	10000	all	all	r2 per sv_share	exact - exact, without SVs	32	0.40692	0.026405				0		da5fcc69
 sv_10_often	0.05	all	10000	all	all	r2	exact - exact, guessed SVs	32	0.13491	0.01166				0		da5fcc69
@@ -42,8 +54,11 @@ sv_10_often	0.05	all	10000	all	all	r2	full - exact	18	-0.062643	0.0091229				14	
 sv_10_often	0.05	all	10000	all	all	r2	one_density, without SVs - exact, without SVs	17	-0.022484	0.0049779				15	15 one_density, without SVs: not run	13864218 da5fcc69
 sv_10_often	0.05	all	10000	all	all	r2	full, without SVs - exact, without SVs	17	-0.026238	0.0053664				15	15 full, without SVs: not run	13864218 da5fcc69
 sv_10_often	0.05	all	10000	all	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	all	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.05	all	10000	all	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	all	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.05	all	10000	all	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	all	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.05	all	10000	all	converged	r2	full	12	0.55077	0.042631		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	all	converged	slope	full	12	1.0355	0.037353		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	all	converged	seconds	full	12	265.59	16.18		270.25	1	6	6 not converged	13864218
@@ -84,6 +99,18 @@ sv_10_often	0.05	all	10000	EUR	all	r2	one_density, without SVs	17	0.46042	0.0378
 sv_10_often	0.05	all	10000	EUR	all	slope	one_density, without SVs	17	1.0519	0.051549		282.58	1	0		13864218
 sv_10_often	0.05	all	10000	EUR	all	seconds	one_density, without SVs	17	274.02	22.559		282.58	1	0		13864218
 sv_10_often	0.05	all	10000	EUR	all	peak_gb	one_density, without SVs	17	4.8417	0.020401		282.58	1	0		13864218
+sv_10_often	0.05	all	10000	EUR	all	r2	exact, repeated	3	0.52876	0.088151		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	EUR	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	EUR	all	seconds	exact, repeated	3	57.106	1.1615		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	EUR	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	EUR	all	r2	exact, without SVs, repeated	3	0.34222	0.099043		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	EUR	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	EUR	all	seconds	exact, without SVs, repeated	3	51.444	0.32783		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	EUR	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	EUR	all	r2	exact, guessed SVs, repeated	3	0.41036	0.13868		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	EUR	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	EUR	all	seconds	exact, guessed SVs, repeated	3	57.315	0.59767		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	EUR	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.05	all	10000	EUR	all	r2	exact - exact, without SVs	32	0.21211	0.022198				0		da5fcc69
 sv_10_often	0.05	all	10000	EUR	all	r2 per sv_share	exact - exact, without SVs	32	0.38864	0.040296				0		da5fcc69
 sv_10_often	0.05	all	10000	EUR	all	r2	exact - exact, guessed SVs	32	0.14557	0.017657				0		da5fcc69
@@ -99,8 +126,11 @@ sv_10_often	0.05	all	10000	EUR	all	r2	full - exact	18	-0.049818	0.008227				14	1
 sv_10_often	0.05	all	10000	EUR	all	r2	one_density, without SVs - exact, without SVs	17	-0.024042	0.0088735				15	15 one_density, without SVs: not run	13864218 da5fcc69
 sv_10_often	0.05	all	10000	EUR	all	r2	full, without SVs - exact, without SVs	17	-0.030174	0.010359				15	15 full, without SVs: not run	13864218 da5fcc69
 sv_10_often	0.05	all	10000	EUR	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	EUR	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.05	all	10000	EUR	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	EUR	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.05	all	10000	EUR	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	EUR	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.05	all	10000	EUR	converged	r2	full	12	0.56557	0.04932		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	EUR	converged	slope	full	12	1.0655	0.071802		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	EUR	converged	seconds	full	12	265.59	16.18		270.25	1	6	6 not converged	13864218
@@ -141,6 +171,18 @@ sv_10_often	0.05	all	10000	AFR_admixed	all	r2	one_density, without SVs	17	0.4083
 sv_10_often	0.05	all	10000	AFR_admixed	all	slope	one_density, without SVs	17	1.0561	0.041725		282.58	1	0		13864218
 sv_10_often	0.05	all	10000	AFR_admixed	all	seconds	one_density, without SVs	17	274.02	22.559		282.58	1	0		13864218
 sv_10_often	0.05	all	10000	AFR_admixed	all	peak_gb	one_density, without SVs	17	4.8417	0.020401		282.58	1	0		13864218
+sv_10_often	0.05	all	10000	AFR_admixed	all	r2	exact, repeated	3	0.53253	0.020378		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	AFR_admixed	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	AFR_admixed	all	seconds	exact, repeated	3	57.106	1.1615		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	AFR_admixed	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	AFR_admixed	all	r2	exact, without SVs, repeated	3	0.39734	0.064885		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	AFR_admixed	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	AFR_admixed	all	seconds	exact, without SVs, repeated	3	51.444	0.32783		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	AFR_admixed	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	AFR_admixed	all	r2	exact, guessed SVs, repeated	3	0.45223	0.02523		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	AFR_admixed	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	AFR_admixed	all	seconds	exact, guessed SVs, repeated	3	57.315	0.59767		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	AFR_admixed	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.05	all	10000	AFR_admixed	all	r2	exact - exact, without SVs	32	0.21089	0.018452				0		da5fcc69
 sv_10_often	0.05	all	10000	AFR_admixed	all	r2 per sv_share	exact - exact, without SVs	32	0.38641	0.031502				0		da5fcc69
 sv_10_often	0.05	all	10000	AFR_admixed	all	r2	exact - exact, guessed SVs	32	0.11132	0.010371				0		da5fcc69
@@ -156,8 +198,11 @@ sv_10_often	0.05	all	10000	AFR_admixed	all	r2	full - exact	18	-0.069659	0.012155
 sv_10_often	0.05	all	10000	AFR_admixed	all	r2	one_density, without SVs - exact, without SVs	17	-0.020784	0.006085				15	15 one_density, without SVs: not run	13864218 da5fcc69
 sv_10_often	0.05	all	10000	AFR_admixed	all	r2	full, without SVs - exact, without SVs	17	-0.023647	0.0064121				15	15 full, without SVs: not run	13864218 da5fcc69
 sv_10_often	0.05	all	10000	AFR_admixed	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	AFR_admixed	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.05	all	10000	AFR_admixed	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	AFR_admixed	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.05	all	10000	AFR_admixed	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	AFR_admixed	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.05	all	10000	AFR_admixed	converged	r2	full	12	0.54172	0.04334		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	AFR_admixed	converged	slope	full	12	1.0338	0.032521		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	AFR_admixed	converged	seconds	full	12	265.59	16.18		270.25	1	6	6 not converged	13864218
@@ -198,6 +243,18 @@ sv_10_often	0.05	all	10000	AMR_admixed	all	r2	one_density, without SVs	17	0.4551
 sv_10_often	0.05	all	10000	AMR_admixed	all	slope	one_density, without SVs	17	1.0532	0.036889		282.58	1	0		13864218
 sv_10_often	0.05	all	10000	AMR_admixed	all	seconds	one_density, without SVs	17	274.02	22.559		282.58	1	0		13864218
 sv_10_often	0.05	all	10000	AMR_admixed	all	peak_gb	one_density, without SVs	17	4.8417	0.020401		282.58	1	0		13864218
+sv_10_often	0.05	all	10000	AMR_admixed	all	r2	exact, repeated	3	0.56918	0.029884		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	AMR_admixed	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	AMR_admixed	all	seconds	exact, repeated	3	57.106	1.1615		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	AMR_admixed	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	AMR_admixed	all	r2	exact, without SVs, repeated	3	0.35727	0.050942		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	AMR_admixed	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	AMR_admixed	all	seconds	exact, without SVs, repeated	3	51.444	0.32783		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	AMR_admixed	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	AMR_admixed	all	r2	exact, guessed SVs, repeated	3	0.44396	0.060424		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	AMR_admixed	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	AMR_admixed	all	seconds	exact, guessed SVs, repeated	3	57.315	0.59767		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	AMR_admixed	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.05	all	10000	AMR_admixed	all	r2	exact - exact, without SVs	32	0.21601	0.019421				0		da5fcc69
 sv_10_often	0.05	all	10000	AMR_admixed	all	r2 per sv_share	exact - exact, without SVs	32	0.39577	0.033882				0		da5fcc69
 sv_10_often	0.05	all	10000	AMR_admixed	all	r2	exact - exact, guessed SVs	32	0.14586	0.015439				0		da5fcc69
@@ -213,8 +270,11 @@ sv_10_often	0.05	all	10000	AMR_admixed	all	r2	full - exact	18	-0.052345	0.007452
 sv_10_often	0.05	all	10000	AMR_admixed	all	r2	one_density, without SVs - exact, without SVs	17	-0.018291	0.0077333				15	15 one_density, without SVs: not run	13864218 da5fcc69
 sv_10_often	0.05	all	10000	AMR_admixed	all	r2	full, without SVs - exact, without SVs	17	-0.023834	0.0073525				15	15 full, without SVs: not run	13864218 da5fcc69
 sv_10_often	0.05	all	10000	AMR_admixed	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	AMR_admixed	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.05	all	10000	AMR_admixed	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	AMR_admixed	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.05	all	10000	AMR_admixed	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	AMR_admixed	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.05	all	10000	AMR_admixed	converged	r2	full	12	0.56925	0.039738		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	AMR_admixed	converged	slope	full	12	1.0481	0.051009		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	AMR_admixed	converged	seconds	full	12	265.59	16.18		270.25	1	6	6 not converged	13864218
@@ -255,6 +315,18 @@ sv_10_often	0.05	all	10000	EAS	all	r2	one_density, without SVs	17	0.39307	0.0450
 sv_10_often	0.05	all	10000	EAS	all	slope	one_density, without SVs	17	1.0489	0.050327		282.58	1	0		13864218
 sv_10_often	0.05	all	10000	EAS	all	seconds	one_density, without SVs	17	274.02	22.559		282.58	1	0		13864218
 sv_10_often	0.05	all	10000	EAS	all	peak_gb	one_density, without SVs	17	4.8417	0.020401		282.58	1	0		13864218
+sv_10_often	0.05	all	10000	EAS	all	r2	exact, repeated	3	0.65486	0.048755		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	EAS	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	EAS	all	seconds	exact, repeated	3	57.106	1.1615		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	EAS	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	EAS	all	r2	exact, without SVs, repeated	3	0.38019	0.072354		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	EAS	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	EAS	all	seconds	exact, without SVs, repeated	3	51.444	0.32783		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	EAS	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	EAS	all	r2	exact, guessed SVs, repeated	3	0.50745	0.038552		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	EAS	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	EAS	all	seconds	exact, guessed SVs, repeated	3	57.315	0.59767		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	EAS	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.05	all	10000	EAS	all	r2	exact - exact, without SVs	32	0.21237	0.022178				0		da5fcc69
 sv_10_often	0.05	all	10000	EAS	all	r2 per sv_share	exact - exact, without SVs	32	0.38911	0.041228				0		da5fcc69
 sv_10_often	0.05	all	10000	EAS	all	r2	exact - exact, guessed SVs	32	0.13962	0.017431				0		da5fcc69
@@ -270,8 +342,11 @@ sv_10_often	0.05	all	10000	EAS	all	r2	full - exact	18	-0.064067	0.019158				14	1
 sv_10_often	0.05	all	10000	EAS	all	r2	one_density, without SVs - exact, without SVs	17	-0.019103	0.0080761				15	15 one_density, without SVs: not run	13864218 da5fcc69
 sv_10_often	0.05	all	10000	EAS	all	r2	full, without SVs - exact, without SVs	17	-0.021465	0.0079305				15	15 full, without SVs: not run	13864218 da5fcc69
 sv_10_often	0.05	all	10000	EAS	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	EAS	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.05	all	10000	EAS	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	EAS	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.05	all	10000	EAS	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	EAS	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.05	all	10000	EAS	converged	r2	full	12	0.52561	0.06406		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	EAS	converged	slope	full	12	1.0227	0.064401		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	EAS	converged	seconds	full	12	265.59	16.18		270.25	1	6	6 not converged	13864218
@@ -312,6 +387,18 @@ sv_10_often	0.05	all	10000	SAS	all	r2	one_density, without SVs	17	0.39659	0.0288
 sv_10_often	0.05	all	10000	SAS	all	slope	one_density, without SVs	17	1.0826	0.033375		282.58	1	0		13864218
 sv_10_often	0.05	all	10000	SAS	all	seconds	one_density, without SVs	17	274.02	22.559		282.58	1	0		13864218
 sv_10_often	0.05	all	10000	SAS	all	peak_gb	one_density, without SVs	17	4.8417	0.020401		282.58	1	0		13864218
+sv_10_often	0.05	all	10000	SAS	all	r2	exact, repeated	3	0.50098	0.1205		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	SAS	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	SAS	all	seconds	exact, repeated	3	57.106	1.1615		56.065	1	0		da5fcc69
+sv_10_often	0.05	all	10000	SAS	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	SAS	all	r2	exact, without SVs, repeated	3	0.35393	0.089245		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	SAS	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	SAS	all	seconds	exact, without SVs, repeated	3	51.444	0.32783		51.746	1	0		da5fcc69
+sv_10_often	0.05	all	10000	SAS	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	SAS	all	r2	exact, guessed SVs, repeated	3	0.41221	0.143		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	SAS	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.05	all	10000	SAS	all	seconds	exact, guessed SVs, repeated	3	57.315	0.59767		57.913	1	0		da5fcc69
+sv_10_often	0.05	all	10000	SAS	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.05	all	10000	SAS	all	r2	exact - exact, without SVs	32	0.21792	0.024608				0		da5fcc69
 sv_10_often	0.05	all	10000	SAS	all	r2 per sv_share	exact - exact, without SVs	32	0.39928	0.039223				0		da5fcc69
 sv_10_often	0.05	all	10000	SAS	all	r2	exact - exact, guessed SVs	32	0.14526	0.019048				0		da5fcc69
@@ -327,8 +414,11 @@ sv_10_often	0.05	all	10000	SAS	all	r2	full - exact	18	-0.056026	0.010566				14	1
 sv_10_often	0.05	all	10000	SAS	all	r2	one_density, without SVs - exact, without SVs	17	-0.027963	0.0051865				15	15 one_density, without SVs: not run	13864218 da5fcc69
 sv_10_often	0.05	all	10000	SAS	all	r2	full, without SVs - exact, without SVs	17	-0.029725	0.0062906				15	15 full, without SVs: not run	13864218 da5fcc69
 sv_10_often	0.05	all	10000	SAS	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	SAS	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.05	all	10000	SAS	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	SAS	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.05	all	10000	SAS	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.05	all	10000	SAS	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.05	all	10000	SAS	converged	r2	full	12	0.51113	0.05698		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	SAS	converged	slope	full	12	1.0674	0.032522		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	SAS	converged	seconds	full	12	265.59	16.18		270.25	1	6	6 not converged	13864218
@@ -353,6 +443,18 @@ sv_10_often	0.005	all	10000	all	all	r2	exact, guessed SVs	32	0.17346	0.024684			
 sv_10_often	0.005	all	10000	all	all	slope	exact, guessed SVs	32	1.0943	0.061415			1	0		da5fcc69
 sv_10_often	0.005	all	10000	all	all	seconds	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.005	all	10000	all	all	peak_gb	exact, guessed SVs	0						32	32 not measured	
+sv_10_often	0.005	all	10000	all	all	r2	exact, repeated	3	0.21559	0.10372		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	all	all	slope	exact, repeated	3	0.77261	0.27003		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	all	all	seconds	exact, repeated	3	59.004	0.74888		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	all	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	all	all	r2	exact, without SVs, repeated	3	0.022523	0.0090582		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	all	all	slope	exact, without SVs, repeated	3	0.74284	0.2012		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	all	all	seconds	exact, without SVs, repeated	3	43.91	7.7579		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	all	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	all	all	r2	exact, guessed SVs, repeated	3	0.14645	0.064421		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	all	all	slope	exact, guessed SVs, repeated	3	0.95269	0.27109		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	all	all	seconds	exact, guessed SVs, repeated	3	50.099	9.3597		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	all	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.005	all	10000	all	all	r2	exact - exact, without SVs	32	0.16727	0.021255				0		da5fcc69
 sv_10_often	0.005	all	10000	all	all	r2 per sv_share	exact - exact, without SVs	32	0.30647	0.03404				0		da5fcc69
 sv_10_often	0.005	all	10000	all	all	r2	exact - exact, guessed SVs	32	0.053639	0.010705				0		da5fcc69
@@ -360,8 +462,11 @@ sv_10_often	0.005	all	10000	all	all	r2 per sv_share	exact - exact, guessed SVs	3
 sv_10_often	0.005	all	10000	all	all	r2	exact, guessed SVs - exact, without SVs	32	0.11363	0.017609				0		da5fcc69
 sv_10_often	0.005	all	10000	all	all	r2 per sv_share	exact, guessed SVs - exact, without SVs	32	0.20819	0.028735				0		da5fcc69
 sv_10_often	0.005	all	10000	all	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	all	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.005	all	10000	all	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	all	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.005	all	10000	all	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	all	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.005	all	10000	EUR	all	r2	exact	32	0.24889	0.033563			1	0		da5fcc69
 sv_10_often	0.005	all	10000	EUR	all	slope	exact	0						32	32 not measured	
 sv_10_often	0.005	all	10000	EUR	all	seconds	exact	0						32	32 not measured	
@@ -374,6 +479,18 @@ sv_10_often	0.005	all	10000	EUR	all	r2	exact, guessed SVs	32	0.18161	0.031198			
 sv_10_often	0.005	all	10000	EUR	all	slope	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.005	all	10000	EUR	all	seconds	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.005	all	10000	EUR	all	peak_gb	exact, guessed SVs	0						32	32 not measured	
+sv_10_often	0.005	all	10000	EUR	all	r2	exact, repeated	3	0.1307	0.065741		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	EUR	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	EUR	all	seconds	exact, repeated	3	59.004	0.74888		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	EUR	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	EUR	all	r2	exact, without SVs, repeated	3	0.013875	0.010338		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	EUR	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	EUR	all	seconds	exact, without SVs, repeated	3	43.91	7.7579		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	EUR	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	EUR	all	r2	exact, guessed SVs, repeated	3	0.065202	0.046679		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	EUR	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	EUR	all	seconds	exact, guessed SVs, repeated	3	50.099	9.3597		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	EUR	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.005	all	10000	EUR	all	r2	exact - exact, without SVs	32	0.16979	0.025424				0		da5fcc69
 sv_10_often	0.005	all	10000	EUR	all	r2 per sv_share	exact - exact, without SVs	32	0.31109	0.044222				0		da5fcc69
 sv_10_often	0.005	all	10000	EUR	all	r2	exact - exact, guessed SVs	32	0.067277	0.01561				0		da5fcc69
@@ -381,8 +498,11 @@ sv_10_often	0.005	all	10000	EUR	all	r2 per sv_share	exact - exact, guessed SVs	3
 sv_10_often	0.005	all	10000	EUR	all	r2	exact, guessed SVs - exact, without SVs	32	0.10251	0.021382				0		da5fcc69
 sv_10_often	0.005	all	10000	EUR	all	r2 per sv_share	exact, guessed SVs - exact, without SVs	32	0.18783	0.036699				0		da5fcc69
 sv_10_often	0.005	all	10000	EUR	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	EUR	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.005	all	10000	EUR	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	EUR	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.005	all	10000	EUR	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	EUR	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.005	all	10000	AFR_admixed	all	r2	exact	32	0.20943	0.027482			1	0		da5fcc69
 sv_10_often	0.005	all	10000	AFR_admixed	all	slope	exact	0						32	32 not measured	
 sv_10_often	0.005	all	10000	AFR_admixed	all	seconds	exact	0						32	32 not measured	
@@ -395,6 +515,18 @@ sv_10_often	0.005	all	10000	AFR_admixed	all	r2	exact, guessed SVs	32	0.17286	0.0
 sv_10_often	0.005	all	10000	AFR_admixed	all	slope	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.005	all	10000	AFR_admixed	all	seconds	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.005	all	10000	AFR_admixed	all	peak_gb	exact, guessed SVs	0						32	32 not measured	
+sv_10_often	0.005	all	10000	AFR_admixed	all	r2	exact, repeated	3	0.21388	0.11063		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	AFR_admixed	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	AFR_admixed	all	seconds	exact, repeated	3	59.004	0.74888		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	AFR_admixed	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	AFR_admixed	all	r2	exact, without SVs, repeated	3	0.042271	0.027164		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	AFR_admixed	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	AFR_admixed	all	seconds	exact, without SVs, repeated	3	43.91	7.7579		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	AFR_admixed	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	AFR_admixed	all	r2	exact, guessed SVs, repeated	3	0.17618	0.092874		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	AFR_admixed	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	AFR_admixed	all	seconds	exact, guessed SVs, repeated	3	50.099	9.3597		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	AFR_admixed	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.005	all	10000	AFR_admixed	all	r2	exact - exact, without SVs	32	0.15798	0.02199				0		da5fcc69
 sv_10_often	0.005	all	10000	AFR_admixed	all	r2 per sv_share	exact - exact, without SVs	32	0.28946	0.033827				0		da5fcc69
 sv_10_often	0.005	all	10000	AFR_admixed	all	r2	exact - exact, guessed SVs	32	0.036576	0.0078774				0		da5fcc69
@@ -402,8 +534,11 @@ sv_10_often	0.005	all	10000	AFR_admixed	all	r2 per sv_share	exact - exact, guess
 sv_10_often	0.005	all	10000	AFR_admixed	all	r2	exact, guessed SVs - exact, without SVs	32	0.1214	0.019793				0		da5fcc69
 sv_10_often	0.005	all	10000	AFR_admixed	all	r2 per sv_share	exact, guessed SVs - exact, without SVs	32	0.22244	0.032022				0		da5fcc69
 sv_10_often	0.005	all	10000	AFR_admixed	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	AFR_admixed	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.005	all	10000	AFR_admixed	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	AFR_admixed	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.005	all	10000	AFR_admixed	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	AFR_admixed	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.005	all	10000	AMR_admixed	all	r2	exact	32	0.23831	0.0299			1	0		da5fcc69
 sv_10_often	0.005	all	10000	AMR_admixed	all	slope	exact	0						32	32 not measured	
 sv_10_often	0.005	all	10000	AMR_admixed	all	seconds	exact	0						32	32 not measured	
@@ -416,6 +551,18 @@ sv_10_often	0.005	all	10000	AMR_admixed	all	r2	exact, guessed SVs	32	0.17625	0.0
 sv_10_often	0.005	all	10000	AMR_admixed	all	slope	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.005	all	10000	AMR_admixed	all	seconds	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.005	all	10000	AMR_admixed	all	peak_gb	exact, guessed SVs	0						32	32 not measured	
+sv_10_often	0.005	all	10000	AMR_admixed	all	r2	exact, repeated	3	0.18033	0.084339		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	AMR_admixed	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	AMR_admixed	all	seconds	exact, repeated	3	59.004	0.74888		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	AMR_admixed	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	AMR_admixed	all	r2	exact, without SVs, repeated	3	0.013667	0.0051318		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	AMR_admixed	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	AMR_admixed	all	seconds	exact, without SVs, repeated	3	43.91	7.7579		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	AMR_admixed	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	AMR_admixed	all	r2	exact, guessed SVs, repeated	3	0.084828	0.030302		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	AMR_admixed	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	AMR_admixed	all	seconds	exact, guessed SVs, repeated	3	50.099	9.3597		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	AMR_admixed	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.005	all	10000	AMR_admixed	all	r2	exact - exact, without SVs	32	0.16725	0.022342				0		da5fcc69
 sv_10_often	0.005	all	10000	AMR_admixed	all	r2 per sv_share	exact - exact, without SVs	32	0.30645	0.036859				0		da5fcc69
 sv_10_often	0.005	all	10000	AMR_admixed	all	r2	exact - exact, guessed SVs	32	0.062065	0.01312				0		da5fcc69
@@ -423,8 +570,11 @@ sv_10_often	0.005	all	10000	AMR_admixed	all	r2 per sv_share	exact - exact, guess
 sv_10_often	0.005	all	10000	AMR_admixed	all	r2	exact, guessed SVs - exact, without SVs	32	0.10519	0.018244				0		da5fcc69
 sv_10_often	0.005	all	10000	AMR_admixed	all	r2 per sv_share	exact, guessed SVs - exact, without SVs	32	0.19273	0.030031				0		da5fcc69
 sv_10_often	0.005	all	10000	AMR_admixed	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	AMR_admixed	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.005	all	10000	AMR_admixed	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	AMR_admixed	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.005	all	10000	AMR_admixed	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	AMR_admixed	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.005	all	10000	EAS	all	r2	exact	32	0.22549	0.035304			1	0		da5fcc69
 sv_10_often	0.005	all	10000	EAS	all	slope	exact	0						32	32 not measured	
 sv_10_often	0.005	all	10000	EAS	all	seconds	exact	0						32	32 not measured	
@@ -437,6 +587,18 @@ sv_10_often	0.005	all	10000	EAS	all	r2	exact, guessed SVs	32	0.16511	0.03093			1
 sv_10_often	0.005	all	10000	EAS	all	slope	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.005	all	10000	EAS	all	seconds	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.005	all	10000	EAS	all	peak_gb	exact, guessed SVs	0						32	32 not measured	
+sv_10_often	0.005	all	10000	EAS	all	r2	exact, repeated	3	0.325	0.19643		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	EAS	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	EAS	all	seconds	exact, repeated	3	59.004	0.74888		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	EAS	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	EAS	all	r2	exact, without SVs, repeated	3	0.014816	0.0129		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	EAS	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	EAS	all	seconds	exact, without SVs, repeated	3	43.91	7.7579		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	EAS	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	EAS	all	r2	exact, guessed SVs, repeated	3	0.19902	0.12134		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	EAS	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	EAS	all	seconds	exact, guessed SVs, repeated	3	50.099	9.3597		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	EAS	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.005	all	10000	EAS	all	r2	exact - exact, without SVs	32	0.16484	0.029537				0		da5fcc69
 sv_10_often	0.005	all	10000	EAS	all	r2 per sv_share	exact - exact, without SVs	32	0.30203	0.051759				0		da5fcc69
 sv_10_often	0.005	all	10000	EAS	all	r2	exact - exact, guessed SVs	32	0.060388	0.013658				0		da5fcc69
@@ -444,8 +606,11 @@ sv_10_often	0.005	all	10000	EAS	all	r2 per sv_share	exact - exact, guessed SVs	3
 sv_10_often	0.005	all	10000	EAS	all	r2	exact, guessed SVs - exact, without SVs	32	0.10446	0.02347				0		da5fcc69
 sv_10_often	0.005	all	10000	EAS	all	r2 per sv_share	exact, guessed SVs - exact, without SVs	32	0.19139	0.041606				0		da5fcc69
 sv_10_often	0.005	all	10000	EAS	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	EAS	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.005	all	10000	EAS	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	EAS	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.005	all	10000	EAS	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	EAS	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.005	all	10000	SAS	all	r2	exact	32	0.22844	0.033547			1	0		da5fcc69
 sv_10_often	0.005	all	10000	SAS	all	slope	exact	0						32	32 not measured	
 sv_10_often	0.005	all	10000	SAS	all	seconds	exact	0						32	32 not measured	
@@ -458,6 +623,18 @@ sv_10_often	0.005	all	10000	SAS	all	r2	exact, guessed SVs	32	0.16563	0.027659			
 sv_10_often	0.005	all	10000	SAS	all	slope	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.005	all	10000	SAS	all	seconds	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.005	all	10000	SAS	all	peak_gb	exact, guessed SVs	0						32	32 not measured	
+sv_10_often	0.005	all	10000	SAS	all	r2	exact, repeated	3	0.14902	0.10722		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	SAS	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	SAS	all	seconds	exact, repeated	3	59.004	0.74888		58.67	1	0		da5fcc69
+sv_10_often	0.005	all	10000	SAS	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	SAS	all	r2	exact, without SVs, repeated	3	0.028932	0.018877		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	SAS	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	SAS	all	seconds	exact, without SVs, repeated	3	43.91	7.7579		51.533	1	0		da5fcc69
+sv_10_often	0.005	all	10000	SAS	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	SAS	all	r2	exact, guessed SVs, repeated	3	0.09916	0.065608		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	SAS	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.005	all	10000	SAS	all	seconds	exact, guessed SVs, repeated	3	50.099	9.3597		59.203	1	0		da5fcc69
+sv_10_often	0.005	all	10000	SAS	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.005	all	10000	SAS	all	r2	exact - exact, without SVs	32	0.1672	0.027093				0		da5fcc69
 sv_10_often	0.005	all	10000	SAS	all	r2 per sv_share	exact - exact, without SVs	32	0.30635	0.046965				0		da5fcc69
 sv_10_often	0.005	all	10000	SAS	all	r2	exact - exact, guessed SVs	32	0.062812	0.014846				0		da5fcc69
@@ -465,8 +642,11 @@ sv_10_often	0.005	all	10000	SAS	all	r2 per sv_share	exact - exact, guessed SVs	3
 sv_10_often	0.005	all	10000	SAS	all	r2	exact, guessed SVs - exact, without SVs	32	0.10439	0.021071				0		da5fcc69
 sv_10_often	0.005	all	10000	SAS	all	r2 per sv_share	exact, guessed SVs - exact, without SVs	32	0.19127	0.037312				0		da5fcc69
 sv_10_often	0.005	all	10000	SAS	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	SAS	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.005	all	10000	SAS	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	SAS	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.005	all	10000	SAS	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.005	all	10000	SAS	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.0008	all	10000	all	all	r2	exact	32	0.061537	0.01762			1	0		da5fcc69
 sv_10_often	0.0008	all	10000	all	all	slope	exact	32	0.97156	0.13509			1	0		da5fcc69
 sv_10_often	0.0008	all	10000	all	all	seconds	exact	0						32	32 not measured	
@@ -479,6 +659,18 @@ sv_10_often	0.0008	all	10000	all	all	r2	exact, guessed SVs	32	0.04774	0.014681		
 sv_10_often	0.0008	all	10000	all	all	slope	exact, guessed SVs	32	0.96207	0.1338			1	0		da5fcc69
 sv_10_often	0.0008	all	10000	all	all	seconds	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	all	all	peak_gb	exact, guessed SVs	0						32	32 not measured	
+sv_10_often	0.0008	all	10000	all	all	r2	exact, repeated	3	0.042526	0.017617		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	all	all	slope	exact, repeated	3	1.0215	0.33146		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	all	all	seconds	exact, repeated	3	30.994	0.90645		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	all	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	all	all	r2	exact, without SVs, repeated	3	0.0050048	0.0031604		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	all	all	slope	exact, without SVs, repeated	3	0.90126	0.4103		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	all	all	seconds	exact, without SVs, repeated	3	28.106	1.6888		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	all	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	all	all	r2	exact, guessed SVs, repeated	3	0.0261	0.010237		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	all	all	slope	exact, guessed SVs, repeated	3	1.0264	0.31599		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	all	all	seconds	exact, guessed SVs, repeated	3	30.034	0.64066		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	all	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.0008	all	10000	all	all	r2	exact - exact, without SVs	32	0.048869	0.01441				0		da5fcc69
 sv_10_often	0.0008	all	10000	all	all	r2 per sv_share	exact - exact, without SVs	32	0.08954	0.024763				0		da5fcc69
 sv_10_often	0.0008	all	10000	all	all	r2	exact - exact, guessed SVs	32	0.013797	0.0065055				0		da5fcc69
@@ -486,8 +678,11 @@ sv_10_often	0.0008	all	10000	all	all	r2 per sv_share	exact - exact, guessed SVs	
 sv_10_often	0.0008	all	10000	all	all	r2	exact, guessed SVs - exact, without SVs	32	0.035072	0.011362				0		da5fcc69
 sv_10_often	0.0008	all	10000	all	all	r2 per sv_share	exact, guessed SVs - exact, without SVs	32	0.06426	0.019595				0		da5fcc69
 sv_10_often	0.0008	all	10000	all	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	all	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.0008	all	10000	all	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	all	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.0008	all	10000	all	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	all	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.0008	all	10000	EUR	all	r2	exact	32	0.085048	0.024045			1	0		da5fcc69
 sv_10_often	0.0008	all	10000	EUR	all	slope	exact	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	EUR	all	seconds	exact	0						32	32 not measured	
@@ -500,6 +695,18 @@ sv_10_often	0.0008	all	10000	EUR	all	r2	exact, guessed SVs	32	0.064495	0.019089	
 sv_10_often	0.0008	all	10000	EUR	all	slope	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	EUR	all	seconds	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	EUR	all	peak_gb	exact, guessed SVs	0						32	32 not measured	
+sv_10_often	0.0008	all	10000	EUR	all	r2	exact, repeated	3	0.022301	0.01398		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	EUR	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	EUR	all	seconds	exact, repeated	3	30.994	0.90645		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	EUR	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	EUR	all	r2	exact, without SVs, repeated	3	0.004351	0.0041976		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	EUR	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	EUR	all	seconds	exact, without SVs, repeated	3	28.106	1.6888		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	EUR	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	EUR	all	r2	exact, guessed SVs, repeated	3	0.018555	0.012174		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	EUR	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	EUR	all	seconds	exact, guessed SVs, repeated	3	30.034	0.64066		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	EUR	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.0008	all	10000	EUR	all	r2	exact - exact, without SVs	32	0.067789	0.020461				0		da5fcc69
 sv_10_often	0.0008	all	10000	EUR	all	r2 per sv_share	exact - exact, without SVs	32	0.1242	0.035433				0		da5fcc69
 sv_10_often	0.0008	all	10000	EUR	all	r2	exact - exact, guessed SVs	32	0.020552	0.012065				0		da5fcc69
@@ -507,8 +714,11 @@ sv_10_often	0.0008	all	10000	EUR	all	r2 per sv_share	exact - exact, guessed SVs	
 sv_10_often	0.0008	all	10000	EUR	all	r2	exact, guessed SVs - exact, without SVs	32	0.047237	0.015447				0		da5fcc69
 sv_10_often	0.0008	all	10000	EUR	all	r2 per sv_share	exact, guessed SVs - exact, without SVs	32	0.086548	0.026512				0		da5fcc69
 sv_10_often	0.0008	all	10000	EUR	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	EUR	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.0008	all	10000	EUR	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	EUR	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.0008	all	10000	EUR	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	EUR	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.0008	all	10000	AFR_admixed	all	r2	exact	32	0.05486	0.016037			1	0		da5fcc69
 sv_10_often	0.0008	all	10000	AFR_admixed	all	slope	exact	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	AFR_admixed	all	seconds	exact	0						32	32 not measured	
@@ -521,6 +731,18 @@ sv_10_often	0.0008	all	10000	AFR_admixed	all	r2	exact, guessed SVs	32	0.046881	0
 sv_10_often	0.0008	all	10000	AFR_admixed	all	slope	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	AFR_admixed	all	seconds	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	AFR_admixed	all	peak_gb	exact, guessed SVs	0						32	32 not measured	
+sv_10_often	0.0008	all	10000	AFR_admixed	all	r2	exact, repeated	3	0.044287	0.021066		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	AFR_admixed	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	AFR_admixed	all	seconds	exact, repeated	3	30.994	0.90645		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	AFR_admixed	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	AFR_admixed	all	r2	exact, without SVs, repeated	3	0.0094305	0.0045472		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	AFR_admixed	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	AFR_admixed	all	seconds	exact, without SVs, repeated	3	28.106	1.6888		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	AFR_admixed	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	AFR_admixed	all	r2	exact, guessed SVs, repeated	3	0.037521	0.011916		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	AFR_admixed	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	AFR_admixed	all	seconds	exact, guessed SVs, repeated	3	30.034	0.64066		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	AFR_admixed	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.0008	all	10000	AFR_admixed	all	r2	exact - exact, without SVs	32	0.043593	0.013917				0		da5fcc69
 sv_10_often	0.0008	all	10000	AFR_admixed	all	r2 per sv_share	exact - exact, without SVs	32	0.079873	0.024072				0		da5fcc69
 sv_10_often	0.0008	all	10000	AFR_admixed	all	r2	exact - exact, guessed SVs	32	0.007979	0.0048385				0		da5fcc69
@@ -528,8 +750,11 @@ sv_10_often	0.0008	all	10000	AFR_admixed	all	r2 per sv_share	exact - exact, gues
 sv_10_often	0.0008	all	10000	AFR_admixed	all	r2	exact, guessed SVs - exact, without SVs	32	0.035614	0.011371				0		da5fcc69
 sv_10_often	0.0008	all	10000	AFR_admixed	all	r2 per sv_share	exact, guessed SVs - exact, without SVs	32	0.065254	0.019722				0		da5fcc69
 sv_10_often	0.0008	all	10000	AFR_admixed	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	AFR_admixed	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.0008	all	10000	AFR_admixed	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	AFR_admixed	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.0008	all	10000	AFR_admixed	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	AFR_admixed	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.0008	all	10000	AMR_admixed	all	r2	exact	32	0.073324	0.020938			1	0		da5fcc69
 sv_10_often	0.0008	all	10000	AMR_admixed	all	slope	exact	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	AMR_admixed	all	seconds	exact	0						32	32 not measured	
@@ -542,6 +767,18 @@ sv_10_often	0.0008	all	10000	AMR_admixed	all	r2	exact, guessed SVs	32	0.055663	0
 sv_10_often	0.0008	all	10000	AMR_admixed	all	slope	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	AMR_admixed	all	seconds	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	AMR_admixed	all	peak_gb	exact, guessed SVs	0						32	32 not measured	
+sv_10_often	0.0008	all	10000	AMR_admixed	all	r2	exact, repeated	3	0.026218	0.010755		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	AMR_admixed	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	AMR_admixed	all	seconds	exact, repeated	3	30.994	0.90645		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	AMR_admixed	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	AMR_admixed	all	r2	exact, without SVs, repeated	3	0.0026891	0.0012722		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	AMR_admixed	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	AMR_admixed	all	seconds	exact, without SVs, repeated	3	28.106	1.6888		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	AMR_admixed	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	AMR_admixed	all	r2	exact, guessed SVs, repeated	3	0.015422	0.0085936		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	AMR_admixed	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	AMR_admixed	all	seconds	exact, guessed SVs, repeated	3	30.034	0.64066		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	AMR_admixed	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.0008	all	10000	AMR_admixed	all	r2	exact - exact, without SVs	32	0.057908	0.017512				0		da5fcc69
 sv_10_often	0.0008	all	10000	AMR_admixed	all	r2 per sv_share	exact - exact, without SVs	32	0.1061	0.030104				0		da5fcc69
 sv_10_often	0.0008	all	10000	AMR_admixed	all	r2	exact - exact, guessed SVs	32	0.01766	0.0096275				0		da5fcc69
@@ -549,8 +786,11 @@ sv_10_often	0.0008	all	10000	AMR_admixed	all	r2 per sv_share	exact - exact, gues
 sv_10_often	0.0008	all	10000	AMR_admixed	all	r2	exact, guessed SVs - exact, without SVs	32	0.040248	0.013102				0		da5fcc69
 sv_10_often	0.0008	all	10000	AMR_admixed	all	r2 per sv_share	exact, guessed SVs - exact, without SVs	32	0.073743	0.022405				0		da5fcc69
 sv_10_often	0.0008	all	10000	AMR_admixed	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	AMR_admixed	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.0008	all	10000	AMR_admixed	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	AMR_admixed	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.0008	all	10000	AMR_admixed	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	AMR_admixed	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.0008	all	10000	EAS	all	r2	exact	32	0.058251	0.021132			1	0		da5fcc69
 sv_10_often	0.0008	all	10000	EAS	all	slope	exact	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	EAS	all	seconds	exact	0						32	32 not measured	
@@ -563,6 +803,18 @@ sv_10_often	0.0008	all	10000	EAS	all	r2	exact, guessed SVs	32	0.040746	0.018877	
 sv_10_often	0.0008	all	10000	EAS	all	slope	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	EAS	all	seconds	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	EAS	all	peak_gb	exact, guessed SVs	0						32	32 not measured	
+sv_10_often	0.0008	all	10000	EAS	all	r2	exact, repeated	3	0.11143	0.080789		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	EAS	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	EAS	all	seconds	exact, repeated	3	30.994	0.90645		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	EAS	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	EAS	all	r2	exact, without SVs, repeated	3	0.001922	0.0018583		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	EAS	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	EAS	all	seconds	exact, without SVs, repeated	3	28.106	1.6888		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	EAS	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	EAS	all	r2	exact, guessed SVs, repeated	3	0.02824	0.014015		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	EAS	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	EAS	all	seconds	exact, guessed SVs, repeated	3	30.034	0.64066		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	EAS	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.0008	all	10000	EAS	all	r2	exact - exact, without SVs	32	0.040575	0.014543				0		da5fcc69
 sv_10_often	0.0008	all	10000	EAS	all	r2 per sv_share	exact - exact, without SVs	32	0.074343	0.025701				0		da5fcc69
 sv_10_often	0.0008	all	10000	EAS	all	r2	exact - exact, guessed SVs	32	0.017504	0.0081439				0		da5fcc69
@@ -570,8 +822,11 @@ sv_10_often	0.0008	all	10000	EAS	all	r2 per sv_share	exact - exact, guessed SVs	
 sv_10_often	0.0008	all	10000	EAS	all	r2	exact, guessed SVs - exact, without SVs	32	0.023071	0.011039				0		da5fcc69
 sv_10_often	0.0008	all	10000	EAS	all	r2 per sv_share	exact, guessed SVs - exact, without SVs	32	0.042271	0.019658				0		da5fcc69
 sv_10_often	0.0008	all	10000	EAS	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	EAS	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.0008	all	10000	EAS	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	EAS	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.0008	all	10000	EAS	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	EAS	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10_often	0.0008	all	10000	SAS	all	r2	exact	32	0.059597	0.015767			1	0		da5fcc69
 sv_10_often	0.0008	all	10000	SAS	all	slope	exact	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	SAS	all	seconds	exact	0						32	32 not measured	
@@ -584,6 +839,18 @@ sv_10_often	0.0008	all	10000	SAS	all	r2	exact, guessed SVs	32	0.043584	0.011883	
 sv_10_often	0.0008	all	10000	SAS	all	slope	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	SAS	all	seconds	exact, guessed SVs	0						32	32 not measured	
 sv_10_often	0.0008	all	10000	SAS	all	peak_gb	exact, guessed SVs	0						32	32 not measured	
+sv_10_often	0.0008	all	10000	SAS	all	r2	exact, repeated	3	0.037528	0.025525		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	SAS	all	slope	exact, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	SAS	all	seconds	exact, repeated	3	30.994	0.90645		31.003	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	SAS	all	peak_gb	exact, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	SAS	all	r2	exact, without SVs, repeated	3	0.0075299	0.0057267		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	SAS	all	slope	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	SAS	all	seconds	exact, without SVs, repeated	3	28.106	1.6888		27.254	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	SAS	all	peak_gb	exact, without SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	SAS	all	r2	exact, guessed SVs, repeated	3	0.02738	0.014134		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	SAS	all	slope	exact, guessed SVs, repeated	0						3	3 not measured	
+sv_10_often	0.0008	all	10000	SAS	all	seconds	exact, guessed SVs, repeated	3	30.034	0.64066		30.151	1	0		da5fcc69
+sv_10_often	0.0008	all	10000	SAS	all	peak_gb	exact, guessed SVs, repeated	0						3	3 not measured	
 sv_10_often	0.0008	all	10000	SAS	all	r2	exact - exact, without SVs	32	0.047482	0.014118				0		da5fcc69
 sv_10_often	0.0008	all	10000	SAS	all	r2 per sv_share	exact - exact, without SVs	32	0.086999	0.024563				0		da5fcc69
 sv_10_often	0.0008	all	10000	SAS	all	r2	exact - exact, guessed SVs	32	0.016013	0.0061937				0		da5fcc69
@@ -591,8 +858,11 @@ sv_10_often	0.0008	all	10000	SAS	all	r2 per sv_share	exact - exact, guessed SVs	
 sv_10_often	0.0008	all	10000	SAS	all	r2	exact, guessed SVs - exact, without SVs	32	0.031469	0.01026				0		da5fcc69
 sv_10_often	0.0008	all	10000	SAS	all	r2 per sv_share	exact, guessed SVs - exact, without SVs	32	0.057659	0.017944				0		da5fcc69
 sv_10_often	0.0008	all	10000	SAS	all	r2	exact, repeated - exact	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	SAS	all	seconds	exact, repeated - exact	0						3	3 exact: not measured	
 sv_10_often	0.0008	all	10000	SAS	all	r2	exact, without SVs, repeated - exact, without SVs	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	SAS	all	seconds	exact, without SVs, repeated - exact, without SVs	0						3	3 exact, without SVs: not measured	
 sv_10_often	0.0008	all	10000	SAS	all	r2	exact, guessed SVs, repeated - exact, guessed SVs	3	0	0				0		da5fcc69
+sv_10_often	0.0008	all	10000	SAS	all	seconds	exact, guessed SVs, repeated - exact, guessed SVs	0						3	3 exact, guessed SVs: not measured	
 sv_10	0.05	all	10000	all	all	r2	exact	32	0.60066	0.022726			1	0		da5fcc69
 sv_10	0.05	all	10000	all	all	slope	exact	32	1.0059	0.0113			1	0		da5fcc69
 sv_10	0.05	all	10000	all	all	seconds	exact	0						32	32 not measured	

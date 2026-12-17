@@ -14,12 +14,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 import numpy as np
 
-from all_of_us.gatksv_source import MISSING_QUALITY, GatksvBlock
-from all_of_us.sv_pairs import MINIMUM_CORRELATION_SAMPLES, MINIMUM_PAIRING_Z, SvSites, _fisher_z, candidate_pairs
 from sv_pgs._typing import BoolArray, F64Array, I64Array, U8Array
 from sv_pgs.copy_number import copy_number_codes_per_unit, modal_copy_numbers
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
+from sv_pgs.gatksv_source import MISSING_QUALITY, GatksvBlock
 from sv_pgs.group_means import drawn_means
+from sv_pgs.sv_pairs import MINIMUM_CORRELATION_SAMPLES, MINIMUM_PAIRING_Z, SvSites, _fisher_z, candidate_pairs
 
 MAXIMUM_ALLELE_COUNT = 2
 PHRED_SCALE = 10.0
@@ -62,7 +62,8 @@ class GatksvRows:
     """The rows, every no-call filled; a row's value is ``codes / codes_per_unit + value_origin``.
 
     ``lengths`` are the SV lengths (|SVLEN| or END span, NaN where unknown), ``filled_from_imputed`` says which rows' fills used
-    a paired imputed DS, and ``clipped_counts`` how many entries' codes the stored range changed."""
+    a paired imputed DS, ``clipped_counts`` how many entries' codes the stored range changed, and ``unobserved_records`` which
+    of the block's records no store sample has a call for."""
 
     gatksv_records: I64Array
     lengths: F64Array
@@ -71,6 +72,7 @@ class GatksvRows:
     value_origin: I64Array
     filled_from_imputed: BoolArray
     clipped_counts: I64Array
+    unobserved_records: I64Array
     reported_reliability: F64Array
     reliability_sources: U8Array
 
@@ -263,6 +265,7 @@ def gatksv_block_rows(gatksv: GatksvBlock, imputed: ImputedSvRecords, sample_gro
         value_origin=row_origins,
         filled_from_imputed=np.array([record in strongest_pair for record in kept_records.tolist()], dtype=bool),
         clipped_counts=row_clipped,
+        unobserved_records=np.flatnonzero(observed_counts == 0).astype(np.int64),
         reported_reliability=reliability,
         reliability_sources=sources,
     )

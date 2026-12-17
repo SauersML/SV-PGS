@@ -3,9 +3,9 @@
 * :func:`plan_blocks` gives each block to one device, longest first onto the least loaded (Graham's rule: at most
   ``4/3 - 1/(3D)`` times the best makespan for ``D`` devices). A block's load is its width times the sample count.
 * :class:`ShardedDualSource` is a ``dual_solve.DualTileSource`` over one tile source per device. ``blocks()`` moves operands
-  and results between the home device and a block's own; ``read`` and ``fill`` work on all devices at once.
+  and results between the home device and a block's own; ``map_reduce`` and ``fill`` work on all devices at once.
 
-A block's integer products are the same bits on any device. ``read`` sums the devices' images in device order, so its
+A block's integer products are the same bits on any device. ``map_reduce`` sums the devices' images in device order, so its
 result is deterministic, and it differs from one device's sum by at most twice ``gamma_(B-1) * sum_b |image_b|`` over ``B``
 blocks (Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., eq. 4.4; ``reassociation_bound`` in
 tests/oracles.py).
@@ -15,14 +15,13 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import contextvars
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs import gpu_guard
 from sv_pgs.compute_budget import ComputeBudget, _cupy_device_context
-from sv_pgs.dual_solve import BlockWork, DualTileSource, run_blocks
 from sv_pgs.progress import log
 
 
@@ -86,6 +85,17 @@ def block_devices(source: Any, cupy: Any) -> list[int]:
     if isinstance(source, ShardedDualSource):
         return [int(source.plan.device_ids[int(position)]) for position in source.plan.block_devices]
     return [_current_device(cupy)] * len(source.block_bounds)
+
+
+def native_blocks(source: Any, cupy: Any) -> Iterator[tuple[int, int, Any, int]]:
+    """Every block of a Stage 2 source as (start, stop, tile, device_id) on its own device (``ShardedDualSource.
+    native_blocks``); a one-device source's blocks on the current device."""
+    if isinstance(source, ShardedDualSource):
+        yield from source.native_blocks()
+        return
+    device_id = _current_device(cupy)
+    for start, stop, tile in source.blocks():
+        yield start, stop, tile, device_id
 
 
 @gpu_guard.traced
@@ -189,7 +199,14 @@ class _PeerTile:
         return self._run(self._tile.columns, self._there(local))
 
 
-class ShardedDualSource(DualTileSource):
+BlockWork = Callable[[int, int, Any, dict[str, Any], dict[str, Any], Any], None]
+"""``work(start, stop, tile, shared, rows, image)`` for one block on its device: ``shared`` holds the
+read's arrays on that device (the work may cache per-device state in it, such as the read's
+prepared operand), ``rows`` the block's ``[start:stop]`` slices of the variant-side arrays, and
+``image`` the device's sample-side accumulator."""
+
+
+class ShardedDualSource:
     """A ``dual_solve.DualTileSource`` whose LD blocks are spread over several CUDA devices by a
     :class:`DevicePlan`. ``shards[position]`` (a ``store_block_source.StoreGenotypeBlockSource`` on
     that device) streams the blocks of ``plan.device_ids[position]`` in ascending order; the home device, where callers
@@ -300,7 +317,7 @@ class ShardedDualSource(DualTileSource):
     def native_blocks(self) -> Iterator[tuple[int, int, Any, int]]:
         """Every block in variant order on its own device: (start, stop, tile, device_id), the tile valid until the next block is asked for.
         The caller enters the device; no device context spans a yield. For work that moves its operands to the codes once a block, such
-        as a mean-field sweep (work ``in_order``), where a tile of ``blocks`` would copy every product home."""
+        as a mean-field sweep, where a tile of ``blocks`` would copy every product home."""
         iterators = [iter(shard.iter_tiles()) for shard in self._shards]
         for block, (start, stop) in enumerate(self.block_bounds):
             position = int(self.plan.block_devices[block])
@@ -308,7 +325,7 @@ class ShardedDualSource(DualTileSource):
             with _cupy_device_context(self._cupy, device_id):
                 _local, tile = next(iterators[position])
             yield start, stop, tile, device_id
-        # Each shard's read is run past its last block, as ``read``'s strict zip runs it: only there does a store source
+        # Each shard's read is run past its last block, as map_reduce's strict zip runs it: only there does a store source
         # record a complete read, whose resident codes then serve the later ones.
         for position, iterator in enumerate(iterators):
             with _cupy_device_context(self._cupy, self.plan.device_ids[position]):
@@ -316,47 +333,23 @@ class ShardedDualSource(DualTileSource):
                     raise ValueError("a shard yielded more blocks than the plan gives it")
 
     @gpu_guard.traced
-    def read(self, works: Sequence[BlockWork]) -> list[Any]:
-        """``DualTileSource.read``: all devices at once, their images summed in device order on the home device. Work ``in_order`` has a
-        read of its own after it, one block and so one device at a time."""
-        works = [replace(work, block=gpu_guard.traced(work.block)) for work in works]
-        at_once, in_order = [work for work in works if not work.in_order], [self._where_it_lies(work) for work in works if work.in_order]
-        summed, ordered = iter(self._at_once(at_once) if at_once else ()), iter(self._one_by_one(in_order) if in_order else ())
-        return [next(ordered if work.in_order else summed) for work in works]
+    def map_reduce(self, work: BlockWork, shared: Mapping[str, Any], rows: Mapping[str, Any], image_shape: tuple[int, ...]) -> Any:
+        """Run ``work`` on every block, all devices at once, and return the sum of the devices'
+        images on the home device, summed in device order."""
+        work = gpu_guard.traced(work)
 
-    def _at_once(self, works: Sequence[BlockWork]) -> list[Any]:
-        devices = self._on_every_device("stage2-device", lambda position: self._on_device(position, works))
-        with _cupy_device_context(self._cupy, self.home_id):
-            return [self._summed(images) for images in zip(*devices, strict=True)]
-
-    def _one_by_one(self, works: Sequence[BlockWork]) -> list[Any]:
-        blocks = ((start, stop, (tile, device_id)) for start, stop, tile, device_id in self.native_blocks())
-        return run_blocks(self._cupy, self.sample_count, works, blocks, lambda values: values)
-
-    def _on_device(self, position: int, works: Sequence[BlockWork]) -> list[Any]:
-        def blocks() -> Iterator[tuple[int, int, Any]]:
+        def device_image(position: int) -> Any:
+            device_id = self.plan.device_ids[position]
+            device_shared = {name: moved(self._cupy, values, device_id) for name, values in shared.items()}
+            image = self._cupy.zeros(image_shape, dtype=self._cupy.float64)
             for block, (_index, tile) in zip(self.plan.blocks_on(position), self._shards[position].iter_tiles(), strict=True):
-                yield *self.block_bounds[int(block)], tile
+                start, stop = self.block_bounds[int(block)]
+                block_rows = {name: moved(self._cupy, values[start:stop], device_id) for name, values in rows.items()}
+                work(start, stop, tile, device_shared, block_rows, image)
+            return image
 
-        return run_blocks(self._cupy, self.sample_count, works, blocks(), lambda values: moved(self._cupy, values, self.plan.device_ids[position]))
-
-    def _where_it_lies(self, work: BlockWork) -> BlockWork:
-        """``work`` for blocks that come as (tile, device), run on that device."""
-
-        def block(start: int, stop: int, placed: tuple[Any, int], *arguments: Any) -> None:
-            tile, device_id = placed
-            with _cupy_device_context(self._cupy, device_id):
-                work.block(start, stop, tile, *arguments)
-
-        return replace(work, block=block)
-
-    def _summed(self, images: Sequence[Any]) -> Any:
-        """One work's images of every device, or the first exception among them."""
-        failed = next((own for own in images if isinstance(own, Exception)), None)
-        if failed is not None:
-            return failed
-        total, *others = images
-        for own in others:
-            for image, share in zip(total, own, strict=True):
-                image += moved(self._cupy, share, self.home_id)
-        return total
+        total, *others = self._on_every_device("stage2-device", device_image)
+        with _cupy_device_context(self._cupy, self.home_id):
+            for image in others:
+                total = total + moved(self._cupy, image, self.home_id)
+            return total
