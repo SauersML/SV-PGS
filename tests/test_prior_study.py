@@ -450,7 +450,7 @@ def test_the_best_start_is_the_fit_with_the_highest_last_criterion(tmp_path):
     assert fit_folder(tmp_path, STARTS[0], 600, "sv_30_h0.5_s0") == first
     ended(STARTS[2], 20.0, None)
     assert fit_folder(tmp_path, BEST_START, 600, "sv_30_h0.5_s0") == second
-    ended(STARTS[0], None), ended(STARTS[1], None)
+    ended(STARTS[0]), ended(STARTS[1], None)
     assert fit_folder(tmp_path, BEST_START, 600, "sv_30_h0.5_s0") is None
 
 
@@ -513,7 +513,7 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     from types import SimpleNamespace
 
     class Fit:
-        certified, refusal, unresolved = False, "", 1
+        certified, refusal, unresolved, step = False, "", 1, SimpleNamespace(evidence=-7.0)
 
     made = []
 
@@ -529,7 +529,9 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
     monkeypatch.setattr(arms.scale_mixture_ep, "hyper_step", lambda _prior, held_edges: "step")
     monkeypatch.setattr(arms.stage2_wiring, "fit_empirical_bayes", lambda **_arguments: None)
-    oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]))
+    # The second model goes back to its start.
+    monkeypatch.setattr(arms.full_data_fit._FullDataMeanField, "keep_start", lambda _oracle, fits, _tolerance: fits)
+    oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]), kept_start=np.array([False, True]), best=[None, (SimpleNamespace(elbo=-5.5), None)])
     base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
     with arms.learning_watched() as stages:
         arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle)
@@ -538,10 +540,12 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
         arms.stage2_wiring.fit_empirical_bayes(starts=["a start"])
         assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
         arms.stage2_wiring.fit_empirical_bayes()
-        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle)
+        fits = arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle)
+        arms.full_data_fit._FullDataMeanField.keep_start(oracle, fits, 0.01)
+        del fits
     assert [stage.untried for stage in stages] == [[["class", "length"], []]]
     assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
-    assert stages[0].bounds == [-5.0, -6.0]
+    assert stages[0].bounds == [-5.0, -6.0] and stages[0].criterion == [-7.0, -5.5]
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 

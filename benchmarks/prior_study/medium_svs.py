@@ -131,8 +131,8 @@ def fit_folder(fits: Path, arm: str, people: int, name: str) -> Path | None:
         return None
     if len(folders) == 1:
         return folders[0]
-    ended = {folder: json.loads((folder / "result.json").read_text())["criterion"][-1] for folder in folders}
-    finite = {folder: value for folder, value in ended.items() if value is not None}
+    ended = {folder: json.loads((folder / "result.json").read_text())["criterion"][-1:] for folder in folders}
+    finite = {folder: last[0] for folder, last in ended.items() if last and last[0] is not None}
     return max(finite, key=finite.__getitem__) if finite else None
 
 

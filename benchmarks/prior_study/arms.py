@@ -198,6 +198,17 @@ def true_start(prior: ScaleMixturePrior, log_variance: np.ndarray, causal: np.nd
     return density_hyperparameters(prior, np.tile(np.maximum(density, 1e-15), (prior.class_count, 1)))
 
 
+def begun_at(start: Callable[[ScaleMixturePrior, float], MixtureHyperparameters]) -> contextlib.AbstractContextManager[None]:
+    """The engine with its class densities learned from ``start(prior, mean variance)``, not from the one variance it learns first."""
+    def first_stage(prior, mean_variances, fixed_points, _working_bytes, _tolerance) -> list[MixtureHyperparameters]:
+        starts = [start(prior, float(mean_variance)) for mean_variance in mean_variances]
+        if any(point is None for point in fixed_points(starts)):  # the next stage goes on from the oracle's state there
+            raise FloatingPointError("a starting point has no certified fixed point")
+        return starts
+
+    return replaced(full_data_fit, fit_place=first_stage)
+
+
 @contextlib.contextmanager
 def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[None]:
     """The engine with the density of its class 1, the SVs, held at the true one: a share ``causal`` has an effect, whose log
@@ -250,11 +261,11 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         yield
         return
     if arm == "full_sparse_start":
-        with replaced(full_data_fit, initial_hyperparameters=sparse_start):
+        with begun_at(sparse_start):
             yield
         return
     if arm in ("one_density", "one_density_sparse_start"):
-        begun = contextlib.nullcontext() if arm == "one_density" else replaced(full_data_fit, initial_hyperparameters=sparse_start)
+        begun = contextlib.nullcontext() if arm == "one_density" else begun_at(sparse_start)
         with replaced(stage2_wiring, frequency_annotation=lambda _values: {}), begun:
             yield
         return
@@ -274,10 +285,10 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         return members["log_variance"] + np.log(quality[members["rows"]]) + truth["log_scale"][members["rows"]] + truth["nodes"][-1]
 
     if arm == "one_density_true_start":
-        def start(prior: ScaleMixturePrior, _mean_variance: float | None = None) -> MixtureHyperparameters:
+        def start(prior: ScaleMixturePrior, _mean_variance: float) -> MixtureHyperparameters:
             return true_start(prior, log_effect(), truth["weights"][truth["class_index"][members["rows"]], -1])
 
-        with replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations), replaced(full_data_fit, initial_hyperparameters=start):
+        with replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations), begun_at(start):
             yield
         return
     if arm == "svs_given":
@@ -458,7 +469,8 @@ class Stage:
     bounds: list[float]
     """The bound on the log evidence (the ELBO) at the stage's prior."""
     criterion: list[float | None]
-    """What the search climbs, where it ended: the bound with everything the learning adds to it."""
+    """What the search climbs, at the prior the stage returns: the bound with everything the learning adds to it. A model that went
+    back to its start has its value there, where no weight is finite and nothing is added."""
 
 
 @contextlib.contextmanager
@@ -470,6 +482,7 @@ def learning_watched() -> Iterator[list[Stage]]:
     stages: list[Stage] = []
     tried: dict[int, set[str]] = {}
     learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_empirical_bayes
+    keep_start = full_data_fit._FullDataMeanField.keep_start
 
     def searched(prior, *arguments, held_edges=frozenset(), **options) -> HyperStep:
         caller = sys._getframe(2).f_locals  # the outer loop's ``plan(model)`` or its search of one model, past the wrapper of ``replaced``
@@ -487,6 +500,12 @@ def learning_watched() -> Iterator[list[Stage]]:
                             [float(fit.step.evidence) if np.isfinite(fit.step.evidence) else None for fit in fits]))
         return fits
 
+    def started_better(oracle, fits, tolerance) -> list[OuterFit]:
+        kept = keep_start(oracle, fits, tolerance)
+        for model in np.flatnonzero(oracle.kept_start) if stages else ():
+            stages[-1].criterion[model] = float(oracle.best[model][0].elbo)
+        return kept
+
     def begun(**arguments):
         if arguments.get("starts") is None:
             stages.clear()
@@ -495,7 +514,7 @@ def learning_watched() -> Iterator[list[Stage]]:
 
     with (
         replaced(full_data_fit, required=False, _timed_hyperparameters=watched), replaced(scale_mixture_ep, required=False, hyper_step=searched),
-        replaced(stage2_wiring, required=False, fit_empirical_bayes=begun),
+        replaced(stage2_wiring, required=False, fit_empirical_bayes=begun), replaced(full_data_fit._FullDataMeanField, required=False, keep_start=started_better),
     ):
         yield stages
 
