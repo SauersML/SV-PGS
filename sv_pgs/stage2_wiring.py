@@ -195,8 +195,9 @@ class Memory(NamedTuple):
 
 
 def host_memory(share: int, members: int, samples: int, covariates: int, orders: int) -> Memory:
+    """The host without a card. A piece of the sums is counted beside the ``share`` (``unasked_bytes``), so a fit has room for one however small that is."""
     model = max(fit_bytes(members, samples, covariates, components) for components in (0, 2 + orders))
-    return Memory(share, HOST_PIECE_BYTES, model, order_bytes(members, samples, covariates))
+    return Memory(max(share, HOST_PIECE_BYTES), HOST_PIECE_BYTES, model, order_bytes(members, samples, covariates))
 
 
 def host_beside_card(size: FitSize, orders: int, free: int) -> Memory:
