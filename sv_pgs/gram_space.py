@@ -374,7 +374,7 @@ class GramBand:
             field = self._block_field(block, grouped, np, within)
             base, conditional = np.empty((2, members.shape[0], grid.shape[0]))
             row_kernel(
-                node_terms, base.size, np.ascontiguousarray(scales[members]), np.ascontiguousarray(grid)[None], np.array([grid.shape[0]]), self.squares[group[members]] / noise,
+                node_terms, base.size, np.ascontiguousarray(scales[members]), np.ascontiguousarray(grid), self.squares[group[members]] / noise,
                 np.ascontiguousarray(class_index[members]), log_density, base, conditional,
             )
             state = [np.ascontiguousarray(values[members]) for values in (mean, variance, shift, third, fourth)]
@@ -403,7 +403,7 @@ class GramBand:
 
         node_count = int(grid.shape[0])
         kernels = CudaPanelKernels(cupy, node_count)
-        log_density_device, grid_device = cupy.asarray(np.ascontiguousarray(log_density)), cupy.asarray(grid)[None]
+        log_density_device, grid_device = cupy.asarray(np.ascontiguousarray(log_density)), cupy.asarray(grid)
         noise_device = cupy.full(1, float(noise))
         device_grouped = cupy.asarray(grouped)
         squares = cupy.asarray(self.squares)
@@ -423,7 +423,7 @@ class GramBand:
             conditional, base = cupy.empty((count, node_count)), cupy.empty((count, node_count))
             kernels.node_terms(
                 log_scale=cupy.asarray(scales[members]), squares=member_squares, classes=cupy.asarray(class_index[members]), log_density=log_density_device,
-                grid=grid_device, nodes=cupy.asarray([node_count]), noise=noise_device, first=0, width=count, conditional=conditional, base=base,
+                grid=grid_device, noise=noise_device, first=0, width=count, conditional=conditional, base=base,
             )
             for first in range(0, members.shape[0], PANEL):
                 last = min(first + PANEL, members.shape[0])

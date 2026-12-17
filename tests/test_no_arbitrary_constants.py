@@ -206,7 +206,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('scale_mixture_ep.py', '_KernelRows.derivatives'): ('derived', frozenset({6.0}), 'the recursion A_(n+1) = r A_n - r(1 - r) A_n\', B_(n+1) = -r(1 - r) B_n\' for d^n log Z_k / d eta^n (_components\' docstring)'),
     ('scale_mixture_ep.py', 'halved_lattice'): ('derived', frozenset({0.25}), 'halving midpoint cells of width h keeps the original boundaries: the first child midpoint is t0 - h/2 + (h/2)/2 = t0 - h/4'),
     ('scale_mixture_ep.py', '_derivative_rows'): ('math', frozenset({3.0}), 'd Var / dh of a normal mixture: E[(mu - m)^3] + 3 E[c (mu - m)] (third central moment of a Gaussian mixture)'),
-    ('scale_mixture_ep.py', 'FREQUENCY_SLOPE'): ('spec', frozenset({-0.38}), 'the average slope of an effect\'s variance over allele frequency in 25 traits (Schoech et al. 2019, Nat Commun 10:790): the mean of the learned slope\'s own prior'),
     ('scale_mixture_ep.py', '_cubic_maximum'): ('math', frozenset({3.0}), 'the cubic a + b s + c s^2 + d s^3 through two values and slopes: c = (3 chord - 2 b - b1) / w, and its slope b + 2 c s + 3 d s^2'),
     ('full_data_fit.py', '_mode_mixture.admit'): ('derived', frozenset({4.0}), "merging two components moves their average by at most half their distance: (sqrt(4 / K) / 2)^2 = 1 / K, the draws' resolution"),
     ('full_data_fit.py', 'moments_on_log_odds'): ('math', frozenset({3.0}), 'the variance of the standard logistic law, pi^2 / 3'),
