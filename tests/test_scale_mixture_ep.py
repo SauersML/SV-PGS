@@ -100,9 +100,10 @@ def _data(variant_count: int, seed: int):
     return class_index, offset, design, groups, Cavity(precision=precision, shift=shift)
 
 
-def _problem(*, variant_count: int, seed: int, node_count: int = 0, offset_group_count: int = 0):
+def _problem(*, variant_count: int, seed: int, node_count: int = 0, offset_group_count: int = 0, lengths: bool = False):
     """With ``node_count`` a fixed lattice whose kernels are all active; otherwise the derived floor, top and spacing.
-    With ``offset_group_count`` the variants are dealt round-robin into that many offset groups with learned levels."""
+    With ``offset_group_count`` the variants are dealt round-robin into that many offset groups with learned levels, and with
+    ``lengths`` the densities change with the log length, which is up to three decades."""
     class_index, offset, design, groups, cavity = _data(variant_count, seed)
     if node_count:
         nodes = np.linspace(np.log(1e-5), np.log(0.5), node_count)
@@ -121,6 +122,7 @@ def _problem(*, variant_count: int, seed: int, node_count: int = 0, offset_group
         floor=floor,
         top=top,
         offset_groups=np.arange(variant_count) % offset_group_count if offset_group_count else None,
+        log_length=np.random.default_rng(seed + 1).uniform(0.0, np.log(1e3), variant_count) if lengths else None,
     )
     return prior, cavity
 
@@ -211,9 +213,9 @@ def test_the_prior_second_moment_is_its_nodes_weighted_variance():
     np.testing.assert_allclose(prior_second_moment(prior, hyperparameters), expected, rtol=1e-12)
 
 
-@pytest.mark.parametrize("offset_group_count", [0, 3])
-def test_penalized_gradient_and_hessian_match_finite_differences(offset_group_count):
-    prior, cavity = _problem(variant_count=25, seed=9, node_count=8, offset_group_count=offset_group_count)
+@pytest.mark.parametrize(("offset_group_count", "lengths"), [(0, False), (3, False), (0, True)])
+def test_penalized_gradient_and_hessian_match_finite_differences(offset_group_count, lengths):
+    prior, cavity = _problem(variant_count=25, seed=9, node_count=8, offset_group_count=offset_group_count, lengths=lengths)
     hyperparameters = _hyperparameters(prior, 10)
     penalty = _penalty_matrix(prior, hyperparameters.log_smoothing)
     coefficients = hyperparameters.coefficients
@@ -387,9 +389,9 @@ def test_fine_lattice_does_not_turn_a_proper_annotation_penalty_into_a_profiled_
     np.testing.assert_array_equal(prior.null_basis[prior.pooled_size:], 0.0)
 
 
-@pytest.mark.parametrize("offset_group_count", [0, 3])
-def test_curvature_trace_gradient_matches_finite_differences(offset_group_count):
-    prior, cavity = _problem(variant_count=30, seed=15, node_count=12, offset_group_count=offset_group_count)
+@pytest.mark.parametrize(("offset_group_count", "lengths"), [(0, False), (3, False), (0, True)])
+def test_curvature_trace_gradient_matches_finite_differences(offset_group_count, lengths):
+    prior, cavity = _problem(variant_count=30, seed=15, node_count=12, offset_group_count=offset_group_count, lengths=lengths)
     hyperparameters = _hyperparameters(prior, 16)
     coefficients = hyperparameters.coefficients
     mapping = prior.coefficient_map
@@ -406,11 +408,11 @@ def test_curvature_trace_gradient_matches_finite_differences(offset_group_count)
     np.testing.assert_allclose(analytic, numerical, rtol=1e-6, atol=1e-6)
 
 
-@pytest.mark.parametrize("offset_group_count", [0, 3])
-def test_evidence_gradient_in_the_log_weights_matches_finite_differences(offset_group_count):
+@pytest.mark.parametrize(("offset_group_count", "lengths"), [(0, False), (3, False), (0, True)])
+def test_evidence_gradient_in_the_log_weights_matches_finite_differences(offset_group_count, lengths):
     # Also with a correction C = B - A that is not zero (a PSD one of the form M'(B_z - A_z)M): the gradient is the
     # B-evidence's own, with W_B in its trace terms, not the fixed-cavity form's.
-    prior, cavity = _problem(variant_count=60, seed=17, node_count=12, offset_group_count=offset_group_count)
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12, offset_group_count=offset_group_count, lengths=lengths)
     hyperparameters = _hyperparameters(prior, 18, log_smoothing=2.0)
     mapping = prior.coefficient_map
     for correction in (INDEPENDENT_EFFECTS, CurvatureCorrection(coefficient_map=mapping, matrix=mapping.T @ (0.3 * np.eye(mapping.shape[0])) @ mapping)):
