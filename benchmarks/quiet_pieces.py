@@ -16,10 +16,17 @@ for other solutions it keeps every order's means. Then it is counted
               per solution, and for one weight per piece and solution, after the first 1 to 64 orders. With the other pieces at the main solution m, its
               residual r and noise s, solution c with d = m_c - m on piece b has the evidence
                   E_bc = (r'X_b d - |X_b d|^2 / 2) / s - sum_{j in b} [|x_j|^2 (v_cj - v_j) / (2 s) + KL_cj - KL_j].
-              ``settled`` weights see r less the other pieces' average moves in place of r, until they agree.
-              ``sets`` are the 64 orders in separate sets of 4: were 4 enough, each set would give the score of all. In ``more where they differ``
-              the pieces in which the first 4 orders differ get all 64, the others keep the 4. ``se`` is the standard error, over the people
-              held out, of the r^2 less that of all orders.
+              A piece is a run of neighbouring records among the ones fitted, cut at the ends of the chromosomes: equal widths, or the cuts
+              between which the least LD lies. At the noise s the ELBO of any choice of one solution per piece is
+                  sum_b E_b(c_b) - sum_{b < b'} J_bb',    J_bb' = (X_b d_c)'(X_b' d_c') / s.
+              Weights "alone" drop J; ``settled`` ones see r less the other pieces' average moves, until they agree; ``chain`` sums over all
+              choices of neighbouring pieces and takes the averages of the farther ones only.
+              ``sets`` are the 64 orders in separate sets of 4 and of 8: were 4 enough, each set would give the score of all. In ``more where they
+              differ`` the pieces in which the first 4 orders differ get all 64, the others keep the 4. ``se`` is the standard error, over the
+              people held out, of the r^2 less that of all orders.
+              ``between`` is the size of J, less its weighted row and column means: root mean squares over the pairs of pieces, in nats, beside what
+              pieces without LD would have, sqrt(D_b D_b' / n), D_b the weighted variance of X_b d_c / sqrt(s).
+              ``WIDE`` pieces ask whether the weight piles up on one solution as the genome gets longer. They cross the ends of chromosomes.
 """
 from __future__ import annotations
 
@@ -30,6 +37,7 @@ import os
 import pickle
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -40,8 +48,10 @@ from benchmarks import ld_pieces, run_commit, simulate
 CELL, STRETCH = 256, 2000
 WIDTHS = (512, 1024, 2048, 4096)
 """Records to a piece, for the weights per piece: that many each, or that many in the mean, cut where the least LD lies between them (``ld_pieces``)."""
-ORDERS = (1, 4, 16, 64)
-SET = 4
+WIDE = (10_000, 20_000, 50_000)
+ORDERS = (1, 4, 8, 16, 64)
+SETS = (4, 8)
+WAYS = ("alone", "settled", "chain")
 SOUNDED = 5000
 """People whose LD decides where the pieces are cut."""
 now = {"stage": "", "solve": 0}
@@ -241,6 +251,22 @@ def separated(sounded: np.ndarray, reach: int = 4096) -> np.ndarray:
     return np.maximum(np.cumsum(change), 0.0)
 
 
+def in_chromosomes(ends: np.ndarray, cut) -> np.ndarray:
+    """The cuts ``cut(first, last)`` of each chromosome by itself, with the ends of all of them."""
+    return np.unique(np.concatenate([cut(int(first), int(last)) for first, last in zip(ends[:-1], ends[1:])]))
+
+
+def chain_weights(alone: list[np.ndarray], ties: list[np.ndarray]) -> list[np.ndarray]:
+    """The weights of each piece's solutions where p(c) ~ exp(sum_b alone_b(c_b) - sum_b ties_b(c_b, c_b+1)): forward and backward along the genome."""
+    ahead, behind = [np.zeros(alone[0].size)], [np.zeros(alone[-1].size)]
+    for here, tie in zip(alone[:-1], ties):
+        ahead.append(np.logaddexp.reduce((ahead[-1] + here)[:, None] - tie, axis=0))
+    for here, tie in zip(alone[:0:-1], ties[::-1]):
+        behind.append(np.logaddexp.reduce((behind[-1] + here)[None, :] - tie, axis=1))
+    whole = [first + here + last for first, here, last in zip(ahead, alone, behind[::-1])]
+    return [np.exp(each - np.logaddexp.reduce(each)) for each in whole]
+
+
 def joined(cuts: np.ndarray, narrowest: int) -> np.ndarray:
     """The cuts without those that end a piece narrower than ``narrowest``: single records without LD are no pieces of their own."""
     held = [int(cuts[0])]
@@ -250,7 +276,7 @@ def joined(cuts: np.ndarray, narrowest: int) -> np.ndarray:
     return np.array([*held, int(cuts[-1])])
 
 
-def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, np.ndarray], binary: bool, count_only: bool) -> list[dict]:
+def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, np.ndarray], binary: bool, count_only: bool) -> Iterator[dict]:
     """The cells in which the orders end apart, and the accuracy of the ways to average over them."""
     from sv_pgs.mean_field import law_moments, node_terms
     from sv_pgs.scale_mixture_ep import class_log_density, log_scale
@@ -283,7 +309,7 @@ def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, n
 
     cells = -(-rows.size // CELL)
     own, lengths, explained = np.zeros(training.size), np.zeros((cells, count)), np.zeros(cells)
-    base_score, engine_score, sounded = np.zeros(test.size), np.zeros(test.size), np.empty((SOUNDED, 0 if count_only else rows.size), dtype=np.float32)
+    base_score, engine_score, sounded = np.zeros(test.size), np.zeros(test.size), np.empty((min(SOUNDED, training.size), 0 if count_only else rows.size), dtype=np.float32)
     for cell in range(cells):
         chosen = slice(cell * CELL, min((cell + 1) * CELL, rows.size))
         known, new = columns(chosen)
@@ -317,16 +343,23 @@ def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, n
 
     answer += [judged("main", 0, base_score), judged("package", count - 2, engine_score)]
     if binary or count_only:
-        return answer
+        yield from answer
+        return
     residual = trait["trait"][training] - trait["trait"][training].mean()
     residual = residual - basis @ (basis.T @ residual) - own
     # The fit's own residual: were the columns here not the fit's, it would show.
     answer[0]["residual_off"] = float(np.abs(residual - kept["residual"]).max() / residual.std())
     between = separated(sounded)
     del sounded
-    equal = lambda width: np.unique(np.append(np.arange(0, rows.size, width), rows.size))
-    ways = [("one weight", equal(rows.size))]
-    ways += [(f"{kind} {width}", equal(width) if kind == "equal" else joined(ld_pieces.priced(between, float(rows.size) * width)[0], width // 8)) for width in WIDTHS for kind in ("equal", "natural")]
+    named = np.load(home / "cohort" / "records.npz")["chromosome"][rows]
+    ends = np.concatenate([[0], np.flatnonzero(named[1:] != named[:-1]) + 1, [rows.size]])
+    equal = lambda width, ends: in_chromosomes(ends, lambda first, last: np.linspace(first, last, max(1, round((last - first) / width)) + 1).astype(int))
+    whole_genome = np.array([0, rows.size])
+    ways = [("one weight", whole_genome)] + [(f"wide {width}", equal(width, whole_genome)) for width in WIDE if 2 * width <= rows.size]
+    for width in WIDTHS:
+        natural = ld_pieces.priced(between, float(rows.size) * width)[0]
+        inside = lambda first, last: joined(np.unique([first, *natural[(natural > first) & (natural < last)], last]), width // 8)
+        ways += [(f"equal {width}", equal(width, ends)), (f"natural {width}", in_chromosomes(ends, inside))]
     for way, cuts in ways:
         pieces = [slice(int(first), int(last)) for first, last in zip(cuts[:-1], cuts[1:])]
         fitted, scored = np.zeros((len(pieces), training.size, count), dtype=np.float32), np.zeros((len(pieces), test.size, count), dtype=np.float32)
@@ -351,7 +384,36 @@ def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, n
                     mine.append(int(one))
             return np.array(mine)
 
-        def averaged(chosen: np.ndarray, settled: bool, more_where_they_differ: bool = False) -> tuple[np.ndarray, dict]:
+        ties = [(here.T @ there).astype(np.float64) / noise for here, there in zip(fitted[:-1], fitted[1:])]
+
+        def between_pieces(chosen: np.ndarray) -> dict:
+            """The size of J between neighbours and between farther pieces, with the weights each piece has alone."""
+            held = [solutions_in(place, chosen) for place in range(len(pieces))]
+            owners, images, own_size = [], [], np.zeros(len(pieces))
+            for place, mine in enumerate(held):
+                if mine.size > 1:
+                    evidence = alone[place, mine]
+                    weights = np.exp(evidence - np.logaddexp.reduce(evidence)).astype(np.float32)
+                    image = fitted[place][:, mine]
+                    images.append((image - (image @ weights)[:, None]) * np.sqrt(weights / np.float32(noise)))
+                    owners += [place] * mine.size
+                    own_size[place] = float(np.sum(images[-1].astype(np.float64) ** 2))
+            if not images:
+                return {"way": way, "between": "no piece has a choice"}
+            gathered, owners = np.concatenate(images, axis=1), np.array(owners)
+            firsts = np.flatnonzero(np.append(True, owners[1:] != owners[:-1]))
+            choosing = owners[firsts]
+            squared = np.add.reduceat(np.add.reduceat((gathered.T @ gathered).astype(np.float64) ** 2, firsts, axis=0), firsts, axis=1)
+            chance = np.outer(own_size[choosing], own_size[choosing]) / training.size
+            apart = np.abs(choosing[:, None] - choosing[None, :])
+            answer = {"way": way, "between": "J in nats", "pieces": len(pieces), "with_a_choice": int(choosing.size), "own_mean": round(float(own_size[choosing].mean()), 4)}
+            for name, pairs in (("neighbours", np.triu(apart == 1)), ("farther", np.triu(apart > 1))):
+                if pairs.any():
+                    answer |= {f"{name}_pairs": int(pairs.sum()), f"{name}_rms": round(float(np.sqrt(squared[pairs].mean())), 4), f"{name}_largest": round(float(np.sqrt(squared[pairs].max())), 4),
+                               f"{name}_by_chance": round(float(np.sqrt(chance[pairs].mean())), 4), f"{name}_together": round(float(np.sqrt(squared[pairs].sum())), 4)}
+            return answer
+
+        def averaged(chosen: np.ndarray, how: str, more_where_they_differ: bool = False) -> tuple[np.ndarray, dict]:
             """The score with each piece's solutions weighted by their evidence there, copies counted once."""
             held = [solutions_in(place, chosen) for place in range(len(pieces))]
             if more_where_they_differ:
@@ -360,7 +422,18 @@ def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, n
             weights = [weigh(alone[place, mine]) for place, mine in enumerate(held)]
             parts = np.stack([fitted[place][:, mine] @ weights[place] for place, mine in enumerate(held)])
             rounds = 0
-            while settled and rounds < 50:
+            near = [tie[np.ix_(mine, after)] for tie, mine, after in zip(ties, held[:-1], held[1:])]
+            while how == "chain" and rounds < 50:
+                rounds, total, farther = rounds + 1, parts.sum(axis=0), []
+                for place, mine in enumerate(held):
+                    others = total - parts[max(place - 1, 0) : place + 2].sum(axis=0)
+                    farther.append(alone[place, mine] - (others @ fitted[place][:, mine]) / noise)
+                new = chain_weights(farther, near)
+                largest = max(float(np.abs(one - other).max()) for one, other in zip(new, weights))
+                weights, parts = new, np.stack([fitted[place][:, mine] @ new[place] for place, mine in enumerate(held)])
+                if largest < 1e-3:
+                    break
+            while how == "settled" and rounds < 50:
                 largest, rounds, total = 0.0, rounds + 1, parts.sum(axis=0)
                 for place, mine in enumerate(held):
                     if mine.size > 1:
@@ -375,27 +448,34 @@ def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, n
             whole = parts.sum(axis=0)
             return score, {
                 "pieces": len(pieces), "with_a_choice": sum(mine.size > 1 for mine in held), "that_count": round(float(np.mean([1 / np.sum(weight**2) for weight in weights])), 2), "rounds": rounds,
+                "largest_weight": round(float(np.mean([weight.max() for weight in weights])), 4), "evidence_sd": round(float(alone[:, chosen[chosen > 1]].std(axis=1).mean()), 3),
                 "between_pieces": round(float(whole @ whole - np.sum(parts.astype(np.float64) ** 2)) / (2 * noise), 3),
             }
 
-        for settled in (False, True)[: 1 if len(pieces) == 1 else 2]:
-            full = clean(averaged(np.arange(count), settled)[0])
+        if len(pieces) > 1:
+            answer.append(between_pieces(np.arange(count)))
+        for how in WAYS[: 1 if way == "one weight" or way.startswith("wide") else None]:
+            name = way + ("" if how == "alone" else f", {how}")
+            full = clean(averaged(np.arange(count), how)[0])
             for orders in ORDERS:
                 if orders <= count - 2:
                     # Solution 0 is the main one, 1 the ridge start's, then the orders.
-                    score, more = averaged(np.arange(2 + orders), settled)
-                    answer.append(judged(way + (", settled" if settled else ""), orders, score, full, **more, **loss(score, full)))
-            if count >= 2 + 2 * SET:
-                score, more = averaged(np.arange(2 + SET), settled, more_where_they_differ=True)
-                answer.append(judged(way + (", settled" if settled else "") + ", more where they differ", SET, score, full, **more, **loss(score, full)))
-                sets = [np.concatenate([[0, 1], np.arange(first, first + SET)]) for first in range(2, count - SET + 1, SET)]
-                rows_of_sets = [judged("", SET, averaged(one, settled)[0], full) for one in sets]
-                losses = np.array([row["r2_genetic"] for row in rows_of_sets]) - judged("", 0, full)["r2_genetic"]
-                answer.append({
-                    "way": way + (", settled" if settled else ""), "sets": len(sets), "orders": SET, "r2_less_all_mean": round(float(losses.mean()), 5), "r2_less_all_sd": round(float(losses.std(ddof=1)), 5),
-                    "r2_less_all_worst": round(float(losses.min()), 5), "off_mean": round(float(np.mean([row["off"] for row in rows_of_sets])), 4), "off_most": max(row["off"] for row in rows_of_sets),
-                })
-    return answer
+                    score, more = averaged(np.arange(2 + orders), how)
+                    answer.append(judged(name, orders, score, full, **more, **loss(score, full)))
+            if count >= 2 + 2 * SETS[0]:
+                score, more = averaged(np.arange(2 + SETS[0]), how, more_where_they_differ=True)
+                answer.append(judged(name + ", more where they differ", SETS[0], score, full, **more, **loss(score, full)))
+            for size in SETS:
+                sets = [np.concatenate([[0, 1], np.arange(first, first + size)]) for first in range(2, count - size + 1, size)]
+                if len(sets) > 1:
+                    each = [judged("", size, averaged(one, how)[0], full) for one in sets]
+                    losses = np.array([row["r2_genetic"] for row in each]) - judged("", 0, full)["r2_genetic"]
+                    answer.append({
+                        "way": name, "sets": len(sets), "orders": size, "r2_less_all_mean": round(float(losses.mean()), 5), "r2_less_all_sd": round(float(losses.std(ddof=1)), 5),
+                        "r2_less_all_worst": round(float(losses.min()), 5), "off_mean": round(float(np.mean([row["off"] for row in each])), 4), "off_most": max(row["off"] for row in each),
+                    })
+        yield from answer
+        answer = []
 
 
 def main() -> None:
