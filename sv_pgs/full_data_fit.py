@@ -2222,8 +2222,9 @@ def _over_variances(
 
     ``held`` are its modes at the fitted variance. ``variance_walk`` chooses the factors and weighs them by the evidence of the highest mode and by
     ``heritability_prior`` at the heritability the prior expects there. At each that holds more than 1 / (2K) of the average every mode is solved
-    again from where it stands at the fitted variance, and weighs its own evidence."""
-    prior, tolerance = main.prior, 0.5 / main.draw_count
+    again from where it stands at the fitted variance, and weighs its own evidence. All of these solves together have the sweeps of a fit's empirical
+    Bayes (``EB_PASSES``): once they are used no other variance is tried, and the average is over those solved."""
+    prior, tolerance, left = main.prior, 0.5 / main.draw_count, EB_PASSES
     lattice = np.asarray(prior.log_variance_grid, dtype=np.float64)
     step = VALUE_SPACINGS * float(lattice[1] - lattice[0])
     refused: list[str] = []
@@ -2239,11 +2240,19 @@ def _over_variances(
         return type(main)(main.gaussian, statistics, prior, main.draw_count, main.working_bytes, seed, main.noise.copy(), start_mean=start, sites=list(sites))
 
     def solved_at(oracle: "_FullDataMeanField", at: float) -> _Component | None:
+        nonlocal left
+        if left <= 0:
+            refused.append(f"model {model}: its prior variances times {np.exp(at):.3g} are not in the average over them: the others had used its {EB_PASSES} sweeps")
+            return None
         # From the last factor's solution where that lies on the way from the fitted one, else from there.
         if not 0.0 < float(oracle.log_shift[model]) / at < 1.0:
             oracle._cold_state(model)
         oracle.log_shift[model] = at
-        if oracle._solved([given] * main.model_count, [model]):
+        before = int(oracle.model_passes[model])
+        oracle.pass_allowance = oracle.model_passes + left
+        solved = oracle._solved([given] * main.model_count, [model])
+        left -= int(oracle.model_passes[model]) - before
+        if solved:
             return _component(oracle, model)
         refused.append(f"model {model}: no fixed point with its prior variances times {np.exp(at):.3g}, and the average over them is without it")
         return None

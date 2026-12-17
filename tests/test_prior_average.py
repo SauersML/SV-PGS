@@ -113,12 +113,13 @@ class _Stub:
 
     model_count, draw_count, working_bytes, gaussian = 1, 64, 1 << 20, None
     asked: list[float] = []
+    sweeps = 1
 
     def __init__(self, *_arguments, start_mean=np.eye(3)[:, :1], sites=None):
         self.prior, self.start = _Stub.given, start_mean
         self.sites, self.weights = [SimpleNamespace(weights=np.ones(3))], np.ones((3, 1))
         self.noise, self.log_shift, self.mean_move, self.noise_gain, self.effective = np.ones(1), np.zeros(1), np.zeros(1), np.zeros(1), np.ones(1)
-        self._panel_grams = {}
+        self._panel_grams, self.model_passes = {}, np.zeros(1, dtype=np.int64)
         self.member_squares, self.shift = np.ones((3, 1)), np.zeros((3, 1))
         self._cold_state(0)
 
@@ -140,6 +141,7 @@ class _Stub:
     def _solved(self, _hyperparameters, solving):
         at, mode = float(self.log_shift[0]), int(np.argmax(self.start[:, 0]))
         self.asked.append(at)
+        self.model_passes += self.sweeps
         mode = 1 if mode == 2 and at != 0.0 else mode
         self.mean = np.eye(3)[:, [mode]] * np.exp(0.1 * at)
         self.residual, self.elbo = [-self.mean[:, 0]], np.array([self.evidence(mode, at)])
@@ -189,6 +191,30 @@ def test_the_average_over_the_variance_takes_every_mode_at_every_variance() -> N
     # Variances below the tolerance aren't solved for the other modes, and the least components go while they hold it together.
     assert 1.0 - kept / whole <= len(places) * 0.5 / 64
     np.testing.assert_allclose(averaged.mean[:, 0], sum(weight * point.mean for weight, point in zip(averaged.weights[:, 0], averaged.points[0])), rtol=1e-12)
+
+
+def test_an_average_whose_solves_stand_still_ends_and_says_what_it_leaves_out(monkeypatch) -> None:
+    """Solves that take all the sweeps of a fit's empirical Bayes between them: the average is over those there were, and names each variance it didn't
+    try. With sweeps to spare it tries more of them and has nothing to say."""
+    nodes = np.arange(-12.0, 3.0, 0.5)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(3, dtype=np.int64), log_variance_offset=np.zeros(3), annotation_design=np.zeros((3, 0)), annotation_groups=(), nodes=nodes,
+        floor=nodes[0], top=nodes[-1],
+    )
+    hyperparameters = log_normal_hyperparameters(prior, -2.0, 0.5)
+    _Stub.given = prior
+    held = [_Component(np.eye(3)[:, 0], np.eye(3)[:, 0], (np.zeros(3), np.ones(3)), np.array([_Stub.evidence(0, 0.0)]), None, 0.0, 0.0, 1.0, 1.0)]
+    plain = _mixed([held], [np.ones(1)], [[None]], np.ones(1), np.zeros(1, dtype=np.int64), (), np.ones(1, dtype=bool))
+    tried = []
+    for sweeps in (1, full_data_fit.EB_PASSES // 2):
+        monkeypatch.setattr(_Stub, "asked", [])
+        monkeypatch.setattr(_Stub, "sweeps", sweeps)
+        averaged = _average_priors(_Stub(), None, 13, plain, [0], [_Peak("fitted", [hyperparameters], plain.points, [None])])
+        tried.append(len(_Stub.asked))
+        left_out = [note for note in averaged.refusals if "are not in the average over them" in note]
+        assert bool(left_out) == (sweeps > 1) and averaged.unresolved[0] == len(left_out)
+        assert averaged.counts[0] >= 1 and averaged.weights[:, 0].sum() == pytest.approx(1.0) and np.isfinite(averaged.mean).all()
+    assert tried[1] == 2 < tried[0]
 
 
 def test_scores_that_cancel_say_that_the_data_leave_them_open(monkeypatch) -> None:
