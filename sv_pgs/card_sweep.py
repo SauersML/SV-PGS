@@ -1,7 +1,7 @@
 """Mean-field sweeps of many diseases together over the genotypes on one card (``cuda/chain.cu``)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any, Sequence
 
 import numpy as np
@@ -32,6 +32,12 @@ class Laws:
     variance: Any
     shift: Any
     divergence: Any
+
+    def __post_init__(self) -> None:
+        # The kernels go by addresses: in another order they would read another prior and end at another solution without a word.
+        for field in fields(self):
+            if not getattr(self, field.name).flags.c_contiguous:
+                raise ValueError(f"the laws' {field.name} isn't in C order without gaps")
 
 
 class CardSweeps:

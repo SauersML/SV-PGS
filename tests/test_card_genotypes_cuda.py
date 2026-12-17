@@ -91,7 +91,9 @@ def test_a_column_alone_has_the_same_bits() -> None:
 def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too() -> None:
     codes, covariates, weights, _residuals, _steps = _problem()
     rng = np.random.default_rng(6)
-    for part, minus in ((codes[0], 1), (codes[1], -1)):  # five carriers of an allele, or everybody but five
+    for part, minus in ((codes[0], 1), (codes[1], -1)):  # one and five carriers of an allele, or everybody but them
+        part[6] = -127 * minus
+        part[6, rng.choice(PEOPLE, 1)] = 0
         part[7] = -127 * minus
         part[7, rng.choice(PEOPLE, 5, replace=False)] = 0
         part[8] = -127 * minus

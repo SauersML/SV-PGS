@@ -89,8 +89,8 @@ def _swept(problem, stretches, passes):
     sweeps.seat(DISEASES)
     shape = (RECORDS, DISEASES)
     laws = Laws(
-        cupy.asarray(squares), cupy.zeros(shape), cupy.zeros(RECORDS, dtype=np.int32), cupy.asarray(np.broadcast_to(density, (DISEASES, 1, NODES)).astype(np.float32)),
-        cupy.asarray(np.broadcast_to(np.exp(grid), (DISEASES, NODES)).astype(np.float32)), cupy.ones(DISEASES), cupy.ones(DISEASES), cupy.zeros(shape), cupy.zeros(shape), cupy.zeros(shape),
+        cupy.asarray(squares), cupy.zeros(shape), cupy.zeros(RECORDS, dtype=np.int32), cupy.asarray(np.tile(density, (DISEASES, 1, 1)).astype(np.float32)),
+        cupy.asarray(np.tile(np.exp(grid), (DISEASES, 1)).astype(np.float32)), cupy.ones(DISEASES), cupy.ones(DISEASES), cupy.zeros(shape), cupy.zeros(shape), cupy.zeros(shape),
         cupy.full(shape, np.nan, dtype=np.float32),
     )
     genotypes.begin(state)
@@ -128,7 +128,7 @@ def test_a_disease_whose_people_have_other_correlations_never_gets_worse_and_sti
     _codes, _means, _scales, design, covariates, weights, residuals = problem
     sweeps, laws, squares, density, grid, _start, _end, objectives = _swept(problem, 1, 1_000)
     assert sweeps.shortened[0] > 0
-    moves = np.diff(objectives, axis=0, prepend=0.0)
+    moves = np.diff(objectives, axis=0)  # from the second pass on: the first one makes the laws
     assert moves.max() <= 1e-3 and np.abs(moves[-1]).max() <= 1e-3
     # Every law is its own at the exact products: nothing is left to do for any record.
     found = laws.mean.get()
