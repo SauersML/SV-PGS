@@ -43,7 +43,7 @@ def test_effects_that_differ_are_found_and_equal_ones_are_not_invented():
     ratios, averaged = [], []
     for size in (0.0, 0.2):
         design, grams, outcome, effects = study(np.random.default_rng(6), size)
-        for method in ("unlinked_effects", "own_after_shared", "own_averaged", "own_normal", "own_effects"):
+        for method in ("unlinked_effects", "own_after_shared", "own_averaged", "own_effects"):
             means, learned = own_effects.fitted(method, design, grams, outcome, outcome.size - 1, "test")
             assert learned["converged"]
             if "shares" in learned:
@@ -52,7 +52,23 @@ def test_effects_that_differ_are_found_and_equal_ones_are_not_invented():
             np.testing.assert_allclose(means @ combined.T, effects @ combined.T, atol=0.15)
         ratios.append(learned["ratio"])
     assert ratios[0] < 0.2 < ratios[1]
-    assert max(averaged[:2]) < 0.2 < min(averaged[2:])
+    assert averaged[0] < 0.2 < averaged[1]
+
+
+def test_the_normal_regressions_invent_no_own_effects_and_come_closer_where_there_are_some():
+    """Closer than the shared fit, not close: where a record's effects cancel, its variance there is too small for its own ones."""
+    combined = np.array([[1.0, 1.0, 0.0], [1.0, 0.0, 1.0]])
+    for size in (0.0, 0.2):
+        design, grams, outcome, effects = study(np.random.default_rng(6), size)
+        solutions, learned = own_effects.fitted("own_normal", design, grams, outcome, outcome.size - 1, "test")
+        found, shared = np.tensordot(learned["shares"], solutions, 1), solutions[0]
+        assert learned["converged"]
+        if size:
+            assert learned["ratio"] > 0.2
+            assert np.square((found - effects) @ combined.T).sum() < np.square((shared - effects) @ combined.T).sum()
+        else:
+            assert learned["ratio"] < 0.2
+            np.testing.assert_allclose(found @ combined.T, effects @ combined.T, atol=0.15)
 
 
 def test_the_normal_regressions_begin_at_the_shared_fit_and_their_evidence_is_the_exact_one():

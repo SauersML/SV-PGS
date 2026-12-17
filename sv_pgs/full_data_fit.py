@@ -831,7 +831,6 @@ class _FullDataMeanField:
         # A binary model's column squares and regressions per sites key: (its sites, weakly, those, their cache lease or None
         # outside a ledger's scope); ``_group_columns``. Their leases go with the oracle. Those of ``metric_of`` are charged there.
         self._square_cache: dict[bytes, tuple] = {}
-        self._spanned: dict[int, F32Array] = {}  # ``_spanned_parts``
         if gaussian.metric_key is not None:
             # ``gaussian`` is in another oracle's binary metric: a quantitative model's squares are the mask's, which a
             # reweight never moves, and every binary model's come from its own sites below.
@@ -1358,22 +1357,13 @@ class _FullDataMeanField:
         codes = self.card_codes(source)
         return held_tables(source, self.pieces, self.ties.group).__getitem__ if codes is None else source.together(card_tables, codes)
 
-    def _spanned_parts(self, model: int) -> F32Array:
-        """Each member's part in the covariates of ``model``, a measured trait (``linked_effects``), by one read of the genotypes where nothing holds its regressions.
-        They come when the prior's search is over and take less than the states that it kept (``_KEPT_STATES``)."""
-        if model not in self._spanned:
-            regressions = self.regressions[model][0]
-            if regressions is None:
-                gaussian, xp = self.gaussian, self.gaussian.array_module
-                single = DualModels.projectors(xp.asarray(self.training[:, model : model + 1]), gaussian.source.variant_count, gaussian.covariates, xp)
-                own = np.empty((gaussian.source.variant_count, 1, int(gaussian.covariates.shape[1])))
-                column_squares(gaussian.source, single, gaussian.count, own)
-                regressions = own[:, 0]
-            of_members = regressions[self.ties.group]
-            if self.card_codes(self.gaussian.source) is not None:
-                of_members = self.sign[:, None] * of_members  # as in a card's tables
-            self._spanned[model] = spanned_parts(self._correlations, self.pieces, of_members, self.member_squares[:, model])
-        return self._spanned[model]
+    @cached_property
+    def _spanned(self) -> F32Array:
+        """Each member's part in the covariates (``linked_effects``), with its sign where the correlations have it. They come when the prior's search is over and take less
+        than the states that it kept (``_KEPT_STATES``)."""
+        source = self.gaussian.source
+        parts = spanned_parts(source, self.gaussian.adjusted.directions)[self.ties.group]
+        return parts if self.card_codes(source) is None else self.sign[:, None].astype(np.float32) * parts
 
     def weigh(self, component: "_Component", model: int, coefficients: F64Array, log_factor: float) -> "_Component":
         """``component``, a solution of ``model`` under the prior of these ``coefficients`` with all variances times exp(``log_factor``), with what its ELBO leaves out for its
@@ -1382,7 +1372,7 @@ class _FullDataMeanField:
         def term() -> float:
             prior = replace(self.prior, log_variance_offset=self.prior.log_variance_offset + log_factor)
             variance, = self._law_moments(coefficients, component.omega, component.shift, ("variance",), prior)
-            shares, table_of, spanned = np.minimum(variance * component.omega, DETERMINED), self._correlations, self._spanned_parts(model)
+            shares, table_of, spanned = np.minimum(variance * component.omega, DETERMINED), self._correlations, self._spanned
             with self.gaussian.source.apart():
                 return float(linked_effects(table_of, self.pieces, shares, spanned, int(self.residual_dimension[model]), None, 0.5 / self.draw_count).term)
 

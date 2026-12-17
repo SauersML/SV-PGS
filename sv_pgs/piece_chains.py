@@ -36,7 +36,7 @@ _LANES = 8
 
 _TERMS = ("level", "loss", "share", "root")
 """What a member's laws take of each node, in single precision: the ``share`` of 1 / omega that is its variance once it is seen (``piece_sweeps._nodes``), the ``loss``
-1 - share, and its weight at a shift of 0 as the ``root`` times the exponential of the ``level``, which counts from the member's largest."""
+1 - share, less the member's least, and its weight at a shift of 0 as the ``root`` times the exponential of the ``level``, which counts from the member's largest."""
 
 _KINDS = len(_TERMS)
 
@@ -77,7 +77,8 @@ def _exponentials(values, powers):
 @compiled(nogil=True, error_model="numpy", fastmath={"reassoc", "contract"})
 def _weigh(half, level, loss, share, root, weights, powers):
     """The nodes' ``weights`` at a shift whose h^2 / (2 omega) is ``half``, their sum, and the mean and the variance of their shares. With the losses in the exponent, which are small where
-    the shift is large, nothing large cancels."""
+    the shift is large, nothing large cancels. They count from the least: a record that a trait's people don't have is all losses of 1, and what rounding leaves of its h^2 / omega has
+    no bound."""
     for node in range(level.shape[0]):
         weights[node] = level[node] - half * loss[node]
     peak = _largest(weights)
@@ -172,8 +173,8 @@ def laid(laws: Sequence[Law], numbers: int = 0) -> tuple[np.ndarray, ...]:
 
 
 @compiled(nogil=True, error_model="numpy")
-def _lay_out(squares, log_scale, classes, log_density, grid, acts, acting, resting, count, noise, terms):
-    """``terms`` [members, ``_TERMS``, nodes] at a noise. Those behind the ``count`` nodes of the law have no weight."""
+def _lay_out(squares, log_scale, classes, log_density, grid, acts, acting, resting, count, noise, terms, least):
+    """``terms`` [members, ``_TERMS``, nodes] at a noise, and the ``least`` loss of each member. Those behind the ``count`` nodes of the law have no weight."""
     scratch = np.empty((5, count))
     level, share, root, small = scratch[0], scratch[1], scratch[2], scratch[3]
     for j in range(squares.shape[0]):
@@ -181,10 +182,11 @@ def _lay_out(squares, log_scale, classes, log_density, grid, acts, acting, resti
         _nodes(max(squares[j] / noise, _LEAST), log_scale[j], log_density[of, :count], grid[of, :count], scratch)
         for node in range(count):
             level[node] += acting[j] if acts[node] else resting[j]
-        top = _largest(level)
+            small[node] = 1.0 - share[node] if share[node] < 0.5 else small[node] * share[node]
+        top, least[j] = _largest(level), np.min(small)
         for node in range(count):
             own[0, node] = level[node] - top
-            own[1, node] = 1.0 - share[node] if share[node] < 0.5 else small[node] * share[node]
+            own[1, node] = small[node] - least[j]
             own[2, node], own[3, node] = share[node], root[node]
         own[0, count:], own[1, count:], own[2, count:], own[3, count:] = -np.inf, 1.0, 0.0, 0.0
 
@@ -254,13 +256,13 @@ def _count_in(weights, often, pull, seen):
 
 
 @compiled(nogil=True, fastmath={"reassoc", "contract"})
-def _slope(rates, stretches, loss, share, seen):
+def _slope(rates, stretches, least, loss, share, seen):
     """The sum over a law's nodes of what a visit has ``seen`` of them, each node's weight and its weight times h^2 / omega, times the slope of the node's own evidence. The
     evidence of variance v is -log(1 + v omega) / 2 + h^2 / omega share / 2, whose slope in log v is share (loss h^2 / omega - 1) / 2."""
     found = 0.0
     for node in range(rates.shape[0]):
         often = np.float64(seen[0, node])
-        found += rates[node] * often + 0.5 * stretches[node] * np.float64(share[node]) * (np.float64(loss[node]) * np.float64(seen[1, node]) - often)
+        found += rates[node] * often + 0.5 * stretches[node] * np.float64(share[node]) * ((least + np.float64(loss[node])) * np.float64(seen[1, node]) - often)
     return found
 
 
@@ -278,11 +280,11 @@ def _draw(products, record, signs, table, loads, left, linked, bounds, partners,
         count = laws.counts[t]
         mine, node, sums, nodes = effect[k], np.zeros(members, dtype=np.int32), found[k], -(-count // _LANES) * _LANES
         terms, weights, powers = np.empty((members, _KINDS, nodes), dtype=np.float32), np.empty(nodes, dtype=np.float32), np.empty(nodes, dtype=np.float32)
-        load, root = loads[covered[t]], signs * np.sqrt(squares[k] / left[covered[t]])
+        load, root, least = loads[covered[t]], signs * np.sqrt(squares[k] / left[covered[t]]), np.empty(members)
         moved, way, seen = np.zeros(members, dtype=np.float32), np.zeros(load.shape[1], dtype=np.float32), np.zeros((members if numbers else 0, 2, nodes), dtype=np.float32)
         classes, log_density, grid, acts, log_scale = laws.classes[t], laws.log_density[t], laws.grid[t], laws.acts[t], laws.log_scale[t] + sizes[k]
         acting, resting = np.log(laws.acting[t]), np.log1p(-laws.acting[t])
-        _lay_out(squares[k], log_scale, classes, log_density, grid, acts, acting, resting, count, s, terms)
+        _lay_out(squares[k], log_scale, classes, log_density, grid, acts, acting, resting, count, s, terms, least)
         sums[:] = 0.0
         for turn in range(before + passes):
             for j in range(members):
@@ -309,7 +311,7 @@ def _draw(products, record, signs, table, loads, left, linked, bounds, partners,
             )
         for number in range(numbers):
             for j in range(members):
-                sums[summed + number, j] = _slope(laws.rates[t, number, :count], laws.stretches[t, number, :count], terms[j, 1], terms[j, 2], seen[j])
+                sums[summed + number, j] = _slope(laws.rates[t, number, :count], laws.stretches[t, number, :count], least[j], terms[j, 1], terms[j, 2], seen[j])
         for j in range(members):
             steps[k, j] = np.float64(mine[j]) - steps[k, j]
 
