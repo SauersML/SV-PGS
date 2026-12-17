@@ -57,11 +57,11 @@ def test_the_true_law_has_the_variance_of_the_effects_that_are_drawn():
         chosen, effect = simulate.causal_effects(kind, in_exon, frequency, trait.causal, rng)
         squares[chosen] += np.square(np.where(kind[chosen] >= STRUCTURAL, 2.0, 1.0) * effect * 0.1 * deviations[chosen]) / 6_000
     whole = Whole(None, np.arange(4_000), deviations)
-    for without in ("", "exons", "classes", "flat"):
+    for without in ("", "exons", "classes", "frequency", "flat"):
         prior, law = true_law(whole, kind, in_exon, frequency, trait, 0.1, without)
         variance = prior_second_moment(prior.prior, law)
-        assert np.isclose(variance.sum(), squares.sum(), rtol=0.03 if without != "flat" else 0.1)
-        groups = {"": kind * 2 + in_exon, "exons": kind}.get(without, np.zeros(4_000, dtype=np.int64))
+        assert np.isclose(variance.sum(), squares.sum(), rtol=0.03)
+        groups = {"": kind * 2 + in_exon, "frequency": kind * 2 + in_exon, "exons": kind}.get(without, np.zeros(4_000, dtype=np.int64))
         found, expected = np.bincount(groups, variance), np.bincount(groups, squares)
         assert np.allclose(found, expected, rtol=0.1)
 

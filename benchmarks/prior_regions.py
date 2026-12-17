@@ -10,8 +10,8 @@ An ARM is SHARE:DRAW, the prior learned on one in SHARE of the REGIONS: every SH
 SHARE:DRAW:svs draws regions with a chance in proportion to their structural variants. ``1:0:again`` solves with the prior of ``1:0`` and other random orders:
 how far two scores are apart by chance. ``normal:PLACE:WIDTH`` learns nothing and gives all records
 that one log-normal, the only form the package's search leaves while every weight is switched off. ``law`` learns nothing either and solves with the law that the trait's effects were drawn from; ``law:exons`` is that law
-with every exon's higher chance of an effect averaged into its class, ``law:classes`` with all classes averaged too, and ``law:flat`` with one variance per allele
-at every frequency as well. What a part of the law is worth in r2 is the step between two of them.
+with every exon's higher chance of an effect averaged into its class, ``law:classes`` with all classes averaged too, ``law:frequency`` is the law with one variance per
+allele at every frequency, and ``law:flat`` has none of the three parts. All explain the same variance in all. ``law:PART:again`` has other random orders. What a part of the law is worth in r2 is the step between two of them.
 
 FORM is how the prior is learned: ``package`` as the package does, ``open`` with the annotated search begun at the weight OPEN for the classes' own
 place and width and for each annotation's linear part, where the package begins with all of them switched off. A package that learns plain numbers for its
@@ -260,12 +260,15 @@ def true_law(whole: Whole, kind: np.ndarray, in_exon: np.ndarray, frequency: np.
     chance = np.minimum(1.0, trait.causal * weight / weight.sum())[whole.rows]
     kind, power = kind[whole.rows], (2.0 * frequency * (1.0 - frequency))[whole.rows] ** simulate.FREQUENCY_POWER
     size = np.square(np.where(kind >= STRUCTURAL, trait.structural, 1.0) * simulate.EFFECT_SCALE[kind])
+    explained = np.sum(chance * size * power * np.square(whole.deviations))
     if without in ("classes", "flat"):
         chance, size = np.full(kind.size, chance.mean()), np.full(kind.size, chance @ size / chance.sum())
-        if without == "flat":
-            power = np.full(kind.size, power.mean())
     elif without == "exons":
         chance = (np.bincount(kind, chance) / np.maximum(np.bincount(kind), 1))[kind]
+    if without in ("frequency", "flat"):
+        power = np.ones(kind.size)
+    # Without a part of the law, the records still explain as much in all: only where it lies is unknown.
+    size = size * (explained / np.sum(chance * size * power * np.square(whole.deviations)))
     log_variance = np.log(size * power * scale**2) + 2.0 * np.log(whole.deviations)
     chances, classes = np.unique(np.round(chance, 12), return_inverse=True)
     nodes = np.linspace(NO_EFFECT, 0.0, 5) + log_variance.max()
@@ -453,6 +456,7 @@ def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people
                 if share == "law":
                     scale = problem.effect_scale()
                     prior, hyperparameters = true_law(whole, problem.kind, problem.records["in_exon"], problem.records["frequency"], problem.trait, scale, draw)
+                    seed = SEED + 1 if "again" in how else SEED
                     row |= {"scale": scale}
                 elif share == "normal":
                     hyperparameters = log_normal_hyperparameters(whole.prior, float(draw), float(how[0]))
