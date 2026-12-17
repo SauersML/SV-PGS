@@ -135,3 +135,27 @@ slope	b94947e44d	before the repair of V	elastic	useless_annotations	6	3	-0.01396
 slope	b94947e44d	before the repair of V	elastic	sv_copies	7	0	-0.094442	0.019154
 slope	b94947e44d	before the repair of V	elastic	all hard	93	51	-0.0027197	0.0045772
 slope	b94947e44d	before the repair of V	elastic	unlike real traits	93	51	-0.0027197	0.0045772
+repaired	b43345b930	with the repair of V	ridge	real_disease	12	2	-0.05949	0.017198
+repaired	b43345b930	with the repair of V	ridge	real_measured	12	1	-0.064421	0.013921
+repaired	b43345b930	with the repair of V	ridge	real_most_polygenic	12	4	-0.019793	0.009512
+repaired	b43345b930	with the repair of V	ridge	real_few_cases	12	4	-0.048048	0.020142
+repaired	b43345b930	with the repair of V	ridge	real_strong_ld	12	2	-0.023825	0.010368
+repaired	b43345b930	with the repair of V	ridge	like real traits	60	13	-0.043116	0.0093312
+repaired	b43345b930	with the repair of V	ridge_per_sd	real_disease	12	0	-0.077629	0.017541
+repaired	b43345b930	with the repair of V	ridge_per_sd	real_measured	12	0	-0.09711	0.015935
+repaired	b43345b930	with the repair of V	ridge_per_sd	real_most_polygenic	12	1	-0.06606	0.011647
+repaired	b43345b930	with the repair of V	ridge_per_sd	real_few_cases	12	4	-0.052061	0.02214
+repaired	b43345b930	with the repair of V	ridge_per_sd	real_strong_ld	12	1	-0.042508	0.0096971
+repaired	b43345b930	with the repair of V	ridge_per_sd	like real traits	60	6	-0.067074	0.010599
+repaired	b43345b930	with the repair of V	ldpred2	real_disease	12	2	-0.030704	0.0087594
+repaired	b43345b930	with the repair of V	ldpred2	real_measured	12	4	-0.0094016	0.00636
+repaired	b43345b930	with the repair of V	ldpred2	real_most_polygenic	12	9	0.014475	0.0071225
+repaired	b43345b930	with the repair of V	ldpred2	real_few_cases	12	6	-0.029366	0.017435
+repaired	b43345b930	with the repair of V	ldpred2	real_strong_ld	12	2	-0.021102	0.0078294
+repaired	b43345b930	with the repair of V	ldpred2	like real traits	60	23	-0.01522	0.0053093
+repaired	b43345b930	with the repair of V	elastic	real_disease	12	2	-0.029298	0.015857
+repaired	b43345b930	with the repair of V	elastic	real_measured	12	5	-0.011557	0.010962
+repaired	b43345b930	with the repair of V	elastic	real_most_polygenic	12	4	-0.013642	0.008735
+repaired	b43345b930	with the repair of V	elastic	real_few_cases	12	5	-0.018259	0.011472
+repaired	b43345b930	with the repair of V	elastic	real_strong_ld	12	3	-0.017667	0.0071158
+repaired	b43345b930	with the repair of V	elastic	like real traits	60	19	-0.018085	0.005469

@@ -1,35 +1,38 @@
 # How far is SV-PGS behind the best other method where it is weakest?
 
-**Answer.** None of the twelve hard settings here is like a real trait studied in 100,000 people; in five settings that are, SV-PGS is ahead of the four other methods on average, and in the hard ones it is behind two of them. Both hold for main before the repair of V.
-With the numbers of real traits it leads LDpred2 by .013 of r2 (standard error .007), the elastic net by .016 (.008), ridge regression by .042 (.011) and ridge regression per standard deviation by .067 (.012).
-The first two leads are only about two standard errors, and part of them may come from the distance to a gene, which only SV-PGS uses. For the most polygenic traits LDpred2 leads, by .021 (.007).
+**Answer.** None of the twelve hard settings here is like a real trait studied in 100,000 people. In five settings that are, SV-PGS is ahead of each of the four other methods on average; in the hard ones it was behind two of them before the repair of V, and hasn't been fitted there since.
+With the numbers of real traits it leads LDpred2 by .015 of r2 (standard error .005), the elastic net by .018 (.005), ridge regression by .043 (.009) and ridge regression per standard deviation by .067 (.011). For the most polygenic traits LDpred2 leads, by .014 (.007).
+All of the lead comes from half of the fits. In the other half the package never tried any of the 17 weights of its prior's finer parts, and there it is level with LDpred2 and the elastic net or slightly behind.
 
-In the hard settings, which were chosen because the package looked weak in them, it is behind the elastic net by .033 (.006) and LDpred2 by .021 (.006), level with ridge regression (.007 ahead, .006), and ahead of ridge regression per standard deviation by .040 (.007).
+Before the repair of V, in the hard settings, which were chosen because the package looked weak in them, it was behind the elastic net by .033 (.006) and LDpred2 by .021 (.006), level with ridge regression (.007 ahead, .006), and ahead of ridge regression per standard deviation by .040 (.007).
 The .021 looks better than most settings do: in one of them, where effects jump in size at a frequency of 2 %, SV-PGS is far ahead of LDpred2, and over the other eleven it is behind by .035. With a learned slope of effect
 size over allele frequency none of the four is ahead on average. Behind the best of the four, picked for each setting after seeing the scores, main is by .050 (.006) and the version with the slope by .017 (.003).
 
-*V is the evidence by which the package chooses its prior. In these versions it can be far too high, so both versions below may do
-otherwise with the repair, which came later that day. Main is being fitted again with it, and these rows stay.*
+*V is the evidence by which the package chooses its prior. In `3103129bd3` and `b94947e44d` it can be far too high; `b43345b930`, from later that day, has the repair.
+The hard settings will be fitted again with it, and the old rows stay.*
 
 ## In settings like real traits
 
 Five settings with as many acting records for each independent piece, and as much signal for each, as published for real traits with 100,000 people (the disease with few cases: 500,000).
 They were chosen by these two numbers alone, before any fit, and stay as they are. Four traits a study, twelve studies a setting. The loss is the other method's r2 less the
-package's, with its standard error; below 0 the package leads. A region has 8,000 people and 5,000 records.
+package's, with its standard error; below 0 the package leads. The package is `b43345b930`, main with the repair of V; `Change` is what its r2 gained over `3103129bd3`, main before it, on the same traits. A region has 8,000 people and 5,000 records.
 
-| Setting | Like | Acting records per piece | Signal per acting record | r2 of main | Loss to the elastic net | to LDpred2 | to ridge, per allele | to ridge, per SD | Studies | Traits without an end |
-|---|---|---|---|---|---|---|---|---|---|---|
-| `real_disease` | Disease, 10 % cases | .05 | 1.2 | .116 | -.023 (.022) | -.025 (.015) | -.053 (.021) | -.072 (.022) | 12 | 0 of 48 |
-| `real_measured` | Measured trait | .12 | 1.5 | .211 | -.010 (.013) | -.009 (.009) | -.064 (.016) | -.099 (.018) | 12 | 1 of 48 |
-| `real_most_polygenic` | The most polygenic | .5 | .98 | .285 | -.006 (.009) | .021 (.007) | -.014 (.009) | -.062 (.012) | 12 | 3 of 48 |
-| `real_few_cases` | Disease with few cases | .013 | 2.6 | .077 | -.024 (.014) | -.031 (.017) | -.054 (.022) | -.058 (.024) | 12 | 4 of 48 |
-| `real_strong_ld` | Measured trait, in dense LD | .12 | 1.5 | .135 | -.015 (.008) | -.021 (.011) | -.025 (.012) | -.046 (.014) | 12 | 0 of 48 |
-| all like real traits | | | | .165 | -.016 (.008) | -.013 (.007) | -.042 (.011) | -.067 (.012) | 60 | 8 of 240 |
+| Setting | Like | Acting records per piece | Signal per acting record | r2 of main | Change | Loss to the elastic net | to LDpred2 | to ridge, per allele | to ridge, per SD | Studies | Traits without an end |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `real_disease` | Disease, 10 % cases | .05 | 1.2 | .122 | .006 (.011) | -.029 (.016) | -.031 (.009) | -.059 (.017) | -.078 (.018) | 12 | 0 of 48 |
+| `real_measured` | Measured trait | .12 | 1.5 | .210 | .003 (.003) | -.012 (.011) | -.009 (.006) | -.064 (.014) | -.097 (.016) | 12 | 1 of 48 |
+| `real_most_polygenic` | The most polygenic | .5 | .98 | .288 | .007 (.002) | -.014 (.009) | .014 (.007) | -.020 (.010) | -.066 (.012) | 12 | 4 of 48 |
+| `real_few_cases` | Disease with few cases | .013 | 2.6 | .071 | -.001 (.003) | -.018 (.011) | -.029 (.017) | -.048 (.020) | -.052 (.022) | 12 | 0 of 48 |
+| `real_strong_ld` | Measured trait, in dense LD | .12 | 1.5 | .132 | .006 (.004) | -.018 (.007) | -.021 (.008) | -.024 (.010) | -.043 (.010) | 12 | 1 of 48 |
+| all like real traits | | | | .165 | .004 (.002) | -.018 (.005) | -.015 (.005) | -.043 (.009) | -.067 (.011) | 60 | 6 of 240 |
 
-- **Who leads:** the package in every setting against both ridge regressions, and against the elastic net. LDpred2 leads for the most polygenic traits, in 11 of 12 studies; in the other four the package does, on average by about one to two standard errors.
-- **Not fair in one point:** the simulated effects are larger near the start of a gene (1.6 times the variance for each standard deviation of the distance's logarithm), and the package is told where genes start. The other four methods can't use that. How much of the lead comes from it isn't measured yet.
-- **Nothing found where another method finds something:** in 9 of the 232 traits that ended main has an r2 below .02 and the best other method one above .05, six of them in `real_disease`. The largest loss of all is one of these, .35.
-- **Scores of the wrong size:** for the disease with few cases main's scores are spread too far (median slope of the truth on the score .18, LDpred2 .65), and only 16 % of those fits are certified. In the other settings they are too narrow (1.1 to 1.8).
+- **Who leads:** the package in every setting against both ridge regressions and the elastic net. LDpred2 leads for the most polygenic traits, in 9 of 12 studies; in the other four the package does.
+- **Where the lead comes from:** a fit begins with one density of effects for all records, and with the weights for annotations, for allele frequency and for the classes of variants switched off. In 119 of the 234 fits that ended none of the 17 was ever tried.
+  There the package is behind LDpred2 by .005 (.003) and level with the elastic net (.001 behind, .004); in the other 115 it leads both by about .035 (.010). Traits with more signal try more, so this doesn't show yet that trying them all would bring the other half forward.
+- **Not fair in one point:** the simulated effects are larger near the start of a gene (1.6 times the variance for each standard deviation of the distance's logarithm), and the package is told where genes start. The other four methods can't use that. How much of the lead is due to it isn't measured yet.
+- **The repair of V** raised r2 by .004 (.002) on average. Fits with an r2 below .02 where another method had one above .05 fell from 9 to 3.
+- **Certificates:** none of the 234 is certified. Since a change that morning a fit that never tried one of its weights doesn't count as converged; by the older rule 158 of 232 were certified before the repair.
+- **Scores of the wrong size:** for the disease with few cases the scores are spread too far (median slope of the truth on the score .17, LDpred2 .65), for the other disease less so (.69). For measured traits they are too narrow (1.4 to 1.8).
 - One region can't show what a whole genome gives. [`contest_realistic`](../contest_realistic) does this with larger studies.
 
 The disease with few cases
