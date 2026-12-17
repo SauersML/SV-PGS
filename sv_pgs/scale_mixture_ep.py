@@ -48,9 +48,10 @@ with no point mass at zero.
   conditional mean of its genotype (``imputation_reliability``), with
   coefficient exactly 1 by derivation: the prior is on the raw effect per
   unit of the true genotype, and a standardized column carries sd(D_j) of it.
-  To it a fit adds a slope times log Var(G_j), one number learned before
-  anything else of the prior (``fit_slope``): 0 is one variance per allele, -1
-  one per standardized genotype.
+  To it a fit adds two numbers, each learned before anything else of the
+  prior (``fit_shift``): the slope over log Var(G_j), where 0 is one variance
+  per allele and -1 one per standardized genotype, and the structural
+  variants' own log variance.
 - d_j is the annotation row centred within its class; theta splits into
   groups, each with a penalty matrix and a learned weight.
 
@@ -5121,44 +5122,49 @@ def _places(
     )
 
 
-FREQUENCY_SLOPE = (-0.38, 0.5)
-"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype). The
-mean is the average over 25 traits of Schoech et al. 2019 (Nat Commun 10:790). Their spread between traits, .08, would rule out what the
-people themselves can show: the width leaves both conventions, 0 (one variance per allele) and -1 (one per standardized genotype), within 1.3
-standard deviations, so it decides only where the data say little."""
+FREQUENCY_SLOPE = (-0.5, 0.15)
+"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype). Published
+means are -0.38 over 25 traits (Schoech et al. 2019, Nat Commun 10:790) and -0.58 over 44 (Zeng et al. 2021, Nat Commun 12:1164), with .08
+between traits, and none of these traits lies near 0: the width holds the methods' difference and the traits'."""
+STRUCTURAL_SPREAD = 1.5
+"""The standard deviation of the Gaussian prior, centred on 0, of the log ratio of a structural variant's prior effect variance to another
+record's. Published ratios lie at 9 in the median of 105 traits and from 6.6 to 61.5 in the 31 where they are significant (Nguyen et al.
+2026, a preprint), so 1.5 and up to 2.7 standard deviations from 0; centred on them, traits in which structural variants are nothing special lose accuracy."""
 
 
-def fit_slope(prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float) -> list[float]:
-    """Each model's slope of the log prior variance along the one annotation of the one-class ``prior``, over ``FREQUENCY_SLOPE``'s mean, which the
-    prior's offsets carry: the maximum of the evidence of one variance for every effect and the slope's own prior.
+def fit_shift(
+    prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float, spread: float
+) -> list[float]:
+    """Each model's coefficient of the log prior variance on the one annotation of the one-class ``prior``: the maximum of the evidence of one
+    variance for every effect and the coefficient's own prior, N(0, ``spread``^2).
 
-    The place is found first, at the mean (``fit_place``). The slope is then searched along the line on which the effects' summed variance
+    The place is found first, at 0 (``fit_place``). The coefficient is then searched along the line on which the effects' summed variance
     e^place sum_j u_j stays: the data say how large that sum is apart from how it is shared out, so the place is not searched again
-    for each slope. With d_j the annotation, d place / d slope = -sum_j u_j d_j / sum_j u_j there. As with the place, it is the maximum
-    next to the start, and another one is not looked for."""
+    for each coefficient. With d_j the annotation, d place / d coefficient = -sum_j u_j d_j / sum_j u_j there. As with the place, it is the
+    maximum next to the start, and another one is not looked for."""
     places = [found.place for found in _places(prior, mean_variances, fixed_points, working_bytes, tolerance)]
-    lattice, move, annotation, spread = prior.log_variance_grid, _place_moves(prior), prior.scale_design[:, 0], FREQUENCY_SLOPE[1]
+    lattice, move, annotation = prior.log_variance_grid, _place_moves(prior), prior.scale_design[:, 0]
     total = float(_log_sum_exp(prior.log_variance_offset, axis=0))
 
-    def shared_out(model: int, slope: float) -> tuple[float, float]:
-        """The place at ``slope`` on the line, and its derivative: none where the line leaves the lattice, whose end the place then keeps."""
-        log_variances = prior.log_variance_offset + slope * annotation
+    def shared_out(model: int, shift: float) -> tuple[float, float]:
+        """The place at ``shift`` on the line, and its derivative: none where the line leaves the lattice, whose end the place then keeps."""
+        log_variances = prior.log_variance_offset + shift * annotation
         summed = float(_log_sum_exp(log_variances, axis=0))
         place = places[model] + (total - summed)
         held = float(np.clip(place, lattice[0], lattice[-1]))
         return held, -float(np.exp(log_variances - summed) @ annotation) if held == place else 0.0
 
-    def trial(model: int, slope: float) -> MixtureHyperparameters:
-        started = log_normal_hyperparameters(prior, shared_out(model, slope)[0], float(lattice[1] - lattice[0]))
-        started.coefficients[-1] = slope
+    def trial(model: int, shift: float) -> MixtureHyperparameters:
+        started = log_normal_hyperparameters(prior, shared_out(model, shift)[0], float(lattice[1] - lattice[0]))
+        started.coefficients[-1] = shift
         return started
 
-    def gain(model: int, slope: float, gradient: F64Array) -> tuple[float, float]:
-        along = float(gradient[-1]) + shared_out(model, slope)[1] * float(gradient @ move)
-        return -0.5 * (slope / spread) ** 2, along - slope / spread**2
+    def gain(model: int, shift: float, gradient: F64Array) -> tuple[float, float]:
+        along = float(gradient[-1]) + shared_out(model, shift)[1] * float(gradient @ move)
+        return -0.5 * (shift / spread) ** 2, along - shift / spread**2
 
     searches = [_uphill(0.0, -np.inf, np.inf, spread, tolerance) for _place in places]
-    return [found.place for found in _highest(prior, searches, trial, gain, fixed_points, working_bytes, "slope")]
+    return [found.place for found in _highest(prior, searches, trial, gain, fixed_points, working_bytes, "shift")]
 
 
 @_step_scoped
@@ -5919,23 +5925,23 @@ def fit_hyperparameters(
                                 )
                                 pending[model] = None
                                 continue
-                        # The remaining gain to any certifiable point along the step: the most any fraction up to this
-                        # one reaches (``segment_reach``: the quadratic through the state's slope and this fraction's
-                        # gain peaks before it where the gain fell, and a measured fall never certifies by itself), its
-                        # resolution, the polish's tail, and the step's own stationarity gain and evidence error (the
-                        # whole-trial certificate's terms).
+                        # The remaining gain along the step: the most any fraction up to this one reaches
+                        # (``segment_reach``: the quadratic through the state's slope and this fraction's gain peaks before it
+                        # where the gain fell, and a measured fall never certifies by itself) or what the plan promises beyond,
+                        # which nothing has measured, with the fraction's resolution, the polish's tail, and the step's own
+                        # stationarity gain and evidence error (the whole-trial certificate's terms).
                         fraction_remaining = (
-                            max(segment_reach(model, entry.step.hyperparameters.coefficients - hyperparameters[model].coefficients, entry.fraction, gain), 0.0)
+                            max(segment_reach(model, entry.step.hyperparameters.coefficients - hyperparameters[model].coefficients, entry.fraction, gain), entry.predicted, 0.0)
                             + unjudged[model] + resolution + state.tail + entry.step.evidence_error + entry.step.stationarity_gain
                         )
                         # (Not from a blended halving: its trial is off the segment at rho-hat that this bound reads.)
                         if state.polished and whole_uncertifiable[model] and not entry.blended and fraction_remaining <= tolerance:
                             # The whole step's end has no certified value (on gene 1 [real] it lies along the width
-                            # -> 0 ray where the curvature has saturated), so the model's prediction beyond this
-                            # fraction is void and its remainder cannot be measured; the fraction's own certified
-                            # gain bound is the remaining gain to any certifiable point along the step, and the fit
-                            # certifies where it is within the tolerance and the fraction's trial moves q's mean within
-                            # the certificate's budget.
+                            # -> 0 ray where the curvature has saturated), so the plan's remainder cannot be measured. The
+                            # fit certifies where the plan promises nothing there either, this fraction reaches nothing, and
+                            # its trial moves q's mean within the certificate's budget. A promise beyond stays open: from a
+                            # place without effects, where V is flat, a plan promised 88 nats, half its step gained nothing,
+                            # and a fit certified there missed a record that explains a fifth of the trait.
                             current = points[model]
                             moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
                             allowed = np.full(moves.shape[0], 2.0 * tolerance)

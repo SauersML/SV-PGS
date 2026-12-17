@@ -3271,6 +3271,30 @@ def test_a_first_step_into_a_worse_basin_is_refused(monkeypatch, fall, own, weig
     assert fit.certified and stands(fit.hyperparameters, placed) == (fall == 0.0) and (fit.halvings > 0) == (fall > 0.0)
 
 
+def test_a_plan_whose_end_has_no_value_leaves_its_promise_open(monkeypatch):
+    """V is flat around the place where x stands, and the plan promises 5 nats further on. The whole step's end has no certified value, and
+    half the step gains nothing yet. What lies beyond is not known, so the fit is not certified, and says what it was promised."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
+    size, target, tried = start.coefficients.size, start.coefficients - 1.0, []
+
+    def outer_state(_prior, hyperparameters, *arguments):
+        tried.append(float(np.mean(start.coefficients - hyperparameters.coefficients)))
+        return None if np.array_equal(hyperparameters.coefficients, target) else _stub_state(size, offset=0.0)
+
+    _stub_engine(
+        monkeypatch, outer_state=outer_state, gradient=lambda *arguments: np.zeros(size),
+        hyper_step=lambda _prior, hyperparameters, *arguments, **options: _stub_step(replace(hyperparameters, coefficients=target), 5.0),
+        newton=lambda view, weights, coefficients, *arguments: _stub_newton(view, weights, coefficients, np.zeros(size), 0.0),
+    )
+    monkeypatch.setattr(engine, "_path_gain", lambda *arguments: (0.0, 0.0))
+    fixed_point = _stub_point(prior, cavity, precision_norm=lambda direction: 0.0, evidence_offset=0.0)
+    (fit,) = fit_hyperparameters(prior, [start], lambda hyperparameters: [fixed_point], _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert 1.0 in tried and 0.5 in tried
+    assert not fit.certified and fit.remaining_gain >= 5.0
+    np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
+
+
 def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
     """An inner step is judged on the gradient along it, so the evidence can stand lower after it: here 3 nats lower, each
     value certified to 0.001. The fit certifies there, and says that it ended 2.998 below a place it had."""
