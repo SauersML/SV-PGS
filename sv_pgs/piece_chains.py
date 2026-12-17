@@ -12,8 +12,9 @@ leaves an effect at the record that found it first. Which pair is proposed depen
 is taken by the ratio of the posterior's densities."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import fields
+from functools import cached_property
 from typing import Any, NamedTuple
 
 import numba
@@ -457,8 +458,8 @@ class PieceChains(PieceSweeps):
         }
         self.effect = np.stack([own[_MEAN, place].astype(np.float32) for own in state.held])
         self.sizes = np.zeros(self.model_count)
-        self.sums = np.zeros((int(self._sets.max()) + 1, len(SUMS) + numbers, self.effect.shape[1]))
-        self.visits = np.zeros((self.sums.shape[0], len(self._pieces.bounds) - 1), dtype=np.int64)
+        self.visits = np.zeros((int(self._sets.max()) + 1, len(self._pieces.bounds) - 1), dtype=np.int64)
+        self._gather: Callable[[int, np.ndarray, np.ndarray], None] | None = None
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
         self._links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         self._weights, self._image = self._weights.astype(np.float32), self._image.astype(np.float32)
@@ -474,9 +475,15 @@ class PieceChains(PieceSweeps):
             broker.reserve(HOST, shape[0] * explained_bytes(shape[1], lanes), "what covariates explain of each record, and its partners beside them").release_with(self)
         self._load, self._left = np.zeros((*shape, lanes), dtype=np.float32), np.empty(shape)
 
+    @cached_property
+    def sums(self) -> np.ndarray:
+        """[sets, ``SUMS`` and then the law's numbers, members]. Made when a read first adds to them: beside few chains they are most of what a trait holds."""
+        return np.zeros((self.visits.shape[0], len(SUMS) + self._numbers, self.effect.shape[1]))
+
     def restart(self) -> None:
         """The sums begin again: what came before was the way there."""
-        self.sums[:], self.visits[:] = 0.0, 0
+        vars(self).pop("sums", None)
+        self.visits[:] = 0
 
     def averages(self) -> np.ndarray:
         """[sets, ``SUMS`` and then the law's numbers, members]: the sums over the passes since ``restart``. A piece that no read has moved has none."""
@@ -529,9 +536,12 @@ class PieceChains(PieceSweeps):
         for name in _HELD:
             getattr(self, name)[:] = held[name]
 
-    def begin(self, noise: np.ndarray, pieces: Sequence[int] | None = None) -> None:
-        """A read begins, each chain at its ``noise``. Only ``pieces`` move, or all; the effects of the others stay in the residuals."""
+    def begin(self, noise: np.ndarray, pieces: Sequence[int] | None = None, gather: Callable[[int, np.ndarray, np.ndarray], None] | None = None) -> None:
+        """A read begins, each chain at its ``noise``. Only ``pieces`` move, or all; the effects of the others stay in the residuals.
+
+        ``gather`` takes what the sums and the visits else would count, after each piece: its number, its members and their part of the sums, over this read alone."""
         self._open(noise, pieces)
+        self._gather = gather
         self._carried = self._carried.astype(np.float32)
         self._laid = laid(list(self.laws.values()), self._numbers)
 
@@ -539,7 +549,9 @@ class PieceChains(PieceSweeps):
         """After the last block: the residuals [chains, n]."""
         self._close()
         self.reads += 1
-        self.visits[:, list(self._moving)] += self._passes * np.bincount(self._sets, minlength=self.visits.shape[0])[:, None]
+        gathered, self._gather = self._gather is not None, None
+        if not gathered:
+            self.visits[:, list(self._moving)] += self._passes * np.bincount(self._sets)[:, None]
         return self.residuals()
 
     def _sweep_piece(self, number: int, here: slice, genotypes: _Genotypes) -> None:
@@ -561,13 +573,19 @@ class PieceChains(PieceSweeps):
             np.stack([np.ones(members.size) if law.acting is None else law.acting[members] for law in laws]),
         )
         effect, squares = self.effect.take(members, axis=1), np.stack([values[here] for values in state.squares])
-        steps, found = effect.astype(np.float64), np.empty((self.model_count, self.sums.shape[1], members.size))
+        steps, found = effect.astype(np.float64), np.empty((self.model_count, len(SUMS) + self._numbers, members.size))
         keys = np.array([np.random.SeedSequence([self._seed, trait, chain, self.reads, number]).generate_state(1)[0] for trait, chain in self._names.tolist()], dtype=np.int64)
         launch(
             _draw, products, genotypes.record, self._signs[here], genotypes.table, np.ascontiguousarray(self._load[:, here]), self._lanes, np.ascontiguousarray(self._left[:, here]),
             *self._links[number], own, self._owner, self._covered, self.sizes, squares, self._noise, self._before, self._passes, keys, effect, steps, found,
         )
         self.effect[:, members] = effect
-        for one, into in zip(found, self._sets):
-            self.sums[into][:, members] += one
+        if self._gather is None:
+            for one, into in zip(found, self._sets):
+                self.sums[into][:, members] += one
+        else:
+            of_sets = np.zeros((self.visits.shape[0], *found.shape[1:]))
+            for one, into in zip(found, self._sets):
+                of_sets[into] += one
+            self._gather(number, members, of_sets)
         return steps

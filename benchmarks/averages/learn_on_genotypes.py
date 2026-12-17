@@ -24,6 +24,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -43,7 +44,8 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
-from sv_pgs.piece_chains import SUMS, Law, PieceChains, chains_of
+from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.piece_chains import SUMS, Law, PieceChains, chain_bytes, chains_of
 from sv_pgs.piece_sweeps import Part, entering
 from sv_pgs.prior_search import RARE_VARIANCE
 
@@ -126,29 +128,43 @@ def nothing_yet(main: Any) -> Part:
     )
 
 
-def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[int] | None]]) -> BlockWork:
-    for chains, noise, pieces in wanted:
-        chains.begin(noise, pieces)
+Gather = Callable[[int, np.ndarray, np.ndarray], None]
+
+
+def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[int] | None, Gather | None]]) -> BlockWork:
+    for chains, noise, pieces, gather in wanted:
+        chains.begin(noise, pieces, gather)
 
     def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
-        for chains, _noise, _pieces in wanted:
+        for chains, *_rest in wanted:
             chains.step(start, tile)
 
-    return BlockWork(block=block, answers=lambda: [chains.end() for chains, _noise, _pieces in wanted], in_order=True)
+    return BlockWork(block=block, answers=lambda: [chains.end() for chains, *_rest in wanted], in_order=True)
+
+
+def law_bytes(members: int, people: int, chains: int, nodes: int) -> int:
+    """The host's bytes of one law that is learned: its ``chains``, each record's chance to act and scale, and the two halves of its effects' means."""
+    return chains * chain_bytes(members, people, nodes) + 4 * np.dtype(np.float64).itemsize * members
 
 
 class Starts:
-    """The chains of ``count`` starts, side by side, and all that has an entry for each record: ``learned`` sees numbers, slopes by piece and means, so the same calls can stand for a card."""
+    """The chains of ``count`` starts, side by side, and all that has an entry for each record: ``learned`` sees numbers, slopes by piece and means, so the same calls can stand for a card.
+    What the chains add up at a piece becomes slopes there, so no start holds sums by record."""
 
     def __init__(self, engine: Engine, columns: np.ndarray, base: np.ndarray, count: int, chains: int, inner: int, seed: int) -> None:
         main, (start, chain) = engine.main, np.divmod(np.arange(count * chains), chains)
         self.engine, self.count, self._each, self._columns, self._base = engine, count, chains, columns, base
         self.noise, self.seconds, self.stretches = np.full(count, engine.noises[0]), 0.0, engine.stretches
+        broker, sets = current_broker(), 2 * start + 2 * chain // chains
+        if broker is not None:
+            broker.reserve(HOST, count * law_bytes(engine.rows.size, engine.people, chains, 1 + learn_law.SPREAD.size), "the laws that are learned").release_with(self)
         self._total, self._visits = np.zeros((count, 2, engine.rows.size)), np.zeros(engine.rows.size)
+        self._parts, self._often = learn_law.pieces_of(len(self.stretches)), (inner * np.bincount(sets))[:, None, None]
+        self._slopes: dict[int, list[np.ndarray]] = {}
         # As in ``learn_law.learn``, an eighth of the passes goes before those that count.
         self.moving = PieceChains(
             main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted] * count, [chains_of(nothing_yet(main), count * chains)], names=np.column_stack([start, chain]),
-            sets=2 * start + 2 * chain // chains, passes=inner, before=inner // 8, numbers=NUMBERS, seed=seed,
+            sets=sets, passes=inner, before=inner // 8, numbers=NUMBERS, seed=seed,
         )
 
     def hold(self, laws: list[learn_law.Nodes]) -> None:
@@ -167,30 +183,30 @@ class Starts:
         return self.moving.rounds(share)
 
     def read(self, pieces: Sequence[int] | None = None, keep: bool = False) -> None:
-        """The ``pieces`` move, or all; then each start's noise is what its chains leave. ``keep``: the effects' means in this read count for ``means``."""
-        self.moving.restart()
+        """The ``pieces`` move, and ``slopes`` has theirs; or all do, for their effects alone. Then each start's noise is what its chains leave. ``keep``: the effects' means in this read
+        count for ``means``."""
+        self._slopes = {}
         began, main = time.perf_counter(), self.engine.main
-        residuals = main.gaussian.source.together(one_read, (self.moving, np.repeat(self.noise, self._each), pieces))
+        residuals = main.gaussian.source.together(one_read, (self.moving, np.repeat(self.noise, self._each), pieces, partial(self._gather, pieces is not None, keep)))
         self.noise = np.square(residuals).sum(axis=1).reshape(self.count, self._each).mean(axis=1) / main.residual_dimension[0]
         self.seconds += time.perf_counter() - began
-        found = self.moving.averages()
-        self._found = found.reshape(self.count, 2, *found.shape[1:])
+
+    def _gather(self, slopes: bool, keep: bool, piece: int, rows: np.ndarray, sums: np.ndarray) -> None:
+        """What the starts keep of a piece's ``sums`` over this read [sets, laws, records of the piece]."""
+        found = (sums / self._often).reshape(self.count, 2, *sums.shape[1:])
         if keep:
-            here = np.concatenate([self.stretches[at] for at in (range(len(self.stretches)) if pieces is None else pieces)])
-            self._total[:, :, here] += self._found[:, :, SUMS.index("mean"), here]
-            self._visits[here] += 1.0
+            self._total[:, :, rows] += found[:, :, SUMS.index("mean")]
+            self._visits[rows] += 1.0
+        if slopes:
+            own = found[:, :, len(SUMS) :]
+            own[:, :, 0] -= np.stack([self.moving.laws[start].acting[rows] for start in range(self.count)])[:, None]
+            self._slopes[piece] = [learn_law.slopes_of(one, self._columns[rows], self._parts) for one in own]
 
     def slopes(self, moved: Sequence[int], parts: int) -> list[list[np.ndarray]]:
         """Of each start, what ``learn_law.Update.take`` wants of the pieces that ``moved`` in the last read: [halves, ``parts``, numbers] from each."""
-        of_starts = []
-        for start, found in enumerate(self._found):
-            own, chance = [], self.moving.laws[start].acting
-            for rows in (self.stretches[at] for at in moved):
-                slopes = found[:, len(SUMS) :, rows]
-                slopes[:, 0] -= chance[rows]
-                own.append(learn_law.slopes_of(slopes, self._columns[rows], parts))
-            of_starts.append(own)
-        return of_starts
+        if parts != self._parts:
+            raise ValueError(f"the slopes were added up in {self._parts} parts a piece, not {parts}")
+        return [[self._slopes[piece][start] for piece in moved] for start in range(self.count)]
 
     def means(self) -> np.ndarray:
         """The effects' means over the reads that were kept since the last call, per standard deviation [starts, halves, records]. Every record needs one."""
