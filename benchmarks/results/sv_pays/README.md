@@ -3,11 +3,12 @@
 *No fit has been made. The questions, what is expected and how it will be judged were written down first.*
 
 **Question.** [`docs/when_svs_help.md`](../../../docs/when_svs_help.md) says when a structural variant (SV, 50 bp or more) can be found at all: people in training times the share of the trait's variance that it explains should be
-about 30. That rule takes the SV's genotypes as true and says nothing about its neighbours or about who takes part. Three things are asked here:
+about 30. That rule takes the SV's genotypes as true and says nothing about its neighbours, about who takes part or about yes/no traits. Four things are asked here:
 
 1. **Errors.** How much of the gain is left if the SVs' genotypes are misread, as short reads misread them? From where on isn't an SV worth having?
 2. **Credit.** When does a fit give an SV's effect to a neighbour? At home that hardly costs anything. In another ancestry, where the neighbour says nothing about the SV, the effect is lost.
 3. **Who takes part.** SVs that nobody in training carries bring nothing. How many people of an ancestry have to be among the training people before SVs pay there?
+4. **Few cases.** How many people count if all that is known of them is who is ill?
 
 ## What is changed
 
@@ -19,8 +20,10 @@ a heritability of 0.05, 10% of the SVs causal with 10 times the variance. One de
 | 1 | r2 between an SV's calls and its true genotype | 1, 0.95, 0.8, 0.5, 0.2 with alleles lost and false ones added; 0.8 and 0.5 also with alleles only lost | all groups | seeds 0 to 17 |
 | 2 | r2 between each SV and its nearest neighbour in Europeans; in every other group it is 0 | 0, 0.5, 0.8, 0.9, 0.95, 0.99, 1 | Europeans | seeds 0 to 13 |
 | 3 | admixed Africans among the 10,000 people, the others Europeans | 0, 100, 300, 1,000, 3,000 | Europeans and them | seeds 0 to 13 |
+| 4 | what is known of the trait | its value; or yes for the highest 5,000, 1,000 or 200 of 10,000 | all groups | seeds 0 to 17 |
 
-The fits of 1 and 3 are made with the SVs and without them. `benchmarks/prior_study/altered.py` makes the changes.
+The fits of 1, 3 and 4 are made with the SVs and without them. In 4 the heritability is 0.2, as at 0.05 200 cases would find nothing, and each fit is also made with the true prior. That separates what the data don't say
+from what the fit doesn't learn. `benchmarks/prior_study/altered.py` makes the changes.
 
 ## What is expected
 
@@ -66,6 +69,18 @@ So the loss would be invisible at home and, from an r2 of about 0.9 on, large ab
 
 So a few hundred wouldn't help yet, a thousand would, and the Europeans would lose nothing.
 
+**4. Few cases.** Where a share K of the people are cases, a yes or no tells as much about a small effect on the liability as φ² / (K (1 - K)) people whose liability was measured, with φ the height of the normal curve at the
+threshold. The rule should then hold with these people in place of all:
+
+| Cases among 10,000 | 5,000 | 1,000 | 200 | 100 | 50 |
+|---|---|---|---|---|---|
+| count as so many people with a measured trait | 6,400 | 3,400 | 1,200 | 720 | 420 |
+
+@CASES@
+
+With the true prior I expect the fits to agree with this. With a learned one I expect them to stay below it: fits of yes/no traits find only 0.3 to 0.8 of the genetic variance ([`binary`](../binary/README.md)), so
+they shrink every effect too much. How far below is the price of that fault for SVs.
+
 `predicted.tsv` has all of these as `summary.tsv` will compare them.
 
 ## How it will be judged
@@ -76,6 +91,8 @@ So a few hundred wouldn't help yet, a thousand would, and the Europeans would lo
 - **2:** right if the change in r2 in admixed Africans lies within 0.01 or two standard errors of the expected one at every value, and the change in Europeans too. If the loss abroad stays below two standard errors at every
   value, the worry about credit is unfounded for scores of this kind.
 - **3:** the gain per share in admixed Africans, right within 0.05 or two standard errors, not decided if two standard errors are above 0.15.
+- **4:** the gain per share with the true prior, by the same rule as 3. That the learned prior is what fails counts as shown if its gain per share is lower than the true prior's by more than two standard errors, paired by
+  trait, and more so than where the trait is measured.
 
 ## What this can't show
 
@@ -89,7 +106,10 @@ So a few hundred wouldn't help yet, a thousand would, and the Europeans would lo
 
     uv run python -m benchmarks.sv_study_by_trait --cohort COHORT --measurement tagged_0.9 --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 --workers 8 --out tagged_0.9
     uv run python -m benchmarks.sv_study_by_trait --cohort COHORT --trained EUR+AFR_admixed:300 --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 --workers 8 --out mix_300
-    uv run python -m benchmarks.sv_pays predict --tags tagged_* --mixes mix_* --commit COMMIT
+    uv run python -m benchmarks.prior_study.traits --cohort COHORT --seeds 18 --heritabilities 0.2 \
+        --scenarios sv_10_often sv_10_often_binary_50 sv_10_often_binary_10 sv_10_often_binary_2
+    uv run python -m benchmarks.sv_study_by_trait --cohort COHORT --heritability 0.2 --cases 0.02 --trained all --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 --workers 8 --out cases_0.02
+    uv run python -m benchmarks.sv_pays predict --tags tagged_* --mixes mix_* --cases cases_* --commit COMMIT
 
 and the same with the other values. A fit, one for each value:
 

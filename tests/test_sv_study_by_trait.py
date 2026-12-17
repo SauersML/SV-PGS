@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from scipy.stats import norm
 
-from benchmarks.prior_study.traits import information, log_odds_per_liability
+from benchmarks.prior_study.traits import information
 from benchmarks.sv_abroad import posterior
 from benchmarks.sv_study_by_trait import Study, accuracies, by_trait, few_large, learned, one_of_many, report, study_noise
 
@@ -77,4 +77,3 @@ def test_a_yes_or_no_tells_as_much_as_fewer_measured_people(cases):
     slope = float(variant @ (case - case.mean())) / people
     assert slope / norm.pdf(norm.ppf(cases)) == pytest.approx(effect, rel=0.1)
     assert people * slope**2 / case.var() == pytest.approx(people * effect**2 * information(cases), rel=0.2)
-    assert slope / case.var() == pytest.approx(effect * log_odds_per_liability(cases), rel=0.1)

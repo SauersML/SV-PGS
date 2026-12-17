@@ -143,7 +143,7 @@ class Trait:
         case, seed = name.rsplit("_s", 1)
         self.key = [*case.rsplit("_h", 1), int(seed), group, cohort.training.size]
         truth, self.covariates = dict(np.load(cohort.root / "study" / name / "truth.npz")), cohort.covariates[cohort.test]
-        self.genetic_value, self.score_unit = truth["genetic_value"][cohort.test], float(truth.get("log_odds_per_liability", 1.0))
+        self.genetic_value = truth["genetic_value"][cohort.test]
         _shared, causal, place = np.intersect1d(truth["causal"], rows, assume_unique=True, return_indices=True)
         dosages, effects, people = cohort.dosages(rows[place], cohort.test).T.astype(np.float64), truth["per_allele"][causal], cohort.training.size * (information(PREVALENCE[self.key[0]]) if self.key[0] in PREVALENCE else 1)
         self.svs, self.groups, self.carried = [], {}, {}
@@ -164,7 +164,7 @@ class Trait:
 
     def error(self, folder: Path) -> np.ndarray:
         scores = folder / "scores.npy"
-        return self.genetic_value - (np.load(scores) / self.score_unit if scores.exists() else 0.0)
+        return self.genetic_value - (np.load(scores) if scores.exists() else 0.0)
 
     def fit_rows(self, record: dict, folder: Path, variants: str | None = None) -> Iterator[list]:
         """A fit's rows of ``fits.tsv``; ``variants`` names them where ``VARIANTS`` doesn't."""

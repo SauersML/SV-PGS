@@ -94,11 +94,6 @@ def information(cases: float) -> float:
     return float(norm.pdf(norm.ppf(cases)) ** 2 / (cases * (1.0 - cases)))
 
 
-def log_odds_per_liability(cases: float) -> float:
-    """A small effect in log odds, which is what a yes/no fit learns, over the same effect on a liability of variance 1."""
-    return float(norm.pdf(norm.ppf(cases)) / (cases * (1.0 - cases)))
-
-
 def tail_nodes(freedom: float, spacing: float) -> tuple[np.ndarray, np.ndarray]:
     """Log-variance nodes and weights of a t distribution as a normal scale mixture: its inverse-gamma mixing density."""
     nodes = np.arange(-6.0, 12.0, spacing)
@@ -297,8 +292,7 @@ def main() -> None:
         risk = {}
         if scenario in PREVALENCE:
             threshold = np.quantile(phenotype, 1.0 - PREVALENCE[scenario])
-            risk = {"risk": norm.cdf((fixed + genetic[:, column] - threshold) / np.sqrt(1.0 - heritability)),  # what the genetic value and the covariates say
-                    "log_odds_per_liability": log_odds_per_liability(PREVALENCE[scenario])}
+            risk = {"risk": norm.cdf((fixed + genetic[:, column] - threshold) / np.sqrt(1.0 - heritability))}  # what the genetic value and the covariates say
             phenotype = (phenotype > threshold).astype(np.float64)
         out = args.cohort / "study" / f"{scenario}_h{heritability}_s{seed}"
         out.mkdir(parents=True, exist_ok=True)
