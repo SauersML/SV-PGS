@@ -1,0 +1,4 @@
+scenario	heritability	seed	trained	people	records	variants	method	scored	r2	slope	converged	seconds	peak_gb	cores	commit	tool	python	processor	note	tested	cases	auc	auc_of_true_risk	excess_log_loss	learned_variance	blas
+50% cases	0.23	3	all	5000	3000	all	ridge	all	0.2212	0.8829		10.69	1.584	1	b5ba8d11	this repository	3.12.13	AMD EPYC 7763 64-Core Processor		10000	2475	0.6265	0.7469	0.07471		Haswell Zen
+50% cases	0.23	3	all	5000	3000	all	binary b5ba8d11	all	0.2016	1.215	no	217.1	1.768	1	b5ba8d11	SV-PGS	3.12.13	AMD EPYC 7763 64-Core Processor	the refit on 136 nodes did not meet its outer criterion; the fit on 68 nodes stands	10000	2475	0.6204	0.7469	0.07745	0.4916	Haswell Zen
+50% cases	0.23	3	all	5000	3000	all	binary ecc5f118	all	0.2044	0.9839	no	1092	1.763	1	ecc5f118	SV-PGS	3.12.13	AMD EPYC 7763 64-Core Processor	the refit on 136 nodes did not meet its outer criterion; the fit on 68 nodes stands	10000	2475	0.6227	0.7469	0.07583	0.8334	Haswell Zen
