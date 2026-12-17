@@ -1037,7 +1037,8 @@ def _ascend_evidence(
 ) -> tuple[F64Array, _Evidence]:
     """Trust-region quasi-Newton ascent of V(rho) inside [lower, upper], from a certified evidence ``start``.
 
-    The model is the Laplace V's gradient with a BFGS approximation of -V's Hessian; each trial maximizes it inside a
+    The model is V's gradient with a BFGS approximation of -V's Hessian: Laplace's part is known, and that of the lines' corrections is
+    learned from what they were at each trial, accepted or not (Broyden's update). Each trial maximizes the model inside a
     radius, projected onto the bounds, and the radius follows the ratio of actual to predicted gain
     (Nocedal and Wright, Algorithm 4.1). A trial's x starts from the first-order predictor
     x_rho + (dx/drho) delta; a trial whose inner answer is not a certified maximum counts as V = -infinity.
@@ -1046,8 +1047,10 @@ def _ascend_evidence(
     """
     weights = np.clip(start_weights, lower, upper)
     current = start
-    # The Laplace gradient proposes the steps; every acceptance is on the certified V, and the final
-    # stationarity check takes V's own gradient, corrections included (``_stationarity``).
+    # Every acceptance is on the certified V, and the final stationarity check takes V's own gradient, its corrections' measured
+    # (``_stationarity``). Laplace's gradient alone promised a rise at V's own maximum, at any radius: up to 12 trials in a row, each with
+    # its lines, and none could rise.
+    corrections = np.zeros_like(weights)
     gradient = current.gradient
     hessian = np.eye(weights.shape[0])
     radius = float(np.linalg.norm(gradient))
@@ -1074,10 +1077,14 @@ def _ascend_evidence(
             radius = 0.25 * step_norm
         elif ratio > 0.75 and step_norm >= radius * (1.0 - _HALF_PRECISION):
             radius = 2.0 * radius
+        if trial is not None and np.isfinite(actual) and step_norm > 0.0:
+            unlearned = actual - (trial.laplace_value - current.laplace_value) - float(corrections @ step)
+            corrections = corrections + unlearned / step_norm**2 * step
+            gradient = current.gradient + corrections
         # A NaN realized change is no rise (``actual <= 0`` is False on NaN, which accepted it).
         if trial is None or not actual > 0.0:
             continue
-        trial_gradient = trial.gradient
+        trial_gradient = trial.gradient + corrections
         gradient_change = gradient - trial_gradient
         curvature = float(step @ gradient_change)
         if curvature > 0.0:

@@ -3568,6 +3568,38 @@ def test_evidence_gradient_away_from_the_fixed_point_matches_finite_differences(
     assert len(left) > 1 and min(left) < 0.9, left
 
 
+@pytest.mark.parametrize("annotated", [False, True])
+def test_the_climb_over_the_weights_ends_at_v_s_maximum_and_not_in_ever_shorter_tries(annotated, monkeypatch):
+    # V is Laplace's and the lines' corrections. A climb by Laplace's slope alone is promised a rise where V has its maximum, and shortens its step to 1e-8.
+    prior, hyperparameters, cavity = _line_problem(annotated)
+    x, weights, tolerance = hyperparameters.coefficients, hyperparameters.log_smoothing, 1e-2
+    known, climbed = prior_evidence._certified_evidence, 0
+    for center, matrix in _responses_to_try(prior, x, cavity)[1]:
+        anchored = _with_response(prior, matrix, center, cavity, 4.0)
+        correction = CurvatureCorrection(coefficient_map=prior.coefficient_map, matrix=matrix)
+        start = known(anchored, weights, x, cavity, correction, _WORKING_BYTES, tolerance)
+        if start is None:
+            continue
+        tried = []
+
+        def recorded(view, at, *others, **named):
+            tried.append(at.copy())
+            return known(view, at, *others, **named)
+
+        monkeypatch.setattr(prior_evidence, "_certified_evidence", recorded)
+        lower, upper = weights - 6.0, weights + 6.0
+        ended, evidence = prior_evidence._ascend_evidence(anchored, weights, start, cavity, correction, _WORKING_BYTES, lower, upper, tolerance)
+        monkeypatch.setattr(prior_evidence, "_certified_evidence", known)
+        climbed += bool(tried)
+        assert evidence.value >= start.value
+        assert min((float(np.min(np.linalg.norm(np.array(tried[:k]) - at, axis=1))) for k, at in enumerate(tried) if k), default=1.0) > 1e-4, tried
+        for unit in np.eye(weights.shape[0]):
+            for side in (-0.3, 0.3):
+                beside = known(anchored, np.clip(ended + side * unit, lower, upper), evidence.coefficients, cavity, correction, _WORKING_BYTES, tolerance)
+                assert beside is None or beside.value <= evidence.value + 3.0 * tolerance
+    assert climbed
+
+
 def test_the_response_s_term_has_no_jump_where_it_turns_from_a_gain_into_a_loss():
     generator = np.random.default_rng(3)
     for _ in range(50):
