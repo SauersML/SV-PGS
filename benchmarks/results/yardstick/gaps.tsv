@@ -11,7 +11,13 @@ main	3103129bd3	before the repair of V	ridge	ancestries_apart	12	5	-0.016132	0.0
 main	3103129bd3	before the repair of V	ridge	middle	12	6	-0.0046092	0.0081553
 main	3103129bd3	before the repair of V	ridge	useless_annotations	12	10	0.014017	0.0052168
 main	3103129bd3	before the repair of V	ridge	sv_copies	12	0	-0.092255	0.015158
+main	3103129bd3	before the repair of V	ridge	real_disease	12	4	-0.053486	0.02096
+main	3103129bd3	before the repair of V	ridge	real_measured	12	1	-0.064329	0.01609
+main	3103129bd3	before the repair of V	ridge	real_most_polygenic	12	3	-0.01371	0.009171
+main	3103129bd3	before the repair of V	ridge	real_few_cases	12	3	-0.054454	0.02227
+main	3103129bd3	before the repair of V	ridge	real_strong_ld	12	3	-0.025099	0.011581
 main	3103129bd3	before the repair of V	ridge	all hard	142	101	-0.0069777	0.0062287
+main	3103129bd3	before the repair of V	ridge	like real traits	60	14	-0.042216	0.010773
 main	3103129bd3	before the repair of V	ridge	unlike real traits	142	101	-0.0069777	0.0062287
 main	3103129bd3	before the repair of V	ridge_per_sd	strong_ld_rare_large	12	12	0.14978	0.011506
 main	3103129bd3	before the repair of V	ridge_per_sd	strong_ld_rare_larger	12	12	0.07572	0.013109
@@ -25,7 +31,13 @@ main	3103129bd3	before the repair of V	ridge_per_sd	ancestries_apart	12	2	-0.053
 main	3103129bd3	before the repair of V	ridge_per_sd	middle	12	1	-0.084119	0.013848
 main	3103129bd3	before the repair of V	ridge_per_sd	useless_annotations	12	0	-0.07312	0.0071647
 main	3103129bd3	before the repair of V	ridge_per_sd	sv_copies	12	0	-0.19308	0.018087
+main	3103129bd3	before the repair of V	ridge_per_sd	real_disease	12	3	-0.071625	0.02205
+main	3103129bd3	before the repair of V	ridge_per_sd	real_measured	12	1	-0.098775	0.018243
+main	3103129bd3	before the repair of V	ridge_per_sd	real_most_polygenic	12	1	-0.062113	0.012181
+main	3103129bd3	before the repair of V	ridge_per_sd	real_few_cases	12	3	-0.057764	0.023827
+main	3103129bd3	before the repair of V	ridge_per_sd	real_strong_ld	12	1	-0.045894	0.014005
 main	3103129bd3	before the repair of V	ridge_per_sd	all hard	142	36	-0.040349	0.0066952
+main	3103129bd3	before the repair of V	ridge_per_sd	like real traits	60	9	-0.067234	0.012167
 main	3103129bd3	before the repair of V	ridge_per_sd	unlike real traits	142	36	-0.040349	0.0066952
 main	3103129bd3	before the repair of V	ldpred2	strong_ld_rare_large	12	11	0.038073	0.0082096
 main	3103129bd3	before the repair of V	ldpred2	strong_ld_rare_larger	12	12	0.07424	0.0089181
@@ -39,7 +51,13 @@ main	3103129bd3	before the repair of V	ldpred2	ancestries_apart	12	11	0.04168	0.
 main	3103129bd3	before the repair of V	ldpred2	middle	12	10	0.032775	0.0080275
 main	3103129bd3	before the repair of V	ldpred2	useless_annotations	12	12	0.034599	0.0075398
 main	3103129bd3	before the repair of V	ldpred2	sv_copies	12	3	-0.018161	0.012958
+main	3103129bd3	before the repair of V	ldpred2	real_disease	12	4	-0.0247	0.015452
+main	3103129bd3	before the repair of V	ldpred2	real_measured	12	5	-0.0086888	0.0087451
+main	3103129bd3	before the repair of V	ldpred2	real_most_polygenic	12	11	0.021314	0.0067072
+main	3103129bd3	before the repair of V	ldpred2	real_few_cases	12	5	-0.030557	0.017341
+main	3103129bd3	before the repair of V	ldpred2	real_strong_ld	12	4	-0.021331	0.010722
 main	3103129bd3	before the repair of V	ldpred2	all hard	142	104	0.020836	0.0055608
+main	3103129bd3	before the repair of V	ldpred2	like real traits	60	29	-0.012793	0.0068569
 main	3103129bd3	before the repair of V	ldpred2	unlike real traits	142	104	0.020836	0.0055608
 main	3103129bd3	before the repair of V	elastic	strong_ld_rare_large	12	12	0.11885	0.013722
 main	3103129bd3	before the repair of V	elastic	strong_ld_rare_larger	12	11	0.071134	0.01613
@@ -53,7 +71,13 @@ main	3103129bd3	before the repair of V	elastic	ancestries_apart	12	9	0.027036	0.
 main	3103129bd3	before the repair of V	elastic	middle	12	9	0.015386	0.0084306
 main	3103129bd3	before the repair of V	elastic	useless_annotations	12	10	0.0084767	0.012064
 main	3103129bd3	before the repair of V	elastic	sv_copies	12	2	-0.059962	0.021334
+main	3103129bd3	before the repair of V	elastic	real_disease	12	7	-0.023294	0.021756
+main	3103129bd3	before the repair of V	elastic	real_measured	12	7	-0.0099304	0.012987
+main	3103129bd3	before the repair of V	elastic	real_most_polygenic	12	4	-0.0060383	0.0088124
+main	3103129bd3	before the repair of V	elastic	real_few_cases	12	3	-0.024053	0.013937
+main	3103129bd3	before the repair of V	elastic	real_strong_ld	12	3	-0.015064	0.0081015
 main	3103129bd3	before the repair of V	elastic	all hard	142	111	0.0325	0.0061481
+main	3103129bd3	before the repair of V	elastic	like real traits	60	24	-0.015676	0.0076923
 main	3103129bd3	before the repair of V	elastic	unlike real traits	142	111	0.0325	0.0061481
 slope	b94947e44d	before the repair of V	ridge	strong_ld_rare_large	10	0	-0.088265	0.0093818
 slope	b94947e44d	before the repair of V	ridge	strong_ld_rare_larger	9	3	-0.0050633	0.0042396
