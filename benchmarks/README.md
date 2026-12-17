@@ -40,6 +40,8 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | Is SV-PGS right about how sure it is? | Not known yet. | [`correctness`](results/correctness) |
 | Where does the fit lose accuracy: in the prior it learns, or in its approximation? | Not known yet. | [`error_profile`](results/error_profile) |
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
+| How much could it help a score to know what each variant does to the genome? | Not known yet. | [`function_annotations`](results/function_annotations) |
+| Do the annotations of a structural variant predict which genes it moves? | Not known yet. | [`function_expression`](results/function_expression) |
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
 | Do different structural variants that break the same gene change its expression alike? | Not known yet. | [`gene_sharing_expression`](results/gene_sharing_expression) |
 | Why does the fit lose structural variants of medium strength? | Not known yet. | [`medium_svs`](results/medium_svs) |
