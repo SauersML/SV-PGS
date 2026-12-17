@@ -194,7 +194,8 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
 
     Only a push that sent everything removes what the restart folders no longer hold (``_left``), found before anything is sent:
     what took its place is then on the mirror. And only after everything else goes an arm's ARM_DONE, with which another arm's job
-    takes this one's parts for whole."""
+    takes this one's parts for whole. A push during which something moved leaves it to the next one, and there is a next one: only a
+    driver moves anything, and the job pushes once more after its driver has ended."""
     failed: list[tuple[str, BaseException]] = []
     moved: list[str] = []
 

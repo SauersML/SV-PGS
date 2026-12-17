@@ -20,7 +20,7 @@ from all_of_us.config import ARMS, ARM_KEEPS_STRUCTURAL, KEY_HINTS, WorkspaceCon
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES, final_measurement_model, final_store
 from all_of_us.mirror import fetch_restart
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.run import RESTART_DIRECTORY, Run, remove_own
+from all_of_us.run import OFFSETS, RESTART_DIRECTORY, Run, json_digest, remove_own
 from sv_pgs import fit_model
 from sv_pgs._typing import BoolArray, F64Array
 from sv_pgs.artifact import cohort_digest, model_subset, sites_digest
@@ -318,6 +318,19 @@ def _arm_request(run: Run, cohort: Cohort, store: DosageStore, reliability: F64A
     return dataclasses.replace(request, mode_seeds=_mode_seeds(run, cohort, store, request, arm), mode_orders=config.mode_orders)
 
 
+def _agree_with_the_other_job(run: Run, offsets: Mapping[str, str]) -> None:
+    """Stop before hours of fitting where the run's other job fits with other ``offsets``. Each may have made the measurement step
+    itself, on another machine; the two arms' models are compared, so they must be fitted with the same."""
+    if run.mirror is None:
+        return
+    mine = json_digest(offsets).encode()
+    if run.mirror.claim(f"{OFFSETS}/{run.keys['fit'][:16]}", mine) != mine:
+        raise ValueError(
+            "the run's other job fits with other record offsets: each made the measurement step itself, and it came out otherwise. Nothing was "
+            f"fitted here. When both have ended, take measurement, direct_sv, fit and {OFFSETS} out of {run.mirror.url} and start both again."
+        )
+
+
 def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict[str, dict[str, Any]]], arms: Sequence[str]) -> None:
     """Fit each of ``arms`` and keep every trait's models that ``saved`` lacks, adding their values there. An arm is one request, so
     that models with the same training rows and covariates share their store passes; each trait's models are then a unit of their
@@ -330,6 +343,7 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
         offsets = _offset_digests(store, reliability)
         if any(values["offset_digests"] != offsets for by_trait in saved.values() for values in by_trait.values()):
             raise ValueError("the saved models were fitted on another store or with other filters than this run's.")
+        _agree_with_the_other_job(run, offsets)
         timing("fit_open", time.perf_counter() - opened)
         for arm in arms:
             work = directory / "work" / arm

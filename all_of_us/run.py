@@ -46,6 +46,8 @@ listing of the bucket shows which runs that one must outlive."""
 FINISHERS = ".finishers"
 """In a run's mirror, for each set of keys of its effects steps, an object that names the arm whose job finishes the run
 (``pipeline._arms_now``)."""
+OFFSETS = ".offsets"
+"""In a run's mirror, for each key of its fit step, the digest of the record offsets that the first job to fit has (``fit._fit_models``)."""
 RESTART_DIRECTORY = "restart"
 """In a run directory, a folder for each arm of what a stopped fit goes on from (``sv_pgs.units``)."""
 BATCHES = "batches"

@@ -141,7 +141,7 @@ def test_a_preempted_fit_is_resubmitted_on_a_free_slot_and_a_driver_error_never(
     ("run/fit/models/snv_indel/ldl/_COMPLETE.json", True), ("run/score/batches/snv_indel/a/values", True), ("run/effects/batches/snv_indel/done/_COMPLETE.json", True),
     ("run/regions/apoe/fit/models/snv_indel/ldl/_COMPLETE.json", True), ("run/effects/_COMPLETE.json", True), ("run/samples/samples.json", False),
     # The other arm's work is another job's.
-    ("run/fit/models/with_sv/ldl/_COMPLETE.json", False), ("run/restart/with_sv/models/0/_COMPLETE.json", False),
+    ("run/fit/models/with_sv/ldl/_COMPLETE.json", False), ("run/restart/with_sv/models/0/_COMPLETE.json", False), ("run/fit/_KEY", False),
 ])
 def test_an_arm_s_job_has_progressed_once_its_parts_or_the_last_steps_hold_something_new(tmp_path, cloud, written, progress) -> None:  # noqa: F811
     plan, fake = _round(tmp_path)

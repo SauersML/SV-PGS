@@ -968,14 +968,14 @@ class Follower:
                     if f"svpgs-{run}-{slot}" not in reserved and self.record(f"svpgs-{run}-{slot}") is None)
 
     def progressed(self, entry: dict, record: dict) -> bool:
-        """Whether the run's mirror holds restart units or parts of its last steps written after the job's last attempt began, those
-        of the run's other arm, which another job makes, aside."""
+        """Whether the run's mirror holds restart units or parts of its last steps written after the job's last attempt began. What
+        names the run's other arm is another job's, and a step's _KEY may be."""
         events = record.get("status", {}).get("statusEvents", [])
         began = [spend.moment(event["eventTime"]).timestamp() for event in events if "to RUNNING" in event.get("description", "")]
         since = max(began) if began else spend.moment(record["createTime"]).timestamp()
         others = set(ARMS) - {entry["arm"]}
         return any(stamp > since for path in ("restart", "fit", "score", "effects", REGIONS)
-                   for name, (_size, stamp) in self.cloud.listing(f"{entry['run_id']}/run/{path}").items() if not others & set(name.split("/")))
+                   for name, (_size, stamp) in self.cloud.listing(f"{entry['run_id']}/run/{path}").items() if not (others | {"_KEY"}) & set(name.split("/")))
 
     def send(self, entry: dict, job: dict) -> bool:
         """``job`` recorded in the entry's chain (``write_chain``), then submitted; False where the spend cap stops it. A
