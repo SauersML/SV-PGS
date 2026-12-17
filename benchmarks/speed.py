@@ -34,20 +34,21 @@ SEED = 1
 CODES = {
     "2k": "d626828c56286f04f54d270942d63db966ddd2105329a4c74913e370c0f3d0b1",
     "100k": "b96247b22fd34187889b4d7c6b9997600413074cba0b8a9164a225b664e1af83",
+    "linked": "40164fb95526eebf4dc2e442415ba188324ff8fa4bc2e93280cd5ac8bd190340",
 }
 """The SHA-256 of each cohort's dosages. Another version of msprime or NumPy may draw another cohort."""
 SECONDS = ("seconds_stage0", "seconds_rounds", "seconds_curvature", "seconds_factor", "seconds_means", "seconds_rest", "seconds_after", "seconds_whole")
 COLUMNS = (
-    "cohort", "seed", "people", "records", "traits", "cases", "method", "commit", "on_main", "python", "processor", "card", "cores", "threads", "orders", "cap", "searches", "rounds", "converged",
+    "cohort", "seed", "people", "records", "traits", "causal", "cases", "method", "commit", "on_main", "python", "processor", "card", "cores", "threads", "orders", "cap", "searches", "rounds", "converged",
     *SECONDS, "core_hours_per_trait", "round_seconds", "peak_gb", "r2", "r2_genetic", "note",
 )
-"""``cases`` is the share of people with the disease, empty for quantitative traits. ``orders`` are those the search for other solutions tries at
-most, ``cap`` the records of the widest LD block that the fit may choose. ``searches`` are the finished ones of three for each trait: without annotations, with them, and the closing one on the samples. ``on_main`` says whether
+"""``causal`` counts each trait's causal records. ``cases`` is the share of people with the disease, empty for quantitative traits. ``orders`` are those the search for other solutions tries at
+most, ``cap`` the records of the widest LD block that the fit may choose. ``searches`` are the finished ones. A fit makes at least three for each trait: without annotations, with them, and the closing one. ``on_main`` says whether
 the commit can be had from main's history. ``seconds_after`` is what ran after the last finished round: a round the fit's limit ended, or what
 follows the searches where all three have finished. ``card`` is the graphics card's name where the fit used one. ``core_hours_per_trait`` is of finished fits alone. ``r2`` is the squared
 correlation of score and trait in the held-out people beyond the covariates, ``r2_genetic`` that with the genetic value; the traits' means."""
 SUMMARY = (
-    "people", "records", "traits", "cases", "method", "commit", "processor", "cores", "orders", "cap", "rounds", "converged", "after_round_1", "after_round_5", "after_the_last", "curvature_share", "means_share", "rest_share", "core_hours_per_trait", "peak_gb", "r2", "r2_genetic",
+    "cohort", "people", "records", "traits", "causal", "cases", "method", "commit", "processor", "cores", "orders", "cap", "rounds", "converged", "after_round_1", "after_round_5", "after_the_last", "curvature_share", "means_share", "rest_share", "core_hours_per_trait", "peak_gb", "r2", "r2_genetic",
 )
 PEAK = re.compile(r"\| peak (\d+) MB \|")
 
@@ -127,7 +128,7 @@ def fit(name: str, work: Path, people: int | None, commit_name: str, minutes: fl
     parts = timed((folder / "whole.log").read_text())
     cores = len(os.sched_getaffinity(0))
     return {
-        "cohort": name, "seed": str(SEED), "people": str(people), "records": str(size["records"]), "traits": str(len(names)), "cases": "" if cases is None else str(cases), "method": "SV-PGS", "commit": commit.name, "on_main": "yes" if on_main else "no",
+        "cohort": name, "seed": str(SEED), "people": str(people), "records": str(size["records"]), "traits": str(len(names)), "causal": str(size["causal"]), "cases": "" if cases is None else str(cases), "method": "SV-PGS", "commit": commit.name, "on_main": "yes" if on_main else "no",
         "python": python, "processor": processor[1] if processor else "", "card": "", "cores": str(cores), "threads": os.environ["NUMBA_NUM_THREADS"],
         "orders": str(64 if orders is None else orders), "cap": str(cap), **parts, "converged": "yes" if accepted else "no", "note": note,
         **({"core_hours_per_trait": "", "r2": "", "r2_genetic": ""} if note else {

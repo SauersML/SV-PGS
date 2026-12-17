@@ -1,20 +1,25 @@
 # How long does a whole fit of 100,000 people take, and where does the time go?
 
-**Answer.** With 30,000 people and 100,000 records a whole fit converges in 15 minutes on 16 cores (f614e62c), and in 28 on an older
-processor (8d4c36ac, with the same r2). With 100,000 people none has converged yet: the
-one that came furthest had finished the first of three searches when it was stopped after 79 minutes, and it lacked the changes named below.
+**Answer.** It depends on the trait. With 30,000 people, 100,000 records and 16 cores, one simulated trait with 1,000 causal records took 15 minutes to converge
+(f614e62c), and 28 on an older processor (8d4c36ac, with the same r2). Another draw of 1,000 causal records took 43 minutes on a third processor. With 10,000 causal records the fit
+wasn't done after 55 minutes, and with 100 not after 52. A disease that 10% of the people have took 21 minutes; one that 1% have got no score at all (84a23460). With 100,000
+people no fit has converged yet: the one that came furthest was in its second search when it was stopped after 3.5 hours on 64 cores (61903549), and it lacked two of the changes named below.
 
-Of those 15 minutes, 8 are the rounds of the three searches (44% of them the curvature of the evidence, 21% the effects' means, 35% the prior's own work and the
+From e76de5bb on, a fit began with one variance for all effects, and only from 3881309b on does a quantitative trait get a second start. The two commits measured in between (67d3b701, 71a71c53)
+end uncertified, and on the trait that took 15 minutes r2 with the genetic part is .215 instead of .259. Those rows say "no" under `converged`, and their time isn't that of a finished fit.
+
+Of the 15 minutes, 8 are the rounds of the three searches (44% of them the curvature of the evidence, 21% the effects' means, 35% the prior's own work and the
 rest), 2 are reading the data, and 5 are what follows, nearly all of it the search for other modes. With 4 orders in place of 64 that last part is short and the
 fit takes 13 minutes, but it is a worse fit: its scores differ from the full one's by .16 of their standard deviation, and r2 with the genetic part is .242, not .259.
 
 **The seconds of the other rows of `100k` don't hold for main.** They are older than one or more of three changes: the sweep over the genotypes that reads the
-int8 codes on every core (a3e7abe5), the threaded solve with the band's factor (0c052506) and the processor that a fit leaves free (ff9871f4). Only 8d4c36ac and f614e62c have all.
+int8 codes on every core (a3e7abe5), the threaded solve with the band's factor (0c052506) and the processor that a fit leaves free (ff9871f4). Of the rows of `100k` and `linked`, those of f614e62c, 8d4c36ac, 84a23460, 67d3b701 and 71a71c53 have all.
 
 **Goal.** A whole fit of one quantitative trait of 100,000 people that converges in 10 minutes on 16 cores, then in 3.
 
 **Compared.** Fits at different commits over one simulated cohort, `100k`: 100,000 records on 35 Mb, 1,000 of them causal, one draw. Its heritability is .05, but the covariates take
-out the differences between the ancestries, and .016 is left beyond them: a perfect score would have r2 .020 with the trait. Some fits take only its first 30,000 people. `2k` is a small cohort like it, to try the command. Five rows are about memory alone, from the cohort `wide` of the prior study: their prior was given, so they had nothing to search.
+out the differences between the ancestries, and .016 is left beyond them: a perfect score would have r2 .020 with the trait. Some fits take only its first 30,000 people. The other traits (`causal` other than 1,000, `cases`, or a note that says so) belong to the same people and
+have the same heritability. `linked` is another cohort of 30,000 with a stretch of 6 Mb in strong long-range LD, as beside a centromere. `2k` is a small cohort like it, to try the command. Five rows are about memory alone, from the cohort `wide` of the prior study: their prior was given, so they had nothing to search.
 
 **How to read it.** The fits stopped after different numbers of rounds, so their totals can't be compared. In five rounds main (0693bad7) took 1,497 seconds and
 another outer loop (5b0175a8) 1,633; main's 6,011 seconds are 16 rounds. Two loops needn't be equally far after five rounds either.
@@ -27,8 +32,8 @@ In c6063aeb all three searches converged too, but it had made only 25 of up to 6
 - What a converged fit costs at 100,000 people.
 - Small differences. Nearly every row is one fit, the processors differ, and other programs ran on the same machines: the factor of one LD matrix took
   between 7 and 39 seconds within single fits.
-- Diseases, several traits in one fit, other draws, or longer LD.
-- How good the scores are: only the three fits that converged at 30,000 people were scored, on 10,000 others, and one trait decides nothing.
+- Several traits in one fit, or whether a trait that takes long does so in every draw: each kind of trait is one or two draws.
+- How good the scores are. The finished fits were scored on 10,000 other people, but one trait of a kind decides nothing.
 
 ## Make a row again
 
