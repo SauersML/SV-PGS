@@ -22,6 +22,10 @@ average variance, once for SVs and once for small variants. In brackets the stan
 **Other ancestries.** Trained on 10,000 Europeans, r2 rises by .026 (.003) in Europeans and by .022 (.004) in admixed Africans. As a share of the r2 without
 annotations that is 3.4% and 4.0%. So the annotations help both about equally, and don't close the gap between them.
 
+**What the package can reach by design.** In the package an annotation moves how large effects are, not how many variants have one. So three more exact priors are being run,
+all with the same probability of an effect for every record: one variance for all; the true expected variances; and those that the annotations say best. The guess
+is in `predicted.tsv`: most of the gain is left, because a variant with a larger variance is also shrunk less.
+
 **The predictions.** Five of the seven for the exact limit are in `summary.tsv`, and all five lie in their ranges, those for tenfold SVs near the lower end. The
 other two are ratios. The annotations reach .80 (.04) of the true prior's gain; expected was .65, between .45 and .85. The gain in Africans over the gain
 in Europeans is .85 (.10); expected was 1.5, between 1.0 and 2.5. **That one was wrong:** we thought that the right variant would matter more for them.
