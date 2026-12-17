@@ -1395,8 +1395,10 @@ class _FullDataMeanField:
     def _onward(self, model: int, tolerance: float) -> float:
         """How much further the ELBO rises from where ``model``'s last sweep left it, its state moved there if that may be more than the ``tolerance``
         (``PieceSweeps.onward``). A card's sweeps don't look."""
-        swept = self._swept
-        return swept.sweeps.onward(swept.rows.start + sorted(swept.requests).index(model), tolerance) if isinstance(swept.sweeps, PieceSweeps) else 0.0
+        swept = self._swept  # None where sweeps in single precision have brought their state here already (``_exact_sweep``)
+        if swept is None or not isinstance(swept.sweeps, PieceSweeps):
+            return 0.0
+        return swept.sweeps.onward(swept.rows.start + sorted(swept.requests).index(model), tolerance)
 
     def _solve_steps(
         self, model: int, hyperparameters: MixtureHyperparameters, pass_budget: int | None,
