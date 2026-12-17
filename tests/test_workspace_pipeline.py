@@ -275,7 +275,7 @@ def test_what_a_changed_step_would_repeat_is_every_finished_store_or_fit_that_re
     steps = {step.name: step for step in _STEPS}
 
     def stopped(name: str, refit: bool = False) -> str:
-        config = SimpleNamespace(run_directory=tmp_path, truth_calls=None, diseases=("gout",), traits=(), fit_regions=None, model_folds=lambda: (0,))
+        config = SimpleNamespace(run_directory=tmp_path, truth_calls=None, called_genotypes=None, diseases=("gout",), traits=(), fit_regions=None, model_folds=lambda: (0,))
         run = Run(config, None, BUDGET, {}, repeats=frozenset({"fit"} if refit else ()))
         try:
             _stop_before_repeating(run, steps[name])
