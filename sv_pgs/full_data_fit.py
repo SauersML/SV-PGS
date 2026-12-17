@@ -42,6 +42,7 @@ from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.host_kernels import row_sums
 from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
@@ -417,6 +418,34 @@ def _variance_sums(source: Any, wanted: list[tuple[F64Array, F64Array, F64Array]
     )
 
 
+def _draw_tiles(law: ProductMixtureDraws, first: int, last: int, working_bytes: int) -> Iterator[tuple[slice, F64Array]]:
+    """The members from ``first`` to ``last`` a piece at a time, each with its effects in every draw (members x draws)."""
+    broker, row_bytes = current_broker(), law.tile_row_bytes() + _FLOAT_BYTES * law.draw_count
+    step = piece_rows(np, row_bytes, last - first, working_bytes)
+    with (broker.reserve(HOST, min(step, last - first) * row_bytes, "a tile of posterior draws") if broker is not None else contextlib.nullcontext()):
+        for start in range(first, last, step):
+            stop = min(start + step, last)
+            yield slice(start, stop), law.tile(start, stop)
+
+
+def _draw_predictors(source: Any, wanted: list[tuple[ProductMixtureDraws, TieGroups, int]]) -> BlockWork:
+    """X b (n x draws) for the draws b of each (law, tie groups, working bytes), which are made where their block is read."""
+    ends = np.cumsum([law.draw_count for law, _ties, _working_bytes in wanted]).tolist()
+
+    def block(start: int, stop: int, tile: Any, _shared: dict, _rows: dict, image: Any) -> None:
+        effects = np.zeros((stop - start, ends[-1]))
+        for (law, ties, working_bytes), end in zip(wanted, ends):
+            members = np.flatnonzero((ties.group >= start) & (ties.group < stop))
+            for piece, drawn in _draw_tiles(law, int(members[0]), int(members[-1]) + 1, working_bytes):
+                effects[:, end - law.draw_count : end] += row_sums(ties.group[piece] - start, ties.sign[piece], drawn, stop - start)
+        tile.accumulate_matmat(effects, image, 0.5 * _EPSILON)
+
+    return BlockWork(
+        block=block, images=(ends[-1],),
+        answers=lambda image: [image[:, end - law.draw_count : end] for (law, _ties, _working_bytes), end in zip(wanted, ends)],
+    )
+
+
 class _PassBudget(Exception):
     """A second-start solve used the first start's count of passes without converging: abandoned, not refused."""
 
@@ -455,6 +484,7 @@ _ORACLE_MEMBER_ARRAYS = ("member_squares", "group_squares", "training_squares")
 _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
 _KEPT_STATES = ("the best", "the best with a curvature", "the first", "the accepted fixed point's", "the trial's")
 _COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
+_COMPONENT_SAMPLE_ARRAYS = ("predictor", "weights", "predictor mean", "predictor variance", "labels")
 
 
 def fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
@@ -462,7 +492,7 @@ def fit_bytes(members: int, samples: int, covariates: int, components: int) -> i
     each with its column squares and regressions; the main one's kept states and panel Grams; and ``components`` modes."""
     state = len(_MODEL_STATE_ARRAYS) - 1
     per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 1 + covariates) + len(_KEPT_STATES) * state + PANEL + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
-    per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + components
+    per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + len(_COMPONENT_SAMPLE_ARRAYS) * components
     return _FLOAT_BYTES * (per_member * members + per_sample * samples)
 
 
@@ -1495,19 +1525,17 @@ class _FullDataMeanField:
         return point
 
     def binary_component(self, model: int) -> BinaryComponent:
-        """A binary model's ``BinaryComponent`` at this oracle's state and metric: two reads of the store (the
-        covariates' cross-products C'W X and the predictor variances)."""
+        """A binary model's ``BinaryComponent`` at this oracle's state and metric: one read of the store, the predictor variances'."""
         model_sites = self.sites[model]
         assert model_sites is not None
-        covariates = np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
-        cross = _transposed_times(self.gaussian.source, self.weights[:, model:model + 1] * covariates)
+        covariates, weights = np.asarray(to_host(self.gaussian.covariates), dtype=np.float64), self.weights[:, model].copy()
         factor = np.asarray(to_host(self.models.covariate_factor[model]), dtype=np.float64)
         covariance = factor @ factor.T
-        mean, variance, _fitted = self._predictor_moments(model)
+        mean, variance, fitted = self._predictor_moments(model)
         rows = self.training[:, model] > 0.0
-        anchor, loading = covariance @ (covariates.T @ model_sites.pull), covariance @ cross.T
+        anchor = covariance @ (covariates.T @ model_sites.pull)
         return BinaryComponent(
-            alpha=anchor - loading @ self._group_values(self.mean[:, model]), anchor=anchor, loading=loading, covariance=covariance,
+            alpha=anchor - covariance @ (covariates.T @ (weights * to_host(fitted))), anchor=anchor, weights=weights, covariance=covariance,
             predictor_mean=mean[rows], predictor_variance=variance[rows], labels=model_sites.labels[rows],
         )
 
@@ -2106,15 +2134,13 @@ def scoring_models(
     when scored or exported; nothing of the size members x draws is formed here. The covariate coefficients'
     conditional means per draw are summed over tiles of members: a quantitative model's alpha - (C'C)^+ L d_k with d_k
     the draw's move of the reduced columns' effects, as (C'C)^+ L S (tile - mean) (S the members' signed group map); a
-    binary model's anchor_c - loading_c b_k in the metric of the draw's own component c (``BinaryComponent``), as
-    loading_c S tile."""
+    binary model's anchor_c - (C'WC)^+ C'W X b_k in the metric W of the draw's own component c (``BinaryComponent``), from the
+    draws' X b_k, one read of the store for all."""
     ties = TieGroups.from_tie_map(statistics.tie_map)
     mean, alpha = fit.member_mean, fit.covariate_coefficients
     class_index = np.asarray(prior.class_index, dtype=np.int64)
     models = []
-    crosses = [statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)]
-    conditional_loading = statistics.covariate_gram_pseudo_inverse @ np.concatenate(crosses, axis=0).T
-    broker = current_broker()
+    covariates = np.asarray(to_host(fit.gaussian.covariates), dtype=np.float64)
     for model, trait_type in enumerate(trait_types):
         model_alpha = alpha[:, model]
         covariate_covariance = fit.noise_variance[model] * statistics.covariate_gram_pseudo_inverse
@@ -2132,25 +2158,19 @@ def scoring_models(
         binary = [part[model] for part in fit.binary_components] if fit.binary_components else []
         binary = binary if binary and binary[0] is not None else []
         chosen = law.components_of_draws()
-        # The one (quantitative) or each component's (binary) loading, k x reduced columns; a tile's members take theirs with their signs.
-        loadings = [component.loading for component in binary] or [conditional_loading]
         loaded = np.zeros((alpha.shape[0], draw_count))
-        row_bytes = law.tile_row_bytes() + _FLOAT_BYTES * draw_count
-        step = piece_rows(np, row_bytes, ties.member_count, fit.working_bytes)
-        with (broker.reserve(HOST, min(step, ties.member_count) * row_bytes, "a tile of posterior draws") if broker is not None else contextlib.nullcontext()):
-            for first in range(0, ties.member_count, step):
-                last = min(first + step, ties.member_count)
-                tile, group, sign = law.tile(first, last), ties.group[first:last], ties.sign[None, first:last]
-                if binary:
-                    for index, component_loading in enumerate(loadings):
-                        columns = np.flatnonzero(chosen == index)
-                        if columns.size:
-                            loaded[:, columns] += (component_loading[:, group] * sign) @ tile[:, columns]
-                else:
-                    loaded += (loadings[0][:, group] * sign) @ (tile - mean[first:last, model, None])
         if binary:
+            predictors = to_host(fit.gaussian.source.together(_draw_predictors, (law, ties, fit.working_bytes)))
+            fit.gaussian.count.note(draw_count, "draws")
+            for index in np.unique(chosen):
+                columns, component = chosen == index, binary[index]
+                loaded[:, columns] = component.covariance @ ((component.weights[:, None] * covariates).T @ predictors[:, columns])
             model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
         else:
+            crosses = [statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)]
+            conditional_loading = statistics.covariate_gram_pseudo_inverse @ np.concatenate(crosses, axis=0).T
+            for piece, drawn in _draw_tiles(law, 0, ties.member_count, fit.working_bytes):
+                loaded += (conditional_loading[:, ties.group[piece]] * ties.sign[None, piece]) @ (drawn - mean[piece, model, None])
             covariate_draws = alpha[:, model, None] - loaded
         models.append(ScoringModel(
             store_rows=np.asarray(statistics.active_rows, dtype=np.int64),
