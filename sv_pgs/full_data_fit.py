@@ -53,7 +53,7 @@ from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.window_rounds import Climb, CohortWindows, Laws, Members, Problem, climbed, cohort_windows, divergence, members_of, open_gains, swept, wide_records, wide_rows
+from sv_pgs.window_rounds import Climb, CohortWindows, Laws, Members, Problem, climbed, cohort_windows, divergence, laws_at, members_of, open_gains, swept, wide_records, wide_rows
 from sv_pgs.scale_mixture_ep import (
     CavityMoves,
     Cavity,
@@ -1146,13 +1146,19 @@ class _FullDataMeanField:
     def _round(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float] | FloatingPointError]:
         """``_sweeps`` on processors: one round of each model (``window_rounds``), all of them in one read there and back. A model whose round fails keeps its state and gets
         the error for its solve; the others go on."""
-        models, source, windows, started = sorted(requests), self.gaussian.source, self._windows, time.perf_counter()
-        self._records_products(models)
-        problems = {model: self._problem(model, requests[model]) for model in models}
-        begin = {
-            model: Laws(*(np.ascontiguousarray(getattr(self, name)[:, model]) for name in ("shift", "mean", "variance", "third", "fourth")), np.zeros(self.class_index.shape[0]))
-            for model in models
-        }
+        source, windows, started = self.gaussian.source, self._windows, time.perf_counter()
+        self._records_products(sorted(requests))
+        problems = {model: self._problem(model, requests[model]) for model in sorted(requests)}
+        found: dict[int, tuple[float, float, float, float] | FloatingPointError] = {}
+        begin: dict[int, Laws] = {}
+        for model, problem in problems.items():
+            try:
+                begin[model] = laws_at(problem, self._members, np.ascontiguousarray(self.mean[:, model]), np.ascontiguousarray(self.shift[:, model]))
+            except FloatingPointError as error:
+                found[model] = error
+        models = list(begin)
+        if not models:
+            return found
         wide = np.unique(np.concatenate([wide_records(windows, self._members, problems[model], begin[model]) for model in models]))
         missing = np.array([record for record in wide.tolist() if record not in windows.remainders], dtype=np.int64)
         if missing.size:
@@ -1164,7 +1170,6 @@ class _FullDataMeanField:
         ahead = np.column_stack([self.residual[model] for model in models]) - image
         back = _transposed_times(source, self.root[:, models] * ahead)
         read = time.perf_counter()
-        found: dict[int, tuple[float, float, float, float] | FloatingPointError] = {}
         climbs, bounds, gains = [], [], np.zeros(self.class_index.shape[0])
         for column, model in enumerate(models):
             try:
