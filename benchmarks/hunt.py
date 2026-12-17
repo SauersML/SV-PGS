@@ -42,6 +42,7 @@ from scipy.optimize import minimize
 from scipy.special import ndtr
 
 from benchmarks import drivers, gibbs
+from benchmarks.profile_log import ROW as LOG
 from benchmarks.summarize import read_table, table_text
 
 KNOBS = drivers.KNOBS | {
@@ -262,7 +263,7 @@ AIMS = {
     "share": lambda fit, other: (other["r2"] - fit["r2"]) / (other["r2"] + 0.02),
     "slope": lambda fit, other: off_scale(fit) - off_scale(other) if max(fit["r2"], other["r2"]) > FOUND else 0.0,
     "silent": lambda fit, other: float(silent(fit) and other["r2"] > FOUND),
-    "open": lambda fit, other: float(not fit.get("converged", False)),
+    "open": lambda fit, other: float(fit.get("converged") != "yes"),
     "seconds": lambda fit, other: math.log(fit.get("seconds", LIMIT)),
 }
 """What is large where the package does badly, from its score of a trait and the best other one."""
@@ -321,10 +322,10 @@ class Surface:
             factor = cholesky(smooth + (noise + 1e-6) * np.eye(count), lower=True)
             solved = cho_solve((factor, True), target)
             inner = cho_solve((factor, True), np.eye(count)) - np.outer(solved, solved)
-            product, away = inner * smooth, theta[: width] - 0.5
+            product, away = inner * smooth, theta[:width] - 0.5
             gaps = np.square(inputs).T @ product.sum(axis=1) - np.einsum("id,id->d", inputs, product @ inputs)  # half the sum of product x squared distance
             value = 0.5 * target @ solved + np.log(np.diagonal(factor)).sum() + 0.5 * away @ away  # a coordinate says little unless the values say otherwise
-            return value, np.array([*(np.exp(-2 * theta[: width]) * gaps + away), product.sum(), noise * np.trace(inner)])
+            return value, np.array([*(np.exp(-2 * theta[:width]) * gaps + away), product.sum(), noise * np.trace(inner)])
 
         begin = np.concatenate([np.full(width, 0.5), [0.0, -0.5]]) if start is None else start
         self.theta = minimize(loss, begin, jac=True, method="L-BFGS-B", bounds=[(-2.5, 4)] * width + [(-3, 3), (-4, 1)], options={"maxiter": 40 if start is None else 10}).x
@@ -445,7 +446,7 @@ def strength(knobs: Knobs) -> float:
     return knobs["people"] * knobs["heritability"] * factor / knobs["records"]
 
 
-FITS = ("setting", "engine", "seed", "trait", *KNOBS, *MORE, "strength", *RIVALS, *(f"{name}_slope" for name in RIVALS), "best_possible", "exact_under_learned", "r2", "slope", "silent", "converged", "open_gain", "seconds", "cores", "python", "processor", "note")
+FITS = ("setting", "engine", "seed", "trait", *KNOBS, *MORE, "strength", *RIVALS, *(f"{name}_slope" for name in RIVALS), "best_possible", "exact_under_learned", "r2", "slope", "silent", "converged", "open_gain", "best_other", "seconds", *LOG, "peak_gb", "cores", "python", "processor", "note")
 SUMMARY = ("setting", "engine", "studies", "strength", *RIVALS, "best_possible", "exact_under_learned", "svpgs", "rival", "loss", "se", "lost", "slope", "silent", "converged", "median_seconds")
 
 
@@ -456,8 +457,8 @@ def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
         for trait, fit in enumerate(fits):
             others = {other: study[other][trait] for other in RIVALS}
             yield shared | {other: score["r2"] for other, score in others.items()} | {f"{other}_slope": score["slope"] for other, score in others.items()} | {
-                "engine": name, "trait": trait, "best_possible": study["best"] and study["best"][trait]["r2"], "exact_under_learned": fit.get("exact_under_learned", {}).get("r2"), **{column: fit.get(column) for column in ("r2", "slope", "open_gain", "seconds")}, "silent": "yes" if silent(fit) else "no",
-                "converged": {True: "yes", False: "no"}.get(fit.get("converged")), "note": "; ".join(filter(None, [fit.get("why"), others["ldpred2"].get("why") and "LDpred2 gives no score"])),
+                "engine": name, "trait": trait, "best_possible": study["best"] and study["best"][trait]["r2"], "exact_under_learned": fit.get("exact_under_learned", {}).get("r2"), **{column: fit.get(column) for column in ("r2", "slope", "converged", "open_gain", "best_other", "seconds", "peak_gb")}, **fit.get("log", {}), "silent": "yes" if silent(fit) else "no",
+                "note": "; ".join(filter(None, [fit.get("why"), others["ldpred2"].get("why") and "LDpred2 gives no score"])),
             }
 
 

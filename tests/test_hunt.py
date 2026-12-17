@@ -88,7 +88,7 @@ def test_the_aims_and_the_table(tmp_path):
         return {"r2": r2, "slope": slope, **more}
 
     studies = [{"setting": "near_zero", "seed": seed, "knobs": SMALL, "cores": 2, "python": "3.12", "processor": "p", "best": None, "ridge": [score(0.1), score(0.1)], "ridge_per_sd": [score(0.2 + seed), score(0.2)],
-                "ldpred2": [score(0.0, math.nan, why="no chain"), score(0.3)], "engines": {"main": [score(0.1, 2.0, converged=True, open_gain=0.0, seconds=5.0), score(0.0, math.nan, converged=False, open_gain=1.0, seconds=5.0)]}}
+                "ldpred2": [score(0.0, math.nan, why="no chain"), score(0.3)], "engines": {"main": [score(0.1, 2.0, converged="yes", open_gain="0", seconds=5.0), score(0.0, math.nan, converged="no", open_gain="1", seconds=5.0)]}}
                for seed in (0, 0.1)]
     assert hunt.aim(studies[0], "loss", "main") == pytest.approx((0.1 + 0.3) / 2)
     assert hunt.aim(studies[0], "silent", "main") == hunt.aim(studies[0], "open", "main") == 0.5
