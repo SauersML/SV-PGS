@@ -1,0 +1,125 @@
+"""Genotypes that stay on one card, multiplied there and back with many columns at once (``cuda/genotypes.cu``)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+from sv_pgs.cuda import kernel
+
+GROUP = 512
+"""The people who share a row of words: every array of people is padded to whole groups."""
+_CHUNK = 8_192
+_THREADS = 256
+_HALF, _SINGLE = 2, 0
+"""``cudaDataType``."""
+_SINGLE_SUMS = 74
+"""``cublasComputeType_t`` of float32 sums: of float16 factors, on the tensor cores."""
+
+
+@dataclass(frozen=True)
+class CardBlock:
+    """Records ``first`` to ``last``: their codes, at 2 bits where ``unit`` is 127 and at 8 where it is 1, and their mean and scale in codes."""
+
+    first: int
+    last: int
+    unit: int
+    codes: Any
+    means: Any
+    scales: Any
+
+
+class People:
+    """``count`` diseases' weights and the residual r of each of ``columns`` columns, all [.][person] in float32, with r free of the covariates.
+
+    A column belongs to the disease ``owner`` names. ``curvatures`` [column] is d'X'WXd, less the covariates' part, of the last step d taken from r."""
+
+    def __init__(self, cupy: Any, covariates: Any, weights: Any, residuals: Any, owner: np.ndarray) -> None:
+        columns, (own, people) = residuals.shape[0], covariates.shape
+        self.covariates, self.weights, self.residuals, self.owner = covariates, weights, residuals, cupy.asarray(owner, dtype=np.int32)
+        self.chunks = -(-people // _CHUNK)
+        self.parts = cupy.empty((columns, self.chunks, 3 + own))
+        self.steps = cupy.empty((columns, own), dtype=np.float32)
+        self.peaks, self.totals, self.curvatures = cupy.zeros(columns, dtype=np.float32), cupy.empty(columns), cupy.empty(columns)
+        design = covariates.astype(np.float64)
+        self.weighted = weights.astype(np.float64) @ design.T
+        self.inverses = cupy.linalg.inv(cupy.stack([(design * weight) @ design.T for weight in weights]))
+
+
+class CardGenotypes:
+    """The blocks of one card and the arrays every product shares, laid out once: ``tile`` holds the block that is open."""
+
+    def __init__(self, cupy: Any, people: int, width: int, columns: int) -> None:
+        if people % GROUP:
+            raise ValueError("the people have to be padded to whole groups")
+        self.cupy, self.people, self.blocks = cupy, people, []
+        self.tile = cupy.empty((width, people), dtype=np.float16)
+        longest = max(people, width)
+        self.pieces, self.sums = cupy.empty(2 * columns * longest, dtype=np.float16), cupy.zeros(2 * columns * longest, dtype=np.float32)
+        self.moved_peaks, self.centres = cupy.empty(columns, dtype=np.float32), cupy.empty(columns)
+
+    def load(self, first: int, codes: Any, means: Any, scales: Any) -> None:
+        """The next block, its int8 codes [record][person] on the card: kept at 2 bits if every one is -127, 0 or 127."""
+        cupy, records, row_words = self.cupy, codes.shape[0], self.people // 16
+        words, dosage = cupy.empty((records, row_words), dtype=np.uint32), cupy.zeros(records, dtype=np.int32)
+        kernel("genotypes", "pack", COVARIATES=1)((-(-words.size // _THREADS),), (_THREADS,), (codes, words, dosage, np.int64(words.size), np.int32(row_words)))
+        whole = not bool(dosage.any())
+        self.blocks.append(CardBlock(
+            first, first + records, 127 if whole else 1, words if whole else codes, cupy.asarray(means, dtype=np.float32), cupy.asarray(scales, dtype=np.float32),
+        ))
+
+    def open(self, block: CardBlock) -> None:
+        name, count = ("decode_whole", block.codes.size) if block.unit == 127 else ("decode_bytes", block.codes.size // 4)
+        kernel("genotypes", name, COVARIATES=1)((-(-count // _THREADS),), (_THREADS,), (block.codes, self.tile, np.int64(count)))
+
+    def _product(self, records: int, columns: int, back: bool) -> None:
+        """sums [2 column + piece][.] = pieces times the open block, over the people (``back``) or over the records."""
+        cublas, handle = self.cupy.cuda.cublas, self.cupy.cuda.device.get_cublas_handle()
+        cublas.setStream(handle, self.cupy.cuda.get_current_stream().ptr)
+        one, zero = np.ones(1, dtype=np.float32), np.zeros(1, dtype=np.float32)
+        given, made = (self.people, records) if back else (records, self.people)
+        cublas.gemmEx(
+            handle, cublas.CUBLAS_OP_T if back else cublas.CUBLAS_OP_N, cublas.CUBLAS_OP_N, made, 2 * columns, given, one.ctypes.data, self.tile.data.ptr, _HALF,
+            self.people, self.pieces.data.ptr, _HALF, given, zero.ctypes.data, self.sums.data.ptr, _SINGLE, made, _SINGLE_SUMS, -1,
+        )
+
+    def begin(self, state: People) -> None:
+        """The covariates' step that is due before the first product with ``state``'s residuals."""
+        columns = state.residuals.shape[0]
+        self.sums[: 2 * columns * self.people] = 0.0
+        self.moved_peaks[:columns], self.centres[:columns] = 0.0, 0.0
+        self._move(state)
+
+    def back(self, block: CardBlock, state: People, products: Any) -> None:
+        """products [column][record] = X'r of the open block, in float64."""
+        columns, records = state.residuals.shape[0], block.last - block.first
+        own = state.covariates.shape[0]
+        kernel("genotypes", "cut_people", COVARIATES=own)((-(-self.people // _THREADS), columns), (_THREADS,), (
+            state.residuals, state.weights, state.owner, state.covariates, state.steps, state.peaks, self.pieces, np.int32(self.people),
+        ))
+        state.steps[...] = 0.0
+        self._product(records, columns, True)
+        kernel("genotypes", "join_records", COVARIATES=own)((-(-records * columns // _THREADS),), (_THREADS,), (
+            self.sums, state.peaks, state.totals, block.means, block.scales, np.float32(block.unit), np.int32(records), np.int32(columns), products,
+        ))
+
+    def there(self, block: CardBlock, steps: Any, state: People) -> None:
+        """r = r - W X d for the open block's steps d [column][record], in float64."""
+        columns, records = state.residuals.shape[0], block.last - block.first
+        kernel("genotypes", "cut_records", COVARIATES=1)((columns,), (_THREADS,), (
+            steps, block.means, block.scales, np.float32(block.unit), np.int32(records), self.pieces, self.moved_peaks, self.centres,
+        ))
+        self._product(records, columns, False)
+        self._move(state)
+
+    def _move(self, state: People) -> None:
+        columns, own = state.residuals.shape[0], state.covariates.shape[0]
+        kernel("genotypes", "move", COVARIATES=own)((columns, state.chunks), (_THREADS,), (
+            self.sums, self.moved_peaks, self.centres, state.weights, state.owner, state.covariates, state.residuals, state.parts, np.int32(self.people),
+            np.int32(state.chunks),
+        ))
+        kernel("genotypes", "covariate_steps", COVARIATES=own)((-(-columns // 32),), (32,), (
+            state.parts, state.inverses, state.weighted, state.owner, np.int32(columns), np.int32(state.chunks), state.steps, state.peaks, state.totals,
+            state.curvatures,
+        ))

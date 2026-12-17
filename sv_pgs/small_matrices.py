@@ -1,19 +1,14 @@
 """One symmetric positive definite matrix for each disease, factored, solved and inverted together on a card (``cuda/small.cu``)."""
 from __future__ import annotations
 
-import functools
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from sv_pgs.cuda import kernel
+
 TILE = 64
 _THREADS = 256
-
-
-@functools.cache
-def _module(cupy: Any) -> Any:
-    return cupy.RawModule(code=(Path(__file__).parent / "cuda" / "small.cu").read_text(), options=("--std=c++14",))
 
 
 class SmallMatrices:
@@ -24,7 +19,7 @@ class SmallMatrices:
     ``failed`` [matrix] is not 0 (its first pivot that is not positive, counted from 1) is left as it is."""
 
     def __init__(self, cupy: Any, count: int, size: int) -> None:
-        self.cupy, self.count, self.width = cupy, count, -(-size // TILE) * TILE
+        self.count, self.width = count, -(-size // TILE) * TILE
         self.matrices = cupy.zeros((count, self.width, self.width))
         self.corners = cupy.zeros((count, self.width // TILE, TILE, TILE))
         self.sides = cupy.zeros((count, self.width))
@@ -32,7 +27,7 @@ class SmallMatrices:
         self.failed = cupy.zeros(count, dtype=np.int32)
 
     def _launch(self, name: str, tiles: int, *arguments: Any) -> None:
-        _module(self.cupy).get_function(name)((self.count, tiles), (_THREADS,), arguments)
+        kernel("small", name)((self.count, tiles), (_THREADS,), arguments)
 
     def _tiles(self, count: int, out: tuple[Any, int, int], left: tuple[Any, int, int], right: tuple[Any, int], first: int, first_step: int, last: int, keep: float, sign: float) -> None:
         """``tiles`` in ``small.cu``: an array is (it, the row and column in tiles where it starts); ``out`` and ``left`` move down a row of tiles
