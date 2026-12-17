@@ -150,7 +150,9 @@ def exact(cohort: Path, seeds: list[int], out: Path) -> None:
             names = [f"infinitesimal_{kind}_h{heritability}_s{seed}" for kind, seed in product(ALIKE, seeds)]
             outcomes = np.column_stack([stored_traits[name][:trained] for name in names])
             covariance = products * np.float32(effect_variance("infinitesimal", heritability, variance))
-            covariance *= np.float32(ALIKE[assumed]) + np.float32(1 - ALIKE[assumed]) * (proportions @ proportions[:trained].T)
+            for start in range(0, training.size, 4096):
+                part = slice(start, start + 4096)
+                covariance[part] *= np.float32(ALIKE[assumed]) + np.float32(1 - ALIKE[assumed]) * (proportions[part] @ proportions[:trained].T)
             system = covariance[:trained].astype(np.float64)
             system[np.diag_indices(trained)] += 1 - heritability
             factor = cholesky(system, lower=True, overwrite_a=True, check_finite=False)
