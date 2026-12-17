@@ -72,7 +72,7 @@ from all_of_us.pipeline import FINISH_INPUTS, _STEPS, _export_step, _steps, _sto
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, Run, STEP_NAMES, STEP_VERSIONS, StepPart
 from all_of_us.samples import samples_inputs
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
-from all_of_us.sites import StrataSites, path_counts, store_group_first, strata_manifest
+from all_of_us.sites import StrataSites, path_counts, read_tandem_repeats, store_group_first, strata_manifest
 from all_of_us.store import store_inputs
 from benchmarks.bench_real import aou_compare, aou_rivals
 from sv_pgs import all_of_us, artifact, content_identity, fit_model, held_out_comparison, measurement_model, output_tables, stage2_wiring
@@ -1218,6 +1218,15 @@ def test_a_row_that_does_not_fill_its_table_is_refused_before_anything_is_writte
         assert not (tmp_path / table.name).exists()
     output_tables.write_table(tmp_path / table.name, [whole])
     assert read_table(tmp_path / table.name)
+
+
+def test_overlapping_repeats_are_refused_with_the_file_and_chromosome_when_they_are_read(tmp_path: Path) -> None:
+    repeats = tmp_path / "repeats.bed"
+    repeats.write_text("chr1\t10\t20\nchr2\t5\t9\nchr2\t8\t12\n")
+    with pytest.raises(ValueError, match="repeats.bed: intervals on chr2 .*overlap"):
+        read_tandem_repeats(repeats)
+    repeats.write_text("chr2\t8\t12\nchr2\t5\t8\n")
+    assert read_tandem_repeats(repeats)["chr2"][0].tolist() == [5, 8]
 
 
 def test_export_refuses_a_count_of_one_to_twenty(tmp_path: Path) -> None:
