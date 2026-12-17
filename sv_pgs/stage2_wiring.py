@@ -610,7 +610,8 @@ def _fit_group(
     def own_records(kind: int) -> _OwnRecords:
         with reading:
             if kind not in records:
-                records[kind] = _OwnRecords.of(store, load_statistics(own_stage0[kind].place), member_rows, log_reliability, annotated_prior)
+                own = statistics if own_stage0[kind] is group_stage0 else load_statistics(own_stage0[kind].place)
+                records[kind] = _OwnRecords.of(store, own, member_rows, log_reliability, annotated_prior)
             return records[kind]
 
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
