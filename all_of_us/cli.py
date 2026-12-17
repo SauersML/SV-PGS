@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 
 from all_of_us import mirror
@@ -12,7 +11,6 @@ from all_of_us.pipeline import PART, run_pipeline
 from all_of_us.run import STEP_NAMES
 from sv_pgs import cli
 from sv_pgs.compute_budget import detect_compute_budget
-from sv_pgs.progress import QUIET_STACK_SECONDS, sample_quiet_stacks
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -74,8 +72,6 @@ def build_parser() -> argparse.ArgumentParser:
 def _main_impl(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "workspace-run":
-        if os.environ.get(QUIET_STACK_SECONDS):
-            sample_quiet_stacks(float(os.environ[QUIET_STACK_SECONDS]))
         if args.base and args.mirror is None:
             raise SystemExit("workspace-run --base needs --mirror, which names the runs this one is based on.")
         remote, bases = (None, []) if args.mirror is None else mirror.mirrors(args.mirror, args.base or ())
