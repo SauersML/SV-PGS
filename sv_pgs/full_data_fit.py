@@ -1362,6 +1362,7 @@ class _FullDataMeanField:
                     # The sites of another prior's solution bound nothing under this one, and no earlier step tells how far to go. The start's do.
                     back(entry)
                     entry, held = None, self.sites[model]
+                    log(f"mean-field solve: model {model} begins again from its start's sites: its first objective {value:.6g} is above any likelihood's {ceiling:.6g}")
                     self._reweight(model, BernoulliSites.start(held.labels, held.training))
                     elbo, gain, previous_gain = None, None, None
                     continue
@@ -2232,13 +2233,13 @@ def fit_empirical_bayes(
         fixed_points._check_residuals(range(gaussian.model_count), returned=True)
 
     def search(models: Sequence[int]) -> FullDataFit:
-        started = time.perf_counter()
+        started, read = time.perf_counter(), gaussian.count.passes
         mixture = _mode_mixture(
             fixed_points, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
             orders=mode_orders, models=models,
         )
-        searched = time.perf_counter()
-        timing("mode_search", searched - started, models=len(models))
+        searched, before, read = time.perf_counter(), read, gaussian.count.passes
+        timing("mode_search", searched - started, models=len(models), reads=read - before, reads_before=before)
         averaged = [model for model in models if binary[model]]
         if averaged:
             # The place of one variance has the sweeps of a fit of its own.
@@ -2252,7 +2253,7 @@ def fit_empirical_bayes(
             else:
                 peaks.append(_Peak("one variance", places, [[_component(place, model)] for model in range(gaussian.model_count)], place.sites))
             mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks)
-            timing("prior_average", time.perf_counter() - searched, models=len(averaged))
+            timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
         return _searched_fit(
             gaussian, fixed_points, fits, hyperparameters, restored, courses, unresolved, tuple(refusals),
             mixture, draw_count, working_bytes, gram_route,
