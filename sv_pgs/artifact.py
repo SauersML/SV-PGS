@@ -43,7 +43,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import acceptance, ending_notes, require_scorable, subset_refusals
+from sv_pgs.model_acceptance import acceptance, ending_notes, found_nothing, require_scorable, subset_refusals
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
@@ -294,9 +294,9 @@ def _staging(target: Path) -> Iterator[Path]:
 
 
 def save_model(path: str | Path, model: FittedModel) -> None:
-    """Write ``model`` to the new directory ``path``, atomically."""
+    """Write ``model`` to ``path``, a new directory or an empty one, atomically."""
     target = Path(path)
-    if target.exists():
+    if target.exists() and any(target.iterdir()):
         raise FileExistsError(f"{target} exists; a model is never overwritten.")
     arrays: dict[str, np.ndarray] = {"noise_variance": model.noise_variance, "covariate_columns": np.asarray(model.covariate_columns)}
     for index, scoring in enumerate(model.scoring):
@@ -501,7 +501,9 @@ def predict_models(
 def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
     """Score ``model`` on the store columns ``sample_indices``, distinct and in any order, whose covariates are
     ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. A model that
-    did not converge has no variances (NaN): its draws spread about the state its fit stopped at, not about its solution."""
+    did not converge has no variances (NaN): its draws spread about the state its fit stopped at, not about its solution. One
+    that found nothing (``found_nothing``) has none of its genetic scores, near 0 and no measure of what it missed; its
+    predictive variance stands, since what a fit does not explain is in its noise."""
     _checked_store([model], store)
     samples, values = _checked_people(store, sample_indices, covariates, model.covariate_names)
     drawless = [name for name, scoring in zip(model.model_names, model.scoring) if not scoring.draw_count]
@@ -529,7 +531,8 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
             predictive_mean[:, index], predictive_variance[:, index] = probability, probability * (1.0 - probability)
     if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
         raise ValueError("the predictive variance is not finite and non-negative.")
-    genetic.variances[:, ~model.converged] = predictive_variance[:, ~model.converged] = np.nan
+    genetic.variances[:, ~model.converged | found_nothing(model.certificate)] = np.nan
+    predictive_variance[:, ~model.converged] = np.nan
     given = np.argsort(order)
     return Prediction(
         genetic=GeneticScores(genetic.means[given], genetic.variances[given]), linear_predictor=linear_predictor[given],

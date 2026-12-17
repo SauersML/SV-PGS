@@ -1585,13 +1585,38 @@ def _data_objective(
         )
         # The device kernel returns the terms' sizes, not their pieces: the bound is the summation lemma's on K-term
         # log-sum-exps and p terms, (K + 1 + p) eps of the sizes.
-        return _Objective(
+        found = _Objective(
             value=value, gradient=gradient, hessian=hessian, magnitude=magnitude,
             rounding=(prior.grid_size + 1 + prior.variant_count) * _EPSILON * magnitude,
         )
-    if prior.scale_size:
-        return _host_objective(prior, coefficients, cavity, working_bytes, hessian_too)
-    return _held_rows_objective(prior, coefficients, cavity, working_bytes, hessian_too)
+    elif prior.scale_size:
+        found = _host_objective(prior, coefficients, cavity, working_bytes, hessian_too)
+    else:
+        found = _held_rows_objective(prior, coefficients, cavity, working_bytes, hessian_too)
+    _balance(prior, coefficients, found)
+    return found
+
+
+def _balance(prior: ScaleMixturePrior, coefficients: F64Array, objective: _Objective) -> None:
+    """Take the entries of ``objective``'s gradient and Hessian that cancel from the ones that do not, in place.
+
+    A shift of a class's whole log density changes nothing, so the class's gradient sums to zero over its nodes, and so do each row of
+    its Hessian and each of its columns with the scales. Where nearly all of the mass sits on one node, that node's own entries are
+    differences of sums as large as the class: their rounding is eps times its variants, and what is left of the curvature is far
+    smaller. V took its determinant from that rounding, and at three states of one fit of 10,000 records it lay 17 to 30 nats above the
+    evidence it approximates [sim-only]. So the Hessian's diagonal is the negative sum of the row's other entries, and the heaviest
+    node's gradient and scale entries are the negative sums of the other nodes'."""
+    scales = slice(prior.density_size, prior.density_size + prior.scale_size)
+    for class_position, node in enumerate(np.argmax(class_log_density(prior, coefficients), axis=1)):
+        start = class_position * prior.grid_size
+        span, own = slice(start, start + prior.grid_size), start + int(node)
+        block = objective.hessian[span, span]
+        np.fill_diagonal(block, 0.0)
+        np.fill_diagonal(block, -np.sum(block, axis=1))
+        objective.gradient[own] = 0.0
+        objective.gradient[own] = -float(np.sum(objective.gradient[span]))
+        objective.hessian[own, scales] = 0.0
+        objective.hessian[own, scales] = objective.hessian[scales, own] = -np.sum(objective.hessian[span, scales], axis=0)
 
 
 def _held_rows_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, hessian_too: bool) -> _Objective:
@@ -1715,6 +1740,30 @@ def _ascent_direction(negative_hessian: F64Array, gradient: F64Array, spectrum: 
     return eigenvectors @ ((eigenvectors.T @ gradient) / magnitudes)
 
 
+def _first_radius(gradient: F64Array, spectrum: tuple[F64Array, F64Array], resolution: float, rounding: float) -> float:
+    """The first trust radius on a model with gradient g and curvature ``spectrum``: the Cauchy step's length on its magnitude,
+    ||g||^3 / g'|H|g, the model's steepest-ascent maximizer. Newton's step divides each direction's gradient by its own curvature,
+    which the rounding floor on a direction the data barely curve makes astronomically long (|x| 1.3e4 on the first trial of a real
+    gene, which put a class's density below the lattice; 710 units along the unidentified deviation of gene 1's classes without a
+    variant, at an unchanged V); the Cauchy step weighs the gradient by all the curvature it sees.
+
+    Near a maximum that weighing can make it shorter than x's ``resolution`` while the soft directions still have a gain: what is
+    left of the gradient on a stiff direction sets the length for all of them. No step of that length moves x, and the search would
+    end where it began. It then begins at Newton's length on the directions whose own gain, g_i^2 / (2 |h_i|), is above the
+    objective's ``rounding``, which leaves out those the data barely curve."""
+    components = spectrum[1].T @ gradient
+    magnitudes = np.abs(spectrum[0])
+    curvature = float(np.sum(magnitudes * np.square(components)))
+    if not curvature > 0.0:
+        return 0.0
+    cauchy = float(np.linalg.norm(gradient)) ** 3 / curvature
+    if not cauchy <= resolution:
+        return cauchy
+    gains = magnitudes > 0.0
+    gains[gains] = 0.5 * np.square(components[gains]) / magnitudes[gains] > rounding
+    return float(np.linalg.norm(components[gains] / magnitudes[gains]))
+
+
 def _trust_region_step(
     negative_hessian: F64Array, gradient: F64Array, radius: float, spectrum: tuple[F64Array, F64Array] | None = None
 ) -> F64Array:
@@ -1826,12 +1875,9 @@ def _maximize_coefficients(
     # every trust-region trial at that point; a direction flat to rounding counts as flat (``_resolved_spectrum``).
     spectrum = _resolved_spectrum(_spectrum(-hessian))
     ascent = _ascent_direction(-hessian, gradient, spectrum)
-    # The first radius is the Cauchy step's length on |-H|, ||g||^3 / g'|-H|g (as the outer loop's, ``_cauchy_radius``),
-    # never Newton's: on a direction the data barely curve Newton's step divides a gradient at rounding by a curvature
-    # at rounding (gene 1's classes without a variant: 710 units along their unidentified deviation, at an unchanged V).
-    components = spectrum[1].T @ gradient
-    curvature = float(np.sum(np.abs(spectrum[0]) * np.square(components)))
-    radius = float(np.linalg.norm(gradient)) ** 3 / curvature if curvature > 0.0 else 0.0
+    radius = _first_radius(
+        gradient, spectrum, _HALF_PRECISION * (1.0 + float(np.linalg.norm(coefficients))), objective.rounding + _EPSILON * abs(value)
+    )
     last_contraction: float | None = None
     while True:
         # The objective's own rounding (its terms' and their summation's) plus the penalized value's arithmetic.
@@ -3267,6 +3313,85 @@ def _line_corrections(
     return _line_log_integrals(prior, log_smoothing, coefficients, directions, value, cavity, working_bytes, share)
 
 
+def _split_null(prior: ScaleMixturePrior, coefficients: F64Array, negative: F64Array) -> tuple[F64Array, F64Array]:
+    """The unpenalized space N at x in two orthonormal parts: the directions the objective still sees, and those on which it is at its
+    limit, ``negative`` (-H, or B + S) being zero there to its rounding, the whole row of it.
+
+    Where the data want one variance, a narrower density is always at least as good: along the direction that narrows it the objective
+    has a limit and no maximum. Once a class's mass sits on one node or on two neighbours, every derivative along that direction is
+    below rounding and the sign of its curvature is a coin toss. The masses, and so -H's entries, are known to eps times the largest
+    log density, which grows with x as the density narrows; where that leaves less than half of double precision, nothing is told."""
+    null_basis = prior.null_basis
+    known = _EPSILON * max(negative.shape[0], float(np.max(np.abs(class_log_density(prior, coefficients)))))
+    if not (null_basis.shape[1] and known <= _HALF_PRECISION and np.all(np.isfinite(negative))):
+        return null_basis, null_basis[:, :0]
+    turned = null_basis @ np.linalg.eigh(null_basis.T @ negative @ null_basis)[1]
+    limit = np.linalg.norm(negative @ turned, axis=0) <= known * float(np.linalg.norm(negative))
+    return (turned[:, ~limit], turned[:, limit]) if np.any(limit) else (null_basis, null_basis[:, :0])
+
+
+def _penalized_at(prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> float:
+    """The penalized objective's value at x, the local model's term with it where the prior has an anchor."""
+    return _data_value(prior, coefficients, cavity, working_bytes) - _penalty_value(prior, log_smoothing, coefficients)[0] - _anchor_value(prior, coefficients)[0]
+
+
+def _narrowed(
+    prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, negative: F64Array, value: float, rounding: float,
+    reached: float | F64Array, cavity: Cavity, working_bytes: int,
+) -> tuple[F64Array, F64Array] | None:
+    """x with its narrowing taken twice as far, at no loss of the penalized objective, and each class's largest log density in size there;
+    None where there is no such place.
+
+    On the way to its limit (``_split_null``) a direction passes places where its own curvature is rounding already and the rest of
+    its row is not yet. B + S is not resolvably definite there and V had no value, though it has one a little before and a little
+    beyond: the two sides of a weight could differ in that. The limit is the same from all of them, so x goes on. Its part along the
+    flattest directions is doubled, which squares the masses that are left: the flattest alone first, then with the next, since
+    location and width are both flat where all of the mass is on one node, and only the two together narrow. Doubling can at most double
+    a class's largest log density: for some class at least half of that has to arrive, counted from here and from every earlier step
+    (``reached``), so x goes round in no circle and few steps fit in before double precision ends."""
+    moving = _split_null(prior, coefficients, negative)[0]
+    if not (moving.shape[1] and np.all(np.isfinite(negative))):
+        return None
+    curvatures, axes = np.linalg.eigh(moving.T @ negative @ moving)
+    order = np.argsort(np.abs(curvatures))
+    flat = int(np.count_nonzero(np.abs(curvatures) <= _HALF_PRECISION * float(np.linalg.norm(negative))))
+    flattest = moving @ axes[:, order[:flat]]
+    largest = np.maximum(np.max(np.abs(class_log_density(prior, coefficients)), axis=1), reached)
+    for count in range(1, flat + 1):
+        place = coefficients + flattest[:, :count] @ (flattest[:, :count].T @ coefficients)
+        grown = np.max(np.abs(class_log_density(prior, place)), axis=1)
+        if not (np.any(grown - largest >= 0.5 * largest) and _EPSILON * float(np.max(grown)) <= _HALF_PRECISION):
+            continue
+        if _penalized_at(prior, log_smoothing, place, cavity, working_bytes) >= value - rounding:
+            return place, np.maximum(largest, grown)
+    return None
+
+
+def _gain_beyond(
+    prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, directions: F64Array, value: float, rounding: float, refused: float,
+    cavity: Cavity, working_bytes: int,
+) -> float:
+    """The most the penalized objective still gains along ``directions``, on which it is at its limit (``_split_null``): each is followed
+    both ways, over a distance that begins at x's own size and doubles while the objective rises by more than its rounding. (The Newton
+    decrement gives half of it: along such a direction gradient and curvature fall alike.) Infinite where the objective passes
+    ``refused``, which only the local model's quadratic can."""
+    gain = 0.0
+    for direction in directions.T:
+        highest = value
+        for side in (1.0, -1.0):
+            length = side * (1.0 + float(np.linalg.norm(coefficients)))
+            while True:
+                place = coefficients + length * direction
+                there = _penalized_at(prior, log_smoothing, place, cavity, working_bytes)
+                if there > refused:
+                    return np.inf
+                if not there > highest + rounding:
+                    break
+                highest, length = there, 2.0 * length
+        gain += highest - value
+    return gain
+
+
 def _standardized(
     prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int
 ) -> tuple[float, F64Array] | None:
@@ -3280,8 +3405,10 @@ def _standardized(
     null_basis = prior.null_basis
     complement = np.linalg.svd(np.eye(negative.shape[0]) - null_basis @ null_basis.T)[0][:, : negative.shape[0] - null_basis.shape[1]]
     response = np.eye(negative.shape[0])
-    if null_basis.shape[1]:
-        response = response - null_basis @ np.linalg.solve(null_basis.T @ negative @ null_basis, null_basis.T @ negative)
+    # A direction on which the objective is at its limit does not respond.
+    moving = _split_null(prior, coefficients, negative)[0]
+    if moving.shape[1]:
+        response = response - moving @ np.linalg.solve(moving.T @ negative @ moving, moving.T @ negative)
     moved = response @ complement
     schur = moved.T @ negative @ moved
     eigenvalues, eigenvectors = np.linalg.eigh(0.5 * (schur + schur.T))
@@ -3543,7 +3670,6 @@ def _evidence_once(
     envelope). Every step is still accepted on V itself.
     """
     penalty = _penalty_matrix(prior, log_smoothing)
-    null_basis = prior.null_basis
     complement = prior.penalized_directions
     # F - P is at most the data objective's ceiling (Z_j <= sup l_j for every prior), so an objective above it owes the
     # rest to the anchor's quadratic alone. Where S + C is indefinite the quadratic has no upper bound, and the ascent
@@ -3556,7 +3682,8 @@ def _evidence_once(
     # sqrt(c'(-H)^-1 c) sqrt(2 d) / 2, c their x-gradient. The inner tolerance tightens until that is below ``tolerance``.
     inner_tolerance = tolerance
     coefficients = np.array(start, dtype=np.float64, copy=True)
-    previous = None
+    previous: F64Array | None = None
+    reached: float | F64Array = 0.0
     while True:
         if maximize:
             coefficients, objective = _maximize_coefficients(prior, log_smoothing, coefficients, cavity, working_bytes, inner_tolerance, refused)
@@ -3565,20 +3692,31 @@ def _evidence_once(
         value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
         if value > refused:
             return None
+        rounding = objective.rounding + _EPSILON * abs(value)
+        # Towards the limit a direction leaves V's determinants: its row of B + S falls as its own curvature does, so its part of the
+        # Schur complement, the row's square over that curvature, goes to zero. V is taken without it, and what is left along it
+        # is charged.
+        null_basis, narrowing = _split_null(prior, coefficients, -hessian)
+        beyond = _gain_beyond(prior, log_smoothing, coefficients, narrowing, value, rounding, refused, cavity, working_bytes)
+        if not np.isfinite(beyond):
+            return None
         try:
             fixed = _profiled_factor(-hessian, null_basis, complement)
         except np.linalg.LinAlgError:
-            return None
+            narrowed = _narrowed(prior, log_smoothing, coefficients, -hessian, value, rounding, reached, cavity, working_bytes) if maximize else None
+            if narrowed is None:
+                return None
+            (coefficients, reached), previous = narrowed, None
+            continue
         covariance, weight = fixed.inverse, fixed.weight
         newton_decrement = 0.5 * float(gradient @ covariance @ gradient)
         curvature_gradient = _curvature_trace_gradient(prior, coefficients, cavity, weight, working_bytes)
         sensitivity = max(float(curvature_gradient @ covariance @ curvature_gradient), np.finfo(np.float64).tiny)
-        rounding = objective.rounding + _EPSILON * abs(value)
         # x-hat's error moves the determinant terms by this much at first order, and F itself by the decrement (the
         # quadratic model's own gain); together, the inner maximizer's share of V's error. Both are the local
         # quadratic model's estimates, not bounds: they hold to the order the model holds, and the certificate's
         # reader knows them as that (``OuterFit.fixed_point_term_measured``).
-        inner_error = 0.5 * float(np.sqrt(sensitivity * 2.0 * newton_decrement)) + newton_decrement
+        inner_error = 0.5 * float(np.sqrt(sensitivity * 2.0 * newton_decrement)) + newton_decrement + beyond
         if not maximize or 0.5 * np.sqrt(sensitivity * 2.0 * newton_decrement) <= tolerance or newton_decrement <= rounding:
             break
         if previous is not None and np.array_equal(coefficients, previous):
@@ -3661,10 +3799,10 @@ def _evidence_once(
         effective_degrees=effective_degrees,
         penalty_sizes=penalty_sizes,
         penalized_value=value,
-        newton_decrement=0.5 * float(gradient @ total_covariance @ gradient),
+        newton_decrement=0.5 * float(gradient @ total_covariance @ gradient) + beyond,
         magnitude=objective.magnitude + abs(evidence_value),
         precision=-hessian,
-        inner_decrement=newton_decrement,
+        inner_decrement=newton_decrement + beyond,
     )
 
 
@@ -4576,6 +4714,8 @@ class _NewtonB:
     eigenvalues: F64Array
     definite: bool
     decrement: float
+    # The penalized objective's rounding at x.
+    rounding: float = 0.0
 
 
 def _penalized_gradient(prior: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> F64Array:
@@ -4596,16 +4736,26 @@ def _newton_b(
     weights = log_smoothing[np.isfinite(log_smoothing)]
     origin = allowed.T @ coefficients
     objective = _data_objective(view, origin, point.cavity, working_bytes)
-    _value, gradient, hessian = _penalized(view, objective, weights, _penalty_matrix(view, weights), origin)
+    value, gradient, hessian = _penalized(view, objective, weights, _penalty_matrix(view, weights), origin)
     # At the fixed point the correction makes A + S exactly B + S.
     total = -hessian + correction.on(view.coefficient_map)
     total = 0.5 * (total + total.T)
+    rounding = objective.rounding + _EPSILON * abs(value)
+    narrowing = _split_null(view, origin, total)[1]
+    beyond = _gain_beyond(view, weights, origin, narrowing, value, rounding, np.inf, point.cavity, working_bytes)
+    if narrowing.shape[1]:
+        # No step goes along a direction on which the evidence is at its limit: it has no gradient there and the largest curvature. What
+        # is left along it is counted whole.
+        others = np.eye(total.shape[0]) - narrowing @ narrowing.T
+        gradient = others @ gradient
+        total = others @ total @ others + float(np.linalg.norm(total)) * (narrowing @ narrowing.T)
     eigenvalues, eigenvectors = np.linalg.eigh(total)
     definite = bool(eigenvalues[0] > 0.0)
     components = eigenvectors.T @ gradient
     return _NewtonB(
         view=view, allowed=allowed, log_smoothing=log_smoothing, origin=origin, gradient=gradient, total=total, eigenvectors=eigenvectors,
-        eigenvalues=eigenvalues, definite=definite, decrement=0.5 * float(np.sum(components * components / eigenvalues)) if definite else np.inf,
+        eigenvalues=eigenvalues, definite=definite, rounding=rounding,
+        decrement=0.5 * float(np.sum(components * components / eigenvalues)) + beyond if definite else np.inf,
     )
 
 
@@ -4732,15 +4882,9 @@ def _inner_step_agreement(start_gradient: F64Array, end_gradient: F64Array, prop
 
 
 def _cauchy_radius(newton: _NewtonB) -> float:
-    """The first trust radius: the Cauchy step's length on |B + S|, ||g||^3 / g'|B + S| g, the model's steepest-ascent
-    maximizer. Newton's step on |B + S| divides each direction's gradient by its own curvature, which the rounding
-    floor on a direction the data barely curve makes astronomically long (|x| 1.3e4 on the first
-    trial of a real gene, which put a class's density below the lattice); the Cauchy step weighs the gradient by
-    all the curvature it sees."""
-    components = newton.eigenvectors.T @ newton.gradient
-    curvature = float(np.sum(np.abs(newton.eigenvalues) * np.square(components)))
-    norm = float(np.linalg.norm(newton.gradient))
-    return norm**3 / curvature if curvature > 0.0 else 0.0
+    """The outer loop's first trust radius on B + S (``_first_radius``), a step counting as one from half of double precision of x."""
+    resolution = _HALF_PRECISION * (1.0 + float(np.max(np.abs(newton.origin))))
+    return _first_radius(newton.gradient, (newton.eigenvalues, newton.eigenvectors), resolution, newton.rounding)
 
 
 @dataclass(frozen=True)
