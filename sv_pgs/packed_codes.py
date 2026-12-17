@@ -10,6 +10,7 @@ It computes with those as it would with codes that lay there, so no result depen
 from __future__ import annotations
 
 import mmap
+import sys
 import threading
 from typing import Any, NamedTuple
 
@@ -62,7 +63,7 @@ def room(people):
 
 
 @compiled(nogil=True)
-def named(word):
+def entry_of(word):
     """The person and the code of a list's entry."""
     return np.int64(word >> _BYTE), np.int64(word & MISSING_CODE)
 
@@ -72,7 +73,7 @@ def first_entry(words, low, high, person):
     """The first entry of the list low to high whose person isn't before ``person``."""
     while low < high:
         middle = (low + high) // 2
-        if named(words[middle])[0] < person:
+        if entry_of(words[middle])[0] < person:
             low = middle + 1
         else:
             high = middle
@@ -97,7 +98,7 @@ def stretch(codes, record, start, stop, held):
         out[:] = np.int8(np.int64(codes.base[record]) - SIGNED_CODE_OFFSET)
     last = codes.lists[record, 1]
     for entry in range(first_entry(codes.words, codes.lists[record, 0], last, start), last):
-        person, code = named(codes.words[entry])
+        person, code = entry_of(codes.words[entry])
         if person >= stop:
             break
         out[person - start] = code - SIGNED_CODE_OFFSET
@@ -205,7 +206,7 @@ def _signed(codes, records, people, out):
 
 
 class _Growing:
-    """An array that grows at its end without a second copy: the system moves its pages, and nothing may look at it meanwhile."""
+    """An array that grows at its end, and nothing may look at it meanwhile. Linux moves its pages without a second copy."""
 
     def __init__(self, dtype: Any) -> None:
         self.array = np.empty(0, dtype=dtype)
@@ -215,12 +216,14 @@ class _Growing:
         dtype, size = self.array.dtype, self.array.size + count
         if not count:
             return
-        self.array = np.empty(0, dtype=dtype)  # a view of the old size would forbid the new one
-        if self._memory is None:
-            self._memory = mmap.mmap(-1, size * dtype.itemsize, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
-        else:
+        if self._memory is not None and sys.platform == "linux":
+            self.array = np.empty(0, dtype=dtype)  # a view of the old size would forbid the new one
             self._memory.resize(size * dtype.itemsize)
-        self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
+            self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
+        else:
+            held, self._memory = self.array, mmap.mmap(-1, size * dtype.itemsize, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+            self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
+            self.array[: held.size] = held
 
 
 class PackedCodes:

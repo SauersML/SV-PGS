@@ -20,7 +20,7 @@ from threadpoolctl import ThreadpoolController
 
 from sv_pgs.compiled import LAUNCH, compiled, launch
 from sv_pgs.dosage_store import MAXIMUM_CODE
-from sv_pgs.packed_codes import PackedCodes, first_entry, named, room, stretch
+from sv_pgs.packed_codes import PackedCodes, entry_of, first_entry, room, stretch
 
 
 class _Schedules(threading.local):
@@ -141,7 +141,7 @@ def _carriers(codes, flipped, record, start, stop, held, value, index):
     if codes.kind[record] == 0 and codes.base[record] == common:
         last = codes.lists[record, 1]
         for entry in range(first_entry(codes.words, codes.lists[record, 0], last, start), last):
-            sample, code = named(codes.words[entry])
+            sample, code = entry_of(codes.words[entry])
             if sample >= stop:
                 break
             value[count], index[count] = sign * (code - common), sample
