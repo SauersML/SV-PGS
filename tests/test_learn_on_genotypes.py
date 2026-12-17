@@ -39,7 +39,8 @@ def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_
     assert len(found) == 2 and all((tmp_path / f"made_up.{name}.npz").exists() for name in ("few", "wide"))
     for own in found:
         assert own["with the true law"]["r2"] > 0.5, own
-        assert abs(own["r2"] - own["with the true law"]["r2"]) < 0.1, own
+        for reached in (own, own["from the last rounds"]):
+            assert abs(reached["r2"] - own["with the true law"]["r2"]) < 0.1, own
         assert abs(own["way"][-1]["noise"] - 0.5) < 0.15, own
 
 
