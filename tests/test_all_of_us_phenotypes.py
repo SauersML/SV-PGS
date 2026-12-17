@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import itertools
 import json
 import math
 import re
@@ -52,7 +53,9 @@ from sv_pgs.all_of_us import (
     phenotype_fingerprint,
     prepare_sample_table,
     query_config,
+    reportable_count,
     reportable_partition,
+    suppressed_levels,
     trait_named,
     workspace_client,
 )
@@ -292,6 +295,26 @@ def test_a_count_partition_suppresses_every_count_of_one_to_twenty_and_what_woul
     assert reportable_partition("1000", {"none": 0, "all": 1000}) == {"none": "0", "all": "1000"}
     # Under a suppressed total every part but a 0 is suppressed, so the parts never give the total back.
     assert reportable_partition("suppressed", {"many": 50, "none": 0, "more": 30}) == {"many": "suppressed", "none": "0", "more": "suppressed"}
+
+
+def test_no_small_count_is_written_or_left_over_whatever_a_total_and_its_parts_are():
+    hides = lambda count: 1 <= count <= 20  # noqa: E731 - the rule, written out beside the package's own
+    for counts in itertools.product((0, 1, 12, 20, 21, 22, 60), repeat=3):
+        total, parts = sum(counts), dict(zip("abc", counts))
+        assert reportable_count(total).isdigit() is not hides(total)
+        shown = {name: int(text) for name, text in reportable_partition(reportable_count(total), parts).items() if text.isdigit()}
+        assert all(shown[name] == parts[name] and not hides(parts[name]) for name in shown)
+        assert not any(shown.values()) if hides(total) else not hides(total - sum(shown.values()))
+        assert len(shown) == 3 or any(map(hides, (total, *counts)))
+    # People, cases and controls at once: the hidden levels of each hold none or at least 21 together, unless all of them hold 1 to 20.
+    levels = [(cases + controls, cases, controls) for cases, controls in itertools.product((0, 8, 21, 50), repeat=2)]
+    for chosen in itertools.product(levels, repeat=3):
+        hidden = suppressed_levels(dict(zip("abc", chosen)))
+        assert all(name in hidden or not any(map(hides, counts)) for name, counts in zip("abc", chosen))
+        assert bool(hidden) is any(hides(count) for counts in chosen for count in counts)
+        for kind in zip(*chosen):
+            left = sum(count for name, count in zip("abc", kind) if name in hidden)
+            assert not hides(left) or left == sum(kind)
 
 
 def _written_counts(value: object) -> list[str]:

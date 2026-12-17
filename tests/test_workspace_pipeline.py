@@ -2361,14 +2361,10 @@ def test_the_fewest_carriers_of_a_copy_number_are_the_samples_off_its_modal_copy
 
 def test_a_grouping_hides_the_levels_the_all_cell_would_give_back() -> None:
     # A level of 15 is hidden, and the next smallest with it, so the total less the shown levels is 0 or at least 21.
-    assert output_tables.suppressed_levels({"eur": (1000,), "amr": (15,), "afr": (385,)}) == {"amr", "afr"}
-    assert output_tables.suppressed_levels({"eur": (1000,), "amr": (0,), "afr": (385,)}) == set()
+    assert all_of_us.suppressed_levels({"eur": (1000,), "amr": (15,), "afr": (385,)}) == {"amr", "afr"}
+    assert all_of_us.suppressed_levels({"eur": (1000,), "amr": (0,), "afr": (385,)}) == set()
     # A disease's cases are a partition of their own: 10 cases hide a level of 100 people.
-    assert output_tables.suppressed_levels({"eur": (500, 200, 300), "afr": (100, 10, 90), "sas": (400, 150, 250)}) == {"afr", "sas"}
-    # One count at a time, the rule is all_of_us.reportable_partition's.
-    parts = {"a": 12, "b": 30, "c": 25, "d": 400, "e": 0}
-    expected = {name for name, text in all_of_us.reportable_partition("467", parts).items() if text == "suppressed"}
-    assert output_tables.suppressed_levels({name: (count,) for name, count in parts.items()}) == expected == {"a", "c"}
+    assert all_of_us.suppressed_levels({"eur": (500, 200, 300), "afr": (100, 10, 90), "sas": (400, 150, 250)}) == {"afr", "sas"}
     observed = np.ones(1000, dtype=bool)
     ancestry = np.array(["eur"] * 600 + ["afr"] * 385 + ["amr"] * 15)
     cells = held_out_cells(observed, np.zeros(1000, dtype=np.int64), (0,), {"ancestry": ancestry})

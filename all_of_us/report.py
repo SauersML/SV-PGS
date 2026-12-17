@@ -30,7 +30,7 @@ from all_of_us.run import Run
 from all_of_us.score import Scores, read_scores
 from sv_pgs import held_out_comparison, probability_calibration
 from sv_pgs._typing import F64Array, I64Array
-from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
+from sv_pgs.all_of_us import is_small
 from sv_pgs.config import TraitType
 from sv_pgs.content_identity import bytes_digest
 from sv_pgs.held_out_comparison import PairedComparison, auc_components, paired_delta_auc, paired_delta_r2
@@ -68,7 +68,7 @@ def _proper_folds(nonempty: Sequence[I64Array], scored: Sequence[I64Array], targ
     if binary:
         assert wide_cases is not None and narrow_cases is not None
         left_out += [wide_cases - narrow_cases, (wide_rows - wide_cases) - (narrow_rows - narrow_cases)]
-    return nonempty if all(part == 0 or part >= MINIMUM_REPORTED_PARTICIPANTS for part in left_out) else scored
+    return scored if any(map(is_small, left_out)) else nonempty
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,7 +222,7 @@ def _panel_rows(run: Run, cohort: Cohort, readings: Sequence[_Reading], quaranti
 
 def _cell_folds(held: HeldOutCell, reading: _Reading, hidden: str | None) -> dict[bool, tuple[list[_Reading], tuple[str, str]]]:
     """The folds of a report cell that a metric is read on and the counts its row shows, by whether it is one of PROPER_SCORES. No
-    folds where the cell is ``hidden`` or where they hold fewer than MINIMUM_REPORTED_PARTICIPANTS rows, cases or controls."""
+    folds where the cell is ``hidden`` or where they hold too few rows, cases or controls (``values_shown``)."""
     targets, binary = reading.targets, reading.binary
     counts, shown = shown_counts(*evaluated_counts(held.folds, targets, binary), hidden)
     if not shown:

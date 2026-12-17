@@ -1737,23 +1737,31 @@ def phenotype_fingerprint(definition: DiseaseDefinition | MeasurementDefinition)
 MINIMUM_REPORTED_PARTICIPANTS = 21
 
 
+def is_small(count: int) -> bool:
+    """Whether the All of Us dissemination rule hides a count of participants: 1 to 20 are never written out."""
+    return 0 < count < MINIMUM_REPORTED_PARTICIPANTS
+
+
 def reportable_count(count: int) -> str:
-    """The All of Us dissemination rule: a count of 1 to 20 participants is never written out."""
-    return str(count) if count == 0 or count >= MINIMUM_REPORTED_PARTICIPANTS else "1-20 (suppressed)"
+    return "1-20 (suppressed)" if is_small(count) else str(count)
+
+
+def suppressed_levels(parts: Mapping[str, Sequence[int]]) -> set[str]:
+    """The levels of a partition that are not shown beside its total, each level given by its counts (its people; a disease's cases and
+    controls beside them): every level with a small count, then the smallest of the others until no count's hidden levels hold a small
+    number together. So the total less the shown levels gives no small count either."""
+    suppressed = {level for level, counts in parts.items() if any(map(is_small, counts))}
+    others = sorted((counts[0], level) for level, counts in parts.items() if level not in suppressed and counts[0])
+    while others and any(is_small(sum(counts)) for counts in zip(*(parts[level] for level in suppressed))):
+        suppressed.add(others.pop(0)[1])
+    return suppressed
 
 
 def reportable_partition(total: str, parts: Mapping[str, int]) -> dict[str, str]:
-    """Participant counts that partition a total, as written beside it (``total`` as written, reportable_count).
-
-    A part of 1 to 20 is suppressed, and with it the smallest other parts until the suppressed parts together hold
-    MINIMUM_REPORTED_PARTICIPANTS or more, so no count of 1 to 20 follows from the total less the written parts.
-    Under a suppressed total every part but a 0 is suppressed, so the parts never give the total back.
-    """
-    suppressed = {name for name, count in parts.items() if count and (count < MINIMUM_REPORTED_PARTICIPANTS or not total.isdigit())}
-    complements = sorted((count, name) for name, count in parts.items() if count and name not in suppressed)
-    while total.isdigit() and 0 < sum(parts[name] for name in suppressed) < MINIMUM_REPORTED_PARTICIPANTS:
-        suppressed.add(complements.pop(0)[1])
-    return {name: "suppressed" if name in suppressed else str(count) for name, count in parts.items()}
+    """Counts of participants that partition a total, as written beside it (``total`` as written, ``reportable_count``). Under a hidden
+    total every part but a 0 is hidden, so the parts never give the total back."""
+    hidden = suppressed_levels({name: (count,) for name, count in parts.items()}) if total.isdigit() else {name for name, count in parts.items() if count}
+    return {name: "suppressed" if name in hidden else str(count) for name, count in parts.items()}
 
 
 # ---------------------------------------------------------------------------

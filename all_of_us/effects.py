@@ -20,7 +20,7 @@ from all_of_us.people import Cohort, read_cohort
 from all_of_us.run import ARM_DONE, BATCHES, Run, write_json
 from all_of_us.score import batch_unit, opened_store, read_scores, reported_traits
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
-from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
+from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS, is_small, suppressed_levels
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, MAXIMUM_CODE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
 from sv_pgs.draw_laws import tile_rows
@@ -36,7 +36,6 @@ from sv_pgs.output_tables import (
     PRIOR_ENRICHMENT,
     Rows,
     hidden_records,
-    suppressed_levels,
     values_shown,
     write_tables,
 )
@@ -231,7 +230,7 @@ def _prior_values(parts: _RecordParts, prior: PriorMoments, second: F64Array) ->
     shorter ones are 1 to 20 in all, a value relative to every record would give that count back."""
     snvs, every = parts.classes == PRIOR_REFERENCE_CLASS, np.ones(parts.classes.shape[0], dtype=bool)
     compared = bool(snvs.any()) and PRIOR_REFERENCE_CLASS not in parts.hidden_short
-    totalled = all(not 0 < int(part.sum()) < MINIMUM_REPORTED_PARTICIPANTS for part in (parts.structural, ~parts.structural))
+    totalled = not any(is_small(int(part.sum())) for part in (parts.structural, ~parts.structural))
     snv_variance = prior.variance[snvs].mean() if compared else np.nan
 
     def relative(member: BoolArray, reference: BoolArray, shown: bool, means: bool = True) -> tuple[float, float, float, float]:
@@ -319,7 +318,7 @@ def frequency_dependence(
     rows: list[tuple[str, BoolArray, bool]] = []
     for name, member, hidden in _RecordParts.of(classes, lengths).class_rows():
         if name != VariantClass.COPY_NUMBER.value:
-            few = any(0 < int(part.sum()) < MINIMUM_REPORTED_PARTICIPANTS for part in (member & ~copies, member & copies))
+            few = any(is_small(int(part.sum())) for part in (member & ~copies, member & copies))
             rows.append((name, member & ~copies, hidden or few))
     heterozygosity = 2.0 * frequency * (1.0 - frequency)
     level = np.searchsorted(FREQUENCY_EDGES[1:-1], np.minimum(frequency, 1.0 - frequency), side="left")
@@ -458,8 +457,8 @@ def genetic_variance_decomposition(total: F64Array, structural: F64Array) -> dic
 def genetic_variance_lines(trait: str, folds: I64Array, decomposition: Mapping[str, float]) -> Rows:
     """One trait's rows of GENETIC_VARIANCE from its observed rows' ``folds``. Where a fold has 1 to 20 of them nothing is shown:
     accuracy.tsv leaves out a fold it can read no metric on, so the two counts' difference could be that fold's."""
-    count, per_fold = folds.shape[0], np.bincount(folds)
-    shown = values_shown(count, None) and not np.any((per_fold > 0) & (per_fold < MINIMUM_REPORTED_PARTICIPANTS))
+    count = folds.shape[0]
+    shown = values_shown(count, None) and not any(map(is_small, np.bincount(folds)))
     text = str(count) if shown else hidden_records(count)
     return [(trait, text, quantity, f"{value:.6g}" if shown else "") for quantity, value in decomposition.items()]
 
