@@ -42,7 +42,7 @@ class Trace:
             moving.restart()
             main.gaussian.source.together(one_read, (moving, noise))
             self.seconds.append(time.perf_counter() - began)
-            self.means[read][:, main.pieces.members] = moving.sums[:, SUMS.index("mean")] / moving.visits[:, None]
+            self.means[read][:, main.pieces.members] = moving.averages()[:, SUMS.index("mean")]
 
 
 def main() -> None:

@@ -34,8 +34,11 @@ def sampling_bytes(members: int, samples: int, nodes: int) -> int:
 
 def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, seed: int, kind: type[PieceChains] = PieceChains) -> PieceChains:
     """``chains`` chains of ``part``'s only model on ``main``'s genotypes, with their sums in ``groups`` groups, one after the other."""
-    sets = np.arange(chains) * groups // chains
-    return kind(main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], sets=sets, passes=passes, seed=seed)
+    every = np.arange(chains)
+    return kind(
+        main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], names=np.column_stack([0 * every, every]),
+        sets=every * groups // chains, passes=passes, seed=seed,
+    )
 
 
 def one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> BlockWork:
@@ -87,8 +90,8 @@ def _sampled(main: Any, model: int, part: Part, draws: F32Array, seed: int) -> P
         if (number := keeping.get(read)) is not None:
             first = number * CHAINS
             draws[members, first : first + CHAINS] = moving.effect[: draw_count - first].T
-    halves = moving.sums[:, SUMS.index("mean")] / moving.visits[:, None]
-    square, variance = (moving.sums[:, SUMS.index(name)].sum(axis=0) / moving.visits.sum() for name in ("square of the mean", "variance"))
+    averages = moving.averages()
+    halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
     mean, apart, spread, positive = np.empty(members.size), np.empty((members.size, 1)), np.empty(members.size), np.empty(members.size)
     mean[members], apart[members, 0] = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
     spread[members], positive[members] = variance + np.maximum(square - np.square(halves.mean(axis=0)), 0.0), above / (READS * CHAINS)

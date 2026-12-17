@@ -40,7 +40,8 @@ from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.host_kernels import _launch_blas, launch, row_sums
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import HOST, current_broker, to_host
-from sv_pgs.shared_codes import SharedCodes, stretch
+from sv_pgs.shared_codes import SharedCodes
+from sv_pgs.shared_crosses import crosses
 from sv_pgs.shared_rows import SharedRows, column_sums
 
 PIECE = 1024
@@ -50,7 +51,7 @@ _LENGTHS = 2.0 ** np.arange(-6.0, 4.0)
 """The lengths tried along each way that may lead further, in standard deviations of the laws. Which are tried decides only how much of a fall is found."""
 
 _SQUARE = 128
-"""The records on a side of the part of a table that one product makes, and the members whose first laws one task makes."""
+"""The members whose first laws one task makes."""
 
 _SAMPLES = 1024
 """The samples of a task, whatever their number and the threads', so that every sum over the samples runs in one order."""
@@ -101,37 +102,6 @@ class Pieces:
         self.key = hashlib.blake2b(b"".join(run.tobytes() + b"|" for run in own)).digest()
 
 
-@compiled(parallel=True, nogil=True)
-def _cross_codes(codes, samples, place, parts, cross):
-    """cross = S S' for the signed codes S of the records ``place``, in whole numbers and so the same in whichever order: the sum over ``_SAMPLES`` people stays below
-    2^24, up to which single precision holds every whole number. Each task makes a part of its own, and only the squares on and above the diagonal."""
-    count, tasks = place.shape[0], np.int64(parts.shape[0])
-    stretches = -(-samples // _SAMPLES)
-    for task in numba.prange(tasks):
-        own, rows, held = parts[task], np.zeros((count, _SAMPLES), dtype=np.float32), np.empty(_SAMPLES, np.int8)
-        own[:] = 0
-        for s in range(stretches * np.int64(task) // tasks, stretches * (np.int64(task) + 1) // tasks):
-            first, last = s * _SAMPLES, min((s + 1) * _SAMPLES, samples)
-            for j in range(count):
-                row = stretch(codes, place[j], first, last, held)
-                for i in range(last - first):
-                    rows[j, i] = np.float32(row[i])
-                rows[j, last - first :] = np.float32(0.0)
-            for a in range(0, count, _SQUARE):
-                for b in range(a, count, _SQUARE):
-                    part = np.dot(rows[a : a + _SQUARE], rows[b : b + _SQUARE].T)
-                    for i in range(part.shape[0]):
-                        for k in range(part.shape[1]):
-                            own[a + i, b + k] += np.int64(part[i, k])
-    for row in numba.prange(count):
-        j = np.int64(row)
-        for k in range(count):
-            total = np.int64(0)
-            for part_of in range(tasks):
-                total += np.int64(parts[part_of, j, k] if k // _SQUARE >= j // _SQUARE else parts[part_of, k, j])
-            cross[j, k] = np.float64(total)
-
-
 @compiled(parallel=True, nogil=True, error_model="numpy")
 def _correlate(cross, samples, sums, table):
     """``correlations`` from the codes' products ``cross`` and their ``sums``."""
@@ -151,12 +121,8 @@ def _correlate(cross, samples, sums, table):
 def correlations(codes: SharedRows) -> np.ndarray:
     """The correlations of the columns of ``codes``, in ``_UNIT``, over all their people: they follow from the genotypes alone, whoever counts for a model and
     whatever it adjusts for. A column that doesn't vary has none."""
-    count, largest = codes.place.shape[0], int(np.iinfo(np.int8).max) ** 2 * codes.samples
-    tasks = min(numba.get_num_threads(), -(-codes.samples // _SAMPLES))
-    parts = np.empty((tasks, count, count), dtype=np.int32 if largest <= np.iinfo(np.int32).max else np.int64)
-    cross, table = np.empty((count, count)), np.empty((count, count), dtype=np.int16)
-    _launch_blas(_cross_codes, codes.packed.arrays, codes.samples, codes.place, parts, cross)
-    launch(_correlate, cross, codes.samples, codes.packed.sums[codes.place].astype(np.float64), table)
+    table = np.empty((codes.place.size, codes.place.size), dtype=np.int16)
+    launch(_correlate, crosses(codes), codes.samples, codes.packed.sums[codes.place].astype(np.float64), table)
     return table
 
 
@@ -207,7 +173,8 @@ class _Tables:
 
     def _filled(self, piece: int, part: SharedRows, record: np.ndarray) -> np.ndarray:
         table = self._table(piece)
-        table[:] = correlations(part)[np.ix_(record, record)]
+        made = correlations(part)
+        table[:] = made if np.array_equal(record, np.arange(part.place.size)) else made[np.ix_(record, record)]
         return table
 
     def whole(self) -> tuple[np.ndarray, ...]:
@@ -739,8 +706,9 @@ class PieceSweeps:
                     state.log_density[own], state.grid[own], state.node_counts[own], self._noise[own], held[None],
                 )
 
-    def _open(self, noise: np.ndarray) -> None:
-        """Before the first block: each model's weighted residuals beside each other."""
+    def _open(self, noise: np.ndarray, pieces: Sequence[int] | None = None) -> None:
+        """Before the first block: each model's weighted residuals beside each other. ``pieces``: those that the sweep moves, where not all."""
+        self._moving = frozenset(range(len(self._pieces.bounds) - 1) if pieces is None else pieces)
         self._noise, self._ahead, self._next = np.array(noise, dtype=np.float64), iter(self._pieces.of_block), 0
         self._carried = np.ascontiguousarray((self._models.masks * self._models.residuals).T)
         self._sums = column_sums(self._carried)
@@ -758,6 +726,8 @@ class PieceSweeps:
         if count is None:
             raise ValueError("a sweep has no block left")
         for number in range(self._next, self._next + count):
+            if number not in self._moving:
+                continue
             here = slice(*self._pieces.bounds[number : number + 2])
             rows = self._rows[here] - start
             if rows.min() < 0 or rows.max() >= tile.host_codes.place.shape[0]:

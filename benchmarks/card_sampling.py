@@ -4,7 +4,8 @@
 
 People, genotypes and traits are those of ``benchmarks.card_sweeps``: every record is on the card, each a copy of one of ``BASE`` different ones. A row is the
 seconds of one read of the genotypes, which draws every effect ``passes`` times, or, where the card is waited for after every launch, the seconds that one
-kernel took in a read. ``layouts`` are the seconds that two layouts with other borders take, tables of correlations and partners for trades included."""
+kernel took in a read. ``layouts`` are the seconds that two layouts with other borders take, tables of correlations and partners for trades included, and
+``size and noise`` those between two reads."""
 from __future__ import annotations
 
 import argparse
@@ -56,7 +57,7 @@ def main() -> None:
         packed, classes = source.source.packed, cupy.asarray(made.host.integers(0, CLASSES, records), dtype=np.int32)
         for beside in given.beside:
             began = time.perf_counter()
-            layouts = [Layout(cupy, people, packed, source.source.means, source.source.scales, 1, first, beside) for first in (PIECE, PIECE // 2)]
+            layouts = [Layout(cupy, people, packed, source.source.means, source.source.scales, adjusting, 1, first, beside) for first in (PIECE, PIECE // 2)]
             stream.synchronize()
             laid = time.perf_counter() - began
             for traits, passes in itertools.product(given.traits, given.passes):
@@ -71,22 +72,27 @@ def main() -> None:
                 for layout in layouts:
                     layout.genotypes.widen(columns)
                 prior = Prior(
-                    squares(cupy, layouts[0], state), cupy.zeros((records, traits)), classes, cupy.asarray(np.broadcast_to(density / density.sum(), (traits, CLASSES, NODES)), dtype=np.float32),
-                    cupy.asarray(np.broadcast_to(np.exp(grid), (traits, NODES)), dtype=np.float32), cupy.ones(traits),
+                    squares(cupy, layouts[0], state), cupy.zeros((records, traits), dtype=np.float32), classes, cupy.asarray(np.broadcast_to(density / density.sum(), (traits, CLASSES, NODES)), dtype=np.float32),
+                    cupy.asarray(np.broadcast_to(np.exp(grid), (traits, NODES)), dtype=np.float32),
                 )
-                sampler = CardSampler(cupy, layouts, state, prior, cupy.zeros((records, columns)), names=np.column_stack([owner, np.tile(np.arange(given.chains), traits)]), sets=owner, passes=passes, seed=1)
+                sampler = CardSampler(cupy, layouts, state, prior, cupy.zeros((records, columns), dtype=np.float32), sizes=np.zeros(columns), names=np.column_stack([owner, np.tile(np.arange(given.chains), traits)]), sets=owner, passes=passes, seed=1)
 
-                def read() -> float:
+                def read(sampler: CardSampler) -> float:
                     started = time.perf_counter()
-                    sampler.read()
+                    sampler.read(np.ones(columns))
                     stream.synchronize()
                     return time.perf_counter() - started
 
                 for number in range(given.reads):
-                    row("read", number + 1, read())
+                    row("read", number + 1, read(sampler))
+                began, targets = time.perf_counter(), state.residuals[cupy.arange(0, columns, given.chains)]
+                sampler.measured(targets)
+                sampler.resize(np.full(columns, 1.01), targets)
+                stream.synchronize()
+                row("size and noise", 1, time.perf_counter() - began)
                 spent: dict[str, float] = defaultdict(float)
                 before = clocked(cupy, spent, card_sampler)
-                seconds = read()
+                seconds = read(sampler)
                 for place, attribute, value in before:
                     setattr(place, attribute, value)
                 row("read, waited for", 1, seconds)

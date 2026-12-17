@@ -9,10 +9,12 @@
 // out is at most (d / 2)^4 / 24 times a fifth cumulant of numbers in (0, 1): 3e-6 at |d| = .3, 4e-4 at |d| = 1.
 struct Law { float at, share, second, third, fourth, log_normalizer; };  // the law at a = ``at``: c1 to c4 and log Z
 
-// The exponent of the top node, which has the largest share.
-__device__ __forceinline__ float peak_at(const float a, const float odds, const float* node_exp, const int nodes)
+// The largest exponent of a node that has a weight, which is the highest such node's. One without could take all others below what a float holds.
+__device__ __forceinline__ float peak_at(const float a, const float odds, const float* density, const float* node_exp, const int nodes)
 {
-    const float top = odds * node_exp[nodes - 1];
+    int highest = nodes - 1;
+    while (highest > 0 && !(density[highest] > 0.0f)) --highest;
+    const float top = odds * node_exp[highest];
     return 0.5f * a * (top / (1.0f + top));
 }
 
@@ -46,7 +48,7 @@ __device__ __forceinline__ Law law_of(const float a, const float peak, const flo
 // The law at a by one thread. ``odds`` is u P > 0.
 __device__ __forceinline__ Law law_at(const float a, const float odds, const float* density, const float* node_exp, const int nodes)
 {
-    const float peak = peak_at(a, odds, node_exp, nodes);
+    const float peak = peak_at(a, odds, density, node_exp, nodes);
     float sums[5];
     walk(a, odds, peak, density, node_exp, nodes, 0, 1, sums);
     return law_of(a, peak, sums);
@@ -55,7 +57,7 @@ __device__ __forceinline__ Law law_at(const float a, const float odds, const flo
 // The same by a whole warp, the same bits in each lane: the others would only wait for the one.
 __device__ __forceinline__ Law law_by_warp(const float a, const float odds, const float* density, const float* node_exp, const int nodes)
 {
-    const float peak = peak_at(a, odds, node_exp, nodes);
+    const float peak = peak_at(a, odds, density, node_exp, nodes);
     float sums[5];
     walk(a, odds, peak, density, node_exp, nodes, threadIdx.x % 32, 32, sums);
     #pragma unroll

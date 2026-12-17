@@ -9,7 +9,8 @@ have failed with a small true gain too.
 
 **What the package does now is not what was measured here.** Since 17 December 2026 it learns such a slope, with a narrower prior: N(-.5, .15^2), from published slopes of real traits, where every number on this
 page was made with N(-.38, .5^2). Right after it, it learns the structural variants' own variance. Neither has a result on this page. A narrower prior should gain less where the true slope is -1 and lose less where few
-people have the disease. The comparison on new traits below decides whether this start stays.
+people have the disease. The comparison on new traits that was to
+decide whether this start stays wasn't made: the package is being changed to learn its prior from samples of the effects, and that needs no such start. Until then the start stays in, in a form that nobody has measured.
 
 ## The question
 
@@ -134,9 +135,13 @@ The two versions with one way to fit, without and with the slope. Both runs were
 - **Another series of simulations finds a gain,** in smaller studies outside strong LD, and no loss on a few hundred yes/no traits. It isn't on a page of its own yet, so it is only mentioned here.
 - **All versions compared here share a fault:** the criterion V can come out far too high in places, and a search that finds such a place stays there. It was found after these fits.
 
-So the slope is compared again, by the rule below.
+So the slope was to be compared again, by the rule below.
 
-## The comparison that decides
+## The comparison that was to decide
+
+*Not made (afternoon of 17 December 2026).* None of these fits was run, so whether the slope helps outside strong LD stays open. It would have judged a start that is about to go. The rule stands here as it was
+written. One trait with 100,000 people and 100,000 records has been fitted without and with the slope since: r2 rose from .4315 to .4446 and, with another seed for the fit's random numbers, from .4333 to .4543, in 1.6
+and 2.0 times the seconds (`../speed_100k`). By condition 5 below that would have been too slow.
 
 *Written on the morning of 17 December 2026, before any of its fits.* Two versions of the package, without and with the learned slope, on 456 traits on which no version with the learned slope has been fitted
 (10,000 people, 10,000 records, heritability .05):
