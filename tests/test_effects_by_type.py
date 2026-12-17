@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import dataclasses
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.effects_by_type import (
     ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn, finding,
-    partners, quantities, variant_types, verdict,
+    partners, quantities, record_lengths, variant_types, verdict,
 )
 
 DRAWS, PEOPLE, RECORDS = 40, 300, 900
@@ -54,6 +56,14 @@ def near(study: dict[str, np.ndarray], record: int) -> np.ndarray:
 def test_types_by_class_and_length() -> None:
     classes, lengths = np.array([SNV, "deletion", "deletion", "insertion", REPEAT, COPY_NUMBER, "inversion"]), np.array([1, 49, 50, np.nan, 10, 3_000, 700])
     assert variant_types(classes, lengths).tolist() == [SNV, SHORT_INDEL, "deletion", "insertion", REPEAT, COPY_NUMBER, "inversion"]
+
+
+def test_lengths_come_from_the_store_or_from_the_alleles() -> None:
+    kinds = [VARIANT_CLASS_LEGEND.index(name) for name in (SNV, "deletion", "insertion", "inversion", "deletion")]
+    table = SimpleNamespace(ref_length=np.array([1, 80, 1, 600, 1]), alt_length=np.array([1, 1, 5, 600, 1]), variant_class=np.array(kinds, dtype=np.uint8), annotations={})
+    np.testing.assert_array_equal(record_lengths(table), [0, 79, 4, np.nan, np.nan])
+    table.annotations["sv_length"] = np.array([np.nan, np.nan, 4, 600, 3_000])
+    np.testing.assert_array_equal(record_lengths(table), [0, 79, 4, 600, 3_000])
 
 
 def test_partners_are_the_nearest_small_variants_of_the_same_frequency(study) -> None:
