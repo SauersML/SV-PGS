@@ -427,9 +427,11 @@ def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkey
 
 @pytest.mark.parametrize("route", ["samples", "gram"])
 def test_a_models_fit_does_not_depend_on_the_others_in_its_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
-    """A strong trait, a weak one and a yes/no trait on the same people: each one's lattice is that of its fit alone, and its scores
-    and noise are too, up to what the search makes of the last digits: a product's depend on how many columns it is formed for.
-    Timing chooses the route, for a group and for a model alone, so it is pinned."""
+    """A strong trait, a weak one and a yes/no trait on the same people: each one's lattice is that of its fit alone, to the bit, and
+    its scores and noise are too, to what a fit resolves. The last digits differ, since a product's depend on how many columns it is
+    formed for, and a search that starts from them ends elsewhere within the draws' resolution: two fits that each stop within
+    1/(2K) nats of one solution are at most ||Xp d||^2 / sigma^2 = 4/K apart, K the draws. Timing chooses the route, for a group and
+    for a model alone, so it is pinned."""
     store, covariate, _targets, genetic = trait_store(tmp_path / "store", 7)
     generator = np.random.default_rng(12)
     genetic = (genetic - genetic.mean()) / genetic.std()
@@ -472,10 +474,10 @@ def test_a_models_fit_does_not_depend_on_the_others_in_its_request(tmp_path: Pat
         assert joint.posterior_draws.key == single.posterior_draws.key
         np.testing.assert_array_equal(joint.posterior_draws.log_variance_grid, single.posterior_draws.log_variance_grid)
         scores = [score_genetic(store, ScoringPlan.from_models([scoring]), cpu_budget()).means[held_out, 0] for scoring in (joint, single)]
-        difference = float(np.max(np.abs(scores[0] - scores[1])) / np.std(scores[1]))
-        print(f"model {model}: largest difference of a score {difference:.3g} standard deviations")
-        assert difference < 1e-5, f"model {model}"
-        np.testing.assert_allclose(together.noise_variance[model], alone.noise_variance[0], rtol=1e-5)
+        apart = float(np.sum(np.square(scores[0] - scores[1]))) / float(alone.noise_variance[0])
+        assert apart <= 4.0 / 16, f"model {model}"
+        # n/4 (d log sigma^2)^2 nats, the noise's own part of the same distance.
+        np.testing.assert_allclose(together.noise_variance[model], alone.noise_variance[0], rtol=np.sqrt(4.0 / 16 / np.count_nonzero(~held_out)))
         assert together.certificate.outer_criterion_met[model] == alone.certificate.outer_criterion_met[0]
 
 
