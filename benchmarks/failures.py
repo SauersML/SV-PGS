@@ -17,6 +17,8 @@ of its own that can be killed, so a crash, a hang and a dead process are results
   of ridge's generalized cross-validation over the fit's, n |y - f|^2 / (n - tr df/dy)^2: positive where the fit predicts a person
   it hasn't seen better than ridge does. A fit's f has df/dy = X R^-1 X' / s with R = diag(1 / v - omega) + X'X / s, v the
   posterior variances (``full_data_fit``), and what its modes' weights add (``divergence``).
+- ``sweeps``: the passes over the records in the fit's solves; ``plans``, ``most_values``: how often the search planned its prior,
+  and the most evaluations of the evidence one plan took. Both say where a loop needs a bound.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ import contextlib
 import io
 import multiprocessing
 import os
+import re
 import sys
 import tempfile
 import time
@@ -45,7 +48,7 @@ from scipy.stats import norm
 SCORED = 500
 CLEARLY = 0.02
 COLUMNS = ("seed", "trait", "oddities", "people", "records", "kind", "cases", "heritability", "causal", "outcome", "converged", "collapse", "r2", "ridge_r2", "moment_r2",
-           "left_out", "modes", "seconds", "sweeps", "commit", "note")
+           "left_out", "modes", "seconds", "sweeps", "plans", "most_values", "commit", "note")
 
 
 @dataclass
@@ -315,8 +318,28 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
     return rows
 
 
-def fit(seed: int, scratch: Path) -> list[dict[str, object]]:
-    """The rows of one data set."""
+def counted() -> list[int]:
+    """The evaluations of the evidence in each plan of the prior's search from now on, one number a plan."""
+    from sv_pgs import scale_mixture_ep
+
+    values: list[int] = []
+    plan, evaluate = scale_mixture_ep.hyper_step, scale_mixture_ep._evidence_once
+
+    def planned(*arguments, **options):
+        values.append(0)
+        return plan(*arguments, **options)
+
+    def evaluated(*arguments, **options):
+        if values:
+            values[-1] += 1
+        return evaluate(*arguments, **options)
+
+    scale_mixture_ep.hyper_step, scale_mixture_ep._evidence_once = planned, evaluated
+    return values
+
+
+def fit(seed: int, scratch: Path, plans: list[int]) -> list[dict[str, object]]:
+    """The rows of one data set. ``plans`` is ``counted``'s list."""
     from sv_pgs import fit_model
     from sv_pgs.config import TraitType
     from sv_pgs.data import InputError
@@ -330,6 +353,7 @@ def fit(seed: int, scratch: Path) -> list[dict[str, object]]:
     (scratch / "work").mkdir()
     everyone, traits, width = np.arange(data.targets.shape[0]), len(data.kinds), data.covariates.shape[1]
     started = time.perf_counter()
+    plans.clear()
     try:
         model = fit_model.fit(fit_model.FitRequest(
             store=store, store_columns=everyone, covariates=data.covariates, covariate_names=tuple(f"c{index}" for index in range(width)),
@@ -345,7 +369,7 @@ def fit(seed: int, scratch: Path) -> list[dict[str, object]]:
         place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} {frames[-1].name}: " if frames else ""
         note = f"{place}{type(error).__name__}: {' '.join(str(error).split())}"[:300]
         rows = [{"outcome": "refused" if isinstance(error, InputError) else "crash", "note": note} for _kind in data.kinds]
-    return [described(data, seed, index) | row | {"seconds": seconds} for index, row in enumerate(rows)]
+    return [described(data, seed, index) | row | {"seconds": seconds, "plans": len(plans), "most_values": max(plans, default=0)} for index, row in enumerate(rows)]
 
 
 def described(data: Data, seed: int, index: int) -> dict[str, object]:
@@ -358,10 +382,11 @@ def described(data: Data, seed: int, index: int) -> dict[str, object]:
 
 def work(connection, logs: Path) -> None:
     """A process that fits the data sets it is sent, each with its log in a file, so that the log outlives it."""
+    plans = counted()
     while (seed := connection.recv()) is not None:
         with (logs / f"{seed}.log").open("w", buffering=1) as handle, contextlib.redirect_stderr(handle), contextlib.redirect_stdout(io.StringIO()):
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
-                rows = fit(seed, Path(scratch))
+                rows = fit(seed, Path(scratch), plans)
         connection.send(rows)
 
 
@@ -431,7 +456,7 @@ def main() -> None:
         while seeds and time.perf_counter() - started < 60 * arguments.minutes:
             batch, seeds = seeds[: 4 * arguments.workers], seeds[4 * arguments.workers:]
             for seed, rows in run(batch, arguments.workers, arguments.limit, logs):
-                sweeps = (logs / f"{seed}.log").read_text().count("mean-field solve") if (logs / f"{seed}.log").exists() else ""
+                sweeps = sum(int(count) for count in re.findall(r"mean-field solve: .* after (\d+) sweeps", (logs / f"{seed}.log").read_text()))
                 for row in rows:
                     row |= {"commit": commit, "sweeps": sweeps}
                     line = "\t".join(f"{value:.4g}" if isinstance(value := row.get(column, ""), float) else str(value).replace("\t", " ") for column in COLUMNS)
