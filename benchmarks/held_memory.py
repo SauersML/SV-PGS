@@ -15,6 +15,7 @@ search for the prior), ``modes`` (the mode search) and ``law`` (the law that is 
 each such line at a stage's highest moment, ``OUT/fits.tsv`` one for each stage of each fit: ``live`` is NumPy's highest sum, ``resident`` the process's, which
 also holds what was freed between other arrays, and ``counted`` what the fit's own ledger knew of at that moment. Of several traits on
 processors each has a process for its search (``own_process``): ``resident`` is all of them together, ``live`` and ``counted`` the fit's own.
+``OUT/searches.tsv`` has a row for each such process: what it holds that no other maps, before its first search and at its highest.
 
 ``--plain`` leaves NumPy's allocations alone, whose notes take memory themselves: then only ``resident`` and ``counted`` are filled in, five times a second,
 and they are those of an ordinary fit.
@@ -46,6 +47,11 @@ FRAMES = 12
 GB = 1e9
 
 
+def own_bytes(process: str = "self") -> int:
+    """What a process holds now that no other maps."""
+    return 1024 * sum(map(int, re.findall(r"RssAnon:\s+(\d+)", Path(f"/proc/{process}/status").read_text())))
+
+
 def held_bytes() -> int:
     """What the fit holds now with the processes of its searches: each one's own pages, and what several of them map (``shared_arrays``) once."""
     own, shared, processes = 0, dict[int, int](), ["self"]
@@ -54,7 +60,7 @@ def held_bytes() -> int:
             processes += Path(f"/proc/self/task/{thread}/children").read_text().split()
     for process in processes:
         with contextlib.suppress(OSError):
-            own += 1024 * sum(map(int, re.findall(r"RssAnon:\s+(\d+)", Path(f"/proc/{process}/status").read_text())))
+            own += own_bytes(process)
             for file in os.scandir(f"/proc/{process}/fd"):
                 with contextlib.suppress(OSError):
                     if os.readlink(file.path).startswith("/memfd:"):
@@ -64,11 +70,11 @@ def held_bytes() -> int:
 
 
 def limit(plans: int) -> None:
-    """A plan has so many passes in this process."""
+    """A plan has so many passes in this process, or with 0 the package's own number."""
     from benchmarks.engine_modules import ENGINE
 
     for module in ENGINE:
-        if hasattr(module, "PLAN_PASSES"):
+        if plans and hasattr(module, "PLAN_PASSES"):
             module.PLAN_PASSES = plans
 
 
@@ -97,6 +103,8 @@ class Watch(threading.Thread):
         self.package, self.place, self.brokers = str(package), place, []
         self.stages: dict[str, Highest] = defaultdict(Highest)
         self.active: Counter[str] = Counter()
+        self.searches: dict[int, list[int]] = {}
+        """What each process of a search held for itself before its first one, and at its highest."""
         self.failed: list[str] | None = None
         self.begins, self.began, self.last, self.ended = held_bytes(), time.monotonic(), 0.0, threading.Event()
 
@@ -118,6 +126,9 @@ class Watch(threading.Thread):
         self.write()
 
     def look(self) -> None:
+        for process, seen in list(self.searches.items()):
+            with contextlib.suppress(OSError):  # it has ended
+                seen[1] = max(seen[1], own_bytes(str(process)))
         if not tracemalloc.is_tracing():
             highest, now = self.stage(), held_bytes()
             if now > highest.resident:
@@ -142,7 +153,7 @@ class Watch(threading.Thread):
     def write(self) -> None:
         aside = self.place.with_suffix(".part")
         aside.write_text(json.dumps({
-            "seconds": time.monotonic() - self.began, "failed": self.failed, "before": self.begins, "stages": {stage: vars(highest) for stage, highest in self.stages.items()},
+            "seconds": time.monotonic() - self.began, "failed": self.failed, "before": self.begins, "searches": list(self.searches.values()), "stages": {stage: vars(highest) for stage, highest in self.stages.items()},
         }))
         os.replace(aside, self.place)
 
@@ -175,12 +186,17 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
 
     if sweeps:
         full_data_fit.EB_PASSES = sweeps
-    if plans:
-        limit(plans)
-        call = OwnProcess.call
-        # By its module's name: the process of a search doesn't know this file as ``__main__``.
-        OwnProcess.call = lambda process, work, *arguments: call(process, held_memory.limited, plans, work, *arguments)
-    watch = Watch(Path(memory_broker.__file__).parent, out / "found.json")
+    limit(plans)
+    watch, call = Watch(Path(memory_broker.__file__).parent, out / "found.json"), OwnProcess.call
+
+    def watched(process: OwnProcess, work: Callable[..., Any], *arguments: Any) -> Any:
+        # By their module's name: the process of a search doesn't know this file as ``__main__``.
+        number = process._process.pid
+        if number not in watch.searches:
+            watch.searches[number] = [call(process, held_memory.own_bytes)] * 2
+        return call(process, held_memory.limited, plans, work, *arguments)
+
+    OwnProcess.call = watched
     stage2_wiring._stage0 = watch.within("stage0", stage2_wiring._stage0)
     stage2_wiring.fit_empirical_bayes = watch.within("prior", stage2_wiring.fit_empirical_bayes)
     full_data_fit._mode_mixture = watch.within("modes", full_data_fit._mode_mixture)
@@ -214,7 +230,7 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
 
 def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
     commit = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-    held, fits = [], []
+    held, fits, searches = [], [], []
     for count in given.traits:
         folder = out / f"traits_{count}"
         folder.mkdir(parents=True)
@@ -229,9 +245,10 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
                 running.wait()
                 end = f"ended after {given.minutes:g} minutes"
         size = [given.people, given.records, count]
-        found = json.loads((folder / "found.json").read_text()) if (folder / "found.json").exists() else {"stages": {}, "seconds": 0.0, "before": 0, "failed": None}
+        found = json.loads((folder / "found.json").read_text()) if (folder / "found.json").exists() else {"stages": {}, "seconds": 0.0, "before": 0, "failed": None, "searches": []}
         if found["failed"] is not None:
             end = "; ".join(found["failed"]) or "fitted"
+        searches += [[commit, *size, *(f"{nbytes / GB:.3f}" for nbytes in seen)] for seen in found["searches"]]
         each = given.records * count * np.dtype(np.float64).itemsize
         for stage, highest in found["stages"].items() or [("none", vars(Highest()))]:
             sums = highest["live"], highest["missed"], highest["resident"], sum(highest["leases"].values()), found["before"]
@@ -244,6 +261,8 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
         # After every fit: a job that ends early keeps the fits before.
         header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb counted_gb before_gb seconds end".split()
         (out / "fits.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *fits]) + "\n")
+        header = "commit people records traits before_gb highest_gb".split()
+        (out / "searches.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *searches]) + "\n")
         header = "people records traits stage kind gb numbers_a_record_and_trait made_at source".split()
         (out / "held.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *held]) + "\n")
 
