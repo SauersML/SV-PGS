@@ -17,8 +17,8 @@ in the same pass, and one of its blocks per model runs the panel's members, a la
 chain, each member's update reading the members before it, so its time is that chain's latency, not the codes' bandwidth:
 whatever does not feed the next member is formed outside it, over a whole piece at once (``node_terms`` before,
 ``node_moments`` after). The models of a round are independent problems, each with its own residual, mask, sites, noise
-and prior, so batching them changes no model's arithmetic: one model's sweep is the same but for the rounding of its sums over
-the samples, whichever others share its launches.
+and prior, so batching them changes no model's arithmetic: one model's sweep is the same to the bit whichever others share
+its launches.
 
 The panel Grams depend on neither the prior nor the noise, so each is formed once per fit, and for a binary model once for each move of
 its weights (``PanelGrams``). Every quantity is float64 and the arithmetic is the host kernel's: the node terms with their overflow limits
@@ -599,7 +599,7 @@ class SweepLayout:
 @dataclass
 class _DeviceState:
     """One device's arrays of M models' sweeps, its members in ``_DeviceLayout``'s order: the moments (members x M, those of
-    ``MOMENTS``) and ELBO pieces a sweep writes, each member's prior scale, square and regressions on the covariates, the models'
+    ``MOMENTS``) and ELBO pieces a sweep writes, each member's prior scale, square and coupling F (x_j'M^2 C F)' to the covariates, the models'
     masks (M x n) and covariate factors, class densities, lattice and noise; a launch's block of ``threads`` samples and its ``blocks``; and what
     one launch leaves the next: the panel's steps, the covariates' steps, the blocks' partial sums, how many ``arrived`` by the ``counter``,
     and the piece's node terms."""
@@ -612,7 +612,7 @@ class _DeviceState:
     pieces: Any
     log_scale: Any
     squares: Any
-    regressions: Any
+    couplings: Any
     masks: Any
     factors: Any
     log_density: Any
@@ -681,7 +681,7 @@ class PanelSweeps:
     Grams, on its block's device and named by that device's pool.
 
     Every sum is a model's own, so whichever models share a sweep, each one's is the same but for rounding, and to the bit where the
-    kernels run its sums in one order (the host's for few models)."""
+    kernels run its sums in one order (a device's, and the host's for few models)."""
 
     def __init__(
         self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: Sequence[PanelGrams], names: Sequence[int], masks: np.ndarray, residuals: np.ndarray,
@@ -706,11 +706,14 @@ class PanelSweeps:
                 shape = (members.shape[0], models)
                 threads = kernels.threads(samples)
                 blocks = -(-samples // threads)
+                factors = xp.stack([moved(xp, factor, device.device_id) for factor in covariate_factors])
+                couplings = xp.empty((*shape, covariates))
+                for model, own in enumerate(regressions):  # a product a model: its rounding is the same whichever models share the sweeps
+                    couplings[:, model] = put(own[layout.group[members]] * layout.sign[members, None]) @ factors[model].T
                 self._states.append(_DeviceState(
                     mean=put(mean[members]), variance=xp.empty(shape), shift=xp.empty(shape), third=xp.empty(shape), fourth=xp.empty(shape),
                     pieces=xp.empty((*shape, PIECE_COLUMNS)), log_scale=put(log_scale[members]), squares=put(squares[members]), masks=put(masks),
-                    regressions=put(np.stack([own[layout.group[members]] * layout.sign[members, None] for own in regressions], axis=1)),
-                    factors=xp.stack([moved(xp, factor, device.device_id) for factor in covariate_factors]),
+                    couplings=couplings, factors=factors,
                     log_density=put(log_density), grid=put(grid), noise=xp.empty(models), threads=threads, blocks=blocks, steps=xp.zeros((models, PANEL)),
                     covariate_steps=xp.zeros((models, covariates)), partials=xp.zeros((models, blocks, PANEL)), partial_totals=xp.zeros((models, blocks)),
                     counter=xp.zeros(1, dtype=xp.uint32), conditional=xp.empty((layout.widest_piece, models, nodes)),
@@ -879,7 +882,7 @@ class PanelSweeps:
             for row, grams in zip(missing, built, strict=True):
                 found[row] = grams
                 self._grams[row].keep(pool, (self._names[row], members), grams)
-        return xp.ascontiguousarray(xp.stack(found, axis=1)), xp.ascontiguousarray(xp.matmul(state.factors, _by_panel(xp, state.regressions[positions])))
+        return xp.ascontiguousarray(xp.stack(found, axis=1)), xp.ascontiguousarray(_by_panel(xp, state.couplings[positions]))
 
     def residuals(self, models: slice = slice(None)) -> np.ndarray:
         """Each of ``models``' residual after the last sweep, (M, n) on the host."""

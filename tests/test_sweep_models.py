@@ -156,18 +156,14 @@ def batched_sweeps(xp, kernels, problem, models, count, grams=None):
     return outcomes
 
 
-def assert_same_as_alone(together, alone_of, tolerance: float = 0.0) -> None:
-    """Each model's sweeps among all of them are ``alone_of(model)``'s, bit for bit or within ``tolerance`` of each array's largest value."""
-
-    def assert_same(values, wanted, name: str) -> None:
-        np.testing.assert_allclose(values, wanted, rtol=0.0, atol=tolerance * np.max(np.abs(wanted)), err_msg=name)
-
+def assert_same_as_alone(together, alone_of) -> None:
+    """Each model's sweeps among all of them are, bit for bit, ``alone_of(model)``'s."""
     for model in range(together[0][0].shape[0]):
         for (residuals, totals, moments), (alone_residuals, alone_totals, alone_moments) in zip(together, alone_of(model), strict=True):
-            assert_same(residuals[model], alone_residuals[0], "residuals")
-            assert_same(totals[model], alone_totals[0], "totals")
+            np.testing.assert_array_equal(residuals[model], alone_residuals[0])
+            np.testing.assert_array_equal(totals[model], alone_totals[0])
             for name in MOMENTS:
-                assert_same(moments[name][:, model], alone_moments[name][:, 0], name)
+                np.testing.assert_array_equal(moments[name][:, model], alone_moments[name][:, 0], err_msg=name)
 
 
 def assert_host_sweeps(problem, outcomes) -> None:
