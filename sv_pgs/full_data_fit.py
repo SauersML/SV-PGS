@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import functools
 import hashlib
 import threading
 import weakref
@@ -48,6 +49,7 @@ from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, timing
+from sv_pgs.piece_sweeps import PIECE, Pieces, PieceSweeps, entering, swept_bytes
 from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
@@ -508,7 +510,7 @@ class _Swept:
     """An oracle's models in sweeps other oracles' may share: what it asked for (model -> hyperparameters) and its rows there."""
 
     requests: dict[int, MixtureHyperparameters]
-    sweeps: PanelSweeps
+    sweeps: PanelSweeps | PieceSweeps
     rows: slice
 
     def goes_on(self, requests: dict[int, MixtureHyperparameters]) -> bool:
@@ -517,13 +519,16 @@ class _Swept:
 
 def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> BlockWork:
     """One sweep of the models each oracle asks for: their (residuals, totals). Oracles that visit the members in one order share
-    their sweeps' launches, those with few models (``PanelSweeps``' ``direct``) and those with more apart."""
-    orders: dict[tuple[bytes, bool], list[int]] = {}
+    their sweeps' launches, those with few models (``PanelSweeps``' ``direct``) and those with more apart. On the host the orders of a mode search go a
+    piece at a time (``piece_sweeps``), all of them together: they differ only in how they visit a piece."""
+    ways: dict[tuple[bytes, bool | None], list[int]] = {}
     for position, (oracle, requests) in enumerate(asked):
-        orders.setdefault((oracle.visits, len(requests) * source.fits <= DIRECT_MODELS), []).append(position)
-    begun = [
-        (positions, _begun_together(source, [asked[position] for position in positions], direct)) for (_visits, direct), positions in orders.items()
-    ]
+        in_pieces = oracle.shuffled and source.array_module is np
+        ways.setdefault((oracle.pieces.key, None) if in_pieces else (oracle.visits, len(requests) * source.fits <= DIRECT_MODELS), []).append(position)
+    begun = []
+    for (_visits, direct), positions in ways.items():
+        own = [asked[position] for position in positions]
+        begun.append((positions, _begun_in_pieces(source, own) if direct is None else _begun_together(source, own, direct)))
 
     def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
         for _positions, held in begun:
@@ -584,14 +589,30 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
     return held
 
 
-_ORDER_STATES = ("where it began", "where it ended", "the sweep's", "the common read's")
+def _begun_in_pieces(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[_Swept]:
+    """``_begun_together`` for sweeps over pieces: models that go on are laid beside the others as they stand."""
+    oracles = [oracle for oracle, _requests in asked]
+    held = [oracle._swept if oracle._swept is not None and isinstance(oracle._swept.sweeps, PieceSweeps) and oracle._swept.goes_on(requests) else None for oracle, requests in asked]
+    ends = np.cumsum([len(requests) for _oracle, requests in asked]).tolist()
+    if any(swept is None or swept.sweeps is not held[0].sweeps for swept in held) or held[0].sweeps.model_count != ends[-1]:
+        parts = [oracle._entering(requests) if swept is None else swept.sweeps.part(swept.rows) for (oracle, requests), swept in zip(asked, held)]
+        sweeps = PieceSweeps(source, oracles[0].ties.group, oracles[0].sign, oracles[0].class_index, oracles[0].gaussian.covariates, parts)
+        held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
+    # As in ``_begun_together``: a sweep that fails leaves the oracles as they were.
+    for oracle in oracles:
+        oracle._swept = None
+    held[0].sweeps.begin(np.concatenate([oracle.noise[sorted(requests)] for oracle, requests in asked]))
+    return held
+
+
+_ORDER_STATES = ("where it began", "where it ended")
 
 
 def order_bytes(members: int, samples: int, covariates: int) -> int:
     """The host's bytes that each further order of a mode search takes, beside its ``working_bytes``, while it is solved beside others: its oracle, the
-    column squares and regressions at the sites it moves to, and its model's state as often as ``_ORDER_STATES`` says."""
+    column squares and regressions at the sites it moves to, its model's state as often as ``_ORDER_STATES`` says, and its sweeps."""
     state = len(_MODEL_STATE_ARRAYS) - 1
-    return state_bytes(samples, members, covariates) + _FLOAT_BYTES * ((1 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
+    return state_bytes(samples, members, covariates) + swept_bytes(members, samples) + _FLOAT_BYTES * ((1 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
 
 
 def state_bytes(sample_count: int, member_count: int, covariate_count: int) -> int:
@@ -653,11 +674,14 @@ class _FullDataMeanField:
             raise ValueError("the prior must be over Stage 0's active rows (the tie members), in their order")
         self._ld = statistics.ld
         self.member_blocks = _members_by_block(self.ties, [self._ld.block(index).reduced_columns for index in range(self._ld.block_count)])
-        if order_seed is not None:
-            # A mixture component's sweep order (``_mode_mixture``): each block's members in a random order, so coordinate
-            # ascent can end in another mode between near-duplicate columns.
+        self.shuffled = order_seed is not None
+        if self.shuffled:
+            # A mixture component's sweep order (``_mode_mixture``): the members of each piece of neighbours in a random order, so coordinate
+            # ascent can end in another mode between near-duplicate columns. All orders have the same pieces and so share their sweeps' products.
             order = np.random.default_rng([seed, order_seed])
-            self.member_blocks = tuple(order.permutation(members) for members in self.member_blocks)
+            self.member_blocks = tuple(
+                np.concatenate([order.permutation(piece) for piece in np.split(members, range(PIECE, members.shape[0], PIECE))]) for members in self.member_blocks
+            )
         # The order's name: only oracles that visit the members alike can sweep together (``_sweep_each``).
         self.visits = hashlib.blake2b(b"".join(members.tobytes() for members in self.member_blocks)).digest()
         self.sign = np.asarray(self.ties.sign, dtype=np.float64)
@@ -1081,6 +1105,22 @@ class _FullDataMeanField:
         """The sweeps' kernels where the fit runs."""
         xp = self.gaussian.array_module
         return CpuPanelKernels() if xp is np else CudaPanelKernels(xp, self.prior.grid_size)
+
+    @functools.cached_property
+    def pieces(self) -> Pieces:
+        """The visiting order as pieces (``piece_sweeps``)."""
+        return Pieces(self.member_blocks)
+
+    def _entering(self, requests: dict[int, MixtureHyperparameters]) -> Any:
+        """The models of ``requests`` as they stand here, for their first sweep over pieces."""
+        self._fetch_moments()
+        models, coefficients = sorted(requests), [requests[model].coefficients for model in sorted(requests)]
+        densities = np.stack([class_log_density(self.prior, own) for own in coefficients])
+        return entering(
+            self.pieces, masks=self.root[:, models].T, residuals=np.stack([self.residual[model] for model in models]),
+            factors=[self.regressions[model][1] for model in models], log_density=densities, grid=np.broadcast_to(self.prior.log_variance_grid, densities.shape),
+            log_scale=np.column_stack([log_scale(self.prior, own) for own in coefficients]), squares=self.member_squares[:, models], mean=self.mean[:, models],
+        )
 
     def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float]]:
         """One sweep of each requested model (model -> its hyperparameters) on the store's codes, all of them in one

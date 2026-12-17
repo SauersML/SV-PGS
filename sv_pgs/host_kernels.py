@@ -451,6 +451,12 @@ class HostCodes:
         carrier takes about as long as multiplying it by 90 columns."""
         return 2 * self.carriers * (64 + 90) <= 64 * self.samples
 
+    def part(self, variants: NDArray[np.int64]) -> HostCodes:
+        """The products of ``variants`` alone, in that order."""
+        own = HostCodes(self.packed, self.place[variants], self.means[variants], self.scales[variants])
+        own.share = self.share
+        return own
+
     @staticmethod
     def _operand(values: Any, rows: int) -> NDArray[np.float64]:
         """``values`` as float64 [rows, K]; the kernels do not check their bounds."""
@@ -459,12 +465,12 @@ class HostCodes:
             raise ValueError(f"the operand must be [{rows}, K]")
         return operand
 
-    def back(self, left: Any) -> NDArray[np.float64]:
-        """X' left [p, K] for left [n, K]."""
+    def back(self, left: Any, sums: NDArray[np.float64] | None = None) -> NDArray[np.float64]:
+        """X' left [p, K] for left [n, K], and ``sums`` its columns' where the caller has them."""
         operand = self._operand(left, self.samples)
         columns = operand.shape[1]
         if self.share or columns > _FEW:
-            return self._back_product(operand, self._listed, False)
+            return self._back_product(operand, self._listed, False, sums)
         rows = np.zeros((2 if columns <= 2 else -(-columns // _FOUR) * _FOUR, self.samples))
         rows[:columns] = operand.T
         out = np.empty((self.means.shape[0], columns))
@@ -483,14 +489,17 @@ class HostCodes:
         """(X * X)' weights [p, K] for weights [n, K]."""
         return self._back_product(self._operand(weights, self.samples), np.zeros_like(self.flipped), True)
 
-    def _back_product(self, operand: NDArray[np.float64], listed: NDArray[np.bool_], squared: bool) -> NDArray[np.float64]:
+    def _back_product(
+        self, operand: NDArray[np.float64], listed: NDArray[np.bool_], squared: bool, sums: NDArray[np.float64] | None = None,
+    ) -> NDArray[np.float64]:
         operand, out = np.ascontiguousarray(operand), np.empty((self.means.shape[0], operand.shape[1]))
         # The tasks are cut before the workers are chosen, by the columns: a block's last rows are computed with other instructions.
         side = _call_side()
         rows = _task_rows(out.shape[0], side)
         with workers_for(self.size * operand.shape[1]):
             _launch_blas(
-                _back, self.codes, self.place, self.flipped, self.minor, self.signed_scales, listed, operand, _column_sums(operand), squared, rows, side, _call_columns(operand.shape[1]), out,
+                _back, self.codes, self.place, self.flipped, self.minor, self.signed_scales, listed, operand,
+                _column_sums(operand) if sums is None else sums, squared, rows, side, _call_columns(operand.shape[1]), out,
             )
         return out
 
