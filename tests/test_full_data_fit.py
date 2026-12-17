@@ -920,7 +920,7 @@ def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypa
             return form(right, split, omega, noise, model, metric, tolerance)
 
         monkeypatch.setattr(oracle, "_inverse_form", formed)
-        return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 22, 0.5 / DRAWS), oracle.refusals
+        return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 26, 0.5 / DRAWS), oracle.refusals
 
     whole, none = fitted(0)
     fits, refusals = fitted(2)
