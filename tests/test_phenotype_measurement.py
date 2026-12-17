@@ -481,15 +481,16 @@ def test_the_few_people_who_start_the_search_only_set_its_cost(monkeypatch):
 
 
 def test_a_trial_step_far_past_the_present_nodes_is_refused_before_it_is_summed():
-    """The limit is each person's own, and an E-step that is no trial has none. A reading's own peak is narrow where the noise is small."""
+    """The limit is each person's own, and an E-step that is no trial has none. The lattice's smallest variance sets the step of every rule,
+    so a reading with little noise needs few nodes, and one with much noise the same step over a far wider range."""
     residuals = np.random.default_rng(22).normal(0.0, 2.0, (30, 1))
     prior = _lattice(1e-6, 400.0, 24, 30)
     variances = np.exp(prior.log_variance_grid)
-    wide, narrow = (class_log_density(prior, _density(prior, {_node(prior, variance): 1.0}).coefficients)[0] for variance in (1.0, 1e-5))
-    grid = _posterior(residuals, 4.0, wide, variances, 1e-6, None, False).grid
+    little, much = (class_log_density(prior, _density(prior, {_node(prior, variance): 1.0}).coefficients)[0] for variance in (1e-5, 1.0))
+    grid = _posterior(residuals, 4.0, little, variances, 1e-6, None, False).grid
     with pytest.raises(PastMemoryBudget):
-        _posterior(residuals, 4.0, narrow, variances, 1e-6, grid, False, 2.0)
-    assert np.all(np.isfinite(_posterior(residuals, 4.0, narrow, variances, 1e-6, grid, False).log_likelihood))
+        _posterior(residuals, 4.0, much, variances, 1e-6, grid, False, float(phenotype_measurement.TRIAL_NODES))
+    assert np.all(np.isfinite(_posterior(residuals, 4.0, much, variances, 1e-6, grid, False).log_likelihood))
 
 
 def _simulated(persons: int, level_variance: float, noise: float, seed: int, gross_share: float = 0.0):
