@@ -137,7 +137,7 @@ the settings taking turns, 12 factors in each cell and 24 in the last column; me
 
 **What a whole fit gained depended on the machine.** With 30,000 people and 100,000 records, two fits before and two after took 568 and 562 s against 563 and 576 s: no
 gain, because on that machine the factors had been even before (6.7 to 7.0 s). Both pairs ran at the same time on the same machine. The scores are the same to the last bit. With 2,500 people on two processors it was no
-gain either: one trait took 143 and 77 s without it, 144 and 74 s with it, taking turns on one machine. Two older fits of that size on full machines lost up to
+gain either: one trait took 143 and 77 s without it, 144 and 74 s with it, taking turns on one machine. Two older fits with 30,000 people on full machines lost up to
 277 s, and up to 616 of 2,595 s, measured against as many of their own quickest factors. Those are upper limits, because other programs ran there as well.
 
 *Limits.* The band is made up. Its LD is so strong that the first attempt at each factor fails and a second one is made, so a factor here is two
