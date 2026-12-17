@@ -1,6 +1,6 @@
 # Does a fit need a class of its own for structural variants?
 
-*No fit of this comparison has been started. Everything on this page was written before any of them.*
+*The fits of the first comparison run since the evening of 16 December 2026; none has been read. Everything on this page was written before that.*
 
 **Answer.** Not known yet.
 
@@ -37,7 +37,53 @@ length that moves the share as well as the size, and this comparison says what i
 
 If V is higher than at infinity for the SVs' own weight but not for the shared one, the SVs' class needs a weight of its own as well, and that is tested next.
 
-## What is expected
+## A density that changes smoothly with length
+
+The form that the last section asks for, written down before any fit with it:
+
+    log density of a record = shared + its class's difference + log(length in bases) x one learned function
+
+A record of one base has its class's density as it is. The function can raise the share of records with an effect as the length grows, or lower it. No
+length is a border. Like a class's difference, it is held at zero by a penalty whose weight is learned, so it is there only where the data ask for it.
+
+It is compared with the default prior on the same 32 traits, and on 16 traits of `sv_1`, whose SVs are like the other records. Neither side tries every
+weight. The default prior with all SVs in one class of their own runs beside them as the yardstick: that class has exactly the border these traits were
+drawn with. Every other part of the prior is the same on both sides, the function of allele frequency among them. The r2 of the SVs' own part of the
+score is reported apart from the whole.
+
+It goes into the package if all of this holds:
+
+1. On the 32 traits the 95% interval of the paired difference in r2 lies above 0.
+2. On `sv_1` the mean r2 falls by no more than .001, and in none of the contest's ten scenarios by more than .002.
+3. No fewer fits converge, and no fit fails.
+
+If it wins less than two thirds of what the yardstick wins, that is said here, and the form isn't changed on the same traits: a second form would need new ones.
+
+Expected: +.030 in r2 on the 32 traits (.010 to .060), about two thirds of the yardstick's gain, because a function of the logarithm of length can't jump
+at 50 bases; -.0005 on `sv_1` (-.002 to .001).
+
+## If not every fit is done when it is judged
+
+*Written on the evening of 16 December 2026. Of these comparisons one pair had been read by then: on `sv_1`, seed 6, both prior weights of the length function end at
+infinity and r2 is the same.*
+
+A trait counts once both versions have finished it. It takes at least 24 of the 32 SV traits, all 16 of `sv_1`, and three of the five seeds of each of the contest's ten
+scenarios; with fewer nothing is decided. Slow fits finish last and could differ from the others, so among the ten scenarios the seeds that every scenario has finished are
+also counted by themselves, and the second rule has to hold there too. Traits that aren't finished are named.
+
+## Two ways to fit
+
+Quantitative traits can be fitted over the genotypes or over a band of their Gram matrix, and only the first way is meant to stay. SV traits 16 to 31 and the ten of `sv_per_record` and `sv_per_base` are fitted over the genotypes, all other
+quantitative ones over the band, each trait in the same way by every version. This was written before any fit over the genotypes had been read. The rules above hold for all traits
+together. The 26 over the genotypes are also counted by themselves, and there the mean r2 must be higher too.
+
+## Together with the learned slope
+
+`../prior_slope` changes the same prior and is judged at the same time. If both go in, they go in together only if the fits with both show it: on at least 16
+traits, with SV traits, traits of the other kinds and yes/no traits among them, the mean r2 lies no more than .002 below that of the better single change, and no fewer fits
+converge than with neither. Otherwise the one that wins more r2 goes in first, and the other is measured again on top of it.
+
+## What is expected of the first comparison
 
 `predicted.tsv`: a gain of .010 in r2 (.002 to .020). In V, the SVs' own weight lies above infinity in at least half of the 16 traits and the shared one in
 fewer than a quarter.

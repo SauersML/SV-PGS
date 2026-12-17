@@ -24,9 +24,9 @@ the band. True LD between blocks two apart is what Stage 0's partition cuts at t
 data's (``lag_profiles.extent_from_profile``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
 field adds to each field c_j a term sum_{k beyond j's band} G_jk E beta_k, of variance G_jj (1/n) sum_k G_kk E beta_k^2
 (``far_field_ratio``): relative to the noise's own G_jj sigma^2 that is the far variants' share of the genetic variance
-over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField`` with the dual solver):
+over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField``):
 the band's sweeps with the far field corrected from the samples by iterative refinement, a few reads of the store per
-solve in place of one per sweep, and the dual solver's solves. The far field's size at the fitted state is logged
+solve in place of one per sweep. The far field's size at the fitted state is logged
 (``far_field_ratio``).
 
 Memory. The band is read block by block from Stage 0's files, never mapped whole (``LdGramStore.read_gram``); each
@@ -45,14 +45,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import numba
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.column_space import column_space
+from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import promoted_product, row_kernel
 from sv_pgs.mean_field import law_moments, node_terms
-from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, transient_device_arrays
+from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader
@@ -61,11 +61,7 @@ _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
 
-def _host(values: Any) -> np.ndarray:
-    return values.get() if hasattr(values, "get") else np.asarray(values)
-
-
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+@compiled(fastmath={"reassoc", "contract"})
 def _proximal_shift(h, kappa, target, base, conditional, weights):
     """The shift of a member's coordinate update under the proximal term -(kappa / 2) (m_j - target)^2 on its mean m_j = E_q b_j
     (``GramBand.sweep``'s), ``base`` and ``conditional`` its nodes' terms (``mean_field.node_terms``): q_j is then its law at shift
@@ -92,7 +88,7 @@ def _proximal_shift(h, kappa, target, base, conditional, weights):
     return h - kappa * (mean - target)
 
 
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+@compiled(fastmath={"reassoc", "contract"})
 def _gram_sweep(
     gram, field, groups, signs, squares, base, conditional, noise, mean, variance, shift, third, fourth, moved, proximal, anchor,
 ):
@@ -196,44 +192,11 @@ class GramBand:
              + (int(widths[block + 1]) if block + 1 < self.block_count and self.linked[block] else 0)
              for block in range(self.block_count)), default=0,
         )
-        self._arrays: dict | None = None
         self._broker = current_broker()
         self._cache: dict[tuple, tuple[Any, Any]] = {}
         self.read_bytes = 0
         # Chance's own 1/n per pair, until ``far_field_scale`` measures the store's.
         self.far_scale = 1.0
-
-    @classmethod
-    def from_arrays(
-        cls, within: list, cross: list, scores: F64Array, target_square: float, sample_count: int, residual_dimension: float, working_bytes: int,
-    ) -> "GramBand":
-        """A band held in memory: ``within[b]`` R_b and ``cross[b]`` R_{b,b+1} (None where no Gram links the blocks),
-        the rest as ``__init__`` reads it from Stage 0 for one target (tests, and callers with their own Grams)."""
-        band = cls.__new__(cls)
-        widths = np.array([np.shape(values)[0] for values in within], dtype=np.int64)
-        band.ld = None
-        band.block_count = len(within)
-        band.starts = np.concatenate([[0], np.cumsum(widths)]).astype(np.int64)
-        band.group_count = int(band.starts[-1])
-        band.linked = np.array([values is not None for values in cross], dtype=bool)
-        band.sample_count = int(sample_count)
-        band.residual_dimension = float(residual_dimension)
-        band.working_bytes = int(working_bytes)
-        band.scores = np.asarray(scores, dtype=np.float64)[:, None]
-        band.squares = np.concatenate([np.asarray(_host(values.diagonal()), dtype=np.float64) for values in within])
-        band.target_square = np.array([target_square], dtype=np.float64)
-        band.band_width = max(
-            (int(widths[block]) + (int(widths[block - 1]) if block and band.linked[block - 1] else 0)
-             + (int(widths[block + 1]) if block + 1 < band.block_count and band.linked[block] else 0)
-             for block in range(band.block_count)), default=0,
-        )
-        band._arrays = {("within", block): values for block, values in enumerate(within)}
-        band._arrays.update({("cross", block): values for block, values in enumerate(cross) if values is not None})
-        band._broker = current_broker()
-        band._cache = {}
-        band.read_bytes = 0
-        band.far_scale = 1.0
-        return band
 
     # blocks
 
@@ -251,8 +214,6 @@ class GramBand:
         return self._block(("cross", block), array_module)
 
     def _read(self, key: tuple) -> np.ndarray:
-        if self._arrays is not None:
-            return self._arrays[key]
         values, lease = _charged_block(self.ld, *key)
         self.read_bytes += int(values.nbytes)
         if lease is not None:
@@ -292,18 +253,6 @@ class GramBand:
 
     # products
 
-    def _chunk_rows(self, columns: int, xp: Any, copies: int) -> int:
-        """Rows of a stored block promoted at once on a device: ``copies`` float64 copies of them (the rows, and with the
-        magnitudes their absolute values) within the fit's working set and within what the ledger can grant there
-        (``memory_broker``: its capacity less every byte the device holds, with the idle caches counted as reclaimable,
-        since the allocator evicts them before it refuses)."""
-        available = self.working_bytes
-        if self._broker is not None:
-            pool = device_pool(int(xp.cuda.runtime.getDevice()))
-            if pool in self._broker.meters:
-                available = min(available, self._broker.reclaimable(pool))
-        return max(1, available // max(1, _FLOAT_BYTES * columns * copies))
-
     def _times(self, matrix: Any, values: Any, xp: Any, transposed: bool = False, absolute: bool = False) -> Any:
         """matrix @ values (or matrix' @ values) in float64, the stored float32 promoted a row chunk at a time; with
         ``absolute``, also |matrix| @ |values|."""
@@ -312,7 +261,8 @@ class GramBand:
         rows, columns = int(matrix.shape[0]), int(matrix.shape[1])
         out = xp.zeros((columns if transposed else rows,) + tuple(values.shape[1:]))
         magnitude = xp.zeros_like(out) if absolute else None
-        step = self._chunk_rows(columns, xp, 2 if absolute else 1)
+        # As many rows as the fit's working set and the device hold in float64, with their magnitudes where those are read.
+        step = max(1, grantable(xp, self.working_bytes) // max(1, _FLOAT_BYTES * columns * (2 if absolute else 1)))
         for first in range(0, rows, step):
             last = min(first + step, rows)
             # The promoted rows (and their magnitudes) are transient: reserved on their own and returned when freed.
@@ -398,14 +348,14 @@ class GramBand:
         own = self.span(block)
         values = grouped[own][:, None]
         image, magnitude = self._times(within, values, xp, absolute=True)
-        total = float(_host(values[:, 0] @ image[:, 0]))
-        size = float(_host(xp.abs(values[:, 0]) @ magnitude[:, 0]))
+        total = float(to_host(values[:, 0] @ image[:, 0]))
+        size = float(to_host(xp.abs(values[:, 0]) @ magnitude[:, 0]))
         previous = self.cross(block - 1, xp)
         if previous is not None:
             before = grouped[self.span(block - 1)][:, None]
             image, magnitude = self._times(previous, values, xp, absolute=True)
-            total += 2.0 * float(_host(before[:, 0] @ image[:, 0]))
-            size += 2.0 * float(_host(xp.abs(before[:, 0]) @ magnitude[:, 0]))
+            total += 2.0 * float(to_host(before[:, 0] @ image[:, 0]))
+            size += 2.0 * float(to_host(xp.abs(before[:, 0]) @ magnitude[:, 0]))
         return total, size
 
     def _finish(self, divergence: float, weighted_variance: float, sizes: float, grouped: np.ndarray, quadratic: float, quadratic_size: float) -> SweepResult:

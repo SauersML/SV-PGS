@@ -6,13 +6,20 @@
 ``starts``     The package's fit from its own start, and with its first stage begun at the density where a simpler search ended:
                the same outer loop with one flexible density alone, on an exact Gram matrix, the noise learned with it.
 ``frequency``  The default prior before and after "every weight is tried", and before it with one prior variance per standardized
-               genotype in place of one per allele.
+               genotype in place of one per allele. Beside them ridge, and the exact posterior mean under the prior that drew the
+               effects, which no method can be expected to beat.
+
+``search_end`` Every weight tried and a lattice for each model, before and after a fit keeps the state its search ended at wherever V has a
+               value there, in place of an earlier state with a higher bound.
 
     uv run --with msprime python benchmarks/prior_study/strong_ld.py starts OUT --seeds 9 10 13 15
     uv run --with msprime python benchmarks/prior_study/strong_ld.py frequency OUT --seeds 8 9 10 11 13 14 15 32 33
+    uv run --with msprime python benchmarks/prior_study/strong_ld.py search_end OUT --seeds 32 33 34 35
 
 Each version of the package is unpacked into a folder of its own and each fit is a process of its own; the fits of a trait follow
-each other on the same cores. ``OUT`` receives one JSON file per fit and ``fits.tsv``."""
+each other on the same cores. ``OUT`` receives one JSON file per fit and ``fits.tsv``, whose ``earlier_state`` says yes where the
+package returned not the state its search ended at but an earlier one with a higher bound; the search's V, bound and noise are
+left out there."""
 from __future__ import annotations
 
 import argparse
@@ -35,16 +42,24 @@ FIRST_MEASURED = "85f23eeaf115a1fb2ce00ad91f19eb4b643ddf41"
 RECENT = "a4c61bcf71aad6654dc525c105a6b95a19e1a377"
 BEFORE = "ed5f4199929092cf4fe34f06887313d5469891a0"
 AFTER = "627546ed0324d886202154e54551af0ed05f6321"
+HIGHEST_BOUND = "4333d6f798e87cbb7de47832bdafea95fa8cdba4"
+SEARCH_END = "02bc3f1eed605709a8db171616c2687a593068d2"
 # Each fit's method and version, in order: the simpler search runs with the first version and leaves its density for the restarts.
 FITS = {
     "starts": [("package_first", FIRST_MEASURED), ("simpler_search", FIRST_MEASURED), ("better_start_first", FIRST_MEASURED), ("package", RECENT), ("better_start", RECENT)],
-    "frequency": [("full", BEFORE), ("full_all_tried", AFTER), ("per_genotype", BEFORE)],
+    "frequency": [("full", BEFORE), ("full_all_tried", AFTER), ("per_genotype", BEFORE), ("ridge", BEFORE), ("true_prior", BEFORE)],
+    "search_end": [("highest_bound", HIGHEST_BOUND), ("search_end", SEARCH_END)],
 }
 TRAIT = ("dense", 0.2, 0.1)
 COLUMNS = (
     "scenario heritability seed trained people records variants method scored r2 slope converged seconds peak_gb cores commit tool python processor note "
-    "criterion criterion_error bound noise frequency_slope weights_at_infinity"
+    "criterion criterion_error bound noise frequency_slope weights_at_infinity earlier_state"
 ).split()
+
+
+def own(prior):
+    """The one model's prior: later versions hand over one for each model."""
+    return prior[0] if isinstance(prior, (list, tuple)) else prior
 
 
 def measured_ends(engine, outer, frequency: dict, ends: list):
@@ -52,20 +67,21 @@ def measured_ends(engine, outer, frequency: dict, ends: list):
     infinity and the slope of the records' learned log variance over log Var(genotype)."""
 
     def run(prior, starts, oracle, working_bytes, tolerance, *rest):
-        fits = outer(prior, starts, oracle, working_bytes, tolerance, *rest)
+        began = time.time()
+        fits, prior = outer(prior, starts, oracle, working_bytes, tolerance, *rest), own(prior)
         place = fits[0].hyperparameters
         end = {
-            "certified": bool(fits[0].certified), "noise": float(np.asarray(oracle.noise)[0]), "bound": float(np.asarray(oracle.elbo)[0]),
+            "seconds": time.time() - began, "certified": bool(fits[0].certified), "noise": float(np.asarray(oracle.noise)[0]), "bound": float(np.asarray(oracle.elbo)[0]),
             "weights at infinity": [block.name for block, weight in zip(prior.smoothing_blocks, place.log_smoothing) if weight == np.inf],
             "frequency slope": float(np.polyfit(frequency["values"], engine.log_scale(prior, place.coefficients) - prior.log_variance_offset, 1)[0]),
         }
-        (point,) = oracle([place])
-        if point is not None:
-            correction = engine.curvature_correction(prior, place.coefficients, point.cavity, point.posterior, working_bytes, tolerance)
+        if np.isfinite(getattr(fits[0], "evidence", np.nan)):
+            end |= {"V": float(fits[0].evidence), "V error": float(fits[0].evidence_error)}
+        elif (point := oracle([place])[0]) is not None:
+            correction = engine.curvature_correction(prior, place.coefficients, point.cavity, point.curvature, working_bytes, tolerance)
             state = engine._outer_state(prior, place, point, correction, working_bytes, tolerance)
             if state is not None:
                 end |= {"V": float(state.value + state.offset), "V error": float(state.error)}
-        oracle._solve_starts.close()  # as the package leaves them
         ends.append(end)
         return fits
 
@@ -90,6 +106,57 @@ def simpler_search(engine, seed: int) -> dict:
     grid = np.asarray(problem.prior.log_variance_grid)
     quadratic = np.polyfit(grid, engine.class_log_density(problem.prior, end.hyperparameters.coefficients)[0], 2)
     return {"r2": r2, "slope": slope, "certified": bool(end.certified), "noise": float(points.noise), "quadratic": quadratic.tolist()}
+
+
+def ridge(problem) -> dict:
+    """One Gaussian for every standardized effect, its variance and the noise at the maximum of the exact likelihood."""
+    from scipy.optimize import minimize
+
+    values, vectors = np.linalg.eigh(problem.grams[0])
+    values, rotated = np.maximum(values, 0.0), vectors.T @ problem.scores[0]
+
+    def deviance(logs):
+        variance, noise = np.exp(logs)
+        return (
+            problem.degrees * np.log(noise) + np.sum(np.log1p(variance * values / noise))
+            + (problem.square - np.sum(variance * rotated**2 / (noise + variance * values))) / noise
+        )
+
+    found = minimize(deviance, np.log([0.2 / values.size, 0.8]), method="Nelder-Mead", options={"xatol": 1e-7, "fatol": 1e-7, "maxiter": 5000})
+    variance, noise = np.exp(found.x)
+    r2, slope = problem.accuracy(vectors @ (variance * rotated / (noise + variance * values)))
+    return {"r2": r2, "slope": slope, "certified": bool(found.success), "noise": float(noise)}
+
+
+def true_prior(problem, seed: int) -> dict:
+    """The posterior mean under the prior that drew the effects, by Gibbs sampling: a tenth of them N(0, v), v the mean square of those
+    that are not zero, the noise known. Four chains, two from zero and two from ridge's side of the posterior (all records in)."""
+    import numba
+
+    @numba.njit
+    def chain(gram, score, noise, share, variance, sweeps, burn, start, seed):
+        np.random.seed(seed)
+        effects, left, total = start.copy(), score - gram @ start, np.zeros(score.shape[0])
+        for sweep in range(sweeps):
+            for j in range(score.shape[0]):
+                precision = gram[j, j] / noise + 1.0 / variance
+                mean = (left[j] + gram[j, j] * effects[j]) / noise / precision
+                odds = np.log(share / (1.0 - share)) - 0.5 * np.log(variance * precision) + 0.5 * mean * mean * precision
+                chance = 1.0 / (1.0 + np.exp(-odds))
+                drawn = mean + np.random.normal() / np.sqrt(precision) if np.random.random() < chance else 0.0
+                if drawn != effects[j]:
+                    left -= gram[j] * (drawn - effects[j])
+                    effects[j] = drawn
+                if sweep >= burn:
+                    total[j] += chance * mean
+        return total / (sweeps - burn)
+
+    gram, score, effects = problem.grams[0], problem.scores[0], problem.effects
+    dense = np.linalg.solve(gram + problem.noise / (0.2 / score.size) * np.eye(score.size), score)
+    variance = float(np.mean(effects[effects != 0.0] ** 2))
+    means = [chain(gram, score, problem.noise, TRAIT[2], variance, 24_000, 4_000, start, seed * 10 + place) for place, start in enumerate((0.0 * dense, 0.0 * dense, dense, dense))]
+    r2, slope = problem.accuracy(np.mean(means, axis=0))
+    return {"r2": r2, "slope": slope, "certified": True, "noise": problem.noise, "chains": [problem.accuracy(mean)[0] for mean in means]}
 
 
 def start_at(engine, quadratic, data: dict, seen: dict):
@@ -122,15 +189,20 @@ def fit(method: str, seed: int, commit: str, out: Path) -> None:
     began = time.time()
     if method == "simpler_search":
         row = simpler_search(engine, seed)
+    elif method in ("ridge", "true_prior"):
+        with ThreadPoolExecutor(1) as pool:
+            problem, _data = shared_people.drawn(*TRAIT, seed, pool)
+        row = ridge(problem) if method == "ridge" else true_prior(problem, seed)
+        print(f"seed {seed}: {method} r2 {row['r2']:.4f}", [f"{value:.4f}" for value in row.get("chains", [])])
     else:
         # A network disk keeps a file that is still mapped: its folder is left to the job's own clean-up.
         tempfile.TemporaryDirectory = functools.partial(tempfile.TemporaryDirectory, ignore_cleanup_errors=True)
         with ThreadPoolExecutor(1) as pool:
             problem, data = shared_people.drawn(*TRAIT, seed, pool)
         shared_people.drawn = lambda *_trait: (problem, data)
-        frequency, seen, ends = {}, {}, []
+        frequency, seen, ends, returned = {}, {}, [], {}
         entry = "fit_empirical_bayes" if hasattr(stage2_wiring, "fit_empirical_bayes") else "fit_full_data"
-        terms, production = stage2_wiring.standardized_terms, getattr(stage2_wiring, entry)
+        terms, production, scoring = stage2_wiring.standardized_terms, getattr(stage2_wiring, entry), stage2_wiring.scoring_models
 
         def noted_terms(*arguments):
             offset, frequency["values"] = terms(*arguments)
@@ -138,8 +210,21 @@ def fit(method: str, seed: int, commit: str, out: Path) -> None:
 
         def noted_fit(**problem_given):
             seen["statistics"] = problem_given["statistics"]
-            return production(**problem_given)
+            found = production(**problem_given)
+            returned["bounds"] = [*returned.get("bounds", []), float(np.asarray(getattr(found, "bound", [np.nan]))[0])]
+            return found
 
+        def noted_scoring(fit, prior, *rest, **named):
+            """The fit that is scored: a search that ends uncertified can return an earlier state, one with a higher bound."""
+            place, prior_given, prior = fit.hyperparameters[0], prior, own(prior)
+            returned.update({
+                "certified": bool(fit.certificate.outer_criterion_met[0]), "restored": bool(fit.certificate.restored_best[0]), "remaining gain": float(fit.certificate.remaining_gain[0]),
+                "weights at infinity": [block.name for block, weight in zip(prior.smoothing_blocks, place.log_smoothing) if np.isposinf(weight)],
+                "frequency slope": float(np.polyfit(frequency["values"], engine.log_scale(prior, place.coefficients) - prior.log_variance_offset, 1)[0]),
+            })
+            return scoring(fit, prior_given, *rest, **named)
+
+        stage2_wiring.scoring_models = noted_scoring
         stage2_wiring.standardized_terms = noted_terms
         setattr(stage2_wiring, entry, noted_fit)
         full_data_fit._timed_hyperparameters = measured_ends(engine, full_data_fit._timed_hyperparameters, frequency, ends)
@@ -147,7 +232,10 @@ def fit(method: str, seed: int, commit: str, out: Path) -> None:
             quadratic = json.loads((out / f"simpler_search_s{seed}.json").read_text())["quadratic"]
             full_data_fit.initial_hyperparameters = start_at(engine, quadratic, data, seen)
         r2, slope = shared_people.by_the_package(*TRAIT, seed)["r2_slope"]
-        row = {"r2": r2, "slope": slope, "certified": ends[-1]["certified"], "ends": ends}
+        row = {"r2": r2, "slope": slope, "certified": returned["certified"], "returned": returned, "ends": ends}
+        last = ends[-1]
+        print(f"seed {seed}: {method} r2 {r2:.4f}, certified {returned['certified']}, earlier state {returned['restored']}; at the search's end V {last.get('V', np.nan):.4f} "
+              f"bound {last['bound']:.4f}, bounds returned", " ".join(f"{value:.4f}" for value in returned["bounds"]))
     row |= {"method": method, "seed": seed, "commit": commit, "seconds": time.time() - began, "python": platform.python_version(), "cores": len(os.sched_getaffinity(0))}
     (out / f"{method}_s{seed}.json").write_text(json.dumps(row, default=float))
 
@@ -165,13 +253,16 @@ def unpacked(commit: str, folder: Path) -> Path:
 
 
 def table_row(row: dict, processor: str) -> str:
-    end = (row.get("ends") or [{"noise": row.get("noise")}])[-1]
+    returned = row.get("returned", {})
+    # V and the bound were read where the search ended: not those of a fit that returned another state.
+    end = {} if returned.get("restored") else (row.get("ends") or [{"noise": row.get("noise")}])[-1]
     values = {
         "scenario": "dense_ld_10pct_causal", "heritability": TRAIT[1], "seed": row["seed"], "trained": "all", "people": 3000, "records": 1800, "variants": "all",
         "method": row["method"], "scored": "all", "r2": f"{row['r2']:.6f}", "slope": f"{row['slope']:.4f}", "converged": "yes" if row["certified"] else "no",
-        "seconds": f"{row['seconds']:.1f}", "cores": row["cores"], "commit": row["commit"], "tool": "SV-PGS", "python": row["python"], "processor": processor,
+        "seconds": f"{row['seconds']:.1f}", "cores": row["cores"], "commit": row["commit"], "tool": {"ridge": "exact ridge", "true_prior": "Gibbs sampler"}.get(row["method"], "SV-PGS"), "python": row["python"], "processor": processor,
         "criterion": end.get("V"), "criterion_error": end.get("V error"), "bound": end.get("bound"), "noise": end.get("noise"),
-        "frequency_slope": end.get("frequency slope"), "weights_at_infinity": len(end["weights at infinity"]) if "weights at infinity" in end else None,
+        "frequency_slope": returned.get("frequency slope"), "weights_at_infinity": len(returned["weights at infinity"]) if returned else None,
+        "earlier_state": None if not returned else "yes" if returned["restored"] else "no",
     }
     text = {name: f"{value:.6g}" if name in COLUMNS[20:] and isinstance(value, float) else value for name, value in values.items()}
     return "\t".join("" if text.get(name) is None else str(text[name]) for name in COLUMNS)

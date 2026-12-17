@@ -1,35 +1,14 @@
-"""Stage 2's genotype codes kept from Stage 0's own read of the store, so that no step after Stage 0 reads it again.
+"""Stage 2's genotype codes, kept from Stage 0's own read of the store, so that no step after Stage 0 reads it again.
 
-Stage 0's pass (``genotype_statistics.compute_genotype_statistics``) reads every sample of every candidate record
-(``genotype_statistics.DosageStoreTileSource``), and every record Stage 2 reads is one of them: its blocks' rows are
-Stage 0's tie representatives among its active rows. Stage 2 then read them all from the store a second time, to fill
-the devices' resident genotype codes (``store_block_source.StoreGenotypeBlockSource``: the first read keeps every
-block's signed codes on its device; ~20 minutes of a whole-genome arm at ~400 MB/s [real], after Stage 0's own 43-50),
-and the far field's columns one record at a time (``gram_space.far_field_scale``). ``CodeTee`` hands each tile Stage 0
-reads to ``TrainingCodes``, which keeps its training columns (candidates x training samples, int8 on the host: each
-record's row is the resident set's row of it), and Stage 2's reads take their tiles from them while they are held: on a
-device a host copy and an upload per block, every device at once (``device_plan.ShardedDualSource.fill``), so the
-resident set fills in the time of its upload; the host's products read them where they lie.
+Every record Stage 2 reads is one of Stage 0's candidates. ``CodeTee`` hands each tile Stage 0 reads to ``TrainingCodes``, which
+keeps the training samples' codes on the host as int8, c - SIGNED_CODE_OFFSET, the bits that the device's gather and the host's
+subtraction make of a streamed tile. Stage 2's reads take their tiles from them (``store_block_source``): a device's resident
+codes fill in the time of their upload, and the host's products read them where they lie.
 
-The codes are the store's own. Stage 0's tile holds each record's codes c as the store decodes them, and the kept code
-is c - SIGNED_CODE_OFFSET narrowed to int8 as the device's gather (``store_block_source``'s kernel) and the host's
-subtraction narrow it, two's complement, so a tile built from them is the streamed tile bit for bit, and so is every
-product, solve and fit made from it (tests/test_training_codes.py).
+They are a cache of the host ledger (``memory_broker``): candidates x training samples bytes, admitted from what the host has left
+and evicted when a mandatory lease needs the room, after which every read is the store's. A restarted fit makes none: its Stage 0
+is its restart unit's, which reads no tile, and its devices fill from theirs (``StoreGenotypeBlockSource._iter_prepared``)."""
 
-Memory. The codes are a cache of the host ledger (``memory_broker``): admitted before Stage 0 from what the host has
-left, candidates x training samples bytes (17-44 GB at the whole genome's ~1.0 million HapMap3 records and 17,000-44,000
-training samples, more with the structural variants), evicted whenever a mandatory lease needs the room, after which
-every read is the store's as before (a device's read in progress takes the blocks it has not reached from the store, and the
-host's, whose tiles are these codes, holds them to its end).
-``stage2_wiring`` holds them for the group's fit: on the host, where no resident set exists, they serve every read;
-on a device, a resident set a later peak of the device evicts (``store_block_source``) is filled again in seconds, where
-the store's read took minutes. The lease holds the codes only weakly and is released when they are collected.
-
-Restarts (``units``). On a device the fill keeps each block's codes as its restart unit
-(``StoreGenotypeBlockSource._iter_prepared``), whichever source it read them from, and a read whose every block has its
-unit takes them from the units first: a restarted fit's Stage 0 is its unit's, which reads no tile and so keeps no
-codes, and its devices fill from the units on the local disk. Codes are made only where Stage 0 runs (``_stage0``'s
-``tiles``), so a restart admits none."""
 from __future__ import annotations
 
 import contextlib
@@ -40,6 +19,7 @@ import numba
 import numpy as np
 
 from sv_pgs._typing import I64Array, U8Array
+from sv_pgs.compiled import compiled
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageCodeStore, DosageStoreTileSource
 from sv_pgs.host_kernels import launch, workers_for
@@ -47,7 +27,7 @@ from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.progress import log
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _signed_columns(tile, columns, offset, out):
     """out[i, k] = tile[i, columns[k]] - offset narrowed to int8 (two's complement, as the device's gather and the host's
     subtraction narrow it): a Stage 0 tile's training columns as signed codes, without the GIL, so each device's reader
@@ -57,7 +37,7 @@ def _signed_columns(tile, columns, offset, out):
             out[row, position] = tile[row, columns[position]] - offset
 
 
-@numba.njit(parallel=True, cache=True, nogil=True)
+@compiled(parallel=True, nogil=True)
 def _take_rows(codes, positions, out):
     """The first of out[k] = codes[positions[k]], every worker copying."""
     for k in numba.prange(positions.shape[0]):
@@ -65,12 +45,9 @@ def _take_rows(codes, positions, out):
 
 
 class TrainingCodes:
-    """The training samples' signed codes of Stage 0's candidate records [candidates, training samples], int8 on the
-    host, kept from Stage 0's own tiles (``CodeTee``), with which candidates a tile has filled: a cache of the host
-    ledger (the module docstring), admitted only from what the host has left and evicted whenever a lease of the fit
-    needs the room. Where the ledger cannot admit them the constructor raises ``MemoryError``; a tile they cannot take
-    (or any failure of theirs) turns them off, and never reaches Stage 0. ``columns`` are the training samples' store
-    columns, ascending: a block source over the same samples reads from them (``serves``)."""
+    """The training samples' int8 codes of Stage 0's candidate records [candidates, samples], kept from its own tiles
+    (``CodeTee``) as a cache of the host ledger: ``MemoryError`` where it cannot admit them, evicted when a lease needs the room,
+    and off after any failure, which never reaches Stage 0. ``columns`` are the samples' store columns, ascending."""
 
     def __init__(self, candidates: I64Array, columns: I64Array) -> None:
         self.candidates = np.asarray(candidates, dtype=np.int64)

@@ -1,6 +1,6 @@
 """The contest: SV-PGS and other methods on the people and traits of ``benchmarks/prior_study``, over seeds.
 
-    python -m benchmarks.contest prepare --source <prior_study cohort/chr22> --training 10000 --out COHORT
+    python -m benchmarks.contest prepare --source <prior_study cohort> --training 10000 --out COHORT
     python -m benchmarks.contest fit --cohort COHORT --out RESULTS --methods gmrm megaprs --traits 'sparse_h0.05_s*' --workers 8
     python -m benchmarks.contest table --cohort COHORT --out RESULTS --traits '*_s[0-4]'
     python -m benchmarks.contest rows --cohort COHORT COHORT.no_svs --out RESULTS --traits '*_s[0-4]' > fits.tsv
@@ -8,7 +8,7 @@
 ``prepare`` gives the simulated people, records and traits the form every method of ``benchmarks/methods.py`` reads, and
 ``COHORT.small`` the same without structural variants and repeats, ``COHORT.no_svs`` without the structural variants only. ``benchmarks/expression.py`` does this with measured
 gene expression. ``fit`` keeps each method's scores, seconds and memory, and skips what it finds in RESULTS; a method
-that fails is recorded as such. ``table`` computes every measure from the scores, so that all fits have the same. It gives, over all scenarios of one heritability, each method's paired difference
+that fails is recorded as such, and SV-PGS's whole log stays beside its result. ``table`` computes every measure from the scores, so that all fits have the same. It gives, over all scenarios of one heritability, each method's paired difference
 from the first and what structural variants and repeats add to it, with 95% intervals, and then every scenario.
 
 The main measure, fixed before any comparison, is ``genetic_r2``: the squared correlation of the score with the true
@@ -22,12 +22,14 @@ import csv
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
+from functools import partial
 from itertools import chain, product
 from pathlib import Path
 from queue import SimpleQueue
@@ -35,7 +37,7 @@ from queue import SimpleQueue
 import numpy as np
 from scipy.stats import t as student
 
-from benchmarks import compare_commits, methods
+from benchmarks import compare_commits, methods, profile_log
 from benchmarks.prior_study.traits import CONTEST, FEW_CASES, OPEN_SEEDS
 
 SV_NAMES = {"deletion": "sv_deletion", "duplication": "sv_duplication", "inversion": "sv_inversion", "insertion_mei": "sv_insertion", "insertion": "sv_other_insertion"}
@@ -45,19 +47,21 @@ TOOLS = {"svpgs": "SV-PGS", "ridge": "this repository", "logistic_ridge": "this 
          "gmrm": "GMRM f561d2c4", "bayesr": "GMRM f561d2c4", "gvamp": "gVAMP 44117e98", "prscs": "PRS-CS fbc9ec01", "elastic": "LDAK 7.01", "megaprs": "LDAK 7.01", "megaprs_annotated": "LDAK 7.01"}
 """The program behind each method, at the version that ``r_environment.sh`` or ``rivals_environment.sh`` installs."""
 COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
-           "processor", "note", "tested", "trait_r2", "auc", "learned_variance", "true_variance", "cases", "log_loss", "expected_auc", "expected_log_loss", "expected_slope", "log_loss_saved", "score_size")
+           "processor", "note", "tested", "trait_r2", "auc", "learned_variance", "true_variance", "cases", "log_loss", "expected_auc", "expected_log_loss", "expected_slope", "log_loss_saved", "score_size",
+           "open_gain", "best_other", *profile_log.ROW)
 """Of a file with one row for each fit. ``r2`` is that of the true genetic value, ``trait_r2`` that of the outcome. The
 variances are those of the genetic value in the test people: what a quantitative fit of SV-PGS expects, and the true one.
 ``cases`` are the training people's. The expected
 ones are against each person's true risk, and ``log_loss_saved`` is what the score takes off the log loss of the covariates
-alone. ``score_size`` is the score's standard deviation beyond the covariates over that of the true genetic value."""
+alone. ``score_size`` is the score's standard deviation beyond the covariates over that of the true genetic value. The columns
+after it are SV-PGS's own alone (``profile_log``); a fit stopped at the time limit has those that its log gives."""
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
 """What the table shows: four for accuracy, then the fit's own."""
 RECORDS = {"": ("all", 4), ".small": ("without SVs and repeats", 2), ".no_svs": ("without SVs", 3)}
 """The cohorts of the same people: what their folder's name ends in, what the table calls them, and the study's first class that they lack."""
 
 
-def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarray], chromosome: int, quality: np.ndarray,
+def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarray], chromosome: int | np.ndarray, quality: np.ndarray,
                annotations: tuple[str, ...] = ANNOTATIONS) -> dict[str, np.ndarray]:
     """The study's fields of the records, by the names the methods read. A structural variant's class says that it is one."""
     names = np.where(variants["cls"] == 3, [SV_NAMES.get(name, "sv_complex") for name in table["class_names"]], table["class_names"])
@@ -69,10 +73,10 @@ def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarra
 
 
 def write_cohort(folder: Path, codes_of: Callable[[np.ndarray], np.ndarray], rows: np.ndarray, records: dict[str, np.ndarray], classes: np.ndarray,
-                 covariates: np.ndarray, covariate_names: list[str], training: int, traits: dict[str, np.ndarray]) -> None:
-    """The records ``rows`` as ``folder``, and beside it a cohort for each other set of ``RECORDS``. The training people come first."""
+                 covariates: np.ndarray, covariate_names: list[str], training: int, traits: dict[str, np.ndarray], endings: Iterable[str] = RECORDS) -> None:
+    """The records ``rows`` as ``folder``, and beside it a cohort for each other set of ``RECORDS`` in ``endings``. The training people come first."""
     people = covariates.shape[0]
-    for target, chosen in ((folder.with_name(folder.name + ending), rows[classes[rows] < lacking]) for ending, (_, lacking) in RECORDS.items()):
+    for target, chosen in ((folder.with_name(folder.name + ending), rows[classes[rows] < lacking]) for ending, (_, lacking) in ((ending, RECORDS[ending]) for ending in endings)):
         target.mkdir(parents=True)
         codes = np.lib.format.open_memmap(target / "codes.npy", mode="w+", dtype=np.uint8, shape=(chosen.size, people))
         for start in range(0, chosen.size, methods.CHUNK):
@@ -194,6 +198,9 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
         else:
             put(target.with_suffix(".npz"), lambda path: np.savez(path, **scores))
             result, found = result | measured, measures(cohort, target)
+        for log in Path(scratch).glob("work.*/fit.log"):
+            result |= profile_log.row(log.read_text())
+            put(target.with_suffix(".log"), partial(shutil.copy, log))
     put(target, lambda path: path.write_text(json.dumps(result, indent=1)))
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {value:.4f}" for key in MEASURES if (value := {**result, **found}.get(key)) is not None)), flush=True)
 
@@ -363,7 +370,7 @@ def rows(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) 
             row = run | {"scenario": scenario, "heritability": heritability, "seed": seed, "trained": "all", "people": int(training.sum()), "records": records, "variants": variants,
                          "method": path.stem, "scored": "all", "r2": run.get("genetic_r2"), "slope": run.get("calibration_slope"), "tested": int((~training).sum()), "trait_r2": run.get("r2"),
                          "cases": int(outcome.sum()) if compare_commits.kind_of(outcome) == "binary" else None, "log_loss": -run["log_density"] if "log_density" in run and "auc" in run else None,
-                         "tool": TOOLS[path.stem], "note": None if not reason else "stopped at the time limit" if "did not finish in" in reason else f"failed: {reason.splitlines()[-1]}"}
+                         "tool": TOOLS.get(path.stem, "this repository"), "note": None if not reason else "stopped at the time limit" if "did not finish in" in reason else f"failed: {reason.splitlines()[-1]}"}
             lines.append("\t".join(cell(row.get(column)) for column in COLUMNS))
     return "\n".join(lines)
 

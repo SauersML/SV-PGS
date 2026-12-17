@@ -15,8 +15,8 @@ block:
   ``assemble_half``: one batch file, checked in lockstep against the site list (gate G2), read as
   popped imputed DS (FORMAT gate G4, background removed), as a plain imputation tool's DS (G4
   where the file writes GP), or as hard calls (the long-read panel members' half), and encoded;
-  then a half's batches side by side in batch order, no-calls filled with the ancestry group's
-  measured mean over the whole store, written as the half's shards.
+  then a half's batches side by side in batch order, no-calls filled with what the measured people
+  of the whole store say of the ancestry group (``group_means``), written as the half's shards.
 - ``write_store_manifest``: the MANIFEST with each half's measurement and the gate results.
 
 Everything here is AoU panel-derived site structure or genotype-derived data once applied
@@ -33,10 +33,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from cyvcf2 import VCF
-import numba
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray, U8Array
+from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
     DEFAULT_INNER_CHUNK_ROWS,
@@ -52,6 +52,7 @@ from sv_pgs.dosage_store import (
     write_half_samples,
     write_manifest,
 )
+from sv_pgs.group_means import drawn_means
 from sv_pgs.variant_typing import trimmed_allele_cores
 
 # GLIMPSE2 --err-imp of the aou2 imputation.
@@ -104,18 +105,13 @@ class BackgroundCorrection:
     unmatched_low: I64Array
 
 
-def value_matched_background(
-    dosage_milli: NDArray,
-    kept_paths: NDArray,
-    carrying_paths: NDArray,
-    error_rate: float = IMPUTATION_ERROR_RATE,
-) -> BackgroundCorrection:
+def value_matched_background(dosage_milli: NDArray, kept_paths: NDArray, carrying_paths: NDArray) -> BackgroundCorrection:
     """Zero each dosage that equals a background value its site predicts; leave every other value.
 
     Per record, with K = ``kept_paths`` = min(10, N_PATHS_TOTAL) and m = ``carrying_paths`` = the
     record's paths among the bubble's first K path records, a haplotype on the floor carries
-    q = m w / (1 + K w), w = eps / (1 - eps), which is pop's odds normalization of GLIMPSE2's
-    floor posterior. The backgrounds are {0, q, 2q} per sample; a dosage (3 decimals) equal to
+    q = m w / (1 + K w), w = eps / (1 - eps) for eps = IMPUTATION_ERROR_RATE, which is pop's odds
+    normalization of GLIMPSE2's floor posterior. The backgrounds are {0, q, 2q} per sample; a dosage (3 decimals) equal to
     round_half_up(1000 q) or round_half_up(2000 q) is background and set to 0. This covers a
     single-path record (1 and 2 milli), a PL-bearing record (per-sample floors 0 and 2 eps) and
     a record none of whose paths was kept (m = 0, nothing changes). ``dosage_milli`` is
@@ -125,25 +121,25 @@ def value_matched_background(
     corrected = np.array(dosage_milli)
     if corrected.dtype.kind not in "iu" or corrected.ndim != 2:
         raise ValueError("value_matched_background needs integer dosage thousandths [records, samples].")
-    background = background_milli(kept_paths, carrying_paths, error_rate)
+    background = background_milli(kept_paths, carrying_paths)
     if background.shape[0] != corrected.shape[0]:
         raise ValueError("value_matched_background needs one kept-path and one carrying-path count per record.")
     counts = np.array([_remove_background(row, *values) for row, values in zip(corrected, background)], dtype=np.int64).reshape(-1, 2)
     return BackgroundCorrection(dosage_milli=corrected, zeroed=counts[:, 0], unmatched_low=counts[:, 1])
 
 
-def background_milli(kept_paths: NDArray, carrying_paths: NDArray, error_rate: float = IMPUTATION_ERROR_RATE) -> I64Array:
+def background_milli(kept_paths: NDArray, carrying_paths: NDArray) -> I64Array:
     """Each record's backgrounds q and 2q in thousandths [records, 2] (``value_matched_background``)."""
     kept = np.asarray(kept_paths, dtype=np.float64)
     carrying = np.asarray(carrying_paths, dtype=np.float64)
     if np.any(carrying > kept) or np.any(kept > MAXIMUM_KEPT_PATHS) or np.any(carrying < 0):
         raise ValueError(f"carrying paths must lie in [0, kept paths] and kept paths in [0, {MAXIMUM_KEPT_PATHS}].")
-    odds = error_rate / (1.0 - error_rate)
+    odds = IMPUTATION_ERROR_RATE / (1.0 - IMPUTATION_ERROR_RATE)
     background = carrying * odds / (1.0 + kept * odds)
     return np.floor(np.column_stack([1000.0 * background, 2000.0 * background]) + 0.5).astype(np.int64)
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _remove_background(milli, single, double):
     """Zero one record's dosages at its backgrounds, in place; how many, and how many stay nonzero below one stored code
     step (1/127 of a dosage, the least the store resolves)."""
@@ -482,7 +478,7 @@ def _gate(condition: bool, path: Path, record: int, detail: str) -> None:
         raise ValueError(f"{path} record {record}: {detail}")
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _round_dosages(dosage, milli):
     """DS [samples, 1] in thousandths into ``milli``; how many samples have none, and how many one outside [0, 2]."""
     missing = outside = 0
@@ -497,7 +493,7 @@ def _round_dosages(dosage, milli):
     return missing, outside
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _probability_gaps(milli, probabilities):
     """The largest |GP0 + GP1 + GP2 - 1| and |DS - GP1 - 2 GP2| over the samples, in thousandths (nan where a GP is
     missing), and whether every DS and GP is written to 2 decimals."""
@@ -577,7 +573,7 @@ def _called_dosage_milli(record: Any, path: Path, row: int) -> NDArray:
     return _MILLI_OF_GT_TYPE[record.gt_types]
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _encode_record(milli, code_of_milli, groups, codes, sums, counts):
     """Write one record's codes, add its called dosages to its groups' ``sums`` and ``counts``, and return the lowest and
     highest of them (lowest above highest where none is called)."""
@@ -743,9 +739,8 @@ def no_call_fill(group_sums: I64Array, group_counts: I64Array) -> NDArray:
     """Each record's fill for a no-call [records, groups], in thousandths rounded half up.
 
     ``group_sums``/``group_counts`` total the measured dosages of every batch of every half of the
-    chromosome. The fill is the ancestry group's measured mean, the best linear predictor of a
-    genotype with no measurement, or the record's pooled mean where the group has none. A record
-    measured in no sample fails.
+    chromosome. The fill is the ancestry group's mean as ``drawn_means`` gives it, a person's variance
+    being a genotype's at the pooled allele frequency. A record measured in no sample fails.
     """
     sums = np.asarray(group_sums, dtype=np.int64)
     counts = np.asarray(group_counts, dtype=np.int64)
@@ -753,8 +748,7 @@ def no_call_fill(group_sums: I64Array, group_counts: I64Array) -> NDArray:
     if np.any(measured == 0):
         raise ValueError(f"record {int(np.argmin(measured))}: no sample has a measurement.")
     pooled = sums.sum(axis=1) / measured
-    means = np.where(counts > 0, sums / np.maximum(counts, 1), pooled[:, None])
-    return np.floor(means + 0.5).astype(np.uint16)
+    return np.floor(drawn_means(sums, counts, pooled * (MAXIMUM_DOSAGE_MILLI - pooled) / 2) + 0.5).astype(np.uint16)
 
 
 def _half_code_blocks(

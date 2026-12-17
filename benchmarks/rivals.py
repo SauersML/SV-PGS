@@ -17,8 +17,9 @@
 CONTEST.md says how the settings that are not defaults were chosen.
 
 gmrm, gVAMP and LDAK read hard calls, so they get each dosage rounded; MegaPRS does so only for the linkage
-disequilibrium. The summary statistics are those of ``methods.Marginal``. A binary trait is fitted as 0 and 1. ``benchmarks/rivals_environment.sh FOLDER`` installs the
-programs; put FOLDER/bin on the PATH after the Python that runs this.
+disequilibrium. The summary statistics are those of ``methods.Marginal``. A binary trait is fitted as 0 and 1.
+``benchmarks/rivals_environment.sh FOLDER`` installs the programs; put FOLDER/bin on the PATH after the Python that
+runs this.
 
     uv run --with h5py python -m benchmarks.rivals
 
@@ -37,6 +38,7 @@ import numpy as np
 
 from benchmarks.methods import (
     CHUNK,
+    THREADS,
     WITHOUT_SCALE,
     Marginal,
     annotation_table,
@@ -59,8 +61,8 @@ GVAMP_VARIANCES = ("0,0.0000001,0.0000002238,0.0000005,0.00000112,0.00000251,0.0
 def run(folder: Path, *command: object) -> subprocess.Popen:
     """Start a program in ``folder`` on one thread a process. MPI must not see the batch system, which it would ask for
     places, and PRS-CS's Python must not see packages outside its own environment."""
-    environment = {name: value for name, value in os.environ.items() if not name.startswith(("SLURM_", "PYTHON"))}
-    return subprocess.Popen([str(part) for part in command], cwd=folder, env={**environment, "OMP_NUM_THREADS": "1", "PYTHONNOUSERSITE": "1"})
+    environment = {name: value for name, value in os.environ.items() if not name.startswith(("SLURM_", "PYTHON"))} | dict.fromkeys(THREADS, "1")
+    return subprocess.Popen([str(part) for part in command], cwd=folder, env={**environment, "PYTHONNOUSERSITE": "1"})
 
 
 def finish(*processes: subprocess.Popen) -> None:

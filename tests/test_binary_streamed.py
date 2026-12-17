@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy.special import expit, logit
+from scipy.special import expit
 
 from sv_pgs import fit_model
 from sv_pgs.artifact import predict
@@ -57,34 +57,6 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None):
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = ((signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]).T
     return store, covariate, labels, sites, statistics, prior, gaussian, standardized, store_covariates
-
-
-def test_the_weighted_dual_solve_matches_dense_algebra(tmp_path: Path) -> None:
-    _store_, _covariate, _labels_, sites, _statistics, _prior, gaussian, standardized, covariates = _problem(tmp_path, 3)
-    generator = np.random.default_rng(4)
-    moved = BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=SAMPLES), generator.random(SAMPLES))
-    weights = moved.weights
-    rows = moved.training
-    # The column squares in the new metric, by dense algebra: ||(I - H_W) W^1/2 x_j||^2.
-    root = np.sqrt(weights[rows])
-    whitened_covariates = root[:, None] * covariates[rows]
-    complement = np.eye(rows.sum()) - whitened_covariates @ np.linalg.pinv(whitened_covariates)
-    design = complement @ (root[:, None] * standardized[rows])
-    gaussian.reweight(
-        sample_weights=weights[:, None], targets=moved.response[:, None], unit_squares=np.sum(design * design, axis=0)[:, None], key=(moved.key,),
-    )
-    member_count = standardized.shape[1]
-    precision = generator.random(member_count) + 0.5
-    right = generator.normal(size=(member_count, 1))
-    gaussian.set_sites(site_precision=precision[:, None], noise_variance=np.ones(1))
-    solved, certificate, _duals = gaussian.posterior_solve(right, 0, 1e-9)
-    assert float(certificate[0]) <= 1e-9
-    # The joint Gaussian over (alpha, beta), alpha flat: precision [C'WC, C'WX; X'WC, X'WX + diag tau].
-    features = np.hstack([covariates[rows], standardized[rows]])
-    joint = features.T @ (weights[rows][:, None] * features)
-    joint[covariates.shape[1]:, covariates.shape[1]:] += np.diag(precision)
-    expected = np.linalg.solve(joint, np.concatenate([np.zeros((covariates.shape[1], 1)), right]))[covariates.shape[1]:]
-    assert np.allclose(np.asarray(solved), expected, rtol=1e-6, atol=1e-7)
 
 
 def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_ones(tmp_path: Path) -> None:
@@ -162,7 +134,7 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         return BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=SAMPLES), generator.random(SAMPLES))
 
     def reads() -> int:
-        return sum(label == "column-squares" for label, _columns, _error in gaussian.count.records)
+        return sum(label == "column-squares" for label, _columns in gaussian.count.records)
 
     def held(broker) -> list:
         return [lease for lease in broker.leases if lease.purpose == purpose]
@@ -202,12 +174,7 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     samples = store.n_samples
     training = np.arange(samples) < TRAINING
 
-    def fit(prevalence):
-        return fit_model.fit(trait_request(
-            store, covariate, labels, training, tmp_path / f"work{prevalence}", trait_types=(TraitType.BINARY,), population_prevalence=(prevalence,),
-        ))
-
-    model = fit(None)
+    model = fit_model.fit(trait_request(store, covariate, labels, training, tmp_path / "work", trait_types=(TraitType.BINARY,)))
     assert model.scoring[0].trait_type == TraitType.BINARY
     assert model.certificate["noise_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     prediction = predict(model, store, np.arange(samples), covariate[:, None], cpu_budget())
@@ -217,8 +184,3 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     assert float(chance[training].mean()) == pytest.approx(float(labels[training].mean()), abs=0.02)
     held_out = ~training
     assert auc_components(labels[held_out], chance[held_out]).auc > 0.5 + 0.5 * (auc_components(labels[held_out], genetic[held_out]).auc - 0.5)
-    # A deployment prevalence moves only the intercept shift, by logit(K) - logit(p) (the fit is otherwise the same).
-    deployed = fit(0.05)
-    offset = logit(0.05) - logit(float(labels[training].mean()))
-    assert deployed.scoring[0].predictive_intercept_shift == pytest.approx(model.scoring[0].predictive_intercept_shift + offset, rel=1e-9, abs=1e-9)
-    np.testing.assert_allclose(deployed.scoring[0].coefficients, model.scoring[0].coefficients, rtol=1e-9, atol=1e-12)

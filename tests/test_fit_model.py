@@ -1,8 +1,6 @@
 """The public fit: cohort checks, what reaches the engine driver, the artifact it returns, and store -> fit -> score.
 
-The driver is replaced by a stub that fits a real (if simple) model from the store, so these tests pin the wiring
-around ``full_data_fit.fit_models``; the driver's own accuracy is tested with it.
-"""
+In place of ``stage2_wiring.fit_models`` a stub fits a simple model from the store: these tests are about what is around it."""
 
 from __future__ import annotations
 
@@ -18,11 +16,12 @@ import pytest
 
 from sv_pgs import fit_model
 from sv_pgs.artifact import cohort_digest, load_model, offset_digest, predict, save_model, sites_digest, store_digest
-from sv_pgs.cli import main
+from sv_pgs.cli import FAILED_FITS, main
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate
+from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, OuterFit
 from sv_pgs.units import Unit
 from tests.budgets import cpu_budget
@@ -364,6 +363,23 @@ def _save_cohort(path: Path, cohort: _Cohort) -> None:
         model_names=np.array(cohort.model_names),
         trait_types=np.array([trait_type.value for trait_type in cohort.trait_types]),
     )
+
+
+def test_a_trait_without_a_fit_is_named_failed_and_ends_the_command_with_its_own_status(
+    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], caplog,
+) -> None:
+    def failing(**arguments):
+        fitted = driver(**arguments)
+        return dataclasses.replace(fitted, certificate=dataclasses.replace(fitted.certificate, refusals=(f"model 1: {FIT_FAILED}no start",)))
+
+    monkeypatch.setattr(fit_model, "fit_models", failing)
+    cohort = _cohort(np.random.default_rng(5))
+    _save_cohort(tmp_path / "cohort.npz", cohort)
+    assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == FAILED_FITS != 0
+    name = cohort.model_names[1]
+    assert capsys.readouterr().err.splitlines()[-1] == f"sv-pgs fit: {name} FAILED, its model has no effects: no start"
+    assert load_model(tmp_path / "model").failed == {name: "no start"}
+    assert any(record.getMessage().startswith(f"{name} FAILED: ") for record in caplog.records)
 
 
 def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:

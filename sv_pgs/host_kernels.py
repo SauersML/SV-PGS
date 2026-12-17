@@ -1,5 +1,5 @@
 """Numba kernels on the host: their scheduling, the products of int8 genotype codes (``HostCodes``), those of dense blocks of
-sample-side columns (``cross``, ``product``, ``complement``) and those of stored float32 matrices (``promoted_product``, ``solve_lower``)."""
+sample-side columns (``cross``, ``product``, ``complement``) and that of a stored float32 matrix (``promoted_product``)."""
 from __future__ import annotations
 
 import math
@@ -16,8 +16,9 @@ import numba
 import numpy as np
 import scipy.linalg.cython_blas  # noqa: F401  (the BLAS of Numba's np.dot, loaded before _blas looks for it)
 from numpy.typing import NDArray
-from scipy.linalg.blas import dtrsm
 from threadpoolctl import ThreadpoolController
+
+from sv_pgs.compiled import compiled
 
 
 class _Schedules(threading.local):
@@ -27,9 +28,8 @@ class _Schedules(threading.local):
 
 _schedules = _Schedules()
 
-# Numba's workqueue threading layer, its fallback where neither TBB nor GNU OpenMP is installed, is not thread-safe: two
-# threads launching parallel kernels at once abort or crash the process. Every parallel launch holds this lock; each
-# launch uses every worker anyway.
+# Numba's workqueue layer, its fallback without TBB and OpenMP, crashes where two threads launch parallel kernels at once.
+# Every launch holds this lock and uses every worker anyway.
 _LAUNCH = threading.Lock()
 
 
@@ -48,13 +48,9 @@ def _one_worker(start, kernel, workers, arguments):
 
 
 def row_kernel(kernel, node_visits: int, *arguments, blas: bool = False):
-    """``kernel(*arguments)`` on one worker or on the caller's pool, whichever ran faster for this shape of work.
-
-    The first call of a shape warms up, then times both schedules and remembers the faster one. A shape is the kernel,
-    the worker count, and the octave of ``node_visits`` and of every array extent: exact sizes would be timed again at
-    nearly every call of a kernel whose step count changes. A kernel must overwrite its outputs completely, since a
-    timing runs it three times. The arithmetic is the same in either schedule. ``blas``: its workers call BLAS.
-    """
+    """``kernel(*arguments)`` on one worker or on the caller's pool, whichever ran faster for this shape of work: the kernel, the
+    worker count, and the octave of ``node_visits`` and of every array extent. A shape's first call warms up and times both, so a
+    kernel must overwrite its outputs completely. The results are the same either way. ``blas``: its workers call BLAS."""
     start, workers = _launch_blas if blas else launch, numba.get_num_threads()
     if workers == 1:
         return start(kernel, *arguments)
@@ -105,9 +101,9 @@ def workers_for(products: int) -> Iterator[None]:
 @contextmanager
 def one_processor_free() -> Iterator[None]:
     """From four processors up, one fewer than the process may use for all that follows Numba's number of threads: the parallel
-    kernels, and the BLAS calls of the band's factor. Their threads wait for each other many times a call, so with one on every
-    processor all of them wait whenever anything else needs one. On 16 processors that factor took 6 s alone, with 16 threads as
-    with 15; beside one busy process it took 76 to 126 s with 16 and 7 to 9 s with 15."""
+    kernels, and the BLAS calls on as many threads. Their threads wait for each other many times a call, so with one on every
+    processor all of them wait whenever anything else needs one. On 16 processors a Cholesky factor of LD blocks took 6 s alone,
+    with 16 threads as with 15; beside one busy process it took 76 to 126 s with 16 and 7 to 9 s with 15."""
     workers, processors = numba.get_num_threads(), len(os.sched_getaffinity(0))
     numba.set_num_threads(min(workers, processors - 1) if processors >= 4 else workers)
     try:
@@ -130,9 +126,12 @@ def _block_side() -> int:
 _LINE = 8
 """The bytes of a word, and the float64 values of a cache line."""
 
-_FEW = 4
+_FOUR = 4
 """The columns whose sums ``_dot4`` holds in registers while it passes over a variant's codes once, and the variants ``_add4`` adds
-in one pass over the samples. A product with no more columns than that is made straight from the int8 codes."""
+in one pass over the samples."""
+
+_FEW = 2 * _FOUR
+"""The most columns of a product that is made straight from the int8 codes, four at a time: the second four finds the codes in the cache."""
 
 
 def _task_rows(count: int, most: int) -> int:
@@ -142,7 +141,7 @@ def _task_rows(count: int, most: int) -> int:
     return -(-share // -(-share // most))
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _count_carriers(codes, place, flipped, samples, out):
     for variant in numba.prange(out.shape[0]):
         row, zero, count = codes[place[variant], :samples], 127 if flipped[variant] else -127, 0
@@ -151,7 +150,7 @@ def _count_carriers(codes, place, flipped, samples, out):
         out[variant] = count
 
 
-@numba.njit(nogil=True, cache=True)
+@compiled(nogil=True)
 def _carriers(codes, words, flipped, row, start, stop, value, index):
     """The nonzero u of the variant in ``row`` of the codes at samples start..stop and where they are; returns their count. A word that holds
     only the commoner homozygote is passed over whole."""
@@ -170,7 +169,7 @@ def _carriers(codes, words, flipped, row, start, stop, value, index):
     return count
 
 
-@numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
+@compiled(nogil=True, fastmath={"reassoc", "contract"})
 def _combine(value, index, count, operand, out, row):
     """out[row] += sum_t value[t] operand[index[t]] over t < count, four at a time."""
     at = 0
@@ -187,7 +186,7 @@ def _combine(value, index, count, operand, out, row):
         at += 1
 
 
-@numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
+@compiled(nogil=True, fastmath={"reassoc", "contract"})
 def _scatter(value, index, count, start, coefficients, out):
     """out[index[t] - start] += value[t] coefficients over t < count."""
     for t in range(count):
@@ -196,15 +195,14 @@ def _scatter(value, index, count, start, coefficients, out):
             target[k] += minor * coefficients[k]
 
 
-@numba.njit(nogil=True, cache=True)
-def _convert(codes, sign, shift, squared, out):
-    """out[i] = sign codes[i] + shift, or its square."""
+@compiled(nogil=True)
+def _convert(codes, sign, shift, out):
+    """out[i] = sign codes[i] + shift."""
     for i in range(out.shape[0]):
-        value = sign * np.float64(codes[i]) + shift
-        out[i] = value * value if squared else value
+        out[i] = sign * np.float64(codes[i]) + shift
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _back(codes, words, place, flipped, minor, scale, listed, left, sums, squared, rows, span, out):
     """out = X'left, or (X * X)'left where ``squared``."""
     variants, (samples, columns) = minor.shape[0], left.shape
@@ -226,7 +224,9 @@ def _back(codes, words, place, flipped, minor, scale, listed, left, sums, square
                     _combine(value, index, count, left, total, variant - first)
                 else:
                     shift = 127.0 - minor[variant] if squared else 127.0
-                    _convert(codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, shift, squared, block[at])
+                    _convert(codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, shift, block[at])
+                    if squared:
+                        block[at] *= block[at]
                     at += 1
             if dense:
                 np.dot(block, left[start:stop], part)
@@ -243,7 +243,7 @@ def _back(codes, words, place, flipped, minor, scale, listed, left, sums, square
                     out[variant, k] = (total[variant - first, k] - minor[variant] * sums[k]) / scale[variant]
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _forward(codes, words, place, flipped, listed, dense, scaled, offset, rows, span, image):
     """image += U'scaled - offset; ``listed`` and ``dense`` name the variants of each kind."""
     samples, columns = image.shape
@@ -258,7 +258,7 @@ def _forward(codes, words, place, flipped, listed, dense, scaled, offset, rows, 
             block = buffer[: count * height].reshape((count, height))
             for r in range(count):
                 variant = dense[first + r]
-                _convert(codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, 127.0, False, block[r])
+                _convert(codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, 127.0, block[r])
                 operand[r] = scaled[variant]
             np.dot(block.T, operand[:count], part)
             total += part
@@ -271,7 +271,7 @@ def _forward(codes, words, place, flipped, listed, dense, scaled, offset, rows, 
                 image[start + i, k] += total[i, k] - offset[k]
 
 
-@numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
+@compiled(nogil=True, fastmath={"reassoc", "contract"})
 def _dot2(codes, sign, a, b):
     """u'a and u'b for u = 127 + sign codes."""
     s = t = 0.0
@@ -282,7 +282,7 @@ def _dot2(codes, sign, a, b):
     return s, t
 
 
-@numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
+@compiled(nogil=True, fastmath={"reassoc", "contract"})
 def _dot4(codes, sign, a, b, c, d):
     s = t = v = w = 0.0
     for i in range(codes.shape[0]):
@@ -294,9 +294,9 @@ def _dot4(codes, sign, a, b, c, d):
     return s, t, v, w
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _back_few(codes, place, flipped, minor, scale, left, sums, rows, span, out):
-    """out = X'left' for the first columns of ``left`` [2 or 4, samples], a contiguous row a column."""
+    """out = X'left' for the first columns of ``left`` [2 or whole fours, samples], a contiguous row a column."""
     variants, (width, samples) = out.shape[0], left.shape
     for task in numba.prange(-(-variants // rows)):
         first = np.int64(task) * rows
@@ -311,24 +311,25 @@ def _back_few(codes, place, flipped, minor, scale, left, sums, rows, span, out):
                     part[0] += s
                     part[1] += t
                 else:
-                    s, t, v, w = _dot4(row, sign, left[0, start:stop], left[1, start:stop], left[2, start:stop], left[3, start:stop])
-                    part[0] += s
-                    part[1] += t
-                    part[2] += v
-                    part[3] += w
+                    for k in range(0, width, _FOUR):
+                        s, t, v, w = _dot4(row, sign, left[k, start:stop], left[k + 1, start:stop], left[k + 2, start:stop], left[k + 3, start:stop])
+                        part[k] += s
+                        part[k + 1] += t
+                        part[k + 2] += v
+                        part[k + 3] += w
         for variant in range(first, last):
             for k in range(out.shape[1]):
                 out[variant, k] = (total[variant - first, k] - minor[variant] * sums[k]) / scale[variant]
 
 
-@numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
+@compiled(nogil=True, fastmath={"reassoc", "contract"})
 def _add4(out, p, q, r, s, a, b, c, d, shift):
     """out += a p + b q + c r + d s + shift."""
     for i in range(out.shape[0]):
         out[i] += a * np.float64(p[i]) + b * np.float64(q[i]) + c * np.float64(r[i]) + d * np.float64(s[i]) + shift
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _forward_few(codes, place, signed, shift, offset, rows, image):
     """image += U'scaled - offset for ``signed`` [K, variants, padded to fours] = +-scaled' and ``shift`` = 127 (each four's scaled' summed)."""
     (samples, columns), final = image.shape, place.shape[0] - 1
@@ -337,7 +338,7 @@ def _forward_few(codes, place, signed, shift, offset, rows, image):
         stop = min(samples, start + rows)
         total = np.zeros((columns, stop - start))
         for four in range(shift.shape[1]):
-            v = _FEW * four
+            v = _FOUR * four
             p, q = codes[place[v], start:stop], codes[place[min(v + 1, final)], start:stop]
             r, s = codes[place[min(v + 2, final)], start:stop], codes[place[min(v + 3, final)], start:stop]
             for k in range(columns):
@@ -347,7 +348,7 @@ def _forward_few(codes, place, signed, shift, offset, rows, image):
                 image[start + i, k] += total[k, i] - offset[k]
 
 
-@numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
+@compiled(nogil=True, fastmath={"reassoc", "contract"})
 def _add_squares(codes, mean, weight, out):
     """out += weight (codes - mean)^2."""
     for i in range(out.shape[0]):
@@ -355,7 +356,7 @@ def _add_squares(codes, mean, weight, out):
         out[i] += weight * (deviation * deviation)
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _forward_squares(codes, place, means, weights, rows, image):
     """image += (S - mean)^2' weights, the squares entry by entry."""
     for task in numba.prange(-(-image.shape[0] // rows)):
@@ -365,7 +366,7 @@ def _forward_squares(codes, place, means, weights, rows, image):
             _add_squares(codes[place[variant], start:stop], means[variant], weights[variant], image[start:stop])
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _standardize(codes, place, means, scales, out):
     """out[r] = the standardized genotypes of the variant in row place[r] of the codes."""
     for r in numba.prange(place.shape[0]):
@@ -382,8 +383,8 @@ class HostCodes:
     [0, 254]. Then x = (u - m) / d with m = 127 - |mean| and d = +-scale. The centring subtracts m, which is small for a
     rare variant, so little cancels. The sums are fp64 and exact but for their rounding.
 
-    A product with at most ``_FEW`` columns reads every code once and multiplies it as it is (X right adds the 127 of
-    ``_FEW`` variants to their sum in one term, so there a rare variant's 127 does cancel). With more columns, a
+    A product with at most ``_FEW`` columns multiplies every code as it is (X right adds the 127 of ``_FOUR`` variants to
+    their sum in one term, so there a rare variant's 127 does cancel). With more columns, a
     variant that few samples carry (``_listed``) enters by the list of its carriers, and the other codes are converted to
     float64 a cache-sized block at a time and multiplied by BLAS, one thread a worker.
 
@@ -432,19 +433,19 @@ class HostCodes:
         columns = operand.shape[1]
         if columns > _FEW:
             return self._back_product(operand, self._listed(columns), False)
-        rows = np.zeros((2 if columns <= 2 else _FEW, self.samples))
+        rows = np.zeros((2 if columns <= 2 else -(-columns // _FOUR) * _FOUR, self.samples))
         rows[:columns] = operand.T
         out = np.empty((self.means.shape[0], columns))
         with workers_for(self.size * columns):
             launch(
-                _back_few, self.codes, self.place, self.flipped, self.minor, self.signed_scales, rows, rows.sum(axis=1), _task_rows(out.shape[0], _block_side()), self._few_samples(), out,
+                _back_few, self.codes, self.place, self.flipped, self.minor, self.signed_scales, rows, rows.sum(axis=1), _task_rows(out.shape[0], _block_side()), self._few_samples(columns), out,
             )
         return out
 
     @staticmethod
-    def _few_samples() -> int:
+    def _few_samples(columns: int) -> int:
         """The samples a pass with few columns takes at a time: their float64 rows fill half a core's cache."""
-        return _block_side() ** 2 // (2 * _FEW)
+        return _block_side() ** 2 // (2 * max(columns, _FOUR))
 
     def back_squared(self, weights: Any) -> NDArray[np.float64]:
         """(X * X)' weights [p, K] for weights [n, K]."""
@@ -467,14 +468,14 @@ class HostCodes:
             raise ValueError(f"image must be [{self.samples}, {columns}]")
         # The offsets are no BLAS products: its threads would spin beside the kernel's.
         if columns <= _FEW:
-            signed = np.zeros((columns, -(-variants // _FEW) * _FEW))
+            signed = np.zeros((columns, -(-variants // _FOUR) * _FOUR))
             held = signed[:, :variants]
             np.divide(operand.T, self.signed_scales, out=held)
             offset = (self.minor * held).sum(axis=1)
-            shift = 127.0 * signed.reshape(columns, signed.shape[1] // _FEW, _FEW).sum(axis=2)
+            shift = 127.0 * signed.reshape(columns, signed.shape[1] // _FOUR, _FOUR).sum(axis=2)
             held[:, self.flipped] *= -1.0
             with workers_for(self.size * columns):
-                launch(_forward_few, self.codes, self.place, signed, shift, offset, _task_rows(self.samples, self._few_samples()), image)
+                launch(_forward_few, self.codes, self.place, signed, shift, offset, _task_rows(self.samples, self._few_samples(columns)), image)
             return
         scaled = np.ascontiguousarray(operand / self.signed_scales[:, None])
         offset, listed, side = (self.minor[:, None] * scaled).sum(axis=0), self._listed(columns), _block_side()
@@ -488,7 +489,7 @@ class HostCodes:
         """(X * X) weights [n] for weights [p]."""
         operand, image = self._operand(np.reshape(weights, (-1, 1)), self.means.shape[0])[:, 0] / np.square(self.scales), np.zeros(self.samples)
         with workers_for(self.size):
-            launch(_forward_squares, self.codes, self.place, self.means, operand, _task_rows(self.samples, self._few_samples()), image)
+            launch(_forward_squares, self.codes, self.place, self.means, operand, _task_rows(self.samples, self._few_samples(1)), image)
         return image
 
     def columns(self, variants: Any) -> NDArray[np.float64]:
@@ -502,7 +503,7 @@ class HostCodes:
         return out.T
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _cross(left, right, rows, parts, out):
     """out = left'right: each task's rows into its part, then the parts in the tasks' order."""
     for task in numba.prange(parts.shape[0]):
@@ -515,7 +516,7 @@ def _cross(left, right, rows, parts, out):
             out[i] += parts[task, i]
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _add_product(left, right, rows, index, out):
     """out[:, index] += left right."""
     for task in numba.prange(-(-left.shape[0] // rows)):
@@ -528,7 +529,7 @@ def _add_product(left, right, rows, index, out):
                 out[start + i, index[k]] += part[i, k]
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _complement(values, root, models, covariates, factors, before, after, rows, span, parts, out):
     """``complement``: each task's rows into its part of A'w, the parts added in the tasks' order, then w less A F F' of the sum."""
     (samples, columns), width = values.shape, covariates.shape[1]
@@ -572,7 +573,7 @@ def _complement(values, root, models, covariates, factors, before, after, rows, 
                     out[first + i, k] = weight * projected if after else projected
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _promoted(matrix, values, sizes, transposed, rows, span, out, magnitude):
     """``promoted_product``: each task's rows of the result, a cache-sized block of the matrix at a time; ``magnitude`` without rows is not formed."""
     depth, columns = values.shape
@@ -610,7 +611,7 @@ def _promoted(matrix, values, sizes, transposed, rows, span, out, magnitude):
             magnitude[first:last] = absolute
 
 
-@numba.njit(nogil=True, cache=True)
+@compiled(nogil=True)
 def _by_place(place, count):
     """The rows by their places, those of one place in their own order, and where each place's begin."""
     starts = np.zeros(count + 1, dtype=np.int64)
@@ -625,7 +626,7 @@ def _by_place(place, count):
     return order, starts
 
 
-@numba.njit(parallel=True, nogil=True, cache=True)
+@compiled(parallel=True, nogil=True)
 def _row_sums(order, starts, weight, values, span, out):
     for task in numba.prange(-(-out.shape[0] // span)):
         first = np.int64(task) * span
@@ -715,17 +716,3 @@ def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool 
     with workers_for(matrix.size * values.shape[1]):
         _launch_blas(_promoted, matrix, values, np.abs(values), transposed, _task_rows(height, side), side, out, magnitude)
     return (out, magnitude) if absolute else out
-
-
-def solve_lower(lower: NDArray[np.float32], values: NDArray[np.float64], transposed: bool = False) -> None:
-    """values = L^-1 values in place (L'^-1 values where ``transposed``) for values [n, K], in float64 with the stored float32 L (its
-    lower triangle): a cache-sized corner at a time, and what lies beside it by ``promoted_product``."""
-    size, side, upper = lower.shape[0], _block_side(), lower.T
-    for first in range(0, size, side)[:: -1 if transposed else 1]:
-        last = min(first + side, size)
-        beside = upper[first:last, last:]
-        if transposed and last < size:
-            values[first:last] -= promoted_product(beside, values[last:])
-        values[first:last] = dtrsm(1.0, lower[first:last, first:last].astype(np.float64), values[first:last], lower=1, trans_a=int(transposed))
-        if not transposed and last < size:
-            values[last:] -= promoted_product(beside, values[first:last], transposed=True)

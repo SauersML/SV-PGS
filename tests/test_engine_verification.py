@@ -32,6 +32,7 @@ from sv_pgs.scale_mixture_ep import (
     _penalty_value,
     _restricted_prior,
     _smoothing_bounds,
+    _split_null,
     class_log_density,
     hyper_step,
     initial_hyperparameters,
@@ -42,7 +43,7 @@ from sv_pgs.scale_mixture_ep import (
     spacing_bound,
     tilted_moments,
 )
-from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_posterior, quadrature_majorant_ratio
+from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_curvature, quadrature_majorant_ratio
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _WORKING_BYTES = 1 << 22
@@ -368,8 +369,8 @@ def _check_evidence_derivatives(generator: np.random.Generator, genotypes: np.nd
     apart = likelihood_precision - np.diag(np.diag(likelihood_precision))
     mapping = prior.coefficient_map
     fixed_cavity_gradient = mapping.T @ _data_objective(prior, coefficients, cavity, _WORKING_BYTES).gradient
-    posterior = dense_mean_field_posterior(likelihood_precision, moments)
-    total_curvature = _total_curvature(prior, coefficients, cavity, posterior, _WORKING_BYTES, _EPSILON)
+    posterior = dense_mean_field_curvature(likelihood_precision, moments)
+    total_curvature = _total_curvature(prior, coefficients, cavity, posterior, _WORKING_BYTES)
 
     def evidence(point):
         _cavity, solved = dense_mean_field(prior, point, likelihood_precision, linear_term, moments.mean, _WORKING_BYTES)
@@ -470,9 +471,12 @@ def test_the_evidence_gradient_in_the_weights_matches_differences_of_v(seed, kin
         pytest.skip("no certified maximum at these weights: the engine refuses V there, which is its contract")
     objective = _data_objective(prior, evidence.coefficients, cavity, _WORKING_BYTES)
     negative = -(prior.coefficient_map.T @ objective.hessian @ prior.coefficient_map) + _penalty_matrix(prior, log_smoothing)
-    # V's rounding: the objective's, and the log-determinants' (D eps cond(B + S), backward-stable factorizations);
-    # each side's maximizer stops within the objective's rounding of its maximum.
-    rounding = 2.0 * _objective_rounding(prior, evidence.coefficients, cavity) + negative.shape[0] * _EPSILON * float(np.linalg.cond(negative)) * (
+    # V's rounding: the objective's, and the log-determinants' (D eps cond(B + S), backward-stable factorizations) on
+    # the directions they hold: one on which the objective is at its limit is in neither, and would make cond infinite.
+    # Each side's maximizer stops within the objective's rounding of its maximum.
+    held = np.column_stack([prior.penalized_directions, _split_null(prior, evidence.coefficients, negative)[0]])
+    condition = float(np.linalg.cond(held.T @ negative @ held))
+    rounding = 2.0 * _objective_rounding(prior, evidence.coefficients, cavity) + negative.shape[0] * _EPSILON * condition * (
         1.0 + abs(evidence.laplace_value)
     )
 
@@ -485,7 +489,7 @@ def test_the_evidence_gradient_in_the_weights_matches_differences_of_v(seed, kin
         unit = np.zeros(log_smoothing.shape[0])
         unit[position] = 1.0
         # 64 times the balance of truncation and rounding (the third derivative in rho is of the order of the
-        # effective degrees plus the penalty's size, the logistic bound of ``_stationarity_check``).
+        # effective degrees plus the penalty's size).
         curvature_scale = max(float(evidence.effective_degrees[position] + evidence.penalty_sizes[position]), 1.0)
         step = (3.0 * rounding / curvature_scale) ** (1.0 / 3.0) * 64.0
         coarse = _central_difference(value, log_smoothing, unit, step)

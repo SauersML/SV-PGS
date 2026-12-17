@@ -63,7 +63,7 @@ if [[ ! "$REFIT" =~ ^1?$ ]] || { [ -n "$REFIT" ] && [ "$job" = merge ]; }; then
   echo "REFIT is 1, for a store or a fit job" >&2; exit 2
 fi
 # AFTER_SCRIPT (optional): a script of the staged source tree the task runs once the driver has finished, such as
-# benchmarks/bench_real/aou_ldpred2.sh (the LDpred2 baseline on the run's own cohort, store and split).
+# benchmarks/bench_real/aou_rivals.sh (LDpred2 and other methods on the run's own cohort, store and split).
 AFTER_SCRIPT="${AFTER_SCRIPT:-}"
 if [ -n "$AFTER_SCRIPT" ] && [[ ! "$AFTER_SCRIPT" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*\.sh$ || "$AFTER_SCRIPT" == *..* ]]; then
   echo "AFTER_SCRIPT is a .sh path inside the staged source tree" >&2; exit 2

@@ -8,22 +8,29 @@ numbers <- function(name, what = "double", size = 8) readBin(path(name), what, n
 save_effects <- function(values, name = "beta.bin") writeBin(as.double(values), path(name), size = 8, endian = "little")
 set.seed(1)
 
-if (method == "ldpred2") {
-  # The bigsnpr tutorial's LDpred2-auto (privefl.github.io/bigsnpr/articles/LDpred2.html). The band holds too many
-  # correlations for one dgCMatrix, so the compact SFBM is built a block of columns at a time.
+if (method %in% c("ldpred2", "lassosum2")) {
+  # The band holds too many correlations for one dgCMatrix, so the compact SFBM is built a block of columns at a time. It
+  # stays in the folder for the next method.
   suppressPackageStartupMessages({library(bigstatsr); library(bigsnpr); library(Matrix)})
   meta <- scan(path("meta.txt"), quiet = TRUE); p <- meta[1]; n <- meta[2]; chunk <- meta[3]
   statistics <- matrix(numbers("sumstats.bin"), ncol = 2, byrow = TRUE)
   frame <- data.frame(beta = statistics[, 1], beta_se = statistics[, 2], n_eff = n)
-  lo <- numbers("ld_lo.bin", "integer", 4); hi <- numbers("ld_hi.bin", "integer", 4); scores <- numbers("ld_scores.bin")
-  values <- file(path("ld_values.bin"), "rb"); correlation <- NULL
-  for (first in seq(1, p, by = chunk)) {
-    columns <- first:min(first + chunk - 1, p); counts <- hi[columns] - lo[columns]; offset <- lo[first]
-    block <- new("dgCMatrix", i = as.integer(sequence(counts, from = lo[columns] - offset)), p = as.integer(c(0, cumsum(counts))),
-                 Dim = as.integer(c(hi[max(columns)] - offset, length(columns))), x = readBin(values, "double", n = sum(counts), size = 4, endian = "little"))
-    if (is.null(correlation)) correlation <- as_SFBM(block, path("sfbm"), compact = TRUE) else correlation$add_columns(block, offset)
+  if (file.exists(path("sfbm.rds"))) correlation <- readRDS(path("sfbm.rds")) else {
+    lo <- numbers("ld_lo.bin", "integer", 4); hi <- numbers("ld_hi.bin", "integer", 4)
+    values <- file(path("ld_values.bin"), "rb"); correlation <- NULL
+    for (first in seq(1, p, by = chunk)) {
+      columns <- first:min(first + chunk - 1, p); counts <- hi[columns] - lo[columns]; offset <- lo[first]
+      block <- new("dgCMatrix", i = as.integer(sequence(counts, from = lo[columns] - offset)), p = as.integer(c(0, cumsum(counts))),
+                   Dim = as.integer(c(hi[max(columns)] - offset, length(columns))), x = readBin(values, "double", n = sum(counts), size = 4, endian = "little"))
+      if (is.null(correlation)) correlation <- as_SFBM(block, path("sfbm"), compact = TRUE) else correlation$add_columns(block, offset)
+    }
+    close(values); file.remove(path("ld_values.bin")); saveRDS(correlation, path("sfbm.rds"))
   }
-  close(values); file.remove(path("ld_values.bin"))
+}
+
+if (method == "ldpred2") {
+  # The bigsnpr tutorial's LDpred2-auto (privefl.github.io/bigsnpr/articles/LDpred2.html)
+  scores <- numbers("ld_scores.bin")
   regression <- with(frame, snp_ldsc(scores, p, chi2 = (beta / beta_se)^2, sample_size = n_eff, blocks = NULL))
   chains <- snp_ldpred2_auto(correlation, frame, h2_init = max(regression[["h2"]], 0.001), vec_p_init = seq_log(1e-4, 0.2, length.out = 30),
                              ncores = cores, allow_jump_sign = FALSE, shrink_corr = 0.95, use_MLE = FALSE)
@@ -33,6 +40,11 @@ if (method == "ldpred2") {
   cat("ldpred2: h2", median(vapply(chains[keep], function(chain) chain$h2_est, numeric(1))), "p", median(vapply(chains[keep], function(chain) chain$p_est, numeric(1))),
       "chains kept", length(keep), "of", length(chains), "\n")
   save_effects(rowMeans(sapply(chains[keep], function(chain) chain$beta_est)))
+} else if (method == "lassosum2") {
+  # bigsnpr's default grid, a column of effects for each of its settings
+  fitted <- snp_lassosum2(correlation, frame, ncores = cores)
+  save_effects(fitted)
+  write.table(attr(fitted, "grid_param")[, c("lambda", "delta")], path("grid.tsv"), sep = "\t", row.names = FALSE, quote = FALSE)
 } else if (method == "sbayesrc") {
   # The package's own steps: each block's eigen decomposition, the merge, the sampler and its tuning. Only the starting
   # shares of the mixture are not its defaults, which are meant for millions of records (CONTEST.md).

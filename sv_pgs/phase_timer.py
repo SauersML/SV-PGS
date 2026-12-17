@@ -1,16 +1,13 @@
-"""Parseable phase timing in the progress log, which benchmarks/profile_log.py reads into a run's phase timeline.
+"""Phase timing in the progress log, which benchmarks/profile_log.py reads into a run's timeline.
 
 Each major phase ends with one line in a fixed form,
 
     timing: <phase> <seconds> s [<name>=<value> ...]
 
-the phase one word, the seconds its wall time, and each extra a duration, a size, a rate, a share or a count of the
-run's own work (sweeps, rounds, blocks, models), never a count of people and never a value of the data. The line is
-written when the phase ends, so the phase began ``seconds`` before it and the timeline needs no start lines.
+the phase one word, and each extra a duration, a size, a rate, a share or a count of the run's own work (sweeps, rounds,
+blocks, models), never a count of people and never a value of the data. The phase began ``seconds`` before its line.
 
-Nothing here changes what a fit computes: the lines are written beside its work, and the oracle wrapper hands every
-answer through unchanged.
-"""
+Nothing here changes what a fit computes."""
 
 from __future__ import annotations
 
@@ -37,17 +34,12 @@ def timing(phase: str, seconds: float, **extra: object) -> None:
 
 
 class TimedOracle:
-    """An empirical Bayes oracle (``scale_mixture_ep.fit_hyperparameters``' ``fixed_points``) that times the outer loop's
-    rounds by its calls: the loop asks it once per pass, every model's trial solved together, so from one call's start to
-    the next is one round, the call's own wall time that round's solve, and the rest its curvature, its hyper steps and
-    its trials' bookkeeping. The curvature's share is in the round's ``eb curvature:`` lines, and whether the round was a
-    halving of a refused step (the line search) in its ``joint trial at fraction`` lines: benchmarks/profile_log.py
-    reads both between one round's line and the next. A round's line is written at the next call; ``close`` writes the
-    last and the loop's own total. The answers pass through unchanged, so the fit is the one an unwrapped oracle gives."""
+    """The empirical Bayes oracle that ``scale_mixture_ep.fit_hyperparameters`` calls once per round, timed: a round lasts from one
+    call's start to the next, its ``solve`` is the call itself, and ``other`` is the rest, its curvature and steps. A round's line
+    is written at the next call; ``close`` writes the last one's and the whole loop's. The answers pass through unchanged."""
 
-    def __init__(self, oracle: Callable[[Sequence[Any]], Sequence[Any]], phase: str = "eb") -> None:
+    def __init__(self, oracle: Callable[[Sequence[Any]], Sequence[Any]]) -> None:
         self._oracle = oracle
-        self._phase = phase
         self._opened = time.perf_counter()
         self._round_start: float | None = None
         self._solve = 0.0
@@ -69,11 +61,11 @@ class TimedOracle:
             return
         self.rounds += 1
         seconds = now - self._round_start
-        timing(f"{self._phase}_iteration", seconds, round=self.rounds, solve=self._solve, other=seconds - self._solve)
+        timing("eb_iteration", seconds, round=self.rounds, solve=self._solve, other=seconds - self._solve)
         self._round_start = None
 
     def close(self) -> None:
         """The last round's line and the loop's: its wall time from this wrapper's making, its rounds and their solves."""
         now = time.perf_counter()
         self._close_round(now)
-        timing(self._phase, now - self._opened, rounds=self.rounds, solve=self._solves)
+        timing("eb", now - self._opened, rounds=self.rounds, solve=self._solves)

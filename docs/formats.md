@@ -30,6 +30,41 @@ those you train on.
 The annotation `quality` is special: it states how well the record is imputed, as the squared correlation r² of its dosage
 with the true genotype (Beagle's DR2, GLIMPSE2's INFO). Without it every record counts as measured exactly.
 
+## What each variant does: `sv-pgs annotate`
+
+```
+sv-pgs annotate store sites.vcf.gz tables genes.tsv.gz
+```
+
+writes annotations into a store, from which the prior can learn how large effects are. `sites.vcf.gz` has the store's records
+in the store's order, with one ALT allele each; its genotypes aren't read. `tables` is a folder with the public tables that
+`sv-pgs annotate --help` lists with their addresses, versions and terms, all for genome build hg38. The largest, the
+conservation of each base, has 9.6 GB. A VCF of another build is refused, because its reference bases differ.
+
+SVs and small variants share the columns. An SV is described by all the bases that it removes or doubles, a small variant by
+those that it changes, an insertion by the two bases that it comes between, and an inversion by the two at each of its ends.
+
+| | |
+|---|---|
+| `gene_change` | what happens to a gene, the last that applies: `outside exons`, `untranslated`, `synonymous`, `amino acids`, `part doubled`, `copy added`, `copy lost` |
+| `coding_share` | log(1 + the share of a gene's coding sequence that is removed, doubled, changed or no longer read, summed over genes) |
+| `gene_tolerance` | how well the gene tolerates losing a copy (gnomAD's LOEUF; low means badly): the least tolerant gene changed, or else the gene with the nearest start |
+| `log_tss_distance` | log(1 + bases to the nearest start of a protein-coding gene), 0 for an SV that contains one |
+| `conservation` | the highest conservation (phyloP over 241 mammalian genomes) of the changed bases; missing where no other mammal has them |
+| `conserved_bases` | log(1 + the number of changed bases with a phyloP of 2.27 or more, a false discovery rate of 5%) |
+| `promoters`, `enhancers` | log(1 + the number of promoter-like and of enhancer-like elements touched, by ENCODE) |
+| `duplicated_share` | the share of the changed bases in segmental duplications |
+| `sv_length` | the variant's length, only where the store has none yet |
+
+None of the tables was made from associations with traits. An annotation that was would hand the fit a part of its answer.
+
+**The gene table** `genes.tsv.gz` has a line for each record and gene whose coding sequence or splice sites the record changes:
+the `record`'s row in the store, `chromosome`, `position`, `gene`, `change`, `working_copies` and `coding_share`.
+`working_copies` is what one allele adds: -1 for a broken or removed gene, 1 for a gene doubled as a whole. It is empty where the
+effect isn't known: amino acids changed, a part of the gene doubled, or a stop or shifted frame so near the end that the cell keeps
+the RNA. A record without a line isn't known to change a protein, which doesn't mean that it is harmless. Everything refers to
+the gene's MANE Select transcript; a variant can spare it and break another one.
+
 ## The cohort: `sv-pgs fit`
 
 An NPZ file for `people` rows and one or more models. A model is one trait on one set of training people, so the folds of
@@ -47,6 +82,12 @@ a trait are several models.
 
 A model reads a person's target only where `training` is true. Leave relatives of test people out of training too: the fit
 does not look for them.
+
+## The fitted model
+
+`fit` writes a folder with two files: `model.json` holds the names, the trait types, the format and what the model was made
+from, `arrays.npz` everything else. The folder scores people without the fit that made it. A model in another format than the
+installed version writes is refused: fit it again.
 
 ## The people to score: `sv-pgs score`
 
@@ -71,3 +112,7 @@ of the steps it is made of. Where it is false, the scores are the best state the
 variances are NaN. Where it is true, it speaks for the place the fit reached, which need not be the best one. `never_tried`
 counts those of a model's `penalty_weights` that the fit never tried to release; each can switch on a part of the prior, such
 as an annotation. `fit` and `score` print a warning with the reasons and with what is left open.
+
+A converged fit can also find no genetic variance it can measure: all effects together are then worth less than the tolerance
+the fit is solved to. Its scores stay, near 0, but `genetic_variance` is NaN, because a value near 0 would claim that they are
+known exactly. `predictive_variance` stays too: what the fit does not explain is part of its noise.

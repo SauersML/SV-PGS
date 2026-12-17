@@ -589,8 +589,8 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
         "reliability_rules": dict(sources),
         "excluded_without_reliability": excluded,
         "no_call_fill": (
-            "E_lin[B | ancestry group, DS] from the paired imputed DS with the largest Fisher z (a defined slope), else the "
-            "observed mean of the person's ancestry group (the record's where the group has no call); never zero"
+            "the called people's mean in the person's ancestry group, drawn towards the common mean by how few they are and how little "
+            "the groups differ, plus the slope on the paired imputed DS with the largest Fisher z where one is defined; never zero"
         ),
         "arms": "snv_indel leaves every direct row out (-inf log reliability); with_sv fits them",
     }

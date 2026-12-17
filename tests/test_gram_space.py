@@ -8,6 +8,7 @@ import gc
 import weakref
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -37,6 +38,29 @@ def _banded_design(generator: np.random.Generator, widths: list[int], segment: i
     return np.column_stack(columns)
 
 
+def _band(design: np.ndarray, outcome: np.ndarray, widths: list[int], working_bytes: int) -> GramBand:
+    """The band of a design in blocks of ``widths`` for one outcome and no covariates, its Grams read from memory in place of
+    Stage 0's files."""
+    gram, samples = design.T @ design, design.shape[0]
+    spans = [slice(end - width, end) for width, end in zip(widths, np.cumsum(widths))]
+
+    def read(rows: slice, columns: slice, out: np.ndarray) -> np.ndarray:
+        out[:] = gram[rows, columns]
+        return out
+
+    ld = SimpleNamespace(
+        block_count=len(widths), block_width=lambda block: widths[block], has_adjacent=lambda block: block > 0,
+        ld_diagonal=lambda: np.diagonal(gram) / samples,
+        block=lambda block: SimpleNamespace(projected_score=design[:, spans[block]].T @ outcome[:, None], covariate_cross=np.zeros((widths[block], 0))),
+        read_gram=lambda block, out: read(spans[block], spans[block], out),
+        read_adjacent=lambda block, out: read(spans[block - 1], spans[block], out),
+    )
+    return GramBand(SimpleNamespace(
+        ld=ld, sample_count=samples, covariate_rank=0, target_gram=np.array([[outcome @ outcome]]), covariate_target=np.zeros((0, 1)),
+        covariate_gram_pseudo_inverse=np.zeros((0, 0)),
+    ), working_bytes)
+
+
 def _prior_arrays(generator: np.random.Generator, members: int):
     grid = np.linspace(-6.0, 1.0, 9)
     weights = generator.dirichlet(np.ones(grid.shape[0]))
@@ -52,15 +76,9 @@ def test_band_sweep_is_the_sample_sweep_where_the_band_holds_all_the_ld() -> Non
     # A tie: the last group's column appears twice more, once negated, as members of its block.
     groups = np.concatenate([np.arange(design.shape[1]), [design.shape[1] - 1, design.shape[1] - 1]])
     signs = np.concatenate([np.ones(design.shape[1]), [1.0, -1.0]])
-    gram = design.T @ design
     starts = np.concatenate([[0], np.cumsum(widths)])
     outcome = design @ (generator.normal(size=design.shape[1]) * 0.4) + generator.normal(size=design.shape[0])
-    band = GramBand.from_arrays(
-        within=[gram[starts[b]:starts[b + 1], starts[b]:starts[b + 1]] for b in range(len(widths))],
-        cross=[gram[starts[b]:starts[b + 1], starts[b + 1]:starts[b + 2]] for b in range(len(widths) - 1)],
-        scores=design.T @ outcome, target_square=float(outcome @ outcome), sample_count=design.shape[0],
-        residual_dimension=float(design.shape[0]), working_bytes=1 << 20,
-    )
+    band = _band(design, outcome, widths, 1 << 20)
     grid, log_density, scales = _prior_arrays(generator, groups.shape[0])
     block_of_group = np.searchsorted(starts, groups, side="right") - 1
     member_blocks = tuple(generator.permutation(np.flatnonzero(block_of_group == b)) for b in range(len(widths)))
@@ -232,7 +250,8 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
     # far-field refinement round lowers the exact ELBO (by 0.00536 nats at the start's third round), which once left
     # the band route's start with no fixed point and its model to the sample route's refit; the round is now redone
     # under its proximal minorizer (``full_data_fit._GramMeanField._solve_model``), and the band route's own fit stands.
-    from sv_pgs import fit_model
+    # That start is the class densities' own: the stage before it, which learns one variance, is replaced by it.
+    from sv_pgs import fit_model, full_data_fit
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.model_acceptance import acceptance
     from tests.stage0_support import mosaic_codes
@@ -251,14 +270,18 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
         proximal_weights.append(float(arguments.get("proximal", 0.0)))
         return sweep(self, xp, **arguments)
 
+    def densities(prior, mean_variances, *_engine):
+        return [full_data_fit.initial_hyperparameters(prior, value) for value in mean_variances]
+
     monkeypatch.setattr(GramBand, "sweep", recorded)
+    monkeypatch.setattr(full_data_fit, "fit_place", densities)
     models = {}
     for route in ("samples", "gram"):
         pin_route(monkeypatch, route)
         models[route] = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / route))
     assert models["samples"].certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     assert all(acceptance(models[route].certificate, models[route].refusals)["accepted"] for route in models)
-    assert not any("band route" in reason for reason in models["gram"].refusals) and max(proximal_weights) > 0.0
+    assert not any("band route" in reason for reason in models["gram"].refusals)
     coefficients = [np.asarray(models[route].scoring[0].coefficients) for route in ("samples", "gram")]
     standardized = (dosage - dosage.mean(axis=0)) / dosage.std(axis=0)
     rows = np.asarray(models["samples"].scoring[0].store_rows)
@@ -266,6 +289,8 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
     predictions = [standardized[held_out][:, rows] @ values for values in coefficients]
     assert np.corrcoef(predictions[0], predictions[1])[0, 1] > 0.95
     assert np.corrcoef(predictions[1], genetic[held_out])[0, 1] > 0.5
+    # Last, so that the fits are compared wherever the search starts: a round was redone under the proximal minorizer.
+    assert max(proximal_weights) > 0.0
 
 
 def test_the_summary_band_is_stage0s_gram_on_the_pairs_its_parts_reach(tmp_path: Path) -> None:
