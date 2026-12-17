@@ -1086,6 +1086,7 @@ gpu = [
 [package.dev-dependencies]
 dev = [
     { name = "duckdb" },
+    { name = "nvidia-cuda-nvrtc-cu12", marker = "sys_platform == 'linux'" },
     { name = "pytest" },
     { name = "pytest-xdist" },
     { name = "scikit-learn" },
@@ -1120,6 +1121,7 @@ provides-extras = ["gpu"]
 [package.metadata.requires-dev]
 dev = [
     { name = "duckdb", specifier = ">=1.1" },
+    { name = "nvidia-cuda-nvrtc-cu12", marker = "sys_platform == 'linux'" },
     { name = "pytest", specifier = ">=9" },
     { name = "pytest-xdist", specifier = ">=3.6" },
     { name = "scikit-learn", specifier = ">=1.3" },
