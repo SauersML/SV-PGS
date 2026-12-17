@@ -216,8 +216,11 @@ def write_study(arguments: argparse.Namespace) -> None:
     np.savez(root / "truth.npz", research_ids=ids, **truth)
     (root / "diseases.json").write_text(json.dumps(diseases, indent=1))
 
+    repeats = np.array(sorted((int(row[2]), int(row[3])) for row in table_rows(arguments.repeats, chromosome, 1)))
+    furthest = np.maximum.accumulate(repeats[:, 1])
+    first = np.flatnonzero(np.concatenate([[True], repeats[1:, 0] >= furthest[:-1]]))  # those that overlap are one locus
     with gzip.open(root / "repeats.bed.gz", "wt") as handle:
-        handle.writelines(f"{row[1]}\t{row[2]}\t{row[3]}\tTR\n" for row in table_rows(arguments.repeats, chromosome, 1))
+        handle.writelines(f"{chromosome}\t{start}\t{end}\tTR\n" for start, end in zip(repeats[first, 0], furthest[np.append(first[1:], len(repeats)) - 1]))
     with gzip.open(root / "genes.gtf.gz", "wt") as handle:
         for row in table_rows(arguments.refseq, chromosome, 2):
             exons = zip(row[9].rstrip(",").split(","), row[10].rstrip(",").split(","))
