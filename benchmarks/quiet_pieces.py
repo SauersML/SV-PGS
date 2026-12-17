@@ -17,6 +17,9 @@ for other solutions it keeps every order's means. Then it is counted
               residual r and noise s, solution c with d = m_c - m on piece b has the evidence
                   E_bc = (r'X_b d - |X_b d|^2 / 2) / s - sum_{j in b} [|x_j|^2 (v_cj - v_j) / (2 s) + KL_cj - KL_j].
               ``settled`` weights see r less the other pieces' average moves in place of r, until they agree.
+              ``sets`` are the 64 orders in separate sets of 4: were 4 enough, each set would give the score of all. In ``more where they differ``
+              the pieces in which the first 4 orders differ get all 64, the others keep the 4. ``se`` is the standard error, over the people
+              held out, of the r^2 less that of all orders.
 """
 from __future__ import annotations
 
@@ -38,6 +41,7 @@ CELL, STRETCH = 256, 2000
 WIDTHS = (512, 1024, 2048, 4096)
 """Records to a piece, for the weights per piece: that many each, or that many in the mean, cut where the least LD lies between them (``ld_pieces``)."""
 ORDERS = (1, 4, 16, 64)
+SET = 4
 SOUNDED = 5000
 """People whose LD decides where the pieces are cut."""
 now = {"stage": "", "solve": 0}
@@ -305,6 +309,12 @@ def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, n
         return {"way": way, "orders": orders, "r2_genetic": round(float(np.corrcoef(cleaned, truth)[0, 1] ** 2), 5), "slope": round(float(cleaned @ truth / (cleaned @ cleaned)), 4),
                 **({} if reference is None else {"off": round(float((cleaned - reference).std() / spread), 4)}), **more}
 
+    def loss(score: np.ndarray, reference: np.ndarray) -> dict:
+        """The r^2 less that of ``reference`` in the same people, with its standard error from resampling them."""
+        cleaned, picks = clean(score), np.random.default_rng(1)
+        less = lambda who: np.corrcoef(cleaned[who], truth[who])[0, 1] ** 2 - np.corrcoef(reference[who], truth[who])[0, 1] ** 2
+        return {"r2_less_all": round(float(less(slice(None))), 5), "se": round(float(np.std([less(picks.integers(test.size, size=test.size)) for _ in range(200)])), 5)}
+
     answer += [judged("main", 0, base_score), judged("package", count - 2, engine_score)]
     if binary or count_only:
         return answer
@@ -333,15 +343,19 @@ def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, n
             # The evidence of a whole solution at the main one's noise, against the fit's own ELBO, which has each at its own noise.
             answer[0]["evidence_less_elbo"] = round(float(np.abs(alone[0] - np.array([solution["elbo"] - main["elbo"] for solution in solutions])).max()), 4)
 
-        def averaged(chosen: np.ndarray, settled: bool) -> tuple[np.ndarray, dict]:
+        def solutions_in(place: int, chosen: np.ndarray) -> np.ndarray:
+            """The solutions among ``chosen`` that differ in this piece, the likeliest of each kind."""
+            mine: list[int] = []
+            for one in chosen[np.argsort(-alone[place, chosen], kind="stable")]:
+                if all(squares[place, one, one] + squares[place, other, other] - 2 * squares[place, one, other] > 4 / draws for other in mine):
+                    mine.append(int(one))
+            return np.array(mine)
+
+        def averaged(chosen: np.ndarray, settled: bool, more_where_they_differ: bool = False) -> tuple[np.ndarray, dict]:
             """The score with each piece's solutions weighted by their evidence there, copies counted once."""
-            held = []
-            for place in range(len(pieces)):
-                mine: list[int] = []
-                for one in chosen[np.argsort(-alone[place, chosen], kind="stable")]:
-                    if all(squares[place, one, one] + squares[place, other, other] - 2 * squares[place, one, other] > 4 / draws for other in mine):
-                        mine.append(int(one))
-                held.append(np.array(mine))
+            held = [solutions_in(place, chosen) for place in range(len(pieces))]
+            if more_where_they_differ:
+                held = [solutions_in(place, np.arange(count)) if mine.size > 1 else mine for place, mine in enumerate(held)]
             weigh = lambda evidence: np.exp(evidence - evidence.max()) / np.exp(evidence - evidence.max()).sum()
             weights = [weigh(alone[place, mine]) for place, mine in enumerate(held)]
             parts = np.stack([fitted[place][:, mine] @ weights[place] for place, mine in enumerate(held)])
@@ -370,7 +384,17 @@ def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, n
                 if orders <= count - 2:
                     # Solution 0 is the main one, 1 the ridge start's, then the orders.
                     score, more = averaged(np.arange(2 + orders), settled)
-                    answer.append(judged(way + (", settled" if settled else ""), orders, score, full, **more))
+                    answer.append(judged(way + (", settled" if settled else ""), orders, score, full, **more, **loss(score, full)))
+            if count >= 2 + 2 * SET:
+                score, more = averaged(np.arange(2 + SET), settled, more_where_they_differ=True)
+                answer.append(judged(way + (", settled" if settled else "") + ", more where they differ", SET, score, full, **more, **loss(score, full)))
+                sets = [np.concatenate([[0, 1], np.arange(first, first + SET)]) for first in range(2, count - SET + 1, SET)]
+                rows_of_sets = [judged("", SET, averaged(one, settled)[0], full) for one in sets]
+                losses = np.array([row["r2_genetic"] for row in rows_of_sets]) - judged("", 0, full)["r2_genetic"]
+                answer.append({
+                    "way": way + (", settled" if settled else ""), "sets": len(sets), "orders": SET, "r2_less_all_mean": round(float(losses.mean()), 5), "r2_less_all_sd": round(float(losses.std(ddof=1)), 5),
+                    "r2_less_all_worst": round(float(losses.min()), 5), "off_mean": round(float(np.mean([row["off"] for row in rows_of_sets])), 4), "off_most": max(row["off"] for row in rows_of_sets),
+                })
     return answer
 
 
@@ -419,7 +443,9 @@ def main() -> None:
     print("QUIET", json.dumps(setting | quiet(given.out)), flush=True)
     np.savez(given.out / "trait.npz", quantitative=trait["trait"], genetic=trait["genetic"])
     (given.out / "main.pickle").write_bytes(pickle.dumps({"mean": solutions[0]["mean"], "noise": solutions[0]["noise"]}))
-    np.savez_compressed(given.out / "solutions.npz", means=np.stack([solution["mean"] for solution in solutions]).astype(np.float32), rows=kept["rows"], causal=trait["causal"], average=kept["average"])
+    np.savez_compressed(given.out / "solutions.npz", means=np.stack([solution["mean"] for solution in solutions]).astype(np.float32), rows=kept["rows"], causal=trait["causal"], average=kept["average"],
+                        **{name: np.stack([solution[name] for solution in solutions]).astype(np.float32) for name in ("variance", "shift", "squares")},
+                        noises=np.array([solution["noise"] for solution in solutions]), elbos=np.array([solution["elbo"] for solution in solutions]))
     with threadpool_limits(int(os.environ.get("NUMBA_NUM_THREADS", "1"))):
         for line in modes(given.home, training, test, trait, given.cases is not None, given.count):
             print("MODES", json.dumps(setting | line), flush=True)
