@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.config import TraitType
+from sv_pgs.fit_memory import PROCESS_BYTES
 from tests.budgets import cpu_budget
 from tests.stores import trait_store
 from tests.test_stage2_wiring import _fit
@@ -23,7 +24,7 @@ from tests.test_stage2_wiring import _fit
     ],
 )
 def test_a_fit_is_the_same_with_less_memory(tmp_path: Path, kind: TraitType, traits: int, amounts: tuple[int, ...], capfd: pytest.CaptureFixture[str]) -> None:
-    """To the bit, whatever number of ``amounts`` megabytes it is given."""
+    """To the bit, whatever number of ``amounts`` megabytes it is given beside what the process takes."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7, counts=(1_100, 300))
     noise = np.random.default_rng(8).normal(0.0, 0.3 * np.std(trait), (store.n_samples, traits)) * np.arange(traits)
     targets = trait[:, None] + noise
@@ -32,7 +33,7 @@ def test_a_fit_is_the_same_with_less_memory(tmp_path: Path, kind: TraitType, tra
     training = np.repeat((np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None], traits, axis=1)
     fits, seats = [], []
     for megabytes in amounts:
-        fits.append(_fit(store, covariate, targets, training, tmp_path / f"{megabytes}", 3, trait_types=(kind,) * traits, budget=cpu_budget(megabytes << 20)))
+        fits.append(_fit(store, covariate, targets, training, tmp_path / f"{megabytes}", 3, trait_types=(kind,) * traits, budget=cpu_budget(PROCESS_BYTES + (megabytes << 20))))
         seats += [int(line.split(" models to fit, ")[1].split()[0]) for line in "".join(capfd.readouterr()).splitlines() if " models to fit, " in line]
     assert seats[0] == traits and (traits == 1 or seats[-1] < traits)
     roomy, *tighter = fits

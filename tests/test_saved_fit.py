@@ -47,20 +47,9 @@ def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path):
     save_fit(tmp_path, fit)
     loaded = load_fit(tmp_path)
     _equal(fit, loaded)
-
-
-def test_a_loaded_models_arrays_are_one_map_of_its_file(tmp_path):
-    fit = _fit(7)
-    save_fit(tmp_path, fit)
-    loaded = load_fit(tmp_path)
-    maps = {}
-    for values in (loaded.scoring.coefficients, loaded.scoring.store_rows, loaded.scoring.posterior_draws.shift, loaded.hyperparameters.coefficients):
-        maps[id(values.base)] = values.base
-        assert values.flags.aligned and values.flags.writeable
-    (held,) = maps.values()
-    assert isinstance(held, np.memmap)
-    loaded.scoring.coefficients[:] = 0.0
-    _equal(fit, load_fit(tmp_path))
+    # Held in its file, not in memory, and nobody can write there.
+    law = loaded.scoring.posterior_draws
+    assert not any(array.flags.owndata or array.flags.writeable for array in (law.shift, law.omega, loaded.scoring.coefficients))
 
 
 def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):

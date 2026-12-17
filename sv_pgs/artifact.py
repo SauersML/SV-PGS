@@ -31,9 +31,10 @@ from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import named_digest, tree_digest
 from sv_pgs.config import TraitType
-from sv_pgs.data import InputError, read_arrays
+from sv_pgs.data import InputError, map_archive, read_arrays, write_archive
 from sv_pgs.dosage_store import DosageStore, read_manifest
 from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.effects_by_type import REPORT, effect_report
 from sv_pgs.feature_identity import layout_digest, portable
 from sv_pgs.fast_scoring import (
     BatchReducer,
@@ -48,10 +49,10 @@ from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v6"
+MODEL_FORMAT = "svpgs-model v7"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
-_SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance")
+_SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
 _DRAW_LAW_PREFIX = "draw_law"
 """Each scoring model's draw law is saved as its parameters (``ProductMixtureDraws.arrays``) under this name: O(components
 x rows) numbers, never its rows x K draws."""
@@ -306,7 +307,7 @@ def save_model(path: str | Path, model: FittedModel) -> None:
     }
     with _staging(target) as staging:
         with open(staging / _ARRAYS, "wb") as handle:
-            np.savez(handle, **arrays)
+            write_archive(handle, arrays)
             handle.flush()
             os.fsync(handle.fileno())
         metadata["arrays_sha256"] = _arrays_sha256(staging / _ARRAYS)
@@ -330,7 +331,8 @@ def _arrays_sha256(path: Path) -> str:
 
 
 def load_model(path: str | Path) -> FittedModel:
-    """Read a model written by ``save_model``; anything else raises ``InputError``."""
+    """Read a model written by ``save_model``; anything else raises ``InputError``. Its arrays are a map of their file, so a model of many traits takes
+    the memory of those being scored."""
     directory = Path(path)
     source = directory / _METADATA
     try:
@@ -348,7 +350,7 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
     # Checked before the archive is opened, so arrays.npz of another save, or damaged, is this error and not a zipfile's.
     if metadata["arrays_sha256"] != _arrays_sha256(directory / _ARRAYS):
         raise InputError(f"{directory / _ARRAYS} is damaged or of another model: its checksum is not the one in model.json.")
-    arrays = read_arrays(directory / _ARRAYS, metadata["arrays"])
+    arrays = map_archive(directory / _ARRAYS, metadata["arrays"])
     scoring = tuple(
         ScoringModel(
             **{field_name: arrays[f"scoring/{index}/{field_name}"] for field_name in _SCORING_FIELDS},
@@ -496,7 +498,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
         scoring = model.scoring[index]
         deviations += (scoring.covariate_draws - scoring.alpha[:, None]).T @ design.T
         variances[:, index] = np.einsum("ki,ki->i", deviations, deviations) / deviations.shape[0]
-        variances[:, index] += np.einsum("ij,jk,ik->i", design, scoring.covariate_covariance, design)
+        variances[:, index] += np.sum(np.square(design @ scoring.covariate_spread), axis=1)
 
     genetic, linear_predictor = _scores([model], store, samples, values, budget, linear_variance)
     if not np.all(np.isfinite(variances)):
@@ -516,6 +518,29 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
         genetic=GeneticScores(genetic.means[given], genetic.variances[given]), linear_predictor=linear_predictor[given],
         predictive_mean=predictive_mean[given], predictive_variance=predictive_variance[given],
     )
+
+
+def write_effects(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
+    """``sv-pgs effects``: what the model says about each type of variant (``effects_by_type``), as a table, over the people of an NPZ file
+    holding ``sample_indices`` [n], their store columns, and, for effects of yes/no traits on the liability scale, the ``prevalence`` [models] of
+    each trait in the population, NaN for the others. An existing output is never overwritten."""
+    output = Path(output_path)
+    if output.exists():
+        raise FileExistsError(f"{output} exists; a report is never overwritten.")
+    model = load_model(model_path)
+    model.warn_endings()
+    given = read_arrays(people_path, ("sample_indices",), ("prevalence",))
+    people, prevalence = np.unique(np.asarray(given["sample_indices"], dtype=np.int64)), given.get("prevalence")
+    if prevalence is not None and np.shape(prevalence) != (len(model.model_names),):
+        raise InputError(f"{people_path} needs one prevalence for each of the {len(model.model_names)} models.")
+    with DosageStore.open(store_path) as store:
+        _checked_store([model], store)
+        if people.size < 2 or people[0] < 0 or people[-1] >= store.n_samples:
+            raise InputError(f"{people_path}: sample_indices must be two or more columns of the store's {store.n_samples}.")
+        lines = effect_report(model.model_names, model.scoring, model.noise_variance, np.asarray(model.certificate["prior_settled"], dtype=bool), found_nothing(model.certificate), store, people, prevalence, budget.host_bytes // 2, budget.cpu_threads)
+    with _staging(output) as staging:
+        (staging / output.name).write_text("".join("\t".join(f"{cell:.6g}" if isinstance(cell, float) else str(cell) for cell in line) + "\n" for line in [REPORT, *lines]), encoding="utf-8")
+        os.rename(staging / output.name, output)
 
 
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:

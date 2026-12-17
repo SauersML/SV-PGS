@@ -1,4 +1,4 @@
-"""The covariates of models that are fitted side by side: each model adjusts for its own, and a column that several have is there once."""
+"""The covariates of models that are fitted side by side: each model adjusts for its own."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.column_space import covariate_basis
 
 
 @dataclass(frozen=True)
@@ -26,28 +27,20 @@ class Adjusted:
         return cls(covariates, np.arange(covariates.shape[1]))
 
 
-def shared_covariates(covariates: F64Array, chosen: BoolArray, training: BoolArray) -> tuple[Adjusted, ...]:
-    """Each model's covariates, the columns of ``covariates`` [people, k] that its row of ``chosen`` [models, k] names, for the people who count for it in
-    ``training`` [people, models].
-
-    A model reads its covariates at its own people alone. So two columns are one where they agree at everybody who counts for a model of each, and the
-    one has at each person what the model that reads it there needs."""
+def shared_covariates(covariates: F64Array, chosen: BoolArray, training: BoolArray) -> tuple[tuple[Adjusted, F64Array], ...]:
+    """Each model's covariates, the columns of ``covariates`` [people, k] that its row of ``chosen`` [models, k] names, the intercept first, for the people who
+    count for it in ``training`` [people, models]: in the basis that these people give (``column_space.covariate_basis``), 0 for everybody else, and with that
+    basis' coefficients. Nobody else has a part in it, so they have the same bits whichever models stand beside it."""
     values: list[F64Array] = []
-    readers: list[BoolArray] = []
-    place = np.full(chosen.shape[1], -1, dtype=np.int64)
-    for column in np.flatnonzero(chosen.any(axis=0)):
-        read, own = training[:, chosen[:, column]].any(axis=1), covariates[:, column]
-        for index, (held, held_read) in enumerate(zip(values, readers)):
-            both = read & held_read
-            first = int(np.argmax(both))
-            if not both[first] or (held[first] == own[first] and np.array_equal(held[both], own[both])):
-                held[read] = own[read]
-                held_read |= read
-                place[column] = index
-                break
-        else:
-            place[column] = len(values)
-            values.append(np.where(read, own, 0.0))
-            readers.append(read)
+    bases: dict[tuple[bytes, bytes], tuple[I64Array, F64Array]] = {}
+    keys = [(own.tobytes(), row.tobytes()) for own, row in zip(training.T, chosen, strict=True)]
+    for key, own, row in zip(keys, training.T, chosen, strict=True):
+        if key in bases:
+            continue
+        people = own if own.any() else ~own  # a model without people has no fit, whatever its basis
+        basis, first = covariate_basis(covariates[people][:, row]), sum(columns.shape[1] for columns in values)
+        values.append(np.zeros((covariates.shape[0], basis.columns.shape[1])))
+        values[-1][people] = basis.columns
+        bases[key] = np.arange(first, first + basis.columns.shape[1]), basis.coefficients
     together = np.column_stack(values)
-    return tuple(Adjusted(together, place[np.flatnonzero(row)]) for row in chosen)
+    return tuple((Adjusted(together, columns), coefficients) for columns, coefficients in (bases[key] for key in keys))

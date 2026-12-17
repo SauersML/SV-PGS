@@ -19,9 +19,12 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numba
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.compiled import compiled
+from sv_pgs.host_kernels import row_kernel
 
 
 @dataclass(frozen=True)
@@ -61,23 +64,30 @@ def _signal_order(low: float, high: float, tolerance: float) -> tuple[int, bool]
     return _fewest(half_width, height, bound, tolerance), half_width > height
 
 
+def _scale_height(largest: float, tolerance: float) -> float:
+    """The height in s of the ellipses, inside the strip free of zeros at every a in [0, ``largest``].
+
+    With T = tan(y / 2) the phases' spread at height y is atan T + a T / 4, concave in T and at most (1 + a / 4) T, so Newton's steps from
+    there to the height wanted stay below it."""
+    wanted, quarter = math.pi * _inside(tolerance), 0.25 * largest
+    tangent = wanted / (1.0 + quarter)
+    for _ in range(2):
+        tangent += (wanted - math.atan(tangent) - quarter * tangent) / (1.0 / (1.0 + tangent * tangent) + quarter)
+    return 2.0 * math.atan(min(tangent, math.tan(0.5 * wanted)))
+
+
 def _scale_order(low: float, high: float, largest: float, tolerance: float) -> tuple[int, bool]:
     """Points in s on [low, high] at every a in [0, ``largest``], and whether it is wider than the strip free of zeros.
 
     With T = tan(y / 2): log Z moves with s at a rate in (-1/2, a / 8), so less its middle slope it moves by at most
     a / 16 + 1/4 of the distance, and that slope adds as much of the height. A term's size grows by at most
     cos(y / 2)^-1/2 exp(a T / 8) and falls by at most exp(-a T / 8), and the phases' spread y / 2 + a T / 4 lowers the sum's size
-    by at most the cosine of its half. The spread is atan T + a T / 4, concave in T and at most (1 + a / 4) T, so Newton's
-    steps from there to the height wanted stay below it."""
+    by at most the cosine of its half."""
     half_width = 0.5 * (high - low)
     if half_width == 0.0:
         return 1, False
-    wanted, quarter = math.pi * _inside(tolerance), 0.25 * largest
-    tangent = wanted / (1.0 + quarter)
-    for _ in range(2):
-        tangent += (wanted - math.atan(tangent) - quarter * tangent) / (1.0 / (1.0 + tangent * tangent) + quarter)
-    tangent = min(tangent, math.tan(0.5 * wanted))
-    height = 2.0 * math.atan(tangent)
+    height, quarter = _scale_height(largest, tolerance), 0.25 * largest
+    tangent = math.tan(0.5 * height)
     spread = 0.5 * height + quarter * tangent
     bound = (
         0.25 * (1.0 + quarter) * (math.hypot(half_width, height) + height)
@@ -117,18 +127,51 @@ def _cover(scales: F64Array, signals: F64Array, records: I64Array, tolerance: fl
     return pieces if sum(piece.size for piece in pieces) < box.size else [box]
 
 
-def _lagrange(values: F64Array, low: float, high: float, order: int) -> tuple[F64Array, F64Array]:
-    """``order`` Chebyshev points of the first kind on [low, high], and their Lagrange polynomials at ``values``
-    (values x points), from the discrete orthogonality of the Chebyshev polynomials."""
-    if order == 1:
-        return np.array([0.5 * (low + high)]), np.ones((values.shape[0], 1))
+_MOMENT_PARTS = 64
+"""The most sums the moments are added up in. Their number goes by the records alone, so the weights are the same for any number of threads."""
+
+
+@compiled(error_model="numpy", fastmath={"contract"})
+def _chebyshev(value, low, high, out):
+    """out[d] = T_d at ``value`` on [low, high], by turning (cos, sin) through the angle once a degree: its rounding grows as the degree,
+    that of the three-term recurrence at the interval's ends as its square."""
+    cosine = min(1.0, max(-1.0, (value - 0.5 * (low + high)) / (0.5 * (high - low))))
+    sine = np.sqrt((1.0 - cosine) * (1.0 + cosine))
+    along, across = 1.0, 0.0
+    out[0] = 1.0
+    for degree in range(1, out.shape[0]):
+        along, across = along * cosine - across * sine, across * cosine + along * sine
+        out[degree] = along
+
+
+@compiled(parallel=True, error_model="numpy", fastmath={"contract"})
+def _moments(scales, signals, records, scale_range, signal_range, in_scale, in_signal):
+    """[i, j]: the sum over the records of T_i in s times T_j in a."""
+    count = records.shape[0]
+    parts = min(_MOMENT_PARTS, count // 1024 + 1)
+    sums = np.zeros((parts, in_scale, in_signal))
+    for part in numba.prange(parts):
+        first, second = np.empty(in_scale), np.empty(in_signal)
+        for position in range(count * part // parts, count * (part + 1) // parts):
+            record = records[position]
+            _chebyshev(scales[record], scale_range[0], scale_range[1], first)
+            _chebyshev(signals[record], signal_range[0], signal_range[1], second)
+            for i in range(in_scale):
+                into, factor = sums[part, i], first[i]
+                for j in range(in_signal):
+                    into[j] += factor * second[j]
+    for part in range(1, parts):
+        sums[0] += sums[part]
+    return sums[0]
+
+
+def _chebyshev_points(low: float, high: float, order: int) -> tuple[F64Array, F64Array]:
+    """``order`` Chebyshev points of the first kind on [low, high], and the matrix (points x degrees) that takes the T_d at a value to
+    the points' Lagrange polynomials there, from the discrete orthogonality of the Chebyshev polynomials."""
     angles = np.pi * (np.arange(order) + 0.5) / order
-    degrees = np.arange(order)
-    half_width = 0.5 * (high - low)
-    at_values = np.cos(np.arccos(np.clip((values - 0.5 * (low + high)) / half_width, -1.0, 1.0))[:, None] * degrees[None, :])
-    at_points = np.cos(angles[:, None] * degrees[None, :])
-    at_points[:, 0] = 0.5
-    return 0.5 * (low + high) + half_width * np.cos(angles), at_values @ at_points.T * (2.0 / order)
+    polynomials = np.cos(angles[:, None] * np.arange(order)) * (2.0 / order)
+    polynomials[:, 0] = 1.0 / order
+    return 0.5 * (low + high) + 0.5 * (high - low) * np.cos(angles), polynomials
 
 
 def condense(log_scale: F64Array, precision: F64Array, shift: F64Array, tolerance: float) -> CondensedRecords:
@@ -145,11 +188,12 @@ def condense(log_scale: F64Array, precision: F64Array, shift: F64Array, toleranc
         if box.orders is None:
             kept.append(box.records)
             continue
-        points, in_scale = _lagrange(scales[box.records], *box.scale_range, box.orders[0])
-        levels, in_signal = _lagrange(signals[box.records], *box.signal_range, box.orders[1])
+        points, from_scale = _chebyshev_points(*box.scale_range, box.orders[0])
+        levels, from_signal = _chebyshev_points(*box.signal_range, box.orders[1])
+        moments = row_kernel(_moments, box.records.shape[0] * box.size, scales, signals, box.records, box.scale_range, box.signal_range, *box.orders)
         # a Chebyshev point next to a = 0 may round to below it
         roots = np.sqrt(np.maximum(levels, 0.0))
-        grids.append((np.repeat(points, levels.shape[0]), np.ones(box.size), np.tile(roots, points.shape[0]), (in_scale.T @ in_signal).ravel()))
+        grids.append((np.repeat(points, levels.shape[0]), np.ones(box.size), np.tile(roots, points.shape[0]), (from_scale @ moments @ from_signal.T).ravel()))
     rows = np.sort(np.concatenate(kept))
     themselves = log_scale[rows], precision[rows], shift[rows], np.ones(rows.shape[0])
     return CondensedRecords(*(np.concatenate(values) for values in zip(themselves, *grids)))

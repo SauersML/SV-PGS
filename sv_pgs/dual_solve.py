@@ -59,6 +59,11 @@ class DualTile(Protocol):
     exact. The error budget is normwise per column: ||L~_k - L_k||_2 <= relative_error ||L_k||_2.
     """
 
+    @property
+    def means(self) -> Any:
+        """The mean of each record's codes, below 0 where the allele it counts is the rarer one: (p_b,)."""
+        ...
+
     def sample_operand(self, left: Any, relative_error: float) -> Any:
         ...
 
@@ -84,6 +89,10 @@ class DualTile(Protocol):
 
     def columns(self, local: Any) -> Any:
         """X_b[:, local] as dense float64: (n, len(local))."""
+        ...
+
+    def part(self, start: int, stop: int) -> DualTile:
+        """The tile of its columns ``start`` to ``stop``."""
         ...
 
 
@@ -131,9 +140,11 @@ class DualTileSource(Protocol):
         """The opposite within ``apart``: it reads again and again, with little between, so the others do wait for it."""
         return contextlib.nullcontext()
 
-    def turn(self) -> contextlib.AbstractContextManager[None]:
-        """Within it a fit does, ``apart``, what takes more memory than several can have at once: of fits side by side one at a time."""
-        return contextlib.nullcontext()
+    def turn(self, nbytes: int = 0) -> contextlib.AbstractContextManager[Any]:
+        """Within it a fit does, ``apart``, what takes more memory than several can have at once: of fits side by side one at a time or, where
+        it says how many ``nbytes`` of the host's that are, as many as have room there. Here it is alone, and MemoryError says that it has none."""
+        broker = current_broker()
+        return contextlib.nullcontext() if broker is None or not nbytes else broker.reserve(HOST, nbytes, "what a fit holds in its turn")
 
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""

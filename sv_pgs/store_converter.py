@@ -809,7 +809,7 @@ def assemble_half(
     return sums
 
 
-HALF_MEASUREMENTS = ("imputed_dosage", "long_read_calls")
+HALF_MEASUREMENTS = ("imputed_dosage", "called_genotypes", "long_read_calls")
 
 
 def write_store_manifest(

@@ -22,13 +22,16 @@ import numpy as np
 from scipy import sparse
 from scipy.interpolate import BSpline
 
-from sv_pgs._typing import F64Array, I64Array
+from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.config import VariantClass
 from sv_pgs.scale_mixture_ep import AnnotationGroup, _sum_to_zero_rows
+from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 _EPSILON = float(np.finfo(np.float64).eps)
 # A cubic spline: f'' continuous and piecewise linear, the lowest degree whose roughness integral f''^2 is finite and
 # whose penalty null space is exactly the linear functions.
 _SPLINE_DEGREE = 3
+_INTERIOR_KNOTS = (0.25, 0.5, 0.75)
 
 LOG_SCALE_ANNOTATIONS = ("sv_length",)
 """Annotations that enter on their log scale: lengths reach from 1 bp to megabases, and a smooth of the raw length would be
@@ -37,9 +40,19 @@ FREQUENCY = "log_genotype_variance"
 """The annotation of the frequency function: log Var(G_j), G_j the record's true genotype."""
 
 
+def structural_records(labels: Sequence[str], class_index: I64Array, lengths: F64Array | None) -> BoolArray:
+    """The records that are structural variants: of ``COMMUNITY_SV_MINIMUM_LENGTH`` bases or more, or of a length that isn't known, which only a
+    symbolic record's is, and neither single bases nor tandem repeats. Without ``lengths`` deletions and insertions count as short."""
+    never = np.isin(labels, (VariantClass.SNV.value, VariantClass.STR_VNTR_REPEAT.value))
+    if lengths is None:
+        return ~(never | np.isin(labels, (VariantClass.DELETION.value, VariantClass.INSERTION.value)))[class_index]
+    return ~never[class_index] & ~(np.asarray(lengths, dtype=np.float64) < COMMUNITY_SV_MINIMUM_LENGTH)
+
+
 def frequency_annotation(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
-    """The frequency function as an annotation. Its linear coefficient c spans the alpha models, Var(b_j) proportional to
-    Var(G_j)^c: c = 0 is one prior variance per allele, c = -1 one per standardized true genotype."""
+    """The frequency function as an annotation. With s the slope a fit starts from (``scale_mixture_ep.FREQUENCY_SLOPE``), its linear coefficient c
+    spans the alpha models, Var(b_j) proportional to Var(G_j)^(s + c): s + c = 0 is one prior variance per allele, -1 one per standardized
+    true genotype."""
     return {FREQUENCY: np.asarray(log_genotype_variance, dtype=np.float64)}
 
 
@@ -81,7 +94,7 @@ def spline_basis(standardized: F64Array) -> tuple[F64Array, F64Array, F64Array]:
     roughness penalty S_ik = integral of B_i''(x) B_k''(x) dx. The interior knots are quartiles of the distinct values:
     of the rows' lengths nearly all are 1, and so would be their quartiles."""
     distinct = np.unique(standardized)
-    interior = np.quantile(distinct, [0.25, 0.5, 0.75])
+    interior = np.quantile(distinct, _INTERIOR_KNOTS)
     knots = np.concatenate([np.full(_SPLINE_DEGREE + 1, distinct[0]), interior, np.full(_SPLINE_DEGREE + 1, distinct[-1])])
     basis = BSpline.design_matrix(standardized, knots, _SPLINE_DEGREE).toarray()
     # B'' is linear between knots, so the two-point Gauss rule on each interval integrates the products exactly.
@@ -151,6 +164,14 @@ def _on_its_scale(name: str, values: np.ndarray) -> np.ndarray:
     if np.any(lengths[observed] <= 0.0):
         raise ValueError(f"annotation {name!r} is a length, so every observed value must be positive")
     return np.where(observed, np.log(np.where(observed, lengths, 1.0)), np.nan)
+
+
+def most_columns(annotations: Mapping[str, np.ndarray], annotation_legends: Mapping[str, Sequence[str]], exclude: Sequence[str] = ()) -> int:
+    """The most columns that ``annotation_design`` can make of these annotations and the frequency function: a contrast for each level of a factor but
+    one, the missing values a level of their own, or a line, a spline's rough directions and the missing values."""
+    # The spline has a function more than its knots and its degree, and two of them are lines.
+    smooth = 1 + (len(_INTERIOR_KNOTS) + _SPLINE_DEGREE - 1) + 1
+    return smooth + sum(len(annotation_legends[name]) if name in annotation_legends else smooth for name in annotations if name not in exclude)
 
 
 def annotation_design(

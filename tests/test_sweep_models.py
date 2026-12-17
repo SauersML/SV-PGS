@@ -132,7 +132,7 @@ def batched_sweeps(xp, kernels, problem, models, count, grams=None):
             xp, kernels, layout, grams=[grams] * len(columns), names=columns, masks=problem["masks"][columns], residuals=residuals,
             log_density=problem["log_density"][columns][:, :, :nodes], grid=problem["grid"][columns][:, :, :nodes], log_scale=problem["log_scale"][:, columns],
             squares=problem["squares"][:, columns], mean=mean, covariate_factors=[xp.asarray(problem["factors"][model]) for model in columns],
-            regressions=[problem["regressions"][model] for model in columns], gram_columns=lambda: _GRAM_COLUMNS, every_panel=True, node_counts=own_nodes,
+            regressions=[problem["regressions"][model] for model in columns], gram_columns=_GRAM_COLUMNS, every_panel=True, node_counts=own_nodes,
         )
 
     kept = sweeps(np.zeros((problem["group"].shape[0], len(columns))), problem["residuals"][columns])
@@ -216,7 +216,7 @@ def test_a_model_that_is_not_finite_leaves_the_others_their_sweeps(quantity: str
         sweeps = PanelSweeps(
             np, kernels, layout, grams=[PanelGrams() for _model in columns], names=columns, masks=problem["masks"], residuals=problem["residuals"],
             log_density=problem["log_density"], grid=problem["grid"], log_scale=problem["log_scale"], squares=problem["squares"],
-            mean=np.zeros_like(problem["squares"]), covariate_factors=problem["factors"], regressions=problem["regressions"], gram_columns=lambda: _GRAM_COLUMNS,
+            mean=np.zeros_like(problem["squares"]), covariate_factors=problem["factors"], regressions=problem["regressions"], gram_columns=_GRAM_COLUMNS,
         )
         return *swept(sweeps, np, problem, problem["noise"]), sweeps.moments()
 
@@ -493,3 +493,35 @@ def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path) -> None:
         assert all(point is not None for point in points[0]) and all(point is not None for point in points[1])
         same(together, apart)
     assert together.refusals == apart.refusals
+
+
+@pytest.mark.parametrize("off", ["down", "up", "to and fro", "falling"])
+def test_a_solve_judged_in_double_ends_whatever_its_sums_are_off_by(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off: str) -> None:
+    """Sweeps whose carried ELBO is off by a nat, as single precision's can be on a card (``wide_sweeps``), and whose state is valued in double where
+    they settle. An error that stays costs a few sweeps and moves nothing. One that comes and goes ends the solve too, and so does an ELBO that falls in
+    double as well: both are stated in ``mean_move``."""
+    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
+    plain, single, passes = oracle_of([0]), oracle_of([0]), []
+    for _solve in range(2):
+        assert plain._solve_models([0], starts, [None]) == [None]
+        passes.append(int(plain.model_passes[0]))
+    sweeps, rounds = type(single)._sweeps, []
+
+    def carried(self, requests):
+        exact = sweeps(self, requests)
+        rounds.append(len(rounds))
+        wrong = {"down": 1.0, "up": -1.0, "to and fro": float(len(rounds) % 2), "falling": 1.0}[off]
+        falls = float(max(len(rounds) - passes[0], 0)) if off == "falling" else 0.0  # from where the sweeps first settled
+        self._exact = {model: (divergence + falls, *others) for model, (divergence, *others) in exact.items()}
+        return {model: (divergence + falls + wrong, *others) for model, (divergence, *others) in exact.items()}
+
+    monkeypatch.setattr(type(single), "_sweeps", carried)
+    assert single._solve_models([0], starts, [None]) == [None] and len(rounds) <= 4 * passes[0]
+    tolerance = 0.5 / single.draw_count
+    if off in ("to and fro", "falling"):
+        assert single.mean_move[0] > 2.0 * tolerance
+    else:
+        assert abs(single.elbo[0] - plain.elbo[0]) <= tolerance and single.mean_move[0] <= 2.0 * tolerance
+        # What the sums are off by is known from the first solve: the second takes no sweep more than the plain one.
+        before = len(rounds)
+        assert single._solve_models([0], starts, [None]) == [None] and len(rounds) - before <= passes[1] - passes[0]

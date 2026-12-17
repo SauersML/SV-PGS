@@ -23,7 +23,7 @@ from all_of_us.mirror import push
 from all_of_us.output_tables import check_exportable, read_table
 from all_of_us.people import Cohort, development_calibration, read_cohort
 from all_of_us.phenotypes import disease_named, phenotype_fingerprint
-from all_of_us.pipeline import _STEPS, _stop_before_repeating, run_pipeline
+from all_of_us.pipeline import _STEPS, _stop_before_repeating, memory_report, run_pipeline
 from all_of_us.run import COMPLETE_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
 from all_of_us.traits import phenotype_inputs, phenotypes_step
@@ -32,6 +32,7 @@ from sv_pgs import artifact, fit_model
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import DosageStore, HalfSamples, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable, encode_dosage_milli
 from sv_pgs.fit_model import FitRequest
+from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.units import RECORD, Unit, facts, read_record
 from tests.directory_remote import DirectoryRemote
 from tests.oracles import without_background
@@ -275,7 +276,7 @@ def test_what_a_changed_step_would_repeat_is_every_finished_store_or_fit_that_re
     steps = {step.name: step for step in _STEPS}
 
     def stopped(name: str, refit: bool = False) -> str:
-        config = SimpleNamespace(run_directory=tmp_path, truth_calls=None, diseases=("gout",), traits=(), fit_regions=None, model_folds=lambda: (0,))
+        config = SimpleNamespace(run_directory=tmp_path, truth_calls=None, called_genotypes=None, diseases=("gout",), traits=(), fit_regions=None, model_folds=lambda: (0,))
         run = Run(config, None, BUDGET, {}, repeats=frozenset({"fit"} if refit else ()))
         try:
             _stop_before_repeating(run, steps[name])
@@ -408,7 +409,8 @@ def test_both_arms_plan_with_the_same_memory_on_any_machine(fitting) -> None:
     larger = dataclasses.replace(BUDGET, host_bytes=1 << 34)
     for lacking, error, message in (
         (dataclasses.replace(config, fit_memory_gb=None), ValueError, "sets no fit_memory_gb"),
-        (dataclasses.replace(config, fit_memory_gb=(1.0, 0.5)), MemoryError, "more than is free here"),
+        (dataclasses.replace(config, fit_memory_gb=(5.0, 0.5)), MemoryError, "more than is free here"),
+        (dataclasses.replace(config, fit_memory_gb=(0.5, 0.5)), TooLittleMemory, r"people and [\d,]+ records need \d+\.\d GB of memory .*and 0\.5 GB are free"),
     ):
         with pytest.raises(error, match=message):
             run_pipeline(lacking, _bindings(first, client), BUDGET, through="fit", fit_arms=("with_sv",))
@@ -416,13 +418,32 @@ def test_both_arms_plan_with_the_same_memory_on_any_machine(fitting) -> None:
     run_pipeline(config, _bindings(first, client), BUDGET, through="fit", fit_arms=("with_sv",))
     summaries = run_pipeline(config, _bindings(second, client), larger, through="fit", fit_arms=("snv_indel",))
     (one,), (other,) = first.fit_calls, second.fit_calls
-    assert one.budget == other.budget and one.budget.host_bytes == 500_000_000
-    assert json.loads((config.run_directory / "fit" / COMPLETE_FILE).read_text())["summary"]["memory_gb"] == [0.5, 0.5] == summaries["fit"]["memory_gb"]
+    assert one.budget == other.budget and one.budget.host_bytes == 3 * 10**9
+    assert json.loads((config.run_directory / "fit" / COMPLETE_FILE).read_text())["summary"]["memory_gb"] == [3.0, 0.5] == summaries["fit"]["memory_gb"]
     two_cards = dataclasses.replace(larger, device_kind="cuda", device_ids=(0, 1), device_names=("a", "b"), device_bytes=(39 * 10**9, 40 * 10**9),
                                     device_compute_capabilities=((8, 0), (8, 0)))
     assert fit_budget(config, two_cards).device_bytes == (500_000_000, 500_000_000)
     step = next(step for step in _STEPS if step.name == "fit")
-    assert step.inputs(config) != step.inputs(dataclasses.replace(config, fit_memory_gb=(0.5, 0.4)))
+    assert step.inputs(config) != step.inputs(dataclasses.replace(config, fit_memory_gb=(3.0, 0.4)))
+
+
+def test_the_memory_of_a_run_is_counted_from_its_finished_steps_and_nothing_is_made(fitting) -> None:
+    synthetic, client = fitting
+    config = WorkspaceConfig.from_mapping(synthetic.raw)
+    bindings = _bindings(_Recorder(), client)
+    run_pipeline(config, bindings, BUDGET, through="measurement")
+    assert memory_report(config, bindings, BUDGET).startswith("the direct_sv step isn't finished in ")
+    run_pipeline(config, bindings, BUDGET, through="direct_sv")
+    before = sorted(config.run_directory.rglob("*"))
+    said = memory_report(config, bindings, BUDGET).splitlines()
+    assert sorted(config.run_directory.rglob("*")) == before
+    sizes = [re.match(rf"{arm}: [\d,]+ people, ([\d,]+) records, \d+ traits, \d+ orders each", line) for arm in ARMS for line in said if line.startswith(f"{arm}: ")]
+    with_sv, without = (int(size[1].replace(",", "")) for size in sizes)
+    assert with_sv > without and said[-1] == "fit_memory_gb lets a fit take 3 GB"
+    # The job before the fit's can ask on its own small machine, and before anybody has chosen fit_memory_gb.
+    small = memory_report(dataclasses.replace(config, fit_memory_gb=None), bindings, dataclasses.replace(BUDGET, host_bytes=10**8)).splitlines()
+    needs = [[line for line in lines if re.search(r": \d+\.\d GB$", line)] for lines in (said, small)]
+    assert needs[0] == needs[1] != [] and small[-1] == "no fit_memory_gb is set"
 
 
 def test_a_marker_that_cannot_be_written_does_not_stop_the_run(workspace, monkeypatch) -> None:

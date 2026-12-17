@@ -1,7 +1,8 @@
 """Mean-field sweeps of many models side by side on the host, a piece of ``PIECE`` neighbouring members at a time.
 
 One product with the genotypes gives every model x_j'u for a piece's members, u = W (z - X m - C g) its weighted residual. Inside the piece a model
-visits the members in its own turns, and each step is taken off the products of all members by one table of correlations, the same for every model.
+visits the members in its own turns, and each step is taken off the products of all members by one table of correlations, the same for every model. It goes
+over them again while that gains more in its time than the visit has so far (``_PRODUCTS``), as each model finds for itself.
 One product then moves every u by the steps as they were made. So the table has no part in what a solve ends at, where every step is 0, and the exact
 change of a model's objective over the piece is known. A model whose people have other correlations than all goes only a part of its way where the
 whole of it might raise the objective, so no piece makes a model worse.
@@ -16,12 +17,18 @@ most -a^2 times the fall foreseen, and is 1 where the table is exact. Where E <=
 together; a piece that goes its whole way takes twice as many the next time. One member's step needs no table, so a model never gets stuck.
 A model's first sweep compares with the laws that have the means it starts from, so it makes none worse either.
 
+Sweeps slow down at a saddle of F and gain more again behind it (``PieceSweeps.onward``). In the means, each in its law's standard deviations, F's second derivative is
+(1 - A^2) + A R A with A^2 = w_j v_j on the diagonal and R the correlations. R is never negative, so F falls both ways from a flat place only where some w_j v_j is above 1:
+where a law has two far modes, and a neighbour that could have the effect as well.
+
 The models may differ in people, covariates, classes, noise, lattice and turns. Each one's sums are its own and run in one order, whichever models stand beside it
 and however many threads there are.
 """
 from __future__ import annotations
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass, fields
 from typing import Any, NamedTuple, Sequence
 
@@ -37,6 +44,9 @@ from sv_pgs.shared_rows import SharedRows, column_sums
 
 PIECE = 1024
 """The members that share one table of correlations."""
+
+_LENGTHS = 2.0 ** np.arange(-6.0, 4.0)
+"""The lengths tried along each way that may lead further, in standard deviations of the laws. Which are tried decides only how much of a fall is found."""
 
 _SQUARE = 128
 """The records on a side of the part of a table that one product makes, and the members whose first laws one task makes."""
@@ -63,10 +73,14 @@ _NO_PRECISION = np.sqrt(np.finfo(np.float64).tiny)
 _ROUNDS = 1.5 * 2.0**52
 """Added to a small number it leaves the nearest whole one in the lowest bits."""
 
-_KL, _SIZE, _MEAN, _VARIANCE, _SHIFT = range(5)
+_PRODUCTS = 10.0
+"""What the products with a piece's genotypes take, in passes over its members, at 100,000 people. After p passes a visit has taken ``_PRODUCTS`` + p, and what it has gained in
+that time is what the next piece can be expected to gain: a model goes on to it once a pass gains less than its share of that."""
+
+_KL, _SIZE, _MEAN, _VARIANCE, _SHIFT, _LEFT = range(6)
 """What a law leaves per member, on the second axis of the laws held. ``_SIZE`` is that of the KL term's pieces."""
 
-_QUANTITIES = _SHIFT + 1
+_QUANTITIES = _LEFT + 1
 
 
 class Pieces:
@@ -164,17 +178,35 @@ class _Tables:
         count, broker = int(self._starts[-1]), current_broker()
         if broker is not None:
             broker.reserve(HOST, np.dtype(np.int16).itemsize * count, "the correlations within pieces of records").release_with(self)
-        self._entries, self._made = np.empty(count, dtype=np.int16), dict[int, _Genotypes]()
+        self._entries, self.made = np.empty(count, dtype=np.int16), dict[int, _Genotypes]()
 
     def of(self, piece: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
         """``piece``, whose members have the ``rows`` of ``codes``."""
-        if piece not in self._made:
+        if piece not in self.made:
             own, record = np.unique(rows, return_inverse=True)
             part = SharedRows(codes.packed, codes.place[own], codes.means[own], codes.scales[own])
             table = self._entries[self._starts[piece] : self._starts[piece + 1]].reshape(rows.shape[0], rows.shape[0])
             table[:] = correlations(part)[np.ix_(record, record)]
-            self._made[piece] = _Genotypes(part, record, table)
-        return self._made[piece]
+            self.made[piece] = _Genotypes(part, record, table)
+        return self.made[piece]
+
+
+def _tables(source: Any, pieces: Pieces) -> _Tables:
+    """The tables of ``pieces``, one set for as long as ``source`` lives."""
+    kept, name = source.kept(), (_Tables, pieces.key)
+    if name not in kept:
+        kept[name] = _Tables(pieces)
+    return kept[name]
+
+
+def held_tables(source: Any, pieces: Pieces, group: np.ndarray) -> tuple[np.ndarray, ...]:
+    """The correlations of each piece's members, on the columns ``group``, in ``_UNIT``: those that sweeps over ``pieces`` go by, made here where none has come yet."""
+    tables, found = _tables(source, pieces), []
+    for (start, _stop, tile), count in zip(source.blocks(), pieces.of_block, strict=True):
+        for number in range(len(found), len(found) + count):
+            rows = group[pieces.members[slice(*pieces.bounds[number : number + 2])]] - start
+            found.append(tables.of(number, tile.host_codes, rows).table)
+    return tuple(found)
 
 
 @compiled(nogil=True, fastmath={"contract"})
@@ -252,8 +284,8 @@ def _add_row(step, row, out):
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
 def _walk(products, record, signs, table, turns, begins, ends, models, classes, squares, log_scale, log_density, grid, node_counts, noise, held, steps, laws, sums):
-    """Each of ``models``' members in its turns ``begins`` to ``ends``: their laws given the members before, beside the ``held`` ones, their ``steps``, and in
-    ``sums`` C, S, Q~ and the size of the terms of C."""
+    """Each of ``models``' members in its turns ``begins`` to ``ends``, as often as it pays: their laws given all others, beside the ``held`` ones, their ``steps``
+    from those, and in ``sums`` C, S, Q~ and the size of the terms of C. A step d to a law of variance v gains d^2 / (2 v), to the second order."""
     for one in numba.prange(models.shape[0]):
         k = np.int64(one)
         model = models[k]
@@ -263,25 +295,38 @@ def _walk(products, record, signs, table, turns, begins, ends, models, classes, 
         change = square = foreseen = size = 0.0
         steps[k] = 0.0
         for turn in range(begins[k], ends[k]):
-            j = turns[k, turn]
-            own, mean = squares[model, j], held[model, _MEAN, j]
-            omega, root, product = own / s, signs[j] * np.sqrt(own), signs[j] * products[record[j], k]
-            h = (product - root * np.float64(moved[j]) + own * mean) / s
-            _nodes(omega, log_scale[model, j], log_density[model, classes[model, j], :count], grid[model, classes[model, j], :count], scratch)
-            log_normalizer, m, v = _law(h, omega, scratch)
-            step = m - mean
-            steps[k, j] = step
-            _add_row(np.float32(root * step * _UNIT), table[j], moved)
-            pull, shrink = h * m, 0.5 * omega * (m * m + v)
-            kl, along = pull - shrink - log_normalizer, step * product / s
-            laws[k, _KL, j], laws[k, _SIZE, j] = kl, abs(pull) + shrink + abs(log_normalizer)
-            laws[k, _MEAN, j], laws[k, _VARIANCE, j], laws[k, _SHIFT, j] = m, v, h
-            change += kl - held[model, _KL, j] + 0.5 * omega * (v - held[model, _VARIANCE, j]) - along
-            square += omega * step * step
-            size += laws[k, _SIZE, j] + abs(along)
+            laws[k, _MEAN, turns[k, turn]] = held[model, _MEAN, turns[k, turn]]
+        gained, taken, before = 0.0, _PRODUCTS, np.inf
+        while True:
+            gain = terms = 0.0
+            for turn in range(begins[k], ends[k]):
+                j = turns[k, turn]
+                own, mean = squares[model, j], laws[k, _MEAN, j]
+                omega, root, product = own / s, signs[j] * np.sqrt(own), signs[j] * products[record[j], k]
+                h = (product - root * np.float64(moved[j]) + own * mean) / s
+                _nodes(omega, log_scale[model, j], log_density[model, classes[model, j], :count], grid[model, classes[model, j], :count], scratch)
+                log_normalizer, m, v = _law(h, omega, scratch)
+                step = m - mean
+                _add_row(np.float32(root * step * _UNIT), table[j], moved)
+                pull, shrink = h * m, 0.5 * omega * (m * m + v)
+                laws[k, _KL, j], laws[k, _SIZE, j] = pull - shrink - log_normalizer, abs(pull) + shrink + abs(log_normalizer)
+                laws[k, _MEAN, j], laws[k, _VARIANCE, j], laws[k, _SHIFT, j] = m, v, h
+                gain += 0.5 * step * step / v
+                terms += laws[k, _SIZE, j]
+            gained, taken = gained + gain, taken + 1.0
+            if not (gain * taken > gained and _SINGLE * terms < gain < before):  # passes that gain more and more have no end by this table
+                break
+            before = gain
         for turn in range(begins[k], ends[k]):
             j = turns[k, turn]
-            foreseen += signs[j] * np.sqrt(squares[model, j]) * steps[k, j] * np.float64(moved[j]) / s
+            omega, root, product = squares[model, j] / s, signs[j] * np.sqrt(squares[model, j]), signs[j] * products[record[j], k]
+            step = laws[k, _MEAN, j] - held[model, _MEAN, j]
+            along = step * product / s
+            steps[k, j], laws[k, _LEFT, j] = step, product - root * np.float64(moved[j])
+            change += laws[k, _KL, j] - held[model, _KL, j] + 0.5 * omega * (laws[k, _VARIANCE, j] - held[model, _VARIANCE, j]) - along
+            square += omega * step * step
+            size += laws[k, _SIZE, j] + abs(along)
+            foreseen += root * step * np.float64(moved[j]) / s
         sums[k, 0], sums[k, 1], sums[k, 2], sums[k, 3] = change, square, foreseen, size
 
 
@@ -342,6 +387,74 @@ def _begin_laws(models, classes, squares, log_scale, log_density, grid, node_cou
                 held[model, _MEAN, j], held[model, _SHIFT, j], squares[model, j] / noise[model], log_scale[model, j],
                 log_density[model, classes[model, j], :count], grid[model, classes[model, j], :count], scratch, held[model, :, j],
             )
+
+
+@compiled(nogil=True)
+def _form(table, amplitudes, rows, columns):
+    """Part of 1 - A^2 + A R A: the members ``rows`` by ``columns``, ``amplitudes`` their signed w_j^1/2 v_j^1/2."""
+    form = np.empty((rows.shape[0], columns.shape[0]))
+    for a in range(rows.shape[0]):
+        for b in range(columns.shape[0]):
+            form[a, b] = _UNIT * table[rows[a], columns[b]] * amplitudes[rows[a]] * amplitudes[columns[b]] if rows[a] != columns[b] else 1.0
+    return form
+
+
+@compiled(nogil=True, error_model="numpy")
+def _look(table, signs, squares, classes, log_scale, log_density, grid, noise, held, tolerance, steps):
+    """``steps`` becomes the best way out of a piece's place. Returns how much F falls along it as the table foresees. Tried are the direction in which F curves the
+    least and all others in which it curves downward, both ways, and Newton's step where there is none. The members with w_j v_j below 1 follow the others at their own
+    best, which they have, for without the others F curves upward. A law counts as it is, but where its price to second order, half the square of its
+    standard deviations, is within its share of the tolerance. The products x_j'u are those that the sweep left, so no genotype is read."""
+    weights, spread, products = squares / noise, np.sqrt(held[_VARIANCE]), held[_LEFT]
+    ratios, slope = weights * held[_VARIANCE], spread * (products / noise + weights * held[_MEAN] - held[_SHIFT])
+    # The table's rounding is left to the wide ones, so that the others' part of the form is positive with it too.
+    wide = ratios > 1.0 - 0.5 * products.shape[0] * _UNIT
+    chosen, rest, amplitudes = np.flatnonzero(wide), np.flatnonzero(~wide), signs * np.sqrt(ratios)
+    # Those stay where they are who by following, as the others move by a standard deviation, would all together gain no more than the tolerance.
+    coupled = np.zeros(rest.shape[0])
+    for i in range(rest.shape[0]):
+        for j in chosen:
+            coupled[i] += (_UNIT * table[rest[i], j] * amplitudes[j] * amplitudes[rest[i]]) ** 2
+    weakest = np.argsort(coupled)
+    rest = rest[weakest[np.cumsum(coupled[weakest]) > 2.0 * tolerance]]
+    own, left = _form(table, amplitudes, chosen, chosen), slope[chosen]
+    follow = np.zeros((rest.shape[0], chosen.shape[0] + 1))
+    if rest.shape[0]:
+        across, right = _form(table, amplitudes, chosen, rest), np.empty(follow.shape)
+        for i in range(rest.shape[0]):
+            right[i, :-1], right[i, -1] = across[:, i], slope[rest[i]]
+        follow = np.ascontiguousarray(np.linalg.solve(_form(table, amplitudes, rest, rest), right))
+        taken = np.dot(across, follow)
+        own, left = own - taken[:, :-1], left - taken[:, -1]
+    values, vectors = np.linalg.eigh(0.5 * (own + own.T))
+    newton = np.linalg.solve(own, left) if values[0] > 0.0 else np.zeros(chosen.shape[0])
+    downward = max(1, np.sum(values < 0.0))
+    scratch, law, best = np.empty((5, grid.shape[1])), np.empty(held.shape[0]), 0.0
+    for way in range(2 * downward + 1):
+        last, side = way == 2 * downward, -1.0 if way % 2 else 1.0
+        leading, move = newton if last else side * vectors[:, way // 2], np.empty(products.shape[0])
+        move[:] = 0.0
+        move[chosen], move[rest] = leading, (1.0 if last else 0.0) * follow[:, -1]
+        for a in range(chosen.shape[0]):
+            for i in range(rest.shape[0]):
+                move[rest[i]] -= follow[i, a] * leading[a]
+        bend = (np.sum(slope * move) if last else values[way // 2]) - np.sum((1.0 - ratios) * move**2)
+        changes = 0.5 * bend * _LENGTHS**2 - np.sum(spread * move * products) / noise * _LENGTHS
+        for j in np.flatnonzero(move):
+            shift = held[_SHIFT, j]
+            for length in range(_LENGTHS.shape[0]):
+                part = _LENGTHS[length] * move[j]
+                if 0.5 * part**2 <= tolerance / products.shape[0]:
+                    changes[length] += part * spread[j] * (held[_SHIFT, j] - weights[j] * held[_MEAN, j]) + 0.5 * (1.0 - ratios[j]) * part**2
+                    continue
+                _law_with_mean(held[_MEAN, j] + part * spread[j], shift, weights[j], log_scale[j], log_density[classes[j]], grid[classes[j]], scratch, law)
+                shift = law[_SHIFT]
+                changes[length] += law[_KL] - held[_KL, j] + 0.5 * weights[j] * (law[_VARIANCE] - held[_VARIANCE, j])
+        for length in range(_LENGTHS.shape[0]):
+            if -changes[length] > best:
+                best = -changes[length]
+                steps[:] = _LENGTHS[length] * spread * move
+    return best
 
 
 @compiled(parallel=True, nogil=True)
@@ -494,10 +607,7 @@ class PieceSweeps:
             raise ValueError("models that share a sweep need the same pieces")
         self._models = _joined(parts)
         members = self._pieces.members
-        kept, name = source.kept(), (_Tables, self._pieces.key)
-        if name not in kept:
-            kept[name] = _Tables(self._pieces)
-        self._tables: _Tables = kept[name]
+        self._tables = _tables(source, self._pieces)
         self._rows, self._signs = np.asarray(group, dtype=np.int64)[members], np.asarray(sign, dtype=np.float64)[members]
         self._covariates = np.ascontiguousarray(covariates, dtype=np.float64)
         self._counts = np.array([own.shape[0] for own in self._models.columns], dtype=np.int64)
@@ -553,6 +663,59 @@ class PieceSweeps:
         np.divide(self._carried.T, masks, out=self._models.residuals, where=masks > 0.0)
         return self.residuals(), totals
 
+    def onward(self, model: int, tolerance: float) -> float:
+        """How much further F falls from where ``model`` stands after a sweep, the model moved there. Where all pieces' best ways (``_look``) together foresee no more
+        than ``tolerance``, it stays as it is: so does each without a law that has w_j v_j above 1."""
+        state, noise = self._models, self._noise[model]
+        wide = np.flatnonzero(state.squares[model] * state.held[model, _VARIANCE] > noise)
+        numbers = np.unique(np.searchsorted(self._pieces.bounds, wide, side="right") - 1).tolist()
+        if not numbers:
+            return 0.0
+        nodes, steps, foreseen = state.node_counts[model], np.zeros(state.held.shape[-1]), np.zeros(len(numbers))
+
+        def look(at: int) -> None:
+            here = slice(*self._pieces.bounds[numbers[at] : numbers[at] + 2])
+            foreseen[at] = _look(
+                self._tables.made[numbers[at]].table, self._signs[here], state.squares[model, here], state.classes[model, here], state.log_scale[model, here],
+                state.log_density[model, :, :nodes], state.grid[model, :, :nodes], noise, state.held[model][:, here], tolerance, steps[here],
+            )
+
+        squares = len(("form", "with its transpose", "half of that", "vectors", "the solver's", "and its second"))  # the most that one look holds at once
+        broker, scratch = current_broker(), squares * np.dtype(np.float64).itemsize * int(np.diff(self._pieces.bounds).max()) ** 2
+        workers = min(numba.get_num_threads(), len(numbers), max(1, broker.reclaimable(HOST) // scratch if broker else len(numbers)))
+        with broker.reserve(HOST, workers * scratch, "the look beyond a solve's end") if broker else nullcontext(), ThreadPoolExecutor(workers) as pool:
+            _launch_blas(lambda: list(pool.map(look, range(len(numbers)))))
+        fell, left = 0.0, float(foreseen.sum())
+        for at in np.argsort(-foreseen, kind="stable").tolist():
+            if left <= tolerance:
+                break
+            left -= foreseen[at]
+            fell += self._go(model, numbers[at], steps)
+        if fell > 0.0:
+            np.divide(self._carried[:, model], state.masks[model], out=state.residuals[model], where=state.masks[model] > 0.0)
+        return fell
+
+    def _go(self, model: int, number: int, steps: np.ndarray) -> float:
+        """How much F falls as the piece ``number`` goes its ``steps``; where F would rise it goes back, to the last digits."""
+        here, state, one, noise = slice(*self._pieces.bounds[number : number + 2]), self._models, np.array([model]), self._noise[model]
+        genotypes, held, steps = self._tables.made[number], state.held[model][:, here], steps[None, here]
+        products = self._signs[here] * genotypes.codes.back(np.ascontiguousarray(self._carried[:, one]), self._sums[one])[genotypes.record, 0]
+        laws, first, last, turns = held.copy()[None], np.zeros(1, dtype=np.int64), np.array([held.shape[1]]), np.arange(held.shape[1])[None]
+        launch(_shorten, first, turns, first, last, *self._prior(one, here), state.held[:, :, here], steps, laws)
+        change = laws[0] - held
+        linear = np.sum(change[_KL] + 0.5 * state.squares[model, here] / noise * change[_VARIANCE] - steps[0] * products / noise)
+        fell = -float(linear + 0.5 * self._move_by(genotypes, here, one, steps)[0] / noise)
+        if not fell > 0.0:
+            self._move_by(genotypes, here, one, -steps)
+            return 0.0
+        launch(_settle, first, turns, first, last, one, laws, state.held[:, :, here])
+        return fell
+
+    def _prior(self, models: np.ndarray, here: slice) -> tuple[Any, ...]:
+        """What the kernels take of ``models`` at ``here``: whole arrays with the members last."""
+        state = self._models
+        return models, state.classes[:, here], state.squares[:, here], state.log_scale[:, here], state.log_density, state.grid, state.node_counts, self._noise
+
     def _sweep_piece(self, number: int, here: slice, genotypes: _Genotypes) -> None:
         count = here.stop - here.start
         done, together, whole = np.zeros(self.model_count, dtype=np.int64), self._models.together[:, number], np.ones(self.model_count, dtype=bool)
@@ -572,8 +735,7 @@ class PieceSweeps:
         products = genotypes.codes.back(np.ascontiguousarray(self._carried[:, chosen]), self._sums[chosen])
         turns = np.ascontiguousarray(np.stack([state.pieces[model].turns[here] for model in models]))
         steps, laws, sums = np.zeros(shape), np.empty((shape[0], _QUANTITIES, shape[1])), np.empty((models.size, 4))
-        # The kernels take whole arrays with the members last.
-        prior = models, state.classes[:, here], state.squares[:, here], state.log_scale[:, here], state.log_density, state.grid, state.node_counts, self._noise
+        prior = self._prior(models, here)
         held = state.held[:, :, here]
         launch(_walk, products, genotypes.record, self._signs[here], genotypes.table, turns, begins, ends, *prior, held, steps, laws, sums)
         curvature = self._move_by(genotypes, here, models, steps) / self._noise[models]
