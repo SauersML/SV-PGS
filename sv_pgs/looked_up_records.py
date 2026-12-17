@@ -59,14 +59,21 @@ _VALUE, _SLOPE, _CURVATURE = 0, 1, 2
 
 @dataclass(frozen=True)
 class _Stretch:
-    """Records of one class whose a lie together: their range, the width of their cells in s, and a cell's points in s and in a."""
+    """Records of one class whose a lie together: their range, and for each width in s that their cells may have, a cell's points in s and in a
+    and the operations for each record and for each cell (``_operations``)."""
 
     records: I64Array
     signal_range: tuple[float, float]
-    width: float
-    orders: tuple[int, int]
-    operations: float
     wide: bool
+    widths: F64Array
+    orders: I64Array
+    costs: F64Array
+    operations: float
+
+
+def _operations(records, extent, widths: F64Array, costs: F64Array) -> F64Array:
+    """The operations of one value and one curvature with cells of each width, where so many ``records`` span ``extent`` in s."""
+    return records * costs[..., 0] + np.minimum(records, np.floor(extent / widths) + 1.0) * costs[..., 1]
 
 
 def _kept(in_scale: int, in_signal: int) -> I64Array:
@@ -75,7 +82,7 @@ def _kept(in_scale: int, in_signal: int) -> I64Array:
 
 
 def _stretch(place: F64Array, signal: F64Array, records: I64Array, tolerance: float, nodes: int, columns: int) -> _Stretch:
-    """These records as one stretch, with the width of cells that takes the fewest operations for one value and one curvature.
+    """These records as one stretch, with every width of cells that may take the fewest operations for one value and one curvature.
 
     A record multiplies each kept polynomial by each design column, twice by itself, and its design row by itself; without a design it is
     visited once a plan. A point takes an exponential a node in each of the two, and multiplies half its responsibilities' products and them
@@ -84,21 +91,22 @@ def _stretch(place: F64Array, signal: F64Array, records: I64Array, tolerance: fl
     grows by (n - 1)^6 / (5!! half_width^3) (Markov's inequality)."""
     s, a = place[records], signal[records]
     low, high = float(a.min()), float(a.max())
-    extent, height = float(s.max() - s.min()), _scale_height(high, 0.5 * tolerance)
-    width, best = 2.0 ** math.ceil(math.log2(2.0 * height) + 1.0), None
+    height = _scale_height(high, 0.5 * tolerance)
+    width, widths, orders, costs = 2.0 ** math.ceil(math.log2(2.0 * height) + 1.0), [], [], []
     while True:
         in_scale = _scale_order(0.0, width, high, 0.5 * tolerance)[0]
         in_signal, wide = _signal_order(low, high, 0.5 * tolerance / (1.0 + 2.0 / math.pi * math.log(in_scale)))
         amplified = ((in_scale - 1) ** 2 * height / (0.5 * width)) ** 3 / (math.factorial(3) * 15.0)
-        if best is not None and amplified * math.sqrt(np.finfo(np.float64).eps) > 1.0:
-            return best
-        cells = min(records.shape[0], int(extent / width) + 1)
+        if widths and amplified * math.sqrt(np.finfo(np.float64).eps) > 1.0:
+            break
         a_record = 2.0 * float(_kept(in_scale, in_signal).sum()) * (columns + 2) + columns * (columns + 1) if columns else 0.0
         a_point = nodes * (nodes + 2.0 * columns + 2.0 * 2.0 * _EXP_TAYLOR.shape[0])
-        operations = records.shape[0] * a_record + cells * in_scale * in_signal * a_point
-        if best is None or operations < best.operations:
-            best = _Stretch(records, (low, high), width, (in_scale, in_signal), operations, wide)
+        widths.append(width)
+        orders.append((in_scale, in_signal))
+        costs.append((a_record, in_scale * in_signal * a_point))
         width *= 0.5
+    operations = _operations(records.shape[0], float(s.max() - s.min()), np.array(widths), np.array(costs))
+    return _Stretch(records, (low, high), wide, np.array(widths), np.array(orders), np.array(costs), float(operations.min()))
 
 
 def _stretches(place: F64Array, signal: F64Array, own: _Stretch, tolerance: float, nodes: int, columns: int) -> list[_Stretch]:
@@ -115,57 +123,88 @@ def _stretches(place: F64Array, signal: F64Array, own: _Stretch, tolerance: floa
 
 
 @numba.njit(cache=True, parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _placed(offset, design, theta, parts, starts, width, place, cell):
-    """Each record's s and the number of its cell in its stretch. Returns, over the cells that hold records, in the order of the stretches
-    and of s: each one's stretch, number and records; per stretch where its cells begin in ``slot_of`` and its lowest number; ``slot_of``; and the
-    first and last such cell of each part."""
-    count, stretches = parts.shape[0] - 1, starts.shape[0] - 1
-    lows, highs = np.full((count, stretches), np.iinfo(np.int64).max), np.full((count, stretches), np.iinfo(np.int64).min)
-    first_stretch = np.searchsorted(starts, parts[:-1], side="right") - 1
-    for part in numba.prange(count):
-        t = first_stretch[part]
+def _moved(offset, design, theta, parts, place):
+    """Each record's s, and each part's least and greatest."""
+    ends = np.empty((parts.shape[0] - 1, 2))
+    for part in numba.prange(parts.shape[0] - 1):
+        low, high = np.inf, -np.inf
         for j in range(parts[part], parts[part + 1]):
-            while j >= starts[t + 1]:
-                t += 1
-            s, row = offset[j], design[j]
+            s = offset[j]
             for e in range(theta.shape[0]):
-                s += row[e] * theta[e]
-            place[j] = s
-            cell[j] = np.int64(np.floor(s / width[t]))
-            lows[part, t], highs[part, t] = min(lows[part, t], cell[j]), max(highs[part, t], cell[j])
-    lowest, begins = np.empty(stretches, dtype=np.int64), np.zeros(stretches + 1, dtype=np.int64)
-    for t in range(stretches):
-        lowest[t] = lows[:, t].min()
-        begins[t + 1] = begins[t] + highs[:, t].max() - lowest[t] + 1
-    held = np.zeros((count, begins[-1]), dtype=np.int64)
+                s += design[j, e] * theta[e]
+            place[j], low, high = s, min(low, s), max(high, s)
+        ends[part, 0], ends[part, 1] = low, high
+    return ends
+
+
+@numba.njit(cache=True, error_model="numpy")
+def _entry(entries, distinct, start, number):
+    """Where ``number`` stands in the hash table ``entries`` of a part's ``distinct`` cells, or the free entry where it belongs."""
+    mask = entries.shape[0] - 1
+    at = number & mask
+    while entries[at] >= 0 and distinct[start + entries[at]] != number:
+        at = (at + 1) & mask
+    return at
+
+
+@numba.njit(cache=True, error_model="numpy")
+def _tell_apart(cell, start, stop, distinct, counts):
+    """Replace a part's cells by their places among its distinct ones, which go, with the records in each, to ``distinct`` and ``counts`` from
+    ``start`` on. Returns how many there are. Time and memory go by the cells in use, not by their range."""
+    entries, used = np.full(_TOGETHER, -1), 0
+    for j in range(start, stop):
+        at = _entry(entries, distinct, start, cell[j])
+        if entries[at] < 0:
+            entries[at], distinct[start + used], counts[start + used] = used, cell[j], 0
+            used += 1
+        cell[j] = entries[at]
+        counts[start + cell[j]] += 1
+        if 2 * used > entries.shape[0]:
+            entries = np.full(2 * entries.shape[0], -1)
+            for k in range(used):
+                entries[_entry(entries, distinct, start, distinct[start + k])] = k
+    return used
+
+
+@numba.njit(cache=True, parallel=True, error_model="numpy")
+def _cells(parts, stretch_of, width, place, cell):
+    """Each record's cell, as its place among the cells that hold records, which are in the order of the stretches and of s. Returns each of
+    these cells' stretch, number and records, and each part's first and last."""
+    count = parts.shape[0] - 1
+    distinct, counts, used = np.empty(cell.shape[0], dtype=np.int64), np.empty(cell.shape[0], dtype=np.int64), np.empty(count, dtype=np.int64)
     for part in numba.prange(count):
-        t = first_stretch[part]
         for j in range(parts[part], parts[part + 1]):
-            while j >= starts[t + 1]:
-                t += 1
-            held[part, begins[t] + cell[j] - lowest[t]] += 1
-    slot_of, slots = np.full(begins[-1], -1), 0
-    for index in range(begins[-1]):
-        if held[:, index].any():
-            slot_of[index] = slots
-            slots += 1
-    slot_stretch, slot_cell, slot_records = np.empty(slots, dtype=np.int64), np.empty(slots, dtype=np.int64), np.empty(slots, dtype=np.int64)
-    for t in range(stretches):
-        for index in range(begins[t], begins[t + 1]):
-            if slot_of[index] >= 0:
-                slot = slot_of[index]
-                slot_stretch[slot], slot_cell[slot], slot_records[slot] = t, lowest[t] + index - begins[t], held[:, index].sum()
-    reach = np.empty((count, 2), dtype=np.int64)
-    for part in range(count):
-        here = slot_of[np.flatnonzero(held[part])]
-        reach[part, 0], reach[part, 1] = here[0], here[-1]
-    return slot_stretch, slot_cell, slot_records, begins, lowest, slot_of, reach
+            cell[j] = np.int64(np.floor(place[j] / width[stretch_of[part]]))
+        used[part] = _tell_apart(cell, parts[part], parts[part + 1], distinct, counts)
+    most = used.sum()
+    slot_stretch, slot_cell, slot_records = np.empty(most, dtype=np.int64), np.empty(most, dtype=np.int64), np.zeros(most, dtype=np.int64)
+    reach, slots, first = np.empty((count, 2), dtype=np.int64), 0, 0
+    while first < count:
+        last, filled = first, 0
+        every = np.empty(used[first:][stretch_of[first:] == stretch_of[first]].sum(), dtype=np.int64)
+        while last < count and stretch_of[last] == stretch_of[first]:
+            every[filled : filled + used[last]] = distinct[parts[last] : parts[last] + used[last]]
+            filled += used[last]
+            last += 1
+        own = np.unique(every)
+        slot_stretch[slots : slots + own.shape[0]], slot_cell[slots : slots + own.shape[0]] = stretch_of[first], own
+        for part in range(first, last):
+            reach[part, 0], reach[part, 1] = most, -1
+            for k in range(parts[part], parts[part] + used[part]):
+                slot = slots + np.searchsorted(own, distinct[k])
+                slot_records[slot] += counts[k]
+                distinct[k], reach[part, 0], reach[part, 1] = slot, min(reach[part, 0], slot), max(reach[part, 1], slot)
+        slots, first = slots + own.shape[0], last
+    for part in numba.prange(count):
+        for j in range(parts[part], parts[part + 1]):
+            cell[j] = distinct[parts[part] + cell[j]]
+    return slot_stretch[:slots].copy(), slot_cell[:slots].copy(), slot_records[:slots].copy(), reach
 
 
 @numba.njit(cache=True, error_model="numpy", fastmath={"reassoc", "contract", "nnan", "nsz"})
 def _responsibilities(logs, half, gone, roots, powers, power_bits, share):
-    """log sum_k pi_k (1 + q_k)^-1/2 exp(a q_k / (2 (1 + q_k))) with ``half`` = a / 2, ``gone`` = q / (1 + q) and ``roots`` = (1 + q)^-1/2, and
-    each term's part of the sum in ``share``. The largest exponent is taken out, so the sum is at least that node's root. No calls and no
+    """log sum_k pi_k (1 + q_k)^-1/2 exp(a q_k / (2 (1 + q_k))) with ``half`` = a / 2, ``gone`` = q / (1 + q) and ``roots`` = (1 + q)^-1/2 (or,
+    for the logarithm plus log c, c times that), and each term's part of the sum in ``share``. The largest exponent is taken out, so the sum is at least that node's root. No calls and no
     branches in the loops: they run in vector instructions."""
     most, total = -np.inf, 0.0
     for k in range(share.shape[0]):
@@ -203,14 +242,17 @@ def _at_points(slot_stretch, slot_cell, begin, width, middle, half_range, in_sca
         gone, roots, powers = np.empty(nodes), np.empty(nodes), np.empty(nodes)
         power_bits = powers.view(np.int64)
         for i in range(n):
-            base = np.exp(width[t] * (slot_cell[slot] + 0.5 + 0.5 * np.cos(np.pi * (i + 0.5) / n)))
+            # 1 and q over e^high, so neither overflows at any s, and the roots times e^(high / 2)
+            s = width[t] * (slot_cell[slot] + 0.5 + 0.5 * np.cos(np.pi * (i + 0.5) / n))
+            high = max(s, 0.0)
+            one, base = np.exp(-high), np.exp(s - high)
             for k in range(nodes):
-                gone[k] = base * exp_grid[k] / (1.0 + base * exp_grid[k])
-                roots[k] = 1.0 / np.sqrt(1.0 + base * exp_grid[k])
+                gone[k] = base * exp_grid[k] / (one + base * exp_grid[k])
+                roots[k] = 1.0 / np.sqrt(one + base * exp_grid[k])
             for l in range(m):
                 # a Chebyshev point next to a = 0 may round to below it
                 half, point = 0.5 * max(middle[t] + half_range[t] * np.cos(np.pi * (l + 0.5) / m), 0.0), begin[slot] + i * m + l
-                values[point] = _responsibilities(logs, half, gone, roots, powers, power_bits, shares[point])
+                values[point] = _responsibilities(logs, half, gone, roots, powers, power_bits, shares[point]) - 0.5 * high
 
 
 @numba.njit(cache=True, error_model="numpy")
@@ -382,7 +424,7 @@ def _add_trace_sums(full, m, kept, t, basis, near, columns, covariance, coeffici
 
 @numba.njit(cache=True, parallel=True, error_model="numpy")
 def _record_sums(
-    parts, starts, width, in_scale, in_signal, kept, begins, lowest, slot_of, reach, begin, place, cell, level, design, wanted, covariance, coefficients,
+    parts, stretch_of, width, in_scale, in_signal, kept, slot_cell, reach, begin, place, cell, level, design, wanted, covariance, coefficients,
 ):
     """The one pass over the records. ``wanted`` below ``_CURVATURE``: their sums against each cell's Chebyshev polynomials in s and in a,
     which are the weights W seen from the coefficients, and the slope in theta of the sum with these ``coefficients``. ``_CURVATURE``: beside W those of
@@ -395,15 +437,14 @@ def _record_sums(
     for part in range(count):
         room[part + 1] = room[part] + begin[reach[part, 1] + 1] - begin[reach[part, 0]]
     apart, slopes, curvatures = np.zeros((room[-1], each)), np.zeros((count, size)), np.zeros((count * size, size))
-    first_stretch, most = np.searchsorted(starts, parts[:-1], side="right") - 1, max(2, in_scale.max())
+    most = max(2, in_scale.max())
     for part in numba.prange(count):
         basis, near = np.empty((4, most, _TOGETHER)), np.empty((max(2, in_signal.max()), _TOGETHER))
         columns, work, order = np.zeros((size, _TOGETHER)), np.empty((3, _TOGETHER)), np.empty(_NEAR, dtype=np.int64)
-        t, start = first_stretch[part], parts[part]
-        while start < parts[part + 1]:
-            while start >= starts[t + 1]:
-                t += 1
-            stop = min(start + _NEAR, parts[part + 1], starts[t + 1])
+        t = stretch_of[part]
+        n, m = in_scale[t], in_signal[t]
+        for start in range(parts[part], parts[part + 1], _NEAR):
+            stop = min(start + _NEAR, parts[part + 1])
             low = cell[start:stop].min()
             ends = np.zeros(cell[start:stop].max() - low + 2, dtype=np.int64)
             for j in range(start, stop):
@@ -413,21 +454,20 @@ def _record_sums(
             for j in range(start, stop):
                 order[ends[cell[j] - low]] = j
                 ends[cell[j] - low] += 1
-            n, m, first = in_scale[t], in_signal[t], 0
+            first = 0
             for c in range(ends.shape[0] - 1):
                 if ends[c] == first:
                     continue
-                slot = slot_of[begins[t] + low + c - lowest[t]]
+                slot = low + c
                 at_sum = room[part] + begin[slot] - begin[reach[part, 0]]
                 for these in range(first, ends[c], _TOGETHER):
                     rows = order[these : min(these + _TOGETHER, ends[c])]
-                    full = _gather(rows, low + c, width[t], n, m, wanted, place, level, design, basis, near, columns)
+                    full = _gather(rows, slot_cell[slot], width[t], n, m, wanted, place, level, design, basis, near, columns)
                     if wanted <= _CURVATURE:
                         _add_record_sums(full, m, kept, t, basis, near, columns, wanted, coefficients, begin[slot], apart, at_sum, work, slopes, curvatures, part)
                     else:
                         _add_trace_sums(full, m, kept, t, basis, near, columns, covariance, coefficients, begin[slot], apart, at_sum, work, slopes, part)
                 first = ends[c]
-            start = stop
     sums = np.zeros((begin[-1], each))
     for part in range(count):
         sums[begin[reach[part, 0]] : begin[reach[part, 1] + 1]] += apart[room[part] : room[part + 1]]
@@ -545,10 +585,18 @@ def _point_slopes(tasks, between, weights, by_form, shares, applied):
 
 @dataclass
 class _Place:
-    """The records at one theta: the cells in use and, once a pass over the records has made them, their points' weights W and V."""
+    """The records at one theta: each stretch's cells there, those that hold records, where each one's points begin and, once a pass over the
+    records has made them, the points' weights W and V."""
 
     theta: F64Array
-    slots: tuple
+    width: F64Array
+    in_scale: I64Array
+    in_signal: I64Array
+    kept: I64Array
+    slot_stretch: I64Array
+    slot_cell: I64Array
+    slot_records: I64Array
+    reach: I64Array
     begin: I64Array
     weights: F64Array | None = None
 
@@ -556,7 +604,8 @@ class _Place:
 class LookedUpRecords:
     """The records of one prior and one cavity. ``bound`` holds for the value of the sum over all of them, in nats.
 
-    ``log_scale`` are the records' log u at ``theta``, where the tables are laid out; they serve every other theta too. All results are in the
+    ``log_scale`` are the records' log u at ``theta``, where the stretches are laid out. They serve every other theta too: at each one a
+    stretch's cells have the width that takes the fewest operations for the range its records span there. All results are in the
     coordinates of the densities' logarithms, class after class, and of theta."""
 
     def __init__(
@@ -574,27 +623,31 @@ class LookedUpRecords:
         ]
         stretches = [piece for _position, piece in found]
         self.class_of = np.array([position for position, _piece in found])
-        self.width = np.array([piece.width for piece in stretches])
-        self.in_scale, self.in_signal = (np.array([piece.orders[axis] for piece in stretches]) for axis in (0, 1))
-        counts = np.array([piece.records.shape[0] for piece in stretches])
-        self.starts = np.concatenate([[0], np.cumsum(counts)])
-        self.kept = np.zeros((len(stretches), int(self.in_signal.max())), dtype=np.int64)
+        self.counts, options = np.array([piece.records.shape[0] for piece in stretches]), max(piece.widths.shape[0] for piece in stretches)
+        self.widths, self.costs = np.ones((len(stretches), options)), np.full((len(stretches), options, 2), np.inf)
+        self.in_scale, self.in_signal = (np.zeros((len(stretches), options), dtype=np.int64) for _axis in range(2))
+        self.kept = np.zeros((len(stretches), options, max(int(piece.orders[:, 1].max()) for piece in stretches)), dtype=np.int64)
         for t, piece in enumerate(stretches):
-            self.kept[t, : piece.orders[1]] = _kept(*piece.orders)
+            here = slice(piece.widths.shape[0])
+            self.widths[t, here], self.costs[t, here], self.in_scale[t, here], self.in_signal[t, here] = piece.widths, piece.costs, *piece.orders.T
+            for option, (in_scale, in_signal) in enumerate(piece.orders):
+                self.kept[t, option, :in_signal] = _kept(in_scale, in_signal)
         order = np.concatenate([piece.records[np.argsort(place[piece.records])] for piece in stretches])
         low, high = np.array([piece.signal_range for piece in stretches]).T
         self.middle, self.half_range = 0.5 * (low + high), 0.5 * (high - low)
         # each record's a on its stretch's [-1, 1]
-        stretch = np.repeat(np.arange(len(stretches)), counts)
+        stretch = np.repeat(np.arange(len(stretches)), self.counts)
         self.level = np.clip((signal[order] - self.middle[stretch]) / np.where(high > low, self.half_range, 1.0)[stretch], -1.0, 1.0)
         self.design = np.ascontiguousarray(design[order])
         self.offset = place[order] - self.design @ theta
-        parts = min(_PARTS, order.shape[0] // _TOGETHER + 1)
-        self.parts = np.arange(parts + 1) * order.shape[0] // parts
+        # no part holds records of two stretches
+        parts, starts = min(_PARTS, order.shape[0] // _TOGETHER + 1), np.concatenate([[0], np.cumsum(self.counts)])
+        self.parts = np.union1d(np.arange(parts + 1) * order.shape[0] // parts, starts)
+        self.stretch_of = np.searchsorted(starts, self.parts[:-1], side="right") - 1
         self.place, self.cell = np.empty(order.shape[0]), np.empty(order.shape[0], dtype=np.int64)
         most = int(max(self.in_scale.max(), self.in_signal.max()))
         self.transforms = np.zeros((most + 1, most, most))
-        for n in np.unique([self.in_scale, self.in_signal]):
+        for n in np.setdiff1d([self.in_scale, self.in_signal], [0]):
             degrees = np.arange(n)
             self.transforms[n, :n, :n] = np.cos(np.pi * degrees[:, None] * (degrees[None, :] + 0.5) / n) * (2.0 / n)
             self.transforms[n, 0] *= 0.5
@@ -604,9 +657,15 @@ class LookedUpRecords:
     def _at(self, theta: F64Array) -> _Place:
         if self.at is None or not np.array_equal(self.at.theta, theta):
             theta = np.array(theta, dtype=np.float64)
-            slots = launch(_placed, self.offset, self.design, theta, self.parts, self.starts, self.width, self.place, self.cell)
-            stretch = slots[0]
-            self.at = _Place(theta, slots, np.concatenate([[0], np.cumsum(self.in_scale[stretch] * self.in_signal[stretch])]))
+            low, high = launch(_moved, self.offset, self.design, theta, self.parts, self.place).T
+            own = np.arange(self.counts.shape[0])
+            first = np.searchsorted(self.stretch_of, own)
+            extent = np.maximum.reduceat(high, first) - np.minimum.reduceat(low, first)
+            own = own, np.argmin(_operations(self.counts[:, None], extent[:, None], self.widths, self.costs), axis=1)
+            width, in_scale, in_signal, kept = self.widths[own], self.in_scale[own], self.in_signal[own], self.kept[own]
+            slots = launch(_cells, self.parts, self.stretch_of, width, self.place, self.cell)
+            begin = np.concatenate([[0], np.cumsum((in_scale * in_signal)[slots[0]])])
+            self.at = _Place(theta, width, in_scale, in_signal, kept, *slots, begin)
         return self.at
 
     def _points(self, at: _Place, log_density: F64Array) -> tuple[F64Array, F64Array, I64Array]:
@@ -615,8 +674,11 @@ class LookedUpRecords:
         if self.shares.shape[0] < count:
             self.shares = np.empty((count, self.exp_grid.shape[0]))
         values, shares = np.empty(count), self.shares[:count]
-        launch(_at_points, *at.slots[:2], at.begin, self.width, self.middle, self.half_range, self.in_scale, self.in_signal, self.class_of, log_density, self.exp_grid, values, shares)
-        ends = at.begin[np.searchsorted(self.class_of[at.slots[0]], np.arange(self.classes + 1))]
+        launch(
+            _at_points, at.slot_stretch, at.slot_cell, at.begin, at.width, self.middle, self.half_range, at.in_scale, at.in_signal,
+            self.class_of, log_density, self.exp_grid, values, shares,
+        )
+        ends = at.begin[np.searchsorted(self.class_of[at.slot_stretch], np.arange(self.classes + 1))]
         step = -(-count // (_PARTS * _ROWS)) * _ROWS
         return values, shares, np.array([
             (position, first, min(first + step, stop)) for position, (start, stop) in enumerate(zip(ends[:-1], ends[1:])) for first in range(start, stop, step)
@@ -624,7 +686,7 @@ class LookedUpRecords:
 
     def _through(self, at: _Place, given: F64Array, transposed: bool) -> F64Array:
         out = np.empty_like(given)
-        launch(_through, self.transforms, transposed, at.slots[0], at.begin, self.in_scale, self.in_signal, given, out)
+        launch(_through, self.transforms, transposed, at.slot_stretch, at.begin, at.in_scale, at.in_signal, given, out)
         return out
 
     def _sums(self, at: _Place, wanted: int, coefficients: F64Array, covariance: F64Array) -> tuple[F64Array, F64Array, F64Array]:
@@ -634,7 +696,7 @@ class LookedUpRecords:
         if coefficients.shape[1] > 1:
             coefficients = np.hstack([coefficients, np.zeros((coefficients.shape[0], wide - self.columns))])
         sums, slope, curvature = launch(
-            _record_sums, self.parts, self.starts, self.width, self.in_scale, self.in_signal, self.kept, *at.slots[3:],
+            _record_sums, self.parts, self.stretch_of, at.width, at.in_scale, at.in_signal, at.kept, at.slot_cell, at.reach,
             at.begin, self.place, self.cell, self.level, self.design, wanted, padded, coefficients,
         )
         sums = np.ascontiguousarray(sums[:, : 1 + self.columns])
@@ -648,7 +710,7 @@ class LookedUpRecords:
         coefficients = self._through(at, values[:, None], False)
         if wanted != _VALUE or at.weights is None:
             at.weights, slope, curvature = self._sums(at, wanted, coefficients, np.zeros((self.columns, self.columns)))
-        beyond = _beyond(coefficients, self.kept, at.slots[0], at.slots[2], at.begin, self.in_scale, self.in_signal)
+        beyond = _beyond(coefficients, at.kept, at.slot_stretch, at.slot_records, at.begin, at.in_scale, at.in_signal)
         return at.weights, self.bound + beyond, slope, curvature
 
     def value(self, log_density: F64Array, theta: F64Array) -> tuple[float, float]:

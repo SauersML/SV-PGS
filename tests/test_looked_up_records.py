@@ -33,7 +33,8 @@ def _moved(prior, coefficients, size, seed):
 
 @pytest.mark.parametrize("tolerance", [1e-8, 1e-11, 32 * _EPSILON])
 def test_the_value_is_within_its_bound_at_every_density_and_scale(tolerance):
-    """Strong signals too, a = h^2 / P up to several thousand, and scales that have moved by up to 3 since the tables were laid out."""
+    """Strong signals too, a = h^2 / P up to several thousand, and scales that have moved since the tables were laid out: by up to 3, and by
+    up to 1,000, where a prior variance is no longer a float64."""
     generator = np.random.default_rng(1)
     count, grid = 20000, np.linspace(-16.0, -1.0, 31)
     log_scale, precision = np.log(generator.uniform(0.01, 0.5, count)), 5000.0 * generator.uniform(0.8, 1.2, count)
@@ -42,7 +43,7 @@ def test_the_value_is_within_its_bound_at_every_density_and_scale(tolerance):
     rows = (np.arange(count),)
     table = LookedUpRecords(rows, log_scale, design, np.zeros(3), grid, precision, shift, tolerance)
     assert table.bound == tolerance * count
-    for theta in (np.zeros(3), np.array([1.0, -1.0, 1.0])):
+    for theta in (np.zeros(3), np.array([1.0, -1.0, 1.0]), np.array([1000.0, 0.0, 0.0])):
         for log_density in _densities(grid):
             exact = _log_normalizers(log_density, grid, log_scale + design @ theta, precision, shift)
             value, error = table.value(log_density[None], theta)
@@ -50,6 +51,7 @@ def test_the_value_is_within_its_bound_at_every_density_and_scale(tolerance):
             # beside it the rounding of the points' values and weights: each a few operations a node or a degree
             rounding = 64 * _EPSILON * float(np.abs(exact).sum() + count)
             assert abs(float(value - exact.sum())) <= error + rounding
+    assert table.at.begin[-1] < 20 * count
 
 
 @pytest.mark.parametrize("offset_groups", [0, 3])
