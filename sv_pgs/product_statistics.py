@@ -172,7 +172,6 @@ def compute_product_statistics(
             active=variances[first:last] > 0, means=means[first:last], scales=scales[first:last], representative=representative, sign=sign,
             reduced_count=int(own.size),
         )
-    source.release()
     first_pass = time.perf_counter() - started
     source, left = source_of(chosen), None
     total = source.array_module.zeros((count, PROBES))
@@ -187,7 +186,6 @@ def compute_product_statistics(
             left = tile.sample_operand(image, _ESTIMATE) if left is None else left
             sizes = np.mean(np.square(to_host(tile.rmatmat(left))), axis=1)
         writer.append(name, start, {**arrays, "square_columns": sizes}, {"square_sum": float(sizes.sum())})
-    source.release()
     seconds = time.perf_counter() - started
     passes = GenotypePassSummary({name: ChromosomeSummary(name, cuts, np.zeros(0, dtype=np.int64), 0, seconds) for name, cuts in borders.items()}, seconds)
     statistics = _assemble_statistics(

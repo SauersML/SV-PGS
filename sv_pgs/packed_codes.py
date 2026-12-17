@@ -34,6 +34,12 @@ _LISTED = _FOUR - 1
 _BOTH = 0x55
 """The low bit of each place in a byte: ``byte & byte >> 1`` has it where a place is ``_LISTED``."""
 
+WARP = 32
+"""The threads of a card that work in step."""
+
+GROUP = WARP * 4 * _FOUR
+"""The people whose places a warp reads at once, 16 in each thread's word of 4 bytes."""
+
 _LINE = _BYTE * _BYTE
 """The bytes of a cache line, at whose multiples the rows begin."""
 
@@ -205,6 +211,57 @@ def _signed(codes, records, people, out):
         out[row, :people] = stretch(codes, records[row], 0, people, np.empty(room(people), np.int8))
 
 
+class Places(NamedTuple):
+    """Some records as a card takes them (``cuda/codes.cu``). ``words`` [record][group][WARP] hold 16 people each, 4 to a byte in 2-bit places as
+    in a row of kind 2. The codes of the ``_LISTED`` ones, signed, stand in ``others``, a record's from ``first`` [record] on in the order of its
+    people, and ``ahead`` [record][group] counts its ones in the groups before. ``first`` has one entry more, the last record's end."""
+
+    first: Any
+    words: Any
+    ahead: Any
+    others: Any
+
+
+@compiled(parallel=True, nogil=True)
+def _places(codes, records, people, out):
+    for k in numba.prange(records.shape[0]):
+        record, row, ahead = records[k], out.words[k].reshape(-1).view(np.uint8), out.ahead[k]
+        others, at, kind, base = out.others[out.first[k] : out.first[k + 1]], 0, codes.kind[record], np.int64(_PLACE[codes.base[record]])
+        ahead[:] = 0
+        if kind == _BYTE or (kind == 0 and base == _LISTED):
+            line = stretch(codes, record, 0, people, np.empty(room(people), np.int8))
+            row[:] = 0
+            for person in range(people):
+                place = np.int64(_PLACE[np.int64(line[person]) + SIGNED_CODE_OFFSET])
+                row[person // _FOUR] |= np.uint8(place << 2 * (person % _FOUR))
+                if place == _LISTED:
+                    others[at] = line[person]
+                    ahead[person // GROUP] += 1
+                    at += 1
+        else:
+            if kind:
+                length = -(-people // _FOUR)
+                row[:length] = codes.data[codes.first[record] : codes.first[record] + length]
+                row[length:] = 0
+            else:
+                row[:] = np.uint8(base * _BOTH)
+            for entry in range(codes.lists[record, 0], codes.lists[record, 1]):
+                person, code = entry_of(codes.words[entry])
+                place = np.int64(_PLACE[code])
+                if kind == 0:
+                    shift = 2 * (person % _FOUR)
+                    row[person // _FOUR] = np.uint8(np.int64(row[person // _FOUR]) & ~(_LISTED << shift) | place << shift)
+                if place == _LISTED:
+                    others[at] = code - SIGNED_CODE_OFFSET
+                    ahead[person // GROUP] += 1
+                    at += 1
+        before = 0
+        for group in range(ahead.shape[0]):
+            own = np.int64(ahead[group])
+            ahead[group] = before
+            before += own
+
+
 class _Growing:
     """An array that grows at its end, and nothing may look at it meanwhile. Linux moves its pages without a second copy."""
 
@@ -285,3 +342,9 @@ class PackedCodes:
             raise ValueError(f"{out.shape} has no row of {self.people} people for each of {records.shape[0]} records")
         launch(_signed, self.arrays, records, self.people, out)
         return out
+
+    def places(self, records: NDArray[np.int64], out: Places) -> None:
+        """``records`` as a card takes them, into ``out``, whose ``others`` have room for as many codes as these records have ``fractions``."""
+        out.first[0] = 0
+        np.cumsum(self.fractions[records], out=out.first[1:])
+        launch(_places, self.arrays, records, self.people, out)
