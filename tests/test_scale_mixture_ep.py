@@ -3297,6 +3297,31 @@ def test_what_a_taken_back_release_gained_answers_only_for_its_own_place_and_wei
     assert reached(fit.hyperparameters) == unpolished
 
 
+def test_a_fit_that_cannot_try_a_weight_says_so(monkeypatch):
+    """Nothing is left to gain with the weights at infinity held there, but x is not polished, and its model has no maximum to polish it to. The
+    fit ends there at once, uncertified, with the names of the weights nobody tried."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
+    size, solved = start.coefficients.size, []
+
+    def newton(view, weights, coefficients, *arguments):
+        eigenvalues = np.ones(size)
+        eigenvalues[0] = -1.0
+        return _stub_newton(view, weights, coefficients, np.ones(size), np.inf, total=np.diag(eigenvalues), eigenvalues=eigenvalues, definite=False)
+
+    def fixed_points(models):
+        solved.append(models)
+        return [_stub_point(prior, cavity, precision_norm=lambda direction: 0.0) for _model in models]
+
+    _stub_engine(
+        monkeypatch, outer_state=lambda *arguments: _stub_state(size), newton=newton,
+        hyper_step=lambda _prior, hyperparameters, *arguments, held_edges, **keywords: _stub_step(hyperparameters, 0.0, held_edges),
+    )
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert not fit.certified and len(solved) == 1
+    assert all(f"{block.name} (no trial gave a value)" in fit.refusal for block in prior.smoothing_blocks), fit.refusal
+
+
 def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
     """Each solve of one place gives a cavity whose V is a nat lower and whose offset is a nat higher, so the evidence stands
     still. The first plan only finds x at its maximum; the next has to compare V at the cavity the state was made at."""
