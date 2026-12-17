@@ -23,11 +23,11 @@
 // the nodes, for all records side by side, gives each law near its z (``law_at``); a step then costs ten operations, and a walk only where z
 // moved far, which the stretch's warp then shares.
 //
-// One block of 256 threads a disease and block of records. Bytes a round: 4 WIDTH^2 read, less what steps below ``least`` skip: at 1,024 records the correlation is
-// 4 MB and stays in the card's cache. Operations: 25 NODES WIDTH for a walk, 2 WIDTH^2 a round.
+// One block of 256 threads a disease and block of records. Bytes a round: 2 WIDTH^2 read, less what steps below ``least`` skip: at 1,024 records the correlation is
+// 2 MB and stays in the card's cache. Operations: 25 NODES WIDTH for a walk, 2 WIDTH^2 a round.
 //
 // Constants from the caller: WIDTH (a multiple of 256: the most records of a block), STRETCHES (at most 8), NODES.
-// Shapes: products, steps [disease][record of the group]; correlation [block of the group][WIDTH][WIDTH]; starts [block of the group + 1]: their first
+// Shapes: products, steps [disease][record of the group]; correlation [block of the group][WIDTH][WIDTH], in UNIT; starts [block of the group + 1]: their first
 // records; turns [record][disease]: which record of its block a disease visits at each place; walked [5][record][disease]: t, m, z, variance and log Z after
 // the walk; record arrays [record][disease] from the group's first record on; classes [record]; density [disease][class][NODES]; node_exp [disease][NODES];
 // noise, largest [disease]; first, last [disease]: the records that step; settled [disease]: the noise at which the laws were made; sums [disease][SUMS];
@@ -39,6 +39,7 @@
 #define PLACES (WIDTH / STRETCHES)
 #define OWN (WIDTH / 256)
 #define NEAR .3f  // how far a may lie from a law's own before a new walk
+#define UNIT (1.0f / 32767.0f)  // of the correlations, as in piece_sweeps.py
 #define WHOLE 2097152.0f  // 2^21, as in genotypes.cu
 #define INFINITY __int_as_float(0x7F800000)  // there is no <math.h> where a kernel is compiled at run time
 
@@ -93,7 +94,7 @@ __device__ __forceinline__ void sum_up(double* const values, double (*const part
 }
 
 extern "C" __global__ void chain(
-    const double* __restrict__ products, const float* __restrict__ correlation, const int* __restrict__ starts,
+    const double* __restrict__ products, const short* __restrict__ correlation, const int* __restrict__ starts,
     const unsigned short* __restrict__ turns, const double* __restrict__ squares, const double* __restrict__ log_scale, const int* __restrict__ classes,
     const float* __restrict__ density, const float* __restrict__ node_exp, const double* __restrict__ noise, const double* __restrict__ mean,
     const int* __restrict__ first, const int* __restrict__ last, float* __restrict__ walked,
@@ -107,7 +108,7 @@ extern "C" __global__ void chain(
     const int from = first[disease] - start, to = last[disease] - start;
     const long long all = (long long)group * diseases;
     const double* const given = products + (long long)disease * group + start;
-    const float* const own_correlation = correlation + (long long)blockIdx.y * WIDTH * WIDTH;
+    const short* const own_correlation = correlation + (long long)blockIdx.y * WIDTH * WIDTH;
     const float* const lattice = node_exp + (long long)disease * NODES;
     const float* const densities = density + (long long)disease * class_count * NODES;
 
@@ -162,9 +163,9 @@ extern "C" __global__ void chain(
             for (int stretch = 0; stretch < STRETCHES; ++stretch) {
                 const float step = step_of[stretch];
                 if (fabsf(step) > least) {
-                    const float* const row = own_correlation + (long long)turn[stretch * PLACES + place] * WIDTH + thread;
+                    const short* const row = own_correlation + (long long)turn[stretch * PLACES + place] * WIDTH + thread;
                     #pragma unroll
-                    for (int own = 0; own < OWN; ++own) moved[own] = fmaf(row[own * 256], step, moved[own]);
+                    for (int own = 0; own < OWN; ++own) moved[own] = fmaf((float)row[own * 256], step * UNIT, moved[own]);
                 }
             }
             #pragma unroll
@@ -249,11 +250,11 @@ extern "C" __global__ void propose(
     if (thread < SUMS) sums[disease * SUMS + thread] = found[thread];
 }
 
-// correlation [WIDTH][WIDTH] of a block's records without the covariates' part, from the sums of the products of their tile's rows over the people.
+// correlation [WIDTH][WIDTH], in UNIT, of a block's records without the covariates' part, from the sums of the products of their tile's rows over the people.
 // ``cross`` [covariate][record] = L^-1 C x with C C' = L L'. Records past the last, and those without variation, get zeros.
 extern "C" __global__ void correlate(
     const float* const sums, const float* const means, const float* const scales, const double* const cross, const int covariates,
-    const double people, const int records, float* const correlation)
+    const double people, const int records, short* const correlation)
 {
     const int row = blockIdx.y, column = blockIdx.x * blockDim.x + threadIdx.x;
     if (column >= WIDTH) return;
@@ -267,9 +268,9 @@ extern "C" __global__ void correlate(
             value[i] = codes / ((double)scales[one] * (double)scales[other]);
             for (int k = 0; k < covariates; ++k) value[i] -= cross[(long long)k * records + one] * cross[(long long)k * records + other];
         }
-        if (value[1] > 0.0 && value[2] > 0.0) found = row == column ? 1.0f : (float)(value[0] / sqrt(value[1] * value[2]));
+        if (value[1] > 0.0 && value[2] > 0.0) found = row == column ? 1.0f : (float)fmin(fmax(value[0] / sqrt(value[1] * value[2]), -1.0), 1.0);
     }
-    correlation[(long long)row * WIDTH + column] = found;
+    correlation[(long long)row * WIDTH + column] = (short)__float2int_rn(found / UNIT);
 }
 
 // The step's length for each disease, once r has moved by all of it. ``outcomes``: 0 the whole step, whose exact change goes to ``objective``; 1 a shorter
