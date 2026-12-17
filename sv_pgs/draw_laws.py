@@ -1,26 +1,14 @@
 """The law a scoring model's K posterior draws come from, read a tile of rows at a time.
 
-A fitted model carries K draws beta^(k) of its effects (``fast_scoring``: each is one more weight column of the
-score). Held as a rows x K matrix they are the scoring route's largest array at biobank scale (518k members x 64 draws
-is 265 MB per model, and a mixture of components held one such matrix per component), and nothing needs them all at
-once: the scorer reads the store a block of rows at a time and needs only that block's rows of every draw. So a model's
-draws are the fitted law itself (``ProductMixtureDraws``): the mixture q = sum_c w_c q_c of products q_c = prod_j q_cj,
-each member's q_cj the prior's scale mixture tilted by its pseudo-likelihood (omega_cj, h_cj). Its parameters are O(C p),
-and a tile's draws are generated when asked.
+A model's draws would be its largest array as a rows x K matrix, and the scorer needs one block's rows at a time. So they
+are held as the law itself (``ProductMixtureDraws``): a mixture sum_c w_c prod_j q_cj, q_cj the prior's scale mixture tilted by
+the pseudo-likelihood (omega_cj, h_cj), and a tile's draws are generated when asked. Draw k takes a component from w, then
+every member's lattice node by its responsibilities and N(h c_node, c_node), c_node the node's conditional variance.
 
-Sampling. Draw k is one sample of the mixture: its component c_k ~ Categorical(w) (an
-honest draw from the weights; the draws' components are independent, so the share of draws from component c is
-Binomial(K, w_c), unbiased for w_c at every K), then every member independently from q_(c_k) j: its lattice node from
-the node responsibilities at (omega, h) by inverse CDF, then N(h c_node, c_node) with c_node the node's conditional
-variance (``scale_mixture_ep._components``).
-
-Reproducibility. Every uniform comes from Philox4x32-10 (Salmon, Moraes, Dror and Shaw 2011, "Parallel random numbers:
-as easy as 1, 2, 3"), a counter-based generator: the 128-bit output is a fixed function of the key (the model's seed)
-and the counter (row, draw, stream), so draw k of row j is the same number whatever tile, tile order, device or thread
-count produced it. The component of draw k uses the counter (0, 0, k, COMPONENT_STREAM); member j's node and normal
-use the counter (j mod 2^32, j div 2^32, k, MEMBER_STREAM), the first two output words for the node's uniform and the
-last two for the normal's (by the inverse normal CDF, so one counter gives one normal).
-"""
+Every uniform comes from Philox4x32-10 (Salmon, Moraes, Dror and Shaw 2011), a fixed function of the model's seed and the
+counter (row, draw, stream), so draw k of row j is the same number whatever tile, device or thread count produced it. A
+component's counter is (0, 0, k, COMPONENT_STREAM), a member's (j mod 2^32, j div 2^32, k, MEMBER_STREAM), two words of output
+for the node and two for the normal by its inverse CDF."""
 
 from __future__ import annotations
 
@@ -92,9 +80,7 @@ def seed_key(*keys: int) -> tuple[int, int]:
     return int(words[0]), int(words[1])
 
 
-# A tile row's draw-wide arrays live at once in ``ProductMixtureDraws.tile`` (8-byte values each): Philox's four
-# counter words and two products, the node uniforms, the normals, the nodes, their conditional variances and the
-# component's values before they are placed.
+# The draw-wide arrays of 8-byte values that live at once in ``ProductMixtureDraws.tile``.
 _DRAW_INTERMEDIATES = ("word0", "word1", "word2", "word3", "product0", "product1", "node_uniform", "normal", "node", "conditional", "values")
 
 
@@ -104,8 +90,7 @@ class ProductMixtureDraws:
     class the lattice's ``log_density`` (classes x nodes) on ``log_variance_grid``; per component c: ``shift`` h_c and
     ``omega`` omega_c = ||x_j||^2 / sigma_c^2 in the component's own metric (components x members: a binary model's
     components each have their own weights) and ``weights`` w_c; ``key`` the Philox key and ``draw_count`` K. Row j of
-    the law is member j. Where the components have several priors, ``log_scale`` and ``log_density`` hold one after another along a first
-    axis and ``prior`` says which each component has (``prior_of``)."""
+    the law is member j."""
 
     class_index: I64Array
     log_scale: F64Array
@@ -119,27 +104,20 @@ class ProductMixtureDraws:
     # Each row's member number for its counters (None: row j is member j), so a subset of the rows draws the very
     # numbers the whole law draws for them (``subset``).
     row_ids: I64Array | None = None
-    prior: I64Array | None = None
 
     def __post_init__(self) -> None:
         members = int(np.asarray(self.class_index).shape[0])
         components = int(np.asarray(self.weights).shape[0])
-        priors = () if self.prior is None else (len(self.log_scale),)
-        if self.prior is not None and not (np.shape(self.prior) == (components,) and np.all((0 <= np.asarray(self.prior)) & (np.asarray(self.prior) < priors[0]))):
-            raise ValueError("prior needs one of the priors' numbers per component.")
-        if np.shape(self.log_scale) != (*priors, members):
-            raise ValueError("log_scale needs one entry per member, for each prior.")
+        if np.shape(self.log_scale) != (members,):
+            raise ValueError("log_scale needs one entry per member.")
         if np.shape(self.shift) != (components, members) or np.shape(self.omega) != (components, members):
             raise ValueError("shift and omega must be components x members.")
         weights = np.asarray(self.weights, dtype=np.float64)
         if components == 0 or np.any(weights < 0.0) or not np.isclose(weights.sum(), 1.0, rtol=components * np.finfo(np.float64).eps, atol=0.0):
             raise ValueError("the component weights must be a probability vector.")
         density = np.asarray(self.log_density)
-        if (
-            density.ndim != 2 + len(priors) or density.shape[:-2] != priors or density.shape[-1] != np.shape(self.log_variance_grid)[0]
-            or int(np.max(self.class_index, initial=-1)) >= density.shape[-2]
-        ):
-            raise ValueError("log_density must be classes x nodes on log_variance_grid, for each prior, with a row for every member's class.")
+        if density.ndim != 2 or density.shape[1] != np.shape(self.log_variance_grid)[0] or int(np.max(self.class_index, initial=-1)) >= density.shape[0]:
+            raise ValueError("log_density must be classes x nodes on log_variance_grid, with a row for every member's class.")
         if not (np.all(np.isfinite(self.shift)) and np.all(np.isfinite(self.omega)) and np.all(np.asarray(self.omega) >= 0.0)):
             raise ValueError("component shifts must be finite and precisions non-negative.")
         if int(self.draw_count) < 0:
@@ -148,11 +126,6 @@ class ProductMixtureDraws:
     @property
     def shape(self) -> tuple[int, int]:
         return (int(np.asarray(self.class_index).shape[0]), int(self.draw_count))
-
-    def prior_of(self, component: int) -> tuple[F64Array, F64Array]:
-        """A component's (log u_j per member, log density per class and node)."""
-        scales, density = np.asarray(self.log_scale, dtype=np.float64), np.asarray(self.log_density, dtype=np.float64)
-        return (scales, density) if self.prior is None else (scales[self.prior[component]], density[self.prior[component]])
 
     def components_of_draws(self) -> I64Array:
         """c_k ~ Categorical(w) for each draw k, by inverse CDF of its counter's uniform."""
@@ -170,12 +143,7 @@ class ProductMixtureDraws:
         return _FLOAT64_BYTES * (_ROW_INTERMEDIATES * grid + len(_DRAW_INTERMEDIATES) * int(self.draw_count))
 
     def marginal_summary(self, start: int, stop: int, center: F64Array) -> tuple[F64Array, F64Array, F64Array]:
-        """Analytic E[(beta-center)^2], P(beta>0) and P(beta<0) of the represented mixture.
-
-        Integrates every mixture component and lattice node, including components too
-        rare to appear among K draws. This is exact for the represented approximate law,
-        not a claim that the law is the true joint posterior.
-        """
+        """E[(beta - center)^2], P(beta > 0) and P(beta < 0) of the law itself, over every component and node."""
         from scipy.special import ndtr
         from sv_pgs.scale_mixture_ep import _components
 
@@ -188,12 +156,11 @@ class ProductMixtureDraws:
         for component, weight in enumerate(self.weights):
             if weight == 0:
                 continue
-            scales, density = self.prior_of(component)
             for cls in np.unique(classes):
                 local = np.flatnonzero(classes == cls)
                 members = rows[local]
                 shift = np.asarray(self.shift)[component, members]
-                terms = _components(density[cls], scales[members],
+                terms = _components(np.asarray(self.log_density)[cls], np.asarray(self.log_scale)[members],
                                     np.asarray(self.log_variance_grid), np.asarray(self.omega)[component, members], shift)
                 conditional = terms.conditional_variance
                 means = shift[:, None] * conditional
@@ -227,11 +194,10 @@ class ProductMixtureDraws:
             omega = np.asarray(self.omega)[component, rows]
             shift = np.asarray(self.shift)[component, rows]
             values = np.empty((rows.shape[0], draws.shape[0]))
-            scales, density = self.prior_of(component)
             for class_position in np.unique(classes):
                 members = np.flatnonzero(classes == class_position)
                 terms = _components(
-                    density[class_position], scales[rows[members]], grid, omega[members], shift[members]
+                    np.asarray(self.log_density)[class_position], np.asarray(self.log_scale)[rows[members]], grid, omega[members], shift[members]
                 )
                 nodes = np.empty((members.shape[0], draws.shape[0]), dtype=np.int64)
                 sample_nodes(np.ascontiguousarray(terms.responsibility), np.ascontiguousarray(node_uniform[members]), nodes)
@@ -249,7 +215,7 @@ class ProductMixtureDraws:
 
     def arrays(self) -> dict[str, np.ndarray]:
         """The law's parameters, by name (``artifact``)."""
-        return ({} if self.prior is None else {"prior": np.asarray(self.prior, dtype=np.int64)}) | {
+        return {
             "class_index": np.asarray(self.class_index, dtype=np.int64), "log_scale": np.asarray(self.log_scale, dtype=np.float64),
             "omega": np.asarray(self.omega, dtype=np.float64), "log_density": np.asarray(self.log_density, dtype=np.float64),
             "log_variance_grid": np.asarray(self.log_variance_grid, dtype=np.float64), "shift": np.asarray(self.shift, dtype=np.float64),
@@ -269,10 +235,9 @@ class ProductMixtureDraws:
         selected = np.arange(self.shape[0], dtype=np.int64)[rows]
         ids = selected if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[selected]
         return ProductMixtureDraws(
-            class_index=np.asarray(self.class_index)[selected], log_scale=np.asarray(self.log_scale)[..., selected],
+            class_index=np.asarray(self.class_index)[selected], log_scale=np.asarray(self.log_scale)[selected],
             omega=np.asarray(self.omega)[:, selected], log_density=self.log_density, log_variance_grid=self.log_variance_grid,
             shift=np.asarray(self.shift)[:, selected], weights=self.weights, key=self.key, draw_count=self.draw_count, row_ids=ids,
-            prior=self.prior,
         )
 
 

@@ -15,7 +15,8 @@ and scoring):
   converged gives the same answer from both.
 
 ``--measurement without_svs`` hides the SVs from any arm: every record of at least 50 bp has one value in everybody. The
-people, the traits and the truth stay, so the difference from ``truth`` is what the SVs bring.
+people, the traits and the truth stay, so the difference from ``truth`` is what the SVs bring. ``altered`` has more names, which
+misread the SVs or give each a tag. ``--train-group EUR+AFR_admixed:300`` trains on Europeans, 300 of them replaced by others.
 
 ``one_gaussian`` and ``oracle`` replace the empirical Bayes step from here, so that production code carries no option for a benchmark.
 
@@ -43,7 +44,7 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.stats import mannwhitneyu, norm
 
-from benchmarks.prior_study import genes, traits
+from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
@@ -321,17 +322,25 @@ class Cohort:
 
     @classmethod
     def open(cls, root: Path, measurement: str, train_count: int, train_group: str = ALL) -> Cohort:
-        """``train_count`` of the people not held out train, all of one ancestry group where one is named."""
+        """``train_count`` of the people not held out train, all of one ancestry group where one is named, or but for the
+        number after a second group's name (``EUR+AFR_admixed:300``)."""
         samples, table = dict(np.load(root / "samples.npz")), dict(np.load(root / "study_table.npz"))
         variants, measured = dict(np.load(root / "variants.npz")), measurement == "measured"
-        eligible = ~samples["is_test"] & ((train_group == ALL) | (samples["group_names"][samples["group"]] == train_group))
-        training = np.random.default_rng(0).choice(np.flatnonzero(eligible), size=train_count, replace=False)
+        names, (home, _, others) = samples["group_names"][samples["group"]], train_group.partition("+")
+        at_home = (home == ALL) | (names == home)
+        training = np.random.default_rng(0).choice(np.flatnonzero(~samples["is_test"] & at_home), size=train_count, replace=False)
+        if others:
+            group, number = others.split(":")
+            joining = np.random.default_rng(1).permutation(np.flatnonzero(~samples["is_test"] & (names == group)))[:int(number)]
+            training = np.concatenate([training[:train_count - joining.size], joining])
         # Pages that are written to stay in this process: the file is never changed.
         codes = np.load(root / f"observed_{'measured' if measured else 'truth'}.npy", mmap_mode="c")
         if measurement == "without_svs":
             codes[variants["cls"] == 3] = 0
         elif measurement in HIDDEN_PART:
             codes[table["part"] == HIDDEN_PART[measurement]] = 0
+        elif measurement not in ("truth", "measured"):
+            altered.alter(codes, measurement, table["is_sv"], variants["pos"], samples["group"], at_home)
         age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
         return cls(
             root=root, measurement=measurement, codes=codes, table=table, variants=variants,
@@ -489,10 +498,8 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
         law = scoring.posterior_draws
         results.append({
             "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
-            "prior_variance": None if prior is None else prior_variance(law),
+            "prior_variance": None if prior is None else np.exp(law.log_scale) * (np.exp(law.log_density) @ np.exp(law.log_variance_grid))[law.class_index],
             "prior": None if prior is None else {
-                # With "component_prior", the scale and density hold several priors, one per component of weight "component_weights" each.
-                **({} if law.prior is None else {"component_prior": law.prior, "component_weights": law.weights}),
                 "class_index": law.class_index, "log_scale": law.log_scale, "log_density": law.log_density, "nodes": law.log_variance_grid,
                 "rows": np.asarray(scoring.store_rows), "deviation": np.abs(np.asarray(scoring.signed_scales)) / CODES_PER_DOSAGE, "noise": float(fitted.noise_variance[index]),
             },
@@ -516,13 +523,6 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
             },
         })
     return results
-
-
-def prior_variance(law) -> np.ndarray:
-    """Each record's prior variance under a draw law, averaged over its components' priors."""
-    nodes = np.exp(law.log_variance_grid)
-    parts = [law.prior_of(component) for component in range(len(law.weights))]
-    return sum(weight * np.exp(scales) * (np.exp(density) @ nodes)[law.class_index] for weight, (scales, density) in zip(law.weights, parts))
 
 
 def posterior_squares(mean: np.ndarray, draws: np.ndarray) -> np.ndarray:
@@ -726,7 +726,7 @@ def main() -> None:
     fit = commands.add_parser("fit")
     fit.add_argument("--cohort", type=Path, required=True)
     fit.add_argument("--arm", choices=ARMS, required=True)
-    fit.add_argument("--measurement", choices=("truth", "measured", "without_svs", *HIDDEN_PART), default="truth")
+    fit.add_argument("--measurement", default="truth", help=f"truth, measured, without_svs, {', '.join(HIDDEN_PART)}, or a change of altered such as misread_0.8")
     fit.add_argument("--train", type=int, required=True)
     fit.add_argument("--train-group", default=ALL, help="one ancestry group of the cohort (samples.npz, group_names) to train on")
     fit.add_argument("--scenarios", nargs="+", choices=(*traits.SCENARIOS, *genes.SCENARIOS), required=True)
