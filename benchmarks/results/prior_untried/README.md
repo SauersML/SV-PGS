@@ -1,8 +1,10 @@
 # Does a fit miss parts of its prior because it never tries them?
 
-*The fits of this comparison have not been started. Everything on this page was written before any of them.*
+*The third part, strong LD, is done. The first two are still being fitted; all of their text was written before any fit was read.*
 
-**Answer.** Not known yet.
+**Answer.** In strong LD, yes: once every weight is tried, r2 rises from .514 to .586 (+.071, 95% interval +.053 to +.090, 16 traits), because the fit then learns
+its curve over frequency, but only 3 of those 16 fits converge. A prior that begins with one variance per standardized genotype, which these traits have,
+gains as much without trying any weight, and all of its fits converge. For the contest's traits and for SVs it isn't known yet.
 
 ## The question
 
@@ -117,7 +119,47 @@ frequency can correct that: a linear slope of -1 is the truth. In all eight fits
 by more than 5 nats in as many. **Known before:** the r2 of `full` on the seven traits, and that an older version once found this curve in seed 13, with V 16.8
 nats higher and r2 .527 in place of .422. Nothing is known about seeds 32 to 47.
 
+### What was found
+
+On seeds 32 to 47 (`fits.tsv`; the seven known traits agree):
+
+| Fit | r2 | less `full` (95% interval) | better in | converged |
+|---|---|---|---|---|
+| `full` | .514 | | | 15 of 16 |
+| `full_all_tried` | .586 | +.071 (+.053 to +.090) | 15 | 3 |
+| `per_genotype` | .583 | +.069 (+.051 to +.086) | 16 | 16 |
+| `ridge` | .460 | -.055 (-.077 to -.032) | 0 | 16 |
+| `true_prior` | .630 | +.116 (+.094 to +.138) | 16 | |
+
+- **The assumed effect sizes are the cause of this much of the loss,** by the first rule: `per_genotype` gains well over .02.
+- **The change repairs it,** by the second rule: it closes all of that gain, and no trait loses.
+- **It costs the certificate.** In 12 of the 13 fits that didn't converge, the package put back an earlier state of the search, one with a higher bound
+  (`earlier_state`). Such a fit predicts better here, but nothing shows that no more was to be gained.
+- **The slope is learned:** between -1.4 and -0.6 in 15 of 16 traits. `full` learned it in one, seed 35, where both fits are the same.
+- **V agrees.** It is higher for `per_genotype` than for `full` in all 16 traits, by 2 to 28 nats and by more than 5 in 15. For `full_all_tried` it is known in only
+  3 of the 16, since a fit that returns an earlier state has no V for it: 23, 12 and 0 nats higher.
+- **.047 are left** between `per_genotype` and the true prior, and the size of the effects doesn't explain them.
+
+**Against what was expected:** both gains are larger than the .045 (.02 to .065) written down before. The slope came out as expected. That V rises by more than 5 nats
+in at least 13 traits can't be judged for `full_all_tried`; `per_genotype` does it in 15.
+
+`ridge` and `true_prior` were added after the first of these fits had been read, as something to compare with. `ridge` is one Gaussian for every standardized effect, with
+its variance and the noise at the maximum of the exact likelihood. `true_prior` is the posterior mean under the prior that drew the effects, with the noise known, by four
+Gibbs chains of 24,000 sweeps; no method can be expected to beat it.
+
+### Making it again
+
+From a clean checkout, on Linux:
+
+    git fetch origin tag experiment/prior_sweeps/930eabbb tag experiment/prior_untried/627546ed
+    uv run --with msprime python benchmarks/prior_study/strong_ld.py frequency OUT --seeds 32 33 34 35 --at-once 4
+
+The four traits take about ten minutes on 16 cores and less than 40 GB of memory. All 23 are seeds 8 to 11, 13 to 15 and 32 to 47.
+
+
 ## What this can't show
 
 - That these curves are learned as well as they could be. It only asks whether they are tried.
-- What a real trait would gain: the signal in this region is far above that of a real trait.
+- What a real trait would gain: the signal in this region is far above that of a real trait, and its effects may depend on frequency in another way. In the third part
+  the true slope is -1, far from the 0 where a fit begins; traits whose slope is nearer to 0 should gain less.
+- Whether strong LD is needed for the gain, or only a slope far from 0. All traits of the third part have both.
