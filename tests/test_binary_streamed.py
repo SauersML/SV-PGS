@@ -70,7 +70,7 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     assert point is not None
     assert oracle.noise[0] == 1.0 and oracle.reweights >= 1
     final = oracle.sites[0]
-    _updated, _correction, gain = final.updated(*oracle._predictor_moments(0)[:2])
+    _updated, _correction, gain = final.updated(*oracle._predictor_moments(0, oracle.mean[:, 0], oracle.variance[:, 0])[:2])
     # The certificate counts at least the next update's gain, and more where the objective bends less than its sites.
     assert gain - 1e-12 <= oracle.noise_gain[0] <= 0.5 / DRAWS
     rows = final.training
@@ -81,7 +81,7 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     effects = oracle.mean[:, 0]
     alpha = np.linalg.solve(gram, c.T @ (weights * (final.response[rows] - x @ effects)))
     oblique = x - c @ np.linalg.solve(gram, c.T @ (weights[:, None] * x))
-    mean, variance, _fitted = oracle._predictor_moments(0)
+    mean, variance, _fitted = oracle._predictor_moments(0, oracle.mean[:, 0], oracle.variance[:, 0])
     assert np.allclose(mean[rows], c @ alpha + x @ effects, atol=1e-8)
     expected = (oblique**2) @ oracle.variance[:, 0] + np.einsum("ij,jk,ik->i", c, np.linalg.inv(gram), c)
     assert np.allclose(variance[rows], expected, rtol=1e-8, atol=1e-12)
@@ -123,7 +123,7 @@ def test_new_sites_give_the_residual_of_the_means_without_a_read(tmp_path: Path,
     far = BernoulliSites.at(sites.labels, rows, generator.normal(scale=size, size=SAMPLES), generator.random(SAMPLES))
     oracle._move_sites(0, far)
     oracle.residual[0] = oracle._sample_residuals([0])[0]
-    mean, _variance, fitted = oracle._predictor_moments(0)
+    mean, _variance, fitted = oracle._predictor_moments(0, oracle.mean[:, 0], oracle.variance[:, 0])
     plain, own = standardized[rows] @ oracle.mean[:, 0], covariates[rows]
     alpha = np.linalg.solve(own.T @ (far.weights[rows, None] * own), own.T @ (far.pull[rows] - far.weights[rows] * plain))
     np.testing.assert_allclose(mean[rows], plain + own @ alpha, rtol=0.0, atol=1e-9 * np.max(np.abs(mean)))
@@ -154,7 +154,7 @@ def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly
     variances = np.random.default_rng(6).exponential(0.01, x.shape[1])
     variances[np.argmin(remaining)] = 1.0
     oracle.variance[:, 0] = variances
-    error, leverage = oracle._predictor_moments(0)[1][rows], np.sum(np.square(basis), axis=1) / weights
+    error, leverage = oracle._predictor_moments(0, oracle.mean[:, 0], oracle.variance[:, 0])[1][rows], np.sum(np.square(basis), axis=1) / weights
     error = np.abs(error - np.square(left / root) @ variances - leverage)
     size = np.square(x) @ variances + leverage * (1.0 + variances @ lengths)
     assert np.all(error <= sum(x.shape) * np.finfo(np.float64).eps * size)
@@ -287,9 +287,9 @@ def test_a_binary_trait_s_orders_beside_each_other_give_the_mixture_they_give_on
     assert_the_same_mixture(beside, apart)
 
 
-def test_a_draw_s_covariates_are_those_of_its_own_component_s_sites(tmp_path: Path) -> None:
-    """Given effects b, the covariates' coefficients are (C'WC)^-1 C'W (z - X b) at the sites a component ended at: for each draw of the
-    effects at its own component's, and for a component at its own means."""
+def test_a_draw_s_covariates_are_those_of_the_fit_s_sites(tmp_path: Path) -> None:
+    """Given effects b, the covariates' coefficients are (C'WC)^-1 C'W (z - X b) at the sites of the main fixed point: for each draw
+    of the effects, and for the whole average at its means."""
     from sv_pgs.full_data_fit import fit_empirical_bayes, scoring_models
 
     *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
@@ -301,13 +301,13 @@ def test_a_draw_s_covariates_are_those_of_its_own_component_s_sites(tmp_path: Pa
 
     fit = fit_empirical_bayes(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=[sites]).search([0])
     scoring, = scoring_models(fit, prior, statistics, [TraitType.BINARY], DRAWS, seed=12)
-    law, components = scoring.posterior_draws, [component[0] for component in fit.binary_components]
-    draws = law.tile(0, standardized.shape[1])
-    for draw, component in enumerate(law.components_of_draws()):
-        np.testing.assert_allclose(scoring.covariate_draws[:, draw], coefficients(components[component], draws[:, draw]), rtol=1e-8, atol=1e-10)
+    average, draws = fit.binary_components[0], scoring.posterior_draws.tile(0, standardized.shape[1])
+    for draw in range(DRAWS):
+        np.testing.assert_allclose(scoring.covariate_draws[:, draw], coefficients(average, draws[:, draw]), rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(average.alpha, coefficients(average, fit.member_mean[:, 0]), rtol=1e-8, atol=1e-10)
     main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
     assert main([initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)])[0] is not None
-    component, final = main.binary_component(0), main.sites[0]
+    component, final = main.binary_component(0, main.mean[:, 0], main.variance[:, 0], np.zeros(rows.shape[0])), main.sites[0]
     weighted = final.weights[rows, None] * covariates[rows]
     np.testing.assert_allclose(component.anchor, np.linalg.solve(weighted.T @ covariates[rows], weighted.T @ final.response[rows]), rtol=1e-8, atol=1e-10)
     np.testing.assert_allclose(component.alpha, coefficients(component, main.mean[:, 0]), rtol=1e-8, atol=1e-10)
