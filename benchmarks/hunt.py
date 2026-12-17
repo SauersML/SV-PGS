@@ -1,12 +1,14 @@
-"""The hunt: on which traits does SV-PGS lose most to ridge regression or LDpred2?
+"""The hunt: on which traits does another method beat SV-PGS?
 
     uv run --with msprime python -m benchmarks.hunt search FOLDER --for loss --number 0 --minutes 110 --workers 7
     uv run --with msprime python -m benchmarks.hunt confirm FOLDER --settings bets --seeds 0 12 --workers 7
     uv run python -m benchmarks.hunt fits benchmarks/results/hunt FOLDER/confirm.*.jsonl
 
 A study is one of ``benchmarks/drivers.py`` with more ways to go wrong (``MORE``). Every trait gets the scores of the package, of ridge
-regression with one variance per allele and with one per standard deviation, and of LDpred2-auto (``benchmarks/methods.py``, whose R
-must be on the PATH).
+regression with one variance per allele and with one per standard deviation, of LDpred2-auto (``benchmarks/methods.py``) and of the elastic
+net (``benchmarks/rivals.py``). Their R and LDAK must be on the PATH.
+
+A fit that reaches ``--limit`` or crashes has no score. It says nothing about accuracy, so it is counted by itself and never as a loss.
 
 ``search`` looks for the settings where the package does worst in one of ``AIMS``: it draws settings at random, then lets a Gaussian
 process over all rows in FOLDER say where to look next, and one in four stays random. Several can run at once on one FOLDER, each with a
@@ -93,12 +95,13 @@ SETTINGS: dict[str, dict[str, float]] = {
 STEP_AT, COPY_ERROR, COPIED_FROM = 0.02, 0.03, 0.02
 SEARCH_SEEDS, CONFIRM_SEEDS = 10_000_000, 1_000_000
 """The first seeds of the two. No study is in both."""
-RIVALS = ("ridge", "ridge_per_sd", "ldpred2")
+OUTSIDE = ("ldpred2", "elastic")
+RIVALS = ("ridge", "ridge_per_sd", *OUTSIDE)
 SWEEPS = 1_000
 SILENT, FOUND = 0.01, 0.01
 """A score is silent if it varies less than this share of the true genetic value; a rival has found something from this r2 on."""
-LIMIT, MOST = 2_400, int(drivers.KNOBS["people"][1]) + drivers.TEST
-RANDOM_FIRST, RANDOM_SHARE, TRIED = 400, 0.25, 4_000
+LIMIT, MOST = 1_200, int(drivers.KNOBS["people"][1]) + drivers.TEST
+RANDOM_FIRST, RANDOM_SHARE, TRIED = 200, 0.25, 4_000
 
 Knobs = Mapping[str, float | None]
 
@@ -167,12 +170,11 @@ def rivals(study: drivers.Study, threads: int) -> dict[str, list[dict[str, objec
         fit = drivers.fit_exact_gaussian(scaled[:, :training], covariates, study.traits[:training], drivers.RIDGE_DRAWS, drivers.SEED)
         found[name] = [drivers.judged(study, trait, fit.effects[:, trait, 0] @ scaled[:, -drivers.TEST :]) for trait in traits]
         found[name][0]["seconds"] = time.perf_counter() - started
-    found["ldpred2"] = [ldpred2(study, trait, threads) for trait in traits]
-    return found
+    return found | {method: [outside(method, study, trait, threads) for trait in traits] for method in OUTSIDE}
 
 
-def ldpred2(study: drivers.Study, trait: int, threads: int) -> dict[str, object]:
-    """LDpred2-auto's score of one trait. Where it gives none, everybody has the same score, and ``why`` says so."""
+def outside(method: str, study: drivers.Study, trait: int, threads: int) -> dict[str, object]:
+    """Another program's score of one trait. Where it gives none, everybody has the same score, and ``why`` says so."""
     from benchmarks.methods import fit_and_score
 
     started = time.perf_counter()
@@ -183,7 +185,7 @@ def ldpred2(study: drivers.Study, trait: int, threads: int) -> dict[str, object]
         np.savez(cohort / "people.npz", covariates=study.covariates, training=np.arange(study.traits.shape[0]) < study.training)
         np.savez(cohort / "traits.npz", trait=study.traits[:, trait])
         try:
-            score = fit_and_score("ldpred2", "trait", cohort, threads)["genetic_mean"]
+            score = fit_and_score(method, "trait", cohort, threads)["genetic_mean"]
         except (subprocess.CalledProcessError, ValueError) as error:
             return {"r2": 0.0, "slope": math.nan, "why": str(error)[:200], "seconds": time.perf_counter() - started}
     return drivers.judged(study, trait, score) | {"seconds": time.perf_counter() - started}
@@ -228,7 +230,7 @@ def engine(path: Path, limit: int, ladder: bool) -> None:
     print(json.dumps(found))
 
 
-def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, ladder: bool) -> dict[str, object]:
+def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit: int, ladder: bool) -> dict[str, object]:
     """One study's line: its setting, every method's scores and every engine's fits."""
     study = simulate(knobs, seed)
     row: dict[str, object] = {"knobs": dict(knobs), "seed": seed, "genetic_variance": study.genetic.var(axis=0).tolist(), "cases": study.traits[: study.training].sum(axis=0).tolist() if knobs["cases"] else None,
@@ -239,7 +241,7 @@ def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, ladde
             pickle.dump(study, handle)
         del study
         for name, checkout in engines.items():
-            ended = subprocess.run([sys.executable, "-m", "benchmarks.hunt", "engine", str(path), "--limit", str(LIMIT), *(["--ladder"] if ladder else [])], cwd=checkout, capture_output=True, text=True)
+            ended = subprocess.run([sys.executable, "-m", "benchmarks.hunt", "engine", str(path), "--limit", str(limit), *(["--ladder"] if ladder else [])], cwd=checkout, capture_output=True, text=True)
             lines = ended.stdout.splitlines()
             row["engines"][name] = json.loads(lines[-1]) if ended.returncode == 0 and lines else [{"r2": 0.0, "slope": math.nan, "why": " ".join(ended.stderr.splitlines()[-1:])[:300] or f"status {ended.returncode}"}] * int(knobs["traits"])
     return row
@@ -260,7 +262,12 @@ def off_scale(score: Mapping[str, float]) -> float:
 
 
 def rival(row: Mapping, trait: int) -> dict[str, float]:
-    return max((row[name][trait] for name in RIVALS), key=lambda score: score["r2"])
+    return max((row[name][trait] for name in RIVALS if name in row), key=lambda score: score["r2"])
+
+
+def ended(fit: Mapping) -> bool:
+    """Whether the package gave a score before its limit."""
+    return "why" not in fit
 
 
 AIMS = {
@@ -272,15 +279,16 @@ AIMS = {
     "seconds": lambda fit, other: math.log(fit.get("seconds", LIMIT)),
 }
 """What is large where the package does badly, from its score of a trait and the best other one."""
-CHANGE = "change"
+CHANGE, ENDLESS = "change", ("open", "seconds")
 
 
 def aim(row: Mapping, name: str) -> float:
-    """The aim's mean over a study's traits: the first engine against the best rival, or for ``CHANGE`` what r2 the last engine loses against the first."""
+    """The aim's mean over a study's traits: the first engine against the best rival, or for ``CHANGE`` what r2 the last engine loses against
+    the first. A fit without an end counts for ``ENDLESS`` only, and as 0 for the others."""
     first, *_, last = [*row["engines"].values()] * 2
     if name == CHANGE:
-        return fmean(before["r2"] - after["r2"] for before, after in zip(first, last))
-    return fmean(AIMS[name](fit, rival(row, trait)) for trait, fit in enumerate(first))
+        return fmean(before["r2"] - after["r2"] if ended(before) and ended(after) else 0.0 for before, after in zip(first, last))
+    return fmean(AIMS[name](fit, rival(row, trait)) if ended(fit) or name in ENDLESS else 0.0 for trait, fit in enumerate(first))
 
 
 # Where to look next.
@@ -373,8 +381,8 @@ def read(path: Path) -> list[dict]:
 class Runner:
     """Studies side by side, each in a process and on processors of its own, their lines added to one file."""
 
-    def __init__(self, out: Path, engines: Mapping[str, str], workers: int, threads: int, ladder: bool = False) -> None:
-        self.out, self.engines, self.workers, self.threads, self.ladder = out, engines, workers, threads, ladder
+    def __init__(self, out: Path, engines: Mapping[str, str], workers: int, threads: int, limit: int, ladder: bool = False) -> None:
+        self.out, self.engines, self.workers, self.threads, self.limit, self.ladder = out, engines, workers, threads, limit, ladder
         processors, self.free = sorted(os.sched_getaffinity(0)), Queue()
         for worker in range(workers):
             self.free.put(processors[worker * threads : (worker + 1) * threads])
@@ -384,7 +392,7 @@ class Runner:
     def __call__(self, knobs: Knobs, seed: int, more: Mapping[str, object], keep: bool = True) -> None:
         mine = self.free.get()
         try:
-            task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads, "ladder": self.ladder})
+            task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads, "limit": self.limit, "ladder": self.ladder})
             command = [sys.executable, "-m", "benchmarks.hunt", "one", task]
             ended = subprocess.run(command, capture_output=True, text=True, env=self.environment, preexec_fn=lambda: os.sched_setaffinity(0, mine))
         finally:
@@ -397,8 +405,8 @@ class Runner:
         if keep:
             with self.lock, self.out.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(dict(more) | row | self.about) + "\n")
-        told = {name: [round(fit["r2"], 3) for fit in row[name]] for name in RIVALS} | {name: [round(fit["r2"], 3) for fit in fits] for name, fits in row["engines"].items()}
-        print(*[f"{name} {value}" for name, value in more.items() if name != "point"], seed, told, f"{sum(fits[0].get('seconds', LIMIT) for fits in row['engines'].values()):.0f} s", flush=True)
+        told = {name: [round(fit["r2"], 3) for fit in row[name]] for name in RIVALS} | {name: [round(fit["r2"], 3) if ended(fit) else "no end" for fit in fits] for name, fits in row["engines"].items()}
+        print(*[f"{name} {value}" for name, value in more.items() if name != "point"], seed, told, f"{sum(fits[0].get('seconds', self.limit) for fits in row['engines'].values()):.0f} s", flush=True)
 
     def warm(self) -> None:
         """Every engine compiles its loops once, so that no fit's time holds that."""
@@ -456,7 +464,7 @@ def strength(knobs: Knobs) -> float:
 
 
 FITS = ("setting", "engine", "seed", "trait", *KNOBS, *MORE, "strength", *RIVALS, *(f"{name}_slope" for name in RIVALS), "best_possible", "exact_under_learned", "r2", "slope", "silent", "converged", "open_gain", "best_other", "seconds", *LOG, "peak_gb", "cores", "python", "processor", "note")
-SUMMARY = ("setting", "engine", "studies", "strength", *RIVALS, "best_possible", "exact_under_learned", "svpgs", "rival", "loss", "se", "lost", "slope", "silent", "converged", "median_seconds")
+SUMMARY = ("setting", "engine", "studies", "no_end", "strength", *RIVALS, "best_possible", "exact_under_learned", "svpgs", "rival", "loss", "se", "lost", "change", "change_se", "slope", "silent", "failed", "converged", "median_seconds")
 
 
 def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
@@ -464,33 +472,47 @@ def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
     shared = study["knobs"] | {name: study[name] for name in ("setting", "seed", "cores", "python", "processor")} | {"strength": strength(study["knobs"])}
     for name, fits in study["engines"].items():
         for trait, fit in enumerate(fits):
-            others = {other: study[other][trait] for other in RIVALS}
+            others = {other: study[other][trait] for other in RIVALS if other in study}
             yield shared | {other: score["r2"] for other, score in others.items()} | {f"{other}_slope": score["slope"] for other, score in others.items()} | {
                 "engine": name, "trait": trait, "best_possible": study["best"] and study["best"][trait]["r2"], "exact_under_learned": fit.get("exact_under_learned", {}).get("r2"), **{column: fit.get(column) for column in ("r2", "slope", "converged", "open_gain", "best_other", "seconds", "peak_gb")}, **fit.get("log", {}), "silent": "yes" if silent(fit) else "no",
-                "note": "; ".join(filter(None, [fit.get("why"), others["ldpred2"].get("why") and "LDpred2 gives no score"])),
-            }
+                "note": "; ".join(filter(None, [fit.get("why"), *(f"{other} gives no score" for other in others if "why" in others[other])])),
+            } | ({} if ended(fit) else {"r2": None, "slope": None, "silent": None})
 
 
 def tables(folder: Path) -> dict[str, str]:
-    """``summary.tsv``: the package's loss of r2 against the rival with the highest mean in each setting. A study's traits are averaged
-    first, and the standard error is over studies."""
-    groups: dict[tuple[str, str], dict[str, list[Mapping[str, str]]]] = defaultdict(lambda: defaultdict(list))
+    """``summary.tsv``: the package's loss of r2 against the rival with the highest mean in each setting, and its ``change`` against the first
+    engine. A study's traits are averaged first, and the standard errors are over studies. A study in which the engine reached no end
+    counts in ``no_end`` and nowhere else."""
+    groups: dict[str, dict[str, dict[str, list[Mapping[str, str]]]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     for row in read_table(folder / "fits.tsv", FITS):
-        groups[row["setting"], row["engine"]][row["seed"]].append(row)
+        groups[row["setting"]][row["engine"]][row["seed"]].append(row)
     table = []
-    for (name, engine_name), studies in groups.items():
-        rows = [row for study in studies.values() for row in study]
-        means = {method: [fmean(float(row[method]) for row in study) for study in studies.values()] for method in (*RIVALS, "r2")}
-        rival_name = max(RIVALS, key=lambda method: fmean(means[method]))
-        lost = [other - own for other, own in zip(means[rival_name], means["r2"])]
-        ladder = {column: fmean(map(float, known)) for column in ("best_possible", "exact_under_learned") if len(known := [row[column] for row in rows if row[column]]) == len(rows)}
-        slopes, seconds = ([float(row[column]) for row in rows if row[column]] for column in ("slope", "seconds"))
-        table.append({
-            "setting": name, "engine": engine_name, "studies": len(studies), "strength": float(rows[0]["strength"]), **{method: fmean(means[method]) for method in RIVALS}, **ladder, "rival": rival_name, "svpgs": fmean(means["r2"]),
-            "loss": fmean(lost), "se": stdev(lost) / math.sqrt(len(lost)) if len(lost) > 1 else None, "lost": sum(value > 0 for value in lost), "slope": median(slopes) if slopes else None,
-            "silent": fmean(row["silent"] == "yes" for row in rows), "converged": fmean(row["converged"] == "yes" for row in rows), "median_seconds": median(seconds) if seconds else None,
-        })
+    for name, engines in groups.items():
+        scores = {of: {seed: fmean(float(row["r2"]) for row in study) for seed, study in studies.items() if all(row["r2"] for row in study)} for of, studies in engines.items()}
+        first = next(iter(scores.values()))
+        for of, studies in engines.items():
+            own, some = scores[of], next(iter(studies.values()))[0]
+            line = {"setting": name, "engine": of, "studies": len(studies), "no_end": len(studies) - len(own), "strength": float(some["strength"])}
+            table.append(line)
+            if not own:
+                continue
+            rows = [row for seed in own for row in studies[seed]]
+            means = {method: [fmean(float(row[method]) for row in studies[seed]) for seed in own] for method in RIVALS if all(row[method] for row in rows)}
+            rival_name = max(means, key=lambda method: fmean(means[method]))
+            lost = [other - score for other, score in zip(means[rival_name], own.values())]
+            change = [own[seed] - first[seed] for seed in own if seed in first] if own is not first else []
+            slopes = [float(row["slope"]) for row in rows if row["slope"]]
+            line |= {method: fmean(values) for method, values in means.items()} | {column: fmean(float(row[column]) for row in rows) for column in ("best_possible", "exact_under_learned") if all(row[column] for row in rows)} | {
+                "svpgs": fmean(own.values()), "rival": rival_name, "loss": fmean(lost), "se": error_of(lost), "lost": sum(value > 0 for value in lost), "change": fmean(change) if change else None, "change_se": error_of(change),
+                "slope": median(slopes) if slopes else None, "silent": fmean(row["silent"] == "yes" for row in rows), "failed": fmean(row["converged"] == "failed" for row in rows),
+                "converged": fmean(row["converged"] == "yes" for row in rows), "median_seconds": median(float(row["seconds"]) for row in rows),
+            }
     return {"summary.tsv": table_text(SUMMARY, table)} if table else {}
+
+
+def error_of(values: Sequence[float]) -> float | None:
+    """The standard error of the mean."""
+    return stdev(values) / math.sqrt(len(values)) if len(values) > 1 else None
 
 
 def main() -> None:
@@ -504,6 +526,7 @@ def main() -> None:
         command.add_argument("--minutes", type=float, default=110, help="after which no study is begun")
         command.add_argument("--workers", type=int, default=1)
         command.add_argument("--threads", type=int, default=2, help="processors for each study")
+        command.add_argument("--limit", type=int, default=LIMIT, help="seconds for each fit")
     commands.choices["search"].add_argument("--for", dest="goal", choices=[*AIMS, CHANGE], default="loss", help=f"{CHANGE}: where the last of two engines loses against the first")
     commands.choices["confirm"].add_argument("--settings", nargs="+", default=list(SETTINGS), choices=SETTINGS)
     commands.choices["confirm"].add_argument("--seeds", type=int, nargs=2, default=(0, 8), metavar=("FIRST", "END"))
@@ -525,7 +548,7 @@ def main() -> None:
         studies = sorted((study for path in arguments.lines for study in read(path)), key=lambda study: (study["setting"], study["seed"]))
         (arguments.folder / "fits.tsv").write_text(table_text(FITS, (row for study in studies for row in rows_of(study))), encoding="utf-8")
     else:
-        runner = Runner(arguments.folder / f"{arguments.command}.{arguments.number}.jsonl", dict(pair.split("=", 1) for pair in arguments.engines), arguments.workers, arguments.threads, getattr(arguments, "ladder", False))
+        runner = Runner(arguments.folder / f"{arguments.command}.{arguments.number}.jsonl", dict(pair.split("=", 1) for pair in arguments.engines), arguments.workers, arguments.threads, arguments.limit, getattr(arguments, "ladder", False))
         if arguments.command == "search":
             search(arguments.folder, arguments.goal, arguments.number, arguments.minutes, runner)
         else:

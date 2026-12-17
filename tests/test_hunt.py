@@ -96,8 +96,12 @@ def test_the_aims_and_the_table(tmp_path):
     assert hunt.aim(studies[0], "slope") == pytest.approx((math.log(2) + math.log(10)) / 2)
     assert hunt.aim(studies[0], "change") == 0
     assert hunt.aim(studies[0] | {"engines": {"before": [score(0.3)], "after": [score(0.1)]}}, "change") == pytest.approx(0.2)
+    stopped = studies[0] | {"seed": 7, "engines": {"main": [score(0.0, math.nan, why="Stopped")] * 2}}
+    assert hunt.aim(stopped, "loss") == hunt.aim(stopped, "silent") == hunt.aim(stopped, "change") == 0 and hunt.aim(stopped, "open") == 1
+    studies.append(stopped)
     lines = tmp_path / "confirm.0.jsonl"
     lines.write_text("".join(json.dumps(study) + "\n" for study in studies) + '{"half')
     (tmp_path / "fits.tsv").write_text(table_text(hunt.FITS, [row for study in hunt.read(lines) for row in hunt.rows_of(study)]))
     row = dict(zip(hunt.SUMMARY, hunt.tables(tmp_path)["summary.tsv"].splitlines()[1].split("\t")))
     assert row["rival"] == "ridge_per_sd" and float(row["loss"]) == pytest.approx(0.175) and float(row["se"]) == pytest.approx(0.025) and row["silent"] == row["converged"] == "0.5"
+    assert (row["studies"], row["no_end"], row["elastic"], row["change"]) == ("3", "1", "", "")

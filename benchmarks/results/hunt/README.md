@@ -1,4 +1,4 @@
-# On which traits does SV-PGS lose to ridge regression or LDpred2?
+# On which traits does another method beat SV-PGS?
 
 *Written before the first fit. Not known yet.*
 
@@ -12,9 +12,9 @@ repair and then a test.
   effect, a jump in the size of effects at a frequency of 2%, SVs that are near copies of a neighbour, effects that differ between
   populations, and up to 20 annotations that say nothing.
 - **The rivals** see the same people and records: ridge regression with one variance per allele, ridge regression with one per standard
-  deviation, both by restricted maximum likelihood, and LDpred2-auto as its authors run it.
+  deviation, both by restricted maximum likelihood, LDpred2-auto as its authors run it, and LDAK's elastic net.
 - **The bets** are 14 settings where I expect trouble. Each changes a few knobs of one middle setting.
-- **The search** then goes through all knobs at once. It draws 400 settings at random, and after that a Gaussian process over all results
+- **The search** then goes through all knobs at once. It draws 200 settings at random, and after that a Gaussian process over all results
   so far says where the loss could be largest. It has other aims too: the worst slope, scores that say nothing where a rival finds
   something, fits that aren't certified, and the longest seconds.
 
@@ -25,6 +25,9 @@ eight studies whose seeds no search uses. The rival is the one with the highest 
 mean r2 is lower than that rival's by more than two standard errors, over studies. The bets and the search's finds are corrected for nothing beyond that,
 so of 40 settings without any loss about one would look like a find; a loss below three standard errors is therefore repeated once more on new
 seeds before anything is repaired for it.
+
+A fit that hasn't ended after 20 minutes on two processors has no score. It is counted in `no_end` and never as a loss: in the first 60 studies such
+fits, then with an r2 of 0, stood at the top of the search.
 
 **How realistic a setting is** stands beside it as `strength`: people x heritability / records, for a yes/no trait on the scale of zeros and ones. A study
 of 100,000 people, a million records and heritability .2 has .02, and the largest today, of height, about .5. What only happens far above that
@@ -60,7 +63,7 @@ with a minor allele frequency below 1%, as its authors advise.
 
 ## Run it again
 
-    benchmarks/r_environment.sh R && export PATH=$PATH:$PWD/R/bin
+    benchmarks/r_environment.sh R && benchmarks/rivals_environment.sh RIVALS && export PATH=$PATH:$PWD/R/bin:$PWD/RIVALS/bin
     uv run --with msprime python -m benchmarks.hunt confirm FOLDER --seeds 0 12 --workers 7
     uv run python -m benchmarks.hunt fits benchmarks/results/hunt FOLDER/confirm.*.jsonl
     uv run python -m benchmarks.summarize hunt
