@@ -1792,8 +1792,9 @@ def test_a_search_started_at_its_certified_optimum_certifies_again():
     (again,) = fit_hyperparameters(prior, [fit.hyperparameters], fixed_points, 1 << 26, _EVIDENCE_TOLERANCE)
     assert again.certified and again.remaining_gain <= _EVIDENCE_TOLERANCE
     assert abs(again.step.evidence - fit.step.evidence) <= 2.0 * _EVIDENCE_TOLERANCE
-    # Its first plan certifies: no joint trial had to measure the zero step's remainder (and be refused for its zero gain).
-    assert again.halvings == 0 and len(again.history) == 1, (again.halvings, again.history)
+    # Its first plan has nothing to move and its second tries the weight at infinity: no joint trial had to measure the zero step's
+    # remainder (and be refused for its zero gain).
+    assert np.any(fit.hyperparameters.log_smoothing == np.inf) and again.halvings == 0 and len(again.history) == 2, (again.halvings, again.history)
 
 
 def test_a_joint_trial_rises_on_vs_lower_bound_with_only_its_end_decrement_credited():
@@ -3347,7 +3348,8 @@ def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
     """An inner step is judged on the gradient along it, so the evidence can stand lower after it: here 3 nats lower, each
     value certified to 0.001. The fit certifies there, and says that it ended 2.998 below a place it had."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
-    start = initial_hyperparameters(prior)
+    # No weight stands at infinity, so none is left to try and the first plan with nothing to gain certifies.
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
     size, values = start.coefficients.size, {True: 5.0, False: 2.0}
 
     def value(hyperparameters):
@@ -3372,26 +3374,22 @@ def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
     assert fit.certified and fit.iterations == 1 and fit.fell == pytest.approx(2.998, abs=1e-12)
 
 
-def test_a_fit_can_certify_with_every_annotation_never_tried():
+def test_a_certified_fit_has_tried_every_weight():
     """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its
-    maximum, and here the fit certifies before that: its certificate is right about the place it reached and says nothing
-    about the annotations, which ``Course.tried`` tells apart from annotations that were tried and stayed out.
-    Rounding decides which of these eight problems end so, so the first that does is enough."""
+    maximum, and on some of these eight problems nothing is left to gain before that. The fit then goes on until a plan
+    was free to release the weights, so a weight that ends at infinity was tried and stayed out."""
 
     def fixed_points(prior, cavity, hyperparameters):
         return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
 
-    def ended_so(seed):
+    for seed in range(19, 27):
         prior, cavity = _problem(variant_count=150, seed=seed)
         course = engine.Course()
         (fit,) = fit_hyperparameters(
             prior, [initial_hyperparameters(prior)], partial(fixed_points, prior, cavity), _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course],
         )
-        infinite = {block.name for block, weight in zip(prior.smoothing_blocks, fit.hyperparameters.log_smoothing) if weight == np.inf}
-        annotations = {block.name for block in prior.smoothing_blocks if block.name.startswith("annotation")}
-        return fit.certified and annotations and annotations <= infinite - course.tried
-
-    assert any(ended_so(seed) for seed in range(19, 27))
+        untried = {block.name for block in prior.smoothing_blocks} - course.tried
+        assert not (fit.certified and untried), (seed, sorted(untried))
 
 
 def _line_problem(annotated):
