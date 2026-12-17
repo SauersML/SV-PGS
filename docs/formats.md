@@ -115,8 +115,7 @@ variants and alleles in the same order and dosage units. Anything else is refuse
 of the steps it is made of. Where it is false, the scores are the best state the fit reached, not its solution, and both
 variances are NaN. Where it is true, it speaks for the place the fit reached, which need not be the best one. `never_tried`
 counts those of a model's `penalty_weights` that the fit never tried to release; each can switch on a part of the prior, such
-as an annotation. `fit` and `score` print a warning with the reasons and with what is left open, these
-weights by name.
+as an annotation. `fit` and `score` print a warning with the reasons and with what is left open.
 
 A converged fit can also find no genetic variance it can measure: all effects together are then worth less than the tolerance
 the fit is solved to. Its scores stay, near 0, but `genetic_variance` is NaN, because a value near 0 would claim that they are

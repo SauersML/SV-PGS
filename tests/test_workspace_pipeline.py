@@ -461,7 +461,7 @@ class _Recorder:
             models.append(ScoringModel(active.astype(np.int64), means[active], scales[active], effects, draws, alpha, trait_type, 0.0,
                                       np.repeat(alpha[:, None], draws.shape[1], axis=1), np.zeros((alpha.size, alpha.size))))
         certificate = {name: np.zeros(len(models)) for name in ("unresolved", "budget_unresolved", "restored_best", *FINITE_TERMS)}
-        certificate |= {name: np.zeros(len(models), dtype=np.int64) for name in ENDING_TERMS} | {"outer_criterion_met": np.ones(len(models), dtype=bool), "untried_weights": np.full(len(models), "")}
+        certificate |= {name: np.zeros(len(models), dtype=np.int64) for name in ENDING_TERMS} | {"outer_criterion_met": np.ones(len(models), dtype=bool)}
         return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), certificate, covariate_columns=np.asarray(request.covariate_columns), provenance=artifact.Provenance(
             code_digest="synthetic fitter", store_digest=artifact.store_digest(store.root), sites_digest=artifact.sites_digest(store.root),
             cohort_digest=artifact.cohort_digest(request.research_ids), offset_digest=artifact.offset_digest(offset),

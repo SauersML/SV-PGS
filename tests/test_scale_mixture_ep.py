@@ -2867,6 +2867,68 @@ def test_a_nan_trust_radius_ends_the_local_ascent(monkeypatch, search):
         assert returned is evidence
 
 
+@pytest.mark.parametrize("certified", [True, False])
+def test_a_climb_crosses_a_flat_stretch_and_ends_where_its_trials_fail(monkeypatch, certified):
+    """V = .2 w - .001 w^2 / 2 has 20 nats to gain, and the first step .02: the climb goes on to the top. Where no trial is certified, it
+    ends once no step inside the radius promises the tolerance: radius .2, then .05, and at .0125 at most .0025 nats."""
+    from types import SimpleNamespace
+
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    trials = []
+
+    def at(weights):
+        w = float(weights[0])
+        return SimpleNamespace(
+            value=0.2 * w - 0.0005 * w * w, gradient=np.array([0.2 - 0.001 * w]), magnitude=0.0, coefficients=np.zeros(1), responses=np.zeros((1, 1)),
+        )
+
+    def trial(view, weights, *arguments):
+        trials.append(float(weights[0]))
+        return at(weights) if certified else None
+
+    monkeypatch.setattr(engine, "_certified_evidence", trial)
+    weights, evidence = engine._ascend_evidence(
+        prior, np.zeros(1), at(np.zeros(1)), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, np.full(1, -1000.0), np.full(1, 1000.0), _EVIDENCE_TOLERANCE,
+        np.zeros(1),
+    )
+    if certified:
+        assert evidence.value > 20.0 - _EVIDENCE_TOLERANCE
+    else:
+        np.testing.assert_allclose(trials, [0.2, 0.05])
+        assert weights[0] == 0.0
+
+
+@pytest.mark.parametrize("first_release", [True, False])
+def test_the_fits_plan_opens_one_weight_at_a_time(monkeypatch, first_release):
+    """Every weight starts at infinity and V rises by a nat with each that is opened. The fit's plan returns with the first one open, which
+    alone may move; a search of its own opens all."""
+    from types import SimpleNamespace
+
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    count, moved = len(prior.smoothing_blocks), []
+    assert count > 1
+
+    def edge(view, weights, infinite, *arguments, **keywords):
+        allowed = engine._restricted_prior(prior, frozenset(infinite))[1]
+        return allowed, SimpleNamespace(value=-float(len(infinite)), coefficients=np.zeros(allowed.shape[1]))
+
+    def climb(view, weights, evidence, cavity, correction, working_bytes, lower, upper, *arguments):
+        moved.append(int(np.count_nonzero(lower < upper)))
+        return weights, evidence
+
+    monkeypatch.setattr(engine, "_edge_evidence", edge)
+    monkeypatch.setattr(engine, "_ascend_evidence", climb)
+    monkeypatch.setattr(engine, "_best_certified", lambda *arguments, **keywords: None)
+    weights, _, evidence = engine._maximize_evidence(
+        prior, np.full(count, np.inf), start.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, [(-2.0, 2.0)] * count, _EVIDENCE_TOLERANCE,
+        first_release=first_release,
+    )
+    opened = 1 if first_release else count
+    assert np.count_nonzero(np.isfinite(weights)) == opened and evidence.value == opened - count
+    assert not first_release or max(moved) <= 1
+
+
 @pytest.mark.parametrize("ending", ["unmoved", "quadratic", "budget"])
 def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypatch, ending):
     """A polish may leave a basin where its decrement is a sliver of the error, but a walk that ends uncertified out
