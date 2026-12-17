@@ -4,8 +4,8 @@
 curvature, and the outer steps) from the mean-field fixed points of ``_FullDataMeanField``: the product
 q = prod_j q_j of ``mean_field`` by coordinate ascent on the ELBO, one pass over the genotypes per sweep, with the
 noise variance at its stationary value. ``_GramMeanField`` reaches the same fixed points with its sweeps on Stage 0's
-banded Gram. The priors are nested: one variance for every effect first (``fit_place``), then the class densities from there,
-then the annotation groups. The first starts from each trait's residual variance split into a genetic and a noise part by
+banded Gram. The priors are nested: one variance for every effect first (``fit_place``; not for yes/no traits), then the class
+densities from there, then the annotation groups. The first starts from each trait's residual variance split into a genetic and a noise part by
 Haseman-Elston moments (``moment_starts``), so the genetic variance never starts above the phenotypic. A stage that ends with
 less evidence than a start without penalty is taken back to that start (``keep_start``): between no effect and a weak signal the evidence has
 a valley, which a richer prior's steps can cross downwards but not back. Its ``search`` then averages over the fixed points that coordinate
@@ -39,7 +39,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.band_solve import BandFactor, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices, native_blocks
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
+from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, certified_block_cg, column_squares, mean_right_hand_side
 from sv_pgs.fast_scoring import ScoringModel
@@ -70,6 +70,7 @@ from sv_pgs.scale_mixture_ep import (
     derived_lattice,
     fit_hyperparameters,
     fit_place,
+    initial_hyperparameters,
     embed_hyperparameters,
     without_annotations,
     log_scale,
@@ -81,20 +82,23 @@ _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 EB_PASSES = 3_000
 """The most sweeps one model's empirical Bayes may use over a fit's stages. The outer loop's own stopping rule bounds no
-work; past this the model is refused every new trial and returns its best state, uncertified."""
+work; past this the model is refused every new trial and returns its best state, uncertified. A solve gets what is left of them."""
+
+SOLVE_PASSES = EB_PASSES
+"""The most sweeps of a solve that no allowance ends: a stage's first one, and the one that puts the oracle back at the state a fit returns."""
 
 
 def stage0_lattice(
-    statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float
+    statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float, highest: float = np.inf,
 ) -> tuple[F64Array, float, float]:
     """The start lattice for one trait from Stage 0's single-variant likelihoods: precision n R_jj / sigma^2 and shift
     X~_j' y / sigma^2, which bound every cavity's; one per tie member (its group's column, signed), with
-    ``log_variance_offset`` over the members (Stage 0's active rows)."""
+    ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: the log variance past which one effect is as good as another."""
     ld = statistics.ld
     ties = TieGroups.from_tie_map(statistics.tie_map)
     single_precision = statistics.sample_count * ld.ld_diagonal() / noise
     single_shift = np.concatenate([ld.block(block_index).projected_score[:, target_index] for block_index in range(ld.block_count)]) / noise
-    return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance)
+    return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance, highest)
 
 
 def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64Array, ...]:
@@ -154,6 +158,17 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
         )
         for target in range(target_square.shape[0])
     ]
+
+
+def moments_on_log_odds(moment: MomentStart, sites: BernoulliSites) -> MomentStart:
+    """A yes/no trait's start from the ``moment`` of its sites' response: a share h^2 of the variance of zeros and ones is, to first
+    order in the effects, a genetic variance of h^2 / (p (1 - p)) on the log odds, p the training prevalence.
+
+    It starts at pi^2 / 3 at most, the logistic law's own variance, which makes the heritability of the liability one half. With few cases
+    the moments can't tell h^2 and give one half of it, which would be a genetic variance of 1 / (2 p)."""
+    prevalence = training_prevalence(sites.labels[sites.training])
+    genetic = min(moment.heritability / (prevalence * (1.0 - prevalence)), np.pi**2 / 3.0)
+    return replace(moment, genetic_variance=genetic, noise=1.0, mean_variance=moment.mean_variance * genetic / moment.genetic_variance)
 
 
 def covariate_residual_variance(targets: F64Array, training: F64Array, covariates: F64Array) -> F64Array:
@@ -695,6 +710,8 @@ class _FullDataMeanField:
         self._solver_version = np.full(model_count, -1, dtype=np.int64)
         # Per model, 1 once its allowance is spent, and the band route's solves whose far field did not settle (reasons in refusals).
         self.unresolved = np.zeros(model_count, dtype=np.int64)
+        # The count of passes at which a model's running solve is refused (``_solved``).
+        self._last_pass = np.full(model_count, SOLVE_PASSES, dtype=np.int64)
         # Whether a model's empirical Bayes has spent its ``pass_allowance`` (``__call__``).
         self.allowance_spent = np.zeros(model_count, dtype=bool)
         metered = gaussian.array_module is np or self._device_pool() is not None
@@ -1280,11 +1297,16 @@ class _FullDataMeanField:
         sweeps' measured remainder (the geometric extrapolation of the last two gains) plus the noise's pending gain is
         within the tolerance. A sweep after which the solve goes on gained more than its rounding or leaves a noise step worth
         more than the tolerance, and the ELBO is bounded (a binary model's where the covariates do not separate its labels:
-        ``assert_no_separation``), so the sweeps end.
+        ``assert_no_separation``), so the sweeps end. That says nothing about when: a solve is refused at its call's
+        last sweep (``_solved``).
         ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent.
 
         A generator: it yields where it needs its model's next sweep and is sent the sweep's (divergence, weighted
         variance, residual square, sizes), so that one round's sweeps of several models can run as one."""
+        lowest = float(np.max(log_scale(self.prior, hyperparameters.coefficients)) + self.prior.log_variance_grid[0])
+        if not lowest <= np.log(np.finfo(np.float64).max):
+            # Every node of some variant's prior overflows: the sweeps would go on for hours toward no fixed point.
+            raise FloatingPointError(f"model {model}: no prior in double precision: a variant's smallest variance is exp({lowest:.4g})")
         tolerance = 0.5 / self.draw_count
         elbo: float | None = None
         gain: float | None = None
@@ -1304,6 +1326,8 @@ class _FullDataMeanField:
         while True:
             if pass_budget is not None and int(self.model_passes[model]) - passes_at_entry >= pass_budget:
                 raise _PassBudget()
+            if int(self.model_passes[model]) >= int(self._last_pass[model]):
+                raise FloatingPointError(f"model {model}: no fixed point in {int(self.model_passes[model]) - passes_at_entry} sweeps, all that this solve had")
             if pending_noise is not None:
                 elbo = elbo + float(self.noise_gain[model]) if elbo is not None else None
                 self.noise[model] = pending_noise
@@ -1441,6 +1465,8 @@ class _FullDataMeanField:
         skipped: list[int] = []
         for model in solving:
             self._at[model] = None
+            left = 0 if first or self.pass_allowance is None else int(self.pass_allowance[model]) - int(self.model_passes[model])
+            self._last_pass[model] = int(self.model_passes[model]) + (left if left > 0 else SOLVE_PASSES)
         for cold in ((False,) if first else (False, True)):
             running: list[int] = []
             for model in solving:
@@ -1487,24 +1513,56 @@ class _FullDataMeanField:
             self.effective[model] = max(float(np.sum(omega * self.variance[:, model])), _EPSILON * self.prior.variant_count)
         return solved
 
+    def _less_penalty(self, elbo: float, weights: F64Array, coefficients: F64Array) -> float:
+        # Where a weight is infinite its penalized directions are zero, and so is its part of the penalty.
+        return elbo - _penalty_value(self.prior, np.where(weights == np.inf, -np.inf, weights), coefficients)[0]
+
+    def ended_at(self, model: int, fit: OuterFit, tolerance: float) -> float:
+        """The most the model's evidence can be where its search ended: its ELBO less the penalty, which a V over an almost flat direction can
+        exceed, and its V where the loop certified it: short of its weights' maximum V can be far below what the prior reaches."""
+        ended = self._less_penalty(float(self.elbo[model]), fit.hyperparameters.log_smoothing, fit.hyperparameters.coefficients)
+        return min(ended, fit.evidence + fit.evidence_error) if fit.certified and fit.evidence_error <= tolerance else ended
+
+    def take_better(self, other: "_FullDataMeanField", fits: Sequence[OuterFit], others: Sequence[OuterFit], tolerance: float) -> tuple[list[OuterFit], BoolArray]:
+        """Each model whose own search missed its criterion with sweeps left where ``other``'s ended, if that met the criterion and has as much evidence
+        (``ended_at``), or missed it too and has a nat more: less is "not worth more than a bare mention" (Kass and Raftery 1995). Returns the fits and which models
+        came from ``other``."""
+        kept, taken = list(fits), np.zeros(self.model_count, dtype=bool)
+
+        def own(state: _ModelState) -> _ModelState:
+            # Under a number of this oracle's: the other's say what its own dual solver is factored at.
+            self.version += 1
+            return self._charged(replace(state, version=self.version))
+
+        for model, (fit, another) in enumerate(zip(fits, others)):
+            if fit.certified or self.allowance_spent[model]:
+                continue
+            there, here = other.ended_at(model, another, tolerance), self.ended_at(model, fit, tolerance)
+            taken[model] = there - here > (-tolerance if another.certified else 1.0)
+            log(
+                f"eb starts: model {model}: evidence {there:.6f} from the densities' own start, {here:.6f} from one variance ({there - here:+.4g} nats), certified "
+                f"{another.certified} against False: {'taken' if taken[model] else 'left'}"
+            )
+            if not taken[model]:
+                continue
+            self._restore_state(own(other._state(model)), model)
+            best = other.best[model]
+            self.best[model] = None if best is None else (own(best[0]), best[1])
+            self.start[model], self.kept_start[model] = None, other.kept_start[model]
+            self.refusals.extend(refusal for refusal in other.refusals if refusal.startswith(f"model {model}:"))
+            kept[model] = another
+        return kept, taken
+
     def keep_start(self, fits: Sequence[OuterFit], tolerance: float) -> list[OuterFit]:
         """``fits`` with each model that ended with less evidence than it started put back at its start, uncertified.
 
         With every penalty weight at infinity nothing is penalized, and V is the ELBO: such a start needs no certificate to be
-        compared. The end's evidence is at most its ELBO less the penalty, which a V over an almost flat direction can exceed, and at
-        most its V where the loop certified it: short of its weights' maximum V can be far below what the prior reaches. The start is
-        then the model's best state (``restore_best``): a richer prior's higher ELBO alone doesn't take it from there."""
+        compared with ``ended_at``. The start is then the model's best state (``restore_best``): a richer prior's higher ELBO alone doesn't take it from there."""
         kept = list(fits)
         for model, (fit, start) in enumerate(zip(fits, self.start)):
             if start is None:
                 continue
-            weights = fit.hyperparameters.log_smoothing
-            # Where a weight is infinite its penalized directions are zero, and so is its part of the penalty.
-            finite = np.where(weights == np.inf, -np.inf, weights)
-            ended = float(self.elbo[model]) - _penalty_value(self.prior, finite, fit.hyperparameters.coefficients)[0]
-            if fit.certified and fit.evidence_error <= tolerance:
-                ended = min(ended, fit.evidence + fit.evidence_error)
-            lost = start[0].elbo - ended
+            lost = start[0].elbo - self.ended_at(model, fit, tolerance)
             if lost > tolerance:
                 self._restore_state(start[0], model)
                 self.best[model], self.kept_start[model] = start, True
@@ -1517,13 +1575,20 @@ class _FullDataMeanField:
 
     def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
         """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
-        ``tolerance``; returns each model's hyperparameters and which models are not where the loop ended, those back at their start
+        ``tolerance``, both less the penalty at the weights it ended at: a freer prior always reaches a higher ELBO, and the loop
+        may have refused it for that. Returns each model's hyperparameters and which models are not where the loop ended, those back at their start
         (``keep_start``) among them (their outer-loop diagnostics describe another state: ``fit_empirical_bayes``)."""
         chosen, restored = list(hyperparameters), self.kept_start.copy()
         for model, best in enumerate(self.best):
-            if best is not None and best[0].elbo > self.elbo[model] + tolerance:
-                self._restore_state(best[0], model)
-                chosen[model], restored[model] = best[1], True
+            if best is None:
+                continue
+            ended, (state, visited) = hyperparameters[model], best
+            weights = ended.log_smoothing
+            if np.any((weights == np.inf) & (visited.log_smoothing < np.inf)):
+                continue
+            if self._less_penalty(state.elbo, weights, visited.coefficients) > self._less_penalty(float(self.elbo[model]), weights, ended.coefficients) + tolerance:
+                self._restore_state(state, model)
+                chosen[model], restored[model] = visited, True
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
         nothing: list = [None] * self.model_count
         self.best, self._best_factored, self.start = list(nothing), list(nothing), list(nothing)
@@ -1996,6 +2061,7 @@ def fit_empirical_bayes(
         raise ValueError("Stage 0's targets must be the models, in order")
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
     binary = np.array([entry is not None for entry in model_sites])
+    moments = [moment if entry is None else moments_on_log_odds(moment, entry) for moment, entry in zip(moments, model_sites)]
     # ``band``: the Gram-space route (``_GramMeanField``: the band's sweeps, the far field refined from the samples, the
     # dual solver's solves).
     gram_route = band is not None
@@ -2089,8 +2155,37 @@ def fit_empirical_bayes(
         # Nested empirical Bayes: one variance first, then the class densities from there. The solves from the start stay from
         # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
         base = without_annotations(prior) if prior.annotation_groups else prior
-        fixed_points, starts = one_variance(base)
-        fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
+        own = [initial_hyperparameters(base, moment.mean_variance) for moment in moments]
+        if binary.any():
+            # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
+            fixed_points, fits = solve(base, own, noise, None, model_sites)
+        else:
+            fixed_points, starts = one_variance(base)
+            before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
+            fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
+            if any(not fit.certified and not spent for fit, spent in zip(fits, allowance_spent)):
+                # One variance is an edge of the densities, and their search can be refused its first step there. They are then learned from a start of
+                # their own as well, and a model whose first search missed its criterion keeps the end with more evidence.
+                fixed_points._panel_grams.clear()
+                from_edge = list(courses), allowance.copy(), allowance_spent.copy()
+                # Each search has the sweeps and the notes of its own.
+                courses[:], allowance[:], allowance_spent[:] = before
+                failed = ""
+                try:
+                    others, other_fits = solve(base, own, noise, None, model_sites)
+                except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
+                    taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
+                    log(f"eb starts: the one from one variance stands alone{failed}")
+                    # What it held can be in cycles, and the annotated stage needs the room.
+                    gc.collect()
+                else:
+                    fits, taken = fixed_points.take_better(others, fits, other_fits, 0.5 / draw_count)
+                    others._panel_grams.clear()
+                courses[:] = [second if one else edge for second, edge, one in zip(courses, from_edge[0], taken)]
+                allowance[:], allowance_spent[:] = np.where(taken, allowance, from_edge[1]), np.where(taken, allowance_spent, from_edge[2])
+                for course, fit in zip(courses, fits):
+                    if failed and not fit.certified:
+                        course.open[-1] += failed
         if prior.annotation_groups:
             # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
             # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.

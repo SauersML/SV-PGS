@@ -221,7 +221,9 @@ def main() -> None:
         command = [sys.executable, os.path.abspath(__file__), str(out), "--settings", part[1], "--draws", str(part[0]), str(part[0] + 1), "--one"]
         threads = {name: "1" for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")} | {"NUMBA_NUM_THREADS": "2"}
         with open(out / f"{part[1]}.{part[0]}.log", "w") as log:
-            subprocess.run(command, env=os.environ | threads, check=True, stderr=log)
+            ended = subprocess.run(command, env=os.environ | threads, stderr=log).returncode
+        if ended:
+            print(f"{part[1]}, draw {part[0]}: ended with {ended}, no rows", file=sys.stderr)
 
     with ThreadPoolExecutor(given.at_once) as pool:
         list(pool.map(run, itertools.product(range(*given.draws), given.settings)))

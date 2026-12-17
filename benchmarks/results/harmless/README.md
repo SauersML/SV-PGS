@@ -1,6 +1,7 @@
 # What must not change a score
 
-*The fits have not been run. Everything on this page was written before any of their results was seen.*
+*The fits that count have not been run. The rules and expectations were written before any fit. Since then one other draw, number 1000, was run to try
+the script; nothing was changed after it.*
 
 **Question.** Does a score stay the same when the data are written down differently, and nothing about the trait has changed?
 
