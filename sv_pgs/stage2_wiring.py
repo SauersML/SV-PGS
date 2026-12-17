@@ -284,7 +284,7 @@ def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates:
         people=people, covariates=covariates, genotypes=genotypes, table=table_size(table),
         annotations=most_columns(table.annotations, table.annotation_legends, RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS),
         chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=budget.cpu_threads, sets=len(sets),
-        traits=max(sets.values()), tables=len(budget.device_ids) != 1, partly=any(np.count_nonzero(np.frombuffer(own, dtype=bool)) < people for own, _columns in sets),
+        traits=max(sets.values()), tables=not budget.device_ids, partly=any(np.count_nonzero(np.frombuffer(own, dtype=bool)) < people for own, _columns in sets),
     )
 
 

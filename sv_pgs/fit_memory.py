@@ -80,7 +80,7 @@ _COLUMN_STEPS = ("the frequency", "the scale", "the variance over the reliabilit
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
-    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does unless one card has them, and
+    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does without a card, and
     ``partly`` whether a model has only some of the people, so that its chains go by a table of its own. A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
 
     people: int
