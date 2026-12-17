@@ -409,9 +409,10 @@ def _searched_step(
                 magnitudes = np.maximum(np.abs(eigenvalues), _EPSILON * float(np.max(np.abs(eigenvalues))))
                 direction[open_] = eigenvectors @ ((eigenvectors.T @ check.gradient[open_]) / magnitudes)
             step_length, rise = 1.0, float(check.gradient[open_] @ direction[open_])
-            # On the way, a step whose slope promises no more than the tolerance is left to the measured curvature.
+            # A shorter step is taken only where V rises by more than the tolerance (below), so one whose slope promises no more isn't tried: halved to
+            # the last digit, such steps were 123 of the 171 of one yes/no trait, each with its lines. The full Newton step has the band as well.
             while step_length * float(np.max(np.abs(direction), initial=0.0)) > _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights)))) and (
-                certifying or step_length * rise > tolerance
+                certifying and step_length == 1.0 or step_length * rise > tolerance
             ):
                 trial_weights = np.clip(weights + step_length * direction, lower, upper)
                 trial = _certified_evidence(
