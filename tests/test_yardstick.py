@@ -2,11 +2,12 @@
 import csv
 import io
 import math
+import types
 
 import numpy as np
 import pytest
 
-from benchmarks import hunt, yardstick
+from benchmarks import drivers, hunt, yardstick
 from tests.test_drivers import haplotypes  # noqa: F401  a fixture
 
 SEED = yardstick.SEEDS[0]
@@ -72,6 +73,22 @@ def test_new_rows_join_the_old_ones_and_replace_their_own(tmp_path):
     yardstick.add(yardstick.fit_rows([again], {"main": "b" * 10}, ""), tmp_path)
     yardstick.add(yardstick.fit_rows([again], {"main": "a" * 10}, ""), tmp_path)
     assert [(row["commit"][0], row["r2"]) for row in table((tmp_path / "fits.tsv").read_text())] == [("a", "0.3"), ("a", "0.4"), ("b", "0.3"), ("b", "0.4")]
+
+
+def test_the_pieces_are_the_blocks_of_equal_records():
+    rng, people = np.random.default_rng(1), 4_000
+    blocks = rng.binomial(2, 0.3, (20, people + drivers.TEST))
+    genotypes = np.repeat(blocks, 5, axis=0).astype(np.uint8)  # 100 records in 20 blocks of five equal ones
+    rare = np.zeros((7, genotypes.shape[1]), dtype=np.uint8)
+    rare[:, 0] = 1  # not counted: below 1 %
+    effects = np.zeros((2, 107))
+    effects[0, :10] = effects[1, 20:50] = effects[:, 100:] = 1
+    study = types.SimpleNamespace(genotypes=np.vstack([genotypes, rare]), training=people, covariates=rng.standard_normal((genotypes.shape[1], 3)), effects=effects)
+    found = yardstick.per_piece(study, {"heritability": 0.1, "cases": 0.0})
+    assert found["counted"] == 100 and found["acting"] == 20 and found["pieces"] == pytest.approx(20, rel=0.02)
+    assert found["per_piece"] == pytest.approx(1, rel=0.02) and found["strength"] == pytest.approx(people * 0.1 / 20, rel=0.02)
+    few = yardstick.per_piece(study, {"heritability": 0.1, "cases": 0.5})
+    assert few["strength"] == pytest.approx(found["strength"] * 2 / math.pi)  # half of them cases
 
 
 def test_stored_scores_stand_only_beside_their_own_study(haplotypes, monkeypatch):  # noqa: F811

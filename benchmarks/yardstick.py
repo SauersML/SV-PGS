@@ -22,11 +22,13 @@ import tempfile
 import time
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
-from statistics import fmean, median
+from statistics import NormalDist, fmean, median
 
-from benchmarks import hunt
+import numpy as np
+
+from benchmarks import drivers, hunt
 from benchmarks.summarize import REPOSITORY, Row, read_table, table_text
 
 FOLDER = REPOSITORY / "benchmarks" / "results" / "yardstick"
@@ -34,6 +36,8 @@ SETTINGS = (
     "strong_ld_rare_large", "strong_ld_rare_larger", "strong_ld_usual", "strong_ld_flat", "all_causal", "all_causal_weak", "one_size",
     "step_at_frequency", "ancestries_apart", "middle", "useless_annotations", "sv_copies",
 )
+REAL = ("real_disease", "real_measured", "real_few_cases", "real_strong_ld")
+"""Settings with as many acting records for each independent piece of the genome as published for real traits. Chosen by that number alone, before any fit."""
 SEEDS = range(hunt.CONFIRM_SEEDS + 200, hunt.CONFIRM_SEEDS + 212)
 TRAIT = ("setting", "seed", "trait")
 STORED = (*TRAIT, "genetic_variance", *(f"{name}{end}" for name in hunt.RIVALS for end in ("", "_slope")))
@@ -42,6 +46,7 @@ SUMMARY = (
     "version", "commit", "note", "setting", "studies", "traits", "stopped", "failed", "rival", "rival_r2", "r2", "loss", "se", "compared", "studies_lost",
     "change", "change_se", "converged", "slope", "median_sweeps", "median_seconds",
 )
+PIECES = ("setting", "seed", "counted", "acting", "pieces", "per_piece", "strength")
 GAPS = ("version", "commit", "note", "rival", "setting", "compared", "studies_lost", "loss", "se")
 BEST = ("setting", *hunt.RIVALS, *(f"{name}_best" for name in hunt.RIVALS))
 
@@ -169,6 +174,40 @@ def _over_all(lines: Sequence[Mapping]) -> dict[str, object]:
     return whole | {name: fmean(line[name] for line in lines if line.get(name) is not None) for name in ("r2", "converged") if any(line.get(name) is not None for line in lines)}
 
 
+def per_piece(study: drivers.Study, knobs: hunt.Knobs) -> dict[str, float]:
+    """How many acting records there are for each independent piece of the study's region, among the records with a minor allele frequency from 1 % on.
+    ``pieces`` = P^2 / (sum of r^2 over all pairs of these P records), each with itself included, without the covariates' part and without what chance adds to r^2,
+    as in ``results/independent_pieces``. ``strength``: people x heritability for each piece, for a yes/no trait on the scale of zeros and ones."""
+    training = study.training
+    genotypes = study.genotypes[:, :training].astype(np.float32)
+    frequency = genotypes.mean(axis=1) / 2
+    counted = np.minimum(frequency, 1 - frequency) >= 0.01
+    basis = np.linalg.qr(np.column_stack([np.ones(training), study.covariates[:training]]))[0].astype(np.float32)
+    rows = genotypes[counted] - (genotypes[counted] @ basis) @ basis.T
+    rows /= np.linalg.norm(rows, axis=1, keepdims=True)
+    squares = np.square((rows @ rows.T).astype(np.float64))
+    np.fill_diagonal(squares, 1.0)
+    count, free = rows.shape[0], training - basis.shape[1] - 1
+    pieces = count**2 / (squares - (1 - squares) / free).sum()
+    acting = float(np.count_nonzero(study.effects[:, counted], axis=1).mean())
+    share = float(knobs["cases"] or 0)
+    observed = NormalDist().pdf(NormalDist().inv_cdf(share)) ** 2 / (share * (1 - share)) if share else 1.0
+    return {"counted": count, "acting": acting, "pieces": float(pieces), "per_piece": acting / float(pieces), "strength": training * knobs["heritability"] * observed / float(pieces)}
+
+
+def _pieces_of(task: tuple[str, int]) -> dict[str, object]:
+    setting, seed = task
+    knobs = hunt.MIDDLE | hunt.SETTINGS[setting]
+    return {"setting": setting, "seed": seed} | per_piece(hunt.simulate(knobs, seed), knobs)
+
+
+def pieces(workers: int) -> None:
+    """``pieces.tsv``: ``per_piece`` of every study."""
+    with ProcessPoolExecutor(workers) as pool:
+        rows = list(pool.map(_pieces_of, [(setting, seed) for setting in (*SETTINGS, *REAL) for seed in SEEDS]))
+    (FOLDER / "pieces.tsv").write_text(table_text(PIECES, rows), encoding="utf-8")
+
+
 def unpacked(commit: str, folder: Path) -> str:
     """The checkout of ``commit`` in ``folder``, with this one's ``hunt.py``: its package, and the study code that belongs to it. Returns its short name."""
     short = subprocess.run(["git", "rev-parse", "--short=10", f"{commit}^{{commit}}"], cwd=REPOSITORY, check=True, capture_output=True, text=True).stdout.strip()
@@ -231,6 +270,7 @@ def main() -> None:
     command.add_argument("--seeds", type=int, nargs=2, default=(SEEDS.start, SEEDS.stop), metavar=("FIRST", "END"), help="only these, END not among them")
     command.add_argument("--minutes", type=float, default=1e6, help="after which no study is begun")
     command.add_argument("--limit", type=int, default=900, help="seconds for each fit")
+    commands.add_parser("pieces").add_argument("--workers", type=int, default=1)
     commands.add_parser("add").add_argument("lines", type=Path)
     for name in ("fit", "add"):
         commands.choices[name].add_argument("versions", type=named, nargs="+", metavar="NAME=COMMIT")
@@ -238,6 +278,8 @@ def main() -> None:
     given = parser.parse_args()
     if given.command == "fit":
         fit(given.folder, dict(given.versions), given.note, range(*given.seeds), given.minutes, given.workers, given.threads, given.limit)
+    elif given.command == "pieces":
+        pieces(given.workers)
     else:
         keep([study for study in hunt.read(given.lines) if study.get("setting") in SETTINGS and study["seed"] in SEEDS], dict(given.versions), given.note)
     for name, text in tables(FOLDER).items():

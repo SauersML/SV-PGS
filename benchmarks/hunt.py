@@ -93,6 +93,10 @@ SETTINGS: dict[str, dict[str, float]] = {
     "huge_in_weak_useless": {"huge": 0.6, "heritability": 0.005, "useless": 18},
     "huge_in_weak_as_found": {"people": 5_230, "records": 3_490, "heritability": 0.00433, "causal": 0.148, "sv_variance": 0.147, "frequency_power": -0.287, "density": 227.0,
                               "annotation": 1.2, "sv_error": 0.204, "minority": 0.0843, "huge": 0.602, "step": 31.4, "apart": 0.582, "useless": 18},
+    "real_disease": {"people": 8_000, "cases": 0.1, "causal": 0.01, "heritability": 0.03, "sv_variance": None, "frequency_power": -0.5},
+    "real_measured": {"causal": 0.04, "heritability": 0.05, "sv_variance": None, "frequency_power": -0.5},
+    "real_few_cases": {"people": 8_000, "cases": 0.02, "causal": 0.01, "heritability": 0.05, "sv_variance": None, "frequency_power": -0.5},
+    "real_strong_ld": {"records": 5_000, "density": 2_000.0, "causal": 0.0025, "heritability": 0.03, "sv_variance": None, "frequency_power": -0.5},
     "few_cases_strong": {"people": 4_200, "cases": 0.02, "causal": 0.9, "heritability": 0.8},
 }
 """The places where I bet that the package loses, by what each changes in ``MIDDLE``; then what the search found."""
