@@ -31,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
@@ -97,9 +97,9 @@ class Draw(NamedTuple):
     seed: int
 
 
-def drawn(setting: Setting, seed: int, extra: np.ndarray | float = 0.0) -> Draw:
+def drawn(setting: Setting, seed: int, extra: Callable[[np.ndarray], np.ndarray] | None = None) -> Draw:
     """One data set: people, a prior whose level gives the expected heritability, effects from it, and their trait. ``extra``: what else
-    is in the records' log variances per allele."""
+    is in the records' log variances per allele, from their genotypes' variances."""
     people = np.random.default_rng([SEED, seed])
     blocks, count = RECORDS // BLOCK, TRAINED + SCORED
     rare = np.arange(blocks) % 3 == 0
@@ -112,7 +112,7 @@ def drawn(setting: Setting, seed: int, extra: np.ndarray | float = 0.0) -> Draw:
         dosage += latent < ndtri(frequency)[:, None]
     covariates = np.column_stack([np.ones(count), people.integers(2, size=count)]).astype(np.float64)
     variance = 2.0 * frequency * (1.0 - frequency)
-    log_scale = FREQUENCY_POWER * np.log(variance) + np.log(SV_FOLD) * is_sv + extra
+    log_scale = FREQUENCY_POWER * np.log(variance) + np.log(SV_FOLD) * is_sv + (0.0 if extra is None else extra(variance))
     genetic_variance = setting.heritability if setting.cases is None else np.pi**2 / 3.0 * setting.heritability / (1.0 - setting.heritability)
     level = np.log(genetic_variance / (setting.causal * np.sum(variance * np.exp(log_scale))))
     weights = np.zeros(NODES.size)
