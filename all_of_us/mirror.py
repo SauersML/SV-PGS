@@ -141,7 +141,8 @@ def _refuse_other(remote: Remote, step: str, key: str) -> None:
 def _push_step(remote: Remote, place: Path, bases: Sequence[Remote]) -> None:
     """Send a completed step, and then remove what it no longer needs, unless it was brought from a base, which has the same
     COMPLETE_FILE. A whole mirrored copy under the same key is the same step, made again from the same inputs: it is kept, never
-    removed to be sent again, so the mirror always holds one."""
+    removed to be sent again, so the mirror always holds one. That a file of it is missing here is no reason to remove it there: only
+    its batches go."""
     name, content = place.name, (place / COMPLETE_FILE).read_bytes()  # before its files are listed: a step made again meanwhile is seen by its record
     entries = [path for path in sorted(place.rglob("*")) if path.relative_to(place).parts[0] != BATCHES]
     sizes = {path.relative_to(place).as_posix(): path.stat().st_size for path in entries if path.is_file() and path != place / COMPLETE_FILE}
@@ -149,17 +150,13 @@ def _push_step(remote: Remote, place: Path, bases: Sequence[Remote]) -> None:
         return
     _refuse_other(remote, name, json.loads(content)["key"])
 
-    def released(held: Mapping[str, int]) -> list[str]:
-        return sorted(held.keys() - {f"{name}/{file}" for file in (*sizes, COMPLETE_FILE)})
-
     held = remote.sizes(f"{name}/")
     if f"{name}/{COMPLETE_FILE}" in held and all(f"{name}/{file}" in held for file in sizes):
-        if remote.read(f"{name}/{COMPLETE_FILE}") == content and all(held[f"{name}/{file}"] == size for file, size in sizes.items()):
-            remote.delete(released(held))
+        remote.delete([file for file in sorted(held) if file.startswith(f"{name}/{BATCHES}/")])
         return
     remote.write(f"{name}{DIRECTORIES}", json.dumps(_relative((path for path in entries if path.is_dir()), place)).encode())
     sent = _send(remote, held, name, place, sizes, COMPLETE_FILE, content)
-    remote.delete(released(held))
+    remote.delete(sorted(held.keys() - {f"{name}/{file}" for file in (*sizes, COMPLETE_FILE)}))
     LOGGER.info("run mirror: pushed %s, %d files of %s", name, sent, _gigabytes(sizes.values()))
 
 
@@ -228,7 +225,7 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
     for step in STEP_NAMES:
         place = run_directory / step
         # A region's link to its run's step is sent by the run's own push.
-        if place.is_symlink() or not (place / KEY_FILE).is_file():
+        if place.is_symlink() or not any((place / file).is_file() for file in (KEY_FILE, COMPLETE_FILE)):
             continue
         try:
             if (place / COMPLETE_FILE).is_file():

@@ -840,6 +840,29 @@ def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: 
     assert _tree(mirror / "report") == _tree(run / "report")
 
 
+def test_a_push_from_a_disk_that_holds_a_finished_step_only_in_part_takes_nothing_from_the_mirror(tmp_path: Path) -> None:
+    run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
+    push(run, DirectoryRemote(mirror))
+    pushed = _tree(mirror)
+    shutil.rmtree(run / "store" / "store")
+    push(run, DirectoryRemote(mirror))
+    assert _tree(mirror) == pushed
+
+
+def test_a_finished_step_s_key_on_the_mirror_is_its_record_s(tmp_path: Path) -> None:
+    """A store that was given today's key has it in its record alone: neither its own push nor a step begun under that key removes it."""
+    run, mirror, begun = _run(tmp_path / "run"), tmp_path / "mirror", tmp_path / "begun"
+    remote = DirectoryRemote(mirror)
+    push(run, remote)
+    for root in (run, mirror):
+        _write(root / "store" / COMPLETE_FILE, '{"key": "today"}')
+    pushed = _tree(mirror)
+    push(run, remote)
+    _write(begun / "store" / KEY_FILE, "today")
+    push(begun, remote)
+    assert _tree(mirror) == pushed
+
+
 def test_a_step_made_again_under_its_own_key_keeps_its_mirrored_copy(tmp_path: Path) -> None:
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     remote = DirectoryRemote(mirror)
