@@ -382,7 +382,8 @@ def test_the_true_prior_of_a_yes_no_trait_is_given_in_log_odds(small_cohort, tmp
     expected = on_liability[prior["rows"]] * np.square(prior["deviation"] * unit)
     np.testing.assert_allclose(given, expected, rtol=1e-6)
     assert np.isclose(record["variance"]["true"], record["variance"]["learned"], rtol=1e-6)
-    # The exact score under the same prior is in the same unit, and ridge regression on the zeros and ones comes near it.
+    # The exact score under the same prior is in the same unit. Ridge regression's is that of the zeros and ones over their variance.
+    from benchmarks.prior_study.exact_reml import fit_exact_gaussian
     from benchmarks.prior_study import medium_svs
 
     monkeypatch.setattr(sys, "argv", ["medium_svs", "exact", "--cohort", str(small_cohort), "--fits", str(tmp_path), "--people", "600", "--traits", "cases_10_h0.5", "--seeds", "0",
@@ -393,7 +394,13 @@ def test_the_true_prior_of_a_yes_no_trait_is_given_in_log_odds(small_cohort, tmp
     arms.main()
     package, exact, ridge = (np.load(tmp_path / f"{arm}_truth_all_n600" / folder.name / "scores.npy") for arm in ("oracle", "exact_under_oracle", "exact_gaussian"))
     assert np.corrcoef(package, exact)[0, 1] > 0.95 and 0.85 < np.std(exact) / np.std(package) < 1.18
-    assert np.corrcoef(ridge, exact)[0, 1] > 0.7 and 0.4 < np.std(ridge) / np.std(exact) < 2.0
+    cohort = arms.Cohort.open(small_cohort, "truth", 600)
+    trained, held = (cohort.dosages(np.arange(200), people) for people in (cohort.training, cohort.test))
+    centre, covariates, cases = trained.mean(axis=1, keepdims=True), cohort.covariates[cohort.training], drawn["phenotype"][cohort.training]
+    plain = fit_exact_gaussian((trained - centre).astype(np.float32), covariates, cases[:, None], arms.DRAW_COUNT, traits.STUDY_SEED).effects[:, 0, 0] @ (held - centre)
+    left = np.sum(np.square(cases - covariates @ np.linalg.lstsq(covariates, cases, rcond=None)[0])) / (600 - covariates.shape[1])
+    np.testing.assert_allclose(ridge, plain / left, atol=1e-3 * np.std(ridge))
+    assert 0.05 < left < 0.1  # with 10% cases it is .09 less what the covariates say
 
 
 def test_the_quadratic_of_a_yes_no_trait_gives_the_posterior_mean_of_its_log_odds_model():

@@ -6,6 +6,7 @@ import sys
 
 import numpy as np
 import pytest
+from scipy.optimize import minimize
 from scipy.stats import norm
 
 from benchmarks.prior_study import arms, genes, traits
@@ -113,11 +114,25 @@ def test_both_parts_together_score_carriers_of_unseen_variants(gene_cohort, tmp_
 
 @pytest.mark.parametrize("measurement", ["truth", "own", "genes"])
 def test_the_prior_of_a_yes_no_gene_trait_is_given_in_log_odds(gene_cohort, measurement):
-    found = {folder: genes.SCENARIOS[folder.name.rsplit("_h", 1)[0]][2] for folder in (gene_cohort[1] / "study").iterdir()}
+    base, out = gene_cohort
+    found = {folder: genes.SCENARIOS[folder.name.rsplit("_h", 1)[0]][2] for folder in (out / "study").iterdir()}
     assert any(found.values())
+    covariates = traits.covariate_part(dict(np.load(out / "samples.npz")))
+    noise = 1.0 - genes.BASE_HERITABILITY
+    for seed in (0, 1):  # what nobody knows of a liability is what is left of the base trait
+        drawn = np.load(base / "study" / f"{genes.BASE_SCENARIO}_h{genes.BASE_HERITABILITY}_s{seed}" / "truth.npz")
+        assert np.var(drawn["phenotype"] - drawn["genetic_value"] - covariates) == pytest.approx(noise, rel=0.15)
     for folder, cases in found.items():
         drawn, given = dict(np.load(folder / f"prior_{measurement}.npz")), arms.truth_of(folder, measurement)
         unit = given["per_allele"][0] / np.load(folder / "truth.npz")["per_allele"][0]
         np.testing.assert_allclose(given["log_scale"], drawn["log_scale"] + 2.0 * np.log(unit))
-        # With nobody known better than another it is the normal density at the threshold over the cases' variance; it grows with what is known.
-        assert unit >= 0.97 * norm.pdf(norm.ppf(cases)) / (cases * (1.0 - cases)) if cases else unit == 1.0
+        if not cases:
+            assert unit == 1.0
+            continue
+        # The slope of the log odds model that loses least against the risks at the threshold where so many are cases.
+        known = np.load(folder / "truth.npz")["genetic_value"] + covariates
+        places = np.linspace(-6.0, 6.0, 4_001)
+        shares = np.array([norm.sf((place - known) / np.sqrt(noise)).mean() for place in places])
+        risk = norm.sf((np.interp(-cases, -shares, places) - known) / np.sqrt(noise))
+        best = minimize(lambda line, known=known, risk=risk: np.mean(np.logaddexp(0.0, line[0] + line[1] * known) - risk * (line[0] + line[1] * known)), [-2.0, 2.0], tol=1e-12)
+        assert unit == pytest.approx(best.x[1], rel=2e-3)
