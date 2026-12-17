@@ -18,11 +18,11 @@ from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, stage0_lattice
+from sv_pgs.full_data_fit import _FullDataMeanField, fit_empirical_bayes, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
-from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, training_statistics, trait_request, trait_store, write_store
+from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_request, trait_store, write_store
 
 
 def _labels(genetic: np.ndarray, covariate: np.ndarray, seed: int) -> np.ndarray:
@@ -31,9 +31,9 @@ def _labels(genetic: np.ndarray, covariate: np.ndarray, seed: int) -> np.ndarray
     return (generator.random(genetic.shape[0]) < expit(eta)).astype(float)
 
 
-def _problem(tmp_path: Path, seed: int, apart: float | None = None):
+def _problem(tmp_path: Path, seed: int, apart: float | None = None, tied: bool = False):
     """With ``apart``, the covariate is the rarest variant's standardized column and that much of the random one."""
-    store, covariate, _targets, genetic = trait_store(tmp_path / "store", seed)
+    store, covariate, _targets, genetic = trait_store(tmp_path / "store", seed, tied)
     labels = _labels(genetic, covariate, seed)
     if apart is not None:
         codes = store.read_codes(0, store.n_variants).astype(np.float64)
@@ -51,7 +51,7 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None):
         annotation_design=np.zeros((member_count, 0)), annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     store_covariates = np.column_stack([np.ones(SAMPLES), covariate])
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
     gaussian = DualGaussian(
         source=source, training=mask[:, None].astype(float), targets=sites.response[:, None], covariates=store_covariates,
         sample_weights=sites.weights[:, None],
@@ -70,7 +70,7 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     assert point is not None
     assert oracle.noise[0] == 1.0 and oracle.reweights >= 1
     final = oracle.sites[0]
-    _updated, _correction, gain = final.updated(*oracle._predictor_moments(0))
+    _updated, _correction, gain = final.updated(*oracle._predictor_moments(0)[:2])
     # The certificate counts at least the next update's gain, and more where the objective bends less than its sites.
     assert gain - 1e-12 <= oracle.noise_gain[0] <= 0.5 / DRAWS
     rows = final.training
@@ -81,7 +81,7 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     effects = oracle.mean[:, 0]
     alpha = np.linalg.solve(gram, c.T @ (weights * (final.response[rows] - x @ effects)))
     oblique = x - c @ np.linalg.solve(gram, c.T @ (weights[:, None] * x))
-    mean, variance = oracle._predictor_moments(0)
+    mean, variance, _fitted = oracle._predictor_moments(0)
     assert np.allclose(mean[rows], c @ alpha + x @ effects, atol=1e-8)
     expected = (oblique**2) @ oracle.variance[:, 0] + np.einsum("ij,jk,ik->i", c, np.linalg.inv(gram), c)
     assert np.allclose(variance[rows], expected, rtol=1e-8, atol=1e-12)
@@ -111,6 +111,27 @@ def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: P
     apart = main._move_square(move, main._predictor(main.residual[0], 0) - other._predictor(other.residual[0], 0), 0)
     assert gaussian.count.passes == before
     np.testing.assert_allclose(apart, dense, rtol=1e-8)
+
+
+@pytest.mark.parametrize("size", [2.0, 30.0])
+def test_new_sites_give_the_residual_of_the_means_without_a_read(tmp_path: Path, size: float) -> None:
+    """Also from sites whose predictors are so far on the wrong side that the residual at them holds no digits of X m."""
+    *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
+    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    generator, rows = np.random.default_rng(7), sites.training
+    oracle.mean[:, 0] = generator.normal(scale=0.1, size=oracle.mean.shape[0])
+    far = BernoulliSites.at(sites.labels, rows, generator.normal(scale=size, size=SAMPLES), generator.random(SAMPLES))
+    oracle._move_sites(0, far)
+    oracle.residual[0] = oracle._sample_residuals([0])[0]
+    mean, _variance, fitted = oracle._predictor_moments(0)
+    plain, own = standardized[rows] @ oracle.mean[:, 0], covariates[rows]
+    alpha = np.linalg.solve(own.T @ (far.weights[rows, None] * own), own.T @ (far.pull[rows] - far.weights[rows] * plain))
+    np.testing.assert_allclose(mean[rows], plain + own @ alpha, rtol=0.0, atol=1e-9 * np.max(np.abs(mean)))
+    before = [label for label, _columns in gaussian.count.records].count("residual")
+    oracle._reweight(0, sites, fitted)
+    assert [label for label, _columns in gaussian.count.records].count("residual") == before
+    residual = oracle._sample_residuals([0])[0]
+    np.testing.assert_allclose(oracle.residual[0], residual, rtol=0.0, atol=1e-13 * np.linalg.norm(residual))
 
 
 @pytest.mark.parametrize("apart", [1e-2, 1e-5])
@@ -193,6 +214,32 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         assert not held(broker)
 
 
+def test_each_draws_covariates_are_those_of_its_effects_in_its_own_modes_metric(tmp_path: Path) -> None:
+    """The covariates' mean given a draw's effects b, (C'WC)^-1 C'W (z - X b) in the metric W of the mode b came from, against dense algebra, copies
+    of a variant and negated ones among the records; and at a mode's own means, its ``alpha``."""
+    _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 8, tied=True)
+    assert statistics.tie_map.kept_indices.shape[0] < statistics.active_rows.shape[0]
+
+    def fitted(component, effects: np.ndarray) -> np.ndarray:
+        weighted = component.weights[:, None] * covariates
+        return component.anchor - np.linalg.solve(weighted.T @ covariates, weighted.T @ (standardized @ effects))
+
+    fit = fit_empirical_bayes(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 25, seed=13, sites=[sites]).search([0])
+    reads = len(gaussian.count.records)
+    model, = scoring_models(fit, prior, statistics, [TraitType.BINARY], DRAWS, seed=12)
+    assert [label for label, _columns in gaussian.count.records[reads:]] == ["draws"]
+    law = model.posterior_draws
+    effects = law.tile(0, statistics.active_rows.shape[0])
+    assert np.unique(law.components_of_draws()).shape[0] > 1
+    for draw, index in enumerate(law.components_of_draws()):
+        np.testing.assert_allclose(model.covariate_draws[:, draw], fitted(fit.binary_components[index][0], effects[:, draw]), rtol=1e-9)
+
+    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 25, 13, np.ones(1), sites=[sites])
+    assert oracle._solved(list(fit.hyperparameters), [0]) == [0]
+    component = oracle.binary_component(0)
+    np.testing.assert_allclose(component.alpha, fitted(component, oracle.mean[:, 0]), rtol=1e-9)
+
+
 def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     store, covariate, _targets, genetic = trait_store(tmp_path / "store", 7)
     labels = _labels(genetic, covariate, 7)
@@ -251,3 +298,16 @@ def test_a_disease_with_one_case_in_a_hundred_ends_with_a_fit(tmp_path: Path) ->
     chance = prediction.predictive_mean[:, 0]
     assert np.all((chance > 0.0) & (chance < 1.0)) and np.ptp(prediction.genetic.means[:, 0]) > 0.0
     assert float(chance[training].mean()) == pytest.approx(float(outcome[training].mean()), abs=0.005)
+
+
+def test_a_binary_trait_s_orders_beside_each_other_give_the_mixture_they_give_one_after_another(tmp_path: Path) -> None:
+    """To the bit: each order moves its own sites, and none sees another's."""
+    from sv_pgs.full_data_fit import _mode_mixture
+    from tests.test_full_data_fit import assert_the_same_mixture
+
+    *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
+    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
+    main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    assert main([start])[0] is not None
+    apart, beside = (_mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (start,), beside=number) for number in (1, DRAWS))
+    assert_the_same_mixture(beside, apart)

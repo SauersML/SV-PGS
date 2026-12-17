@@ -107,7 +107,7 @@ SPEC_KEYS = {
     "env_from": ("a run's RUN_ID", _RUN),
     "config": (f"an object that sets only {CONFIG_OVERRIDES}: any other key moves a reused step's key", lambda value: isinstance(value, dict) and set(value) <= set(CONFIG_OVERRIDES)),
     "provisioning_model": ("SPOT or STANDARD", ("SPOT", "STANDARD").__contains__),
-    "through": ("report or export: a round ends with every trait's report", ("report", "export").__contains__),
+    "through": ("report or export: a round ends with every trait's report, and the steps before the fit alone are submit.py store's", ("report", "export").__contains__),
     "max_retries": ("0 to 10 (Batch's limit)", _whole(0, 10)),
     "max_resubmissions": ("0 to 8: the jobs --follow submits for one planned job after it", _whole(0, 8)),
     "max_run_hours": ("1 to 72 whole hours, the cap of each job's attempt (submit.py's MAX_RUN_HOURS)", _whole(1, 72)),

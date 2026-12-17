@@ -21,11 +21,13 @@ on macOS or Windows.
 ```bash
 git clone https://github.com/SauersML/SV-PGS
 cd SV-PGS
-uv sync                # on the processor
-uv sync --extra gpu    # or on an NVIDIA GPU with CUDA 12
+uv sync                # on the processors
+uv sync --extra gpu    # or with an NVIDIA graphics card
 ```
 
-A GPU is used when there is one. Whether that makes a whole fit faster or cheaper has not been measured yet.
+A graphics card needs only NVIDIA's driver, best version 575 or later; CUDA comes with the install. The card is used when there
+is one. If it can't be used, the log says why, and the work runs on the processors; a card named in `CUDA_VISIBLE_DEVICES` that
+can't be used ends the command. Whether a card makes a whole fit faster or cheaper has not been measured yet.
 
 ## Try it
 
@@ -90,7 +92,8 @@ A fit goes through the library in this order:
 written for the All of Us Researcher Workbench and expects that programme's phenotype tables, ancestry predictions
 and sample crosswalk. It converts the genotypes to a store, builds phenotypes and family-aware folds, can add people with
 long-read calls and directly called structural variants, fits every trait with and without structural variants, and
-compares the two on held-out people. A rerun goes on after the last finished step. Within the fit it keeps the linkage
+compares the two on held-out people. A rerun goes on after the last finished step. With `--through direct_sv` it stops before
+the first fit, and the same command without it goes on from there. Within the fit a rerun keeps the linkage
 disequilibrium and every finished group of traits; the traits that were being fitted start again.
 
 - The steps, in order: `_STEPS` in [`all_of_us/pipeline.py`](all_of_us/pipeline.py), and a module of [`all_of_us/`](all_of_us) for each.
@@ -103,8 +106,8 @@ disequilibrium and every finished group of traits; the traits that were being fi
 uv run pytest -m "not slow"
 ```
 
-CI runs these on the CPU for every push to `main` and every pull request. Tests that need a GPU are skipped where
-there is none.
+CI runs these on the processors for every push to `main` and every pull request. Tests that need a graphics card are skipped
+where there is none. On a machine with one, `uv run pytest -m cuda` runs all of them, and fails if the card can't be used.
 
 ## License
 

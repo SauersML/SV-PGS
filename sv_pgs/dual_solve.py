@@ -33,9 +33,10 @@ Tiles are code_products.CodeBlockTile: a read prepares its sample operand once, 
 from __future__ import annotations
 
 import contextlib
+import copy
 import traceback
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
+from typing import Any, Callable, Iterator, Mapping, Protocol, Self, Sequence
 
 import numpy as np
 
@@ -106,7 +107,7 @@ class BlockWork:
 
 
 Work = Callable[[Any, list[Any]], BlockWork]
-"""work(source, requests): what answers each of ``requests`` as it is answered alone, but for rounding."""
+"""work(source, requests): what answers each of ``requests`` as it is answered alone, to the bit on the host and elsewhere but for rounding."""
 
 
 class DualTileSource(Protocol):
@@ -116,6 +117,31 @@ class DualTileSource(Protocol):
     sample_count: int
     variant_count: int
     block_bounds: list[tuple[int, int]]
+    fits: int = 1
+    """The fits that read it, one after the other or side by side: by their number, and never by how many of them ask at once, which
+    follows from the free memory, the host chooses its way of sweeping."""
+    share: bool = False
+    """Whether several may ask for products side by side: the host then makes each column as it is whichever stand beside it."""
+
+    def shared(self) -> Self:
+        """This source for several who ``share`` it."""
+        if self.share:
+            return self
+        own = copy.copy(self)
+        own.share = True
+        return own
+
+    def apart(self) -> contextlib.AbstractContextManager[None]:
+        """Within it a fit may work for long between two reads, and fits beside it don't wait for it (``side_by_side``). Here nobody waits."""
+        return contextlib.nullcontext()
+
+    def in_step(self) -> contextlib.AbstractContextManager[None]:
+        """The opposite within ``apart``: it reads again and again, with little between, so the others do wait for it."""
+        return contextlib.nullcontext()
+
+    def turn(self) -> contextlib.AbstractContextManager[None]:
+        """Within it a fit does, ``apart``, what takes more memory than several can have at once: of fits side by side one at a time."""
+        return contextlib.nullcontext()
 
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""
@@ -204,8 +230,8 @@ class StreamedDualSource(DualTileSource):
     must be contiguous runs of the model's variant axis, in order.
     """
 
-    def __init__(self, source: Any) -> None:
-        self.source = source
+    def __init__(self, source: Any, fits: int = 1) -> None:
+        self.source, self.fits, self.share = source, fits, fits > 1
         self.array_module = source.array_module
         self.sample_count = int(source.sample_count)
         indices = [np.asarray(block, dtype=np.int64) for block in source.block_variant_indices]
@@ -214,13 +240,11 @@ class StreamedDualSource(DualTileSource):
         self.variant_count = int(indices[-1][-1] + 1)
         self.block_bounds = _checked_bounds([(int(block[0]), int(block[-1]) + 1) for block in indices], self.variant_count)
 
-    def holds_codes(self) -> bool:
-        """Whether the source's codes are held on its device (``StoreGenotypeBlockSource.holds_codes``)."""
-        return bool(self.source.holds_codes())
-
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         for block_index, tile in self.source.iter_tiles():
             start, stop = self.block_bounds[block_index]
+            if self.array_module is np:
+                tile.host_codes.share = self.share
             yield start, stop, tile
 
 
@@ -302,13 +326,15 @@ class DualModels:
 
 @dataclass
 class PassCount:
-    """Reads of the store, and the columns each carried."""
+    """Reads of the store, and the columns each carried. Several threads may note theirs."""
 
-    passes: int = 0
     records: list = field(default_factory=list)
 
+    @property
+    def passes(self) -> int:
+        return len(self.records)
+
     def note(self, columns: int, label: str) -> None:
-        self.passes += 1
         self.records.append((label, columns))
 
 
@@ -514,6 +540,11 @@ def certified_block_cg(
                 break
 
 
+def likelihood_bytes(sample_count: int, variant_count: int, regressed: int) -> int:
+    """What ``DualGaussian`` keeps for one model, with the records regressed on ``regressed`` covariates."""
+    return np.dtype(np.float64).itemsize * (len(_SAMPLE_ARRAYS) * sample_count + (1 + regressed) * variant_count)
+
+
 class DualGaussian:
     """Every model's Gaussian likelihood on the store: its rows, targets, weights and covariates, and the squares of its columns.
 
@@ -535,8 +566,7 @@ class DualGaussian:
             # ledger's allocator meters them): over the samples (``_SAMPLE_ARRAYS``), and the column squares.
             sample_count, model_count = np.shape(training)
             regressed = int(np.shape(covariates)[1]) if sample_weights is None else 0
-            values = model_count * (len(_SAMPLE_ARRAYS) * sample_count + (1 + regressed) * source.variant_count)
-            broker.reserve(HOST, np.dtype(np.float64).itemsize * values, "the likelihood's arrays").release_with(self)
+            broker.reserve(HOST, model_count * likelihood_bytes(sample_count, source.variant_count, regressed), "the likelihood's arrays").release_with(self)
         self.source = source
         self.array_module = array_module
         self.training = array_module.asarray(training, dtype=array_module.float64)
@@ -561,6 +591,12 @@ class DualGaussian:
         self.metric_key: Any = None
         # Whether a device sweep of each model has had its products checked in every panel (``device_sweep.PanelSweeps``).
         self.panels_checked = np.zeros(self.model_count, dtype=bool)
+
+    def on(self, source: DualTileSource) -> DualGaussian:
+        """This likelihood read from ``source``; the arrays are the same ones."""
+        own = copy.copy(self)
+        own.source = source
+        return own
 
     def reweight(self, *, sample_weights: Any, targets: Any, unit_squares: Any, key: Any) -> None:
         """A binary model's metric moved (``binary_likelihood``): its weights and working response, and the column

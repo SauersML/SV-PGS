@@ -2,7 +2,7 @@
 
 *The fits are running. The split, the rule and the expectations on this page were written before anyone had looked at a score.*
 
-**Question.** In a real cohort of the shape 12,000 individuals and very many variants, with linkage as strong as it gets: how much more does SV-PGS
+**Question.** With few individuals and very many variants, and linkage as strong as it gets: how much more does SV-PGS
 explain than ridge regression, does it still when whole families are new, and where does its time go?
 
 **Answer.** Not known yet.
@@ -17,6 +17,10 @@ experiment can't say what they add: in a cross each of them is inherited togethe
 - `strains`: a fifth of each cross is held out, 2,790 offspring, the same ones for every trait.
 - `crosses_0` to `crosses_3`: every fourth cross of the ring is held out whole. Both of its parents have other offspring in the training. The 38 traits
   take the four in turn, so each cross is held out for nine or ten traits.
+
+The authors' own model stands beside both in `strains`: the loci they find in all crosses together, with effects estimated in each cross. For it they publish
+the share of the variance explained in offspring left out, by trait and cross (their Figure 2, source data 1, CC BY 4.0). They leave out a tenth of a cross where
+we leave out a fifth, so they have an eighth more offspring to learn from.
 
 Ridge regression has one prior variance per dosage and its heritability by restricted maximum likelihood (`benchmarks/methods.py`). `simulated` is a trait of our own on the
 same genotypes, half of its variance from 120 records drawn at random. It isn't counted among the 38.
@@ -39,12 +43,17 @@ add little: .015. The authors find a median of 12 loci per trait in a cross, so 
 stretch is the right one, because the neighbouring crosses share only part of them: .03. Ridge should reach what `expected.tsv` promises in `strains`, and a
 little less in new crosses, because effects that depend on the rest of the genome don't carry over.
 
+The two rows about the authors' loci were added later, still before any score had been looked at. Known by then were five of their 608 numbers, their median of
+73% of the additive heritability, and what ridge should reach. Loci that pass a threshold leave out the many small effects, so both methods should explain more:
+ridge by .06, SV-PGS by .075.
+
 ## How to repeat it
 
 ```
 uv run python -m benchmarks.yeast_crosses build DATA COHORTS
 uv run python -m benchmarks.yeast_crosses ridge COHORTS FITS > benchmarks/results/yeast_crosses/expected.tsv
 uv run --with msprime==1.4.5 python -m benchmarks.contest fit --cohort COHORTS/* --methods svpgs --traits '*' --commit COMMIT --limit SECONDS --out FITS
+uv run --with xlrd==2.0.1 python -m benchmarks.yeast_crosses read COHORTS FITS DATA
 ```
 
 The first fetches 0.8 GB, checks it and writes five cohorts of about 4 GB each, in five minutes. The second fits all traits of a cohort from one decomposition: 13 minutes for

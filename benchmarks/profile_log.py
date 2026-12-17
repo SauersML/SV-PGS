@@ -32,7 +32,7 @@ MESSAGE = re.compile(r"^.*?\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:,\d+ \S+ [A-Z]+ |[^\
 TIMING = re.compile(r"^timing: (\S+) ([0-9.]+) s(.*)$")
 EXTRA = re.compile(r"(\w+)=(\S+)")
 QUIET = re.compile(r"^quiet \d+ s; main thread at (.*)$")
-CURVATURE = re.compile(r"^eb curvature: .*derivatives ([0-9.]+) s, (?:response|form) ([0-9.]+) s")
+CURVATURE = re.compile(r"^eb curvature: .* nodes; ([0-9.]+) s")
 TRIAL = re.compile(r"^eb outer: model \d+ joint trial at fraction ([0-9.eE+-]+) of a step")
 COMPLETED = re.compile(r"^stage2 wiring: completed models ")
 GPU = re.compile(r"gpu\d+ (\d+)% ([0-9.]+)/([0-9.]+) GiB")
@@ -40,17 +40,16 @@ CPU = re.compile(r"cpu (\d+)% iowait (\d+)%")
 MEMORY = re.compile(r"mem ([0-9.]+)/([0-9.]+) GiB")
 DISK = re.compile(r"disk r ([0-9.]+) w ([0-9.]+) MiB/s")
 NET = re.compile(r"net rx ([0-9.]+) tx ([0-9.]+) MiB/s")
-REPEATED = ("mean_field_solve", "residual_check", "eb_iteration", "score_batch", "store_read", "response_solve", "response_products")
+REPEATED = ("mean_field_solve", "residual_check", "eb_iteration", "score_batch", "uploaded_read", "response_solve", "response_products")
 """Phases a run has many of: summarized after the timeline (listed in it with --all)."""
 SHOWN_EXTRAS = (
     "sweeps", "per_sweep", "solve", "other", "load", "predict", "gb", "ld_gb", "genotype_pass", "blocks", "parts", "files", "columns",
-    "models", "rounds", "codes", "state", "iterations", "restarts", "passes", "solves", "warm",
+    "models", "rounds", "state", "iterations", "restarts", "passes", "solves", "warm",
 )
 """The timing lines' extras the report shows: durations, sizes and counts of the run's
-own work, never of people, where a read's codes came from (``codes``: the store, or Stage 0's kept codes), and a
-pipeline step's state (``all_of_us.pipeline._run_step``: reused, computed, part or failed)."""
+own work, never of people, and a pipeline step's state (``all_of_us.pipeline._run_step``: reused, computed, part or failed)."""
 FRAMES_SHOWN = 4
-DATA = ("tree_digest", "stage0", "far_field", "summary_band", "resident_fill", "store_read")
+DATA = ("tree_digest", "genotype_read", "stage0", "summary_band", "resident_fill", "uploaded_read")
 """The phases that read genotypes or make their LD."""
 ROW = (
     "seconds_whole", "seconds_data", "seconds_curvature", "seconds_means", "seconds_prior", "seconds_modes", "seconds_closing", "seconds_unnamed",
@@ -87,8 +86,7 @@ class Sample:
 @dataclass
 class Round:
     phase: Phase
-    derivatives: float
-    response: float
+    curvature: float
     halved: bool
 
 
@@ -138,7 +136,7 @@ def parse(lines) -> Profile:
     with no timestamp (a traceback, a partly copied last line) is skipped."""
     profile = Profile()
     first = None
-    derivatives = response = 0.0
+    spent = 0.0
     halved = False
     rounds: list = []
     after_loop = None  # the solves since a loop ended: a search's, or those of the next loop's first round
@@ -164,8 +162,7 @@ def parse(lines) -> Profile:
         profile.activity.append(at)
         curvature, trial, timing = CURVATURE.match(text), TRIAL.match(text), TIMING.match(text)
         if curvature:
-            derivatives += float(curvature.group(1))
-            response += float(curvature.group(2))
+            spent += float(curvature.group(1))
         elif trial:
             halved = halved or float(trial.group(1)) < 1.0
         elif COMPLETED.match(text):
@@ -175,9 +172,9 @@ def parse(lines) -> Profile:
             phase = Phase(timing.group(1), at, float(timing.group(2)), dict(EXTRA.findall(timing.group(3))))
             profile.phases.append(phase)
             if phase.name == "eb_iteration":
-                rounds.append(Round(phase, derivatives, response, halved))
+                rounds.append(Round(phase, spent, halved))
                 profile.rounds.append(rounds[-1])
-                derivatives = response = 0.0
+                spent = 0.0
                 halved = False
                 profile.searches += [solve for solve in after_loop or [] if not inside(solve, [phase])]
                 after_loop = None
@@ -233,7 +230,7 @@ def row(text: str) -> dict:
     searches = named("mode_search") or profile.searches
     averages = named("variance_average")
     data = covered(phase for phase in named(*DATA) if not inside(phase, [*rounds, *searches, *averages]))
-    curvature = sum(entry.response for entry in profile.rounds)
+    curvature = sum(entry.curvature for entry in profile.rounds)
     means = sum(float(phase.extra["solve"]) for phase in rounds)
     prior = sum(float(phase.extra["other"]) for phase in rounds) - curvature + sum(phase.seconds for phase in averages)
     modes, closing = (sum(map(exact, phases)) if phases else None for phases in (searches, named("closing")))
@@ -360,14 +357,13 @@ def _loops(profile: Profile) -> list:
     for index, loop in enumerate(profile.loops, 1):
         rounds = loop.rounds
         solve = sum(float(entry.phase.extra.get("solve", 0.0)) for entry in rounds)
-        curvature = sum(entry.derivatives + entry.response for entry in rounds)
-        derivatives = sum(entry.derivatives for entry in rounds)
+        curvature = sum(entry.curvature for entry in rounds)
         other = sum(entry.phase.seconds for entry in rounds) - solve - curvature
         searched = [entry for entry in rounds if entry.halved]
         usage = _usage(profile, loop.phase.start, loop.phase.end)
         rows.append(
             f"eb loop {index}: {loop.phase.seconds:.1f} s from {_offset(loop.phase.start)}, {len(rounds)} rounds: solve {solve:.1f} s, "
-            f"curvature {curvature:.1f} s (derivatives {derivatives:.1f} s), other {other:.1f} s; line search {len(searched)} rounds, "
+            f"curvature {curvature:.1f} s, other {other:.1f} s; line search {len(searched)} rounds, "
             f"{sum(entry.phase.seconds for entry in searched):.1f} s; gpu% median {_number(usage['gpu_median'], 0)}"
         )
         if rounds:

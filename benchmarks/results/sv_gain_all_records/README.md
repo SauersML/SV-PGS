@@ -42,8 +42,8 @@ SVs that SNPs predict well have little left to add, and here SNPs predict them b
 from a few thousand haplotypes. So this set gives a lower end of the gain, as `sv_gain` gives an upper one.
 
 *A third prediction* was made trait by trait, by somebody who hadn't seen this table, and is in [`theory`](../theory/README.md) with its
-verdict. For the true prior, trained on Europeans at 0.05, it gave a gain per share of 0.34 in Europeans and 0.20 in admixed Africans. That is
-twice what the fits gain, so it is wrong there. It treats the other records as many small effects, where the prior knows that few have one. At
+verdict. For the true prior at 0.05 it gave a gain per share of 0.34 in Europeans and 0.20 in admixed Africans, trained on Europeans, and 0.32
+in both, trained on all groups. That is 1.5 to 2.3 times what the fits gain, so it is wrong there. It treats the other records as many small effects, where the prior knows that few have one. At
 0.008 it was right, trained on all groups and on Europeans, though always a little high.
 
 **Two predictions disagree.** For the true prior, trained on all groups, the judgement had been a gain of 0.035 (0.015 to 0.06) at 0.05 and
@@ -66,7 +66,9 @@ Scored in all held-out people, 16 traits each. Gain in r2 from the SVs, and per 
   trained on Europeans.
 - **One density gets less than expected.** At 0.05, trained on all groups, it gains 0.004 where 0.015 (0.005 to 0.035) was expected, an eighth of the true prior's gain and not half. Trained on Europeans it is a third.
   At 0.008 it is about a fiftieth.
-- **What is missing is in the prior, not in the working out.** On the same traits at 0.008, trained on all groups, the exact posterior means gain 0.0127 and the fits 0.0126. (Rows of the exact ones to follow.)
+- **What is missing is in the prior, not in the working out.** On the same traits at 0.008, trained on all groups, the exact posterior means gain 0.0127 and the fits 0.0126
+  ([`exact_posterior`](../exact_posterior/README.md)). Trained on Europeans they gain 0.0150 and 0.0162, a difference of 0.0012 (standard error 0.0010). There the fits without SVs may lose a
+  little, 0.0015 (0.0007) in r2.
 - **At 0.008, trained on all groups, the calculated gain is twice the fitted one.** It was calculated for the same effects with other noise. With the fits' own noise it
   is the fits' value, so the two differ by the luck of the noise. The best number for these traits is their mean, about 0.019 in r2.
 - **In every group.** With the true prior the gain per share at 0.05, trained on all groups, lies between 0.17 (0.04) in Europeans and 0.25 (0.04) in South Asians. Trained on Europeans at
