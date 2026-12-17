@@ -179,6 +179,11 @@ def keep_rounds(folder: Path) -> None:
         return state
 
     def write(timed) -> None:
+        if not current:
+            # The stage that learns one variance, before the searches: it reads no V by ``_outer_state``.
+            SEARCH["now"] = "one variance"
+            print("ROUND", json.dumps({"search": "one variance", "round": timed.rounds, "seconds": round(time.time() - begun)}), flush=True)
+            return
         pages = int(Path("/proc/self/statm").read_text().split()[1])
         print("ROUND", json.dumps({
             "search": current["name"], "round": timed.rounds, "seconds": round(time.time() - begun), "sweeps": int(current["oracle"].model_passes[0]),
