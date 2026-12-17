@@ -57,7 +57,7 @@ from sv_pgs.phase_timer import TimedOracle, part, timing
 from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, resumed, swept_bytes
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
-from sv_pgs.prior_average import VALUE_SPACINGS, expected_heritability, heritability_prior, variance_walk
+from sv_pgs.prior_average import ACTING_SHARES, VALUE_SPACINGS, acting_law, expected_heritability, heritability_prior, variance_walk
 from sv_pgs.progress import log
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
@@ -2390,6 +2390,24 @@ def fit_empirical_bayes(
 
                 peaks.append(_Peak("one variance", laws, [alone(model) for model in range(gaussian.model_count)], place.sites))
                 del place
+            for acting in ACTING_SHARES:
+                # A share of less than one effect is a law of no effect, which every other one's average holds already.
+                if acting * (prior.variant_count if places is None else len(places.offsets)) < 1.0:
+                    continue
+                allowance[:], allowance_spent[:] = EB_PASSES, False
+                law, oracle = acting_law(prior, acting, float(np.log(LOGISTIC_VARIANCE)), places), oracle_on(prior, noise, None, model_sites)
+                solved = oracle._solved([replace(law) for _model in range(gaussian.model_count)], averaged)
+                oracle._panel_grams.clear()
+
+                def reached(model: int, oracle: Any = oracle) -> _Held:
+                    return _Held(once("component", lambda: _Component.of(oracle, fixed_points, model), whole=True), 1, folder)
+
+                peaks.append(_Peak(
+                    f"{acting:.3g} acting", [law] * gaussian.model_count, [reached(model) if model in solved else None for model in range(gaussian.model_count)],
+                    oracle.sites, highest=False,
+                ))
+                without += [f"model {model}: no fixed point with {acting:.3g} of its effects acting, and the average over its priors is without that" for model in averaged if model not in solved]
+                del oracle
             mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks, places)
             timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
         return _searched_fit(
@@ -2924,12 +2942,14 @@ def _over_variances(
 
 
 class _Peak(NamedTuple):
-    """A place where the evidence for the prior is highest among those near it: per model the hyperparameters, the solutions held there, and the sites they start from."""
+    """A prior to average over: per model the hyperparameters, the solutions held there (None: it has none), and the sites they start from. ``highest``: the evidence is highest
+    here among the priors near it."""
 
     name: str
     given: Sequence[MixtureHyperparameters]
-    held: Sequence[_Held]
+    held: Sequence[_Held | None]
     sites: Sequence[BernoulliSites | None]
+    highest: bool = True
 
 
 def _average_priors(
@@ -2941,7 +2961,8 @@ def _average_priors(
     The prior on the class densities can have several such peaks. One is where their search ended, ``peaks[0]``, whose solutions ``mixture`` holds. Another
     is its edge with one variance for every effect (``fit_place``: a log-normal one lattice step wide, every penalty weight at infinity). With few cases
     they are often within a nat of each other while their scores differ several times in size or one of them is nothing, and neither is the better one
-    in general. Each has the same share beforehand, and its evidence is its ELBO less its smoothness penalty, averaged over the factor
+    in general. The others are laws no search chose, under which only a share of the effects acts (``acting_law``): how many act is what
+    few cases tell least, and what the scores depend on most. Each has the same share beforehand, and its evidence is its ELBO less its smoothness penalty, averaged over the factor
     (``_over_variances``). Under each prior the solutions have their weights by place. A model whose priors' scores lie further from their average than
     that is from nothing says so (``model_acceptance.SIZE_OPEN``)."""
     tolerance = 0.5 / main.draw_count
@@ -2951,10 +2972,12 @@ def _average_priors(
         owner: list[int] = []
         for index, peak in enumerate(peaks):
             # A peak's average can't be above its highest value: one far below what is there already isn't asked for.
-            best = max(point.elbo for point in peak.held[model].components)
-            if parts and best - np.logaddexp.reduce([part.share for part in parts]) <= np.log(tolerance):
-                continue
             given, held = peak.given[model], peak.held[model]
+            if held is None:
+                continue
+            best = max(point.elbo for point in held.components)
+            if peak.highest and parts and best - np.logaddexp.reduce([part.share for part in parts]) <= np.log(tolerance):
+                continue
             factors, refused = once("variances", lambda: _over_variances(main, statistics, seed, model, given, held, peak.sites, own))
             unresolved[model] += len(refused)
             refusals.extend(refused)
