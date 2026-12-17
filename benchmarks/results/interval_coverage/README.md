@@ -12,9 +12,11 @@ fit learns one prior and goes on as if it were known exactly.
 
 | Commit | What it does with the learned prior |
 |---|---|
-| `48cd041b` | Takes it as known. (It averages yes/no traits only, and there are none here.) |
-| `afa72066` | Averages over it and one variance for all effects, and over a factor on all variances of each, weighed by the evidence and by a prior on the heritability. |
-| `48cd041b`, arm `oracle` | Is given the true prior. This shows what perfect knowledge of the prior would bring. |
+| `975db33a` | Takes it as known. |
+| `4f41fd8b` | Averages over it and one variance for all effects, and over a factor on all variances of each, weighed by the evidence and by a prior on the heritability. |
+| `975db33a`, arm `oracle` | Is given the true prior. This shows what perfect knowledge of the prior would bring. |
+
+Apart from the average, the two packages differ only in how a yes/no trait is fitted, and there is none here.
 
 The traits are the 27 of `convergence`: `infinitesimal`, `sparse`, `annotated` and `wrong` at heritabilities .007 and .05, and `null`, seeds 5 to 7;
 10,000 people in training, 10,000 records, true genotypes, 20,001 people held out. An interval counts as right in a person if it holds their true
@@ -22,7 +24,7 @@ genetic value.
 
 ## The rule
 
-For each heritability apart, in the traits whose fit at `48cd041b` is certified and found something:
+For each heritability apart, in the traits whose fit at `975db33a` is certified and found something:
 
 1. **Better:** with the average the intervals hold more, by more than two standard errors of the paired difference.
 2. **As good as knowing the prior:** they don't hold less than with the true prior by more than two standard errors.
@@ -34,7 +36,7 @@ changed after they are seen is judged on other seeds.
 
 ## What is expected
 
-| Share of people held | known (`48cd041b`) | averaged (`afa72066`) | true prior |
+| Share of people held | known (`975db33a`) | averaged (`4f41fd8b`) | true prior |
 |---|---|---|---|
 | Heritability .007 | 77% | 83% | 86% |
 | Heritability .05 | 81% | 83% | 87% |
@@ -45,12 +47,12 @@ left to widen the intervals, so more than half of the gap should stay open there
 ## Making it again
 
 From a clean checkout, on Linux. The study is that of `6a61fa83`, which reads fits with one prior and with several; the package comes from the commit
-compared, here `afa72066`, and in a second checkout from `48cd041b`:
+compared, here `4f41fd8b`, and in a second checkout from `975db33a`, which is on `main`:
 
     git checkout 6a61fa83
-    git fetch origin tag experiment/interval_coverage/afa72066 && git checkout afa72066 -- sv_pgs
+    git fetch origin tag experiment/interval_coverage/4f41fd8b && git checkout 4f41fd8b -- sv_pgs
     uv run --locked python -m benchmarks.prior_study.convergence FOLDER --people 10000 --jobs 4
 
-and with the true prior, in the checkout with `48cd041b`, on the people and traits that this has made in `FOLDER/wide`:
+and with the true prior, in the checkout with `975db33a`, on the people and traits that this has made in `FOLDER/wide`:
 
     uv run --locked python -m benchmarks.prior_study.arms fit --cohort FOLDER/wide --arm oracle --train 10000 --scenarios infinitesimal sparse annotated wrong --seeds 5 6 7 --out FOLDER/oracle
