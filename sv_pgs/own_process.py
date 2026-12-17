@@ -259,6 +259,7 @@ class OwnProcess:
                 # The matrices that BLAS gets there are small, and its threads would be beside those of every other process.
                 env={**os.environ, "PYTHONPATH": os.pathsep.join(path or os.getcwd() for path in sys.path), "OPENBLAS_NUM_THREADS": "1"},
             )
+        progress.helpers.add(self._process.pid)
         self._end = here
         self._line = _Line(here, workers)
 
@@ -281,6 +282,7 @@ class OwnProcess:
         """Ends it, whatever it is doing. Another thread's ``call`` raises then."""
         self._process.terminate()
         self._process.wait()
+        progress.helpers.discard(self._process.pid)
 
     def close(self) -> None:
         self.end()

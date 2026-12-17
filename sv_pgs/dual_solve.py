@@ -127,6 +127,8 @@ class DualTileSource(Protocol):
     sample_count: int
     variant_count: int
     block_bounds: list[tuple[int, int]]
+    alone: bool = True
+    """Whether no other fit was beside this one when it began (``side_by_side``): then what it finds no room for has none here."""
 
     def kept(self) -> dict[Any, Any]:
         """What its readers keep for as long as it lives."""
@@ -161,7 +163,10 @@ class DualTileSource(Protocol):
         return run_blocks(self.array_module, self.sample_count, works, self.blocks(), self.array_module.asarray)
 
     def together(self, work: Work, request: Any) -> Any:
-        """``work``'s answer to ``request``, which other fits' requests may share (``side_by_side``): here none does."""
+        """``work``'s answer to ``request``, which other fits' requests may share (``side_by_side``): here none does. MemoryError where the process has
+        taken more than the ledger has: not every array has a lease, and a fit is to end here and not in the kernel's hands."""
+        if (broker := current_broker()) is not None:
+            broker.make_room(HOST, 0, "the next read of the genotypes")
         outcome, = one_read(self, [(work, [request])])
         if isinstance(outcome, Exception):
             raise outcome
