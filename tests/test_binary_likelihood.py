@@ -233,7 +233,7 @@ EARLY_TOLERANCE = 1e-2
 
 def _ascents_with_early_ends() -> tuple[float, list[SiteAscent | None]]:
     """The maximum of the same three cases, and for each of 20 seeds the ascent, None without an end after 200 solves, by a solver whose value is up to
-    ``remaining`` below its maximum, by another amount at each solve, as sweeps end."""
+    ``remaining`` below its maximum, by another amount at each solve, and which goes on until that is enough, as sweeps do."""
     generator = np.random.default_rng(3)
     genotype = generator.normal(size=(60, 1))
     labels = (genotype[:, 0] >= np.sort(genotype[:, 0])[-3]).astype(float)
@@ -242,8 +242,10 @@ def _ascents_with_early_ends() -> tuple[float, list[SiteAscent | None]]:
         short, ascent, sites = np.random.default_rng(seed), SiteAscent(EARLY_TOLERANCE), BernoulliSites.start(labels)
         for _solve in range(200):
             state, remaining = solve(sites), 0.5 * EARLY_TOLERANCE * short.random()
+            while not ascent.enough(state.value + sites.constant() - remaining, remaining, 1e-9, np.inf):
+                remaining *= 0.5
             following = ascent.advance(
-                sites, state.value + sites.constant() - remaining, 1e-9, (state.mean, state.variance), remaining, lambda: None, lambda _state: None,
+                sites, state.value + sites.constant() - remaining, 1e-9, (state.mean, state.variance), remaining, lambda: None, lambda _state: None, None,
             )
             if following is None:
                 break
@@ -258,14 +260,28 @@ def test_a_solver_that_stops_early_does_not_shorten_the_steps_for_ever() -> None
     assert all(ascent.bound <= maximum + 1e-8 for ascent in ended)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "a known fault: with a solver that stops early a fit can end about .05 nats below its maximum while it states that .009 are left. Near the end a "
-    "step promises no more than the two solves left open, so L's bend can't be read from it. Meant to cure it: finish a solve until it leaves open "
-    "at most a quarter of what the next step promises, then this mark goes"
-))
 def test_a_solver_that_stops_early_ends_near_the_maximum() -> None:
     maximum, ended = _ascents_with_early_ends()
     assert all(ascent.bound >= maximum - 5.0 * EARLY_TOLERANCE for ascent in ended if ascent is not None)
+
+
+def test_a_solve_at_its_maximum_ends_whatever_the_last_one_s_rate() -> None:
+    """A rate of one says that steps take nothing of what is left; at the maximum no step can show another."""
+    generator = np.random.default_rng(3)
+    genotype = generator.normal(size=(60, 1))
+    labels = (genotype[:, 0] >= np.sort(genotype[:, 0])[-3]).astype(float)
+    solve = _dense_step(genotype, 1e4, [])
+    sites, state, reached = bernoulli_ascent(solve, BernoulliSites.start(labels), 1e-12)
+    ascent = SiteAscent(1e-8, rate=1.0)
+    for _solve in range(60):
+        state = solve(sites)
+        value, rounding = state.value + sites.constant(), state.rounding + sites.rounding()
+        following = ascent.advance(sites, value, rounding, (state.mean, state.variance), 0.0, lambda: None, lambda _state: None, None)
+        if following is None:
+            break
+        sites = following
+    assert following is None
+    assert ascent.bound == pytest.approx(reached.bound, abs=1e-9)
 
 
 def test_the_null_model_is_calibrated_in_the_large_and_near_the_maximum_likelihood_fit() -> None:

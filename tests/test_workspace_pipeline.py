@@ -440,9 +440,10 @@ def test_the_config_names_every_key_and_canonical_phenotypes(workspace) -> None:
     synthetic, _client = workspace
     with pytest.raises(ValueError, match="every key is required"):
         WorkspaceConfig.from_mapping({key: value for key, value in synthetic.raw.items() if key != "truth_calls"})
-    # A missing gene_annotation says which public file to point it at.
-    with pytest.raises(ValueError, match=r"gencode\.v38\.basic\.annotation\.gtf\.gz"):
-        WorkspaceConfig.from_mapping({key: value for key, value in synthetic.raw.items() if key != "gene_annotation"})
+    # A missing key for a public download says which file to point it at.
+    for lacking, file in (("gene_annotation", "gencode.v38.basic.annotation.gtf.gz"), ("tandem_repeats", "GRCh38_AllTandemRepeatsandHomopolymers_slop5.bed.gz")):
+        with pytest.raises(ValueError, match=re.escape(file)):
+            WorkspaceConfig.from_mapping({key: value for key, value in synthetic.raw.items() if key != lacking})
     with pytest.raises(ValueError, match=r"unknown keys \['no_such_key'\]"):
         WorkspaceConfig.from_mapping({**synthetic.raw, "no_such_key": None})
     with pytest.raises(ValueError, match="canonical name"):

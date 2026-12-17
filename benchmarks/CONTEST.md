@@ -53,6 +53,7 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 - **5 and 6** settle open options of the other methods, each in the way that helps that method most: the highest mean `genetic_r2` over the ten scenarios at heritability 5%. No result from them is reported as a comparison. Four methods have such options. The mean over the twenty tuning traits, a score that is the same for everyone counted as 0, chose the setting in bold:
   - `gvamp`, how many steps its inner estimation of the prior takes: **its default of 2, 0.443**; 100, 0.433; 1,000, 0.422.
   - `megaprs`, whether it estimates an inflation of the statistics: **yes, its default, 0.495**; no (`--no-scale`), 0.491.
+  - `megaprs` with more than 10,000 people, whose correlations LDAK refuses to compute unless told how. Settled on 17 December at 30,000 people, on seeds 5 and 6 of the ten kinds of trait of `results/contest_sizes` at heritability 0.05 and 0.008, forty traits, highest mean `r2`: all people (`--allow-many-samples`), 0.281; **5,000 random people, LDAK's own advice, 0.285**. The two differ by chance more than by this on single traits.
   - `megaprs_annotated`, the same: yes, 0.462; **no, 0.492**.
   - `sbayesrc`, the starting shares of its mixture, which are meant for millions of records: its default, 0.249, with 13 of the 20 scores the same for everyone; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.417**, with 5. The change repairs failures more than it improves scores.
   - `sbayesrc_plain`, the same: its default, 0.383, with 8 such scores; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.403**, with 6. A starting heritability of 5% was tried too, though this plan had not listed it. It helped neither, with either set of shares. Two of the `sbayesrc` fits with it failed, one with each set of shares, and are counted as 0.
@@ -103,7 +104,7 @@ Written on 17 December 2026, before any of these traits was drawn. On three seed
 
 ## Three sizes
 
-SV-PGS and eight other tools at 10,000, 30,000 and 100,000 people, measured and yes/no traits, few and many acting variants: design, bar and expectation are in `results/contest_sizes/README.md`, written before a trait was drawn.
+SV-PGS and nine other tools at 10,000, 30,000 and 100,000 people, measured and yes/no traits, few and many acting variants: design, bar and expectation are in `results/contest_sizes/README.md`, written before a trait was drawn.
 
 ## Sizes
 

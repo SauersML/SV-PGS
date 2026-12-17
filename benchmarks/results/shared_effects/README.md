@@ -1,6 +1,11 @@
 # A hundred yes/no traits that share part of their effects: what do the rare ones gain?
 
-*No part that counts has been fitted yet. The question, the design, the guesses and the bar were written down first.*
+*The question, the design, the guesses and the bar were written down before the first fit (0c139f4c).*
+
+**Answer.** They gain a lot, and unrelated traits lose nothing. A trait with 0.1 % cases has an r2 of .003 by itself. If it shares a quarter of its effects with nine other traits, adding up their
+finished scores makes that .026; with half shared it is .110, and with nine tenths .291. That is 20, 43 and 63 % of what could be gained. The bar is **missed in two places**: half of the possible
+gain is not reached where half is shared, and where all hundred traits are related the scores of the rarest are too small. [Repaired weights](#repair) bring a little more, .030, .114 and .298, and make the
+size of the scores right over the whole genome. These are made-up traits and exact posteriors, not yet the package's own fits.
 
 **Question.** A hundred yes/no traits are measured on the same 100,000 people, some with 20 % cases and some with 0.1 %. Relatives share a part of
 their effects. How much better do the scores of the rare traits get if all traits are learned together, compared with one fit per trait? And
@@ -36,6 +41,69 @@ varies, and the traits have fewer cases step by step.
   unrelated common diseases fell from .28 to .19.
 - The exact posterior stands in for the package's fit. It knows the law of the effects, which a fit has to learn.
 
+## Results
+
+*These are the first weights, and the verdict is theirs. The tables in this folder hold the repaired ones; the first are in 5ec5956d.*
+
+Thirty parts. r2 of the four rarest kinds of traits, .58 / .32 / .18 / .1 % cases; the last column is the part of the ceiling's gain that was learned.
+
+| Scenario | `nothing` | `relatives` | `told` (ceiling) | learned |
+|---|---|---|---|---|
+| `share_0` | .011 / .007 / .004 / .003 | .011 / .007 / .004 / .003 | .012 / .007 / .004 / .003 |  |
+| `share_25` | .012 / .006 / .004 / .003 | .042 / .037 / .031 / .026 | .120 / .118 / .116 / .116 | 28 / 27 / 24 / 20 % |
+| `share_50` | .012 / .007 / .004 / .003 | .131 / .120 / .117 / .110 | .257 / .253 / .253 / .253 | 49 / 46 / 45 / 43 % |
+| `share_90` | .012 / .007 / .004 / .003 | .304 / .303 / .296 / .291 | .461 / .464 / .462 / .463 | 65 / 65 / 64 / 63 % |
+| `all_50` | .013 / .006 / .003 / .002 | .228 / .227 / .225 / .222 | .456 / .456 / .454 / .454 | 49 / 49 / 49 / 49 % |
+
+And of three more frequent kinds, 20 / 6.2 / 1.9 % cases:
+
+| Scenario | `nothing` | `relatives` | `told` (ceiling) | learned |
+|---|---|---|---|---|
+| `share_0` | .322 / .161 / .053 | .322 / .161 / .053 | .335 / .170 / .055 |  |
+| `share_25` | .324 / .168 / .056 | .325 / .179 / .078 | .364 / .239 / .147 | 3 / 15 / 25 % |
+| `share_50` | .325 / .165 / .052 | .334 / .216 / .147 | .411 / .327 / .268 | 11 / 31 / 44 % |
+| `share_90` | .319 / .164 / .052 | .354 / .321 / .307 | .489 / .472 / .460 | 21 / 51 / 63 % |
+| `all_50` | .321 / .173 / .051 | .372 / .292 / .242 | .603 / .521 / .464 | 18 / 34 / 46 % |
+
+**By the bar, for `relatives`:**
+
+1. *No harm:* **passed.** Where nothing is shared, r2 falls by at most .0001 and the slope moves by at most .01.
+2. *Gain:* **passed.** In `share_25` the four rarest kinds have 3.5 to 9.7 times the r2 of `nothing`, in `share_50` 11 to 37 times, in `share_90` 25 to 100 times.
+3. *Of what is possible:* **passed in `share_90`** (63 to 65 %), **missed in `share_50`** (43 to 49 %, where half was asked for).
+4. *Honest scores:* passed in all families of ten (.92 to 1.06). **Missed in `all_50`:** 1.16 at .18 % cases and 1.24 at .1 %. These scores are too small, not too large.
+
+`pooled` has not been run here.
+
+### Repair
+
+Why were the scores too small where all hundred are related? Each relative's weight was shrunk to 0 by itself. A hundred relatives that all say the same are then all taken for weak, and their sum comes out too
+small. Now the weights are shrunk to a middle that is learned from all traits. A second mistake showed in a test with people: a relatives' part that was shrunk to almost nothing still took away from the
+trait's own score. Its overlap is now scaled down with it. The first was found on the thirty parts here, so they are no test of it; [`real_relations`](../real_relations) is one.
+
+r2 at .58 / .32 / .18 / .1 % cases, and the slope at .1 %, as the mean of the parts' own slopes and over the whole score:
+
+| Scenario | first weights | repaired | slope, first (parts) | repaired (parts) | repaired (whole) |
+|---|---|---|---|---|---|
+| `share_0` | .0115 / .0074 / .0042 / .0026 | .0115 / .0074 / .0042 / .0025 | .99 | .99 | .99 |
+| `share_25` | .042 / .037 / .031 / .026 | .044 / .039 / .035 / .030 | .96 | 1.08 | 1.07 |
+| `share_50` | .131 / .120 / .117 / .110 | .131 / .121 / .120 / .114 | 1.02 | 1.09 | 1.09 |
+| `share_90` | .304 / .303 / .296 / .291 | .305 / .304 / .298 / .298 | .94 | .97 | .97 |
+| `all_50` | .228 / .227 / .225 / .222 | .238 / .237 / .235 / .234 | 1.24 | 1.19 | 1.01 |
+
+- **The two counts of the slope disagree in `all_50`, and the bar was read with the first.** By the mean of the parts' own slopes it is still missed, now by eight kinds of traits (1.10 to 1.19). A person's score is
+  the sum over the genome, and for that sum the slope is .98 to 1.01 for every kind. In parts where the relatives' scores are weak the sum is too small, and where they are strong too large: at .1 % cases the slope is
+  1.47 in the ten weakest parts and .89 in the ten strongest. Weights that are the same everywhere cannot know that. From here on the slope of the whole score counts.
+- **`share_50` stays missed:** 44 to 49 % of what is possible.
+
+What else the runs say:
+
+- **The more frequent traits gain too**, but less: .322 to .354 at 20 % cases in `share_90`, next to nothing in `share_25`.
+- **One part of the genome says too little about who is related.** Weights from a single part (`relatives_part`) bring less than half of the gain at .1 % cases in `share_25` and `share_50`, and cost the
+  most frequent traits .003 where nothing is shared.
+- **Time:** the weights take 2 to 9 s. The products with the LD before them were measured in [`related_diseases`](../related_diseases): 234 s once for a hundred traits and 10 million records on 16
+  processors, on top of the fits.
+- `told` gains .013 at 20 % cases even in `share_0`. It knows that the traits occur together, and so it knows a part of each one's chance errors from the others.
+
 ## Guesses
 
 r2 for the four rarest kinds of traits (.58 to .1 %, 100 to 600 cases) on average; `nothing` about .006.
@@ -60,3 +128,11 @@ For each kind of trait by itself, over the thirty parts, and for `pooled` as for
 4. **Honest scores:** its slope is between .9 and 1.1 wherever something is shared.
 
 The extra time is already known from `related_diseases cost`: 234 s for a hundred traits and 10 million records on 16 processors, on top of the fits.
+
+## Again
+
+    python -m benchmarks.prior_study.shared_effects part --cohort COHORT --parts PARTS --seeds 0 1 2
+    python -m benchmarks.prior_study.shared_effects join --parts PARTS --out fits.tsv
+
+COHORT is the folder `wide/chr22` that `benchmarks.prior_study.cohort` makes. d04ea9ec made the parts, seeds 0 to 29, but for seeds 26 and 29 of `share_50` and `share_90`, which 72d213c6 made after their first job had
+ended at its time limit. The older ones were renamed to what today's code reads. The tables here were joined by ce4e83f8. A scenario of one part takes 4 to 10 minutes on 16 processors.
