@@ -49,6 +49,8 @@ CENTIMORGANS = 5_981 / 12_071_326  # a base's share of the genetic map, taken as
 RELATED = 0.1  # percent of the bases that differ between two strains that must not be split
 FIFTHS, COMPONENTS, SEED = 5, 10, 1086
 KINDS = {"CONTR": "DEL", "TRA": "BND"}  # a contraction of a repeat is a deletion
+UNPLACED = 17
+MEASURED = 0.9  # the share of the traits that a strain needs
 METHODS = {"svpgs": "SV-PGS", "ridge": "ridge"}
 BLOCKS = 12  # of strains in each fifth, groups whole: what is drawn again and swapped
 RESULTS = Path(__file__).with_name("results") / "yeast_strains"
@@ -99,6 +101,21 @@ def structural_variants(path: Path, strains: list[str]) -> Iterator[tuple[tuple,
             yield (int(cells[0].removeprefix("chromosome")), position, int(fields.get("END", position)), 1, length, -length if kind == "DEL" else length, True, kind), codes
 
 
+def copy_numbers(path: Path, strains: list[str]) -> Iterator[tuple[tuple, np.ndarray]]:
+    """The fields and codes of the genes' copy numbers: for each gene and each depth of reads, whether a strain has more.
+    PLINK packs four strains into a byte, two bits each: 0 is twice the first allele, 3 twice the second, and allele 1 is
+    the greater depth. Genes that the reference lacks are on ``UNPLACED``."""
+    with tarfile.open(path) as archive:
+        table, people, packed = (archive.extractfile(f"SVcalls/full1086.CNVs.MAC1.plink.{ending}").read() for ending in ("bim", "fam", "bed"))
+    names = [line.split()[1] for line in people.decode().splitlines()]
+    order, rows = [names.index(strain) for strain in strains], table.decode().splitlines()
+    for line, record in zip(rows, np.frombuffer(packed[3:], dtype=np.uint8).reshape(len(rows), -1), strict=True):
+        number, _, _, position, first, _ = line.split()
+        pairs = np.unpackbits(record, bitorder="little").reshape(-1, 2)[order, 0]
+        if (codes := coded(2 * (pairs == (0 if first == "1" else 1)))) is not None:
+            yield (int(number), int(position), int(position), 1, 1, 1, True, "CNV"), codes
+
+
 def ploidies(path: Path) -> dict[str, int]:
     """Each strain's sets of chromosomes, from the table of its genes' copies."""
     with tarfile.open(path) as archive, gzip.open(archive.extractfile("GeneBasedPangenome/full3048Sace_MatrixCNV.tsv.gz"), "rt") as handle:
@@ -131,7 +148,8 @@ def fifths(group: np.ndarray) -> np.ndarray:
 
 
 def normal_scores(values: np.ndarray) -> np.ndarray:
-    return norm.ppf((rankdata(values) - 0.5) / values.size)
+    """The normal quantile of each value's rank; what is missing stays so."""
+    return norm.ppf((rankdata(values, nan_policy="omit") - 0.5) / np.count_nonzero(~np.isnan(values)))
 
 
 def components(codes: np.ndarray) -> np.ndarray:
@@ -153,18 +171,24 @@ def build(data: Path, out: Path) -> None:
     grown, ploidy = growth(paths["traits"]), ploidies(paths["genes"])
     with gzip.open(paths["distances"], "rt") as handle:
         sequenced = set(handle.readline().split()[1:])
-    strains = sorted(set(grown.dropna().index) & sequenced & set(ploidy))
-    print(f"{len(strains)} strains have all {grown.shape[1]} traits, SNPs, structural variants and a ploidy", flush=True)
+    strains = sorted(set(grown.index[grown.notna().mean(axis=1) >= MEASURED]) & sequenced & set(ploidy))
+    grown = grown.loc[strains]
+    print(f"{len(strains)} strains; of the {grown.shape[1]} traits' values {grown.isna().to_numpy().mean():.2%} are missing, at most {grown.isna().mean().max():.1%} of a trait", flush=True)
 
-    small, large = ([*found] for found in (small_variants(paths["small"], strains), structural_variants(paths["structural"], strains)))
+    small = [*small_variants(paths["small"], strains)]
+    large = [*structural_variants(paths["structural"], strains), *copy_numbers(paths["structural"], strains)]
     fields = pd.DataFrame([values for values, _ in small + large], columns=FIELDS)
     order = np.lexsort([fields["pos"], fields["chromosome"]])
     fields, codes = fields.iloc[order], np.array([codes for _, codes in small + large])[order]
     principal = components(np.array([codes for _, codes in small]))
     del small, large
-    parts = [annotate({name: part[name].to_numpy() for name in FIELDS} | {"cm": part["pos"].to_numpy() * CENTIMORGANS}, annotation["repeats"], annotation["genes"], f"chr{yeast_crosses.CHROMOSOMES[number - 1]}")
-             for number, part in fields.groupby("chromosome")]
-    variants = {name: np.concatenate([part[name] for part in parts]) for name in parts[0]}
+    parts = []
+    for number, part in fields.groupby("chromosome"):
+        part = {name: part[name].to_numpy() for name in FIELDS} | {"cm": part["pos"].to_numpy() * CENTIMORGANS}
+        ones = np.ones(part["pos"].size, dtype=np.int8)
+        parts.append(part | {"cls": 3 * ones, "in_gene": ones == 1, "in_exon": ones == 1, "log_tss_distance": 0.0 * ones} if number == UNPLACED
+                     else annotate(part, annotation["repeats"], annotation["genes"], f"chr{yeast_crosses.CHROMOSOMES[number - 1]}"))
+    variants = {name: np.concatenate([part[name] for part in parts]) for name in parts[0] if name != "symbolic"}
     records = records_of(variants, study_table(variants, codes.mean(axis=1) / (2 * CODES_PER_DOSAGE)), variants["chromosome"], np.ones(codes.shape[0]), ("in_exon", "in_gene", "log_tss_distance"))
 
     group, own = related(paths["distances"], strains), np.array([ploidy[strain] for strain in strains])
@@ -176,9 +200,11 @@ def build(data: Path, out: Path) -> None:
     for fifth in range(FIFTHS):
         arranged = np.argsort(held_out == fifth, kind="stable")
         folder = out / f"fifth_{fifth}"
+        # A value that is missing counts as an average one in the training, and ``read`` leaves it out.
         write_cohort(folder, lambda part, arranged=arranged: codes[part][:, arranged], np.arange(codes.shape[0]), records, variants["cls"], covariates[arranged], names,
-                     int((held_out != fifth).sum()), {name: normal_scores(grown.loc[strains, name].to_numpy())[arranged] for name in grown}, ("", ".no_svs"))
+                     int((held_out != fifth).sum()), {name: np.nan_to_num(normal_scores(grown[name].to_numpy()))[arranged] for name in grown}, ("", ".no_svs"))
         np.save(folder / "group.npy", group[arranged])
+        np.savez(folder / "known.npz", **{name: grown[name].notna().to_numpy()[arranged] for name in grown})
 
 
 def medium(trait: str) -> str:
@@ -205,18 +231,20 @@ def read(cohorts: Path, fits: Path, out: Path) -> None:
         with np.load(folder / "people.npz") as people, np.load(folder / "traits.npz") as traits:
             held_out = ~people["training"]
             covariates, outcomes = people["covariates"][held_out], {name: traits[name][held_out] for name in traits.files}
+        measured = np.load(folder / "known.npz")
         block = fifth * BLOCKS + in_blocks(np.load(folder / "group.npy")[held_out], BLOCKS)
         for trait, outcome in outcomes.items():
             text = contest.rows([folder.with_name(folder.name + ending) for ending in ARMS.values()], fits, list(METHODS), [trait])
             found = pd.read_csv(io.StringIO(text), sep="\t", dtype=str, keep_default_na=False)
             rows.append(found.assign(scenario=trait, seed=str(fifth), r2=found["trait_r2"]).drop(columns=["trait_r2", "auc", "cases", "log_loss"]))
-            left = compare_commits.beyond(covariates, outcome)
+            known = measured[trait][held_out]
+            left = compare_commits.beyond(covariates[known], outcome[known])
             for method in METHODS:
                 scores = [fits / f"{folder.name}{ending}" / trait / f"{method}.npz" for ending in ARMS.values()]
                 if all(path.exists() for path in scores):
-                    without, with_them = ((left - compare_commits.score_beyond(covariates, np.load(path)["genetic_mean"])) ** 2 for path in scores)
+                    without, with_them = ((left - compare_commits.score_beyond(covariates[known], np.load(path)["genetic_mean"][known])) ** 2 for path in scores)
                     for quantity, values in {"covariates": left**2, "without": without, "gain": without - with_them}.items():
-                        errors.setdefault((method, trait, quantity), np.full(FIFTHS * BLOCKS, np.nan))[fifth * BLOCKS : (fifth + 1) * BLOCKS] = np.bincount(block, values, minlength=(fifth + 1) * BLOCKS)[fifth * BLOCKS :]
+                        errors.setdefault((method, trait, quantity), np.full(FIFTHS * BLOCKS, np.nan))[fifth * BLOCKS : (fifth + 1) * BLOCKS] = np.bincount(block[known], values, minlength=(fifth + 1) * BLOCKS)[fifth * BLOCKS :]
     pd.concat(rows).to_csv(out / "fits.tsv", sep="\t", index=False)
     pd.DataFrame(errors, index=[f"block_{number}" for number in range(FIFTHS * BLOCKS)]).T.rename_axis(["method", "trait", "quantity"]).to_csv(out / "errors.tsv", sep="\t", float_format="%.3g")
 
