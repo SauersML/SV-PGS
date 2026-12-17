@@ -32,6 +32,10 @@ GROUP = 512
 """The records whose runs and lists stand together: the lists by people first, then by record."""
 PEOPLE = 1024
 """The people of a block, who stand together in every list and table: their part of 64 float64 columns fills half a core's second-level cache."""
+WARP = 32
+"""The threads of a card that work in step. They read a word of 2-bit places each."""
+WORD = 16
+"""The people whose places are a word of 4 bytes."""
 _COPIES = MAXIMUM_CODE // CODES_PER_DOSAGE + 1
 """The whole genotypes: 0, 1 and 2 copies. The rows of a part are numbers of ``PART`` digits to this base, 6,561 at the most."""
 _HALF = CODES_PER_DOSAGE // 2
@@ -39,6 +43,17 @@ _HALF = CODES_PER_DOSAGE // 2
 _SPREAD = np.uint64(0x9E3779B97F4A7C15)
 """2^64 over the golden ratio: the upper half of a key's product with it says where the key stands (Knuth, volume 3, section 6.4)."""
 _HALF_WORD = np.uint64(32)
+
+
+class Places(NamedTuple):
+    """Some records as a card takes them. ``words`` [record][group of WARP * WORD people][WARP] hold a person's copies in 2 bits, the first in the lowest,
+    or ``_COPIES`` for a code between. Those codes, signed, stand in ``others`` in the order of the people, a record's from ``first`` [record] on, and ``ahead``
+    [record][group] counts its ones in the groups before. ``first`` has one entry more, the last record's end."""
+
+    first: Any
+    words: Any
+    ahead: Any
+    others: Any
 
 
 class Shared(NamedTuple):
@@ -99,6 +114,29 @@ def stretch(codes, record, start, stop, held):
 def _signed(codes, records, people, out):
     for row in numba.prange(records.shape[0]):
         stretch(codes, records[row], 0, people, out[row])
+
+
+@compiled(parallel=True, nogil=True)
+def _places(codes, records, people, out):
+    for k in numba.prange(records.shape[0]):
+        words, ahead, at = out.words[k].reshape(-1), out.ahead[k], out.first[k]
+        line = np.full(words.shape[0] * WORD, -SIGNED_CODE_OFFSET, np.int8)
+        stretch(codes, records[k], 0, people, line)
+        for w in range(words.shape[0]):
+            if w % WARP == 0:
+                ahead[w // WARP] = at - out.first[k]
+            word, between, part = np.uint32(0), 0, line[w * WORD : (w + 1) * WORD]
+            for i in range(WORD):
+                code = np.int64(part[i]) + SIGNED_CODE_OFFSET
+                other = _differs(code, True, 0)
+                word |= np.uint32((_COPIES if other else code // CODES_PER_DOSAGE) << 2 * i)
+                between += other
+            words[w] = word
+            if between:
+                for i in range(WORD):
+                    if _differs(np.int64(part[i]) + SIGNED_CODE_OFFSET, True, 0):
+                        out.others[at] = part[i]
+                        at += 1
 
 
 @compiled(nogil=True)
@@ -355,3 +393,9 @@ class SharedCodes:
             raise ValueError(f"{out.shape} has no row of {self.people} people for each of {records.shape[0]} records")
         launch(_signed, self.arrays, records, self.people, out)
         return out
+
+    def places(self, records: NDArray[np.int64], out: Places) -> None:
+        """``records`` as a card takes them, into ``out``, whose ``others`` have room for as many codes as these records have ``fractions``."""
+        out.first[0] = 0
+        np.cumsum(self.fractions[records], out=out.first[1:])
+        launch(_places, self.arrays, records, self.people, out)
