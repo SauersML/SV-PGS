@@ -191,7 +191,8 @@ def _next(seed: int, *state) -> None:
 
 def probit_mean(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.ndarray, causal: np.ndarray, variance: np.ndarray, near: tuple, burn: int, sweeps: int, seed: int) -> np.ndarray:
     """Each effect's posterior mean where ``outcome`` says whether covariates + ``design``' effects + N(0, 1) is above zero
-    (Albert and Chib 1993). ``design`` [records, people] is free of the covariates, whose orthonormal ``basis`` has flat effects."""
+    (Albert and Chib 1993). ``design`` [records, people] is free of the covariates, whose orthonormal ``basis`` has flat effects.
+    ``variance`` and the result are on the scale where the noise has variance 1."""
     rng = np.random.default_rng(seed)
     records, starts = gram.shape[0], near[0]
     beta, total, present, linear = np.zeros(records), np.zeros(records), np.zeros(records), np.zeros(outcome.size)
@@ -244,7 +245,7 @@ def references(study: Study) -> dict[str, list[dict[str, float]]]:
     def chain(trait: int, times: int, seed: int) -> np.ndarray:
         outcome = study.traits[:training, trait]
         if np.unique(outcome).size == 2:
-            return probit_mean(design, basis, outcome, gram, study.causal, study.variance / study.noise, near, times * BURN, times * SWEEPS, seed)
+            return np.sqrt(study.noise) * probit_mean(design, basis, outcome, gram, study.causal, study.variance / study.noise, near, times * BURN, times * SWEEPS, seed)
         return posterior_mean(gram, (design @ outcome.astype(np.float32)).astype(np.float64), study.noise, study.causal, study.variance, *near, times * BURN, times * SWEEPS, seed, ALL_GIVEN)[0]
 
     traits = range(study.traits.shape[1])
