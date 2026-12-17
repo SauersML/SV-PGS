@@ -409,12 +409,13 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
     # gone, or that the engine no longer calls, fails. The line integrals
     # that ``svs_given`` replaces are taken only where the Laplace form fails, and two searches are compared only where the first one
-    # misses its criterion, which this small problem may not need: they have tests of their own.
+    # misses its criterion, which this small problem may not need: they have tests of their own. So does ``_average_priors``, which only a
+    # yes/no trait calls.
     replaced, names = arms.replaced, []
 
     def required(module, required=True, **values):
         names.extend(values)
-        needed = not {"_lines", "take_better"} & set(values)
+        needed = not {"_lines", "take_better", "_average_priors"} & set(values)
         return replaced(module, required=needed, **values)
 
     monkeypatch.setattr(arms, "replaced", required)

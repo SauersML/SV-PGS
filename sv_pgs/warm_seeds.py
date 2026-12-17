@@ -68,13 +68,14 @@ def component_mean(law: ProductMixtureDraws, working_bytes: int, component: int)
     step = tile_rows(law, working_bytes)
     grid = np.asarray(law.log_variance_grid, dtype=np.float64)
     classes = np.asarray(law.class_index)
+    scales, density = law.prior_of(component)
     for start in range(0, count, step):
         rows = np.arange(start, min(start + step, count))
         for position in np.unique(classes[rows]):
             members = rows[classes[rows] == position]
             shift = np.asarray(law.shift[component, members], dtype=np.float64)
             terms = _components(
-                np.asarray(law.log_density[position], dtype=np.float64), np.asarray(law.log_scale, dtype=np.float64)[members], grid,
+                density[position], scales[members], grid,
                 np.asarray(law.omega[component, members], dtype=np.float64), shift,
             )
             means[members] = shift * np.sum(np.asarray(terms.responsibility) * np.asarray(terms.conditional_variance), axis=1)
@@ -95,8 +96,9 @@ def component_means(law: ProductMixtureDraws, working_bytes: int, host_bytes: in
 
 
 def component_shares(law: ProductMixtureDraws) -> F64Array:
-    """Each component's weight, averaged over the members."""
-    return np.asarray(law.weights, dtype=np.float64) @ np.bincount(law.place, minlength=law.weights.shape[1]) / law.shape[0]
+    """Each component's weight, averaged over the members and, where the law has several, over its priors."""
+    members = sum(share * np.bincount(place, minlength=law.weights.shape[1]) for share, place in law.priors())
+    return np.asarray(law.weights, dtype=np.float64) @ members / law.shape[0]
 
 
 def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:

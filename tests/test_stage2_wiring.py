@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from threadpoolctl import threadpool_info, threadpool_limits
 
-from sv_pgs import fit_model, full_data_fit, scale_mixture_ep, stage2_wiring
+from sv_pgs import fit_model, full_data_fit, null_fit, scale_mixture_ep, stage2_wiring
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
@@ -32,12 +32,12 @@ from sv_pgs.dosage_store import (
     write_dosage_store,
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.fit_memory import FitSize, once_bytes
-from sv_pgs.full_data_fit import fit_bytes, order_bytes
-from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
+from sv_pgs.fit_memory import FitSize, once_bytes, unasked_bytes
+from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes, turn_bytes
+from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
 from sv_pgs.product_statistics import compute_product_statistics
-from sv_pgs.stage2_wiring import fit_places
+from sv_pgs.stage2_wiring import Memory, fit_places, host_beside_card, host_memory
 from sv_pgs.training_codes import TrainingCodes
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget, cuda_budget
@@ -216,7 +216,7 @@ def test_the_covariates_covariance_covers_every_direction_of_their_coefficients(
     rng = np.random.default_rng(12)
     first = rng.standard_normal(400)
     covariates = np.column_stack([np.ones(400), first, first + 1e-9 * rng.standard_normal(400)])
-    fit = stage2_wiring._covariate_least_squares(covariates, rng.standard_normal(400))
+    fit = null_fit.covariate_least_squares(covariates, rng.standard_normal(400))
     inverse = np.linalg.inv(np.linalg.qr(covariates, mode="r"))
     assert fit.degrees == 397
     # Either side's relative error is the condition number, about 1e9, times eps and the dimensions.
@@ -799,7 +799,7 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
         assert work_dir.is_dir()
         fitted_groups.append(models.tolist())
         return [
-            stage2_wiring._null_genetic_model(stage2_wiring._covariate_least_squares(covariates, targets[:, model]), draw_count, "stand-in")
+            null_fit.null_genetic_model(null_fit.covariate_least_squares(covariates, targets[:, model]), draw_count, "stand-in")
             for model in range(targets.shape[1])
         ]
 
@@ -951,19 +951,43 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         assert reason.endswith(f"the stage {('without', 'with')[gives_up]} annotations on {stages[0][1]} nodes ended uncertified: it stood still")
 
 
-def test_the_fits_and_their_orders_stay_within_their_share_of_the_memory() -> None:
+def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> None:
     """What the models side by side hold, their further orders and the room they work in come to no more than the share, wherever it has twice what
-    one model holds, for one model as for many; and half of a model's part is always left to its work."""
+    one model holds, for one model as for many; and half of a model's part is always left to its work. With a card there are two shares to stay within, and
+    a card that has more than enough changes nothing."""
     orders, alone = 64, 0
     for members, samples, covariates in ((300, 900, 2), (100_000, 100_000, 20), (5_000_000, 100_000, 20)):
         held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders))
         further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
+        on_card = max(DEVICE_PIECE_BYTES, card_bytes(members, samples))
         for fits in (1, 3, 100):
             for share in (held // 2, held, 2 * held, 2 * held + further, 2 * held + 7 * further, 9 * held + 30 * further, 1000 * held):
-                seats, room, beside = fit_places(share, fits, orders, members, samples, covariates)
+                host = host_memory(share, members, samples, covariates, orders)
+                seats, room, beside = fit_places([host], fits, orders)
+                assert fit_places([host, Memory(1 << 60, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders) == (seats, room, beside)
+                for card in (2 * on_card, 5 * on_card, 40 * on_card):
+                    few, work, orders_beside = fit_places([host, Memory(card, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders)
+                    assert 1 <= few <= seats and few * (on_card * orders_beside + work) <= card
+                    assert share < 2 * held or few * (held + (orders_beside - 1) * further + work) <= share
                 assert 1 <= seats <= fits and 1 <= beside <= orders and room >= min(share, HOST_PIECE_BYTES)
                 if share >= 2 * held:
                     assert seats * (held + (beside - 1) * further + room) <= share
                     assert room >= share // (2 * seats)
                     alone += fits == 1 and beside > 1
     assert alone
+
+
+@pytest.mark.parametrize("records", [1_000, 1_000_000, 5_000_000])
+def test_fits_on_a_card_leave_a_turn_its_room_on_the_host(records: int) -> None:
+    """Whatever the fits side by side hold and work with, the host has room for one curvature in its turn."""
+    size, orders, columns = FitSize(people=100_000, covariates=12, genotypes=0, table=0, annotations=30, chromosomes=(records,), threads=8), 64, 181
+    several = 0
+    for models in (2, 19, 100):
+        for free in (10**11, 10**12, 10**13):
+            host = host_beside_card(size, orders, columns, free)
+            seats, room, beside = fit_places([host], models, orders)
+            if seats > 1:
+                several += 1
+                fits = seats * (max(HOST_PIECE_BYTES, host.model) + (beside - 1) * max(HOST_PIECE_BYTES, host.order) + room)
+                assert unasked_bytes(size) + fits + turn_bytes(records, size.nodes, columns) <= free
+    assert several

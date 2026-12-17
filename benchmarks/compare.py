@@ -8,7 +8,8 @@ other on the same processors. Each study's line goes to a file of this run in ST
 commit of main is fitted once for everybody. ``--time`` fits both anyway: seconds are compared only between fits of one run.
 
 ``--between`` takes the versions between BASE and NEW, the oldest first. Where NEW is worse or slower, they get the studies that show it most, and the last lines
-name the step between two of them that did it, with its commits. Of more than ``STEPS`` versions so many get fitted, evenly spread. The command then ends with 1.
+name the step between two of them that did it, with its commits. At most ``STEPS`` of them are fitted at once, evenly
+spread, and then those within the step found, until it is one between neighbours. The command then ends with 1.
 ``.github/workflows/compare.yml`` does this for main.
 
 The studies come in ``LOOKS`` parts, and after each the answer is one of
@@ -182,6 +183,8 @@ class Pair(NamedTuple):
     r2: tuple[float, float]
     lost: tuple[int, int]
     """How many traits' signals each lost, those without a score among them."""
+    unseen: int
+    """How many traits' signals no version in the store finds. They count as lost by neither."""
     ended: tuple[int, int]
     log_loss: float | None
     """What NEW adds, as a share of BASE's."""
@@ -201,7 +204,7 @@ def pairs(held: Fits, base: str, new: str, studies: Iterable[Study]) -> list[Pai
         loss, auc = mean("expected_log_loss"), mean("expected_auc")
         lost = tuple(sum(not hunt.scored(fit) or top >= FOUND and fit["r2"] < top / 2 for fit, top in zip(fits, best)) for fits in (before, after))
         found.append(Pair(
-            *study, mean("r2") or (0.0, 0.0), lost, tuple(sum(map(hunt.scored, fits)) for fits in (before, after)), loss and loss[1] / loss[0] - 1, auc and auc[1] - auc[0],
+            *study, mean("r2") or (0.0, 0.0), lost, sum(top < FOUND for top in best), tuple(sum(map(hunt.scored, fits)) for fits in (before, after)), loss and loss[1] / loss[0] - 1, auc and auc[1] - auc[0],
             mean("seconds") if lines[0]["run"] == lines[1]["run"] else None))
     return found
 
@@ -257,15 +260,20 @@ def step(values: Sequence[float]) -> int:
     return min(range(1, len(values)), key=lambda place: spread(values[:place]) + spread(values[place:]))
 
 
-def blamed(held: Fits, trees: Mapping[str, str], telling: Sequence[Study], slower: bool) -> str:
-    """The versions in ``trees`` on the ``telling`` studies, and the step that made them worse or slower."""
+def spaced(low: int, high: int) -> list[int]:
+    """``low``, at most ``STEPS`` places evenly spread between the two, and ``high``."""
+    return sorted({low, high} | {low + 1 + round(at * (high - low - 2) / (STEPS - 1)) for at in range(STEPS) if high - low > 1})
+
+
+def blamed(held: Fits, trees: Iterable[str], telling: Sequence[Study], slower: bool) -> tuple[int, str]:
+    """The step between the versions ``trees`` that made the ``telling`` studies worse or slower, as the place of its later one, and in words."""
     fits = {commit: [fit for study in telling for fit in held[commit][study]["fits"]] for commit in trees}
     r2 = [fmean(fit["r2"] for fit in own) for own in fits.values()]
     seconds = [math.exp(fmean(math.log(fit["seconds"]) for fit in own if hunt.scored(fit))) if any(map(hunt.scored, own)) else math.nan for own in fits.values()]
     lines = [f"{commit}  r2 {accuracy:.4f}  {time:.1f} s  without a score {sum(not hunt.scored(fit) for fit in fits[commit])}" for commit, accuracy, time in zip(trees, r2, seconds)]
     place, names = step(seconds if slower else r2), list(trees)
     told = subprocess.run(["git", "log", "--no-merges", "--format=%h %s", f"{names[place - 1]}..{names[place]}", "--", "sv_pgs"], cwd=REPOSITORY, capture_output=True, text=True).stdout
-    return "\n".join([f"the {len(telling)} studies that show it most, version by version:", *lines, f"the step is from {names[place - 1]} to {names[place]}:", told])
+    return place, "\n".join([f"the {len(telling)} studies that show it most, version by version:", *lines, f"the step is from {names[place - 1]} to {names[place]}:", told])
 
 
 def compare(store: Path, base: str, new: str, name: str, workers: int, run: str, again: bool, between: Sequence[str] = ()) -> bool:
@@ -301,16 +309,26 @@ def compare(store: Path, base: str, new: str, name: str, workers: int, run: str,
         (store / f"{run}.tsv").write_text(table, encoding="utf-8")
         lost = [f"{setting} {seed}" for (setting, seed), pair in zip(seen, found) if pair.lost[1] > pair.lost[0]]
         print(table, f"{' against '.join(reversed(trees))}, level {name}: {said.upper()}{', SLOWER' if slower else ''}" + (f"\nlost or without a score only in the new one: {', '.join(lost)}" if lost else ""), sep="\n", flush=True)
+        if strong := [pair.unseen for pair in found if pair.setting == STRONG]:
+            print(f"signals of the {len(strong)} studies with one strong record that no version in the store finds, so that neither counts as losing them: {sum(strong)}", flush=True)
         if between and (said == "worse" or slower):
-            first, last = trees.items()
-            middle = unpacked(between if len(between) <= STEPS else [between[round(place * (len(between) - 1) / (STEPS - 1))] for place in range(STEPS)])
-            warm(middle, level.limit)
-            all_of_them = dict([first, *((commit, tree) for commit, tree in middle.items() if commit not in trees), last])
+            first, last = trees
+            line = [first, *(commit for commit in between if commit not in trees), last]
             for wanted in [reason for reason, true in ((False, said == "worse"), (True, slower)) if true]:
                 order = sorted(zip(found, seen), key=lambda one: -slowdown(one[0]) if wanted else (one[0].lost[0] - one[0].lost[1], one[0].r2[1] - one[0].r2[0]))
                 telling = [study for _pair, study in order[:workers]]
-                fit(telling, held, all_of_them, level, workers, store / f"{run}.jsonl", again)
-                print(blamed(held, all_of_them, telling, wanted), flush=True)
+                low, high = 0, len(line) - 1
+                while True:
+                    places = spaced(low, high)
+                    fresh = unpacked([line[at] for at in places if line[at] not in trees])
+                    warm(fresh, level.limit)
+                    trees |= fresh
+                    fit(telling, held, {line[at]: trees[line[at]] for at in places}, level, workers, store / f"{run}.jsonl", again)
+                    later, words = blamed(held, [line[at] for at in places], telling, wanted)
+                    print(words, flush=True)
+                    low, high = places[later - 1], places[later]
+                    if high - low == 1:
+                        break
     return said == "worse" or slower
 
 
