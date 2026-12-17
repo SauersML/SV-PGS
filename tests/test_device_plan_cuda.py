@@ -63,7 +63,7 @@ def test_a_sharded_source_solves_like_one_device() -> None:
     assert np.all(np.linalg.norm(one - two, axis=0) <= 2.0 * one_bound * (1.0 + standardized.shape[0] * EPS))
 
 
-def test_map_reduce_sums_every_block_within_the_reassociation_bound() -> None:
+def test_a_read_sums_every_block_within_the_reassociation_bound() -> None:
     from tests.test_dual_solve import _coded_problem
 
     standardized, codes, means, scales, bounds, _covariates, _weights, variances, _prior_mean, response = _coded_problem(47)
@@ -75,7 +75,7 @@ def test_map_reduce_sums_every_block_within_the_reassociation_bound() -> None:
         left = cupy.asarray(response)
         device_variances = cupy.asarray(variances)
         sharded = _sharded(codes, means, scales, bounds, (0, 1))
-        total = sharded.map_reduce(work, {"left": left}, {"variances": device_variances}, tuple(left.shape))
+        (total,), = sharded.read([dual_solve.BlockWork(block=work, shared={"left": left}, rows={"variances": device_variances}, images=(left.shape[1],), answers=list)])
         one_device = _sharded(codes, means, scales, bounds, (0,))
         block_images = []
         for start, stop, tile in one_device.blocks():

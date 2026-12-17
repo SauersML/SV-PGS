@@ -86,6 +86,31 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     np.testing.assert_allclose(oracle.covariate_coefficients(0), alpha, rtol=1e-8, atol=1e-10)
 
 
+def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: Path) -> None:
+    """Each carries its residual at weights of its own. How far apart they are in the first one's weights, ||Xp d||^2, is the dense
+    algebra's, and no pass over the genotypes is made for it."""
+    *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
+    size = moment_starts(statistics, prior)[0].mean_variance
+
+    def solved(mean_variance: float) -> _FullDataMeanField:
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        assert oracle([initial_hyperparameters(prior, mean_variance)])[0] is not None
+        return oracle
+
+    main, other = solved(size), solved(0.1 * size)
+    rows, move = sites.training, main.mean[:, 0] - other.mean[:, 0]
+    weights = main.sites[0].weights[rows]
+    assert np.max(np.abs(other.sites[0].weights[rows] / weights - 1.0)) > 0.01
+    root = np.sqrt(weights)[:, None]
+    basis = np.linalg.qr(root * covariates[rows])[0]
+    image = root[:, 0] * (standardized[rows] @ move)
+    dense = float(np.sum(np.square(image - basis @ (basis.T @ image))))
+    before = gaussian.count.passes
+    apart = main._move_square(move, main._predictor(main.residual[0], 0) - other._predictor(other.residual[0], 0), 0)
+    assert gaussian.count.passes == before
+    np.testing.assert_allclose(apart, dense, rtol=1e-8)
+
+
 @pytest.mark.parametrize("apart", [1e-2, 1e-5])
 def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly_a_variant(tmp_path: Path, apart: float) -> None:
     """They are a difference of sums which hold the covariates' share of every column. A covariate that explains all of a
