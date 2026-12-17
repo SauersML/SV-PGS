@@ -1356,6 +1356,19 @@ class _FullDataMeanField:
         weights = model_sites.weights[model_sites.training]
         return weights / float(np.mean(weights))
 
+    def _solve_corrected(
+        self, models: Sequence[int], hyperparameters: Sequence[MixtureHyperparameters], budgets: Sequence[int | None],
+    ) -> list[BaseException | None]:
+        """``_solve_models``, and C where a solve has ended. A solve compares its own values, which rise with its sweeps; C doesn't."""
+        outcomes = self._solve_models(models, hyperparameters, budgets)
+        for position, model in enumerate(models):
+            if outcomes[position] is None:
+                try:
+                    self._correct(model)
+                except FloatingPointError as error:
+                    outcomes[position] = error
+        return outcomes
+
     def _solve_models(
         self, models: Sequence[int], hyperparameters: Sequence[MixtureHyperparameters], budgets: Sequence[int | None],
     ) -> list[BaseException | None]:
@@ -1452,7 +1465,6 @@ class _FullDataMeanField:
                 self._fetch_moments()
                 model_sites = self.sites[model]
                 if model_sites is None or self.sites_held:
-                    self._correct(model)
                     done("solved")
                     return
                 # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one
@@ -1464,7 +1476,6 @@ class _FullDataMeanField:
                 if following is None:
                     self.noise_gain[model] = ascent.pending
                     self.elbo[model] = ascent.bound
-                    self._correct(model)
                     done("solved")
                     return
                 self._reweight(model, following)
@@ -1590,7 +1601,7 @@ class _FullDataMeanField:
                 self._at[model] = None
             self.sites_held = True
             try:
-                outcomes = self._solve_models(stale, hyperparameters, [None] * len(stale)) if stale else []
+                outcomes = self._solve_corrected(stale, hyperparameters, [None] * len(stale)) if stale else []
             finally:
                 self.sites_held = False
             for model, outcome in zip(stale, outcomes):
@@ -1639,7 +1650,7 @@ class _FullDataMeanField:
                 running.append(model)
             before = self.model_passes.copy()
             # The models' solves side by side (``_solve_models``), each the solve it is alone.
-            for model, outcome in zip(running, self._solve_models(running, hyperparameters, [budgets[model] for model in running])):
+            for model, outcome in zip(running, self._solve_corrected(running, hyperparameters, [budgets[model] for model in running])):
                 used = int(self.model_passes[model] - before[model])
                 if isinstance(outcome, _PassBudget):
                     self._cold_need[model] = used + 1
