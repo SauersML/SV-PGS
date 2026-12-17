@@ -192,8 +192,10 @@ is there to be gained, and that a fit finds it. In r2 of the genes' part, everyb
 |---|---|---|---|---|
 | Carriers | 2,085 | .105 | .155 | +.050 (.025) |
 | Carriers, second genes | 2,303 | .075 | .103 | +.028 (.013) |
+| Carriers, both sets together | | | | +.039 (.014) |
 | Only variants never seen in training | 644 | 0 | .119 | +.119 (.056) |
 | The same, second genes | 734 | 0 | .037 | +.037 (.018) |
+| The same, both sets together | | | | +.078 (.029) |
 
 - **How far and in which direction.** These variants really move a carrier by .095 standard deviations of the trait (root mean square), and the score moves them by .037, .012 further
   than with own effects only. The direction is right in 62% of the carriers whom these variants move, and in 73% if each counts by how far.
