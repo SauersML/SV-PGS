@@ -421,16 +421,15 @@ def _glibc() -> Any | None:
 class _FreedBlocks:
     """The blocks that a fit has freed and its process still holds, for the next allocations. Each thread has a heap of its own, and every heap keeps the
     most it has ever held: together that can be several times what the fit holds at once. So they go back to the kernel where the process would hold more
-    than ``capacity`` with them, beside what it held before the scope."""
+    than ``capacity`` with them, all it has counted: a fit's count has a part for that (``fit_memory.PROCESS_BYTES``)."""
 
     def __init__(self, libc: Any, capacity: int) -> None:
-        self.libc, self.most = libc, process_bytes() + capacity
-        self.left = 0
+        self.libc, self.capacity, self.left = libc, capacity, 0
 
     def give_back(self, nbytes: int) -> None:
         held = process_bytes()
         # Below a piece more than the last time left, there is nothing worth the walk over the heaps.
-        if held + nbytes > self.most and held >= self.left + HOST_PIECE_BYTES:
+        if held + nbytes > self.capacity and held >= self.left + HOST_PIECE_BYTES:
             self.libc.malloc_trim(0)
             self.left = process_bytes()
 
