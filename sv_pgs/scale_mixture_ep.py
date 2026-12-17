@@ -4900,7 +4900,7 @@ def _enters_lower(
 ) -> bool:
     """Whether the start stands above the trial in E - P with the same weights in P (``_entering_weights``). False where E has no value.
     A trial at finite weights was placed as the maximum there, so its basin is then the worse one. A right step to infinity can be
-    refused too, since V's determinants are not compared: x then climbs from the start, and V judges the next one."""
+    refused too, since V's determinants are not compared: x then climbs from the start at those weights, and V judges the next one."""
     weights = _entering_weights(start, trial)
     before, after = (
         _penalized_evidence(prior, weights, end.coefficients, point, working_bytes) for end, point in ((start, start_point), (trial, trial_point))
@@ -5270,10 +5270,11 @@ def fit_hyperparameters(
 
     def solve_state(trial: MixtureHyperparameters, point: FixedPoint) -> tuple[CurvatureCorrection, _State | None]:
         correction = curvature_correction(prior, trial.coefficients, point.cavity, point.posterior, working_bytes, tolerance)
-        state = _outer_state(prior, trial, point, correction, working_bytes, tolerance)
-        if state is not None and not (np.isfinite(state.value) and np.isfinite(state.error)):
-            state = None
-        return correction, state
+        return correction, state_at(trial, point, correction)
+
+    def state_at(place: MixtureHyperparameters, point: FixedPoint, correction: CurvatureCorrection) -> _State | None:
+        state = _outer_state(prior, place, point, correction, working_bytes, tolerance)
+        return state if state is not None and np.isfinite(state.value) and np.isfinite(state.error) else None
 
     try:
         solved = [solve_state(start, point) for start, point in zip(hyperparameters, points)]
@@ -5830,7 +5831,18 @@ def fit_hyperparameters(
                     progressed(model)
                     continue
                 halvings[model] += 1
-                pending[model] = inner(model, entry.step, entry.remaining, False)
+                # Refused is the trial's x alone. x_k keeps its fixed point, which does not depend on the weights, and climbs at the
+                # trial's: at its own it can stand at its maximum already, and every further plan would be this one again.
+                start = hyperparameters[model]
+                weights = np.where(trial.log_smoothing < np.inf, trial.log_smoothing, start.log_smoothing)
+                if not np.array_equal(weights, start.log_smoothing):
+                    hyperparameters[model], radii[model], inner_gains[model] = replace(start, log_smoothing=weights), None, []
+                    states[model] = state_at(hyperparameters[model], points[model], corrections[model])
+                if states[model] is None:
+                    pending[model] = inner(model, entry.step, entry.remaining, False)
+                else:
+                    pending[model] = None
+                    progressed(model)
                 continue
             if entry.newton is None and anchors[model] is not None:
                 # A release in flight: the trial stands provisionally at its own fixed point, and x polishes there.
