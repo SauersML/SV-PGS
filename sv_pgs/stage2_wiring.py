@@ -34,7 +34,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import CovariateBasis, column_space, covariance_root, covariate_basis
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
@@ -45,19 +45,19 @@ from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_memory import FitSize, once_bytes, peak_bytes, places_within, require, table_size, unasked_bytes
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, frequency_slope, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, learned_shift, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
 from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
-    FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, most_columns, smooth_shift_record,
+    FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, most_columns, smooth_shift_record, structural_records,
 )
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
-from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior
+from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
 from sv_pgs.units import Unit, clean, discard, facts
@@ -390,7 +390,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 6}
+UNIT_VERSIONS = {"stage0": 8}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -484,10 +484,11 @@ def _fit_group(
     units: Path | None = None,
     store_key: str | None = None,
     kept: Sequence[Unit] = (),
+    now: BoolArray | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
     finished: int = 0,
-) -> list[_ModelFit]:
+) -> list[_ModelFit | None]:
     """One group (``model_groups``) of the request's ``models``, on the sorted store columns ``training_columns``, which its
     covariates (intercept first), targets and ``training`` [n, models] follow: who counts for which model, everybody for a
     quantitative one. A model with no genetic column to fit is the null genetic model.
@@ -496,11 +497,12 @@ def _fit_group(
     over them. A model whose fit has no certified start or no room has none, and its refusal says why; the others keep theirs. Each is
     saved in its unit of ``kept`` (one per model, or none) as soon as it is done, and one that is there already is not fitted again.
 
-    A binary model whose labels the covariates separate has no fit. Stage 0 runs on the sites at the training prevalence p (every
+    A binary model without both cases and controls has no fit. Stage 0 runs on the sites at the training prevalence p (every
     weight the same). Its target for a row
     that doesn't count for a model is what the covariates predict there, so that row's residual is zero and the model's scores
     X'(I - H) y are those of its own rows; the records' means, scales and LD are the group's.
 
+    - ``now``: the models to fit, by default all; one left out that needs a genetic fit and has none in ``kept`` comes back as None.
     - ``mode_orders``: every mode search is the seeded one, from the modes of ``mode_seeds`` (a sequence per model: saved fits of
       the trait, the same for both arms of a comparison), then the ridge start and that many orders (``full_data_fit._mode_mixture``).
     - ``units``: the folder, by default one in ``work_dir``, of Stage 0
@@ -521,11 +523,10 @@ def _fit_group(
         targets = np.zeros(labels.shape)
         for model in range(models.shape[0]):
             try:
-                assert_no_separation(covariates[training[:, model]], labels[training[:, model], model])
-            except (SeparatedLabels, ArithmeticError) as error:
+                sites[model] = BernoulliSites.start(labels[:, model], training[:, model])
+            except OneLabel as error:
                 results[model] = _failed_model(trait_type, covariate_count, draw_count, error)
             else:
-                sites[model] = BernoulliSites.start(labels[:, model], training[:, model])
                 targets[:, model] = sites[model].response
     # Before the store is read: what the covariates alone leave, which decides whether there is anything to fit.
     covariate_fits = [_covariate_least_squares(covariates[own], targets[own, model]) for model, own in enumerate(training.T)]
@@ -547,8 +548,6 @@ def _fit_group(
             null = _null_genetic_model(covariate_fits[model], draw_count, reason)
         return dataclasses.replace(null, scoring=_for_covariates(basis, null.scoring))
 
-    # (Never for a binary model: labels the covariates span exactly would separate, which the check refused, as it did where
-    # the rows are no more than the covariates.)
     for model, covariate_fit in enumerate(covariate_fits):
         if results[model] is None and covariate_fit.explained:
             results[model] = null_model(model, "the covariates explain every training target to working precision")
@@ -596,6 +595,8 @@ def _fit_group(
         exclude=RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS,
     )
     log(f"stage2 wiring: {annotations.design.shape[1]} annotation columns in {len(annotations.groups)} groups: {', '.join(annotations.names) or 'none'}")
+    lengths = np.asarray(table.annotations["sv_length"])[member_rows] if "sv_length" in table.annotations else None
+    structural = structural_records(class_labels, class_index, lengths).astype(np.float64)
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
     # model has likelihood weight zero in it. Scoring still reads the original full store.
     mask = training[:, genetic].astype(np.float64)
@@ -609,13 +610,14 @@ def _fit_group(
     _fill_resident(source)
     # One for all fits of these training rows, whatever their models and lattices.
     directions = fitted_directions(source, covariates, statistics, _seed(seed, 0))
-    missing = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
+    lacking = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
+    missing = [column for column in lacking if now is None or now[genetic[column]]]
     # On a device one at a time: its memory isn't in ``fit_bytes``.
     seats, room, orders_beside = 1, share, 1
     if source.array_module is np:
         orders = draw_count if mode_orders is None else mode_orders
         seats, room, orders_beside = fit_places(share, len(missing), orders, member_rows.shape[0], statistics.sample_count, covariates.shape[1])
-        held = finished + count
+        held = finished + count - len(lacking) + len(missing)
         seats, orders_beside = places_within(size, budget.host_bytes, held, orders, seats, orders_beside)
         log(f"stage2 wiring: these fits take up to {peak_bytes(size, held, orders, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
 
@@ -676,14 +678,19 @@ def _fit_group(
                 sites=[own_sites], directions=directions, mode_orders=mode_orders, orders_beside=orders_beside, **start,
             )
 
-        # The log variance per allele starts with a slope over log Var(genotype), its offsets still at most 0. A prior without a frequency
-        # function (one record, or a study's arm) has no slope over it either.
-        slope = 0.0 if all(group.name != FREQUENCY for group in annotations.groups) else frequency_slope(
-            gaussian=gaussian, statistics=view, offsets=offsets, log_genotype_variance=log_genotype_variance, start_noise=float(start_noise[column]),
-            highest=highest, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=own_sites,
-        )
-        shift = slope * log_genotype_variance
-        measure = offsets + (shift - shift.max())
+        # The two numbers a fit starts from. A prior without a frequency function (one record, or a study's arm) has no slope over it either.
+        measure = offsets
+        for name, values, (centre, spread) in (("log Var(genotype)", log_genotype_variance, FREQUENCY_SLOPE), ("being a structural variant", structural, (0.0, STRUCTURAL_SPREAD))):
+            if np.ptp(values) == 0.0 or values is log_genotype_variance and all(group.name != FREQUENCY for group in annotations.groups):
+                continue
+            measure = measure + centre * values
+            shift = learned_shift(
+                gaussian=gaussian, statistics=view, offsets=measure, column=values, spread=spread, start_noise=float(start_noise[column]), highest=highest,
+                draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=own_sites,
+            )
+            measure = measure + shift * values
+            log(f"stage2 wiring: {label}: an effect's log prior variance starts with {centre + shift:.3f} times {name}")
+        measure = measure - measure.max()
         with source.apart():
             nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), measure, tolerance, highest, int(mask[:, column].sum()))
         prior = scale_mixture_prior(
@@ -729,7 +736,7 @@ def _fit_group(
                 )
             prior, fit = moved, refit
 
-    for column in set(range(count)) - set(missing):
+    for column in set(range(count)) - set(lacking):
         results[genetic[column]] = load_fit(kept[genetic[column]].place)
 
     def fit_one(column: int, seat: DualTileSource) -> None:
@@ -750,7 +757,7 @@ def _fit_group(
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
     side_by_side(source, missing, seats, fit_one)
     log(f"stage2 wiring: {kept_rows.shape[0]:,} reduced columns in {statistics.ld.block_count} blocks, {training_columns.shape[0]:,} training samples, {count} models")
-    return [result for result in results if result is not None]
+    return results
 
 
 def _keep(unit: Unit, fit: _ModelFit) -> None:
@@ -807,8 +814,10 @@ def fit_models(
     identity: Mapping[str, str] | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
-) -> FittedModels:
-    """Every model of ``fit_model.fit``, a group at a time (``_fit_group``, which says what the options do).
+    first: Sequence[int] | None = None,
+) -> FittedModels | None:
+    """Every model of ``fit_model.fit``, a group at a time (``_fit_group``, which says what the options do). With ``first``, only those
+    models are fitted now, and it returns None unless every other one was there already.
 
     Each finished model is a unit (``sv_pgs.units``) of its own, models/<model>/ in the folder ``restart`` (by default one in
     ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them); without
@@ -824,30 +833,37 @@ def fit_models(
     if THREADS_STARTED_TOO_EARLY and budget.device_kind != "cuda":
         log("this fit may be many times slower beside other programs: Numba's threads were running before sv_pgs was imported, and compute "
             "while they wait for each other. Restart the session and import sv_pgs before anything runs on Numba's threads")
+    if first is not None and identity is None:
+        raise ValueError("without an identity no model is kept for the later fit that first leaves the others to.")
+    now = np.ones(training.shape[1], dtype=bool) if first is None else np.isin(np.arange(training.shape[1]), first)
     restart = restart if restart is not None else Path(work_dir) / "restart"
     clean(restart)
     log_reliability = store_log_reliability(store, log_variance_offset)
     groups = model_groups(covariate_columns, targets, training, trait_types)
     log(f"stage2 wiring: {training.shape[1]} models in {len(groups)} groups (``model_groups``)")
     # Before anything is made that takes long: whether the machine holds the fits that are left, those with the most people first.
-    left = [group for group in groups if identity is None or any(Unit(restart / "models" / str(int(model)), identity).record() is None for model in group)]
+    there = np.array([identity is not None and Unit(restart / "models" / str(model), identity).record() is not None for model in range(training.shape[1])])
+    left = [group for group in groups if np.any(now[group] & ~there[group])]
     size = request_size(store, store_columns, covariate_columns, training, left, log_reliability, budget) if left else None
-    require_memory(size, training.shape[1], draw_count if mode_orders is None else mode_orders, budget)
+    require_memory(size, int(np.count_nonzero(now | there)), draw_count if mode_orders is None else mode_orders, budget)
     fits: list[_ModelFit | None] = [None] * training.shape[1]
     for index, group in enumerate(groups):
-        first = int(group[0])
+        lead = int(group[0])
         rows = np.flatnonzero(training[:, group].any(axis=1))
         order = np.argsort(store_columns[rows], kind="stable")
         rows = rows[order]
-        adjusted = np.asarray(covariate_columns[first], dtype=bool)
+        adjusted = np.asarray(covariate_columns[lead], dtype=bool)
         label = ", ".join(str(int(model)) for model in group)
-        group_dir = Path(work_dir) / f"model{first}"
+        group_dir = Path(work_dir) / f"model{lead}"
         units = restart / group_dir.name
         kept = [Unit(restart / "models" / str(int(model)), identity) for model in group] if identity is not None else []
         missing = [unit for unit in kept if unit.record() is None]
         if kept and not missing:
             group_fits = [load_fit(unit.place) for unit in kept]
             log(f"stage2 wiring: resumed completed models {label}")
+        elif all(unit.record() is not None for unit, wanted in zip(kept, now[group]) if wanted) and kept:
+            log(f"stage2 wiring: the missing ones of models {label} are left to a later fit")
+            continue
         else:
             # Incomplete scratch is disposable; completed models live outside this directory.
             if group_dir.exists():
@@ -875,11 +891,12 @@ def fit_models(
                         draw_count,
                         group,
                         np.asarray(training[np.ix_(rows, group)], dtype=bool),
-                        trait_types[first],
+                        trait_types[lead],
                         annotated_prior,
                         units,
                         None if identity is None else identity["store"],
                         kept,
+                        now[group],
                         finished=sum(fit is not None for fit in fits),
                         **({} if mode_orders is None else {
                             "mode_seeds": None if mode_seeds is None else [mode_seeds[int(model)] for model in group], "mode_orders": mode_orders,
@@ -889,19 +906,23 @@ def fit_models(
                 raise
             except _NO_FIT as error:
                 # It costs its models, not the request: each is kept as failed like any finished one, and every other group is fitted.
-                group_fits = [_failed_model(trait_types[first], group_covariates.shape[1], draw_count, error) for _model in group]
+                group_fits = [_failed_model(trait_types[lead], group_covariates.shape[1], draw_count, error) if wanted else None for wanted in now[group]]
             elapsed = time.perf_counter() - started
             for unit, fit in zip(kept, group_fits):
-                if unit.record() is None:
+                if fit is not None and unit.record() is None:
                     _keep(unit, fit)
-            log(f"stage2 wiring: completed models {label} in {elapsed:.3f} seconds")
+            done = ", ".join(str(int(model)) for model, fit in zip(group, group_fits) if fit is not None)
+            log(f"stage2 wiring: completed models {done} in {elapsed:.3f} seconds")
         gc.collect()  # the group's genotypes go before the next group's are read
         # The group's Stage 0 is read by no restart now that its models are kept, by no later group and not by scoring, which
-        # the fit already ran: it is removed as its group ends, so the disk never holds more than one group's.
-        for folder in (units, group_dir):
+        # the fit already ran: it is removed as its group ends, so the disk never holds more than one group's. One whose other
+        # models are left to a later fit stays for that.
+        for folder in (*(() if None in group_fits else (units,)), group_dir):
             if folder.exists():
                 discard(folder)
         for model, fit in zip(group.tolist(), group_fits):
+            if fit is None:
+                continue
             alpha = np.zeros(adjusted.shape[0])
             alpha[adjusted] = fit.scoring.alpha
             covariate_draws = np.zeros((adjusted.size, fit.scoring.draw_count))
@@ -912,6 +933,8 @@ def fit_models(
                 fit, scoring=dataclasses.replace(fit.scoring, alpha=alpha, covariate_draws=covariate_draws, covariate_spread=covariate_spread),
             )
     finished = [fit for fit in fits if fit is not None]
+    if len(finished) < len(fits):
+        return None
     return FittedModels(
         scoring=[fit.scoring for fit in finished],
         noise_variance=np.array([fit.noise for fit in finished]),

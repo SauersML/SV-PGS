@@ -27,6 +27,8 @@ fit_arm=()
 MARKERS="$OPS/markers"
 for arm in $FIT_ARMS; do fit_arm+=(--fit-arm "$arm"); done
 [ -z "$FIT_ARMS" ] || MARKERS="$MARKERS/${FIT_ARMS// /+}"
+fit_first=()
+for trait in $FIT_FIRST; do fit_first+=(--fit-first "$trait"); done
 refit=()
 [ "$REFIT" != 1 ] || refit=(--refit)
 mark() { mkdir -p "$MARKERS" && : > "$MARKERS/$(date -u +%Y%m%dT%H%M%SZ)_task_${tag}$1"; }
@@ -182,8 +184,8 @@ progressor=$!
 # the driver's own end. No driver starts after the pusher gave up.
 drive() {
   [ -z "$stuck" ] || return 3
-  "$RUN/venv/bin/all-of-us" workspace-run "${run[@]}" --through "$THROUGH" ${shard[@]+"${shard[@]}"} ${refit[@]+"${refit[@]}"} \
-    2> >(tee -a "$RUN/driver.log" >&2) &
+  "$RUN/venv/bin/all-of-us" workspace-run "${run[@]}" --through "$THROUGH" ${shard[@]+"${shard[@]}"} ${fit_first[@]+"${fit_first[@]}"} \
+    ${refit[@]+"${refit[@]}"} 2> >(tee -a "$RUN/driver.log" >&2) &
   driver=$!
   # The pusher gave up between the check above and here: the trap saw no driver to stop.
   [ -z "$stuck" ] || halt "$driver"
@@ -198,8 +200,9 @@ status=$?
 # Status 4 (all_of_us.pipeline.PART): this job made its part, a store shard's or its arm's, and the run is not finished. An arm's job sends its
 # part and only then looks, by driving once more, whether the other arm's is in the mirror too. The later of the two jobs so always finds
 # the other's, and finishes the run. The other's work is never waited for: a driver marks the arm it leaves the rest to
-# ("fit_left-to-<arm>"). A part that was not sent fails the job, or both could leave it to the other.
-if [ "$status" -eq 4 ] && [ "${#fit_arm[@]}" != 0 ]; then
+# ("fit_left-to-<arm>"). A part that was not sent fails the job, or both could leave it to the other. A job of the first diseases
+# (FIT_FIRST) leaves the rest to a later one.
+if [ "$status" -eq 4 ] && [ "${#fit_arm[@]}" != 0 ] && [ "${#fit_first[@]}" = 0 ]; then
   if push; then drive; status=$?; else mark "exit-push"; status=1; fi
 fi
 part=""

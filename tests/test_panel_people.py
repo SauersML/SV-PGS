@@ -144,5 +144,5 @@ def test_the_grid_is_judged_by_the_pages_rules(tmp_path):
     assert rules.loc[("package", "simple"), "right"] == cells and rules.loc[("package", "neighbour"), "wrong"] == cells and ("package", "calculated") not in rules.index
     assert rules.loc[("best", "neighbour"), "right"] == rules.loc[("best", "calculated"), "right"] == cells and rules.loc[("best", "neighbour"), "more_than_simple"] < 0
     assert np.isnan(rules.loc[("best", "calculated"), "more_than_simple"])
-    same = pd.read_csv(io.StringIO(sv_grid.tables(tmp_path)["compare.tsv"]), sep="\t").query("share == '0.4' and times == '10' and carried == 'all'").iloc[0]
+    same = pd.read_csv(io.StringIO(sv_grid.tables(tmp_path)["gains.tsv"]), sep="\t").query("share == '0.4' and times == '10' and carried == 'all'").iloc[0]
     assert same["studies"] == 7 and same["package_gain"] == pytest.approx(0.2, abs=0.001) and same["best_gain"] == pytest.approx(0.28) and same["best_per_share"] == pytest.approx(0.7)

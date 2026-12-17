@@ -60,7 +60,7 @@ class CardSweeps:
         plain.steps[...] = 0.0
         plain.peaks[...], plain.totals[...] = cupy.abs(covariates).max(axis=1), covariates.astype(np.float64).sum(axis=1)
         whiten = cupy.linalg.inv(cupy.linalg.cholesky(cupy.linalg.inv(plain.inverses[0])))
-        self.correlations = [cupy.empty((len(group.blocks), width, width), dtype=np.float32) for group in genotypes.groups]
+        self.correlations = [cupy.empty((len(group.blocks), width, width), dtype=np.int16) for group in genotypes.groups]
         every = [correlation for of_group in self.correlations for correlation in of_group]
         for number, block in enumerate(genotypes.blocks):
             records = block.last - block.first
