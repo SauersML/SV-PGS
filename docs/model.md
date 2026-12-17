@@ -46,7 +46,7 @@ $$Z_j(P,h)=\sum_k\frac{\pi_{ck}}{\sqrt{1+v_{jk}P}}\exp\frac{h^2v_{jk}}{2(1+v_{jk
 
 $m_j,v_j,\mu_{3j},\mu_{4j}$ are the mixture's mean and central moments.
 
-**Mean field** (`mean_field`, `full_data_fit`). $q=\prod_jq_j$, with $q_j$ the mixture above at
+**Mean field** (`mean_field`, `full_data_fit`; every production fit). $q=\prod_jq_j$, with $q_j$ the mixture above at
 $P_j=s_j/\sigma^2$, $h_j=x_{Pj}'(r+x_{Pj}m_j)/\sigma^2$, $r=y_P-X_Pm$. Each update raises
 
 $$\mathrm{ELBO}=-\tfrac{n-k}2\log2\pi\sigma^2-\frac{\lVert r\rVert^2+\sum_js_jv_j}{2\sigma^2}-\sum_j\Big[h_jm_j-\tfrac12P_j(m_j^2+v_j)-\log Z_j\Big].$$
@@ -91,4 +91,5 @@ $c'\hat\alpha+x'E\beta$ with $\hat\alpha=(C'C)^+C'(y-XE\beta)$. Over draws $b_d$
 $$\mathrm{Var}(\eta)=\tfrac1K\sum_d\big(c'(\alpha_d-\hat\alpha)+x'(b_d-E\beta)\big)^2+\sigma^2c'(C'C)^+c .$$
 
 A quantitative trait's predictive variance adds $\sigma^2$. A binary trait's risk is
-$E\,\mathrm{logit}^{-1}(\eta+a)$, $\eta$ Gaussian with those moments; $a$ matches the training prevalence (`fast_scoring`, `artifact`).
+$E\,\mathrm{logit}^{-1}(\eta+a)$, $\eta$ Gaussian with those moments; $a$ matches the training prevalence and, for case-control
+data, adds $\mathrm{logit}\,K_{\rm pop}-\mathrm{logit}\,K_{\rm sample}$ (`fast_scoring`, `artifact`).

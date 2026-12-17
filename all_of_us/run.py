@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+import dataclasses
 import hashlib
 import json
 import logging
@@ -123,7 +124,7 @@ class Run:
     ``finish``): it makes no step before the fit, fits nothing and reads no store."""
     repeats: frozenset[str] = frozenset()
     """The finished steps a person lets this run set aside and make again (``run_pipeline``'s ``refit``: the fit)."""
-    parts: set[str] = field(default_factory=set)
+    parts: set[str] = dataclasses.field(default_factory=set)
     """The steps this driver stopped after their part (StepPart); each of ARM_PARTS then does its own part of its step."""
     store: DosageStore | None = None
     """The final store, opened once for the score and effects steps (``opened_store``) and closed with the run."""
