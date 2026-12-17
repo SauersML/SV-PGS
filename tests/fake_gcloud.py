@@ -66,9 +66,8 @@ def _storage(root: Path, args: list[str], option: dict[str, str]) -> None:
         paths = [local(value) for value in named if value.startswith("gs://")]
         if not all(path.is_file() for path in paths):
             _fail(args, "The following URLs matched no objects or files")
-        first, last = map(int, args[args.index("-r") + 1].split("-")) if "-r" in args else (0, None)
         for path in paths:
-            sys.stdout.buffer.write(path.read_bytes()[first:None if last is None else last + 1])
+            sys.stdout.buffer.write(path.read_bytes())
     elif args[1:3] == ["objects", "describe"]:
         path = local(args[3])
         if not path.is_file():

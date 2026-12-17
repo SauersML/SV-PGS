@@ -23,6 +23,11 @@ One step, at 10,000 people, 10,000 records and two cores, and the power with whi
   the same on any number of cores, to all five digits kept.
 - **Six of 84 fits had not ended after 40 minutes**, while 72 took less than five. The laws cannot say so, because they are made of the fits that ended.
 
+*Open again: seconds may be too long by chance.* After these fits it was found that threads which wait for each other can make a sweep many times slower, with
+the same result to the bit. It shows here: at the same size a sweep for the means took 0.06 s in one fit and 1.3 s in another. So the failed laws for a sweep and for one other solution say
+nothing certain about sizes. The six fits that didn't end are another matter. In five of them 67% to 90% of the 40 minutes went into the search for the prior. The sixth had one thread, so no
+other to wait for; what it did in its last 38 minutes isn't known. Accuracy and counts (rounds, sweeps, forms) don't depend on any of this.
+
 *What these numbers are not.* All fits here were forced onto the route over the LD band (`route`); by itself a fit chooses. They are from 2831ead6, and the ones by cores from b833ed38, before
 later repairs of the search. The factor of the LD and the steps with it are gone since 8367a624, so those two rows describe older fits only. The largest size, 40,000 people and 40,000 records at once, has no finished fit. Nothing here was checked
 beyond 40,000 records, so these laws give no time for a million.

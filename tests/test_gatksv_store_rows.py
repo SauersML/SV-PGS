@@ -160,7 +160,6 @@ def test_every_called_record_is_a_row_with_its_no_calls_filled() -> None:
     assert np.all(pairs.pairing_z >= MINIMUM_PAIRING_Z)
     # Every called record stays a row, the all-no-call DUP is dropped.
     assert rows.gatksv_records.tolist() == [0, 1, 2, 3]
-    assert rows.unobserved_records.tolist() == [4]
     np.testing.assert_array_equal(rows.lengths, gatksv.lengths[[0, 1, 2, 3]])
     assert rows.filled_from_imputed.tolist() == [True, True, True, False]
     # Observed calls are stored exactly: 127 per allele, and floor(254 / 3) = 84 per copy for

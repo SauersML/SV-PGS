@@ -103,6 +103,7 @@ the prior they then held it in 84 to 99%, and in 37 to 97% if they took the vari
 The variance of each type starts from a fixed value that neither the fit nor the truth sets. Only the shape of the prior counts the data a little twice: it is the learned one, and has
 seen them through its curve over the length. With the true shape in its place
 the same intervals held in 91% of the fits with a certificate (standard error 4) and in 81% of the others (4). So the shape may be all that is missing in the first, and isn't in the second.
+But certificates are more frequent at a heritability of .05 (25 of 48 fits) than at .2 (30 of 96), so part of this difference may be the settings'.
 
 The genetic variance and the shares are also worked out over the 3,000 people of each study who weren't in training. Among the people in training, chance correlations between
 distant variants count as well.
