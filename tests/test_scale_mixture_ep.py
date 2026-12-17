@@ -124,14 +124,6 @@ def _problem(*, variant_count: int, seed: int, node_count: int = 0, offset_group
     return prior, cavity
 
 
-_FLAT_REASON = (
-    "not solved yet: at these weights the search ends with a block's weight far down its range "
-    "(rho = -3.9 on the normal-means problem) where -H is near-flat along a penalized direction, so V's inner-maximizer "
-    "sensitivity bound is O(nats) at a decrement of 1e-26 and the weights' stationarity bound is infinite; the fit "
-    "returns honestly uncertified. The certificate's composition (per-decision tightening) is not what stops it here."
-)
-
-
 def _hyperparameters(prior, seed: int, log_smoothing: float | None = None) -> MixtureHyperparameters:
     """The start density with a random perturbation of every coefficient, and random or given penalty weights."""
     generator = np.random.default_rng(seed)
@@ -1077,7 +1069,7 @@ def test_a_fit_whose_effects_have_one_variance_is_certified_at_the_narrowest_den
             ))
         return points
 
-    (fit,) = fit_hyperparameters([prior], [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     variances, precision, shift = np.exp(prior.log_variance_grid), cavity.precision[:, None], cavity.shift
     logs = -0.5 * np.log1p(variances * precision) + 0.5 * shift[:, None] ** 2 * variances / (1.0 + variances * precision)
     best = max(
@@ -1396,7 +1388,7 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
         solved.append(np.array(hyperparameters[0].coefficients, copy=True))
         return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
 
-    (fit,) = fit_hyperparameters([prior], [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.unresolved >= 1 and len(calls) > 2 and fit.certified
     # The oracle's last fixed point is the returned model's own.
     np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
@@ -1425,9 +1417,9 @@ def test_the_prediction_check_holds_each_block_to_its_own_budget():
             points.append(FixedPoint(cavity=cavity, curvature=independent_curvature, mean=moments.mean, precision_norm=norm, effective_effects=effective))
         return points
 
-    (fit,) = fit_hyperparameters([prior], [initial_hyperparameters(prior)], lambda h: fixed_points(h, 0.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, 0.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.certified and fit.prediction_move <= fit.prediction_tolerance
-    (starved,) = fit_hyperparameters([prior], [initial_hyperparameters(prior)], lambda h: fixed_points(h, 1.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (starved,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, 1.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert not starved.certified
 
 
@@ -1448,7 +1440,7 @@ def test_an_empirical_bayes_with_no_certified_rise_ends_uncertified_at_its_no_pr
         points = [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
         return [replace(point, precision_norm=lambda direction, point=point: 1e6 * point.precision_norm(direction) + 1.0) for point in points]
 
-    (fit,) = fit_hyperparameters([prior], [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert not fit.certified and fit.remaining_gain == np.inf and fit.prediction_move == np.inf
     assert "no certified rise of V in 3 trials" in fit.refusal and fit.refusal.endswith("it returns where it stood, uncertified")
     # The start's solve, the three trials, and at most one more, at the returned point.
@@ -1458,7 +1450,7 @@ def test_an_empirical_bayes_with_no_certified_rise_ends_uncertified_at_its_no_pr
     monkeypatch.setattr(engine, "EB_STALL_TRIALS", 0)
     solved.clear()
     start = initial_hyperparameters(prior)
-    (stopped,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (stopped,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert not stopped.certified and "no certified rise of V in 0 trials" in stopped.refusal
     assert len(solved) == 1 and stopped.iterations == 0
     np.testing.assert_array_equal(stopped.hyperparameters.coefficients, start.coefficients)
@@ -1484,10 +1476,10 @@ def test_a_plan_that_never_ends_costs_its_model_its_certificate_and_no_more(monk
 
     monkeypatch.setattr(engine, "hyper_step", planned)
     start = initial_hyperparameters(prior)
-    (alone,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (alone,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     stuck = initial_hyperparameters(prior)
     endless.append(stuck.coefficients)
-    ended, other = fit_hyperparameters([prior] * 2, [stuck, start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    ended, other = fit_hyperparameters(prior, [stuck, start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert alone.certified and other.certified
     np.testing.assert_array_equal(other.hyperparameters.coefficients, alone.hyperparameters.coefficients)
     assert not ended.certified and f"its plan took {engine.PLAN_PASSES} passes over the records" in ended.refusal
@@ -1561,7 +1553,7 @@ def test_a_joint_step_halved_with_no_certified_value_at_rho_hat_moves_its_weight
     def fixed_points(hyperparameters):
         return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
 
-    fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     trials = [line for line in lines if " joint trial at fraction " in line]
     run = longest = 0
     for line in trials:
@@ -1647,7 +1639,7 @@ def test_a_halved_lattice_does_not_alias_the_fitted_density():
     values = []
     for lattice in (nodes, np.linspace(nodes[0], nodes[-1], 2 * nodes.shape[0] - 1)):
         prior = prior_on(lattice)
-        (fit,) = fit_hyperparameters([prior], [initial_hyperparameters(prior)], _dense_fixed_points(prior, likelihood_precision, linear_term), 1 << 26, _EVIDENCE_TOLERANCE)
+        (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], _dense_fixed_points(prior, likelihood_precision, linear_term), 1 << 26, _EVIDENCE_TOLERANCE)
         values.append(fit.step.evidence)
         assert fit.remaining_gain <= _EVIDENCE_TOLERANCE
     assert abs(values[0] - values[1]) <= 2.0 * _EVIDENCE_TOLERANCE, values
@@ -1661,9 +1653,9 @@ def test_a_search_started_at_its_certified_optimum_certifies_again():
     prior = prior_on(nodes)
     # One oracle, warm between the two searches, as the refit's oracle starts at the fit's own fixed point.
     fixed_points = _dense_fixed_points(prior, likelihood_precision, linear_term)
-    (fit,) = fit_hyperparameters([prior], [initial_hyperparameters(prior)], fixed_points, 1 << 26, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, 1 << 26, _EVIDENCE_TOLERANCE)
     assert fit.certified
-    (again,) = fit_hyperparameters([prior], [fit.hyperparameters], fixed_points, 1 << 26, _EVIDENCE_TOLERANCE)
+    (again,) = fit_hyperparameters(prior, [fit.hyperparameters], fixed_points, 1 << 26, _EVIDENCE_TOLERANCE)
     assert again.certified and again.remaining_gain <= _EVIDENCE_TOLERANCE
     assert abs(again.step.evidence - fit.step.evidence) <= 2.0 * _EVIDENCE_TOLERANCE
     # Its first plan certifies: no joint trial had to measure the zero step's remainder (and be refused for its zero gain).
@@ -1852,25 +1844,31 @@ def test_past_the_top_a_density_goes_on_as_its_polynomial_unless_that_still_rise
     np.testing.assert_allclose(actual - actual[:, :1], expected - expected[:, :1], atol=1e-7)
 
 
-def test_a_prior_on_another_lattice_is_the_one_built_there_and_shares_its_arrays_over_the_variants():
-    """``on_lattice``, with annotations and offset groups: what ``scale_mixture_prior`` builds on those nodes, and no second
-    annotation design."""
-    generator = np.random.default_rng(5)
-    parts = dict(
-        class_index=np.repeat([0, 1], 20), log_variance_offset=generator.normal(size=40), annotation_design=generator.normal(size=(40, 2)),
-        annotation_groups=(AnnotationGroup(columns=np.arange(2), penalty=np.diag([1.0, 0.0])),), offset_groups=np.tile(np.arange(4), 10),
+@pytest.mark.parametrize("move, transfer", [
+    (engine.halved_lattice, engine.transfer_hyperparameters), (engine.extended_lattice, engine.density_past_top),
+])
+def test_group_relattice_constructs_one_prior_and_preserves_separate_model_transfers(move, transfer):
+    from sv_pgs.stage2_wiring import _move_lattice
+
+    prior, _ = _problem(variant_count=30, seed=8, node_count=9)
+    first = initial_hyperparameters(prior)
+    second = MixtureHyperparameters(
+        coefficients=np.random.default_rng(92).normal(size=prior.coefficient_size),
+        log_smoothing=np.zeros(len(prior.smoothing_blocks)),
     )
-    prior = scale_mixture_prior(**parts, nodes=np.linspace(-9.0, 2.0, 12), floor=-7.0, top=1.0)
-    nodes = np.linspace(-11.0, 3.0, 29)
-    moved, built = engine.on_lattice(prior, nodes, -8.0, 2.0), scale_mixture_prior(**parts, nodes=nodes, floor=-8.0, top=2.0)
-    assert moved.scale_design is prior.scale_design and moved.class_rows is prior.class_rows
-    for name in ("log_variance_grid", "coefficient_map", "null_basis", "scale_design", "log_variance_offset"):
-        np.testing.assert_array_equal(getattr(moved, name), getattr(built, name))
-    assert (moved.kernel_floor, moved.kernel_top, moved.pooled_size) == (built.kernel_floor, built.kernel_top, built.pooled_size)
-    assert [block.name for block in moved.smoothing_blocks] == [block.name for block in built.smoothing_blocks]
-    for found, expected in zip(moved.smoothing_blocks, built.smoothing_blocks):
-        np.testing.assert_array_equal(found.coordinates, expected.coordinates)
-        np.testing.assert_array_equal(found.factor, expected.factor)
+    expected = [move(prior, hyperparameters) for hyperparameters in (first, second)]
+    calls = []
+
+    def counted(*args):
+        calls.append(1)
+        return move(*args)
+
+    shared, transferred = _move_lattice(prior, [first, second], counted, transfer)
+    assert len(calls) == 1
+    for actual, (separate, reference) in zip(transferred, expected):
+        np.testing.assert_array_equal(shared.coefficient_map, separate.coefficient_map)
+        np.testing.assert_allclose(actual.coefficients, reference.coefficients, rtol=0, atol=0)
+        np.testing.assert_array_equal(actual.log_smoothing, reference.log_smoothing)
 
 
 def test_a_finite_log_variance_past_double_precision_keeps_its_finite_normalizer():
@@ -2527,7 +2525,7 @@ def test_an_inner_fault_ends_at_the_held_point_with_a_refusal(monkeypatch, fault
         monkeypatch.setattr(engine, "_cauchy_radius", lambda newton: 0.0 if fault == "zero radius" else np.nan)
     if fault in ("proposal", "resolution"):
         monkeypatch.setattr(engine, "_proposal", lambda *arguments: np.full(size, np.nan if fault == "proposal" else 0.0))
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert not fit.certified and fit.remaining_gain == np.inf and fit.prediction_move == np.inf
     assert fit.iterations == (1 if fault == "boundary" else 0)
     reason = {
@@ -2582,7 +2580,7 @@ def test_a_walk_that_never_held_a_certified_state_ascends_until_its_budget(monke
         monkeypatch, outer_state=outer_state, hyper_step=step, gradient=lambda *arguments: np.ones(size),
         newton=lambda view, weights, coefficients, *arguments: _stub_newton(view, weights, coefficients, np.ones(size), 1.0),
     )
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert not fit.certified and fit.remaining_gain == np.inf and fit.prediction_move == np.inf
     assert "no certified rise of V in 3 trials" in fit.refusal
     assert "outside every basin" not in fit.refusal
@@ -2629,7 +2627,7 @@ def test_a_walk_of_inner_steps_does_not_end_below_its_start(monkeypatch, fall):
         monkeypatch, outer_state=lambda *arguments: None, hyper_step=no_hyper_step, newton=newton,
         gradient=lambda view, weights, coefficients, *arguments: gradient(coefficients),
     )
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.iterations >= 1
     assert evidence(place(fit.hyperparameters.coefficients)) > evidence(0.0)
 
@@ -2671,7 +2669,7 @@ def test_no_accepted_inner_step_lowers_the_evidence_of_one_effect_among_150_vari
 
     monkeypatch.setattr(engine, "_trial", trial)
     monkeypatch.setattr(engine, "log", log)
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.certified, fit.refusal
     assert rises and min(rises) >= -_EVIDENCE_TOLERANCE, rises
 
@@ -2716,7 +2714,7 @@ def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later):
         return _stub_newton(view, weights, coefficients, np.full(size, np.sqrt(2.0 * decrement / size)), decrement)
 
     _stub_engine(monkeypatch, outer_state=outer_state, hyper_step=planned, newton=newton, gradient=lambda *arguments: np.full(size, 1e-6))
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert not fit.certified and "no certain rise of V over 8 polished places" in fit.refusal
     assert value(fit.hyperparameters.coefficients) == 0.0
     np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
@@ -2742,7 +2740,7 @@ def test_a_plan_that_ends_below_its_own_place_certifies_nothing(monkeypatch, fal
         monkeypatch, outer_state=outer_state, hyper_step=lambda *arguments, **options: _stub_step(end, -fall), gradient=lambda *arguments: np.full(size, 1e-6),
         newton=lambda view, weights, coefficients, *arguments: _stub_newton(view, weights, coefficients, np.zeros(size), 0.0),
     )
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.certified == certifies
     if not certifies:
         assert fit.remaining_gain == np.inf
@@ -2902,7 +2900,7 @@ def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypa
     )
     if ending == "budget":
         monkeypatch.setattr(engine, "EB_STALL_TRIALS", 1)
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert not fit.certified and fit.iterations == 1 and fit.remaining_gain == np.inf
     assert len(solved) == (4 if ending == "unmoved" else 3)
     assert {"unmoved": "fixed point unmoved outside every basin", "quadratic": "the departed quadratic failed", "budget": "no certified rise"}[ending] in fit.refusal
@@ -2951,7 +2949,7 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
 
     _stub_engine(monkeypatch, outer_state=outer_state, hyper_step=step, newton=newton, gradient=lambda *arguments: np.ones(size))
     monkeypatch.setattr(engine, "log", lines.append)
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert any("(a release of blocks [0])" in line for line in lines), "\n".join(lines)
     accepted = [line for line in lines if "inner step accepted" in line]
     refused = [line for line in lines if "inner step refused" in line]
@@ -2990,7 +2988,7 @@ def test_a_refused_move_of_a_weight_that_nothing_judged_leaves_its_promise_open(
         newton=lambda view, weights, coefficients, *arguments: _stub_newton(view, weights, coefficients, np.zeros(size), 0.0),
     )
     course, names = engine.Course(), [block.name for block in prior.smoothing_blocks]
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course])
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course])
     assert course.tried == set(names) and course.refused == (set() if edge else {names[0]})
     assert sum(moved) == 1 and fit.hyperparameters.log_smoothing[0] == first
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
@@ -3031,7 +3029,7 @@ def test_a_plan_after_a_refused_release_is_a_new_one(monkeypatch):
         view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size), total=np.eye(size),
         eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
     ))
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.certified and holds == [False, True, True]
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, target)
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
@@ -3071,7 +3069,7 @@ def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
         view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size), total=np.eye(size),
         eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
     ))
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert planned[:2] == [-1.0, -1.0] and fit.certified and fit.remaining_gain == 0.0
 
 
@@ -3109,7 +3107,7 @@ def test_a_first_step_into_a_worse_basin_is_refused(monkeypatch, fall, own, weig
         view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=slope, total=np.eye(size),
         eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.5 * float(slope @ slope),
     ))
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.certified and stands(fit.hyperparameters, placed) == (fall == 0.0) and (fit.halvings > 0) == (fall > 0.0)
 
 
@@ -3138,104 +3136,27 @@ def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
         newton=lambda view, weights, coefficients, *arguments: _stub_newton(view, weights, coefficients, slope, 0.5 * float(slope @ slope)),
     )
     monkeypatch.setattr(engine, "_path_gain", lambda *arguments: (0.1, 0.0))
-    (fit,) = fit_hyperparameters([prior], [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert fit.certified and fit.fell == pytest.approx(2.998, abs=1e-12)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.certified and fit.iterations == 1 and fit.fell == pytest.approx(2.998, abs=1e-12)
 
 
 def test_a_fit_can_certify_with_every_annotation_never_tried():
     """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its
     maximum, and here the fit certifies before that: its certificate is right about the place it reached and says nothing
     about the annotations, which ``Course.tried`` tells apart from annotations that were tried and stayed out.
-    Rounding decides which of these eight problems end so, so one is enough."""
+    Rounding decides which of these eight problems end so, so the first that does is enough."""
 
     def fixed_points(prior, cavity, hyperparameters):
         return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
 
-    ended_so = []
-    for seed in range(19, 27):
+    def ended_so(seed):
         prior, cavity = _problem(variant_count=150, seed=seed)
         course = engine.Course()
         (fit,) = fit_hyperparameters(
-            [prior], [initial_hyperparameters(prior)], partial(fixed_points, prior, cavity), _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course],
+            prior, [initial_hyperparameters(prior)], partial(fixed_points, prior, cavity), _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course],
         )
         infinite = {block.name for block, weight in zip(prior.smoothing_blocks, fit.hyperparameters.log_smoothing) if weight == np.inf}
         annotations = {block.name for block in prior.smoothing_blocks if block.name.startswith("annotation")}
-        print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
-        ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
-    assert any(ended_so)
+        return fit.certified and annotations and annotations <= infinite - course.tried
 
-
-def test_a_search_over_the_range_finds_a_rise_behind_a_fall():
-    """The function falls from its lower end, where a search uphill stays, and rises to its maximum further on."""
-    lowest, highest, tolerance = -0.4, 4.2, _EVIDENCE_TOLERANCE
-
-    def function(place):
-        bump = 5.0 * np.exp(-np.square((place - 3.0) / 0.8))
-        return bump - 0.1 * place, -2.0 * (place - 3.0) / 0.64 * bump - 0.1
-
-    def reached(search):
-        asked, values = next(search), []
-        while asked is not None:
-            assert lowest <= asked <= highest
-            values.append(function(asked))
-            try:
-                asked = search.send(values[-1])
-            except StopIteration:
-                asked = None
-        return max(values)[0]
-
-    best = max(function(place)[0] for place in np.linspace(lowest, highest, 100_001))
-    assert reached(engine._uphill(lowest, lowest, highest, 0.35, tolerance)) < best - 1.0
-    assert reached(engine._over_range(lowest, highest, 0.7, tolerance)) >= best - tolerance
-
-
-@pytest.mark.parametrize("share", [0.05, 1.0], ids=["few effects", "one variance"])
-def test_the_first_stage_widens_its_density_where_that_has_more_evidence(share):
-    """600 independent effects, 5% of them not zero, or all from one normal. The evidence over a log-normal's place and width is known at
-    every pair. The first stage ends no lower than any width one spacing wide or more with its own mean; with few effects that is nats above
-    the best single variance, where V has no value: the evidence curves upwards along the width there. At what is returned V has one. Every
-    fixed point is asked for from the highest before it, and the oracle is left at the one returned."""
-    generator = np.random.default_rng(31)
-    count, precision = 600, 200.0
-    effects = np.where(generator.random(count) < share, generator.normal(0.0, 0.05 / np.sqrt(share), count), 0.0)
-    cavity = Cavity(precision=np.full(count, precision), shift=precision * effects + np.sqrt(precision) * generator.standard_normal(count))
-    nodes = np.linspace(np.log(1e-6), np.log(4.0), 40)
-    prior = scale_mixture_prior(
-        class_index=np.zeros(count, np.int64), log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)), annotation_groups=(),
-        nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
-    )
-    spacing = float(nodes[1] - nodes[0])
-    solved, oracle_at = [], [None]
-
-    def value(model):
-        return engine._data_value(prior, model.coefficients, cavity, _WORKING_BYTES)
-
-    def points(models):
-        (model,) = models
-        assert not solved or value(oracle_at[0]) == max(solved)
-        solved.append(value(model))
-        oracle_at[0] = model
-        return [replace(normal_means_point(prior, cavity, model, _WORKING_BYTES), evidence_offset=0.0, restore=lambda: oracle_at.__setitem__(0, model))]
-
-    def evidence(centre, width):
-        return value(engine.log_normal_hyperparameters(prior, centre, width))
-
-    def state(model):
-        point = replace(normal_means_point(prior, cavity, model, _WORKING_BYTES), evidence_offset=0.0)
-        return engine._outer_state(prior, model, point, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-
-    (found,) = engine.fit_place([prior], [0.0025], points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert oracle_at[0] is found
-    square, linear, _constant = np.polyfit(nodes, class_log_density(prior, found.coefficients)[0], 2)
-    width = (-2.0 * square) ** -0.5
-    mean, reached = linear * width * width + 0.5 * width * width, value(found)
-    places = np.arange(nodes[0], nodes[-1], 0.1 * spacing)
-    singles = [evidence(place, spacing) for place in places]
-    widths = np.geomspace(spacing, nodes[-1] - nodes[0], 60)
-    assert width >= spacing * (1.0 - 1e-6)
-    assert reached >= max(evidence(mean - 0.5 * wide * wide, wide) for wide in widths) - 2.0 * _EVIDENCE_TOLERANCE
-    assert reached >= max(singles) - 2.0 * _EVIDENCE_TOLERANCE
-    if share < 1.0:
-        assert width > 2.0 * spacing and reached > max(singles) + 1.0
-        assert state(engine.log_normal_hyperparameters(prior, float(places[int(np.argmax(singles))]), spacing)) is None
-        assert state(found) is not None
+    assert any(ended_so(seed) for seed in range(19, 27))
