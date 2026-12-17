@@ -9,10 +9,10 @@
   effects, for all records together or for the SVs and the others apart. ``exact_by_class_and_frequency`` knows also how the
   variance falls with the frequency. What is lost here, no better posterior and no better search gives back: there are too few SVs.
 
-    python -m benchmarks.prior_study.arms fit --cohort <cohort/chr22> --arm one_density --train 10000 --scenarios sv_10_often \
+    python -m benchmarks.prior_study.arms fit --cohort <cohort> --arm one_density --train 10000 --scenarios sv_10_often \
         --heritabilities 0.05 --seeds 0 1 2 --out <fits>          (and with --arm oracle, svs_given)
-    python -m benchmarks.prior_study.medium_svs exact --cohort <cohort/chr22> --fits <fits> --traits sv_10_often_h0.05 --seeds 0 1 2
-    python -m benchmarks.prior_study.medium_svs table --cohort <cohort/chr22> --fits <fits> --tagging <tagging.npz> --commit <the fits'> \
+    python -m benchmarks.prior_study.medium_svs exact --cohort <cohort> --fits <fits> --traits sv_10_often_h0.05 --seeds 0 1 2
+    python -m benchmarks.prior_study.medium_svs table --cohort <cohort> --fits <fits> --tagging <tagging.npz> --commit <the fits'> \
         --beside full <folder of the default prior's fits> <commit> --beside full_all_tried <the same, repaired> <commit> \
         --out benchmarks/results/medium_svs
 
