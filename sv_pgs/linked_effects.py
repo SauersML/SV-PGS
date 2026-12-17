@@ -46,10 +46,14 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import F64Array
 from sv_pgs.compiled import compiled
-from sv_pgs.piece_sweeps import _UNIT, Pieces
+from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces
 
 _SIDE = 64
 """The records that a piece's elimination takes at once."""
+
+DETERMINED = 1.0 - PIECE * _UNIT
+"""The largest a_j^2 with which J is positive definite whatever the law: D is then at least twice as large as all that the tables' rounding can take away. An effect
+that is split between two sizes counts as one that the data alone hold this tightly."""
 
 
 class LinkedEffects(NamedTuple):
