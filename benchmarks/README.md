@@ -9,6 +9,7 @@ results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does
 
 | Question | Where | Data |
 |---|---|---|
+| Is a version worse than another? Small studies first, and it ends as soon as that is clear | `compare.py` | simulated |
 | Is one commit faster, smaller in memory or more accurate than another? | `compare_commits.py` | simulated (`simulate.py`) |
 | How long does a whole fit of 100,000 people take, and where does the time go? | `speed.py`; the fits are in `results/speed_100k/` | simulated (`simulate.py`) |
 | Where is SV-PGS more accurate than the best other methods, and where less? | `contest.py`; the plan is `CONTEST.md` | public 1000 Genomes haplotypes, and gene expression |
