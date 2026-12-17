@@ -33,12 +33,10 @@ def _windows(records: np.ndarray, blocks: list[int]):
     return cohort_windows(SimpleNamespace(blocks=lambda: iter(tiles)), np.ones((PEOPLE, 1)), [0])
 
 
-def _dense(records: np.ndarray, record: np.ndarray, variance: np.ndarray, noise: float, blocks: list[int]) -> tuple[float, int]:
+def _dense(records: np.ndarray, record: np.ndarray, variance: np.ndarray, noise: float) -> tuple[float, int]:
     columns = records[:, record]
     linked = columns.T @ columns / noise
     np.fill_diagonal(linked, 0.0)
-    window = np.searchsorted(np.cumsum(blocks), record, side="right")
-    linked[window[:, None] != window[None]] = 0.0
     values = np.linalg.eigvalsh(np.eye(record.size) + np.sqrt(variance)[:, None] * linked * np.sqrt(variance))
     return -0.5 * float(np.log(np.abs(values)).sum()), int(np.count_nonzero(values < 0.0))
 
@@ -53,7 +51,7 @@ def test_the_term_is_the_dense_determinant_s(monkeypatch: pytest.MonkeyPatch, wi
     squares = np.sum(records**2, axis=0)
     variance = generator.uniform(0.2, 1.0, record.size) * wide * noise / squares[record]
     found = linked_effects(_windows(records, blocks), record, variance, squares, noise)
-    term, negative = _dense(records, record, variance, noise, blocks)
+    term, negative = _dense(records, record, variance, noise)
     assert found.negative == negative
     assert (negative > 0) == (wide > 1.0)
     np.testing.assert_allclose(found.term, term, rtol=1e-5, atol=1e-4)
