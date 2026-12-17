@@ -653,15 +653,7 @@ def _fit_group(
             log(f"training codes: not kept: {error}")
         return training_codes
 
-    def tiles() -> DosageStoreTileSource:
-        codes = keep()
-        return DosageStoreTileSource(store, candidates) if codes is None else CodeTee(store, candidates, codes)
-
-    # A binary model's metric moves with its own sites, so no band serves it, and its Stage 0 forms no Gram.
-    if binary:
-        stage0 = _product_stage0(store, candidates, training_columns, covariates, store_targets, units, store_key, _seed(seed, _PRODUCT_KEY), keep)
-    else:
-        stage0 = _stage0(store, candidates, training_columns, covariates, store_targets, budget, work_dir, units, store_key, tiles)
+    stage0 = _product_stage0(store, candidates, training_columns, covariates, store_targets, units, store_key, _seed(seed, _PRODUCT_KEY), keep)
     statistics = load_statistics(stage0.place)
     block_cap = statistics.boundaries.block_cap
     if np.asarray(statistics.active_rows).shape[0] == 0:
@@ -713,57 +705,7 @@ def _fit_group(
     # The devices' resident codes filled now, from their restart units or Stage 0's kept codes where there are: the
     # fit's first pass, the band's pass costs among them, is then a device pass.
     _fill_resident(source)
-    # Timing may select a band accelerator, never a different likelihood. Every route
-    # retains DualGaussian and recomputes the omitted fields from the full sample operator.
-    band = None
-    kappa = 1.0
-    if not binary:
-        started = time.perf_counter()
-        # kappa first, on Stage 0's blocks (pairs beyond a block's neighbours): the extent test reads each block's LD
-        # against kappa / n, and the band's far field is scaled by it.
-        ld = statistics.ld
-        stage0_starts = np.asarray(ld.block_boundaries, dtype=np.int64)
-        stage0_linked = np.array([ld.has_adjacent(block + 1) for block in range(ld.block_count - 1)], dtype=bool)
-        far_field = Unit(units / "farfield", facts({
-            "stage0": stage0.build, "store": store_key, "training": training_columns, "covariates": covariates, "draws": int(draw_count),
-            "seed": str(_seed(seed, _FAR_FIELD_KEY)), "version": UNIT_VERSIONS["farfield"],
-        }))
-        if far_field.record() is None:
-            log(f"stage2 wiring: measuring the far field: {far_field.changed()}")
-            measured = far_field_scale(
-                store, training_columns, covariates, statistics, stage0_starts, stage0_linked, draw_count, _seed(seed, _FAR_FIELD_KEY),
-                codes=training_codes,
-            )
-            with far_field.make() as folder:
-                (folder / "scale.json").write_text(json.dumps(list(measured)), encoding="utf-8")
-        else:
-            log("stage2 wiring: far field: reused its restart unit")
-        kappa, kappa_error, pairs = json.loads((far_field.place / "scale.json").read_text(encoding="utf-8"))
-        log(f"stage2 wiring: far field: mean r^2 n' = {kappa:.4g} +- {kappa_error:.2g} over {pairs:,} pairs beyond Stage 0's neighbouring blocks (chance alone: 1)")
-    if not binary:
-        # The band route's band is read from its restart unit where an earlier run made one; otherwise it is laid out from Stage 0's lag profiles in the group's scratch with only what
-        # pass_costs reads written, and made whole, as its restart unit, only where the band route wins.
-        band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, units, stage0.build, make=False)
-        laid_out = band_store is None
-        if band_store is None:
-            band_store = summary_band(ld, statistics.sample_count, work_dir / "band", certificate_level(draw_count), kappa)
-        band = GramBand(statistics, share, store=band_store)
-        band.far_scale = kappa
-        sample_seconds, gram_seconds = pass_costs(band, source, source.array_module)
-        log(
-            f"stage2 wiring: a pass costs {sample_seconds:.3g} s over the samples and {gram_seconds:.3g} s over the summary band "
-            f"({band.group_count:,} columns, {band.block_count:,} parts, band {band.band_width:,}; built in {time.perf_counter() - started:.0f} s): "
-            f"{'band-accelerated full-data' if gram_seconds < sample_seconds else 'full-data'} route"
-        )
-        if not gram_seconds < sample_seconds:
-            band.release()
-            band = None
-        elif laid_out:
-            band.release()
-            band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, units, stage0.build, make=True)
-            discard(work_dir / "band")
-            band = GramBand(statistics, share, store=band_store)
-            band.far_scale = kappa
+    band, band_store, kappa = None, None, 1.0
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's
     # fit was given.
     banded: set[int] = set()
