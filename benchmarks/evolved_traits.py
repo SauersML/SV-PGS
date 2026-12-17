@@ -379,7 +379,7 @@ def reported(people: People, effects: np.ndarray, scoring: ScoringModel) -> dict
     posterior's draws, the mean over them, and the truth from the true ``effects`` per allele. All of it is about the people in training and the records that
     were fitted. ``share`` is the report's, ``variance`` that share of the draw's genetic variance, and ``apart`` the sum of the records' own variances, without LD."""
     from benchmarks.variant_effects import WORKING_BYTES, known
-    from sv_pgs.effects_by_type import ALL, Layout, drawn, quantities, variant_types
+    from sv_pgs.effects_by_type import ALL, Layout, covariances, drawn, quantities, variant_types
 
     rows, records = np.asarray(scoring.store_rows), people.records
     frequency, length, unit = records["frequency"][rows], records["sv_length"][rows].astype(np.float64), CODES_PER_ALLELE / np.asarray(scoring.signed_scales, dtype=np.float64)
@@ -398,11 +398,11 @@ def reported(people: People, effects: np.ndarray, scoring: ScoringModel) -> dict
         return told
 
     tally, values = drawn(scoring.posterior_draws, unit, layout, genotypes, people.training, WORKING_BYTES, 1)
-    draws = numbers(quantities(tally, values), tally.held.sum(axis=2))
+    draws = numbers(quantities(tally, covariances(values)), tally.held.sum(axis=2))
     true, own = effects[rows], effects[rows] ** 2 * 2 * frequency * (1 - frequency)
     members = [np.flatnonzero(layout.index == kind) for kind in range(len(layout.types))]
     carried = np.array([true[here].astype(np.float32) @ people.genotypes[rows[here], : people.training] for here in members], dtype=np.float64)
-    truth = numbers(known(layout, own, true**2, carried), np.array([own[here].sum() for here in members])[:, None])
+    truth = numbers(known(layout, own, true**2, covariances(carried[:, :, None])[:, :, 0]), np.array([own[here].sum() for here in members])[:, None])
     return {name: [float(f"{value:.5g}") for value in (*np.quantile(over, (0.05, 0.5, 0.95), method="weibull"), over.mean(), float(np.squeeze(truth[name])))] for name, over in draws.items() if np.all(np.isfinite(over))}
 
 
