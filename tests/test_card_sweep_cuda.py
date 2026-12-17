@@ -10,7 +10,7 @@ from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.mean_field import law_moments, node_terms
 
 cupy = _try_import_cupy()
-pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 PEOPLE, PADDED, RECORDS, WIDTH, DISEASES, NODES = 3_900, 4_096, 600, 256, 3, 40
 RARE, CARRIERS = np.array([6, 262, 518]), np.array([7, 8, 9])

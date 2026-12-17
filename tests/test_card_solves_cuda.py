@@ -9,7 +9,7 @@ from sv_pgs.card_solves import CardSolves
 from sv_pgs.compute_budget import _try_import_cupy
 
 cupy = _try_import_cupy()
-pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 PEOPLE, PADDED, WIDTH, BLOCKS, DISEASES = 3_000, 3_072, 64, 4, 3
 MIDDLES = ((0, 1, 2), (3,))

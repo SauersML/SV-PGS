@@ -15,6 +15,7 @@ import pytest
 from scipy import integrate
 from scipy.special import logsumexp
 from scipy.stats import multivariate_normal, norm
+from threadpoolctl import threadpool_info, threadpool_limits
 
 from all_of_us.phenotype_measurement import (
     EVIDENCE_TOLERANCE,
@@ -481,6 +482,28 @@ def test_a_trait_without_a_fit_near_the_few_peoples_exponent_is_fitted_from_the_
     monkeypatch.setattr("all_of_us.phenotype_measurement._result", lambda model, *_fit: model.exponent)
     assert fit_occasion_model(_as_recorded(person_index, values, design), WORKING_BYTES) == 1.0
     assert refused
+
+
+def test_the_matrix_library_has_one_thread_in_the_fit_and_its_own_number_after_it(monkeypatch):
+    person_index, values, _gross, design, _mask = _simulated(60, 4.0, 1.0, 15)
+
+    def threads():
+        return [library["num_threads"] for library in threadpool_info() if library["user_api"] == "blas"]
+
+    seen = []
+
+    def fit(model, start):
+        seen.append(threads())
+        return start, None, -np.square(model.exponent)
+
+    monkeypatch.setattr(_Model, "fit", fit)
+    monkeypatch.setattr("all_of_us.phenotype_measurement._result", lambda model, *_fit: model.exponent)
+    with threadpool_limits(3, user_api="blas"):
+        before = threads()
+        fit_occasion_model(_as_recorded(person_index, values, design), WORKING_BYTES)
+        assert threads() == before
+    assert before and seen
+    assert all(set(during) == {1} for during in seen)
 
 
 def test_the_fit_needs_repeated_occasions():

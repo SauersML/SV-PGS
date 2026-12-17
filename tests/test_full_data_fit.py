@@ -732,7 +732,6 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
 
     class Oracle:
         model_count = 2
-        _siblings = {}
 
         def __init__(self, *arguments, order_seed=None, **keywords):
             self.order_seed = order_seed
@@ -792,7 +791,6 @@ def test_a_search_solves_every_start_before_its_orders() -> None:
 
     class Oracle:
         model_count = 2
-        _siblings = {}
 
         def __init__(self, *arguments, order_seed=None, start_mean=None, **keywords):
             self.order_seed = order_seed
@@ -909,7 +907,7 @@ def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypa
             return form(right, split, omega, noise, model, metric, tolerance)
 
         monkeypatch.setattr(oracle, "_inverse_form", formed)
-        return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 22, 0.5 / DRAWS), oracle.refusals
+        return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 26, 0.5 / DRAWS), oracle.refusals
 
     whole, none = fitted(0)
     fits, refusals = fitted(2)

@@ -27,26 +27,27 @@ _EPSILON = float(np.finfo(np.float64).eps)
 class ThinPreparation:
     """M^-1 for M = diag(d) + N K N', close to R = diag(t) + Xp'Xp / sigma^2 for a trait whose metric may weigh each person: N [records, r]
     are the records' loadings on a few directions Z of the people (``thin_factors``), made once for a cohort, and K stands for Z'Z / sigma^2
-    in the trait's metric. ``middles`` holds each K with the LD blocks it goes over: beyond one block it carries LD that no band
+    in the trait's metric. A block's loadings are one or more arrays side by side (its directions' and its strong records'). ``middles``
+    holds each K with the LD blocks it goes over: beyond one block it carries LD that no band
     reaches. d is R's own diagonal, |t| in t's place (the module's docstring), less what the directions hold of it: a record
     that goes with no other loses nothing, however few the directions.
 
     By Woodbury M^-1 = d^-1 - d^-1 N H N' d^-1 with H = K - K Q (I + Q'K Q)^-1 Q'K and N'd^-1 N = Q Q'. H is formed once, so a solve is
     one product with N and one back, over the records and not the people, and symmetric to rounding."""
 
-    def __init__(self, loadings: Sequence[np.ndarray], middles: Sequence[tuple[Sequence[int], F64Array]], precision: F64Array, omega: F64Array) -> None:
+    def __init__(self, loadings: Sequence[Sequence[np.ndarray]], middles: Sequence[tuple[Sequence[int], F64Array]], precision: F64Array, omega: F64Array) -> None:
         diagonal = np.abs(precision) + omega
         if not np.all(diagonal > 0.0):
             raise np.linalg.LinAlgError("the precision's diagonal is not positive: it has no preparation")
-        edges = np.cumsum([0, *(part.shape[0] for part in loadings)])
+        edges = np.cumsum([0, *(parts[0].shape[0] for parts in loadings)])
         self.loadings, self.spans = loadings, [slice(int(a), int(b)) for a, b in zip(edges[:-1], edges[1:])]
         self.inverse, self.weight, self.reduced = np.empty_like(diagonal), np.empty_like(diagonal), []
         for members, middle in middles:
-            starts = np.cumsum([0, *(loadings[block].shape[1] for block in members)])
+            starts = np.cumsum([0, *(sum(part.shape[1] for part in loadings[block]) for block in members)])
             within = [slice(int(a), int(b)) for a, b in zip(starts[:-1], starts[1:])]
             across, roots = np.empty_like(middle), []
             for block, own in zip(members, within):
-                span, part = self.spans[block], np.asarray(loadings[block], dtype=np.float64)
+                span, part = self.spans[block], np.hstack(loadings[block], dtype=np.float64)
                 held = np.einsum("ij,ij->i", dense_product(part, middle[own, own]), part)
                 # Weighed otherwise than where they were made, the directions can say more of a record than there is of it.
                 share = np.where(held > omega[span], omega[span] / np.where(held > 0.0, held, 1.0), 1.0)
@@ -68,11 +69,13 @@ class ThinPreparation:
             return np.zeros(right.shape)
         scaled, values = self.weight[:, None] * right, self.inverse[:, None] * right
         for members, within, reduced in self.reduced:
-            sums = np.vstack([promoted_product(self.loadings[block], scaled[self.spans[block]], transposed=True) for block in members])
+            sums = np.vstack([promoted_product(part, scaled[self.spans[block]], transposed=True) for block in members for part in self.loadings[block]])
             sums = dense_product(reduced, sums)
             for block, own in zip(members, within):
-                span = self.spans[block]
-                values[span] -= self.weight[span][:, None] * promoted_product(self.loadings[block], sums[own])
+                span, stop = self.spans[block], own.start
+                for part in self.loadings[block]:
+                    start, stop = stop, stop + part.shape[1]
+                    values[span] -= self.weight[span][:, None] * promoted_product(part, sums[start:stop])
         return values
 
 

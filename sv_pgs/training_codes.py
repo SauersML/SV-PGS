@@ -71,7 +71,7 @@ class TrainingCodes:
             self._lease.release_with(self)
         self.codes = np.empty((self.candidates.shape[0], self.columns.shape[0]), dtype=np.int8)
         self.filled = np.zeros(self.candidates.shape[0], dtype=bool)
-        launch(_take_rows, self.codes[:0], self.candidates[:0], self.codes[:0])  # compiled here, not in the read ``gram_space.pass_costs`` times
+        launch(_take_rows, self.codes[:0], self.candidates[:0], self.codes[:0])  # compiled here, not in a fit's first read
         log(f"training codes: {nbytes / 1e9:.2f} GB kept from Stage 0's pass for Stage 2's reads")
 
     def _drop(self, reason: str) -> None:
@@ -122,16 +122,6 @@ class TrainingCodes:
             with workers_for(out.size):
                 launch(_take_rows, self.codes, positions, out)
         return True
-
-    def unsigned(self, rows: I64Array) -> U8Array | None:
-        """The store's own codes [rows, training samples] of the store rows ``rows``, as the store's ``read_codes``
-        gives them on these columns: each kept code plus SIGNED_CODE_OFFSET in uint8, the narrowing undone; None where a
-        row is not kept or the codes are off."""
-        with self.in_use():
-            positions = self.positions(rows)
-            if positions is None:
-                return None
-            return self.codes[positions].view(np.uint8) + np.uint8(SIGNED_CODE_OFFSET)
 
     def release(self, reason: str = "released") -> None:
         """The codes dropped, for ``reason``, and their lease released."""

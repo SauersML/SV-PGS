@@ -10,11 +10,12 @@ import pytest
 from sv_pgs import full_data_fit
 from sv_pgs.card_genotypes import CardGenotypes
 from sv_pgs.device_sweep import MOMENTS
+from sv_pgs.dual_solve import one_read
 from sv_pgs.memory_broker import device_pool, memory_scope
 from sv_pgs.wide_sweeps import WideSweeps
-from tests.test_sweep_models_cuda import DEVICE_COUNT, _cuda_budget, _store_oracles
+from tests.test_sweep_models_cuda import _cuda_budget, _store_oracles
 
-pytestmark = pytest.mark.skipif(DEVICE_COUNT == 0, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 
 def test_a_solve_ends_at_the_host_s_fixed_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -45,11 +46,11 @@ def test_a_model_s_sweeps_are_the_same_whoever_joins_or_leaves(tmp_path: Path) -
         oracle_of, starts = _store_oracles(tmp_path, budget)
         alone, one, other = (oracle_of("cuda") for _oracle in range(3))
         source, own, their = alone.gaussian.source, {0: starts[0]}, {1: starts[1]}
-        expected = [full_data_fit._sweep_each(source, [(alone, own)])[0] for _sweep in range(4)]
-        found = [full_data_fit._sweep_each(source, [(one, own)])[0]]
+        expected = [source.together(full_data_fit._sweep_each, (alone, own)) for _sweep in range(4)]
+        found = [source.together(full_data_fit._sweep_each, (one, own))]
         for _sweep in range(2):
-            found.append(full_data_fit._sweep_each(source, [(other, their), (one, own)])[1])
-        found.append(full_data_fit._sweep_each(source, [(one, own)])[0])
+            found.append(one_read(source, [(full_data_fit._sweep_each, [(other, their), (one, own)])])[0][1])
+        found.append(source.together(full_data_fit._sweep_each, (one, own)))
         assert isinstance(one._swept.sweeps, WideSweeps) and one._swept.sweeps.model_count == 1 and other._swept.sweeps.model_count == 2
         for wanted, got in zip(expected, found, strict=True):
             for values, others in zip(wanted, got, strict=True):
@@ -66,7 +67,7 @@ def test_sweeps_are_the_same_with_genotypes_that_the_ledger_sent_to_the_host(tmp
         oracle_of, starts = _store_oracles(tmp_path, budget)
         oracle, requests = oracle_of("cuda"), {0: starts[0], 1: starts[1]}
         source = oracle.gaussian.source
-        here = [full_data_fit._sweep_each(source, [(oracle, requests)])[0] for _sweep in range(2)]
+        here = [source.together(full_data_fit._sweep_each, (oracle, requests)) for _sweep in range(2)]
         blocks = oracle._codes._sweeps.genotypes.blocks
         assert not any(block.away for block in blocks)
         oracle._fetch_moments()
@@ -76,12 +77,12 @@ def test_sweeps_are_the_same_with_genotypes_that_the_ledger_sent_to_the_host(tmp
             patched.setattr(CardGenotypes, "recall", lambda _genotypes: None)
             broker.evict_idle(device_pool(budget.device_ids[0]))
             assert all(block.away for block in blocks)
-            there = [full_data_fit._sweep_each(source, [(other, requests)])[0] for _sweep in range(2)]
+            there = [source.together(full_data_fit._sweep_each, (other, requests)) for _sweep in range(2)]
             assert all(block.away for block in blocks)
         for wanted, got in zip(here, there, strict=True):
             for values, others in zip(wanted, got, strict=True):
                 np.testing.assert_array_equal(others, values)
-        full_data_fit._sweep_each(source, [(other, requests)])
+        source.together(full_data_fit._sweep_each, (other, requests))
         assert not any(block.away for block in blocks)
 
 

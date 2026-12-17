@@ -8,7 +8,7 @@ from sv_pgs.card_genotypes import CardGenotypes, People
 from sv_pgs.compute_budget import _try_import_cupy
 
 cupy = _try_import_cupy()
-pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 PEOPLE, PADDED, WIDTH = 9_000, 9_216, 96
 OWNER = np.array([0, 1, 2, 1, 0])
