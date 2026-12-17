@@ -1,5 +1,5 @@
-"""``gram_space``: the band's sweep is the sample-space sweep where the band holds all the LD, Stage 0's blocks read back as stored, the
-summary band is the Gram on the pairs its parts reach, and a fit whose solves take the band predicts as one whose solves take none."""
+"""``gram_space``: Stage 0's blocks read back as stored, the summary band is the Gram on the pairs its parts reach, its blocks are the
+ledger's to evict, and a fit whose solves take the band predicts as one whose solves take none."""
 
 from __future__ import annotations
 
@@ -8,18 +8,16 @@ import weakref
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
 
 from sv_pgs.gram_space import GramBand, pass_costs
-from tests.dense_sweep import sweep as sample_sweep
 from sv_pgs.memory_broker import HOST, memory_scope
 from tests.budgets import cpu_budget, pin_route
 from tests.stores import SAMPLES, TRAINING, made_up_trait, training_statistics, trait_problem, trait_request, trait_store, write_store
 from tests.test_full_data_fit import _two_trait_oracle
-
-_EPSILON = float(np.finfo(np.float64).eps)
 
 
 def _banded_design(generator: np.random.Generator, widths: list[int], segment: int) -> np.ndarray:
@@ -37,9 +35,8 @@ def _banded_design(generator: np.random.Generator, widths: list[int], segment: i
     return np.column_stack(columns)
 
 
-def _band(design: np.ndarray, outcome: np.ndarray, widths: list[int], working_bytes: int) -> GramBand:
-    """The band of a design in blocks of ``widths`` for one outcome and no covariates, its Grams read from memory in place of
-    Stage 0's files."""
+def _band(design: np.ndarray, widths: list[int], working_bytes: int) -> GramBand:
+    """The band of a design in blocks of ``widths``, its Grams read from memory in place of Stage 0's files."""
     gram, samples = design.T @ design, design.shape[0]
     spans = [slice(end - width, end) for width, end in zip(widths, np.cumsum(widths))]
 
@@ -50,61 +47,24 @@ def _band(design: np.ndarray, outcome: np.ndarray, widths: list[int], working_by
     ld = SimpleNamespace(
         block_count=len(widths), block_width=lambda block: widths[block], has_adjacent=lambda block: block > 0,
         ld_diagonal=lambda: np.diagonal(gram) / samples,
-        block=lambda block: SimpleNamespace(projected_score=design[:, spans[block]].T @ outcome[:, None], covariate_cross=np.zeros((widths[block], 0))),
         read_gram=lambda block, out: read(spans[block], spans[block], out),
         read_adjacent=lambda block, out: read(spans[block - 1], spans[block], out),
     )
-    return GramBand(SimpleNamespace(
-        ld=ld, sample_count=samples, covariate_rank=0, target_gram=np.array([[outcome @ outcome]]), covariate_target=np.zeros((0, 1)),
-        covariate_gram_pseudo_inverse=np.zeros((0, 0)),
-    ), working_bytes)
+    return GramBand(SimpleNamespace(ld=ld, sample_count=samples), working_bytes)
 
 
-def _prior_arrays(generator: np.random.Generator, members: int):
-    grid = np.linspace(-6.0, 1.0, 9)
-    weights = generator.dirichlet(np.ones(grid.shape[0]))
-    log_density = np.log(weights)[None, :]
-    scales = generator.normal(-1.0, 0.3, size=members)
-    return grid, log_density, scales
-
-
-def test_band_sweep_is_the_sample_sweep_where_the_band_holds_all_the_ld() -> None:
-    generator = np.random.default_rng(3)
-    widths = [5, 7, 4, 6]
-    design = _banded_design(generator, widths, 12)
-    # A tie: the last group's column appears twice more, once negated, as members of its block.
-    groups = np.concatenate([np.arange(design.shape[1]), [design.shape[1] - 1, design.shape[1] - 1]])
-    signs = np.concatenate([np.ones(design.shape[1]), [1.0, -1.0]])
-    starts = np.concatenate([[0], np.cumsum(widths)])
-    outcome = design @ (generator.normal(size=design.shape[1]) * 0.4) + generator.normal(size=design.shape[0])
-    band = _band(design, outcome, widths, 1 << 20)
-    grid, log_density, scales = _prior_arrays(generator, groups.shape[0])
-    block_of_group = np.searchsorted(starts, groups, side="right") - 1
-    member_blocks = tuple(generator.permutation(np.flatnonzero(block_of_group == b)) for b in range(len(widths)))
-    order = np.concatenate(member_blocks)
-    class_index = np.zeros(groups.shape[0], dtype=np.int64)
-    noise = 0.8
-    band_state = [np.zeros(groups.shape[0]) for _ in range(5)]
-    sample_state = [np.zeros(groups.shape[0]) for _ in range(5)]
-    residual = outcome.copy()
-    member_design = np.asfortranarray(design[:, groups] * signs[None, :])
-    log_node_variance = scales[:, None] + grid[None, :]
-    for _sweep_index in range(4):
-        result = band.sweep(
-            np, member_blocks=member_blocks, group=groups, sign=signs, class_index=class_index, log_density=log_density, scales=scales, grid=grid,
-            noise=noise, mean=band_state[0], variance=band_state[1], shift=band_state[2], third=band_state[3], fourth=band_state[4],
-        )
-        divergence, weighted, residual_square, _sizes = sample_sweep(
-            member_design, np.sum(member_design * member_design, axis=0), np.arange(groups.shape[0]), class_index, log_density,
-            np.exp(log_node_variance), log_node_variance, noise, sample_state[0], residual, sample_state[1], sample_state[2], sample_state[3],
-            sample_state[4], order,
-        )
-        # Update for update: each member's projection is x_j'r to the rounding of a band's sums (<= |band| terms).
-        scale = np.max(np.abs(band_state[0])) + np.max(np.abs(sample_state[0]))
-        np.testing.assert_allclose(band_state[0], sample_state[0], rtol=0, atol=64 * band.band_width * _EPSILON * max(scale, 1.0))
-        np.testing.assert_allclose(result.residual_square, residual_square, rtol=0, atol=64 * band.band_width * _EPSILON * result.residual_size)
-        np.testing.assert_allclose(result.divergence, divergence, rtol=64 * band.band_width * _EPSILON)
-        np.testing.assert_allclose(result.weighted_variance, weighted, rtol=64 * band.band_width * _EPSILON)
+def band_product(band: GramBand, values: Any, xp: Any = np) -> Any:
+    """The band times ``values`` [groups, r], one read of it, with the block products that ``pass_costs`` times."""
+    out = xp.zeros_like(values)
+    for block in range(band.block_count):
+        own = band.span(block)
+        out[own] += band._times(band.within(block, xp), values[own], xp)
+        cross = band.cross(block, xp)
+        if cross is not None:
+            following = band.span(block + 1)
+            out[own] += band._times(cross, values[following], xp)
+            out[following] += band._times(cross, values[own], xp, transposed=True)
+    return out
 
 
 def test_store_block_reads_are_the_mapped_blocks(tmp_path: Path) -> None:
@@ -153,13 +113,13 @@ def test_a_ledger_with_room_for_the_band_reads_it_once(tmp_path: Path) -> None:
     statistics = training_statistics(store, covariate, targets, tmp_path / "ld")
     band = GramBand(statistics, 1 << 20)
     values = np.ones((band.group_count, 1))
-    expected = band.product(values)
+    expected = band_product(band, values)
     stored = band.read_bytes
     assert band.block_count > 2
     with memory_scope(replace(cpu_budget(), host_bytes=stored)) as broker:
         band = GramBand(statistics, 1 << 20)
         for _pass in range(2):
-            np.testing.assert_array_equal(band.product(values), expected)
+            np.testing.assert_array_equal(band_product(band, values), expected)
             assert band.read_bytes == stored
         assert broker.held(HOST) == broker.reclaimable(HOST) == stored
         band.release()
@@ -256,7 +216,7 @@ def test_the_summary_band_is_stage0s_gram_on_the_pairs_its_parts_reach(tmp_path:
     band = GramBand(statistics, 1 << 20, store=band_store)
     values = np.random.default_rng(3).standard_normal((count, 2))
     expected = np.where(reach, dense, 0.0) @ values
-    np.testing.assert_allclose(band.product(values), expected, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(expected))))
+    np.testing.assert_allclose(band_product(band, values), expected, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(expected))))
     # Every pair within its block's extent is reached.
     for entry in band_store.extents:
         block = entry["block"]
@@ -265,39 +225,3 @@ def test_the_summary_band_is_stage0s_gram_on_the_pairs_its_parts_reach(tmp_path:
         lag = np.abs(members[:, None] - members[None, :])
         assert np.all(reach[np.ix_(members, members)][lag < entry["extent"]])
     assert band_store.stored_bytes > 0 and linked.all()
-
-
-def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
-    """A member's update under the proximal term (``gram_space._proximal_shift``) is q_j's law at the shift s whose mean
-    m solves m = M(h - kappa (m - t)): the maximum over the shift of the coordinate's minorizer
-    J(s) = (h - s) M(s) + log Z(s) - (kappa / 2) (M(s) - t)^2, which is the coordinate's ELBO less the term, and which
-    at kappa = 0 is the plain update's (s = h)."""
-    from sv_pgs.gram_space import _proximal_shift
-    from sv_pgs.mean_field import law_moments, node_terms
-
-    generator = np.random.default_rng(9)
-    nodes = 30
-    grid = np.linspace(-14.0, 3.0, nodes)
-    log_density = np.log(generator.dirichlet(np.ones(nodes), size=1))
-    weights = np.empty(nodes)
-
-    def terms(omega: float) -> tuple[np.ndarray, np.ndarray]:
-        base, conditional = np.empty((2, 1, nodes))
-        node_terms(np.array([0.4]), grid, np.array([omega]), np.zeros(1, dtype=np.int64), log_density, base, conditional)
-        return base[0], conditional[0]
-
-    def minorizer(shift: float, h: float, omega: float, kappa: float, target: float) -> float:
-        log_normalizer, mean, *_moments = law_moments(shift, *terms(omega), weights)
-        return (h - shift) * mean + log_normalizer - 0.5 * kappa * (mean - target) ** 2
-
-    for h, omega, kappa, target in ((3.0, 40.0, 120.0, -0.02), (-25.0, 400.0, 900.0, 0.05), (0.4, 9.0, 2.0, 0.3)):
-        shift = _proximal_shift(h, kappa, target, *terms(omega), weights)
-        mean = law_moments(shift, *terms(omega), weights)[1]
-        np.testing.assert_allclose(shift, h - kappa * (mean - target), rtol=1e-12, atol=1e-12 * abs(h))
-        best = minorizer(shift, h, omega, kappa, target)
-        for delta in (1e-3, 1e-2, 1e-1):
-            assert best >= max(minorizer(shift + delta * abs(h), h, omega, kappa, target), minorizer(shift - delta * abs(h), h, omega, kappa, target))
-        assert _proximal_shift(h, 0.0, target, *terms(omega), weights) == h
-    # From a field that is not finite the step ends, and not at a finite shift: the sweep's caller refuses it.
-    for h in (np.nan, np.inf):
-        assert not np.isfinite(_proximal_shift(h, 2.0, 0.3, *terms(9.0), weights))
