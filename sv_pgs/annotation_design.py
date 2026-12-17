@@ -22,7 +22,7 @@ import numpy as np
 from scipy import sparse
 from scipy.interpolate import BSpline
 
-from sv_pgs._typing import F64Array, I64Array
+from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.scale_mixture_ep import AnnotationGroup, _sum_to_zero_rows
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -38,8 +38,8 @@ FREQUENCY = "log_genotype_variance"
 
 
 def frequency_annotation(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
-    """The frequency function as an annotation. Its linear coefficient c spans the alpha models, Var(b_j) proportional to
-    Var(G_j)^c: c = 0 is one prior variance per allele, c = -1 one per standardized true genotype."""
+    """The frequency function as an annotation. With s the number a fit starts from (``first_columns``), its linear coefficient c spans the alpha
+    models, Var(b_j) proportional to Var(G_j)^(s + c): a power of 0 is one prior variance per allele, -1 one per standardized true genotype."""
     return {FREQUENCY: np.asarray(log_genotype_variance, dtype=np.float64)}
 
 
@@ -50,6 +50,39 @@ class AnnotationDesign:
     design: F64Array
     groups: tuple[AnnotationGroup, ...]
     names: tuple[str, ...]
+
+
+FREQUENCY_SLOPE = (-0.38, 0.5)
+"""The normal prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype). The
+mean is the average over 25 traits of Schoech et al. 2019 (Nat Commun 10:790). Their spread between traits, .08, would rule out what the
+people themselves can show: the width leaves both conventions, 0 (one variance per allele) and -1 (one per standardized genotype), within 1.3
+standard deviations, so it decides only where the data say little."""
+STRUCTURAL = (0.0, 1.5)
+"""The same of the log of a structural variant's prior variance over another record's of its frequency."""
+ANNOTATION = (0.0, 1.0)
+"""The same of an annotation's number: the log variance per standard deviation of a continuous one, or a level's distance from the levels' mean."""
+
+
+@dataclass(frozen=True)
+class FirstColumns:
+    """The columns of the log prior variance whose numbers a fit learns before anything else of its prior (``full_data_fit.first_numbers``):
+    [variants, columns], with the mean and standard deviation of each number's normal prior."""
+
+    design: F64Array
+    centres: F64Array
+    widths: F64Array
+    names: tuple[str, ...]
+
+
+def first_columns(annotations: AnnotationDesign, log_genotype_variance: F64Array, structural: BoolArray) -> FirstColumns:
+    """Frequency, being a structural variant, and of every other annotation what its roughness penalty doesn't see: a continuous one's
+    straight line, a factor's levels, a missing state. The numbers of a column that adds nothing resolvable would stay at their prior: it is left out."""
+    rest = [column for column, name in enumerate(annotations.names) if not name.startswith(f"{FREQUENCY}:") and ":spline" not in name]
+    design = np.column_stack([log_genotype_variance, structural.astype(np.float64), annotations.design[:, rest]])
+    kept = _screened(design - design.mean(axis=0))
+    priors = np.array([FREQUENCY_SLOPE, STRUCTURAL, *[ANNOTATION] * len(rest)])[kept]
+    names = (FREQUENCY, "structural", *(annotations.names[column] for column in rest))
+    return FirstColumns(design=design[:, kept], centres=priors[:, 0], widths=priors[:, 1], names=tuple(names[column] for column in kept))
 
 
 @dataclass

@@ -35,6 +35,7 @@ import time
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.annotation_design import FirstColumns
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices
@@ -71,8 +72,11 @@ from sv_pgs.scale_mixture_ep import (
     derived_lattice,
     fit_hyperparameters,
     fit_place,
+    fit_numbers,
     initial_hyperparameters,
     embed_hyperparameters,
+    scale_mixture_prior,
+    AnnotationGroup,
     without_annotations,
     log_scale,
     moment_start,
@@ -1629,6 +1633,45 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
             refusal=reason,
         ))
     return fits
+
+
+def first_numbers(
+    *, columns: FirstColumns, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, start_noise: float,
+    highest: float, draw_count: int, working_bytes: int, seed: int, sites: BernoulliSites | None,
+) -> F64Array:
+    """The log prior variance that one trait's effects start from: ``offsets``, one variance per allele's, plus each of ``columns`` times a number of
+    its own, learned with one variance for every effect (``scale_mixture_ep.fit_numbers``).
+
+    The full search can give frequency, being a structural variant or an annotation a part in the prior only by releasing a penalty weight, a step it
+    often has no certified evidence for, and in strong LD the densities learned first then hold effects of the wrong records. Each number
+    here starts at what is known without this trait and goes as far as its people carry it. It frees no weight: the annotated prior is over it.
+
+    With one variance for every effect the classes are one, so this prior has one class."""
+    count = len(columns.names)
+    tolerance = 0.5 / draw_count
+    measure = offsets + columns.design @ columns.centres
+    measure -= measure.max()
+    nodes, floor, top = stage0_lattice(statistics, 0, start_noise, measure, tolerance, highest, int(gaussian.training_counts[0]))
+    prior = scale_mixture_prior(
+        class_index=np.zeros(measure.shape[0], dtype=np.int64), log_variance_offset=measure, annotation_design=columns.design,
+        annotation_groups=(AnnotationGroup(columns=np.arange(count), penalty=np.zeros((count, count))),), nodes=nodes, floor=floor, top=top,
+    )
+    moment, = moment_starts(statistics, prior, gaussian.training_counts)
+    if sites is not None:
+        moment = moments_on_log_odds(moment, sites)
+    oracle = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moment.noise]), sites=[sites])
+    oracle.pass_allowance = np.array([EB_PASSES])
+    timed = TimedOracle(oracle)
+    try:
+        with device_scope(gaussian.array_module):
+            numbers = columns.centres + fit_numbers(prior, columns.widths, moment.mean_variance, timed, working_bytes, tolerance)
+        log("first numbers of the log prior variance: " + ", ".join(f"{name} {number:.3f}" for name, number in zip(columns.names, numbers)))
+        measure = offsets + columns.design @ numbers
+        return measure - measure.max()
+    finally:
+        timed.close()
+        # The fit's oracle forms its own.
+        oracle._panel_grams.clear()
 
 
 def fit_full_data(**problem: Any) -> FullDataFit:
