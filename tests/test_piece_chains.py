@@ -38,8 +38,8 @@ def linked_problem(seed: int, samples: int = 400) -> dict:
     )
 
 
-def exact_moments(problem: dict) -> dict[str, np.ndarray]:
-    """The posterior's mean, second moment and mean shift of each member, from the normal posteriors at every choice of the members' nodes."""
+def exact(problem: dict) -> tuple[float, dict[str, np.ndarray]]:
+    """The log evidence but for a constant, and the posterior's mean, second moment and mean shift of each member, from the normal posteriors at every choice of the members' nodes."""
     noise, design, members = problem["noise"][0], problem["projected"][0], np.arange(8)
     nodes = np.indices((3,) * members.size).reshape(members.size, -1).T
     log_variance = problem["log_scale"][:, 0] + problem["grid"][0][problem["classes"], nodes]
@@ -47,40 +47,62 @@ def exact_moments(problem: dict) -> dict[str, np.ndarray]:
     inverse = np.linalg.inv(gram + np.exp(-log_variance)[:, :, None] * np.eye(members.size))
     means = inverse @ products
     log_weight = problem["log_density"][0][problem["classes"], nodes].sum(axis=1) - 0.5 * log_variance.sum(axis=1) + 0.5 * np.linalg.slogdet(inverse)[1] + 0.5 * means @ products
-    weight = np.exp(log_weight - log_weight.max())
-    weight /= weight.sum()
+    evidence = np.logaddexp.reduce(log_weight)
+    weight = np.exp(log_weight - evidence)
     mean = weight @ means
-    return {"mean": mean, "second moment": weight @ (means**2 + inverse[:, members, members]), "shift": products - gram @ mean + np.diagonal(gram) * mean}
+    return float(evidence), {"mean": mean, "second moment": weight @ (means**2 + inverse[:, members, members]), "shift": products - gram @ mean + np.diagonal(gram) * mean}
 
 
-def chains_over(problem: dict, parts: list, **options) -> PieceChains:
-    return PieceChains(Source(), problem["group"], problem["sign"], problem["covariates"], parts, **options)
+def chains_over(problem: dict, parts: list, traits: list[int], **options) -> PieceChains:
+    """The chains of each of ``parts``, all of one trait."""
+    names = [(trait, chain) for trait, part in zip(traits, parts, strict=True) for chain in range(len(part.pieces))]
+    return PieceChains(Source(), problem["group"], problem["sign"], problem["covariates"], parts, names=np.array(names), **options)
 
 
-def read(chains: PieceChains, problem: dict, noise: np.ndarray) -> np.ndarray:
-    chains.begin(noise)
+def read(chains: PieceChains, problem: dict, noise: np.ndarray, moving: list[int] | None = None) -> np.ndarray:
+    chains.begin(noise, moving)
     for (start, _stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
         chains.step(start, tile)
     return chains.end()
 
 
 def test_chains_have_the_posterior_s_moments() -> None:
-    """Also where records are copies of each other or nearly so, with either sign, and where one doesn't vary."""
+    """Also where records are copies of each other or nearly so, with either sign, and where one doesn't vary. And the slopes are those of the evidence."""
     problem, count = linked_problem(1), 16
     pieces, noise = Pieces(problem["member_blocks"]), np.repeat(problem["noise"], count)
-    chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), count)], sets=range(count), passes=4, seed=5)
+    chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), count)], [0], sets=range(count), passes=4, seed=5, numbers=2)
+    # Two numbers that a law could be made of: how much more often the last two nodes come up, and one that widens the first and narrows the last.
+    rates, stretches = np.array([[0.0, 1.0, 0.5], [-0.3, 0.0, 0.2]]), np.array([[0.0, 0.0, 0.0], [1.0, 0.0, -0.5]])
+    chains.laws[0] = chains.laws[0]._replace(rates=rates, stretches=stretches)
     for turn in range(1_600):
         if turn == 100:
             chains.restart()
         read(chains, problem, noise)
-    assert chains.visits.tolist() == [6_000] * count
-    of = dict(zip(SUMS, np.moveaxis(chains.sums / chains.visits[:, None, None], 1, 0)))
+    assert chains.visits.tolist() == [[6_000] * 2] * count
+    averages = chains.averages()
+    of = dict(zip(SUMS, np.moveaxis(averages, 1, 0)))
     found = {"mean": of["mean"], "second moment": of["variance"] + of["square of the mean"], "shift": of["shift"]}
-    for name, expected in exact_moments(problem).items():
+    for name, expected in exact(problem)[1].items():
         wanted = expected[pieces.members]
         error = found[name].std(axis=0, ddof=1) / np.sqrt(count)
         assert np.all(np.abs(found[name].mean(axis=0) - wanted) <= 5.0 * error + 1e-4 * np.max(np.abs(expected))), (name, found[name].mean(axis=0), wanted, error)
         assert np.max(error) < 0.05 * np.max(np.abs(expected)), (name, error)
+    slopes, far = averages[:, len(SUMS) :].sum(axis=2), 1e-4
+    for number in range(2):
+        evidence = [
+            exact(problem | {"log_density": problem["log_density"] + way * far * rates[number], "grid": problem["grid"] + way * far * stretches[number]})[0] for way in (1.0, -1.0)
+        ]
+        wanted, error = (evidence[0] - evidence[1]) / (2.0 * far), slopes[:, number].std(ddof=1) / np.sqrt(count)
+        assert abs(slopes[:, number].mean() - wanted) <= 5.0 * error + 1e-4, (number, slopes[:, number].mean(), wanted, error)
+        assert error < 0.03, (number, error)
+
+
+def assert_residuals(problem: dict, pieces: Pieces, models: np.ndarray, chains: PieceChains, residuals: np.ndarray) -> None:
+    for chain, model in enumerate(models):
+        effect = np.empty(problem["group"].size)
+        effect[pieces.members] = chains.effect[chain]
+        expected = problem["residuals"][model] - problem["projected"][model] @ effect
+        np.testing.assert_allclose(residuals[chain], expected, atol=1e-6 * np.linalg.norm(expected))
 
 
 def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -91,39 +113,49 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     for model in range(3):
         mean = rng.normal(0.0, 0.1, problem["group"].size)
         parts.append(chains_of(part_of(problem, model, pieces, mean, problem["residuals"][model] - problem["projected"][model] @ mean), 2))
-    chains, models = chains_over(problem, parts, sets=[0, 1] * 3, passes=3, seed=1), np.repeat(np.arange(3), 2)
+    chains, models = chains_over(problem, parts, [0, 1, 2], sets=range(6), passes=3, seed=1), np.repeat(np.arange(3), 2)
     for _turn in range(2):
-        residuals = read(chains, problem, problem["noise"][models])
-        for chain, model in enumerate(models):
-            effect = np.empty(problem["group"].size)
-            effect[pieces.members] = chains.effect[chain]
-            expected = problem["residuals"][model] - problem["projected"][model] @ effect
-            np.testing.assert_allclose(residuals[chain], expected, atol=1e-6 * np.linalg.norm(expected))
+        assert_residuals(problem, pieces, models, chains, read(chains, problem, problem["noise"][models]))
     assert not np.array_equal(chains.effect[0], chains.effect[1])
+    # Only some pieces move.
+    chains.restart()
+    before, moved = chains.effect.copy(), np.isin(np.arange(pieces.bounds[-1]), np.r_[tuple(slice(*pieces.bounds[own : own + 2]) for own in (1, 4))])
+    assert_residuals(problem, pieces, models, chains, read(chains, problem, problem["noise"][models], [1, 4]))
+    np.testing.assert_array_equal(chains.effect[:, ~moved], before[:, ~moved])
+    assert np.all(chains.effect[:, moved] != before[:, moved])
+    assert np.isnan(chains.averages()[..., ~moved]).all() and np.isfinite(chains.averages()[..., moved]).all()
+    # All effects at once by a factor.
+    before = chains.effect.copy()
+    chains.resize(np.linspace(0.5, 2.0, 6), problem["residuals"][models])
+    np.testing.assert_allclose(chains.effect, np.linspace(0.5, 2.0, 6)[:, None] * before, rtol=1e-6)
+    assert_residuals(problem, pieces, models, chains, chains.residuals())
 
 
-def assert_same(chains: PieceChains, others: PieceChains, count: int) -> None:
-    for name in ("effect", "node", "sums"):
-        np.testing.assert_array_equal(getattr(chains, name)[:count], getattr(others, name)[:count], err_msg=name)
-    np.testing.assert_array_equal(chains.residuals()[:count], others.residuals()[:count])
+def assert_same(chains: PieceChains, others: PieceChains, these: slice = slice(None), those: slice = slice(None)) -> None:
+    for name in ("effect", "node", "sums", "size"):
+        np.testing.assert_array_equal(getattr(chains, name)[these], getattr(others, name)[those], err_msg=name)
+    np.testing.assert_array_equal(chains.residuals()[these], others.residuals()[those])
 
 
-def test_a_chain_has_the_same_bits_whatever_follows_it_and_on_any_number_of_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_trait_s_chains_have_the_same_bits_whatever_stands_beside_them_and_on_any_number_of_threads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(piece_sweeps, "PIECE", 50)
     problem, workers = made(14, samples=2_500), numba.get_num_threads()
     pieces = Pieces(problem["member_blocks"])
 
-    def run(count: int) -> PieceChains:
-        chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), count)], sets=range(count), passes=2, seed=3)
+    def run(counts: dict[int, int]) -> PieceChains:
+        """So many chains of each trait."""
+        total = sum(counts.values())
+        chains = chains_over(problem, [chains_of(part_of(problem, trait, pieces), count) for trait, count in counts.items()], list(counts), sets=range(total), passes=2, seed=3)
         for _turn in range(2):
-            read(chains, problem, np.full(count, problem["noise"][0]))
+            read(chains, problem, np.repeat(problem["noise"][list(counts)], list(counts.values())))
         return chains
 
-    several = run(11)
-    assert_same(run(3), several, 3)
+    several = run({2: 4, 0: 7, 1: 3})
+    assert_same(run({0: 3}), several, those=slice(4, 7))
+    assert_same(run({1: 3}), several, those=slice(11, 14))
     numba.set_num_threads(1)
     try:
-        assert_same(run(11), several, 11)
+        assert_same(run({2: 4, 0: 7, 1: 3}), several)
     finally:
         numba.set_num_threads(workers)
 
@@ -132,13 +164,61 @@ def test_a_set_has_the_sums_of_its_chains() -> None:
     problem = made(15)
     pieces, found = Pieces(problem["member_blocks"]), []
     for sets in ([0, 1, 2, 3], [0, 1, 0, 1]):
-        chains = chains_over(problem, [chains_of(part_of(problem, 1, pieces), 4)], sets=sets, passes=3, seed=4)
+        chains = chains_over(problem, [chains_of(part_of(problem, 1, pieces), 4)], [1], sets=sets, passes=3, seed=4)
         for _turn in range(3):
             read(chains, problem, np.full(4, problem["noise"][1]))
         found.append(chains)
     each, pairs = found
-    assert each.visits.tolist() == [9] * 4 and pairs.visits.tolist() == [18] * 2
+    assert np.all(each.visits == 9) and np.all(pairs.visits == 18)
     np.testing.assert_allclose(pairs.sums, each.sums[:2] + each.sums[2:], rtol=1e-12, atol=1e-12 * np.max(np.abs(each.sums)))
+
+
+def test_the_passes_before_count_for_no_sum() -> None:
+    problem = made(17)
+    pieces, noise = Pieces(problem["member_blocks"]), np.full(2, problem["noise"][0])
+    two, three, last = (
+        chains_over(problem, [chains_of(part_of(problem, 0, pieces), 2)], [0], sets=range(2), before=before, passes=passes, seed=8) for before, passes in ((0, 2), (0, 3), (2, 1))
+    )
+    for chains in (two, three, last):
+        read(chains, problem, noise)
+    np.testing.assert_array_equal(last.effect, three.effect)
+    assert np.all(last.visits == 1) and np.all(three.visits == 3)
+    np.testing.assert_allclose(last.sums, three.sums - two.sums, atol=1e-12 * np.max(np.abs(three.sums)))
+
+
+def test_a_chance_to_act_is_a_weight_of_the_nodes_that_do() -> None:
+    """The same law with a class for every member, whose nodes have the chance in their weights."""
+    problem, chance, acts = linked_problem(3), np.linspace(0.05, 0.9, 8), np.array([False, True, True])
+    pieces, options = Pieces(problem["member_blocks"]), {"sets": range(3), "passes": 3, "seed": 7}
+    chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), 3)], [0], **options)
+    chains.laws[0] = chains.laws[0]._replace(acting=chance[pieces.members], acts=acts)
+    own = problem["log_density"][:, problem["classes"]] + np.where(acts, np.log(chance)[:, None], np.log1p(-chance)[:, None])
+    other = chains_over(
+        problem, [chains_of(part_of(problem | {"classes": np.arange(8), "log_density": own, "grid": problem["grid"][:, problem["classes"]]}, 0, pieces), 3)], [0], **options,
+    )
+    for _turn in range(5):
+        for each in (chains, other):
+            read(each, problem, np.repeat(problem["noise"], 3))
+    np.testing.assert_array_equal(chains.node, other.node)
+    np.testing.assert_allclose(chains.effect, other.effect, rtol=1e-4)
+
+
+def test_chains_go_on_elsewhere_to_the_bit() -> None:
+    """Also after all effects have changed their size, which is then in the law as well as in the chains."""
+    problem = made(16)
+    pieces, noise, factors = Pieces(problem["member_blocks"]), np.full(3, problem["noise"][2]), np.full(3, 1.25)
+    here, there, plain = (chains_over(problem, [chains_of(part_of(problem, 2, pieces), 3)], [2], sets=range(3), passes=2, seed=6) for _place in range(3))
+    for _turn in range(2):
+        read(here, problem, noise)
+    here.resize(factors, problem["residuals"][[2, 2, 2]])
+    standing = here.standing()
+    there.go_on(standing)
+    plain.go_on(standing | {"size": np.zeros(3)})
+    plain.laws[2] = plain.laws[2]._replace(log_scale=plain.laws[2].log_scale + here.size[0])
+    for chains in (here, there, plain):
+        read(chains, problem, noise)
+    assert_same(here, there)
+    np.testing.assert_array_equal(here.effect, plain.effect)
 
 
 def test_exponentials_are_right_to_the_last_digits_of_single_precision() -> None:
@@ -158,9 +238,9 @@ def test_a_law_in_single_precision_is_the_law(omega: float, pull: float, log_sca
     h = pull * np.sqrt(omega)
     _top, mean, variance = piece_sweeps._law(h, omega, scratch)
     terms = np.empty((1, len(piece_chains._TERMS), 72), dtype=np.float32)
-    piece_chains._lay_out(np.array([omega]), np.array([log_scale]), np.zeros(1, dtype=np.uint8), density[None], grid[None], 67, 1.0, terms)
+    piece_chains._lay_out(np.array([omega]), np.array([log_scale]), np.zeros(1, dtype=np.uint8), density[None], grid[None], np.ones(67, dtype=np.bool_), np.zeros(1), np.zeros(1), 67, 1.0, terms)
     weights, powers = np.empty(72, dtype=np.float32), np.empty(72, dtype=np.float32)
-    middle, spread = piece_chains._weigh(np.float32(0.5 * pull * pull), *terms[0], weights, powers)
+    _total, middle, spread = piece_chains._weigh(np.float32(0.5 * pull * pull), *terms[0], weights, powers)
     np.testing.assert_allclose(weights[:67] / weights.sum(), scratch[3] / scratch[3].sum(), atol=1e-5 + 1e-7 * pull * pull)
     assert not weights[67:].any()
     # A digit of half the squared pull is one of the exponent.
@@ -173,17 +253,3 @@ def test_nodes_are_drawn_as_often_as_their_weights_say() -> None:
     weights = np.array([0.1, 0.0, 0.3, 0.05, 0.0, 0.02, 0.03, 0.1, 0.2, 0.05, 0.15, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
     drawn = [piece_chains._drawn_node(weights, 11, (at + 0.5) / 20_000) for at in range(20_000)]
     np.testing.assert_allclose(np.bincount(drawn, minlength=16) / 20_000, weights, atol=2e-4)
-
-
-def test_chains_go_on_elsewhere_to_the_bit() -> None:
-    problem = made(16)
-    pieces = Pieces(problem["member_blocks"])
-    here, there = (chains_over(problem, [chains_of(part_of(problem, 2, pieces), 3)], sets=range(3), passes=2, seed=6) for _place in range(2))
-    noise = np.full(3, problem["noise"][2])
-    for _turn in range(2):
-        residuals = read(here, problem, noise)
-    there.go_on(here.effect, here.node, residuals, here.reads)
-    here.restart()
-    for chains in (here, there):
-        read(chains, problem, noise)
-    assert_same(here, there, 3)
