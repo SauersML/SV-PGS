@@ -81,7 +81,7 @@ def linked_effects(tables: Sequence[np.ndarray], pieces: Pieces, shares: F64Arra
     with ThreadPoolExecutor(numba.get_num_threads()) as pool, threadpool_limits(1, user_api="blas"):
         while True:
             found = list(pool.map(lambda table, part, scale: _inverted(_filled(table, part, scale)), tables, parts, scales))
-            values, pivots, negative = (np.array([one[entry] for one in found]) for entry in range(3))
+            values, pivots, negative = map(np.array, zip(*(one[:-1] for one in found)))
             if np.any(negative):
                 return LinkedEffects(np.nan, np.full(shares.shape, np.nan), pivots, int(np.sum(negative)))
             traces = np.array([np.sum(1.0 - (1.0 - part) * one[3]) for part, one in zip(parts, found)])
