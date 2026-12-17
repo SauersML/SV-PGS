@@ -2,13 +2,13 @@ name: failures
 run-name: "Strange data sets ${{ inputs.first || '0' }} to ${{ inputs.end || '400' }} at ${{ github.sha }}"
 
 # How often does a fit crash, hang, die, come out otherwise after a stop, or fall clearly behind ridge regression? The same small, strange data
-# sets for every version of main (benchmarks/failures.py), four times a day; and by hand:
+# sets for every version of main (benchmarks/failures.py), once a day; and by hand:
 #   gh workflow run failures.yml -f first=0 -f end=400
 # The run's page has the counts and every trait that didn't end well, its artifact has the whole table and each fit's log. A count isn't a test: the run is
 # red only where nothing was fitted. What has to stay repaired is in tests/test_failures.py.
 on:
   schedule:
-    - cron: "52 3,9,15,21 * * *"
+    - cron: "52 9 * * *"
   workflow_dispatch:
     inputs:
       first:
