@@ -4,7 +4,7 @@
     python -m benchmarks.prior_study.shared_effects again --cohort COHORT --parts OUT --seeds 0
     python -m benchmarks.prior_study.shared_effects join --parts OUT --out fits.tsv
 
-``part`` simulates and fits one sixtieth of a genome. ``again`` fits it a second time with the relations that all parts show, and
+``part`` simulates and fits one sixtieth of a genome. ``again`` fits new traits in it, the sums of relatives that all parts show, and
 ``join`` adds up the finished effects of relatives. The steps are those of ``related_diseases``. Its relatives have effects of different size at the same records; here a part of a
 trait's effects is the family's and the same for all its members, and the rest is the trait's own.
 """
@@ -18,7 +18,7 @@ from pathlib import Path
 import numba
 import numpy as np
 
-from benchmarks.prior_study.related_diseases import BURN, HERITABILITY, SWEEPS, Study, again, joined, matrices, observed, odds_per_liability, posterior, report
+from benchmarks.prior_study.related_diseases import BURN, HERITABILITY, SWEEPS, Study, again, alone, joined, matrices, observed, odds_per_liability, report, scored
 from benchmarks.prior_study.shared_places import ACTIVE, COPIES, SEED, Region, _move
 
 TRAITS, FAMILY = 100, 10
@@ -105,13 +105,9 @@ def simulated(region: Region, name: str, seed: int) -> Study:
 
 def part(region: Region, name: str, seed: int) -> dict[str, np.ndarray]:
     """The first round of one part of the genome."""
-    study, curvature, slope, often = simulated(region, name, seed), SHARE * (1.0 - SHARE), odds_per_liability(SHARE), ACTIVE * region.share
-    prior = HERITABILITY * np.diag(slope**2)
-    fitted = {
-        "separate": posterior(region.gram, study.score, np.arange(TRAITS), study.errors, prior, curvature, often, region.variance, seed) / slope[:, None],
-        "told": told(region.gram, study, curvature, slope, families(name), SCENARIOS[name][0], often, HERITABILITY * region.variance, seed),
-    }
-    return matrices(region, study, SHARE, fitted, "separate")
+    study, slope = simulated(region, name, seed), odds_per_liability(SHARE)
+    known = told(region.gram, study, SHARE * (1.0 - SHARE), slope, families(name), SCENARIOS[name][0], ACTIVE * region.share, HERITABILITY * region.variance, seed)
+    return scored(region, study, {"told": known}) | matrices(region, study, alone(region, study, SHARE, seed), study.score, study.errors, slope)
 
 
 def main() -> None:
@@ -140,7 +136,7 @@ def main() -> None:
     kinds = [(f"{100 * share:.2g} %", level == i) for i, share in enumerate(CASES)]
     for name, (shared, _size) in SCENARIOS.items():
         related = np.equal.outer(families(name), families(name)) & ~np.eye(TRAITS, dtype=bool) & (shared > 0.0)
-        rows += joined(args.parts, name, "separate", SHARE, related, kinds, args.commit)
+        rows += joined(args.parts, name, related, kinds, args.commit)
     report(rows, args.out)
 
 

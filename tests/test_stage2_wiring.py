@@ -33,8 +33,11 @@ from sv_pgs.dosage_store import (
     write_dosage_store,
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+from sv_pgs.full_data_fit import fit_bytes, order_bytes
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
+from sv_pgs.memory_broker import HOST_PIECE_BYTES
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
+from sv_pgs.stage2_wiring import fit_places
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import trait_request, trait_store, write_store
@@ -224,11 +227,24 @@ def _made(path: Path) -> Path:
     return path
 
 
+def test_a_record_that_varies_only_as_a_covariate_does_has_no_effect(tmp_path: Path, one_fixed_point: None) -> None:
+    """The start lattice reached to the largest effect any record allows, which was infinite for one the covariates explain."""
+    generator = np.random.default_rng(9)
+    group = np.arange(150) % 5 == 0
+    milli = (generator.binomial(2, 0.3, size=(40, 150)) * 1000).astype(np.int64)
+    milli[7] = 1000 * group
+    write_store(tmp_path / "store", [{"chr22": milli}])
+    targets = 0.5 * milli[3] / 1000 + group + generator.normal(size=150)
+    (scoring,) = _fit(DosageStore.open(tmp_path / "store"), group.astype(float), targets[:, None], np.ones((150, 1), dtype=bool), tmp_path / "work", 1).scoring
+    np.testing.assert_array_equal(scoring.store_rows, np.delete(np.arange(40), 7))
+    assert np.isfinite(scoring.coefficients).all() and abs(scoring.alpha[1] - 1) < 1
+
+
 @pytest.mark.parametrize(
     ("case", "reason"),
     [
         ("monomorphic_store", "no store record carries signal"),
-        ("monomorphic_on_training", "monomorphic on these training rows"),
+        ("monomorphic_on_training", "no candidate record varies on these training rows"),
         ("covariates_explain_the_target", "explain every training target to working precision"),
     ],
 )
@@ -850,3 +866,21 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
     else:
         (reason,) = named
         assert reason.endswith(f"the stage {('without', 'with')[gives_up]} annotations on {stages[0][1]} nodes ended uncertified: it stood still")
+
+
+def test_the_fits_and_their_orders_stay_within_their_share_of_the_memory() -> None:
+    """What the models side by side hold, their further orders and the room they work in come to no more than the share, wherever it has twice what
+    one model holds, for one model as for many; and half of a model's part is always left to its work."""
+    orders, alone = 64, 0
+    for members, samples, covariates in ((300, 900, 2), (100_000, 100_000, 20), (5_000_000, 100_000, 20)):
+        held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders))
+        further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
+        for fits in (1, 3, 100):
+            for share in (held // 2, held, 2 * held, 2 * held + further, 2 * held + 7 * further, 9 * held + 30 * further, 1000 * held):
+                seats, room, beside = fit_places(share, fits, orders, members, samples, covariates)
+                assert 1 <= seats <= fits and 1 <= beside <= orders and room >= min(share, HOST_PIECE_BYTES)
+                if share >= 2 * held:
+                    assert seats * (held + (beside - 1) * further + room) <= share
+                    assert room >= share // (2 * seats)
+                    alone += fits == 1 and beside > 1
+    assert alone
