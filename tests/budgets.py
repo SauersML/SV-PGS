@@ -17,6 +17,6 @@ def cuda_budget(*device_bytes: int, host_bytes: int = 1 << 34) -> ComputeBudget:
 
 
 def pin_route(monkeypatch: pytest.MonkeyPatch, route: str) -> None:
-    """Every fit takes ``route``: over the "samples", or over the band of the Gram matrix ("gram")."""
+    """What preconditions the curvature's solves of every fit: the band of the Gram matrix ("gram"), or nothing ("samples")."""
     costs = {"samples": (0.0, np.inf), "gram": (np.inf, 0.0)}[route]
     monkeypatch.setattr("sv_pgs.stage2_wiring.pass_costs", lambda band, source, xp: costs)
