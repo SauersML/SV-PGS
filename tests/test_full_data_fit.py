@@ -868,7 +868,7 @@ def _searched(monkeypatch: pytest.MonkeyPatch, oracle, **search) -> tuple:
         held, = (one.held for one in priors)
         weighed.append([(float(component.image[0]), component.elbo) for component in held.components])
         weights = np.full((len(held.components), 1), 1.0 / len(held.components))
-        return full_data_fit._Average(priors, main.mean[:, model], held.laws, weights, np.zeros(1, dtype=np.int64), 1.0, None, 1.0, None), None
+        return full_data_fit._Average(priors, main.mean[:, model], held.laws, weights, np.zeros(1, dtype=np.int64), None, 1.0, None), None
 
     monkeypatch.setattr(full_data_fit, "_average", average)
     return full_data_fit._mode_mixture(oracle, _Unread(), None, None, search.pop("draws"), 1 << 22, 13, (SimpleNamespace(coefficients=None, log_smoothing=None),) * 2, **search), weighed
