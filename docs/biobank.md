@@ -77,7 +77,8 @@ A disease that isn't there is an entry of its own in `diseases`:
 
 `sex` is only for a disease that one sex has. The name takes lower-case letters, digits and `_`, and it can't be one that a disease or
 a measured trait already has. A person with one of the codes, or a more special one, on two dates is a case. A code that the
-database's `concept` table lacks stops the run, which then names it.
+database's `concept` table lacks stops the run, which then names it. Where the config has a `panel`, such a disease needs a weight there
+too; 0 keeps it out of the panel's joint test.
 
 ## Choices
 
