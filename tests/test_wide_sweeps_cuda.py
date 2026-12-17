@@ -7,25 +7,29 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import full_data_fit
+from sv_pgs import full_data_fit, wide_sweeps
 from sv_pgs.card_genotypes import CardGenotypes
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import one_read
 from sv_pgs.memory_broker import device_pool, memory_scope
 from sv_pgs.wide_sweeps import WideSweeps
+from tests.stores import TRAINING
 from tests.test_sweep_models_cuda import _cuda_budget, _store_oracles
 
 pytestmark = pytest.mark.cuda
 
 
-def test_a_solve_ends_at_the_host_s_fixed_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("beside", (1, 3))
+def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(full_data_fit, "PanelSweeps", None)  # nothing goes in panels on the card
+    monkeypatch.setattr(wide_sweeps, "_PEOPLE_A_BLOCK", TRAINING // beside)
     budget = _cuda_budget(1)
     with memory_scope(budget):
         oracle_of, starts = _store_oracles(tmp_path, budget)
         device = oracle_of("cuda")
         device.draw_count = 1 << 14  # a solve ends within 3e-5 nats of its optimum
         assert all(point is not None for point in device(list(starts)))
+        assert max(len(group.blocks) for group in device._codes._sweeps.groups) == beside
         monkeypatch.undo()
         host = oracle_of("host")
         host.draw_count = device.draw_count
