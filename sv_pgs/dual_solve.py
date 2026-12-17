@@ -514,6 +514,11 @@ def certified_block_cg(
                 break
 
 
+def likelihood_bytes(sample_count: int, variant_count: int, regressed: int) -> int:
+    """What ``DualGaussian`` keeps for one model, with the records regressed on ``regressed`` covariates."""
+    return np.dtype(np.float64).itemsize * (len(_SAMPLE_ARRAYS) * sample_count + (1 + regressed) * variant_count)
+
+
 class DualGaussian:
     """Every model's Gaussian likelihood on the store: its rows, targets, weights and covariates, and the squares of its columns.
 
@@ -535,8 +540,7 @@ class DualGaussian:
             # ledger's allocator meters them): over the samples (``_SAMPLE_ARRAYS``), and the column squares.
             sample_count, model_count = np.shape(training)
             regressed = int(np.shape(covariates)[1]) if sample_weights is None else 0
-            values = model_count * (len(_SAMPLE_ARRAYS) * sample_count + (1 + regressed) * source.variant_count)
-            broker.reserve(HOST, np.dtype(np.float64).itemsize * values, "the likelihood's arrays").release_with(self)
+            broker.reserve(HOST, model_count * likelihood_bytes(sample_count, source.variant_count, regressed), "the likelihood's arrays").release_with(self)
         self.source = source
         self.array_module = array_module
         self.training = array_module.asarray(training, dtype=array_module.float64)
