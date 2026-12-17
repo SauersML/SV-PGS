@@ -13,7 +13,8 @@ for all records (``one_density``) and the true prior (``oracle``). Written is wh
   the scale on which studies of different sizes compare. ``note`` names the penalty weights of the prior that the fit's search never tried.
 - ``svs.tsv``: a row per causal SV and scored group: its frequency and its share of the genetic variance there, and what
   the other records predict of it there, by weights learned in the training group (``r2_trained``) and in all groups
-  (``r2_all``). It is below 0 where the training group's weights mislead. ``strength`` is people x h2 of the SV,
+  (``r2_all``). It is below 0 where the training group's weights mislead. ``strength`` is people x h2 of the SV (of a yes/no
+  trait: h2 of the liability, and as many people with a measured one as tell the same, ``traits.information``),
   ``close_records`` how many other records have r2 above .9 with it in the training group. ``recovered ...`` is how much of what
   only the SV carries each fit holds. The other records predict its dosage d as d'. With b its effect, g = b (d - d') is out of
   their reach. A score whose error is e holds 1 - cov(g, e) / var(g) of it: 0 without the SVs, 1 with a perfect score. That
@@ -50,6 +51,7 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks.prior_study.arms import ALL, Cohort
+from benchmarks.prior_study.traits import PREVALENCE, information
 
 ARMS = "full", "one_density", "oracle"
 VARIANTS = {"truth": "all", "without_svs": "without SVs"}
@@ -141,9 +143,9 @@ class Trait:
         case, seed = name.rsplit("_s", 1)
         self.key = [*case.rsplit("_h", 1), int(seed), group, cohort.training.size]
         truth, self.covariates = dict(np.load(cohort.root / "study" / name / "truth.npz")), cohort.covariates[cohort.test]
-        self.genetic_value = truth["genetic_value"][cohort.test]
+        self.genetic_value, self.score_unit = truth["genetic_value"][cohort.test], float(truth.get("log_odds_per_liability", 1.0))
         _shared, causal, place = np.intersect1d(truth["causal"], rows, assume_unique=True, return_indices=True)
-        dosages, effects, people = cohort.dosages(rows[place], cohort.test).T.astype(np.float64), truth["per_allele"][causal], cohort.training.size
+        dosages, effects, people = cohort.dosages(rows[place], cohort.test).T.astype(np.float64), truth["per_allele"][causal], cohort.training.size * (information(PREVALENCE[self.key[0]]) if self.key[0] in PREVALENCE else 1)
         self.svs, self.groups, self.carried = [], {}, {}
         for scored, held in held_out_groups(cohort).items():
             values = [self.beyond(part[held], held) * effects for part in (dosages, dosages - predicted[place].T, dosages - predicted_all[place].T)]
@@ -162,7 +164,7 @@ class Trait:
 
     def error(self, folder: Path) -> np.ndarray:
         scores = folder / "scores.npy"
-        return self.genetic_value - (np.load(scores) if scores.exists() else 0.0)
+        return self.genetic_value - (np.load(scores) / self.score_unit if scores.exists() else 0.0)
 
     def fit_rows(self, record: dict, folder: Path, variants: str | None = None) -> Iterator[list]:
         """A fit's rows of ``fits.tsv``; ``variants`` names them where ``VARIANTS`` doesn't."""

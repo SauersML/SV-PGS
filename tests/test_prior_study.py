@@ -51,7 +51,7 @@ def test_the_sv_traits_of_a_seed_differ_only_in_what_svs_do():
 def test_the_yes_no_traits_have_the_effects_of_the_quantitative_one_behind_them():
     table = _table(5_000, np.random.default_rng(8))
     variance = 2.0 * table["frequency"] * (1.0 - table["frequency"])
-    for name, (behind, _share) in traits.FEW_CASES.items():
+    for name, (behind, _share) in traits.BEHIND.items():
         np.testing.assert_array_equal(traits.draw_effects(name, 3, table, variance, 0.05)["effects"], traits.draw_effects(behind, 3, table, variance, 0.05)["effects"])
 
 

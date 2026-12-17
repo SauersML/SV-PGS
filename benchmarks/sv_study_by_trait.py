@@ -22,6 +22,9 @@ records, per share of the genetic variance in SVs, and beside them what the fits
     python -m benchmarks.sv_study_by_trait --cohort <cohort/chr22> --seeds 0 1 2 --out <folder> [--tagging <tagging.npz>] [--measured seeds.tsv]
     python -m benchmarks.sv_study_by_trait --cohort <cohort/chr22> --draw 24 --out <folder> --trained all
 
+With ``--cases`` the trait is the liability of a yes/no trait. Such an outcome tells as much as fewer people with a measured
+liability (``traits.information``); ``background`` learns from the cases themselves.
+
 The traits are drawn again by the study's recipe: those of ``--seeds`` with the study's noise, or with ``--draw`` so many
 others, seeds 1000 and up. The best sum needs ``--tagging``. ``predicted.tsv`` in ``--out`` has everything trait by trait, for ``theory_score``.
 """
@@ -34,12 +37,13 @@ from pathlib import Path
 
 import numpy as np
 from scipy import linalg
+from scipy.stats import norm
 
 from benchmarks.prior_study import altered
 from benchmarks.prior_study.arms import Cohort
 from benchmarks.prior_study.sv_gain import held_out_groups, pooled_ratio
 from benchmarks.prior_study.tagging import beyond
-from benchmarks.prior_study.traits import STUDY_SEED, SV_SCENARIOS, draw_effects, stream
+from benchmarks.prior_study.traits import STUDY_SEED, SV_SCENARIOS, draw_effects, information, stream
 from benchmarks.sv_abroad import Slabs, posterior
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
@@ -107,7 +111,8 @@ def few_large(gram: np.ndarray, data: np.ndarray, chances: np.ndarray, variances
 class Study:
     """The genotypes beyond ancestry in the training people and in each group of held-out people."""
 
-    def __init__(self, cohort: Cohort, scenario: str, heritability: float, trained: str, tagging: dict[str, np.ndarray] | None = None):
+    def __init__(self, cohort: Cohort, scenario: str, heritability: float, trained: str, tagging: dict[str, np.ndarray] | None = None, cases: float | None = None):
+        self.cases, self.information = cases, information(cases) if cases else 1.0
         self.is_sv, self.home, self.heritability = cohort.table["is_sv"], trained.partition("+")[0], heritability
         self.ratio, self.often = SV_SCENARIOS[scenario]
         self.places = {name: held for name, held in held_out_groups(cohort).items() if name != "all" or self.home == "all"}
@@ -130,7 +135,7 @@ class Study:
             self.predicted = {name: beyond(sums[:, held], cohort.covariates[cohort.test[held]]) for name, held in self.places.items()}
             self.place_of = {int(row): index for index, row in enumerate(tagging["row"])}
         self.kinds = ("sum", "single", "all") if self.predicted else ("single", "all")
-        self.precision = cohort.training.size / (1.0 - 0.6 * heritability)
+        self.precision = cohort.training.size * self.information / (1.0 - 0.6 * heritability * self.information)
         half = np.random.default_rng(1).standard_normal((cohort.training.size, NOISES // 2)).astype(np.float32)
         self.noise = np.concatenate([half, -half], axis=1) / np.sqrt(np.float32(cohort.training.size))
 
@@ -222,6 +227,8 @@ class Study:
         genetic = {name: values[causal].T @ effects[causal] for name, values in self.held.items()}
         noise = np.column_stack([truth["noise"] for truth in truths]) if "noise" in truths[0] else np.random.default_rng(3).standard_normal((self.taught.shape[1], len(truths)))
         outcome = (self.taught[causal].T @ effects[causal]).astype(np.float64) + np.sqrt(1.0 - self.heritability) * noise
+        if self.cases:  # who is a case, in the liability's unit
+            outcome = ((outcome > np.quantile(outcome, 1.0 - self.cases, axis=0)) - self.cases) / norm.pdf(norm.ppf(self.cases))
         others, svs = np.flatnonzero(~self.is_sv & (self.variance > 0.0)), np.flatnonzero(self.is_sv & (self.variance > 0.0))
         prior = CAUSAL * self.per_allele
         kinship = np.zeros((outcome.shape[0],) * 2, dtype=np.float32)
@@ -234,7 +241,7 @@ class Study:
             fold = float(chances[others[0]] @ [1.0, self.ratio]) / CAUSAL
             hidden = float((self.often * self.per_allele * self.variance)[svs].sum()) if arm == "without" else 0.0
             total = fold * kinship.astype(np.float64)
-            total[np.diag_indices_from(total)] += 1.0 - self.heritability + hidden
+            total[np.diag_indices_from(total)] += 1.0 / self.information - self.heritability + hidden
             factor = linalg.cho_factor(total, lower=True, overwrite_a=True, check_finite=False)
             weights, left = np.zeros(effects.shape, dtype=np.float32), outcome
             if arm != "without":
@@ -349,6 +356,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--scenario", choices=[name for name in SV_SCENARIOS if name != "sv_0"], default="sv_10_often")
     parser.add_argument("--heritability", type=float, default=0.05)
+    parser.add_argument("--cases", type=float, help="the share of cases, for a yes/no trait")
     parser.add_argument("--trained", default="EUR", help="as the study's --train-group")
     parser.add_argument("--measurement", default="truth", help="as the study's; only a change that leaves the SVs as they are")
     parser.add_argument("--people", type=int, default=10_000)
@@ -364,14 +372,14 @@ def main() -> None:
     truths = draw(cohort, args.scenario, args.heritability, seeds)
     if args.seeds:
         truths = [{**truth, "noise": study_noise(cohort, args.scenario, seed)} for truth, seed in zip(truths, seeds)]
-    study = Study(cohort, args.scenario, args.heritability, args.trained, dict(np.load(args.tagging)) if args.tagging else None)
+    study = Study(cohort, args.scenario, args.heritability, args.trained, dict(np.load(args.tagging)) if args.tagging else None, args.cases)
     found, shares = accuracies(study, truths, args.workers)
     args.out.mkdir(parents=True, exist_ok=True)
     relative, often = SV_SCENARIOS[args.scenario]
     with open(args.out / "predicted.tsv", "w", newline="") as handle:
-        writer = csv.DictWriter(handle, ("trained", "people", "records", "heritability", "svs_causal", "times", "prediction", "seed", "scored", "method", "quantity", "value"), delimiter="\t", lineterminator="\n")
+        writer = csv.DictWriter(handle, ("trained", "people", "records", "heritability", "svs_causal", "times", "cases", "prediction", "seed", "scored", "method", "quantity", "value"), delimiter="\t", lineterminator="\n")
         writer.writeheader()
-        writer.writerows({"trained": args.trained, "people": args.people, "records": len(cohort.codes), "heritability": args.heritability, "svs_causal": often, "times": relative, **row} for row in by_trait(found, shares, seeds))
+        writer.writerows({"trained": args.trained, "people": args.people, "records": len(cohort.codes), "heritability": args.heritability, "svs_causal": often, "times": relative, "cases": args.cases, **row} for row in by_trait(found, shares, seeds))
     measured = None
     if args.measured:
         with open(args.measured) as handle:

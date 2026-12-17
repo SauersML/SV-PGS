@@ -447,6 +447,8 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
     truth = dict(np.load(folders[0] / "truth.npz"))
     if cohort.measurement in HIDDEN_PART:
         truth |= dict(np.load(folders[0] / f"prior_{cohort.measurement}.npz"))
+    # A yes/no fit learns log odds, so the prior it is given has to be one of log odds.
+    truth["nodes"] = truth["nodes"] + 2.0 * np.log(truth.get("log_odds_per_liability", 1.0))
     annotations = {"quality": cohort.quality}
     if arm.startswith("full"):
         annotations |= {name: cohort.table[name].astype(np.float64) for name in traits.FIT_ANNOTATIONS}
@@ -730,13 +732,13 @@ def main() -> None:
     if args.command == "table":
         table(args.out)
         return
-    if args.arm == "exact_gaussian" and any(name.startswith("binary") or "cases" in name for name in args.scenarios):
+    if args.arm == "exact_gaussian" and set(args.scenarios) & set(traits.PREVALENCE):
         parser.error("exact_gaussian is a linear model: it takes no binary scenario")
     if args.arm == "svs_given" and not set(args.scenarios) <= set(traits.SV_SCENARIOS) - {"sv_0"}:
         parser.error(f"svs_given takes only {', '.join(name for name in traits.SV_SCENARIOS if name != 'sv_0')}: the truth of the others has no class of SVs with effects")
     cohort = Cohort.open(args.cohort, args.measurement, args.train, args.train_group)
     # A given prior is one scenario's at one heritability. The engine fits every binary trait alone.
-    binary = [name for name in args.scenarios if name.startswith("binary") or "cases" in name]
+    binary = [name for name in args.scenarios if name in traits.PREVALENCE]
     linear = [name for name in args.scenarios if name not in binary]
     together = [([name], [value]) for name in linear for value in args.heritabilities] if args.arm in ("oracle", "svs_given") else [(linear, args.heritabilities)] if linear else []
     each = [scenario_folders(args.cohort, *pair, args.seeds) for pair in together]

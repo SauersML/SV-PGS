@@ -3,7 +3,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy.stats import norm
 
+from benchmarks.prior_study.traits import information, log_odds_per_liability
 from benchmarks.sv_abroad import posterior
 from benchmarks.sv_study_by_trait import Study, accuracies, by_trait, few_large, learned, one_of_many, report, study_noise
 
@@ -62,3 +64,17 @@ def test_a_small_cohort_from_genotypes_to_the_table(tmp_path):
     shared, _shares = accuracies(study, [truth, truth], workers=2)
     for key, values in found.items():
         np.testing.assert_allclose(shared[key], values, rtol=1e-5)
+
+
+@pytest.mark.parametrize("cases", [0.5, 0.1, 0.02])
+def test_a_yes_or_no_tells_as_much_as_fewer_measured_people(cases):
+    # One variant with a small effect on a liability: what regression on the yes or no says of it, against the formula.
+    rng = np.random.default_rng(5)
+    people, effect = 4_000_000, 0.05
+    variant = rng.standard_normal(people)
+    liability = effect * variant + np.sqrt(1.0 - effect**2) * rng.standard_normal(people)
+    case = (liability > norm.ppf(1.0 - cases)).astype(np.float64)
+    slope = float(variant @ (case - case.mean())) / people
+    assert slope / norm.pdf(norm.ppf(cases)) == pytest.approx(effect, rel=0.1)
+    assert people * slope**2 / case.var() == pytest.approx(people * effect**2 * information(cases), rel=0.2)
+    assert slope / case.var() == pytest.approx(effect * log_odds_per_liability(cases), rel=0.1)

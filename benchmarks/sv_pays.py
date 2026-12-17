@@ -1,9 +1,10 @@
 """When does a structural variant (SV) pay, beyond people times the variance it explains? ``results/sv_pays`` has the answers.
 
 One thing is changed at a time, on the same people, causal records, effects and noise: how well the SVs are read, how good a
-neighbour each has, and how many people of another ancestry train (``prior_study.altered`` and ``arms --train-group``).
+neighbour each has, how many people of another ancestry train (``prior_study.altered`` and ``arms --train-group``), and how
+many of the people are cases of a yes/no trait (``traits.SV_CASES``).
 
-    python -m benchmarks.sv_pays predict --tags <sv_study_by_trait's --out> ... --mixes <the same> ... --commit 1234abcd
+    python -m benchmarks.sv_pays predict --tags <sv_study_by_trait's --out> ... --mixes <the same> ... --cases <the same> ... --commit 1234abcd
     python -m benchmarks.sv_pays rows --cohort <cohort/chr22> --results <arms' --out> --tagging <tagging.npz>
 
 ``predict`` writes ``predicted.tsv`` before any fit. ``rows`` writes ``fits.tsv`` in the common form with the SVs' share of the
@@ -85,13 +86,14 @@ def read_predictions(published: Path) -> Iterator[dict[str, object]]:
         yield {**cell, "measure": PER_SHARE, "what": f"{named(name)} - {named('without_svs')}", "predicted": gain * kept}
 
 
-def calculated(folder: Path) -> tuple[dict[str, object], dict[tuple[str, str], np.ndarray]]:
+def calculated(folder: Path, method: str = METHOD) -> tuple[dict[str, object], dict[tuple[str, str], np.ndarray]]:
     """``sv_study_by_trait``'s numbers: what they are about, and (group, quantity) -> its value by trait."""
-    rows = [row for row in read_table(folder / "predicted.tsv", ("prediction", "scored", "quantity", "value")) if row["prediction"].startswith("all neighbours") and row["method"] in ("", METHOD)]
+    rows = [row for row in read_table(folder / "predicted.tsv", ("prediction", "scored", "quantity", "value")) if row["prediction"].startswith("all neighbours") and row["method"] in ("", method)]
     values: dict[tuple[str, str], dict[int, float]] = {}
     for row in rows:
         values.setdefault((row["scored"], row["quantity"]), {})[int(row["seed"])] = float(row["value"])
-    cell = {"scenario": "sv_10_often", "heritability": f"{float(rows[0]['heritability']):g}", "trained": rows[0]["trained"], "people": rows[0]["people"]}
+    cases = f"_binary_{100.0 * float(rows[0]['cases']):g}" if rows[0].get("cases") else ""
+    cell = {"scenario": f"sv_10_often{cases}", "heritability": f"{float(rows[0]['heritability']):g}", "trained": rows[0]["trained"], "people": rows[0]["people"]}
     return cell, {name: np.array([by_seed[seed] for seed in sorted(by_seed)]) for name, by_seed in values.items()}
 
 
@@ -111,6 +113,16 @@ def mix_predictions(folders: Sequence[Path]) -> Iterator[dict[str, object]]:
         cell, values = calculated(folder)
         for group in ("EUR", ABROAD):
             yield {**cell, "scored": group, "measure": PER_SHARE, "what": f"{METHOD} - {named('without_svs')}", "predicted": float(values[group, "gain"].sum() / values[group, "sv_share"].sum())}
+
+
+def case_predictions(folders: Sequence[Path]) -> Iterator[dict[str, object]]:
+    """The gain and r2 without SVs under one learned density and under the true prior, which the calculation calls ``full``."""
+    for folder in folders:
+        for method, prior in ((METHOD, METHOD), ("oracle", "full")):
+            cell, values = calculated(folder, prior)
+            without = named("without_svs", method)
+            yield {**cell, "scored": ALL, "measure": PER_SHARE, "what": f"{method} - {without}", "predicted": float(values[ALL, "gain"].sum() / values[ALL, "sv_share"].sum())}
+            yield {**cell, "scored": ALL, "measure": "r2", "what": without, "predicted": float(values[ALL, "r2_without_svs"].mean())}
 
 
 def rows(root: Path, results: Path, tagging: dict[str, np.ndarray]) -> tuple[list[list], list[list]]:
@@ -144,6 +156,7 @@ def main() -> None:
     predict.add_argument("--published", type=Path, default=FOLDER.parent / "sv_gain")
     predict.add_argument("--tags", type=Path, nargs="+", required=True)
     predict.add_argument("--mixes", type=Path, nargs="+", required=True)
+    predict.add_argument("--cases", type=Path, nargs="+", required=True)
     predict.add_argument("--commit", required=True)
     write = commands.add_parser("rows")
     for name in ("cohort", "results", "tagging"):
@@ -153,7 +166,7 @@ def main() -> None:
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     if args.command == "predict":
-        expected = [*read_predictions(args.published), *tag_predictions(args.tags), *mix_predictions(args.mixes)]
+        expected = [*read_predictions(args.published), *tag_predictions(args.tags), *mix_predictions(args.mixes), *case_predictions(args.cases)]
         (args.out / "predicted.tsv").write_text(table_text(PREDICTED_COLUMNS, ({**row, "commit": args.commit} for row in expected)))
         return
     fits, svs = rows(args.cohort, args.results, dict(np.load(args.tagging)))
