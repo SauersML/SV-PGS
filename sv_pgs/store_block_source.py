@@ -1,17 +1,11 @@
 """Stage 2's genotype blocks streamed from the dosage store (the dual solver's `GenotypeBlockSource`).
 
-One Stage 2 read visits every LD block once. A block's rows, on this source's samples, are written as signed codes
-``s = code - 127`` into one of two host slots, which the store's reader threads fill while the block before computes
-(``store_rows.StoreRowReader``: only the block's rows, which are scattered among the store's). On the host a
-``CodeBlockTile`` wraps the slot itself. On a device the slot is uploaded on its own stream into the device's slot of
-the same layout, so the read of block b + 2, the upload of block b + 1 and the products of block b overlap.
+One read visits every LD block once. The store's reader threads fill one of two host slots with a block's signed codes while
+the block before computes. The host's ``CodeBlockTile`` wraps the slot; a device's slot is uploaded on its own stream, so the
+read of block b + 2, the upload of b + 1 and the products of b overlap.
 
-Where Stage 0's pass kept its training codes (``training_codes.TrainingCodes``: every record Stage 2 reads, as the
-signed codes these slots hold), a read takes its blocks from them instead: the same bytes, so the same tiles and
-products. The host's tiles are views of them; a device's slot is filled from a copy. On a device a block's restart unit
-(``_iter_prepared``), where every block has one, comes first: a restarted fit's Stage 0 is its unit's, which reads no
-tile, so it keeps no codes.
-"""
+Where Stage 0 kept its training codes (``training_codes.TrainingCodes``), a read takes the same bytes from them. A device
+takes a block from its restart unit first (``_iter_prepared``)."""
 
 from __future__ import annotations
 
@@ -88,17 +82,10 @@ class CodeCache:
 
 
 class StoreGenotypeBlockSource:
-    """A dosage store's LD blocks as Stage 2 tiles, streamed once per read.
-
-    ``block_rows[b]`` holds block b's store rows, ascending; ``block_variant_indices[b]`` its
-    columns in the model's variant order (what the dual solver hands its local step); ``means``
-    and ``scales`` are per block row, in signed-code units, concatenated over blocks.
-    ``workspace_bytes`` is each tile's product workspace from the caller's memory plan.
-    ``sample_indices`` optionally restricts all products to those store samples, which have to be the
-    ones that ``means`` were taken over: a device compares them with its codes' sums (``_uploaded``).
-    ``codes``, the training codes Stage 0's pass kept (``training_codes.TrainingCodes``), serve
-    every read while they hold every block's rows on this source's samples (the module docstring).
-    """
+    """A dosage store's LD blocks as Stage 2 tiles. ``block_rows[b]`` holds block b's store rows, ascending, and
+    ``block_variant_indices[b]`` its columns in the model's order; ``means`` and ``scales`` are per block row, concatenated.
+    ``sample_indices`` restricts all products to those store samples, which must be the ones that ``means`` were taken over: a
+    device compares them with its codes' sums (``_uploaded``)."""
 
     def __init__(
         self,
@@ -153,9 +140,8 @@ class StoreGenotypeBlockSource:
         ]
         self._means = xp.asarray(means, dtype=xp.float64)
         self._scales = xp.asarray(host_scales)
-        # Two slots, so that the next block's span and codes fill while the current block computes. On the host they are
-        # this source's own mandatory buffers, charged to the shared ledger for its lifetime before they are allocated
-        # (on a device, the ledger's allocator meters them).
+        # Two slots, so that the next block fills while the current one computes. The host's are charged to the ledger for this
+        # source's lifetime; on a device the ledger's allocator meters them.
         broker = current_broker()
         if self._cupy is None and broker is not None:
             lease = broker.reserve(HOST, 2 * widest_block * self._padded_samples, "the block source's code slots")
@@ -163,11 +149,8 @@ class StoreGenotypeBlockSource:
         self._signed = [xp.empty((widest_block, self._padded_samples), dtype=xp.int8) for _ in range(2)]
         if self._cupy is not None:
             self._copy_stream = self._cupy.cuda.Stream(non_blocking=True)
-        # Every block's signed codes held on the device after the first read, a cache of the shared ledger
-        # (``memory_broker``), so that later reads take their tiles from device memory. It is admitted from what the
-        # ledger has left, and a later allocation that needs its bytes evicts it (``_drop_resident``): the read in
-        # progress streams the blocks it has not reached, and the next read asks for it again, since the peak that
-        # evicted it can be one step's own.
+        # Every block's codes on the device after the first read, a cache of the ledger. Once evicted (``_drop_resident``) the next
+        # read asks for it again, since the peak that evicted it can be one step's own.
         self._resident: list[Any] | None = None
         self._resident_complete = False
         self._evictions = 0
@@ -339,9 +322,7 @@ class StoreGenotypeBlockSource:
         started = time.perf_counter()
         yield from self._iter_streamed(0)
         if self._cupy is not None:
-            # A device read of the store (or of Stage 0's kept codes, or of the blocks' restart units: ``codes``): the one
-            # that fills the resident set, or one that streams (``_admit_resident``), its wall time the reader's work on
-            # its tiles included.
+            # A device read, which fills the resident set or streams; the reader's work on its tiles is in its wall time.
             timing(
                 "resident_fill" if self._resident is not None else "store_read", time.perf_counter() - started, gb=self.resident_codes_bytes / GB,
                 pool=self._pool, codes=self._origin,
@@ -436,11 +417,8 @@ class StoreGenotypeBlockSource:
                 lease.release()
 
     def _iter_prepared(self, first_block: int) -> Iterator[tuple[int, CodeBlockTile]]:
-        """The blocks from ``first_block`` on from their prepared codes, where ``code_cache`` (``CodeCache``)
-        has a file for every one of them, else as ``_iter_read`` reads them, each block that misses its file then saved.
-        A restarted fit so fills its resident set from the compact codes on the local disk, not from a read of the whole
-        store. A file holds no device placement, means or scales, so it serves either device and every tile takes its
-        standardization from this fit's Stage 0. A block's host copy lives for that block alone, charged to the ledger."""
+        """The blocks from ``first_block`` on from their prepared codes on the local disk where ``code_cache`` has all of them, else as
+        ``_iter_read`` reads them, each missing file then saved. A file holds codes only: every tile's standardization is this fit's."""
         cache = self._code_cache
         if self._code_names is None:
             samples = self._sample_indices if self._sample_indices is not None else np.arange(self._samples, dtype=np.int64)

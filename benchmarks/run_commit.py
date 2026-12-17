@@ -2,7 +2,7 @@
 
     python run_commit.py store COHORT WORK                 write the dosage store
     python run_commit.py fit   COHORT WORK TRAIT [ROUTE]   sv-pgs fit; a quantitative one over the samples or the band
-    python run_commit.py whole COHORT WORK PEOPLE CAP      sv-pgs fit of the first PEOPLE training people alone, over the band
+    python run_commit.py whole COHORT WORK PEOPLE CAP ORDERS TRAIT...   sv-pgs fit of the first PEOPLE training people alone
     python run_commit.py score COHORT WORK TRAIT           sv-pgs score on the test people
 
 ``benchmarks/compare_commits.py`` runs these as separate processes so that each has its own time and peak memory. It
@@ -52,14 +52,15 @@ def store(cohort: Path, work: Path) -> None:
 
 
 PASS_COSTS = {"samples": (0.0, float("inf")), "band": (float("inf"), 0.0)}
-"""A fit takes the route whose pass costs less: these costs, over the samples and over the band, settle it."""
+"""An older commit's fit takes the route whose pass costs less: these costs, over the samples and over the band, settle it. Later ones have
+only the samples, and cut their blocks at a fixed width."""
 
 
 def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
     from sv_pgs import stage2_wiring
     from sv_pgs.cli import main
 
-    if route != "free":
+    if route != "free" and hasattr(stage2_wiring, "pass_costs"):
         costs = PASS_COSTS[route]
         inspect.signature(stage2_wiring.pass_costs).bind(None, None, None)  # an error where the engine asks otherwise
         stage2_wiring.pass_costs = lambda band, source, array_module: costs
@@ -75,21 +76,27 @@ def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
     sys.exit(main(["fit", str(work / "store"), str(work / "cohort.npz"), str(work / "model")]))
 
 
-def whole(cohort: Path, work: Path, count: str, cap: str) -> None:
-    """``benchmarks/speed.py``: the quantitative trait, with LD blocks at most ``cap`` records wide where memory and disk allow wider."""
-    from sv_pgs import stage2_wiring
+def whole(cohort: Path, work: Path, count: str, cap: str, orders: str, *names: str) -> None:
+    """``benchmarks/speed.py``: the traits ``names`` in one fit. An older commit takes quantitative ones over the band, with LD blocks at
+    most ``cap`` records wide where memory and disk allow wider. The search for other solutions tries ``orders`` orders; "all" leaves it as it is."""
+    from sv_pgs import fit_model, stage2_wiring
     from sv_pgs.cli import main
 
-    widest = stage2_wiring._block_cap
-    stage2_wiring._block_cap = lambda *given: min(int(cap), widest(*given))
-    stage2_wiring.pass_costs = lambda *given: PASS_COSTS["band"]
+    if hasattr(stage2_wiring, "pass_costs"):
+        widest = stage2_wiring._block_cap
+        stage2_wiring._block_cap = lambda *given: min(int(cap), widest(*given))
+        stage2_wiring.pass_costs = lambda *given: PASS_COSTS["band"]
+    if orders != "all":
+        models = fit_model.fit_models
+        fit_model.fit_models = lambda *given, **named: models(*given, **(named | {"mode_orders": int(orders)}))
     people, traits = np.load(cohort / "people.npz"), np.load(cohort / "traits.npz")
     rows = np.flatnonzero(people["training"])[: int(count)]
     covariates = people["covariates"][rows]
     np.savez(
         work / "cohort.npz", research_ids=np.array([f"person{person}" for person in rows]), store_columns=rows, covariates=covariates,
-        covariate_names=people["covariate_names"], covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool), targets=traits["quantitative"][rows][:, None],
-        training=np.ones((rows.size, 1), dtype=bool), model_names=np.array(["quantitative"]), trait_types=np.array(["quantitative"]),
+        covariate_names=people["covariate_names"], covariate_columns=np.ones((len(names), covariates.shape[1]), dtype=bool),
+        targets=np.column_stack([traits[name][rows] for name in names]), training=np.ones((rows.size, len(names)), dtype=bool), model_names=np.array(names),
+        trait_types=np.array(["binary" if np.isin(traits[name], (0, 1)).all() else "quantitative" for name in names]),
     )
     sys.exit(main(["fit", str(work / "store"), str(work / "cohort.npz"), str(work / "model")]))
 

@@ -265,10 +265,8 @@ def engine_log(columns: dict) -> Iterator[None]:
 
 
 def by_the_package(draw: Draw, arm: str) -> dict:
-    """The package's fit over the samples (its choice between two routes goes by the clock), with its own prior (``full``) or
-    the true one (``oracle``)."""
+    """The package's fit, with its own prior (``full``) or the true one (``oracle``)."""
     from benchmarks.prior_study import arms, traits
-    from sv_pgs import stage2_wiring
     from sv_pgs.config import VariantClass
     from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
@@ -290,12 +288,11 @@ def by_the_package(draw: Draw, arm: str) -> dict:
             root=Path(folder), measurement="truth", codes=(draw.dosage * CODES_PER_DOSAGE).astype(np.uint8), quality=np.ones(RECORDS), covariates=draw.covariates,
             table={"class_names": kinds[draw.is_sv.astype(np.int64)], "class_index": draw.is_sv.astype(np.int64), "class_labels": np.array(["snv", "sv"])},
             variants={"pos": position, "ref_len": length, "alt_len": np.ones(RECORDS, dtype=np.int64), "cm": position / 1e6},
-            training=np.arange(TRAINED), test=np.arange(TRAINED, TRAINED + SCORED),
+            training=np.arange(TRAINED), test=np.arange(TRAINED, TRAINED + SCORED), annotations={},
         )
         # Put back afterwards: other fits in this process score as they do elsewhere.
-        samples = patch.object(stage2_wiring, "pass_costs", lambda *_arguments: (0.0, np.inf))
-        with patch.object(traits, "FIT_ANNOTATIONS", ()), patch.object(arms, "engine_scores", keep), samples:
-            (result,) = arms.fit_arm(cohort, [Path(folder)], arm, band=False)
+        with patch.object(traits, "FIT_ANNOTATIONS", ()), patch.object(arms, "engine_scores", keep):
+            (result,) = arms.fit_arm(cohort, [Path(folder)], arm)
     meta = result["meta"]
     shown = {"converged": meta["certified"], "open_gain": meta["remaining_gain"], "noise": meta["noise_variance"] / draw.noise if np.unique(draw.trait).size > 2 else None, "note": "; ".join(meta["refusals"])[:200]}
     if not kept:
