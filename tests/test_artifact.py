@@ -467,7 +467,7 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
         assert main(["effects", str(tmp_path / "model"), str(store_root), str(tmp_path / f"{name}.npz"), str(tmp_path / f"{name}.tsv")]) == 0
     header, *lines = [line.split("\t") for line in (tmp_path / "people.tsv").read_text(encoding="utf-8").splitlines()]
     rows = [dict(zip(header, line, strict=True)) for line in lines]
-    assert {row["status"] for row in rows} == {"experimental"} and {row["type"] for row in rows} == {"all", "snv"}
+    assert {row["status"] for row in rows} == {"experimental, interval not calibrated"} and {row["type"] for row in rows} == {"all", "snv"}
     shares = {row["model"]: row for row in rows if row["quantity"] == "share"}
     assert [shares[name]["variants"] for name in model.model_names] == ["20", "12"]
     settled, other = (shares[name] for name in model.model_names)

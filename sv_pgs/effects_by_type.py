@@ -294,7 +294,7 @@ def record_lengths(table: VariantTable) -> F64Array:
 
 
 REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "low", "high", "says")
-STATUS = "experimental"
+STATUS = "experimental, interval not calibrated"
 """What every row says of itself until the intervals are shown to hold (``benchmarks/results/variant_effects``)."""
 
 
