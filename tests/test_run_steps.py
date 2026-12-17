@@ -53,7 +53,7 @@ def test_a_job_lists_the_steps_it_keeps_and_runs_and_asks_nothing_while_no_finis
     assert f"can cost at most ${9 * HOURLY:.2f}" in text
     assert submitted and _shown(text) == {**{step: "kept, finished in base" for step in planner.PREPARED}, **dict.fromkeys(("fit", "score", "report"), "runs: not finished")}
     # Models a stopped fit left: only the job can see whether they are of this version, so the list says what it will do.
-    put(root, "gs://workspace/svpgs/study/run/fit/models/with_sv/gout/model.json", "{}")
+    put(root, "gs://workspace/svpgs/study/run/fit.partial/models/with_sv/gout/model.json", "{}")
     submitted, text = _submit(environment, BASE_RUN="base", BUDGET_SLOT="train-2")
     assert submitted and "goes on from the models saved so far, or stops" in _shown(text)["fit"]
     # A fit finished by this version is kept; the score's version was raised, so it and the report run.
@@ -84,7 +84,7 @@ def test_a_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
 def test_a_region_s_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
     root, environment = cloud
     put(root, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout"], "fit_regions": [{"name": "apoe"}, {"name": "hla"}, {"name": "lpa"}]}))
-    put(root, "gs://workspace/svpgs/study/run/regions/hla/fit/models/with_sv/gout/model.json", "{}")
+    put(root, "gs://workspace/svpgs/study/run/regions/hla/fit.partial/models/with_sv/gout/model.json", "{}")
     _finish(root, "study", (*planner.PREPARED, "regions/apoe/fit"))
     submitted, text = _submit(environment, THROUGH="fit")
     assert submitted and _region_fits(text) == {

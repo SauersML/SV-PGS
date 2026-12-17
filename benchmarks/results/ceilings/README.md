@@ -53,8 +53,7 @@ now counts by the variance of that part (`weight`).
 
 - That guessing the SVs from their neighbours would bring less than a tenth of the gain. It brings 27% (`sv_10`) and 39% (`sv_10_often`) at a
   heritability of 0.05.
-- That a simple formula gives the gain: h(1 - R2), reached at the rate of a single causal record (`python -m benchmarks.sv_value` at
-  commit 4b595f44). It gives about half of it.
+- That a simple formula gives the gain: h(1 - R2), reached at the rate of a single causal record (`benchmarks/sv_value.py`). It gives about half of it.
 
 ## Run it again
 

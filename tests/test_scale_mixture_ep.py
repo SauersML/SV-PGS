@@ -808,7 +808,7 @@ def _rounds_of_lines(monkeypatch, height, share):
             return {column: height(step) for column, step in steps.items()}
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
-    logs, reached, _rules = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
+    logs, reached = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
     return float(logs[0]), float(reached[0]), len(rounds)
 
 
@@ -1107,6 +1107,33 @@ def test_a_density_of_any_narrowness_has_the_evidence_of_its_limit():
         assert found is not None, size
         values.append(found.laplace_value)
     np.testing.assert_allclose(values, objective.value, atol=1e-6)
+
+
+def test_an_inner_step_is_never_taken_where_the_evidence_with_held_cavities_falls():
+    """Data without effects, and densities one lattice spacing wide at each place. Where the density sees almost nothing its curvature is
+    tiny, and the quadratic model's step runs thousands of units, to priors far worse than the start's. The effects are independent,
+    so the objective with held cavities is the evidence itself."""
+    variant_count = 300
+    nodes = np.linspace(np.log(1e-6), 0.0, 24)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(variant_count, np.int64), log_variance_offset=np.zeros(variant_count), annotation_design=np.zeros((variant_count, 0)),
+        annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    precision = 50.0
+    cavity = Cavity(precision=np.full(variant_count, precision), shift=np.sqrt(precision) * ndtri((np.arange(variant_count) + 0.5) / variant_count))
+    spacing = float(nodes[1] - nodes[0])
+    fell = 0
+    for place in nodes[1:-1]:
+        start = engine.log_normal_hyperparameters(prior, float(place), spacing)
+        point = _stub_point(prior, cavity)
+        newton = engine._newton_b(prior, start.log_smoothing, start.coefficients, point, INDEPENDENT_EFFECTS, _WORKING_BYTES)
+        value = _data_value(prior, start.coefficients, cavity, _WORKING_BYTES)
+        long = engine._trial(newton, _proposal(newton, 1e4)).coefficients
+        fell += _data_value(prior, long, cavity, _WORKING_BYTES) < value - 1.0
+        radius, step = engine._inner_step(newton, 1e4, cavity, _WORKING_BYTES)
+        assert 0.0 < np.linalg.norm(step) <= radius * (1.0 + 1e-9)
+        assert _data_value(prior, engine._trial(newton, step).coefficients, cavity, _WORKING_BYTES) >= value - 1e-9, place
+    assert fell > 0
 
 
 @pytest.mark.parametrize("annotated", (False, True))
@@ -2702,7 +2729,7 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
     def no_integral(*arguments):
         pytest.fail("a non-finite difference step must not integrate a line")
 
-    monkeypatch.setattr(engine, "_line_log_integrals", no_integral)
+    monkeypatch.setattr(engine, "_line_corrections", no_integral)
     slopes, errors, second = engine._correction_slopes(
         view, np.zeros(1), evidence, np.ones(1, dtype=bool), None, _WORKING_BYTES, np.array([step]),
     )
@@ -3104,3 +3131,46 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
         print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
         ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
     assert any(ended_so)
+
+
+@pytest.mark.parametrize("share", [0.05, 1.0], ids=["few effects", "one variance"])
+def test_the_first_stage_widens_its_density_where_that_has_more_evidence(share):
+    """600 independent effects, 5% of them not zero, or all from one normal. The evidence over a log-normal's place and width is known at
+    every pair. The first stage ends no lower than any width one spacing wide or more with its own mean; with few effects that is nats above
+    the best single variance, where V has no value: the evidence curves upwards along the width there. At what is returned V has one."""
+    generator = np.random.default_rng(31)
+    count, precision = 600, 200.0
+    effects = np.where(generator.random(count) < share, generator.normal(0.0, 0.05 / np.sqrt(share), count), 0.0)
+    cavity = Cavity(precision=np.full(count, precision), shift=precision * effects + np.sqrt(precision) * generator.standard_normal(count))
+    nodes = np.linspace(np.log(1e-6), np.log(4.0), 40)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(count, np.int64), log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)), annotation_groups=(),
+        nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    spacing = float(nodes[1] - nodes[0])
+
+    def points(models):
+        return [replace(normal_means_point(prior, cavity, model, _WORKING_BYTES), evidence_offset=0.0) for model in models]
+
+    def evidence(centre, width):
+        model = engine.log_normal_hyperparameters(prior, centre, width)
+        return engine._data_value(prior, model.coefficients, cavity, _WORKING_BYTES)
+
+    def state(model):
+        (point,) = points([model])
+        return engine._outer_state(prior, model, point, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+
+    (found,) = engine.fit_place(prior, [0.0025], points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    square, linear, _constant = np.polyfit(nodes, class_log_density(prior, found.coefficients)[0], 2)
+    width = (-2.0 * square) ** -0.5
+    mean, reached = linear * width * width + 0.5 * width * width, engine._data_value(prior, found.coefficients, cavity, _WORKING_BYTES)
+    places = np.arange(nodes[0], nodes[-1], 0.1 * spacing)
+    singles = [evidence(place, spacing) for place in places]
+    widths = np.geomspace(spacing, nodes[-1] - nodes[0], 60)
+    assert width >= spacing * (1.0 - 1e-6)
+    assert reached >= max(evidence(mean - 0.5 * wide * wide, wide) for wide in widths) - 2.0 * _EVIDENCE_TOLERANCE
+    assert reached >= max(singles) - 2.0 * _EVIDENCE_TOLERANCE
+    if share < 1.0:
+        assert width > 2.0 * spacing and reached > max(singles) + 1.0
+        assert state(engine.log_normal_hyperparameters(prior, float(places[int(np.argmax(singles))]), spacing)) is None
+        assert state(found) is not None

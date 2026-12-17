@@ -253,7 +253,7 @@ def verdict(folder: Path, model: int = 0) -> dict:
     empty where it found none. ``model`` counts the traits fitted together."""
     import numpy as np
 
-    from sv_pgs.model_acceptance import acceptance, subset_refusals, unscorable_codes
+    from sv_pgs.model_acceptance import acceptance, subset_refusals
 
     content = json.loads((folder / "model.json").read_text(encoding="utf-8"))
     with np.load(folder / "arrays.npz") as arrays:
@@ -262,12 +262,11 @@ def verdict(folder: Path, model: int = 0) -> dict:
         # of traits fitted together ends in zeros.
         weights = arrays[f"scoring/{model}/draw_law/weights"][: int(terms["mixture_components"][0])]
     alone = len(content["model_names"]) == 1
-    decision = content["acceptance"] if alone else acceptance(terms, subset_refusals(content["refusals"], [model]))
-    state = "failed" if unscorable_codes(decision) else "yes" if decision["accepted"] else "no"
+    accepted = (content["acceptance"] if alone else acceptance(terms, subset_refusals(content["refusals"], [model])))["accepted"]
     gain = float(terms["remaining_gain"][0])
     with np.errstate(divide="ignore"):  # a weight too small to be held is infinitely far below
         best_other = f"{np.log(weights[1:].max()) - np.log(weights[0]):.3g}" if weights.size > 1 else ""
-    return {"converged": state, "open_gain": f"{gain:.3g}" if math.isfinite(gain) else "", "best_other": best_other}
+    return {"converged": "yes" if accepted else "no", "open_gain": f"{gain:.3g}" if math.isfinite(gain) else "", "best_other": best_other}
 
 
 def _quantile(values: list, share: float) -> float:

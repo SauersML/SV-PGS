@@ -3,9 +3,6 @@
 Each folder is one experiment. Everything in it can be made again from a clean checkout with the command in its README, on
 simulated or public data. Fits that failed and predictions that were wrong are in the tables too.
 
-A finished experiment's own script stays in main only if a second experiment imports it. Otherwise it leaves, and the folder's
-`README.md` names the commit that holds it, before the command.
-
 | File | What it holds |
 |---|---|
 | `README.md` | The question as its title. A paragraph that begins with `**Answer.**`, one to three sentences with the uncertainty; without it the overview says "Not known yet". Then what was compared, what the result does not show, and the command, with the time, cores and memory it takes. |
@@ -29,14 +26,14 @@ columns under "Where the time went, and is it right?".
 
 | Column | Meaning |
 |---|---|
-| `scenario`, `heritability`, `seed` | The simulated trait. Fits with the same seed are compared as pairs. The heritability also counts genetic differences between ancestries, so it is not the most that a score measured beyond the ancestry components can reach. |
+| `scenario`, `heritability`, `seed` | The simulated trait. Fits with the same seed are compared as pairs. |
 | `trained`, `people` | Who the score was trained on (`all` or an ancestry group), and how many they were. |
 | `records`, `variants` | How many variants the method was given, and which: `all`, `without SVs`, `with errors`. |
 | `method` | The method or the setting compared. In `compare.tsv` and `summary.tsv` its name has the variants behind it where they aren't `all`: `ldpred2, without SVs`. |
 | `scored` | The held-out people it was scored in: `all` or an ancestry group. |
 | `r2` | The squared correlation of the score with the true genetic value, or with what the README names. |
 | `slope` | The slope of that value on the score, for a yes/no trait the slope of its log odds on the genetic score beside the covariates; 1 is right. |
-| `converged` | `yes`, `no`, or `failed` for a fit without a solution, whose model has no genetic effects; empty if the method doesn't say. |
+| `converged` | `yes` or `no`; empty if the method doesn't say. |
 | `seconds`, `peak_gb`, `cores` | The fit's time, peak memory and cores. |
 | `commit` | The commit of SV-PGS that made the fit. One that isn't in main has a tag: `git fetch origin tag experiment/FOLDER/COMMIT`, with its first eight digits. |
 | `tool` | The version of another method's program. |
@@ -57,7 +54,7 @@ These come from the fit's own log and its saved model. `benchmarks.profile_log.r
 | `seconds_curvature`, `seconds_means`, `seconds_prior` | The rounds of the fit: solving for the prior's curvature, solving for the effects' means, and the rest, which is the prior's own work. The average over the prior's overall variance, after the search, counts as the prior's. |
 | `seconds_modes` | The search for other solutions. A log from before 62c9cb66 names only its solves, and they are counted; empty there if the fit was stopped. |
 | `seconds_closing` | Building the scoring models after the search. Empty before 62c9cb66. |
-| `seconds_unnamed` | The rest, for which no line speaks. In a fit that was stopped, this includes all the time since its last finished round. |
+| `seconds_unnamed` | The rest, for which no line speaks. |
 | `rounds`, `sweeps`, `products` | How often the objective was evaluated, the sweeps over the records in all solves for the means, and the products with the genotypes. `products` is empty before 62c9cb66. |
 | `open_gain` | What the last check still saw to gain, in nats. |
 | `best_other` | How far the best other solution that the search found lies above the fit's own, in nats. Above 0 the fit had stopped at a worse one. Empty if it found no other. |
