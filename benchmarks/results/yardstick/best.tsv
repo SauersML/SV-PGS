@@ -1,0 +1,13 @@
+setting	ridge	ridge_per_sd	ldpred2	elastic	ridge_best	ridge_per_sd_best	ldpred2_best	elastic_best
+strong_ld_rare_large	0.35152	0.4647	0.35283	0.43466	0	10	0	2
+strong_ld_rare_larger	0.53214	0.53609	0.53473	0.53116	2	4	3	3
+strong_ld_usual	0.65594	0.58352	0.65455	0.6436	7	0	4	1
+strong_ld_flat	0.73292	0.60999	0.72347	0.69953	7	0	2	3
+all_causal	0.52946	0.4497	0.49752	0.52168	8	0	0	4
+all_causal_weak	0.25763	0.19879	0.24086	0.22773	10	0	2	0
+one_size	0.56198	0.47274	0.55938	0.56115	5	0	4	3
+step_at_frequency	0.13529	0.33229	0.32508	0.51483	0	0	0	12
+ancestries_apart	0.37848	0.33841	0.44149	0.42349	0	0	9	3
+middle	0.55448	0.47197	0.58383	0.57942	0	0	7	5
+useless_annotations	0.55493	0.47265	0.56819	0.55805	0	0	7	5
+sv_copies	0.67212	0.57268	0.74607	0.71431	0	0	10	2

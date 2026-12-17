@@ -84,19 +84,17 @@ def test_weights_find_relatives_and_not_diseases_that_only_occur_together() -> N
     assert np.all(after[11:] > before[11:] - 0.002)
 
 
-def test_a_pooled_trait_is_one_like_any_other() -> None:
-    """Two relatives and a disease that has none. The sum of the relatives' scores is gram x effects x curvature plus chance errors of covariance
-    gram x curvature, with the effects that are their weighted average."""
-    share, known = np.array([0.002, 0.2, 0.05]), np.array([[1.0, 0.6, 0.0], [0.6, 1.0, 0.0], [0.0, 0.0, 1.0]])
-    curvature, slope = share * (1.0 - share), related_diseases.odds_per_liability(share)
-    errors = np.array([[1.0, 0.1, 0.0], [0.1, 1.0, 0.0], [0.0, 0.0, 1.0]]) * np.sqrt(np.outer(curvature, curvature))
-    weights, own, spread = related_diseases.pooled(known, errors, slope)
-    assert weights.shape == (2, 3)
-    assert np.diag(weights @ errors @ weights.T) == pytest.approx(own)
-    # The scores without noise, for effects of 1 on the liability in all three diseases.
-    assert weights @ (curvature * slope) == pytest.approx(own)
-    # The rare disease gets most of the common one's information; less than all, for their chance errors are correlated.
-    assert 20.0 * (curvature * slope**2)[0] < own[0] < (curvature * slope**2)[1]
-    average = known[:2] * curvature * slope**2
-    average /= average.sum(axis=1, keepdims=True)
-    assert spread == pytest.approx(np.diag(average @ known @ average.T))
+def test_relations_of_badly_measured_diseases_are_found_by_their_pattern() -> None:
+    """Forty diseases of four families and ten alone. A single pair of the first twenty is measured with an error of 1, larger than any relation."""
+    rng = np.random.default_rng(4)
+    family = np.concatenate([np.arange(40) % 4, np.arange(4, 14)])
+    truth = np.where(np.equal.outer(family, family), 0.5, 0.0) + 0.5 * np.eye(50)
+    error = np.where(np.arange(50) < 20, 1.0, 0.1)
+    seen = related_diseases.Pairs(np.eye(50), (truth + rng.standard_normal((50, 50)) * error), 1.0 / error**2)
+    known = related_diseases.correlations(seen)
+    rare, common = np.arange(20), np.arange(20, 40)
+    alike = np.equal.outer(family[rare], family[common])
+    assert known[np.ix_(rare, common)][alike].mean() > 0.35
+    assert np.sqrt(np.mean((known - truth)[np.ix_(rare, common)] ** 2)) < 0.15
+    nothing = related_diseases.correlations(related_diseases.Pairs(np.eye(50), np.eye(50) + rng.standard_normal((50, 50)) * error, 1.0 / error**2))
+    assert np.abs(nothing - np.eye(50)).max() < 0.05

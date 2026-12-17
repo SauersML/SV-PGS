@@ -11,6 +11,26 @@ share	0.05	all	10000	all	all	r2	exact, true prior	32	0.72422	0.019736				0		a173
 share	0.05	all	10000	all	all	slope	exact, true prior	32	1.0028	0.0095955				0		a173cbb7
 share	0.05	all	10000	all	all	r2_svs	exact, true prior	32	0.9281	0.013954				0		a173cbb7
 share	0.05	all	10000	all	all	r2_small	exact, true prior	32	0.47802	0.023179				0		a173cbb7
+share	0.05	all	10000	all	all	r2	exact, one for all	32	0.65434	0.024879				0		f5243ea7
+share	0.05	all	10000	all	all	slope	exact, one for all	32	1.0697	0.015918				0		f5243ea7
+share	0.05	all	10000	all	all	r2_svs	exact, one for all	32	0.84233	0.030627				0		f5243ea7
+share	0.05	all	10000	all	all	r2_small	exact, one for all	32	0.42493	0.023639				0		f5243ea7
+share	0.05	all	10000	all	all	r2	exact, size alone from annotations	32	0.6719	0.02525				0		f5243ea7
+share	0.05	all	10000	all	all	slope	exact, size alone from annotations	32	0.99169	0.010595				0		f5243ea7
+share	0.05	all	10000	all	all	r2_svs	exact, size alone from annotations	32	0.83605	0.032371				0		f5243ea7
+share	0.05	all	10000	all	all	r2_small	exact, size alone from annotations	32	0.43726	0.02361				0		f5243ea7
+share	0.05	all	10000	all	all	r2	exact, true size alone	32	0.67197	0.025582				0		f5243ea7
+share	0.05	all	10000	all	all	slope	exact, true size alone	32	0.99383	0.010498				0		f5243ea7
+share	0.05	all	10000	all	all	r2_svs	exact, true size alone	32	0.83282	0.034572				0		f5243ea7
+share	0.05	all	10000	all	all	r2_small	exact, true size alone	32	0.4377	0.023016				0		f5243ea7
+share	0.05	all	10000	all	all	r2	exact, size in classes from annotations	32	0.68573	0.023064				0		ee1f0360
+share	0.05	all	10000	all	all	slope	exact, size in classes from annotations	32	0.99564	0.0094561				0		ee1f0360
+share	0.05	all	10000	all	all	r2_svs	exact, size in classes from annotations	32	0.88404	0.019641				0		ee1f0360
+share	0.05	all	10000	all	all	r2_small	exact, size in classes from annotations	32	0.43705	0.023719				0		ee1f0360
+share	0.05	all	10000	all	all	r2	exact, true size in classes	32	0.68552	0.023331				0		ee1f0360
+share	0.05	all	10000	all	all	slope	exact, true size in classes	32	0.99771	0.0090287				0		ee1f0360
+share	0.05	all	10000	all	all	r2_svs	exact, true size in classes	32	0.87825	0.022918				0		ee1f0360
+share	0.05	all	10000	all	all	r2_small	exact, true size in classes	32	0.43754	0.023003				0		ee1f0360
 share	0.05	all	10000	all	all	r2	exact, true prior - exact, averages	32	0.046297	0.0051963				0		a173cbb7
 share	0.05	all	10000	all	all	r2 per r2_base	exact, true prior - exact, averages	32	0.068292	0.0095574	0.06			0		a173cbb7
 share	0.05	all	10000	all	all	r2_svs	exact, true prior - exact, averages	32	0.064419	0.013834				0		a173cbb7
@@ -21,6 +41,10 @@ share	0.05	all	10000	all	all	r2 per r2_base	exact, annotations - exact, averages
 share	0.05	all	10000	all	all	r2_svs	exact, annotations - exact, averages	32	0.068069	0.01397				0		a173cbb7
 share	0.05	all	10000	all	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.078812	0.018081				0		a173cbb7
 share	0.05	all	10000	all	all	r2_small	exact, annotations - exact, averages	32	0.029713	0.0035363				0		a173cbb7
+share	0.05	all	10000	all	all	r2	exact, true size alone - exact, one for all	32	0.017634	0.0050647	0.06			0		f5243ea7
+share	0.05	all	10000	all	all	r2	exact, size alone from annotations - exact, one for all	32	0.017556	0.0037407	0.05			0		f5243ea7
+share	0.05	all	10000	all	all	r2	exact, true size in classes - exact, averages	32	0.0076	0.0040288	0.036			0		ee1f0360 a173cbb7
+share	0.05	all	10000	all	all	r2	exact, size in classes from annotations - exact, averages	32	0.0078094	0.0027304	0.028			0		ee1f0360 a173cbb7
 share	0.05	all	10000	AFR_admixed	all	r2	exact, annotations	32	0.65525	0.02318				0		a173cbb7
 share	0.05	all	10000	AFR_admixed	all	slope	exact, annotations	32	1.0071	0.01213				0		a173cbb7
 share	0.05	all	10000	AFR_admixed	all	r2_svs	exact, annotations	32	0.92891	0.01395				0		a173cbb7
