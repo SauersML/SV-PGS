@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import full_data_fit, product_statistics
+from sv_pgs.data import TieMap
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.product_statistics import PROBES, _borders, _copies, block_borders, compute_product_statistics
 from sv_pgs.shared_codes import SharedCodes
@@ -107,6 +108,26 @@ def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypat
             weighted_diagonal=weights @ np.diag(expected.gram),
         ), rel=1e-6)
     store.close()
+
+
+def test_the_start_of_a_trait_with_missing_people_is_the_average_over_random_ones(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Records in three blocks, all unrelated, so that what a record shares with those of other blocks is most of its column's size."""
+    rng, people, records, share = np.random.default_rng(41), 400, 300, 0.5
+    design, weights = rng.standard_normal((people, records)), rng.uniform(0.5, 1.5, records)
+    gram = design.T @ design
+    statistics = SimpleNamespace(
+        tie_map=TieMap(np.arange(records, dtype=np.int32), np.arange(records, dtype=np.int32), np.ones(records, dtype=np.float32)), covariate_rank=1,
+        covariate_target=np.zeros((1, 1)), covariate_gram_pseudo_inverse=np.eye(1), target_gram=np.eye(1), score=np.zeros((records, 1)), sample_count=people,
+        diagonal=np.diag(gram) / people, square_columns=np.sum(np.square(gram), axis=0), block_boundaries=np.arange(0, records + 1, records // 3),
+    )
+    monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
+    found, = full_data_fit.moment_starts(statistics, SimpleNamespace(log_variance_offset=np.log(weights)), np.array([int(share * people)]))
+    sizes = np.zeros(records)
+    for _ in range(40):
+        kept = design[rng.permutation(people)[: int(share * people)]]
+        sizes += np.sum(np.square(kept.T @ kept), axis=0) / 40
+    assert found["gram_square"] == pytest.approx(sizes.sum(), rel=0.03)  # a block's own records alone would give a fifth less
+    assert found["weighted_square"] == pytest.approx(weights @ sizes, rel=0.03)
 
 
 def test_a_record_that_varies_only_as_the_covariates_do_is_left_out(tmp_path: Path) -> None:

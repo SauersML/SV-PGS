@@ -409,6 +409,17 @@ def test_the_expected_rise_is_the_dense_one_and_has_the_evidence_s_slope(tmp_pat
     assert falls > 0
 
 
+def test_a_solve_ends_only_where_a_look_beyond_finds_nothing_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sv_pgs.piece_sweeps import PieceSweeps
+
+    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
+    looked, found = PieceSweeps.onward, []
+    monkeypatch.setattr(PieceSweeps, "onward", lambda sweeps, *asked: (found.append(looked(sweeps, *asked)), found[-1])[1])
+    oracle = oracle_of([0, 1])
+    assert None not in oracle(starts)
+    assert sum(rise <= 0.5 / DRAWS for rise in found) == 2, "each trait's solve ends with one look that finds nothing"
+
+
 def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
     """``fit_place``, two traits in one oracle, against the ELBO at places all over the lattice, each solved by an oracle of its own: no place
     has more evidence than the one returned, wherever the search starts, and the oracle is left at the fixed points returned."""
