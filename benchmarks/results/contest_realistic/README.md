@@ -42,7 +42,9 @@ traits have both numbers as published, on a whole chromosome, so that every tool
   `ddc6839d` on some of these seeds had been read.
   - **One trait goes first, alone:** seed 2000002 of `real_most_polygenic`. Of the three seeds of this kind read so far it is the one on which `ddc6839d` shrank its score most: the slope against the true genetic
     value was 1.45 there (1.16 and 1.36 on the others, 1.32 on average). The other eleven follow if this fit ends by itself, names no fault, and has a slope against the true genetic value closer to 1 than 1.32, so
-    between 0.68 and 1.32. Its `r2` decides nothing here. If the fit says that it did not converge, the other eleven wait until the reason is known.
+    between 0.68 and 1.32. Its `r2` decides nothing here.
+    It names no fault if it says that its law has settled (`converged`: two starts far apart give the same scores within chance, and neither law still moves) and that the error of its chains is at most 1/64 of the
+    score's variance, above which it warns. If one of these fails, the other eleven wait until the reason is known. Neither sees two starts that are stuck in the same wrong place.
   - **If the version is changed after this first fit,** the next one starts with the same trait. Every try is listed here with its numbers. From the second try on the trait has helped to build the version, and the
     table is shown with it and without it.
   - **What this choice does to the table:** a trait picked because `ddc6839d` did badly on it flatters whatever comes after. The gain over `ddc6839d` is therefore also shown on the other five seeds alone.
