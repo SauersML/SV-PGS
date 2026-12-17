@@ -61,7 +61,7 @@ def test_laws_whose_numbers_mean_different_things_are_not_joined(tmp_path: Path,
     """With laws as ``learn_law`` saves them."""
     rng, count = np.random.default_rng(6), 30
     records = {"annotation_names": np.array([], dtype=str), "kind": np.arange(count) % 5, "sv_length": 50 + np.arange(count)}
-    design, columns, base = learn_law.columns_of(records, rng.uniform(0.01, 0.5, count), 0.012)
+    design, columns, base = learn_law.columns_of(records, rng.uniform(0.01, 0.5, count))
     size = 4 + 2 * len(design.names)
     whole = _traits(rng.standard_normal((2, size)), np.array([5.0, 9.0]), rng)
 

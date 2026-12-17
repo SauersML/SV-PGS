@@ -1,6 +1,6 @@
 """``learn_law``'s learner on the genotypes themselves, without the products of all records with each other, so for any number of records.
 
-    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--burn 2] [--kept 8] [--truth] [--columns in_exon] [--bend 0]
+    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--burn 2] [--kept 8] [--truth] [--columns in_exon]
 
 COHORT is a folder of ``law_test`` or of ``panel_cohort``, STORE its genotypes. The learning is the package's (``sv_pgs.law_learning``), from ``--chains`` chains a start, which a round draws ``--inner``
 times over, and the law's columns are ``learn_law``'s; OUT/TRAIT.START.npz is a law for ``law_test test``. OUT/means/TRAIT.START.npz has the ``mean`` of each effect per
@@ -32,7 +32,7 @@ from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, Seen, codes_of
 from benchmarks.prior_study.arms import replaced
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law, law_learning, stage2_wiring
-from sv_pgs.annotation_design import RARE_VARIANCE, LawColumns
+from sv_pgs.annotation_design import LawColumns
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
@@ -168,11 +168,11 @@ def judged(problem: Problem, engine: Engine, means: np.ndarray) -> list[dict[str
     return [{"r2": round(r2_of(own, truth), 5), "endless": round(noiseless(own, truth), 5)} for own in of_starts]
 
 
-def columns_of(problem: Problem, engine: Engine, more: list[str], bend: float) -> tuple[LawColumns, np.ndarray, np.ndarray]:
+def columns_of(problem: Problem, engine: Engine, more: list[str]) -> tuple[LawColumns, np.ndarray, np.ndarray]:
     """``learn_law.columns_of`` over the records of the fit; ``more``: annotations beside those that the cohort names."""
     names = [*problem.records.get("annotation_names", np.array([], dtype=str)).tolist(), *more]
     own = {name: problem.records[name][engine.rows] for name in ("kind", "sv_length", *names)}
-    return learn_law.columns_of(own | {"annotation_names": np.array(names, dtype=str)}, np.square(engine.scales / CODES_PER_ALLELE), bend)
+    return learn_law.columns_of(own | {"annotation_names": np.array(names, dtype=str)}, np.square(engine.scales / CODES_PER_ALLELE))
 
 
 def write(path: Path, engine: Engine, records: int, found: dict, design: LawColumns, columns: np.ndarray, base: np.ndarray, label: str, r2: float) -> None:
@@ -202,7 +202,6 @@ def main(arguments: list[str] | None = None) -> None:
         parser.add_argument(f"--{name}", type=int, default=number)
     parser.add_argument("--truth", action="store_true")
     parser.add_argument("--columns", nargs="*", default=[])
-    parser.add_argument("--bend", type=float, default=RARE_VARIANCE, help="``learn_law``'s")
     given = parser.parse_args(arguments)
     if len(given.starts) < 2 or given.chains < law_learning.CHAINS:
         parser.error(f"whether a trait has settled takes two starts of {law_learning.CHAINS} chains at least")
@@ -214,7 +213,7 @@ def main(arguments: list[str] | None = None) -> None:
         with opened(given.cohort, given.store, trait) as problem:
 
             def work(engine: Engine) -> None:
-                ready, (design, columns, base) = time.perf_counter() - began, columns_of(problem, engine, given.columns, given.bend)
+                ready, (design, columns, base) = time.perf_counter() - began, columns_of(problem, engine, given.columns)
                 print("READY", trait, json.dumps({
                     "commit": commit(), "records": engine.rows.size, "people": engine.people, "outside": problem.test.size, "pieces": len(engine.stretches), "columns": design.names,
                     "processors": len(os.sched_getaffinity(0)), "seconds": round(ready, 1), "peak_gb": peak(),

@@ -30,7 +30,6 @@ from benchmarks.averages.yes_no import YesNo
 from benchmarks.law_test import STRUCTURAL, Trait, commit, drawn, pieces
 from benchmarks.simulate import CODES_PER_ALLELE
 from benchmarks.variant_effects import SOURCE, known
-from sv_pgs.annotation_design import RARE_VARIANCE
 from sv_pgs.effect_law import ACTING
 from sv_pgs.effects_by_type import ALL, Layout, Tally, quantities, variant_types
 
@@ -96,7 +95,7 @@ def main() -> None:
     given = parser.parse_args()
     began, held = time.perf_counter(), {name: dict(np.load(given.cohort / f"{name}.npz")) for name in ("records", "spreads", "scores", "traits", "people")}
     records, spread, left, gram = held["records"], held["spreads"]["spread"], held["spreads"]["left"], np.load(given.cohort / "gram.npy")
-    layout, (_design, columns, base), structural = layout_of(records), columns_of(records, spread, RARE_VARIANCE), records["kind"] >= STRUCTURAL
+    layout, (_design, columns, base), structural = layout_of(records), columns_of(records, spread), records["kind"] >= STRUCTURAL
     codes, revision, diagonal = np.load(given.cohort / "codes.npy", mmap_mode="r"), commit(), np.diag(gram).astype(np.float64)
     print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     given.out.parent.mkdir(parents=True, exist_ok=True)

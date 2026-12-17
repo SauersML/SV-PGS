@@ -36,8 +36,8 @@ MATTERS = WIDTHS[1:] * np.exp(-0.5 * np.square(WIDTHS[1:]))
 MATTERS /= MATTERS.sum()
 """Half-normal beforehand, on the even steps of the logarithm."""
 FREQUENCY_SLOPE = (-0.5, 0.15)
-"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log(Var(genotype) +
-``annotation_design.RARE_VARIANCE``), so over log Var(genotype) among common variants. Published means there are -0.35 over 25 traits (Schoech et al. 2019, Nat Commun
+"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype), which the
+search for a prior bends among rare variants (``annotation_design.RARE_VARIANCE``). Published means are -0.35 over 25 traits (Schoech et al. 2019, Nat Commun
 10:790) and -0.58 over 44 (Zeng et al. 2021, Nat Commun 12:1164), with .08 between traits, and none of these traits lies near 0: the width holds
 the methods' difference and the traits'."""
 STRUCTURAL_SPREAD = 1.5
