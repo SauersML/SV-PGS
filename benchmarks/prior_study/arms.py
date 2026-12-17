@@ -69,6 +69,7 @@ from sv_pgs.scale_mixture_ep import (
     MixtureHyperparameters,
     OuterFit,
     ScaleMixturePrior,
+    prior_second_moment,
     scale_mixture_prior,
 )
 from sv_pgs.store_converter import overlap_group_first
