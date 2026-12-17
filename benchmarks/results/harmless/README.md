@@ -1,13 +1,15 @@
 # What must not change a score
 
 *The fits that count have not been run. The rules and expectations were written before any fit. Since then one other draw, number 1000, was run to try
-the script; nothing was changed after it.*
+the script; in one of four settings
+other units and another order of the people moved the scores by most of their spread, in a fit that had not converged. After that all twelve settings,
+ten draws, the change of the last digit and the count of converged fits apart were added. No rule and no expectation was changed.*
 
 **Question.** Does a score stay the same when the data are written down differently, and nothing about the trait has changed?
 
-**Compared.** Four settings of [correctness](../correctness/README.md), each with eight draws: 1,000 people in training and 500 to score, 600 records in
-blocks of 10. No LD and strong LD, every record causal or one in twenty, quantitative traits and a yes/no trait with 30% cases, heritability .2. The public
-fit runs once on each draw as it is, and once after every change. All fits take the route over the samples, except in `the band's route`: which route a
+**Compared.** The twelve settings of [correctness](../correctness/README.md), each with ten draws: 1,000 people in training and 500 to score, 600 records in
+blocks of 10. No LD and strong LD, every record causal or one in twenty, quantitative traits of heritability .05 and .2, yes/no traits with 30% and 5%
+cases. The public fit runs once on each draw as it is, and once after every change. All fits take the route over the samples, except in `the band's route`: which route a
 fit takes by itself goes by the clock today, so two runs of the same call can differ by more than anything on this page.
 
 | `kind` | The rule, for the largest change of any of the 500 scores |
@@ -21,7 +23,8 @@ fit takes by itself goes by the clock today, so two runs of the same call can di
 
 ## What is expected
 
-1. All of `rounding` holds: the same run again, saved and loaded, one thread, people in another order, the other allele counted, other units of the trait
+1. All of `rounding` holds: the same run again, saved and loaded, one thread, another last digit in the
+   trait of half the people, people in another order, the other allele counted, other units of the trait
    (cases and controls exchanged for a yes/no trait), covariates in other units and given twice, records that don't vary.
 2. `records in another order`, `another seed` and `the band's route` hold where a trait has one optimum. With one record in twenty causal and strong LD
    there can be several, and then the certificate holds for each of them and the scores still differ. That would be a limit of the certificate, and it
@@ -46,4 +49,4 @@ fit takes by itself goes by the clock today, so two runs of the same call can di
 One record, records without LD, and few records with LD have exact answers in `tests/test_exact_posterior.py`, against sums over the whole prior and long
 Gibbs runs. They are not repeated here.
 
-**Again:** `uv run python benchmarks/harmless.py OUT --draws 0 8 --at-once 8`
+**Again:** `uv run python benchmarks/harmless.py OUT --draws 0 10 --at-once 8`

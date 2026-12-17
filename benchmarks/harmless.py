@@ -1,6 +1,6 @@
 """What must not change a score: the same trait fitted as it is and after a change that says nothing about it.
 
-    uv run python benchmarks/harmless.py OUT --draws 0 8 --at-once 8
+    uv run python benchmarks/harmless.py OUT --draws 0 10 --at-once 8
 
 Each draw of ``correctness.py`` goes through the public fit once as it is and once after every change; the scores of 500 other people are
 compared. All fits take the samples route, except in ``route``. ``CHANGES`` says what each change may do:
@@ -34,7 +34,6 @@ from benchmarks import correctness  # noqa: E402
 DRAWS = 64
 LIMITS = {"rounding": 1e-4, "bounded": float(np.sqrt(2.0 / DRAWS))}
 """Of the scores' spread, and of a person's posterior standard deviation."""
-SETTINGS = ("none_ld_1_causal_h0.2", "strong_ld_1_causal_h0.2", "strong_ld_0.05_causal_h0.2", "strong_ld_0.05_causal_h0.2_cases_0.3")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -78,6 +77,13 @@ def _units(given: Given, _rng) -> Given:
     return dataclasses.replace(given, traits=1000.0 * given.traits + 50.0, back=1e-3)
 
 
+def _last_digit(given: Given, rng) -> Given:
+    """Half the people's traits move by one unit in the last place; a yes/no trait has none to move, so one covariate's do."""
+    values = given.covariates if _binary(given) else given.traits
+    moved = values * (1.0 + rng.integers(2, size=values.shape) * np.finfo(np.float64).eps)
+    return dataclasses.replace(given, **{"covariates" if _binary(given) else "traits": moved})
+
+
 def _covariates(given: Given, _rng) -> Given:
     """The same covariates in other units, and a second time as a sum."""
     return dataclasses.replace(given, covariates=np.column_stack([3.0 * given.covariates + 5.0, 1.0 - given.covariates]))
@@ -114,6 +120,7 @@ CHANGES: dict[str, tuple[str, Callable[[Given, np.random.Generator], Given]]] = 
     "again": ("rounding", lambda given, _rng: given),
     "saved and loaded": ("rounding", lambda given, _rng: dataclasses.replace(given, reloaded=True)),
     "one thread": ("rounding", lambda given, _rng: dataclasses.replace(given, threads=1)),
+    "the last digit of the trait": ("rounding", _last_digit),
     "people in another order": ("rounding", _people),
     "the other allele counted": ("rounding", _other_allele),
     "other units": ("rounding", _units),
@@ -207,8 +214,8 @@ def one(out: Path, setting: str, seed: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--settings", nargs="+", choices=list(correctness.SETTINGS), default=list(SETTINGS))
-    parser.add_argument("--draws", type=int, nargs=2, default=(0, 8), metavar=("FIRST", "END"))
+    parser.add_argument("--settings", nargs="+", choices=list(correctness.SETTINGS), default=list(correctness.SETTINGS))
+    parser.add_argument("--draws", type=int, nargs=2, default=(0, 10), metavar=("FIRST", "END"))
     parser.add_argument("--at-once", type=int, default=1)
     parser.add_argument("--one", action="store_true", help=argparse.SUPPRESS)
     given = parser.parse_args()
@@ -218,6 +225,8 @@ def main() -> None:
         return one(out, given.settings[0], given.draws[0])
 
     def run(part: tuple[int, str]) -> None:
+        if (out / f"{part[1]}.{part[0]}.json").exists():
+            return
         command = [sys.executable, os.path.abspath(__file__), str(out), "--settings", part[1], "--draws", str(part[0]), str(part[0] + 1), "--one"]
         threads = {name: "1" for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")} | {"NUMBA_NUM_THREADS": "2"}
         with open(out / f"{part[1]}.{part[0]}.log", "w") as log:
@@ -230,7 +239,14 @@ def main() -> None:
     rows = [row for path in sorted(out.glob("*.json")) for row in json.loads(path.read_text())]
     columns = list(dict.fromkeys(name for row in rows for name in row))
     (out / "changes.tsv").write_text("\n".join(["\t".join(columns), *("\t".join("" if row.get(name) is None else f"{row[name]:.3g}" if isinstance(row[name], float) else str(row[name]) for name in columns) for row in rows)]) + "\n")
-    print((out / "changes.tsv").read_text())
+    print("how often each rule holds, and the median and largest change, where both fits converged and where one didn't")
+    for name, (kind, _change) in CHANGES.items():
+        shown, unit = [], "largest_of_spread" if kind == "rounding" else "largest_in_deviations"
+        for settled in (True, False):
+            mine = [row for row in rows if row["change"] == name and "holds" in row and (row["converged"] and row["converged_changed"]) == settled]
+            sizes = [row[unit] for row in mine]
+            shown.append(f"{sum(row['holds'] is True for row in mine)} of {len(mine)}, {np.median(sizes):.1e}, {max(sizes):.1e}" if mine else "none")
+        print(f"{kind:9} {name:38} converged {shown[0]:28} not {shown[1]}")
 
 
 if __name__ == "__main__":
